@@ -1,10 +1,12 @@
 import type { Message } from "./database.ts";
 import { eligibleHistory } from "./eligibleHistory.ts";
 import type { HypaV3BudgetReduction } from "./hypaV3Presets.ts";
+import { isValidResourceId } from "./resources.ts";
 import {
     MEMORY_MANIFEST_ITEM_KINDS,
     MEMORY_MANIFEST_LANES,
     MEMORY_STALE_REASONS,
+    STRUCTURED_MEMORY_LIMITS,
     type MemoryManifestItem,
     type MemoryManifestItemKind,
     type MemoryManifestLane,
@@ -109,6 +111,9 @@ export function reportedMemoryExclusions(excluded: readonly ContextMemoryExclude
 
 /** What a lane may spend and what it spent; title-only flow reports the largest safe integer as its target. */
 export type ContextMemoryLane = { lane: MemoryManifestLane; target: number; spent: number };
+
+/** A thread whose reminder was due, with the recorded reply count since its last anchor. */
+export type ContextMemoryQuietThread = { id: string; turns: number };
 
 /** The writer as a send saw it. */
 export const CONTEXT_MEMORY_WRITER_STATES = ["recorded", "pending", "failed", "paused", "notAutomatic"] as const;
@@ -249,6 +254,13 @@ export type ContextReport = {
         excluded?: readonly ContextMemoryExcluded[];
         /** Structured Memory: how many candidates were left out, those not in `excluded` included. */
         excludedTotal?: number;
+        /**
+         * Structured Memory threads whose reminders were due at the send, most quiet turns first.
+         * The list holds at most `STRUCTURED_MEMORY_LIMITS.reportedQuietThreads` rows.
+         */
+        quietThreads?: readonly ContextMemoryQuietThread[];
+        /** All Structured Memory threads whose reminders were due, including those beyond the list limit. */
+        quietTotal?: number;
         /** Structured Memory: each lane's target and spend. */
         lanes?: readonly ContextMemoryLane[];
         /**
@@ -431,6 +443,11 @@ export function parseContextReport(value: unknown): ContextReport | null {
             (memory.items !== undefined && !isMemoryItems(memory.items)) ||
             (memory.excluded !== undefined && !isMemoryExcluded(memory.excluded)) ||
             (memory.excludedTotal !== undefined && !isCount(memory.excludedTotal)) ||
+            (memory.quietThreads !== undefined && !isMemoryQuietThreads(memory.quietThreads)) ||
+            (memory.quietTotal !== undefined &&
+                (!isCount(memory.quietTotal) ||
+                    !Number.isInteger(memory.quietTotal) ||
+                    (Array.isArray(memory.quietThreads) && memory.quietTotal < memory.quietThreads.length))) ||
             (memory.lanes !== undefined && !isMemoryLanes(memory.lanes)) ||
             (memory.gapTokens !== undefined && !isCount(memory.gapTokens)) ||
             (memory.confirmedThrough !== undefined && typeof memory.confirmedThrough !== "string") ||
@@ -556,6 +573,21 @@ function isMemoryExcluded(value: unknown): boolean {
                 (entry.staleReason === undefined || oneOf(MEMORY_STALE_REASONS, entry.staleReason)),
         )
     );
+}
+
+/** `memory.quietThreads` holds at most `STRUCTURED_MEMORY_LIMITS.reportedQuietThreads` rows with distinct resource ids and positive integer turn counts. */
+function isMemoryQuietThreads(value: unknown): boolean {
+    if (!Array.isArray(value) || value.length > STRUCTURED_MEMORY_LIMITS.reportedQuietThreads) {
+        return false;
+    }
+    const ids = new Set<string>();
+    return everyRow(value, ({ id, turns }) => {
+        if (!isValidResourceId(id) || ids.has(id) || !isCount(turns) || !Number.isInteger(turns) || turns < 1) {
+            return false;
+        }
+        ids.add(id);
+        return true;
+    });
 }
 
 /** `memory.lanes`: each known lane at most once, with two counts. */

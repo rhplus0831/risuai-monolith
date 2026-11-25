@@ -1,5 +1,6 @@
 import {
     type ContextMemoryExcluded,
+    type ContextMemoryQuietThread,
     type ContextMemoryStage,
     type ContextMemoryWriter,
     reportedMemoryExclusions,
@@ -35,6 +36,7 @@ import {
     readBudget,
     type ReadEntry,
 } from "./lanes.ts";
+import type { quietThreads } from "./quietThreads.ts";
 import { reconcileEvents } from "./reconcile.ts";
 import { prepareRetrieval, retrieveLanes } from "./retrieve.ts";
 import { chatAdoptionHold, writerPaused } from "./writer.ts";
@@ -160,6 +162,10 @@ export type MemorySendManifest = {
     items: readonly MemoryManifestItem[];
     excluded: readonly ContextMemoryExcluded[];
     excludedTotal: number;
+    /** Threads with due reminders, most quiet turns first. Absent when no reminder is due. */
+    quietThreads?: readonly ContextMemoryQuietThread[];
+    /** Total threads with due reminders, including unlisted threads. Absent when no reminder is due. */
+    quietTotal?: number;
     lanes: readonly LaneSpend[];
     /** The tokens of non-blank history the trim dropped: what the badge's gap state reads. */
     gapTokens: number;
@@ -464,13 +470,20 @@ export function writerState(
 /** The manifest of a send that ended up with `selected`: `gap` is the gap stage's reason when there was a gap. */
 export function sendManifest(
     selected: MemorySelected,
-    arg: { confirmedThrough: string | undefined; writer: ContextMemoryWriter; gap?: string; writerStage?: string },
+    arg: {
+        confirmedThrough: string | undefined;
+        writer: ContextMemoryWriter;
+        quiet: ReturnType<typeof quietThreads>;
+        gap?: string;
+        writerStage?: string;
+    },
 ): MemorySendManifest {
-    const { confirmedThrough, writer, gap, writerStage } = arg;
+    const { confirmedThrough, writer, quiet, gap, writerStage } = arg;
     return {
         items: selected.items,
         excluded: reportedMemoryExclusions(selected.excluded),
         excludedTotal: selected.excluded.length,
+        ...(quiet.total > 0 ? { quietThreads: quiet.listed, quietTotal: quiet.total } : {}),
         lanes: selected.lanes,
         gapTokens: selected.gapTokens,
         ...(confirmedThrough !== undefined ? { confirmedThrough } : {}),

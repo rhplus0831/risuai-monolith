@@ -99,6 +99,37 @@ describe("parseLoreBudgetStop", () => {
 });
 
 describe("parseContextReport", () => {
+    const quietThreads = Array.from({ length: 20 }, (_, i) => ({ id: `thread-${i}`, turns: 20 - i }));
+    const memory = { kind: "structuredMemory", tokens: 40, coverage: "covered" };
+
+    it.each([
+        { form: "without reminder fields", fields: {} },
+        { form: "with 20 of 21 due reminders", fields: { quietThreads, quietTotal: 21 } },
+    ])("reads a Structured Memory report $form", ({ fields }) => {
+        const stored = { ...report(), memory: { ...memory, ...fields } };
+        expect(parseContextReport(stored)).toEqual(stored);
+    });
+
+    it.each([
+        { problem: "21 entries", list: [...quietThreads, { id: "extra", turns: 1 }], total: 21 },
+        {
+            problem: "a repeated id",
+            list: [
+                { id: "key", turns: 2 },
+                { id: "key", turns: 1 },
+            ],
+            total: 2,
+        },
+        { problem: "an invalid id", list: [{ id: "..", turns: 1 }], total: 1 },
+        { problem: "a fractional turn count", list: [{ id: "key", turns: 1.5 }], total: 1 },
+        { problem: "zero turns", list: [{ id: "key", turns: 0 }], total: 1 },
+        { problem: "a total below the list length", list: quietThreads, total: 19 },
+        { problem: "a fractional total", list: quietThreads, total: 20.5 },
+    ])("rejects quiet thread reminders with $problem", ({ list, total }) => {
+        const stored = { ...report(), memory: { ...memory, quietThreads: list, quietTotal: total } };
+        expect(parseContextReport(stored)).toBeNull();
+    });
+
     it("accepts a Structured Memory report that excludes an on-hold thread", () => {
         const stored = changed((copy) => {
             copy.memory = {

@@ -205,6 +205,8 @@ export const STRUCTURED_MEMORY_LIMITS = {
     eventsPerGroupMax: 30,
     threadReminderTurns: 10,
     threadReminderTurnsMax: 200,
+    /** The maximum number of due thread reminders listed in a send's context report. */
+    reportedQuietThreads: 20,
     /** Near-identical summaries: the character-bigram Jaccard index from which an event merges into the last one. */
     dedupeSimilarity: 0.8,
     eventTitleChars: 120,

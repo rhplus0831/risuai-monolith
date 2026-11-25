@@ -1315,6 +1315,75 @@ describe("the context report", () => {
             }
         });
 
+        function reminderHistory(recordedReplies: number) {
+            const replies = Array.from({ length: recordedReplies }, (_, i) => ({
+                chatId: `reply-${i + 1}`,
+                role: "char" as const,
+                data: "Still waiting.",
+            }));
+            const messages: Entry[] = [
+                { chatId: "offer", role: "user", data: "Find the key." },
+                ...replies,
+                { chatId: "extra", role: "char", data: "Another day passes." },
+            ];
+            const records = anchored(
+                stored(
+                    [
+                        event("opening", ["offer"]),
+                        event(
+                            "journal",
+                            replies.map(({ chatId }) => chatId),
+                            { status: "retracted" },
+                        ),
+                        // This event has a source but its stored body is unreadable.
+                        event("damaged", ["extra"], { knowledge: null as unknown as MemoryEvent["knowledge"] }),
+                    ],
+                    [{ id: "key", title: "Find the key", who: [], state: "open", openedBy: "opening" }],
+                ),
+                messages,
+            );
+            return { messages, records, maxContext: 4000 };
+        }
+
+        it.each([
+            { job: "send", preview: false },
+            { job: "preview", preview: true },
+        ])("reports the due reminder at ten recorded replies in a $job", async ({ preview }) => {
+            const { report } = await structuredAssembly({ ...reminderHistory(10), preview }).run();
+            expect(report.memory).toMatchObject({ quietThreads: [{ id: "key", turns: 10 }], quietTotal: 1 });
+        });
+
+        it("omits both reminder fields when only nine replies are recorded", async () => {
+            const { report } = await structuredAssembly(reminderHistory(9)).run();
+            expect(report.memory?.kind).toBe("structuredMemory");
+            expect(report.memory).not.toHaveProperty("quietThreads");
+            expect(report.memory).not.toHaveProperty("quietTotal");
+        });
+
+        it("reports the reminders found by the selection after a gap recording", async () => {
+            let records = stored([]);
+            const assembly = structuredAssembly({
+                messages: fiveMessages,
+                maxContext: 150,
+                settings: { threadReminderTurns: 1 },
+            });
+            const job = assembly.host.memoryJob!;
+            job.confirmGap = async () => "generate";
+            job.structuredMemory!.records = () => records;
+            assembly.recordGap.mockImplementation(async () => {
+                records = anchored(
+                    stored(
+                        [event("opening", ["m1", "m2"]), event("later", ["m3", "m4"])],
+                        [{ id: "key", title: "Find the key", who: [], state: "open", openedBy: "opening" }],
+                    ),
+                    fiveMessages,
+                );
+                return 1;
+            });
+            const { report } = await assembly.run();
+            expect(report.memory).toMatchObject({ quietThreads: [{ id: "key", turns: 1 }], quietTotal: 1 });
+        });
+
         it("sends summaries for events outside the raw window and reports them as included timeline items with events closed", async () => {
             const messages: Entry[] = [
                 { chatId: "a1", role: "char", data: "The gate opens for Ada." },

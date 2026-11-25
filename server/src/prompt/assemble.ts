@@ -87,6 +87,7 @@ import {
 } from "./memory/hypav3.ts";
 import { MEMORY_TASK_LIMITS } from "./memory/memoryTasks.ts";
 import { itemTag } from "./memory/structured/card.ts";
+import { quietThreads } from "./memory/structured/quietThreads.ts";
 import { automaticRerecords } from "./memory/structured/reconcile.ts";
 import {
     type MemoryRecords,
@@ -756,6 +757,13 @@ async function structuredMemoryStep(
         manifest: sendManifest(selected, {
             confirmedThrough: through,
             writer: writerState(notice, records.runs, through, recorded.messages, records.events),
+            quiet: quietThreads(
+                records.events,
+                records.threads,
+                entries,
+                recorded.messages,
+                normalizeStructuredMemorySettings(settings.structured).threadReminderTurns,
+            ),
             ...(gap !== undefined ? { gap } : {}),
             ...(handsOff ? { writerStage: notice?.reason ?? (memoryTask?.due ? "due" : "notDue") } : {}),
         }),
@@ -3224,7 +3232,8 @@ function memoryManifestFields(
     items: readonly MemoryManifestItem[],
     lateGapTokens: number,
 ): Partial<NonNullable<ContextReport["memory"]>> {
-    const { excluded, excludedTotal, lanes, gapTokens, writer, stages, writerStage } = manifest;
+    const { excluded, excludedTotal, quietThreads, quietTotal, lanes, gapTokens, writer, stages, writerStage } =
+        manifest;
     const found = items.filter(({ verified }) => verified).length;
     const card =
         items.length === 0 ? "empty" : found === items.length ? "verified" : found > 0 ? "partial" : "notVerified";
@@ -3232,6 +3241,8 @@ function memoryManifestFields(
         items,
         excluded,
         excludedTotal,
+        ...(quietThreads !== undefined ? { quietThreads } : {}),
+        ...(quietTotal !== undefined ? { quietTotal } : {}),
         lanes,
         gapTokens: gapTokens + lateGapTokens,
         ...(manifest.confirmedThrough !== undefined ? { confirmedThrough: manifest.confirmedThrough } : {}),
