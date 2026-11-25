@@ -45,7 +45,6 @@ Read each module's header or component contract, then read the named export's co
   `only="unsupported"`.
 - `src/lib/Others/StructuredMemory/TimelineTab.svelte`: event Read and Manage views, Read's text search, the check
   notice, and repairs; `reconciled`, `readStory`, `reveal`, `sendRepair`, `rerecord`.
-- `src/lib/Others/StructuredMemory/ThreadsTab.svelte`: thread view and state editor; `read`, `setState`.
 - `src/lib/Others/StructuredMemory/LogTab.svelte`: run viewer; `readRound`, `exportLog`.
 - `src/lib/Others/StructuredMemory/MemoryEventFacts.svelte`: an event's state changes, knowledge, relationship shifts,
   and thread changes, shared by Log and Timeline; `Props`.
@@ -98,8 +97,9 @@ malformed, or deleted ids fall back to the Settings default through `chatHypaV3P
 After scripts and `editRequest`, `takeItemTags` notes the entries holding each `itemTag` and strips the tags before the
 final recheck, which drops entries that no longer fit without reselection. An item is verified while a holder survives,
 else coverage is unknown; a preview's `memoryBlock` indexes the holders. `reportedMemoryExclusions` caps the report,
-while `excludedTotal` counts all rows. `sendManifest` and `writerState` supply item and stage summaries; `due` is a
-hand-off request, not a queued task.
+while `excludedTotal` counts all rows. Threads on hold are excluded as `on-hold`. `sendManifest` carries `quietThreads`
+and `quietTotal` when due, plus the item and stage summaries and the result of `writerState`. `due` requests the
+hand-off without queuing a task.
 
 The flow lane shows a contiguous recent timeline outside the raw window, then older titles. A zero flow target keeps the
 title-only form. A full event appears once across flow and events. `spendLanes` owns admission, key-line fallback,
@@ -214,6 +214,8 @@ out-of-date rule, applied only when the coverage, story, and chapters reads name
 and "Make again" run the `memoryChapters` command through `pressMemoryChapters` (`memoryRecordPress.ts`): a batch reads
 `/chapters/cost` first and asks before two or more requests, a remake sends at once. Manage shows no chapters.
 
+See [Threads](threads.md) for panel targets, quiet-thread reports, composer reminders, and review.
+
 ### The Evidence missing tab
 
 The panel lists this tab only while contents' health counts flagged sections or it is selected, so resolving the last
@@ -231,12 +233,12 @@ when a section is flagged.
 
 ### Panel edits
 
-Pages and Threads serialize revision-bound [edits](records.md#the-edit-route) per tab; their contracts own optimistic
-copies and refusal recovery. Timeline rereads after either repair outcome: held messages decide staleness. Keep sends
-held anchors; Re-record marks then presses `memoryRecord` through `memoryRerecordTarget`. Retract captures its chat
-before confirmation for `sendRepair`. `readOnly` disables controls; the server fence decides. Settings writes the chat's
-overrides with `setChatMeta` (`src/ts/storage/chatStore.svelte.ts`) and the owner's writer instructions on the character
-or group record with `updateCharacter` (`src/ts/storage/characterStore.svelte.ts`).
+Pages serializes revision-bound [edits](records.md#the-edit-route), with an optimistic copy and refusal recovery.
+Timeline rereads after either repair outcome: held messages decide staleness. Keep sends held anchors; Re-record marks
+then presses `memoryRecord` through `memoryRerecordTarget`. Retract captures its chat before confirmation for
+`sendRepair`. `readOnly` disables controls; the server fence decides. Settings writes the chat's overrides with
+`setChatMeta` (`src/ts/storage/chatStore.svelte.ts`) and the owner's writer instructions on the character or group
+record with `updateCharacter` (`src/ts/storage/characterStore.svelte.ts`).
 
 In Manage, `sectionRelease` removes the user-corrected mark after confirmation; `sectionAdd` adds a heading and body to
 an eligible page. A [new note](pages.md#a-persons-note) uses the contents revision even when no page is open. An
@@ -319,8 +321,7 @@ meter off; pressing opens the panel. Character and folder badges use `groupHealt
 - `laneSplit` never rewrites the stored `laneTargets` or `laneShares`: each mode ignores the other's, so switching back
   shows the values a person entered before. The targets a send used are on its report's `lanes`. What a send leaves is
   on the reply's `generationInfo`: the report in `context` and the receipt in `memory` ([Receipts](#receipts)).
-- The panel's rows are derived in the tab from the held chat and the routes' answers. Pages and Threads hold a copy of
-  what they show, which an edit's answer or a read replaces.
+- Panel rows derive from the held chat and route answers. In Pages, an edit answer or read replaces the tab's copy.
 
 ## Coupling
 

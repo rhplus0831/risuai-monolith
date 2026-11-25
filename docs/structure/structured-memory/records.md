@@ -233,6 +233,9 @@ if any row was deleted. Chapter writes leave the memory revision unchanged.
   `isStoryDate` in `shared/structuredMemory.ts` define the shared contract.
 - The writer computes event and knowledge grades as the sum of their axes, 0 to 9, omitting `grade` without axes. Pages
   can hold a person's grade without axes; `gradeByUser` marks that choice (`applyPageEdit`).
+- A `MemoryThread` has `id`, `title`, `who`, and `state`, with optional event ids `openedBy` and `closedBy`. The
+  optional `reminder?: "never" | { from: string }` lives in the record JSON and is accepted by `isThread` on restore.
+  See [the edit route](#the-edit-route) for how it changes.
 - A `MemoryChapter` has a resource `id`, a `title` up to `eventTitleChars`, a `synopsis` up to `chapterSynopsisChars`
   (1,200), and a nonempty list of `{ id, mark }` in story order, each with a unique event ID and a string mark.
 - `memoryChapterMark` applies `textHash` to the JSON tuple of title, summary and formatted date. A non-string title or

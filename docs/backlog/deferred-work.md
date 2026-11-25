@@ -246,3 +246,14 @@ Not a plan: the upgrade rounds of 2026-10-30 left these behind on purpose. Versi
 ## Retire /multisend and Group Chats
 
 - Delete dormant group branches while preserving stored group data and the active archive checks. Before the plan, at `549dd2374`, production code had about 138 direct `type === / !== "group"` checks in 58 files (`src` 74, `server` 45, `shared` 19), plus the runner's speaker selection and the `groupTemplate` and `groupOtherBotRole` settings. Roughly fifty test files exercised groups.
+
+## Memory Thread Reminders
+
+Not planned (the plan's Outside this plan list). Plan: `git show 346d8839c:docs/plan/memory-thread-reminders.md`.
+
+- Add a writer rule to cancel moot threads, rotate older threads into the writer's 40-thread list, and put quiet threads on hold automatically.
+- Let people edit thread titles and delete, add, or merge threads.
+- Preserve a person's state edits and reminder answers when a rebuild replaces their threads.
+- Allow multiple thread edits in one request and offer a way to accept every proposal in a review.
+- Preview review cost and allow review to start through the remote host relay.
+- Surface quiet threads on the sidebar's character and folder badges.

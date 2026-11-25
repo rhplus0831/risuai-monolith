@@ -127,8 +127,9 @@ refusal the memory step recovered from or outlived replaces no later error.
 ### Prompt job execution
 
 - `createGenerationRunner`'s comment in `server/src/jobs/commandRunner.ts` owns dispatch, including the `memoryRecord`,
-  `memoryTest`, [`memoryChapters`](structured-memory/writer.md#the-chapter-call), and `memoryRebuild` exceptions.
-  Button, form and manual command jobs use `runCommand` and end when their handlers finish. Other kinds use
+  `memoryTest`, [`memoryChapters`](structured-memory/writer.md#the-chapter-call),
+  [`memoryThreadReview`](structured-memory/threads.md#review), and `memoryRebuild` exceptions.
+- Button, form and manual command jobs use `runCommand` and end when their handlers finish. Other kinds use
   `runPromptJob`, which delegates one send to `runPromptSend` and emits `done` after it returns. Its comment gives the
   send's order.
 - `AssemblyHost` supplies the job's services to `assemblePrompt`. See [chat pipeline](chat-pipeline.md) for prompt and

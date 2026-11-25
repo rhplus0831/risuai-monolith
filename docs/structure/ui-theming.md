@@ -125,6 +125,8 @@ comments on its exports. An entry names the path, its role, and the identifiers 
   `displacement`, `position`, `loreBudgetWarnOff`. Task wording follows `MemoryTaskStatus.kind`; [memory](memory.md)
   owns outcomes and forecasts. The popover's `loreBudgetWarnOff` toggle also turns the chat's lore budget send stop off
   and on ([chat pipeline](chat-pipeline.md#send)).
+- The [quiet-thread chip](structured-memory/threads.md#chip-and-popover) sits beside the meter and can show when the
+  meter is off.
 - The occupied count and percentage are `input` plus the report's `toolSchemas` and `interceptions`, each also a row of
   its own (`contextUsage.toolSchemas`, and `contextUsage.interceptions`, "Inserted prompts (estimated)") sorted among
   the sections. A rule edited since the last reply shows in the meter only after the next one (`estimateBasis` does not

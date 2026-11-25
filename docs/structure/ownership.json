@@ -326,6 +326,10 @@
     { "match": "src/lib/Others/MonacoEditor.test.ts", "guide": "cbs-rendering" },
     { "match": "shared/tests/notifications.test.ts", "guide": "network-jobs" },
     { "match": "src/lib/ChatScreens/MemoryReceiptLine.svelte*", "guide": "structured-memory" },
+    {
+      "match": "src/lib/ChatScreens/MemoryThreadReminder.svelte{,.test.ts}",
+      "guide": "structured-memory/threads"
+    },
     { "match": "src/lib/Setting/Pages/StructuredMemoryPrompts.test.ts", "guide": "structured-memory" },
     { "match": "src/ts/process/chatMemoryInherit.test.ts", "guide": "structured-memory" },
     { "match": "src/lib/Others/GridCatalog.test.ts", "guide": "characters-modules" },
@@ -340,6 +344,10 @@
     { "match": "src/ts/storage/tests/journal{Eligibility,Recovery}.test.ts", "guide": "draft-recovery" },
     { "match": "src/ts/storage/tests/loreOverridesDraft.fence.test.ts", "guide": "chat-store" },
     { "match": "src/ts/storage/tests/{recordMerge,resourceClient}.test.ts", "guide": "resource-sync" },
+    {
+      "match": "server/src/prompt/memory/structured/{quietThreads,threadReview}{,.test}.ts",
+      "guide": "structured-memory/threads"
+    },
     { "match": "server/src/prompt/memory/structured/**", "guide": "structured-memory" },
     { "match": "shared/structuredMemory.ts", "guide": "structured-memory" },
     { "match": "server/src/{data/memoryStore.ts,routes/structuredMemory.ts}", "guide": "structured-memory" },

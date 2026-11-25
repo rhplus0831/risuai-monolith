@@ -120,6 +120,10 @@ overlaps with different message sets do not affect that count. With zero or seve
 and the staged text stays. An event the swap carries keeps its own text; a fresh rebuild carries neither corrected text
 nor marks, and backfill replaces nothing.
 
+`rebuildSeed` keeps only threads without `openedBy` in `retainedThreads`, including their stored reminder answers. At
+the swap, threads with `openedBy` are replaced by staged records and their reminder answers are lost. A fresh rebuild
+removes every old thread and its answer. See [reminder state](threads.md#state).
+
 No chat or `hypaV3Data` is written. An adopted chat's stored summaries stay until [reset](projection.md#the-reset), and
 the projection stands aside while they remain. The live store's write also preserves an adoption decline.
 

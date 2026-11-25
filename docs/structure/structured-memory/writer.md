@@ -193,10 +193,11 @@ preserves the standing time text and uses the new date only when valid.
 `changeSection` starts evidence afresh for a replaced body, retains it when a disputed join or identical text remains,
 and keeps `disputed` while the body still holds the join. Highlights follow the chat-or-preset rule, with rebuilds using
 `none`; `addLinks` moves each shift destination to the newest end and keeps the newest `pageRefsPerItem` links.
-`promptThreads` gives threads about people on stage priority over older ones. Repeat planning refuses candidate pages
-but still creates a missing scene page and applies the scene rewrite. A new page whose alias equals the title or an
-alias of an existing page of its kind is still created; the run records `aliasCollision` naming both, for the merge
-tool.
+`promptThreads` gives threads about people on stage priority over older ones. It includes `paused` threads within the
+same cap so the writer can recognize, advance, or close them. See
+[thread visibility](threads.md#prompt-visibility-and-quiet-turns). Repeat planning refuses candidate pages but still
+creates a missing scene page and applies the scene rewrite. A new page whose alias equals the title or an alias of an
+existing page of its kind is still created; the run records `aliasCollision` naming both, for the merge tool.
 
 ### The scene page
 

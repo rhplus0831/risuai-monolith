@@ -44,6 +44,8 @@ Checks that a finished plan left to a person, a device, a real provider, or a sc
 - [ ] **Settings Item Spacing**: at phone width (about 360px) the Interaction, Advanced, and Model settings pages read evenly (rows 0.5rem apart, 1rem around a labelled control), and no label wraps onto its control.
 - [ ] **Response Checks (3)**: at phone width (about 360px), the Request Rules settings page: the six minimum-length fields of the Response checks section and their request kind labels fit the page without horizontal scroll.
 - [ ] **Bounded Client Waits**: on a phone with a throttled or interrupted connection, a checkpoint restore and a memory task start each end with their failure message within about a minute and leave their controls usable.
+- [ ] **Memory Thread Reminders**: at phone width, check that the Threads filter, row buttons, and expanded row fit without horizontal scrolling.
+- [ ] **Memory Thread Reminders**: on a phone, open the reminder popover and check that it stays on screen above the composer with the keyboard open and after rotating.
 
 ## iOS Safari and the Home Screen app
 
@@ -148,6 +150,8 @@ Two tabs, two browsers, or a dropped connection:
 - [ ] **Plugin Chat Instances**: Asset Maid 0.9.91, unpatched, with `chatInstances` on and `asset_maid:v1:active-instance` added from its suggestion, on a headless host: a remote send produces its illustrations, on the first reply of a chat and on a later one; so do two sends to two chats at the same time. With that host running, open a normal client that loads the plugin, then send through the host again: the host still generates.
 - [ ] **Plugin Chat Instances**: with the same setup, the prompt a chat instance's replacer returns contains no illustration markup from earlier replies; on the tab that shows the chat, the main instance does not write the illustration blocks a second time; after a chat instance was disposed, Asset Maid's settings entry and buttons still open; on a tab that sent locally through a chat instance, the plugin's retry control on that reply still generates.
 - [ ] **Plugin Chat Instances**: a chat instance waiting between image requests in a hidden iframe is not slowed by timer throttling, on a foreground tab and on the headless host.
+- [ ] **Memory Thread Reminders**: in a long existing chat with quiet threads, check that the first reply after the update lists them and the chip count matches the Threads tab's “Needs a look” count.
+- [ ] **Memory Thread Reminders**: put a thread on hold and use Preview to check that the next prompt omits it and the exclusions list gives the on-hold reason.
 
 ## Real providers and external services
 
@@ -176,6 +180,7 @@ Two tabs, two browsers, or a dropped connection:
 - [ ] **Response Checks (2)**: under Half Streaming with a real model, the token estimate restarts on a regeneration, and Stop during a retry's read keeps what had arrived.
 - [ ] **Response Checks (1)**: with a real model, a translation minimum set too high fails a translation with a message that names the minimum; an emotion minimum set too high makes the emotion step report the failure while the reply stands.
 - [ ] **Tokenizer Worker**: on the real instance, with a model whose family is not tiktoken (a Claude, Gemma, or NovelAI model): open the editor of a character whose description is very long while a reply streams in another chat. The stream keeps moving and the count appears when it is ready.
+- [ ] **Memory Thread Reminders**: with a real memory model, review a chat with threads known to be finished. Check that the proposals are sensible and the reasons use the language of the chat's recordings.
 
 ## The server process, Docker, and a production deployment
 

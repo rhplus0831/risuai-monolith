@@ -20,6 +20,7 @@ embeddings → [memory](../memory.md); the resource store's connection, epoch, a
 | The HypaV3 projection: the view, the seal, the tab's mirror, a plugin read's refresh, the upstream export, the reset    | [projection](projection.md) |
 | Writer cadence, reply and greeting sources, admission, extraction, patches, compaction, gap runs and record now         | [writer](writer.md)         |
 | Prompt lanes and budgets, story-date labels, greeting coverage, receipts, health badges, panel tabs and test runs       | [read](read.md)             |
+| Thread visibility, the Threads tab, quiet-turn reminders, the composer chip, and review proposals                       | [threads](threads.md)       |
 | Lifecycle: reconciliation and repairs, retraction, checkpoints, copies and branches, chat files, adoption               | [lifecycle](lifecycle.md)   |
 | Rebuild, fresh rebuild, and backfill: a run, the plan, staging, the swap, the lock, the cost preview                    | [rebuild](rebuild.md)       |
 | Page tools: trash, merge, split, lorebook export, package import                                                        | [pages](pages.md)           |
