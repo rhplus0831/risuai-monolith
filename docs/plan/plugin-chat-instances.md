@@ -9,7 +9,7 @@ Narrowed by the audit: only jobs the tab creates are bound (A4, A18), the manife
 `clear` and discard events stay as today (A7), host notices can still show (A3). Limitations added: the cold start
 (A1), one readiness mismatch turns chat instances off until a reload (A20), a hook kind only a chat instance registers
 (A21), a grant due for reconfirmation, a wrong key listed for a guard, a tab that prefers a worker. Holds the owner's
-answers of the same day (Owner decisions). Landed: 1 (`5fbb52ad1`), 2 (`a6bb1418c`), 3 (`6ab0a78cb`), 4 (`7718747b6`), 5 (`1e7e9dc60`).
+answers of the same day (Owner decisions). Landed: 1 (`5fbb52ad1`), 2 (`a6bb1418c`), 3 (`6ab0a78cb`), 4 (`7718747b6`), 5 (`1e7e9dc60`), 6 (`fbb5bf473`).
 
 Sources: the [plugin sandbox](../structure/plugin-sandbox.md), [network jobs](../structure/network-jobs.md),
 [server generation](../structure/server-generation.md) and [headless host](../structure/build-test-platforms.md#headless-host)
