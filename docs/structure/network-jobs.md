@@ -193,10 +193,14 @@ The transport below retains this tab's in-memory log.
 - The send guard in `src/ts/process/request/request.ts` reads `channelCallTargets` using the captured
   `PluginCallContext.channelCall`. The callback registry is read when `runHook` runs, not when the job is created
   ([plugins](plugin-sandbox.md)); cancellation and the live lookup govern whether a captured context still applies.
+- The replacer and script-handler cases of `runHook` and `runChatOutputListeners` walk `jobHooks(kind, jobId)`. For a
+  job this page created, `runPinnedServerJob` records a binding when the create answers, so an opted-in plugin's hooks
+  run in that chat's [chat instance](plugin-chat-instances.md#creation-and-binding); the follow's `finally` drops it
+  after the late replay. A job this page took over or resumed has no binding and uses main instances.
 - After a disconnect only undelivered `chatOutput` listeners run late. `replaySkippedListeners` uses the current
-  listeners and captured chat after the terminal revision is held. The late-replay recipient sees the skipped text-hook
-  warning; only the creator sees the warning for delivered listeners whose outcome was missed
-  ([generation channels](server-generation.md#generation-channels)).
+  listeners, the follow's job id for the binding, and the captured chat after the terminal revision is held. The
+  late-replay recipient sees the skipped text-hook warning; only the creator sees the warning for delivered listeners
+  whose outcome was missed ([generation channels](server-generation.md#generation-channels)).
 
 ### Push delivery
 

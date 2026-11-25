@@ -136,18 +136,19 @@ server.
 
 ### Client, content and extensions
 
-| Task                                                                                          | Guide                                                      |
-| --------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| Boot, safe boot, navigation, URL/history, screen stores, flags and hotkeys                    | [app-shell](docs/structure/app-shell.md)                   |
-| Chat/sidebar UI, message editors, progress window, GUI primitives, portals and theme          | [ui-theming](docs/structure/ui-theming.md)                 |
-| Settings navigation, preset pickers, prompt editor, input hook and interception editors, i18n | [settings-i18n](docs/structure/settings-i18n.md)           |
-| Character cards, archived groups, module and persona catalogs, folders and lore editor        | [characters-modules](docs/structure/characters-modules.md) |
-| Asset URLs, thumbnails, asset client, queues and batch codec                                  | [assets](docs/structure/assets.md)                         |
-| globalApi facade, file writers, chat fold, utilities, alerts, toasts and Iris                 | [global-api](docs/structure/global-api.md)                 |
-| Regex, trigger v2, Lua editors, script engines and server command effects                     | [scripts-triggers](docs/structure/scripts-triggers.md)     |
-| Plugin v3 sandbox, host API, hooks, providers, storage, permissions and reload                | [plugin-sandbox](docs/structure/plugin-sandbox.md)         |
-| MCP client registry, internal and remote clients, RisuAccess and tool dispatch                | [mcp](docs/structure/mcp.md)                               |
-| Backups, upstream import/export, Realm hub, creator blocking and settings reports             | [backup-sync-hub](docs/structure/backup-sync-hub.md)       |
+| Task                                                                                          | Guide                                                            |
+| --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Boot, safe boot, navigation, URL/history, screen stores, flags and hotkeys                    | [app-shell](docs/structure/app-shell.md)                         |
+| Chat/sidebar UI, message editors, progress window, GUI primitives, portals and theme          | [ui-theming](docs/structure/ui-theming.md)                       |
+| Settings navigation, preset pickers, prompt editor, input hook and interception editors, i18n | [settings-i18n](docs/structure/settings-i18n.md)                 |
+| Character cards, archived groups, module and persona catalogs, folders and lore editor        | [characters-modules](docs/structure/characters-modules.md)       |
+| Asset URLs, thumbnails, asset client, queues and batch codec                                  | [assets](docs/structure/assets.md)                               |
+| globalApi facade, file writers, chat fold, utilities, alerts, toasts and Iris                 | [global-api](docs/structure/global-api.md)                       |
+| Regex, trigger v2, Lua editors, script engines and server command effects                     | [scripts-triggers](docs/structure/scripts-triggers.md)           |
+| Plugin v3 sandbox, host API, hooks, providers, storage, permissions and reload                | [plugin-sandbox](docs/structure/plugin-sandbox.md)               |
+| Plugin chat instances: per-chat sandboxes, job hook bindings, instance-local storage keys     | [plugin-chat-instances](docs/structure/plugin-chat-instances.md) |
+| MCP client registry, internal and remote clients, RisuAccess and tool dispatch                | [mcp](docs/structure/mcp.md)                                     |
+| Backups, upstream import/export, Realm hub, creator blocking and settings reports             | [backup-sync-hub](docs/structure/backup-sync-hub.md)             |
 
 ### Records, synchronization and jobs
 

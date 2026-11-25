@@ -85,6 +85,16 @@
       "part": "refreshChatProjections"
     },
     {
+      "match": "src/ts/plugins/apiV3/v3.svelte.ts",
+      "guide": "plugin-chat-instances",
+      "shared": true,
+      "part": "chat instances"
+    },
+    {
+      "match": "src/ts/plugins/{jobChatInstances.ts,apiV3/chatInstances.test.ts}",
+      "guide": "plugin-chat-instances"
+    },
+    {
       "match": "server/src/data/upstream/exportDatabase.ts",
       "guide": "backup-sync-hub",
       "shared": true,

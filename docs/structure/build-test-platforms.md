@@ -160,7 +160,9 @@ identified login prompt, once per run. Subsequent starts can reuse the profile's
 The host presses Escape on ordinary app dialogs, dismisses native browser dialogs, and acknowledges a terminal notice
 with its button. A plugin permission prompt therefore denies the call. Use Settings → Plugins in a signed-in browser to
 give the plugin the standing grants its unattended work needs. See the
-[permission list](plugin-sandbox.md#permission-list).
+[permission list](plugin-sandbox.md#permission-list). A plugin's
+[chat instance](plugin-chat-instances.md#what-a-chat-instance-sees) opens no prompt at all: it uses the page's answer or
+the saved grant, else `false`, so the same standing grants serve it.
 
 Failed loads retry with a wait that starts at 5 seconds and doubles up to 300 seconds. A full minute with a live, ready
 page resets it. A page with plugins off gets time for safe boot to settle. See the [reload limits](#limitations).

@@ -145,6 +145,9 @@ Two tabs, two browsers, or a dropped connection:
 - [ ] **Bounded Client Waits**: Cancel during a module upload returns the tab with the cancelled message, and a second import can start once the server's import slot is free.
 - [ ] **Lore Popup Through a Fence**: two tabs on one chat: type in a lore entry's expanded prompt popup in one while the other sends. The popup turns read-only with the text in place; after the reply, close it and the text is saved.
 - [ ] **Lore Popup Through a Fence**: the same, but close the popup while the reply is still generating: the text is shown for copying and the stored prompt is unchanged.
+- [ ] **Plugin Chat Instances**: Asset Maid 0.9.91, unpatched, with `chatInstances` on and `asset_maid:v1:active-instance` added from its suggestion, on a headless host: a remote send produces its illustrations, on the first reply of a chat and on a later one; so do two sends to two chats at the same time. With that host running, open a normal client that loads the plugin, then send through the host again: the host still generates.
+- [ ] **Plugin Chat Instances**: with the same setup, the prompt a chat instance's replacer returns contains no illustration markup from earlier replies; on the tab that shows the chat, the main instance does not write the illustration blocks a second time; after a chat instance was disposed, Asset Maid's settings entry and buttons still open; on a tab that sent locally through a chat instance, the plugin's retry control on that reply still generates.
+- [ ] **Plugin Chat Instances**: a chat instance waiting between image requests in a hidden iframe is not slowed by timer throttling, on a foreground tab and on the headless host.
 
 ## Real providers and external services
 

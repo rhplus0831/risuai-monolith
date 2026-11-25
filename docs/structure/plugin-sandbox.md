@@ -6,6 +6,8 @@
   [plugin author guide](../../plugins.md). The starter is `public/plugin_start.7z`.
 - Change iframe RPC, permissions, storage, UI extensions, providers, or a hook's chat context. The
   [hook entry points](#hook-entry-points) identify which process invokes each callback.
+- For a plugin's per-chat sandboxes, job hook bindings and instance-local storage keys, see
+  [plugin chat instances](plugin-chat-instances.md).
 - For the host's remote command or completion Web Push, see [remote sends](network-jobs.md#remote-send) and
   [completion holds](server-generation.md#completion-holds). For unattended Chrome, see
   [headless host](build-test-platforms.md#headless-host).
@@ -22,14 +24,16 @@ entrypoints.
 - `src/ts/plugins/plugins.svelte.ts`: import and the serialized reload (module header): `importPlugin`, `loadPlugins`,
   `loadPluginsForBoot`, `captureBootGuests`, `reportUnsupportedPlugins`, `loadSignature`, `queueDeferredCheck`,
   `allowedDbKeys`, `handlePluginInstallViaPlugin`.
-- `shared/plugins.ts`: `RisuPlugin`, `PLUGIN_COMPLETION_QUIET_SECONDS`, `pluginCompletionQuietMs`. Only `version: '3.0'`
-  loads; a saved entry of another version stays listed and `src/lib/Setting/Pages/PluginSettings.svelte` (component
-  contract) marks it "Unsupported API".
+- `shared/plugins.ts`: `RisuPlugin`, `PLUGIN_COMPLETION_QUIET_SECONDS`, `pluginCompletionQuietMs`,
+  `pluginInstanceLocalKeys`, `KNOWN_INSTANCE_LOCAL_KEYS`. Only `version: '3.0'` loads; a saved entry of another version
+  stays listed and `src/lib/Setting/Pages/PluginSettings.svelte` (component contract) marks it "Unsupported API".
 - `src/ts/plugins/pluginQuiet.ts`: `waitForPluginsQuiet` ([Activity by plugin](#activity-by-plugin)).
 - `PluginSettings.svelte` captures the plugin name before update confirmation, resolves it afterwards, and passes a
   detached record to `updatePlugin`; a removed plugin cancels the update.
 - `src/ts/plugins/pluginHooks.ts`: the live hook registries (module header): `pluginHooks`, `clearPluginHooks`,
-  `customProviderStore`.
+  `customProviderStore`, and a job's bound walk `jobHooks`.
+- `src/ts/plugins/jobChatInstances.ts`: the seam `src/ts/process/serverCommands.ts` uses to reach the chat instances of
+  `v3.svelte.ts` without an import cycle ([plugin chat instances](plugin-chat-instances.md#files)).
 - `src/ts/plugins/apiV3/pluginContext.ts`: a hook's call context, a stack per loaded instance (module header):
   `PluginCallContext`, `capturePluginContext`, `invokeHook`, `currentContext`, `hasReadOnlyContext`,
   `PluginTargetGoneError`.
@@ -96,7 +100,8 @@ The runners of the hooks that have a chat call each hook through `invokeHook` wi
   success. The inner dispatcher inserts [request interception rules](llm-requests.md#request-interception) before
   model-specific formatting. A plugin's own `runLLMModel` enters that dispatcher directly, skipping the outer replacers.
 - Server jobs: the tab lists its hook names at job creation (`registeredHooks`, `src/ts/network/jobChannel.ts`), and the
-  server calls back by name; the registry is read when the callback runs ([network jobs](network-jobs.md)).
+  server calls back by name; the registry is read when the callback runs ([network jobs](network-jobs.md)), through
+  `jobHooks`, which serves a job its creation bound from the chat's [chat instance](plugin-chat-instances.md#routing).
 - `chatOutput` listeners: a server send's `runChatOutputListeners` (`server/src/prompt/runner.ts`) reaches them through
   the job channel's `chatOutput` callback, with the job's targets.
 - MCP listing and tool callbacks: the job channel passes its targets; `request.ts` passes `pluginContext` through
@@ -116,8 +121,9 @@ instance's ambient context.
 - A remote `plugins` record, patch or conflict reload triggers `onRemoteRecordApplied`. A changed `loadSignature`, a
   permission reset of a running plugin, or an explicit host reload queues `queueDeferredCheck`.
 - `pluginWorkIdle` requires no local send, no job still able to call this tab's hooks, no host hook in progress
-  (including provider consent), and every sandbox idle. `onPluginWorkChange` retries the check. The loader checks again
-  inside the chain before replacing hooks. Work that never settles defers reload ([Limitations](#limitations)).
+  (including provider consent), and every sandbox idle, chat instances included. `onPluginWorkChange` retries the check.
+  The loader checks again inside the chain before replacing hooks. Work that never settles defers reload
+  ([Limitations](#limitations)).
 - The host's `reloadPluginsWhenIdle` forces one load even with the same signature. A local load satisfies requests
   pending at its start. Outcomes are `applied`, `failed` or `pluginsOff`. A host page reload reads
   `bootPluginLoadOutcome`. Both report the loader outcome independently of guest startup.
@@ -175,12 +181,14 @@ instance's ambient context.
   and clamps them; the server keeps them as stored. `upsertPlugin` gives a replacing entry its predecessor's two fields
   and drops supplied ones, so an update, a re-import, or the plugin API's `setDatabase` keeps them and cannot set them.
   They are not in `loadSignature`: a change reloads nothing.
+- `chatInstances` and `instanceLocalKeys` ([plugin chat instances](plugin-chat-instances.md#state)) are carried over by
+  `upsertPlugin` the same way, but are in `loadSignature`, so a change reloads the plugin at its next idle moment.
 - `importPlugin` (import, update, hot reload) keeps the replaced plugin's enabled state and each argument value whose
   name and declared type are unchanged, and loads the plugin only after its scoped save is acknowledged; an unconfirmed
   save is reported and nothing is started.
-- Only `PluginSettings.svelte` writes those two fields: an API `3.0` row has the switch and, while the helper reads it
-  on, the quiet time within `PLUGIN_COMPLETION_QUIET_SECONDS` and a line naming the time limit
-  (`completionWaitMaxSeconds`).
+- Only `PluginSettings.svelte` writes these four fields ([chat instance options](plugin-chat-instances.md#options)). For
+  the completion wait an API `3.0` row has the switch and, while the helper reads it on, the quiet time within
+  `PLUGIN_COMPLETION_QUIET_SECONDS` and a line naming the time limit (`completionWaitMaxSeconds`).
 - Plugin storage:
   - `db.pluginCustomStorage` (`pluginStorage` record): `_ownedPluginStorage` by plugin name, `_pluginStorage` legacy
     read-through until claim-on-write or owner `clear()`; U+0000 names use legacy storage (module header). Shared
@@ -338,6 +346,7 @@ instance's ambient context.
 
 ### Limitations
 
+- Chat instances have [their own limitations](plugin-chat-instances.md#limitations).
 - A character index saved before archiving groups can now name a different character. Re-resolve it by `chaId`.
   Decision: owner, 2026-11-23 ([archived groups](characters-modules.md#archived-groups)).
 - A plugin that writes back an earlier chat list can recreate a permanently deleted or purged chat as active. A chat

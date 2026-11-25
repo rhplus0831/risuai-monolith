@@ -239,7 +239,9 @@ too) is attributed; `stop`'s comment holds the rules and `jobChanged` retry.
   (`replaySkippedListeners`). A delivered listener that disconnected is marked missed; only the creator sees its
   warning.
 - The hooks above are the tab's plugin callbacks; the character's and modules' Lua edit hooks run on the server and
-  never wait for the tab (`runLuaEdit`, `createScriptProcessor`).
+  never wait for the tab (`runLuaEdit`, `createScriptProcessor`). The server knows only callback names: which plugin
+  instance answers on the tab, a main instance or the chat's [chat instance](plugin-chat-instances.md#routing), is the
+  tab's choice.
 
 ### Job chat and barriers
 
