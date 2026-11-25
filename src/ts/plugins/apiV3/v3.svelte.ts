@@ -13,15 +13,21 @@ import {
     clearPluginProviders,
     createPluginHookSets,
     customProviderStore,
+    dropJobHookBindings,
+    ownedHookCount,
     pluginHooks,
     recordHookOwner,
+    setJobHookBindings,
     type ChatOutputListener,
     type EditFunction,
+    type JobHookBinding,
+    type PluginHookKind,
     type PluginHookSets,
     type PluginProviderArgument,
     type PluginProviderOptions,
     type ReplacerFunction,
 } from "../pluginHooks";
+import { provideJobChatInstances, type JobChatInstances } from "../jobChatInstances";
 import { hostCallSignal, SandboxHost, type GuestStartup } from "./factory";
 import { databaseAccessRecorderScript } from "./developMode";
 import {
@@ -120,6 +126,7 @@ import {
     isCharacterGenerating,
     chatsLoaded,
     loadChats,
+    onChatRemoved,
     pinChat,
     pinChats,
     reconcileCharacterChats,
@@ -176,6 +183,7 @@ import { anyLocalSend } from "src/ts/process/localSends";
 import {
     channelCallbacksRunning,
     generationPluginWorkActive,
+    holdGenerationPluginWork,
     onGenerationPluginWork,
 } from "src/ts/network/generationJobs";
 import { captureTransform, serverProcessScript } from "src/ts/parser/transformClient";
@@ -835,14 +843,25 @@ const removePluginChatPanels = (pluginName: string) => {
  * the instance refuses new registrations from the start of its unload callbacks, which run with no
  * await ahead of them. Invalidates pending consent so a replacement script cannot inherit the
  * unloaded instance's answer.
+ *
+ * The plugin's chat instances go with it. Their disposal begins here, ahead of the main instance's
+ * unload callbacks and with no await before either, and has ended before the main sandbox is
+ * terminated.
  */
 const unloadV3Plugin = async (pluginName: string) => {
     forgetPluginPermissions(pluginName);
     permissionResetGenerations.set(pluginName, (permissionResetGenerations.get(pluginName) ?? 0) + 1);
     const index = v3PluginInstances.findIndex((p) => p.name === pluginName);
     const instance = index === -1 ? undefined : v3PluginInstances.splice(index, 1)[0];
-    if (instance) {
-        await runInstanceUnloadCallbacks(instance.record);
+    const chatDisposals = [...liveChatInstances]
+        .filter((chat) => chat.main.name === pluginName)
+        .map((chat) => disposeChatInstance(chat));
+    const cleanup = instance ? runInstanceUnloadCallbacks(instance.record) : undefined;
+    if (chatDisposals.length > 0) {
+        await Promise.all(chatDisposals);
+    }
+    if (cleanup) {
+        await cleanup;
     }
     try {
         instance?.host?.terminate();
@@ -922,25 +941,37 @@ export function pluginGuestsSettled(): Promise<void> {
     return Promise.allSettled(v3PluginInstances.map(({ host }) => host.startup)).then(() => undefined);
 }
 
+const sandboxIdle = ({ host }: { host: SandboxHost }): boolean => host.isIdle?.() ?? true;
+
 /**
  * Whether a remote reload may replace this tab's hooks without interrupting work: no local send
  * (`src/ts/process/localSends.ts`), no job that may still call hooks (`src/ts/network/generationJobs.ts`),
  * no host hook invocation (including a provider awaiting permission), and every sandbox idle
- * (`src/ts/plugins/apiV3/factory.ts:SandboxHost.isIdle`). Work with no end keeps reload waiting.
+ * (`src/ts/plugins/apiV3/factory.ts:SandboxHost.isIdle`), the chat instances' included. Work with no
+ * end keeps reload waiting.
  */
 export function pluginWorkIdle(): boolean {
     return (
         !get(anyLocalSend) &&
         !generationPluginWorkActive() &&
         runningHostHooks === 0 &&
-        v3PluginInstances.every(({ host }) => host.isIdle?.() ?? true)
+        v3PluginInstances.every(sandboxIdle) &&
+        [...liveChatInstances].every(sandboxIdle)
     );
 }
 
-/** Whether the named running plugin has sandbox work or host hooks in flight; false without an instance. */
+/**
+ * Whether the named running plugin has sandbox work, in its main instance or in a chat instance of
+ * its name, or host hooks in flight; false without a loaded main instance.
+ */
 export function pluginBusy(name: string): boolean {
     const instance = getV3PluginInstance(name);
-    return !!instance && (!(instance.host.isIdle?.() ?? true) || (runningHostHooksByName.get(name) ?? 0) > 0);
+    if (!instance) return false;
+    if (!sandboxIdle(instance) || (runningHostHooksByName.get(name) ?? 0) > 0) return true;
+    for (const chat of liveChatInstances) {
+        if (chat.main.name === name && !sandboxIdle(chat)) return true;
+    }
+    return false;
 }
 
 /**
@@ -2411,10 +2442,12 @@ const setArg = (arg: string, value: string | number) => {
 
 // The six helpers below write to the registry of the calling instance (`PluginInstanceRecord.hooks`).
 // A plugin names a script handler without the `edit` prefix (`"input"`, `"output"`, ...), whatever
-// the `ScriptMode` type spells.
+// the `ScriptMode` type spells. Each reports its change (`chatInstancesChanged`): what a main
+// instance and its chat instances have registered decides whether a chat instance is ready.
 const addRisuScriptHandler = (hooks: PluginHookSets, name: ScriptMode, func: EditFunction) => {
     if (hooks["edit" + name]) {
         hooks["edit" + name].add(func);
+        chatInstancesChanged();
     } else {
         throw `script handler named ${name} not found`;
     }
@@ -2423,6 +2456,7 @@ const addRisuScriptHandler = (hooks: PluginHookSets, name: ScriptMode, func: Edi
 const removeRisuScriptHandler = (hooks: PluginHookSets, name: ScriptMode, func: EditFunction) => {
     if (hooks["edit" + name]) {
         hooks["edit" + name].delete(func);
+        chatInstancesChanged();
     } else {
         throw `script handler named ${name} not found`;
     }
@@ -2431,6 +2465,7 @@ const removeRisuScriptHandler = (hooks: PluginHookSets, name: ScriptMode, func: 
 const addRisuReplacer = (hooks: PluginHookSets, name: string, func: ReplacerFunction) => {
     if (hooks["replacer" + name]) {
         hooks["replacer" + name].add(func);
+        chatInstancesChanged();
     } else {
         throw `replacer handler named ${name} not found`;
     }
@@ -2439,6 +2474,7 @@ const addRisuReplacer = (hooks: PluginHookSets, name: string, func: ReplacerFunc
 const removeRisuReplacer = (hooks: PluginHookSets, name: string, func: ReplacerFunction) => {
     if (hooks["replacer" + name]) {
         hooks["replacer" + name].delete(func);
+        chatInstancesChanged();
     } else {
         throw `replacer handler named ${name} not found`;
     }
@@ -2447,6 +2483,7 @@ const removeRisuReplacer = (hooks: PluginHookSets, name: string, func: ReplacerF
 const addRisuChatListener = (hooks: PluginHookSets, mode: string, func: ChatOutputListener) => {
     if (mode === "output") {
         hooks.chatOutput.add(func);
+        chatInstancesChanged();
     } else {
         throw `chat listener mode ${mode} not found`;
     }
@@ -2455,6 +2492,7 @@ const addRisuChatListener = (hooks: PluginHookSets, mode: string, func: ChatOutp
 const removeRisuChatListener = (hooks: PluginHookSets, mode: string, func: ChatOutputListener) => {
     if (mode === "output") {
         hooks.chatOutput.delete(func);
+        chatInstancesChanged();
     } else {
         throw `chat listener mode ${mode} not found`;
     }
@@ -4307,11 +4345,72 @@ export type ChatPluginInstance = {
     readonly start: Promise<GuestStartup>;
 };
 
+/** How long a chat instance may take to become ready (`chatInstanceReady`), and the longest one `ensureChatInstances` waits. */
+export const CHAT_INSTANCE_READY_MS = 15_000;
+/** A chat instance that no job's bindings name and whose sandbox stayed idle this long is disposed. */
+export const CHAT_INSTANCE_IDLE_MS = 5 * 60_000;
+/** How many chat instances of one plugin name `ensureChatInstances` keeps alive, starting ones included. */
+export const CHAT_INSTANCES_PER_PLUGIN = 4;
+
 /** Chat instances by plugin name and chat. `v3PluginInstances` holds main instances only. */
 const chatPluginInstances = new Map<string, ChatPluginInstance>();
 /** The disposal of each instance whose disposal began: such an instance is retiring or gone. */
 const chatInstanceDisposals = new WeakMap<ChatPluginInstance, Promise<void>>();
+/** Every chat instance whose sandbox is not terminated yet: the table's rows and the instances still retiring. */
+const liveChatInstances = new Set<ChatPluginInstance>();
 const chatInstanceKey = (name: string, ref: ChatRef) => JSON.stringify([name, ref.chaId, ref.chatId]);
+
+/** What the host keeps about a chat instance between its start and its disposal. */
+type ChatInstanceLife = {
+    /** How its start ended, once it did. */
+    startup?: GuestStartup;
+    /** The recorded job bindings (`bindChatInstances`) that name it. */
+    bindings: number;
+    /** The `ensureChatInstances` waits still waiting for it. */
+    waiters: number;
+    /** Its place in the order of use: its start, an ensure that asked for it or got it ready, a binding. */
+    usedAt: number;
+    /** Disposes it, as a failure, when the time is up; cancelled as soon as it is ready (`chatInstancesDue`). */
+    readyDeadline?: ReturnType<typeof setTimeout>;
+    /** Disposes it once it stayed unbound and idle for `CHAT_INSTANCE_IDLE_MS`. */
+    idleTimer?: ReturnType<typeof setTimeout>;
+};
+const chatInstanceLives = new WeakMap<ChatPluginInstance, ChatInstanceLife>();
+let chatInstanceUses = 0;
+
+/**
+ * Main instances that get no chat instance again, for any chat: one of theirs failed to start or
+ * was not ready in time. A reload loads a new main instance, which may try again.
+ */
+const chatInstancesRefused = new WeakSet<V3PluginInstance>();
+/** The chat instances whose time to become ready is running (`startReadyDeadline`). */
+const chatInstancesDue = new Set<ChatPluginInstance>();
+/** The waits of `ensureChatInstances`, called whenever a chat instance's readiness or life may have changed. */
+const chatInstanceWatchers = new Set<() => void>();
+/** `loadV3Plugins` calls in flight: while main instances are being replaced, no chat instance is asked for. */
+let pluginLoadsRunning = 0;
+
+/**
+ * Looks at the chat instances again: one that is ready now is in time, and the waits for chat
+ * instances are woken. Called after a script handler, replacer or chat listener was registered or
+ * removed by any instance, when a chat instance's start settled, when one's disposal began, and
+ * when a main instance stopped getting chat instances. Readiness changes at no other moment, so
+ * nothing polls.
+ */
+function chatInstancesChanged() {
+    for (const instance of [...chatInstancesDue]) {
+        if (chatInstanceReady(instance)) endReadyDeadline(instance);
+    }
+    for (const watcher of [...chatInstanceWatchers]) watcher();
+}
+
+function endReadyDeadline(instance: ChatPluginInstance) {
+    chatInstancesDue.delete(instance);
+    const life = chatInstanceLives.get(instance);
+    if (!life) return;
+    clearTimeout(life.readyDeadline);
+    life.readyDeadline = undefined;
+}
 
 /** The plugin's chat instance for `chatRef`: none before a start, and none once its disposal began. */
 export function getChatInstance(name: string, chatRef: ChatRef): ChatPluginInstance | undefined {
@@ -4320,17 +4419,117 @@ export function getChatInstance(name: string, chatRef: ChatRef): ChatPluginInsta
 }
 
 /**
+ * Whether a job may be bound to the instance: its disposal has not begun, it holds its table row,
+ * and its main instance is still the loaded one and still gets chat instances.
+ */
+function chatInstanceAlive(instance: ChatPluginInstance): boolean {
+    return (
+        !chatInstanceDisposals.has(instance) &&
+        chatPluginInstances.get(chatInstanceKey(instance.main.name, instance.chatRef)) === instance &&
+        v3PluginInstances.includes(instance.main) &&
+        !chatInstancesRefused.has(instance.main)
+    );
+}
+
+/**
+ * Whether the instance can stand in for its main instance now: its start ended `ready`, and for
+ * every hook kind its main instance has entries of in `pluginHooks` at this moment, it has
+ * registered the same number. A kind the main instance has no entry of is not compared, and neither
+ * are providers or entries no instance is recorded for. The answer can change either way with every
+ * registration and removal, so it is asked again wherever it matters.
+ */
+export function chatInstanceReady(instance: ChatPluginInstance): boolean {
+    if (chatInstanceDisposals.has(instance) || chatInstanceLives.get(instance)?.startup !== "ready") return false;
+    const owner = instance.main.record.contextOwner;
+    const { hooks } = instance.record;
+    return (Object.keys(hooks) as PluginHookKind[]).every((kind) => {
+        const expected = ownedHookCount(kind, owner);
+        return expected === 0 || hooks[kind].size === expected;
+    });
+}
+
+/**
+ * Starts the idle window of an instance that is unbound and idle now, and cancels a running one
+ * otherwise. Called when the instance's own sandbox may have become idle, when its last binding
+ * was dropped, and when an ensure used it; another instance's work does not reach it. When the
+ * window ends both conditions are checked again: an instance busy at that moment starts a new
+ * window when its work settles.
+ */
+function watchChatInstanceIdle(instance: ChatPluginInstance) {
+    const life = chatInstanceLives.get(instance);
+    if (!life) return;
+    clearTimeout(life.idleTimer);
+    life.idleTimer = undefined;
+    if (chatInstanceDisposals.has(instance) || life.bindings > 0 || !sandboxIdle(instance)) return;
+    life.idleTimer = setTimeout(() => {
+        life.idleTimer = undefined;
+        if (life.bindings === 0 && sandboxIdle(instance)) void disposeChatInstance(instance);
+    }, CHAT_INSTANCE_IDLE_MS);
+}
+
+/**
+ * Gives the instance `CHAT_INSTANCE_READY_MS` to be ready; the first moment it is ends the limit
+ * (`chatInstancesChanged`). The limit belongs to the instance, not to a send waiting for it: an
+ * instance whose only waiter stopped is still ended if it never becomes ready.
+ */
+function startReadyDeadline(instance: ChatPluginInstance, life: ChatInstanceLife) {
+    clearTimeout(life.readyDeadline);
+    chatInstancesDue.add(instance);
+    life.readyDeadline = setTimeout(() => {
+        endReadyDeadline(instance);
+        if (!chatInstanceDisposals.has(instance) && !chatInstanceReady(instance)) failChatInstance(instance);
+    }, CHAT_INSTANCE_READY_MS);
+}
+
+/**
+ * Ends an instance that failed to start or was not ready in time, and stops its main instance from
+ * getting chat instances (`chatInstancesRefused`). That main instance's other chat instances are
+ * disposed too, except those a job's bindings name: they serve that job to its end
+ * (`unbindChatInstances` disposes them then).
+ */
+function failChatInstance(instance: ChatPluginInstance) {
+    const { main } = instance;
+    void disposeChatInstance(instance);
+    if (chatInstancesRefused.has(main)) return;
+    chatInstancesRefused.add(main);
+    console.warn(
+        `[RisuAI Plugin: ${main.name}] A chat instance did not become ready. The plugin's main instance serves every chat until the plugin is reloaded.`,
+    );
+    for (const other of [...liveChatInstances]) {
+        if (other.main === main && chatInstanceLives.get(other)?.bindings === 0) void disposeChatInstance(other);
+    }
+    chatInstancesChanged();
+}
+
+let chatRemovalsWatched = false;
+/** One subscription for every chat instance, made with the first start: a removed chat or character takes its instances along. */
+function watchChatRemovals() {
+    if (chatRemovalsWatched) return;
+    chatRemovalsWatched = true;
+    onChatRemoved(({ chaId, chatId }) => {
+        for (const instance of [...liveChatInstances]) {
+            if (instance.chatRef.chaId === chaId && (chatId === null || instance.chatRef.chatId === chatId)) {
+                void disposeChatInstance(instance);
+            }
+        }
+    });
+}
+
+/**
  * Starts `main`'s chat instance for `chatRef`, or returns the one it has, whose start may still be
  * in flight (`start`). The instance is in the table before its guest runs and before anything
  * yields. Its sandbox stays hidden and allows no modals; the developer prelude is chosen as for a
  * main instance. Whether the chat exists is not checked here: the instance's first call that needs
- * its chat does that.
+ * its chat does that. Job creation asks through `ensureChatInstances`, which also decides whether
+ * `main` gets a chat instance and keeps the count per plugin; this function checks neither.
  *
- * Nothing else follows the instance: `pluginsStarted` and boot wait for main instances only, its
- * sandbox's activity is not reported (`onPluginActivity`), and `pluginWorkIdle` and `pluginBusy` ask
- * main sandboxes only; a hook of it that runs still counts as host hook work under the plugin's
- * name. Unloading its main instance leaves it running: the caller disposes it
- * (`disposeChatInstance`).
+ * From its start the instance:
+ * - reports its sandbox's activity under the plugin's name (`onPluginActivity`) and counts for
+ *   `pluginWorkIdle` and `pluginBusy`; `pluginsStarted` and boot still wait for main instances only;
+ * - has `CHAT_INSTANCE_READY_MS` to become ready (`chatInstanceReady`); one that does not, or whose
+ *   start ended `failed`, is disposed and `main` gets no chat instance again (`failChatInstance`);
+ * - is disposed after `CHAT_INSTANCE_IDLE_MS` without a binding and without sandbox work
+ *   (`watchChatInstanceIdle`), with its chat or character, and with `main` (`unloadV3Plugin`).
  *
  * Throws when `main` is not the loaded instance of its name.
  */
@@ -4371,7 +4570,17 @@ export function startChatInstance(main: V3PluginInstance, chatRef: ChatRef): Cha
         main,
         start,
     };
+    const life: ChatInstanceLife = { bindings: 0, waiters: 0, usedAt: ++chatInstanceUses };
     chatPluginInstances.set(key, instance);
+    chatInstanceLives.set(instance, life);
+    liveChatInstances.add(instance);
+    watchChatRemovals();
+    host.onActivityChanged?.(() => {
+        notifyPluginWork();
+        notifyPluginActivity(identity.name);
+        watchChatInstanceIdle(instance);
+    });
+    startReadyDeadline(instance, life);
     try {
         host.run(iframe, identity.script, {
             ...(settings.ui.enableDevTools ? { guestPrelude: databaseAccessRecorderScript(identity.name) } : {}),
@@ -4381,21 +4590,32 @@ export function startChatInstance(main: V3PluginInstance, chatRef: ChatRef): Cha
     } catch (error) {
         console.error(`[RisuAI Plugin: ${identity.name}] Could not start a chat instance:`, error);
         settleStart("failed");
-        void disposeChatInstance(instance);
+        failChatInstance(instance);
     }
     void start.then((startup) => {
-        if (startup === "failed" || startup === "stopped") return disposeChatInstance(instance);
+        life.startup = startup;
+        if (startup === "failed") {
+            failChatInstance(instance);
+        } else if (startup === "stopped") {
+            // Its sandbox was terminated before the guest reported: by its disposal, which is no failure.
+            void disposeChatInstance(instance);
+        } else {
+            watchChatInstanceIdle(instance);
+        }
+        chatInstancesChanged();
     });
     return instance;
 }
 
 /**
  * Ends one chat instance, once: a later call returns the same disposal. Before returning it marks
- * the instance as retiring and calls its unload callbacks, the first of which fences its later
- * registrations. After their bounded wait (`runInstanceUnloadCallbacks`) it empties the instance's
- * hook sets, terminates its sandbox, removes its iframe, and removes its table row unless another
- * instance took the row meanwhile. The plugin's permission answers, its pending consent and its
- * main instance are left as they are. The returned promise never rejects.
+ * the instance as retiring, cancels its timers, calls its unload callbacks, the first of which
+ * fences its later registrations, and wakes the waits for it. After the callbacks' bounded wait
+ * (`runInstanceUnloadCallbacks`) it empties the instance's hook sets, terminates its sandbox,
+ * removes its iframe, and removes its table row unless another instance took the row meanwhile.
+ * The plugin's permission answers, its pending consent and its main instance are left as they are;
+ * a job bound to the instance is served by its main instance from the moment disposal begins. The
+ * returned promise never rejects.
  */
 export function disposeChatInstance(instance: ChatPluginInstance): Promise<void> {
     const begun = chatInstanceDisposals.get(instance);
@@ -4405,12 +4625,19 @@ export function disposeChatInstance(instance: ChatPluginInstance): Promise<void>
     // Recorded first: an unload callback that comes back here joins this disposal.
     chatInstanceDisposals.set(instance, disposal);
     const { record, host, iframe, main } = instance;
+    endReadyDeadline(instance);
+    const life = chatInstanceLives.get(instance);
+    if (life) {
+        clearTimeout(life.idleTimer);
+        life.idleTimer = undefined;
+    }
     let cleanup: Promise<unknown> = Promise.resolve();
     try {
         cleanup = runInstanceUnloadCallbacks(record);
     } catch (error) {
         console.error(`[RisuAI Plugin: ${main.name}] Error unloading a chat instance:`, error);
     }
+    chatInstancesChanged();
     void cleanup.then(() => {
         try {
             for (const hooks of Object.values(record.hooks)) hooks.clear();
@@ -4423,39 +4650,224 @@ export function disposeChatInstance(instance: ChatPluginInstance): Promise<void>
             const key = chatInstanceKey(main.name, instance.chatRef);
             if (chatPluginInstances.get(key) === instance) chatPluginInstances.delete(key);
         } finally {
+            liveChatInstances.delete(instance);
             disposed();
+            notifyPluginWork();
+            notifyPluginActivity(main.name);
         }
     });
     return disposal;
 }
+
+/** Whether `main` gets chat instances: its entry has the option on with at least one instance-local key, and none of its chat instances failed. */
+function wantsChatInstances(main: V3PluginInstance): boolean {
+    return (
+        main.plugin.chatInstances === true &&
+        !chatInstancesRefused.has(main) &&
+        pluginInstanceLocalKeys(main.plugin).length > 0
+    );
+}
+
+/** Whether `ensureChatInstances` would start or reuse an instance now. Reads only. */
+export function chatInstancesWanted(): boolean {
+    return pluginLoadsRunning === 0 && v3PluginInstances.some(wantsChatInstances);
+}
+
+/** Records a use of the instance: it is the one used last, and its idle window starts again. */
+function useChatInstance(instance: ChatPluginInstance) {
+    const life = chatInstanceLives.get(instance);
+    if (!life) return;
+    life.usedAt = ++chatInstanceUses;
+    watchChatInstanceIdle(instance);
+}
+
+/**
+ * Makes room for one more chat instance of the plugin. With `CHAT_INSTANCES_PER_PLUGIN` alive, the
+ * one used longest ago among those no binding names, no ensure waits for and whose sandbox is idle
+ * is disposed; false when there is none. A retiring instance does not count from the moment its
+ * disposal begins, and the caller starts its instance before anything yields, so two callers cannot
+ * take the same place.
+ */
+function takeChatInstancePlace(name: string): boolean {
+    const alive = [...liveChatInstances].filter(
+        (instance) => instance.main.name === name && !chatInstanceDisposals.has(instance),
+    );
+    if (alive.length < CHAT_INSTANCES_PER_PLUGIN) return true;
+    let oldest: ChatPluginInstance | undefined;
+    let oldestUse = Infinity;
+    for (const instance of alive) {
+        const life = chatInstanceLives.get(instance)!;
+        if (life.bindings === 0 && life.waiters === 0 && sandboxIdle(instance) && life.usedAt < oldestUse) {
+            oldest = instance;
+            oldestUse = life.usedAt;
+        }
+    }
+    if (!oldest) return false;
+    void disposeChatInstance(oldest);
+    return true;
+}
+
+/** The chat instances `ensureChatInstances` asked for, and what a job creation does with them. */
+export type EnsuredChatInstances = JobChatInstances & {
+    /** One per plugin that got an instance for the chat; ready or not, and possibly disposed since. */
+    readonly instances: readonly ChatPluginInstance[];
+};
+
+/**
+ * The chat instances a job this tab is about to create for `chatRef` runs its hooks in: for each
+ * loaded main instance that gets chat instances (`wantsChatInstances`), the chat's instance,
+ * started here when there is none. Everything is decided and started before this returns.
+ *
+ * - Nothing is asked for while plugins are being loaded or when `signal` is already aborted.
+ * - A new instance needs a place among the plugin's `CHAT_INSTANCES_PER_PLUGIN`
+ *   (`takeChatInstancePlace`); without one the plugin has no instance for this chat and its main
+ *   instance serves the job.
+ * - `wait` is present when an instance is not ready yet (`chatInstanceReady`, asked again for an
+ *   instance that was ready before). It settles when each such instance is ready or can no longer
+ *   be bound, after `CHAT_INSTANCE_READY_MS` at the latest, or when `signal` aborts. An abort ends
+ *   only this wait: the instances and their own time limit go on for other callers.
+ * - `bind(jobId)` is `bindChatInstances` with these instances.
+ */
+export function ensureChatInstances(chatRef: ChatRef, signal?: AbortSignal): EnsuredChatInstances {
+    const instances: ChatPluginInstance[] = [];
+    const ensured = (wait?: Promise<void>): EnsuredChatInstances => ({
+        instances,
+        ...(wait ? { wait } : {}),
+        bind: (jobId) => bindChatInstances(jobId, instances),
+    });
+    if (pluginLoadsRunning > 0 || signal?.aborted) return ensured();
+    for (const main of [...v3PluginInstances]) {
+        if (!wantsChatInstances(main)) continue;
+        const existing = getChatInstance(main.name, chatRef);
+        if (existing?.main === main) {
+            const life = chatInstanceLives.get(existing)!;
+            // Ready once is not ready now: an instance that fell behind gets a new limit.
+            if (life.readyDeadline === undefined && !chatInstanceReady(existing)) startReadyDeadline(existing, life);
+            useChatInstance(existing);
+            instances.push(existing);
+        } else if (takeChatInstancePlace(main.name)) {
+            instances.push(startChatInstance(main, chatRef));
+        }
+    }
+    const pending = instances.filter((instance) => !chatInstanceReady(instance));
+    if (pending.length === 0) return ensured();
+    const wait = new Promise<void>((resolve) => {
+        for (const instance of pending) chatInstanceLives.get(instance)!.waiters++;
+        let finished = false;
+        const finish = () => {
+            if (finished) return;
+            finished = true;
+            chatInstanceWatchers.delete(check);
+            clearTimeout(limit);
+            signal?.removeEventListener("abort", finish);
+            for (const instance of pending) {
+                chatInstanceLives.get(instance)!.waiters--;
+                if (chatInstanceAlive(instance) && chatInstanceReady(instance)) useChatInstance(instance);
+            }
+            resolve();
+        };
+        const check = () => {
+            if (pending.every((instance) => !chatInstanceAlive(instance) || chatInstanceReady(instance))) finish();
+        };
+        const limit = setTimeout(finish, CHAT_INSTANCE_READY_MS);
+        chatInstanceWatchers.add(check);
+        signal?.addEventListener("abort", finish, { once: true });
+    });
+    return ensured(wait);
+}
+
+/** Per bound job: the instances its bindings name, and the release of the plugin work held for them. */
+const jobChatBindings = new Map<string, { instances: ChatPluginInstance[]; releaseWork: () => void }>();
+
+/**
+ * Makes the job's callbacks run in `instances` instead of their main instances
+ * (`pluginHooks.ts:jobHooks`), for those that are alive and ready at this call. Returns whether it
+ * recorded anything: not when none qualifies, and not for a job that already has bindings.
+ *
+ * Until `unbindChatInstances(jobId)` a bound instance is not disposed for idleness or to make room,
+ * and plugin work is held (`holdGenerationPluginWork`), so a deferred reload waits for the job's
+ * last callback even where the job itself no longer counts as generation work. The bindings do not
+ * make `pluginBusy` true. A bound instance disposed for another reason hands the job back to its
+ * main instance.
+ */
+export function bindChatInstances(jobId: string, instances: readonly ChatPluginInstance[]): boolean {
+    if (jobChatBindings.has(jobId)) return false;
+    const bound = instances.filter((instance) => chatInstanceAlive(instance) && chatInstanceReady(instance));
+    if (bound.length === 0) return false;
+    const bindings = new Map<object, JobHookBinding>();
+    for (const instance of bound) {
+        bindings.set(instance.main.record.contextOwner, {
+            hooks: instance.record.hooks,
+            alive: () => !chatInstanceDisposals.has(instance),
+        });
+        chatInstanceLives.get(instance)!.bindings++;
+        // Also cancels its idle window.
+        useChatInstance(instance);
+    }
+    setJobHookBindings(jobId, bindings);
+    jobChatBindings.set(jobId, { instances: bound, releaseWork: holdGenerationPluginWork() });
+    return true;
+}
+
+/**
+ * Ends the job's bindings, once; nothing for a job that has none. Each instance the job was its
+ * last binding of starts its idle window, or is disposed when its main instance gets no chat
+ * instance any more. The held plugin work is released last.
+ */
+export function unbindChatInstances(jobId: string) {
+    const entry = jobChatBindings.get(jobId);
+    if (!entry) return;
+    jobChatBindings.delete(jobId);
+    dropJobHookBindings(jobId);
+    for (const instance of entry.instances) {
+        const life = chatInstanceLives.get(instance)!;
+        life.bindings--;
+        if (life.bindings > 0 || chatInstanceDisposals.has(instance)) continue;
+        if (chatInstancesRefused.has(instance.main)) {
+            void disposeChatInstance(instance);
+        } else {
+            watchChatInstanceIdle(instance);
+        }
+    }
+    entry.releaseWork();
+}
+
+provideJobChatInstances({ wanted: chatInstancesWanted, ensure: ensureChatInstances, release: unbindChatInstances });
 
 /**
  * Replaces a snapshot of the loaded instances, waiting for unload cleanup and termination first.
  * Resets providers and model metadata again in place as a backstop after fenced unload, then
  * removes tracked DOM listeners from their original targets before starting replacements.
  * `src/ts/plugins/plugins.svelte.ts` serializes callers and passes only enabled API `3.0` entries.
+ * Chat instances end with the main instances unloaded here and are not started again: until this
+ * returns `ensureChatInstances` asks for none, and afterwards the next job creation does.
  */
 export async function loadV3Plugins(plugins: RisuPlugin[]) {
-    await Promise.all(
-        [...v3PluginInstances].map(async (instance) => {
-            await unloadV3Plugin(instance.name);
-        }),
-    );
+    pluginLoadsRunning++;
+    try {
+        await Promise.all(
+            [...v3PluginInstances].map(async (instance) => {
+                await unloadV3Plugin(instance.name);
+            }),
+        );
 
-    // Keep the final reset as a backstop; unloading instances refuse all new registrations.
-    clearPluginProviders();
-    customV3ProviderMetaStore.length = 0;
+        // Keep the final reset as a backstop; unloading instances refuse all new registrations.
+        clearPluginProviders();
+        customV3ProviderMetaStore.length = 0;
 
-    for (const registration of pluginEventListeners) {
-        const entry = registration.deref();
-        if (!entry) continue;
-        entry.eventTarget.removeEventListener(entry.type, entry.listener, entry.options);
-        pluginEventIds.get(entry.eventTarget)?.clear();
+        for (const registration of pluginEventListeners) {
+            const entry = registration.deref();
+            if (!entry) continue;
+            entry.eventTarget.removeEventListener(entry.type, entry.listener, entry.options);
+            pluginEventIds.get(entry.eventTarget)?.clear();
+        }
+        pluginEventListeners.length = 0;
+
+        const loadPromises = plugins.map((plugin) => executePluginV3(plugin));
+        await Promise.all(loadPromises);
+    } finally {
+        pluginLoadsRunning--;
     }
-    pluginEventListeners.length = 0;
-
-    const loadPromises = plugins.map((plugin) => executePluginV3(plugin));
-    await Promise.all(loadPromises);
 }
 
 /**

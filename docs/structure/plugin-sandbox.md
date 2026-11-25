@@ -124,8 +124,9 @@ instance's ambient context.
 
 ### Activity by plugin
 
-- `pluginBusy(name)` checks the running instance's sandbox and host hooks. `onPluginActivity` reports the name when
-  sandbox work or a host hook settles, and on unload. `pluginWorkIdle` separately covers the whole tab.
+- `pluginBusy(name)` checks the sandboxes of the running instance and of its chat instances, and host hooks.
+  `onPluginActivity` reports the name when sandbox work or a host hook settles, and on unload. `pluginWorkIdle`
+  separately covers the whole tab.
 - At remote-send admission, `src/ts/network/remoteHost.ts` captures only enabled API 3.0 entries with a loaded instance
   and a configured quiet period. With notifications enabled, that set can hold the send's completion Web Push.
   `waitForPluginsQuiet` starts each target's clock at wait entry and restarts it on that plugin's reports. Its outcomes

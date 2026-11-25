@@ -863,19 +863,71 @@ describe("notices and questions", () => {
 });
 
 describe("callbacks", () => {
-    it("answers an edit callback with the hook bound to its job", async () => {
+    it("routes replacers, edits and output listeners by job, including the late replay while its chat instance lives", async () => {
         const { createPluginHookSets, recordHookOwner, setJobHookBindings } = await import("../plugins/pluginHooks");
         const owner = {};
-        const main = (text: string) => text + " main";
-        recordHookOwner(main, owner);
-        hooks.editoutput.add(main);
-        const bound = createPluginHookSets();
-        bound.editoutput.add((text) => text + " bound");
-        setJobHookBindings("J", new Map([[owner, { hooks: bound, alive: () => true }]]));
-
-        send(callback("edit", "editoutput", { text: "reply" }));
-        await pump();
-        expect(tx.answers).toEqual([{ type: "answer", id: "edit", outcome: "answered", value: "reply bound" }]);
+        const visited: string[] = [];
+        let firstAlive = true;
+        for (const name of ["main", "first", "second"]) {
+            const registry = name === "main" ? hooks : createPluginHookSets();
+            registry.replacerbeforeRequest.add((messages) => {
+                visited.push(name + " replacer");
+                return [...messages, { role: "user", content: name }];
+            });
+            registry.editoutput.add((text) => {
+                visited.push(name + " edit");
+                return text + " " + name;
+            });
+            registry.chatOutput.add(({ chat }) => {
+                visited.push(name + " output " + chat.id);
+            });
+            if (name === "main") {
+                for (const hook of [...registry.editoutput, ...registry.replacerbeforeRequest, ...registry.chatOutput])
+                    recordHookOwner(hook, owner);
+            } else {
+                setJobHookBindings(
+                    name,
+                    new Map([[owner, { hooks: registry, alive: () => name !== "first" || firstAlive }]]),
+                );
+            }
+        }
+        deps.chats.c.chats.push({ id: "other", message: [{ chatId: "m1" }] });
+        const output = { name: "chatOutput", payload: { messageId: "m1", speakerId: "c" } } as const;
+        for (const [jobId, chatId, expected] of [
+            ["second", "other", "second"],
+            ["first", "k", "first"],
+            ["unbound", "k", "main"],
+        ]) {
+            const extra = { jobId, targets: { ...targets, chatRef: { chaId: "c", chatId } } };
+            const before = visited.length;
+            send(callback(jobId + "-replace", "replacerbeforeRequest", { messages: [], model: "gpt" }, extra), jobId);
+            await pump();
+            send(callback(jobId + "-edit", "editoutput", { text: "reply" }, extra), jobId);
+            await pump();
+            send(callback(jobId + "-output", output.name, output.payload, extra), jobId);
+            await pump();
+            expect(tx.answers.slice(-3)).toEqual([
+                {
+                    type: "answer",
+                    id: jobId + "-replace",
+                    outcome: "answered",
+                    value: [{ role: "user", content: expected }],
+                },
+                { type: "answer", id: jobId + "-edit", outcome: "answered", value: "reply " + expected },
+                { type: "answer", id: jobId + "-output", outcome: "answered", value: true },
+            ]);
+            expect(visited.slice(before)).toEqual([
+                expected + " replacer",
+                expected + " edit",
+                expected + " output " + chatId,
+            ]);
+        }
+        const terminal = { type: "done" as const, epoch: EPOCH, revision: null, skipped: [output] };
+        visited.length = 0;
+        await channel.replaySkippedListeners(targets.chatRef, terminal, "first");
+        firstAlive = false;
+        await channel.replaySkippedListeners(targets.chatRef, terminal, "first");
+        expect(visited).toEqual(["first output k", "main output k"]);
     });
 
     it("runs the hook set in order under the job's targets and the callback as the call context, behind the barrier, flushes its writes in a scope, and answers the JSON result", async () => {

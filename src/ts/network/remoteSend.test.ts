@@ -8,6 +8,7 @@ import {
     type SendReport,
 } from "../../../shared/remoteCommands.ts";
 import type { ServerSendArg, ServerSendResult } from "../process/serverGeneration";
+import { installJobChatInstanceSource } from "../process/tests/jobChatInstanceSource";
 import { loreBudgetStopFixture } from "../process/tests/loreBudgetStopFixture";
 import { FakeSocket } from "./tests/eventSocket";
 
@@ -235,6 +236,7 @@ afterEach(async () => {
 });
 
 it("saves and refreshes the pinned chat before posting an eligible send with its original ids and input", async () => {
+    const instances = await installJobChatInstanceSource();
     const flush = deferred<Awaited<ReturnType<Flush>>>();
     const refresh = deferred<boolean>();
     stubs.flush.mockReturnValueOnce(flush.promise);
@@ -272,6 +274,7 @@ it("saves and refreshes the pinned chat before posting an eligible send with its
     statusAnswer = () => Response.json(state("done", success));
     frame("done");
     await ended(sending, true, endSuccess);
+    expect(instances.ensure).not.toHaveBeenCalled();
     expect(stubs.local).not.toHaveBeenCalled();
     expect(stubs.unpin).toHaveBeenCalledTimes(1);
 });

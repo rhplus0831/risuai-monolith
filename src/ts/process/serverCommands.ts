@@ -43,6 +43,12 @@ import {
 } from "../network/generationJobs";
 import { compareRevision } from "../../../shared/resources.ts";
 import { replaySkippedListeners } from "../network/jobChannel";
+import {
+    ensureJobChatInstances,
+    jobChatInstancesWanted,
+    releaseJobChatInstances,
+    type JobChatInstances,
+} from "../plugins/jobChatInstances";
 
 /**
  * The tab's server command jobs (`runServerButton`, `runServerManualTrigger`, returning
@@ -507,7 +513,7 @@ function followLifecycle(
                 current = await recoverJobChat(target, jobId, typeof result === "string" ? result : "outcome");
             }
             if (lateListeners !== null && current && holdsEnd()) {
-                await replaySkippedListeners(target as ChatRef, lateListeners).catch((error) =>
+                await replaySkippedListeners(target as ChatRef, lateListeners, jobId).catch((error) =>
                     console.error("[Generation]", error),
                 );
             }
@@ -515,6 +521,9 @@ function followLifecycle(
         } finally {
             lifecycle.active?.close();
             setFollowRole(lifecycle, jobId, null);
+            // The job's last callback, the late replay included, has run: its hooks leave the chat
+            // instances its creation bound them to. Nothing for a job this page never bound.
+            releaseJobChatInstances(jobId);
             lifecycle.pluginHold?.();
             setHandoffWork(jobId, null);
             replayHolds.get(jobId)?.();
@@ -1285,8 +1294,24 @@ async function runPinnedServerJob(
     options.signal?.addEventListener("abort", cancelPrevious, { once: true });
     if (options.signal?.aborted) cancelPrevious();
     let prepared: Awaited<ReturnType<typeof prepareServerJob>>;
+    let chatInstances: JobChatInstances | undefined;
     try {
-        prepared = await prepareServerJob(ref, request, options);
+        let prepareOptions = options;
+        // The chat's plugin chat instances are asked for, and waited for, before the preflight.
+        // With none wanted (the usual case) nothing is read and nothing is awaited here. An
+        // incomplete binding asks for none either: the preflight refuses and reports it.
+        if (!options.signal?.aborted && jobChatInstancesWanted()) {
+            const binding = chatBinding(ref);
+            if (binding?.ok) {
+                // The preflight takes the binding's ids before its first await; a wait for the
+                // instances must not move that moment, so the ids are taken here.
+                prepareOptions = { ...options, identity: options.identity ?? chatContextIds(binding.ids) };
+                chatInstances = ensureJobChatInstances(ref, options.signal);
+                // Ended by Stop too, which the preflight then meets as an aborted signal.
+                if (chatInstances.wait) await chatInstances.wait;
+            }
+        }
+        prepared = await prepareServerJob(ref, request, prepareOptions);
     } finally {
         options.signal?.removeEventListener("abort", cancelPrevious);
     }
@@ -1296,6 +1321,8 @@ async function runPinnedServerJob(
     let initialStatus: GenerationStatus | undefined;
     let outcome: "started" | "replayed" | "followed" = "started";
     let cancelled = false;
+    // Whether the job is the one this call's create started, so its hooks may run in the chat instances.
+    let ownCreation = false;
     try {
         const created = previousCancel
             ? await previousCancel
@@ -1314,6 +1341,18 @@ async function runPinnedServerJob(
               );
         if (created.outcome === "cancelled") return refused;
         jobId = created.jobId;
+        // A new job, or the owned running job found again when this create's own first answer was
+        // lost: with a request that was not uncertain before, nothing else replays as that. An
+        // earlier job, another tab's, a cancelled one and a busy job that is followed are not this
+        // call's creation. Neither, by this test, is a job found again after an earlier uncertain
+        // attempt that never reached the server: it keeps its main instances.
+        ownCreation =
+            created.outcome === "created" ||
+            (!previousCancel &&
+                request.requestUncertain !== true &&
+                created.owned &&
+                created.status?.state === "running" &&
+                created.cancelled !== true);
         if (created.outcome === "replayed") {
             outcome = "replayed";
             cancelled = created.cancelled === true;
@@ -1419,16 +1458,21 @@ async function runPinnedServerJob(
     } else {
         options.signal?.addEventListener("abort", onAbort, { once: true });
     }
+    // The follow's end releases the bindings recorded here; without a follow this call does.
+    let bound = false;
+    let followed = false;
     try {
+        // Before the job's first callback can be answered: `onStart` and the follow come after.
+        bound = ownCreation && chatInstances !== undefined && chatInstances.bind(jobId);
         if (outcome === "started" || (outcome === "replayed" && initialStatus?.state === "running" && !cancelled)) {
             try {
                 options.onStart?.();
             } catch (error) {
                 // The job runs anyway: it is still followed to its end, which releases what this tab
                 // holds for it (a plugin reload waits for a job that is never released).
-                void followJobToEnd(jobId, ref, initialStatus).catch((followError) =>
-                    console.error("[Generation]", followError),
-                );
+                const follow = followJobToEnd(jobId, ref, initialStatus);
+                followed = true;
+                void follow.catch((followError) => console.error("[Generation]", followError));
                 throw error;
             }
         }
@@ -1444,6 +1488,7 @@ async function runPinnedServerJob(
             ...(ownFollow ? { reports: options.reports } : {}),
             ...(callerErrorFollow ? { callerErrorCodes: request.callerErrorCodes } : {}),
         });
+        followed = true;
         const terminal = await lifecycle.promise;
         return {
             outcome,
@@ -1455,6 +1500,7 @@ async function runPinnedServerJob(
         };
     } finally {
         options.signal?.removeEventListener("abort", onAbort);
+        if (bound && !followed) releaseJobChatInstances(jobId);
     }
 }
 

@@ -10,30 +10,12 @@ type CapturedApi = Record<string, (...args: any[]) => any>;
 
 const harness = vi.hoisted(() => ({
     db: { characters: [] as any[], plugins: [] as any[], pluginCustomStorage: undefined as any },
-    hosts: [] as { idle: boolean; listener: (() => void) | null }[],
-    captured: { api: null as CapturedApi | null },
     confirm: vi.fn(async () => true),
 }));
 
-vi.mock("./factory", () => ({
-    SandboxHost: class {
-        idle = true;
-        listener: (() => void) | null = null;
-        constructor(apiFactory: CapturedApi) {
-            harness.captured.api = apiFactory;
-            harness.hosts.push(this);
-        }
-        run() {}
-        onActivityChanged(listener: () => void) {
-            this.listener = listener;
-        }
-        isIdle() {
-            return this.idle;
-        }
-        terminate() {
-            this.idle = true;
-        }
-    },
+vi.mock("./factory", async (original) => ({
+    ...(await original<typeof import("./factory")>()),
+    SandboxHost: (await import("./tests/controlledSandbox")).ControlledSandbox,
 }));
 vi.mock("src/ts/storage/database.svelte", () => ({
     getDatabase: () => harness.db,
@@ -64,12 +46,17 @@ vi.mock("./permissionStore", async () =>
 
 import {
     executePluginV3,
+    getV3PluginInstance,
+    startChatInstance,
     loadV3Plugins,
     onPluginActivity,
     onPluginWorkChange,
     pluginBusy,
     pluginWorkIdle,
 } from "./v3.svelte";
+import { guestStartup, sandboxes } from "./tests/controlledSandbox";
+import { pluginsStarted } from "../plugins.svelte";
+import { waitForPluginsQuiet } from "../pluginQuiet";
 import { noteChannelCallbacks } from "src/ts/network/generationJobs";
 import { endJobChannel, handleChannelEvent } from "src/ts/network/jobChannel";
 import { beginLocalSend } from "src/ts/process/localSends";
@@ -110,12 +97,13 @@ const send = (ref: ChatRef) => {
 };
 
 async function makeApi(): Promise<{ api: CapturedApi; plugin: any }> {
-    harness.captured.api = null;
+    const nextSandbox = sandboxes.length;
     const plugin = { name: `idle-test-${++counter}`, script: `script ${counter}`, version: "3.0" };
     harness.db.plugins = [plugin];
     await executePluginV3(plugin as any);
-    expect(harness.captured.api).not.toBeNull();
-    return { api: harness.captured.api!, plugin };
+    const api = sandboxes[nextSandbox]?.api;
+    expect(api).toBeTruthy();
+    return { api, plugin };
 }
 
 const argument = (): PluginProviderArgument => ({
@@ -132,7 +120,7 @@ const argument = (): PluginProviderArgument => ({
 });
 
 beforeEach(() => {
-    harness.hosts.length = 0;
+    sandboxes.length = 0;
     harness.confirm.mockReset().mockResolvedValue(true);
     changed = vi.fn<() => void>();
     unsubscribe = onPluginWorkChange(changed);
@@ -291,7 +279,7 @@ describe("pluginWorkIdle", () => {
 
     it("is false during a send, while a job holds plugin work, or while a sandbox is busy; each notifies", async () => {
         await makeApi();
-        const [host] = harness.hosts;
+        const [host] = sandboxes;
 
         const release = send(chatA);
         expect(pluginWorkIdle()).toBe(false);
@@ -356,10 +344,53 @@ describe("activity by plugin", () => {
         vi.useRealTimers();
     });
 
+    it("reports a sibling chat sandbox as busy while guest startup waits only for main instances", async () => {
+        const { plugin } = await makeApi();
+        const main = getV3PluginInstance(plugin.name)!;
+        startChatInstance(main, chatA);
+        const startup = deferred<"ready">();
+        guestStartup.mockReturnValueOnce(startup.promise);
+        const sibling = startChatInstance(main, chatB);
+        const host = sandboxes.at(-1)!;
+        host.idle = false;
+        const started = vi.fn();
+        const boot = pluginsStarted().then(started);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(started).toHaveBeenCalledOnce();
+        startup.resolve("ready");
+        await Promise.all([boot, sibling.start]);
+        // The script returned, but this sandbox still has a pending call.
+        expect(pluginBusy(plugin.name)).toBe(true);
+        expect(pluginWorkIdle()).toBe(false);
+        host.idle = true;
+        host.listener!();
+        expect(pluginBusy(plugin.name)).toBe(false);
+        expect(pluginWorkIdle()).toBe(true);
+    });
+
+    it("restarts the plugin's quiet period on a chat sandbox activity report", async () => {
+        const { plugin } = await makeApi();
+        const chat = startChatInstance(getV3PluginInstance(plugin.name)!, chatA);
+        await chat.start;
+        const settled = vi.fn();
+        const quiet = waitForPluginsQuiet([{ name: plugin.name, quietMs: 1000 }], {
+            busy: pluginBusy,
+            onActivity: onPluginActivity,
+            capMs: 5000,
+        }).then(settled);
+        await vi.advanceTimersByTimeAsync(900);
+        sandboxes.at(-1)!.listener?.();
+        await vi.advanceTimersByTimeAsync(999);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toHaveBeenCalledExactlyOnceWith("quiet");
+        await quiet;
+    });
+
     it("tracks each plugin's sandbox and overlapping host hooks independently while the total keeps work busy", async () => {
         const a = await makeApi();
         const b = await makeApi();
-        const [hostA, hostB] = harness.hosts;
+        const [hostA, hostB] = sandboxes;
         expect(pluginBusy("not-installed")).toBe(false);
         expect(pluginBusy(a.plugin.name)).toBe(false);
         expect(pluginBusy(b.plugin.name)).toBe(false);
@@ -423,7 +454,7 @@ describe("activity by plugin", () => {
     it("reports the plugin name on every sandbox report, host-hook settlement, and unload", async () => {
         const a = await makeApi();
         const b = await makeApi();
-        const [hostA, hostB] = harness.hosts;
+        const [hostA, hostB] = sandboxes;
         const activity = vi.fn<(name: string) => void>();
         const off = onPluginActivity(activity);
         const gate = deferred<string>();
@@ -504,7 +535,7 @@ describe("plugin read baseline lifetime", () => {
         expect(chatStore.findChat(chatA)!.message[0].data).toBe("user first");
         const oldRead: Chat = await api.getChatFromIndex(0, 0);
         await loadV3Plugins([plugin]);
-        const replacement = harness.captured.api!;
+        const replacement = sandboxes.at(-1)!.api;
         expect(replacement).not.toBe(api);
         chatStore.setMessageText(chatA, "m", "after unload");
         await api.setChatToIndex(0, 0, oldRead);

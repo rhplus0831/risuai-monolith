@@ -95,6 +95,16 @@ export function recordHookOwner(hook: Function, owner: object) {
     hookOwners.set(hook, owner);
 }
 
+/** How many `pluginHooks` entries of `kind` were wrapped by `owner`; an entry with no recorded owner counts for nobody. */
+export function ownedHookCount(kind: PluginHookKind, owner: object): number {
+    const sets: PluginHookSets = pluginHooks;
+    let count = 0;
+    for (const hook of sets[kind]) {
+        if (hookOwners.get(hook) === owner) count++;
+    }
+    return count;
+}
+
 /**
  * The sets that stand in for one instance's `pluginHooks` entries during a job. `alive` answers
  * false once those sets must not be called any more (their sandbox is gone).

@@ -1,5 +1,6 @@
 import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { installJobChatInstanceSource } from "./tests/jobChatInstanceSource";
 import { loreBudgetTerminal } from "./tests/loreBudgetStopFixture";
 import type { SendReport } from "../../../shared/remoteCommands.ts";
 import type { GenerationEvent, GenerationStatus, GenerationTerminalEvent } from "../../../shared/jobs.ts";
@@ -83,7 +84,7 @@ const stubs = vi.hoisted(() => ({
     /** `recordClientEvent`: the follow's diagnostics. */
     record: vi.fn<(input: unknown) => void>(),
     /** `replaySkippedListeners`: the listeners a `done` lists as skipped, run after the chat read. */
-    replay: vi.fn<(ref: unknown, terminal: unknown) => Promise<void>>(),
+    replay: vi.fn<typeof import("../network/jobChannel").replaySkippedListeners>(),
     /** `holdGenerationPluginWork`: the hold a follow takes for listeners it runs late, and its release. */
     hold: vi.fn<() => () => void>(),
     unhold: vi.fn(),
@@ -159,7 +160,7 @@ vi.mock("../alert", async () =>
     }),
 );
 vi.mock("../network/jobChannel", () => ({
-    replaySkippedListeners: (ref: unknown, terminal: unknown) => stubs.replay(ref, terminal),
+    replaySkippedListeners: stubs.replay,
 }));
 vi.mock("../network/generationJobs", async () => {
     const { createGenerationJobsMock, createFollowStub } = await import("../network/tests/generationJobsMock");
@@ -337,7 +338,10 @@ beforeEach(async () => {
     // `preset` (and the model preset of the same id it implies), the personas `selected` and `bound`.
     const { installFlatDatabase } = await import("../storage/tests/installFlatDatabase");
     installFlatDatabase({
-        botPresets: [{ id: "preset", name: "preset" }],
+        botPresets: [
+            { id: "preset", name: "preset" },
+            { id: "other-preset", name: "Other preset" },
+        ],
         personas: [
             { id: "selected", name: "Selected", personaPrompt: "", icon: "", note: "" },
             { id: "bound", name: "Bound", personaPrompt: "", icon: "", note: "" },
@@ -701,11 +705,15 @@ describe("runServerButton", () => {
     const char = { chaId: "c", type: "character" } as never;
 
     it("takes the target and the chat's binding before the flush, saves first, and runs a command job it then follows", async () => {
+        const instances = await installJobChatInstanceSource();
+        instances.wanted.mockReturnValue(false);
         stubs.entry.mockReturnValue({ ...BOUND, bindedPersona: "bound" });
         stubs.create.mockResolvedValue({ outcome: "created", jobId: "j" });
         const run = commands.runServerButton(char, "go", ref);
+        expect(instances.ensure).not.toHaveBeenCalled();
+        expect(stubs.flush).toHaveBeenCalledOnce();
         // The binding was read: a change before the flush ends does not move the job.
-        stubs.entry.mockReturnValue({ ...BOUND });
+        stubs.entry.mockReturnValue({ ...BOUND, promptPresetId: "other-preset", modelPresetId: "other-preset" });
         await whenAttached(1);
         expect(stubs.create).toHaveBeenCalledTimes(1);
         const body = stubs.create.mock.calls[0][0] as {
@@ -1441,6 +1449,7 @@ describe("runServerJob", () => {
 
     it("follows a running replay once and calls onStart once after a lost create answer", async () => {
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        const instances = await installJobChatInstanceSource();
         const transport = await vi.importActual<Transport>("../network/generationJobs");
         const { NO_GENERATION_HOOKS } = await import("../../../shared/jobs.ts");
         const auth = await import("../storage/serverAuth");
@@ -1473,6 +1482,8 @@ describe("runServerJob", () => {
             expect(JSON.parse(String(post.mock.calls[1][1]!.body)).requestId).toBe("send-request");
             expect(follows()).toHaveLength(1);
             expect(onStart).toHaveBeenCalledTimes(1);
+            expect(instances.bind).toHaveBeenCalledExactlyOnceWith("j");
+            expect(instances.jobs.has("j")).toBe(true);
             endWith(follows()[0], done);
             expect(await run).toEqual({ outcome: "replayed", terminal: done, requestUncertain: false });
             expect(follows()).toHaveLength(1);
@@ -2013,6 +2024,117 @@ describe("runServerJob", () => {
     });
 });
 
+describe("chat instance bindings", () => {
+    const char = { chaId: "c", type: "character" } as never;
+    const request = { kind: "send", label: "send", requestId: "request" } as const;
+
+    it("waits before the flush and sends the persona and presets captured before the wait", async () => {
+        const source = await installJobChatInstanceSource();
+        const gate = deferred();
+        source.ensure.mockReturnValue({ wait: gate.promise, bind: source.bind });
+        stubs.entry.mockReturnValue({ ...BOUND, bindedPersona: "bound" });
+        stubs.create.mockResolvedValue({ outcome: "created", jobId: "j" });
+        const run = commands.runServerJob(char, ref, request);
+        await drainContinuations();
+        expect(source.ensure.mock.calls.map(([target]) => target)).toEqual([ref]);
+        expect(stubs.flush).not.toHaveBeenCalled();
+        stubs.entry.mockReturnValue({ ...BOUND, promptPresetId: "other-preset", modelPresetId: "other-preset" });
+        gate.resolve();
+        await whenAttached(1);
+        expect(stubs.flush).toHaveBeenCalledOnce();
+        expect(stubs.create.mock.calls[0][0].context).toMatchObject({
+            personaId: "bound",
+            presetId: "preset",
+            modelPresetId: "preset",
+        });
+        endWith(follows()[0], done);
+        await run;
+    });
+
+    it("stops a waiting send and leaves no binding after either stop or a refused save", async () => {
+        const source = await installJobChatInstanceSource();
+        const stop = new AbortController();
+        source.ensure.mockImplementationOnce((_ref, signal) => ({
+            bind: source.bind,
+            wait: new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true })),
+        }));
+        const stopped = vi.fn();
+        void commands.runServerJob(char, ref, request, { signal: stop.signal }).then(stopped);
+        expect(source.ensure).toHaveBeenCalledOnce();
+        stop.abort();
+        await drainContinuations();
+        expect(stopped).toHaveBeenCalledWith(expect.objectContaining({ outcome: "refused" }));
+        expect(stubs.flush).not.toHaveBeenCalled();
+        stubs.flush.mockResolvedValueOnce({ discarded: ["write"], refused: [] });
+        expect(await commands.runServerJob(char, ref, request)).toMatchObject({ outcome: "refused" });
+        expect(stubs.create).not.toHaveBeenCalled();
+        expect(source.bind).not.toHaveBeenCalled();
+    });
+
+    it("keeps the created job bound across socket replacement until its late listener replay finishes", async () => {
+        const source = await installJobChatInstanceSource();
+        stubs.create.mockResolvedValue({ outcome: "created", jobId: "j" });
+        stubs.read.mockResolvedValue(status);
+        stubs.held.mockReturnValue(`${EPOCH}:1:2`);
+        const replay = deferred();
+        stubs.replay.mockReturnValueOnce(replay.promise);
+        const run = commands.runServerJob(char, ref, request);
+        await whenAttached(1);
+        expect(source.jobs.has("j")).toBe(true);
+        follows()[0].open();
+        follows()[0].resume();
+        await whenAttached(2);
+        expect(source.jobs.has("j")).toBe(true);
+        const terminal = {
+            ...done,
+            revision: `${EPOCH}:1:2`,
+            skipped: [{ name: "chatOutput", payload: { messageId: "reply", speakerId: "c" } }],
+        } satisfies GenerationTerminalEvent;
+        endWith(follows()[1], terminal);
+        await drainContinuations();
+        expect(stubs.replay).toHaveBeenCalledExactlyOnceWith(ref, terminal, "j");
+        expect(source.jobs.has("j")).toBe(true);
+        replay.resolve();
+        await run;
+        expect(source.jobs.has("j")).toBe(false);
+    });
+
+    it("leaves earlier, foreign and cancelled replay jobs unbound", async () => {
+        const source = await installJobChatInstanceSource();
+        const replay = { outcome: "replayed", jobId: "j", owned: true, status } as const;
+        for (const [answer, uncertain] of [
+            [replay, true],
+            [{ ...replay, owned: false }, false],
+            [{ ...replay, cancelled: true }, false],
+        ] as const) {
+            stubs.create.mockResolvedValueOnce(answer);
+            const run = commands.runServerJob(char, ref, { ...request, requestUncertain: uncertain });
+            await drainContinuations();
+            if (answer.owned) endWith(follows().at(-1)!, done);
+            expect((await run).outcome).toBe(answer.owned ? "replayed" : "refused");
+            expect(source.bind).not.toHaveBeenCalled();
+        }
+        expect(source.ensure).toHaveBeenCalledTimes(3);
+    });
+
+    it("follows a resumed job and a worker takeover without binding either", async () => {
+        const source = await installJobChatInstanceSource();
+        stubs.saved.mockReturnValue(["j"]);
+        stubs.read.mockResolvedValue(status);
+        const resume = commands.resumeServerJobs();
+        await whenAttached(1);
+        endWith(follows()[0], done);
+        await resume;
+        const worker = commands.followJobToEnd("taken", ref, undefined, { ticket: "ticket" });
+        await whenAttached(2);
+        follows()[1].onEvent({ type: "handoff", epoch: EPOCH, owner: "self" });
+        endWith(follows()[1], done);
+        await worker;
+        expect(source.ensure).not.toHaveBeenCalled();
+        expect(source.bind).not.toHaveBeenCalled();
+    });
+});
+
 // After a socket closed without the terminal, the follow reads the job's status: the server's kept
 // outcome of a collected job is the end (applied as the socket's terminal would be), a job the server
 // no longer knows is gone, a failed read attaches again. After a lost or gone follow, and after an end
@@ -2049,7 +2171,7 @@ describe("the end read from the job's status, and the chat read after the follow
         await closeLatest();
         expect(await end).toEqual(done);
         // The listeners need the reply: they run after the chat read brought it.
-        expect(stubs.replay).toHaveBeenCalledExactlyOnceWith(ref, done);
+        expect(stubs.replay).toHaveBeenCalledExactlyOnceWith(ref, done, "j");
         expect(stubs.refresh.mock.invocationCallOrder[0]).toBeLessThan(stubs.replay.mock.invocationCallOrder[0]);
         // Plugin work is held from before the terminal's application (no reload empties the
         // registry meanwhile) until the listeners ran.
@@ -2072,7 +2194,7 @@ describe("the end read from the job's status, and the chat read after the follow
         await live;
         expect(stubs.markStale).toHaveBeenCalledWith(ref);
         expect(stubs.refresh).toHaveBeenCalledTimes(1);
-        expect(stubs.replay).toHaveBeenCalledExactlyOnceWith(ref, { ...done, skipped: [listeners] });
+        expect(stubs.replay).toHaveBeenCalledExactlyOnceWith(ref, { ...done, skipped: [listeners] }, "j2");
         expect(stubs.hold.mock.invocationCallOrder[0]).toBeLessThan(stubs.apply.mock.invocationCallOrder.at(-1)!);
         expect(stubs.unhold).toHaveBeenCalledTimes(1);
         expect(stubs.alertToast).not.toHaveBeenCalled();
@@ -3243,7 +3365,7 @@ describe("handoff lifecycles", () => {
                 expect(stubs.alertToast).toHaveBeenCalledExactlyOnceWith(
                     skipped.length ? "hooks skipped: editoutput output callback missed" : "output callback missed",
                 );
-                if (skipped.length) expect(stubs.replay).toHaveBeenCalledExactlyOnceWith(ref, terminal);
+                if (skipped.length) expect(stubs.replay).toHaveBeenCalledExactlyOnceWith(ref, terminal, "missed");
                 else expect(stubs.replay).not.toHaveBeenCalled();
             }
         }
