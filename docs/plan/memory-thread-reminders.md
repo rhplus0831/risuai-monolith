@@ -302,7 +302,7 @@ change of state (D5); the chip counts the threads a report names, 20 at most (D7
 - Read `STRUCTURE.md`, then the guide of each file the slice touches (`pnpm docs:owner <path>`), with
   `pnpm docs:read`.
 - With `threadReminderTurns` at 0 and no thread on hold, a send's prompt and report are what they are today: the
-  existing retrieve, card, window and assemble tests pass with no change to their expectations, except the one case
+  existing retrieve, card, window and assemble tests pass with no change to their expectations, except the two cases
   slice 1 names.
 - Tests use fake timers and held promises; none waits in real time (V3). A new test is shown failing with its guarded
   line broken (V6). After adding a test file, run `pnpm check:tests` (V8).
@@ -313,10 +313,12 @@ change of state (D5); the chip counts the threads a report names, 20 at most (D7
 
 ## Slices
 
-Order: 1 to 8, one after the other (1, 2, 3 and 4 edit `shared/structuredMemory.ts` or the language files; 5, 6 and 7
+Order: 2, 1, then 3 to 8, one after the other (1, 2, 3 and 4 edit `shared/structuredMemory.ts` or the language files; 5, 6 and 7
 edit `ThreadsTab.svelte` or build on it).
 
 ### 1. On hold out of the prompt (_small_)
+
+Depends on 2 (it changes one assertion in a test file slice 2 also edits).
 
 - `server/src/prompt/memory/structured/retrieve.ts` (`threadItems`), `lanes.ts` (the reason union),
   `shared/contextReport.ts` (`CONTEXT_MEMORY_EXCLUSIONS`), `src/lib/Others/StructuredMemory/MemoryManifest.svelte`,
@@ -328,7 +330,9 @@ edit `ThreadsTab.svelte` or build on it).
   `shared/contextReport.test.ts` (a report with the new reason is valid; the cap keeps its rank), `prompts.test.ts`
   (a `paused` thread is in the writer's list), `src/lib/ChatScreens/ContextMeter.svelte.test.ts` (the manifest shows
   the reason's text), `StructuredMemoryPanel.test.ts` (Timeline shows the label for a move to `paused` and the
-  stored code for an unknown one).
+  stored code for an unknown one), `server/src/tests/structuredMemoryRoutes.test.ts` ("preserves user-edited
+  cancelled and paused thread states when their supporting events are retracted" now expects no thread id in the
+  retrieval lane, since the retained thread is `paused`; its two `readThread` assertions stay).
 
 ### 2. The reminder field and its edit (_small_)
 
