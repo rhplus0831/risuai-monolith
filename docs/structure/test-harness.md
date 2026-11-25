@@ -295,7 +295,9 @@ file's own handles as `overrides`. A partial mock over `importOriginal` needs no
 - `src/ts/storage/tests/resourceClientMock.ts` `createResourceClientMock(overrides)`,
   `src/ts/storage/tests/chatStoreMock.ts` `createChatStoreMock(overrides)`, and `src/ts/tests/globalApiMock.ts`
   `createGlobalApiMock(overrides)` cover whole-module replacements. The resource client factory loads the real error
-  classes asynchronously.
+  classes asynchronously, and with them the real `serverAuth` graph. In a file that does not mock `serverAuth` too, the
+  sync module can end up holding the real client, and every save fails as a network error (seen in
+  `src/ts/plugins/apiV3/hostApiChats.test.ts`).
 - Their overrides are `ModuleMockOverrides<Module>` (`src/ts/tests/mockOverrides.ts`); an export only the test drives
   goes beside the factory's result, not into its overrides.
 - `src/ts/network/tests/generationJobsMock.ts` `createGenerationJobsMock(overrides)` covers the job transport (with
@@ -409,6 +411,9 @@ case stays in `triggerRuntime.test.ts` ("ends an endless loop with the limit").
   `src/ts/storage/tests/installFlatDatabase.ts`.
 - `vi.waitFor` and `expect.poll` keep their own real 1 s deadline whatever `testTimeout` is, under fake timers too.
   Await a deferred, or pass an explicit timeout in a slow test.
+- A caller that waits on `flushResources` while the fixture holds unsent work no server answers waits in real time: the
+  flush retries on its backoff until the caller's deadline (30 s in `waitForResourceFlush`). Run that wait on a fake
+  clock with `settleFlush` or `advanceUntil` (`src/ts/storage/tests/flushRetry.ts`).
 - A timed-out test's body keeps running and can break later cases of the file through module-level mocks, so the
   failures after a timeout in one file are not independent findings.
 - happy-dom ignores `<fieldset disabled>`: a handler behind one guards itself, and a test cannot rely on the fieldset to
