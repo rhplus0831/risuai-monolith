@@ -1,11 +1,18 @@
 #!/usr/bin/env node
-// `pnpm test:agent [--force] [--verbose] [--all] [--slow-tests[=<ms>]] [--no-rerun] [--no-lock] [vitest args]`:
+// `pnpm test:agent [--force] [--verbose] [--all] [--whole] [--slow-tests[=<ms>]] [--no-rerun] [--no-lock] [vitest args]`:
 // `pnpm test` for agents.
 //
+// With no Vitest argument the run is the gate, and it leaves out the tests the change cannot reach
+// (`util/agentTestScope.mjs`): when every changed path is under `src/`, the server tests that read no
+// client file, and the reverse for a change under `server/`. Its first line says what was decided and
+// why. `--whole` runs every test, and so does any run on `dev`.
+//
 // Runs `vitest run --tags-filter=!slow` (`--all` drops the tag filter, like `pnpm test:all`) with
-// `util/agentTestReporter.ts` (failures and one summary line only, on stdout; `--slow-tests` adds a
-// warning listing the passed tests slower than <ms>, default 1000) and caches the output under
-// `node_modules/.cache/agent-test/` keyed by the working tree. Everything the run writes to stderr (Node warnings, worker-thread traces from
+// `util/agentTestReporter.ts` (failures and one summary line only, on stdout, and a warning listing the
+// passed tests slower than DEFAULT_SLOW_TESTS_MS; `--slow-tests[=<ms>]` lowers that threshold to <ms>,
+// default 1000) and caches the output under `node_modules/.cache/agent-test/` keyed by the working tree.
+// A passing run that took much longer than the previous passing run with the same arguments (the
+// entry it replaces) ends with a SLOWER warning (`slowerLine`). Everything the run writes to stderr (Node warnings, worker-thread traces from
 // passing tests) is held back: a passing run reports only its line count, a failing run prints the
 // last STDERR_TAIL lines after the report, and `--verbose` prints all of it either way. The key
 // uses the working-tree files and the git-ignored files in the type-check cache's source roots,
@@ -44,7 +51,15 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { changedFiles, fileVersions, loadSpecs, repositoryFiles, selectSpecs, specSummary } from "./agentE2e.mjs";
-import { MAX_RERUN_FILES, RESULTS_FILE_ENV, mergeRerun, planRerun, withoutFilters } from "./agentTestResults.mjs";
+import {
+    DEFAULT_SLOW_TESTS_MS,
+    MAX_RERUN_FILES,
+    RESULTS_FILE_ENV,
+    mergeRerun,
+    planRerun,
+    slowerLine,
+    withoutFilters,
+} from "./agentTestResults.mjs";
 import { E2E_SERVER_PORT, E2E_VITE_PORT } from "./playwright/globalSetup.mjs";
 import { programKey, workingTreeFiles } from "./typeCheckCache.mjs";
 
@@ -67,8 +82,9 @@ const GATE_LOCK_WAIT_MS = 15 * 60_000;
 /** A separate two-minute wait for leftover stack ports; timeout exits 1 naming the busy ports. */
 const E2E_PORTS_WAIT_MS = 2 * 60_000;
 /**
- * How the wrapper hands `--slow-tests` to the reporter (empty: no slow-test list). Its threshold
- * is part of the cache key: a replay keeps the stored durations; `--force` measures again.
+ * How the wrapper hands the slow-test threshold to the reporter (empty: no slow-test list, which is
+ * what a `--no-lock` run gets without `--slow-tests`: `test:overload` inflates every duration). The
+ * threshold is part of the cache key: a replay keeps the stored durations; `--force` measures again.
  */
 const SLOW_TESTS_ENV = "RISU_REPORT_SLOW_TESTS_MS";
 const STDERR_TAIL = 60;
@@ -82,6 +98,7 @@ const force = args.includes("--force");
 const lock = !args.includes("--no-lock");
 const verbose = args.includes("--verbose");
 const all = args.includes("--all");
+const whole = args.includes("--whole");
 const e2e = args.includes("--e2e");
 const toolPackage = e2e ? "@playwright/test" : "vitest";
 /** Rerun policy is part of the cache key, so disabling reruns cannot replay a merged result. */
@@ -102,6 +119,8 @@ for (const arg of args.filter(isSlowTests)) {
     if (!/^\d+$/.test(value)) usage(`--slow-tests=<ms> takes a whole number of milliseconds, got "${value}"`);
     slowTestsMs = Number(value);
 }
+/** The threshold the reporter gets: the default unless one was given, and none for a plain `--no-lock` run. */
+const reportSlowMs = slowTestsMs ?? (lock ? DEFAULT_SLOW_TESTS_MS : undefined);
 
 // The child's command line and the cache key's arguments: the tool's arguments plus the wrapper
 // options that change the output.
@@ -110,7 +129,9 @@ let keyArgs;
 const vitestArgs = [];
 if (e2e) {
     // These flags govern the Vitest reporter and per-file reruns; e2e refuses them with exit 2.
-    if (slowTestsMs !== undefined || !rerun) usage("--slow-tests and --no-rerun are for Vitest runs, not --e2e");
+    if (slowTestsMs !== undefined || !rerun || whole) {
+        usage("--slow-tests, --no-rerun, and --whole are for Vitest runs, not --e2e");
+    }
     const specArgs = e2eSpecArgs();
     const playwrightArgs = args.filter(
         (arg) =>
@@ -128,18 +149,32 @@ if (e2e) {
                 arg !== "--force" &&
                 arg !== "--verbose" &&
                 arg !== "--all" &&
+                arg !== "--whole" &&
                 arg !== "--no-rerun" &&
                 arg !== "--no-lock" &&
                 !isSlowTests(arg),
         ),
     );
+    // The gate is the run with no Vitest argument and no `--all`; only it is narrowed to the changed side.
+    // The module loads TypeScript, so a filtered run and an e2e run do not import it.
+    let scope = { excludes: [], key: [] };
+    if (vitestArgs.length === 0 && !all) {
+        scope = whole
+            ? { ...scope, line: "scope: whole suite (--whole)" }
+            : (await import("./agentTestScope.mjs")).gateScope(root);
+        log(scope.line);
+    } else if (whole) {
+        usage("--whole is for the gate: a run with Vitest arguments or --all is never narrowed");
+    }
     if (!all && !vitestArgs.some((arg) => arg === "--tags-filter" || arg.startsWith("--tags-filter="))) {
         vitestArgs.unshift("--tags-filter=!slow");
     }
-    command = [vitestBin, "run", ...vitestArgs, `--reporter=${reporter}`];
+    // The excluded paths are not in `vitestArgs`: a rerun names its file, and the flaky log stays short.
+    command = [vitestBin, "run", ...vitestArgs, ...scope.excludes, `--reporter=${reporter}`];
     keyArgs = [
         ...vitestArgs,
-        ...(slowTestsMs === undefined ? [] : [`--slow-tests=${slowTestsMs}`]),
+        ...scope.key,
+        ...(reportSlowMs === undefined ? [] : [`--slow-tests=${reportSlowMs}`]),
         rerun ? `--rerun-alone=${MAX_RERUN_FILES}` : "--no-rerun",
     ];
 }
@@ -402,8 +437,10 @@ if (inputs === null) log("cache inputs unavailable, running without the cache");
 const argsHash = createHash("sha256").update(JSON.stringify(keyArgs)).digest("hex").slice(0, 16);
 const entryFile = join(cacheDir, `${argsHash}.json`);
 
+/** The last result for these arguments, whatever tree it ran on: the replay's source and the SLOWER warning's baseline. */
+const previous = inputs === null ? null : readEntry(entryFile);
 /** Cache replays start with `[agent-test] cached result ...` and finish before either lock is acquired. */
-const cached = inputs === null || force ? null : readEntry(entryFile);
+const cached = force ? null : previous;
 if (inputs && cached?.key === inputs.key && typeof cached.exitCode === "number") {
     log(
         `cached result from ${ago(cached.finishedAt)}: cache inputs unchanged (tree ${inputs.tree.slice(0, 7)}). ` +
@@ -455,6 +492,7 @@ async function rerunFailedFiles(full) {
     if (merged.flaky.length > 0) {
         mkdirSync(cacheDir, { recursive: true });
         const at = new Date().toISOString();
+        const tree = inputs?.tree ?? null;
         appendFileSync(
             FLAKY_LOG,
             merged.flaky
@@ -472,9 +510,14 @@ if (e2e) {
     await acquireLock(GATE_LOCK_PORT, GATE_LOCK_WAIT_MS, "whole-suite");
 }
 const startedAt = Date.now();
-const full = await run(command, slowTestsMs === undefined ? "" : String(slowTestsMs));
+const full = await run(command, String(reportSlowMs ?? ""));
 if (full.code === null) interrupted(full.stdout, full.stderr);
-const { code, stdout, stderr } = full.code !== 0 && rerun && !e2e ? await rerunFailedFiles(full) : full;
+const finished = full.code !== 0 && rerun && !e2e ? await rerunFailedFiles(full) : full;
+const { code, stderr } = finished;
+const durationMs = Date.now() - startedAt;
+// Part of the stored output, so a replay shows it too.
+const slower = e2e ? "" : slowerLine(previous, code, durationMs);
+const stdout = slower ? `${finished.stdout}${slower}\n` : finished.stdout;
 process.stdout.write(stdout);
 printStderr(stderr, code);
 if (inputs && cacheInputs()?.key === inputs.key) {
@@ -487,7 +530,7 @@ if (inputs && cacheInputs()?.key === inputs.key) {
                 args: keyArgs,
                 exitCode: code,
                 finishedAt: new Date().toISOString(),
-                durationMs: Date.now() - startedAt,
+                durationMs,
                 stdout,
                 stderr,
             },

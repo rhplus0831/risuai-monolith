@@ -15,6 +15,35 @@ export const RESULTS_FILE_ENV = "RISU_REPORT_RESULTS_FILE";
 /** More failed files than this is taken as a real break, not load, and is not rerun. */
 export const MAX_RERUN_FILES = 5;
 const MAX_FLAKY_LINES = 10;
+/**
+ * The reporter lists the passed tests slower than this unless `--slow-tests=<ms>` names another
+ * threshold. A gated test's own work is far shorter, so one this slow waits on real time or is close
+ * to the 60 s hang guard under the run's load.
+ */
+export const DEFAULT_SLOW_TESTS_MS = 10_000;
+/** A run is reported as slower when it took this many times its previous passing run, */
+const SLOWER_FACTOR = 1.5;
+/** and at least this much longer, so the noise of a short run is not reported. */
+const SLOWER_MIN_EXTRA_MS = 30_000;
+
+/**
+ * The warning for a passing run that took much longer than the previous passing run with the same
+ * arguments (`previous` is that run's cache entry, null when there is none), or "" when there is
+ * nothing to say. The entry of a slower run replaces the previous one, so the warning appears in the
+ * run that first shows the slowdown and not in the runs after it.
+ */
+export function slowerLine(previous, exitCode, durationMs) {
+    if (exitCode !== 0 || previous?.exitCode !== 0 || typeof previous.durationMs !== "number") return "";
+    if (durationMs < previous.durationMs * SLOWER_FACTOR || durationMs - previous.durationMs < SLOWER_MIN_EXTRA_MS) {
+        return "";
+    }
+    const seconds = (ms) => `${Math.round(ms / 1000)}s`;
+    return (
+        `SLOWER this run took ${seconds(durationMs)}; the previous passing run with these arguments took ` +
+        `${seconds(previous.durationMs)} (a warning, not a failure: other work on the machine can cause it, and so ` +
+        "can a test that now waits on real time; --slow-tests lists the slowest tests)"
+    );
+}
 
 /**
  * The reporter's last line: `OK <n> passed, ...` or `FAIL <n> failed, ...`. `note` is appended inside

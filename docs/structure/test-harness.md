@@ -21,8 +21,10 @@ codes; the entries name the role and the identifiers to look up.
   stderr, the rerun, and the locks (`GATE_LOCK_PORT`, `E2E_LOCK_PORT`, `MAX_RERUN_FILES`, `FLAKY_LOG`).
 - `util/agentTestReporter.ts` `AgentTestReporter`: the Vitest reporter the wrapper installs: failures only, one summary
   line, the `SLOW` warning (`MAX_SLOW_TESTS`), the caps (`MAX_FRAMES`, `MAX_LOG_LINES`, ...).
-- `util/agentTestResults.mjs` owns the result file (`RESULTS_FILE_ENV`), the final verdict (`summaryLine`) and which
-  failed files to retry alone (`planRerun`, `withoutFilters`, `mergeRerun`).
+- `util/agentTestResults.mjs` owns the result file (`RESULTS_FILE_ENV`), the final verdict (`summaryLine`), which failed
+  files to retry alone (`planRerun`, `withoutFilters`, `mergeRerun`), and the slowness warnings' limits
+  (`DEFAULT_SLOW_TESTS_MS`, `slowerLine`).
+- `util/agentTestScope.mjs`: which side's tests the gate leaves out (`gateScope`, `changedSide`, `sideTests`, `SIDES`).
 - `util/agentE2e.mjs`: which specs a change reaches (`selectSpecs`, `EVERY_SPEC_FILES`, `reachesBrowser`,
   `pageImportUses`, `touchedNames`).
 - `util/overloadTest.mjs`: `test:overload`, the gated tests under the reference overload (one CPU, eight burners).
@@ -131,16 +133,24 @@ None is in the gate; all are in `util/playwright/`.
 
 ### Test wrapper
 
-`pnpm --silent test:agent [--force] [--verbose] [--all] [--slow-tests[=<ms>]] [--no-rerun] [--no-lock] [vitest args]` is
-`pnpm test` for agents, and the only entry point that runs tests without `CI` or `HUMAN` (`--tags-filter=slow` is
-`pnpm test:slow`). Across processes:
+`pnpm --silent test:agent [--force] [--verbose] [--all] [--whole] [--slow-tests[=<ms>]] [--no-rerun] [--no-lock] [vitest args]`
+is `pnpm test` for agents, and the only entry point that runs tests without `CI` or `HUMAN` (`--tags-filter=slow` is
+`pnpm test:slow`).
+
+With no Vitest argument the run is the gate, and `gateScope` narrows it to the change `pnpm check:changed` counts (the
+merge base with `dev` to the working tree, untracked files included; `docs/` and `.claude/` are not counted). When every
+path is under `src/`, the server tests are left out, and the client tests when every path is under `server/`. A test of
+the left-out side stays when a string literal in it names a path of the changed side, or when it reaches such a file
+through test code (many client tests run the real server store through `tests/` helpers). The whole suite runs for a
+path outside both sides (`shared/`, `public/`, `util/`, the root), a change on both, `dev` itself, `CI`, and `--whole`.
+The first output line names the decision and its reason. Across processes:
 
 1. The wrapper keys the cache the way the type-check cache keys a program (`workingTreeFiles` and `programKey` in
    `util/typeCheckCache.mjs`): the working tree, untracked files included (one new probe file misses the cache), the
    contents of git-ignored files under the source roots, the Node and test-runner versions, and the arguments. A hit
    replays the stored output before any lock; a finished run is stored only if the key still matches after it.
-2. A whole-suite run waits up to 15 minutes for the machine-wide lock, then runs even if the lock is still held. File
-   filters bypass the lock. See the
+2. A run without file filters (a narrowed gate too) waits up to 15 minutes for the machine-wide lock, then runs even if
+   the lock is still held. File filters bypass the lock. See the
    [parallel run timings](../reports/measurements/toolchain/test-suite-lock-2026-10-30.md).
 3. The Vitest child (`AGENT_TEST=1`) runs with the reporter, which holds its output and writes per-file results to the
    file `RISU_REPORT_RESULTS_FILE` names.
@@ -148,6 +158,10 @@ None is in the gate; all are in `util/playwright/`.
    filters removed (`parseCLI` from `vitest/node`), then merges the results: a file that passes alone is `FLAKY` and
    logged to `flaky.jsonl`. `--no-rerun` turns the rerun off: use it for a run expected to fail (a break-test with its
    guarded line broken, or a probe that asserts a defect), where the rerun only repeats the known failure.
+5. Two warnings never change the exit code. `SLOW` lists the passed tests over 10 s (`--slow-tests[=<ms>]` lowers the
+   threshold, 1 s by default; a `--no-lock` run lists none without it). `SLOWER` ends a passing run that took over one
+   and a half times, and 30 s more than, the previous passing run with the same arguments. Run a named test's file alone
+   before calling either load: a gated test that waits on real time shows up here first.
 
 ### Browser specs
 
@@ -215,6 +229,7 @@ util-linux.
 | Need                                 | Agent command                                                                                            |
 | ------------------------------------ | -------------------------------------------------------------------------------------------------------- |
 | Default gate / focused files         | `pnpm --silent test:agent [files or directories]`                                                        |
+| Every gate test, whatever changed    | `pnpm --silent test:agent --whole`                                                                       |
 | Affected slow tests                  | `pnpm --silent test:agent --tags-filter=slow <files>`                                                    |
 | Fast and slow tests together         | `pnpm --silent test:agent --all [files]`                                                                 |
 | Install a fresh worktree             | `pnpm install --frozen-lockfile --offline --ignore-scripts` (enough for `test:agent`)                    |
@@ -249,8 +264,8 @@ failures under the [overload runner](#overload-runner). Domain guides list the f
 - Setup, module reset, icon rewriting, and the network guard: `vitest.setup.test.ts`, `vitest.resetModules.test.ts`,
   `vitest.lucideImports.test.ts`, `vitest.testNetwork.test.ts` (happy-dom), and `vitest.testNetwork.node.test.ts`
   (Node). The guard suites use registered loopback listeners and controlled global stubs.
-- Wrapper helpers and inventory: `util/{agentE2e,agentTestResults,testInventory}.test.ts` exercise pure result/selection
-  logic and temporary repository fixtures; no full app stack.
+- Wrapper helpers and inventory: `util/{agentE2e,agentTestResults,agentTestScope,testInventory}.test.ts` exercise pure
+  result/selection logic and temporary repository fixtures; no full app stack.
 - Focused command:
   `pnpm --silent test:agent vitest.setup.test.ts vitest.resetModules.test.ts vitest.lucideImports.test.ts vitest.testNetwork util/agentE2e.test.ts util/agentTestResults.test.ts util/testInventory.test.ts`.
   These files have no slow tags or e2e membership.
@@ -295,7 +310,9 @@ file's own handles as `overrides`. A partial mock over `importOriginal` needs no
 - `src/ts/storage/tests/resourceClientMock.ts` `createResourceClientMock(overrides)`,
   `src/ts/storage/tests/chatStoreMock.ts` `createChatStoreMock(overrides)`, and `src/ts/tests/globalApiMock.ts`
   `createGlobalApiMock(overrides)` cover whole-module replacements. The resource client factory loads the real error
-  classes asynchronously.
+  classes asynchronously, and with them the real `serverAuth` graph. In a file that does not mock `serverAuth` too, the
+  sync module can end up holding the real client, and every save fails as a network error (seen in
+  `src/ts/plugins/apiV3/hostApiChats.test.ts`).
 - Their overrides are `ModuleMockOverrides<Module>` (`src/ts/tests/mockOverrides.ts`); an export only the test drives
   goes beside the factory's result, not into its overrides.
 - `src/ts/network/tests/generationJobsMock.ts` `createGenerationJobsMock(overrides)` covers the job transport (with
@@ -329,8 +346,9 @@ Playwright's server `fetch` tripwire is `util/playwright/stack.mjs` `egressGuard
 
 ### Timeouts
 
-- `vitest.config.ts` gives tests and hooks a 60 s hang guard. Gated tests and hooks inherit that timeout. Use
-  `pnpm --silent test:agent --slow-tests` to list passing tests over 1 s. A `slow` test can supply its own timeout.
+- `vitest.config.ts` gives tests and hooks a 60 s hang guard. Gated tests and hooks inherit that timeout. Every run
+  lists the passing tests over 10 s, and `pnpm --silent test:agent --slow-tests` those over 1 s
+  ([Test wrapper](#test-wrapper)). A `slow` test can supply its own timeout.
 - Verify a gate timing fix under CPU load with `pnpm --silent test:overload <files>`
   ([Overload runner](#overload-runner)); the slow tier is not run under it.
 - `server/src/tests/testSupport.ts` `waitFor` has no polling deadline by default: the test's Vitest timeout reports a
@@ -409,6 +427,13 @@ case stays in `triggerRuntime.test.ts` ("ends an endless loop with the limit").
   `src/ts/storage/tests/installFlatDatabase.ts`.
 - `vi.waitFor` and `expect.poll` keep their own real 1 s deadline whatever `testTimeout` is, under fake timers too.
   Await a deferred, or pass an explicit timeout in a slow test.
+- A test that reads the other side (a client test reading `server/`, or the reverse) writes that path as one string
+  literal. A path joined from segments (`join(root, "server", "src")`) is invisible to `sideTests`, so the test is left
+  out of the gate of a change on that side. To audit, move one side's directory away in a scratch worktree and run the
+  tests the scope leaves out: they must pass.
+- A caller that waits on `flushResources` while the fixture holds unsent work no server answers waits in real time: the
+  flush retries on its backoff until the caller's deadline (30 s in `waitForResourceFlush`). Run that wait on a fake
+  clock with `settleFlush` or `advanceUntil` (`src/ts/storage/tests/flushRetry.ts`).
 - A timed-out test's body keeps running and can break later cases of the file through module-level mocks, so the
   failures after a timeout in one file are not independent findings.
 - happy-dom ignores `<fieldset disabled>`: a handler behind one guards itself, and a test cannot rely on the fieldset to

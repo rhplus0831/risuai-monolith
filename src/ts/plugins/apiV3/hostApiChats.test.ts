@@ -88,6 +88,7 @@ import { executePluginV3, resetPluginPermissions } from "./v3.svelte";
 import { alertConfirm } from "src/ts/alert";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import * as permissionStore from "./permissionStore";
+import { advanceUntil, settleFlush } from "src/ts/storage/tests/flushRetry";
 
 const refK = { chaId: "c", chatId: "k" };
 /** The fixture's chat revision: a parsable token (a load compares the read's token with the held one). */
@@ -187,6 +188,22 @@ function holdReads() {
     };
 }
 const warnings = () => vi.mocked(console.warn).mock.calls.map((call) => String(call[0]));
+/** The clock `pastSaveWait` and the held-read cases run a getter's save wait on; `afterEach` restores the real one. */
+const fakeSaveClock = () => vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+/**
+ * Awaits a getter that reads chats from the server. Such a getter first waits for the pending
+ * saves, and here the fixture's records are unsent work that no server answers: the save retries on
+ * its backoff until the getter's own save deadline ends the wait, and the getter then answers from
+ * the chats it loads. The fake clock runs through that wait.
+ */
+async function pastSaveWait(call: () => Promise<any>): Promise<any> {
+    fakeSaveClock();
+    try {
+        return await settleFlush<any>(call());
+    } finally {
+        vi.useRealTimers();
+    }
+}
 
 beforeEach(() => {
     installDatabase({ characters: liveCharacters(), pluginCustomStorage: undefined });
@@ -200,6 +217,7 @@ beforeEach(() => {
 
 afterEach(() => {
     selectCharacter(null);
+    vi.useRealTimers();
     vi.restoreAllMocks();
 });
 
@@ -224,7 +242,9 @@ describe("the getters", () => {
     });
 
     it.each(["cold", "warm"])("getChats builds only the requested page entries with %s chats", async (state) => {
-        const chats = Array.from({ length: 1_000 }, (_, i) => chat(`page-${i}`, `Chat ${i}`));
+        // Each save cycle of the cold case's wait (`pastSaveWait`) orders the queued chat work by a
+        // scan of the members, so the cost of this case grows with the square of the list.
+        const chats = Array.from({ length: 300 }, (_, i) => chat(`page-${i}`, `Chat ${i}`));
         installDatabase({ characters: [{ ...liveCharacters()[0], chats }] }, state === "cold" ? ["c"] : []);
         selectCharacter(null);
         const api = await makeApi();
@@ -243,9 +263,9 @@ describe("the getters", () => {
             return entries;
         });
 
-        const got = await api.getChats("c", { offset: 500, limit: 1 });
+        const got = await pastSaveWait(() => api.getChats("c", { offset: 150, limit: 1 }));
 
-        expect(got).toMatchObject({ chats: [chats[500]], total: 1_000 });
+        expect(got).toMatchObject({ chats: [chats[150]], total: 300 });
         expect(entriesBuilt).toBeLessThanOrEqual(1);
         expect(reads.count).toBe(state === "cold" ? 1 : 0);
     });
@@ -263,8 +283,13 @@ describe("the getters", () => {
         selectCharacter(null);
         const api = await makeApi();
         const { started, release } = holdReads();
+        // The read starts once the save wait is over (`pastSaveWait`).
+        fakeSaveClock();
+        let reading = false;
+        void started.then(() => (reading = true));
         const pending = api.getChats("c", { offset: 1, limit: 1 });
-        await started;
+        await advanceUntil(() => reading);
+        expect(reading).toBe(true);
         try {
             if (change === "reorder") chatStore.reorderChats("c", ["last", "k", "j"]);
             else if (change === "insert") chatStore.createChat("c", chat("new", "New"), { index: 0 });
@@ -274,7 +299,7 @@ describe("the getters", () => {
         } finally {
             release();
         }
-        const got = await pending;
+        const got = await settleFlush<any>(pending);
         expect(got.total).toBe(total);
         expect(got.chats.map((entry: any) => entry.id)).toEqual([expectedId]);
     });
@@ -299,7 +324,7 @@ describe("the getters", () => {
 
     it("getDatabase with characters answers every character with its chats, read in one pass after the load", async () => {
         const api = await makeApi();
-        const db = await api.getDatabase(["characters", "characterOrder"]);
+        const db = await pastSaveWait(() => api.getDatabase(["characters", "characterOrder"]));
         expect(db.characters.map((entry: any) => entry.chaId)).toEqual(["c", "d"]);
         expect(db.characters.map((entry: any) => entry.chats.map((c: any) => c.id))).toEqual([["k", "j"], ["kd"]]);
         expect(db.characters.map((entry: any) => entry.chatPage)).toEqual([0, 0]);
@@ -725,7 +750,7 @@ describe("lazy loading", () => {
     it("a getter on a character whose chats are not loaded loads them first (one read), answers every chat complete, and releases the pins", async () => {
         const api = await makeApi();
         unloadD();
-        const got = await api.getCharacterFromIndex(1);
+        const got = await pastSaveWait(() => api.getCharacterFromIndex(1));
         expect(reads.count).toBe(1);
         expect(got.chats.map((entry: any) => entry.id)).toEqual(["kd"]);
         expect(got.chats[0].name).toBe("KD");
@@ -733,7 +758,7 @@ describe("lazy loading", () => {
         expect(chatStore.isChatPinned("d")).toBe(false);
         // `getDatabase` with characters loads `d` too (it was not loaded before): one read per character with unloaded chats.
         unloadD();
-        const db = await api.getDatabase(["characters"]);
+        const db = await pastSaveWait(() => api.getDatabase(["characters"]));
         expect(db.characters.map((entry: any) => entry.chats.map((c: any) => c.id))).toEqual([["k", "j"], ["kd"]]);
         // (`unloadD` reset the count.)
         expect(reads.count).toBe(1);
@@ -842,7 +867,7 @@ describe("plugin character activity snapshots", () => {
                 await api.getChar(),
                 await api.getCharacter(),
                 await api.getCharacterFromIndex(0),
-                (await api.getDatabase(["characters"])).characters[0],
+                (await pastSaveWait(() => api.getDatabase(["characters"]))).characters[0],
             ]) {
                 expect(snapshot.lastInteraction).toBe(300);
             }
