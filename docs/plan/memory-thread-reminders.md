@@ -7,7 +7,7 @@ state (A3); the chip and the filter count the 20 threads a report names (A7); "a
 added: an answer followed by a reroll of the same reply (A20), an answer given while the newest reply is disabled
 (A21), a streaming continue that stores no report today (A24), an earlier build's tab, the 32-exclusion cap. The
 corrections to A23 and A25 follow the auditor's wording and were not read again. Holds the owner's answers of the
-same day (Owner decisions). Landed: 2 (`3a404997e`), 1 (`04aa5732c`).
+same day (Owner decisions). Landed: 2 (`3a404997e`), 1 (`04aa5732c`), 3 (`98d030f90`).
 
 Sources: the [Structured Memory guides](../structure/structured-memory/README.md) (read, records, writer, rebuild,
 lifecycle) and the source, read at `118d6c762`; an eight-question read-only fan-out over the same commit (the thread
