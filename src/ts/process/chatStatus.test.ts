@@ -1,5 +1,7 @@
 import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ContextMemoryQuietThread, ContextReport } from "../../../shared/contextReport.ts";
+import type { MemoryThread } from "../../../shared/structuredMemory.ts";
 import type { GenerationCurrent, GenerationEvent, GenerationTerminalEvent } from "../../../shared/jobs.ts";
 import type { ChatRef } from "../storage/chatStore.svelte";
 import { warmModules } from "../storage/tests/mutationStoresHarness";
@@ -1499,4 +1501,288 @@ it("judges each open chat's gap against its own preset threshold and falls back 
     expect(status.memoryHealthStates()).toEqual(new Map([[keyB, "gap"]]));
     expect(chat.chatEntry(b)).toHaveProperty("memoryPresetId", "high");
     expect(settings.hypaV3Presets.selectedId).toBe("memory");
+});
+
+function quietReport(quietThreads: ContextMemoryQuietThread[], quietTotal = quietThreads.length): ContextReport {
+    return {
+        v: 1,
+        maxContext: 1000,
+        maxResponse: 100,
+        input: 300,
+        sections: [],
+        adjustment: 300,
+        attributionExact: true,
+        history: { total: 2, kept: 2, totalUser: 0, keptUser: 0, droppedTokens: 0 },
+        lore: { budgetUsed: 0, budget: 0, rejectedCount: 0, rejectedTokens: 0, active: 0 },
+        tokenScope: "scope",
+        historyDigest: "digest",
+        memory: {
+            kind: "structuredMemory",
+            tokens: 0,
+            coverage: "covered",
+            ...(quietThreads.length ? { quietThreads, quietTotal } : {}),
+        },
+    };
+}
+
+function threadRecord(
+    id: string,
+    state: MemoryThread["state"] = "open",
+    reminder?: MemoryThread["reminder"],
+): MemoryThread {
+    return { id, title: id, who: [], state, ...(reminder ? { reminder } : {}) };
+}
+
+const threadsPath = "/api/memory/structured/c/k/threads";
+const threadRound = (threads: MemoryThread[], next: number | null = null) =>
+    Response.json({ revision: "threads-r1", threads, next });
+
+/** The visibility watcher also reads health. Count only reads of this chat's thread records. */
+function serveQuietReads() {
+    stubs.healthFetch.mockImplementation(async (url) => {
+        if (url === threadsPath) return threadRound([]);
+        if (url === "/api/memory/structured/health") return Response.json({ health: [healthy] });
+        throw new Error(`Unexpected request: ${url}`);
+    });
+    return () => stubs.healthFetch.mock.calls.filter(([url]) => url.split("?")[0] === threadsPath);
+}
+
+function holdThreadRead() {
+    let answer!: (response: Response) => void;
+    stubs.healthFetch.mockReturnValueOnce(
+        new Promise((resolve) => {
+            answer = resolve;
+        }),
+    );
+    return { answer, pending: status.readMemoryQuietThreads(a) };
+}
+
+describe("standing quiet threads", () => {
+    beforeEach(async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(100_000);
+        await enableMemory();
+        view(a);
+    });
+
+    it("shows the newest valid report without a read and honors the chat's memory mode, switch and preset", async () => {
+        const listed = [{ id: "promise", turns: 17 }];
+        chat.patchMessage(a, "m1", { generationInfo: { context: quietReport([{ id: "older", turns: 19 }]) } });
+        chat.patchMessage(a, "m2", { generationInfo: { context: quietReport(listed, 4) } });
+        chat.appendMessage(a, {
+            chatId: "invalid",
+            role: "char",
+            data: "",
+            generationInfo: { context: quietReport([{ id: "invalid", turns: 21 }], 0) },
+        });
+        expect(status.memoryQuietThreads(a)).toEqual(listed);
+        expect(status.memoryQuietUnlisted(a)).toBe(3);
+
+        chat.setChatMeta(a, { memoryEnabled: false });
+        expect(status.memoryQuietThreads(a)).toEqual([]);
+        chat.setChatMeta(a, { memoryEnabled: true, memoryMode: "hypaV3" });
+        expect(status.memoryQuietThreads(a)).toEqual([]);
+        chat.setChatMeta(a, { memoryMode: "structuredMemory" });
+        expect(status.memoryQuietThreads(a)).toEqual(listed);
+
+        const { settings } = await import("../storage/settingsViews.svelte");
+        const { createHypaV3Preset } = await import("../../../shared/hypaV3Presets.ts");
+        settings.hypaV3Presets.items.push(createHypaV3Preset("Off", { structured: { threadReminderTurns: 0 } }, "off"));
+        chat.setChatMeta(a, { memoryPresetId: "off" });
+        expect(status.memoryQuietThreads(a)).toEqual([]);
+        expect(stubs.healthFetch).not.toHaveBeenCalled();
+    });
+
+    it("subtracts ineligible thread records across rounds and keeps the result after a failed reread", async () => {
+        const listed = ["gone", "done", "cancelled", "held", "muted", "at", "after", "before", "untouched"].map(
+            (id, index) => ({ id, turns: 20 - index }),
+        );
+        chat.patchMessage(a, "m2", { generationInfo: { context: quietReport(listed, 22) } });
+        chat.appendMessage(a, { chatId: "m3", role: "user", data: "After the report" });
+        const first = [
+            threadRecord("done", "done"),
+            threadRecord("cancelled", "cancelled"),
+            threadRecord("held", "paused"),
+            threadRecord("before", "partial", { from: "m1" }),
+        ];
+        const second = [
+            threadRecord("muted", "open", "never"),
+            threadRecord("at", "open", { from: "m2" }),
+            threadRecord("after", "open", { from: "m3" }),
+            threadRecord("untouched", "progress"),
+        ];
+        stubs.healthFetch
+            .mockResolvedValueOnce(threadRound(first, first.length))
+            .mockResolvedValueOnce(threadRound(second));
+        expect(await status.readMemoryQuietThreads(a)).toEqual({
+            outcome: "ok",
+            value: { revision: "threads-r1", threads: [...first, ...second] },
+        });
+        const remaining = [
+            { id: "before", turns: 13 },
+            { id: "untouched", turns: 12 },
+        ];
+        expect(status.memoryQuietThreads(a)).toEqual(remaining);
+        expect(status.memoryQuietUnlisted(a)).toBe(13);
+        stubs.healthFetch.mockRejectedValueOnce(new Error("offline"));
+        expect((await status.readMemoryQuietThreads(a)).outcome).toBe("failed");
+        expect(status.memoryQuietThreads(a)).toEqual(remaining);
+    });
+
+    it("waits for a loaded chat to open before reading its thread records", async () => {
+        chat.patchMessage(a, "m2", { generationInfo: { context: quietReport([{ id: "promise", turns: 12 }]) } });
+        selection.selectCharacter(null);
+        const reads = serveQuietReads();
+        watch();
+        selection.selectCharacter(a.chaId);
+        await settleHealth();
+        // Selecting the character shows its chat list. The transcript opens only when a chat is chosen.
+        expect(reads()).toHaveLength(0);
+        selection.setChatOpen(true);
+        await settleHealth();
+        expect(reads()).toHaveLength(1);
+    });
+
+    it.each([
+        { behavior: "reads", base: "a non-empty", reads: 1 },
+        { behavior: "skips reads", base: "an empty", reads: 0 },
+    ])(
+        "$behavior on load, panel close, page return and popover for $base report, and skips sends",
+        async ({ reads }) => {
+            const { hypaV3ModalOpen } = await import("../screenVisibility");
+            const { beginLocalSend } = await import("./localSends");
+            const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+            const returnPage = async (at: number) => {
+                visibility.mockReturnValue("hidden");
+                document.dispatchEvent(new Event("visibilitychange"));
+                await settleHealth();
+                vi.setSystemTime(at);
+                visibility.mockReturnValue("visible");
+                document.dispatchEvent(new Event("visibilitychange"));
+                await settleHealth();
+            };
+            const listed = [{ id: "promise", turns: 12 }];
+            const saved = {
+                id: a.chatId,
+                name: "Loaded chat",
+                note: "",
+                localLore: [],
+                message: [
+                    {
+                        chatId: "reply",
+                        role: "char" as const,
+                        data: "Reply",
+                        generationInfo: { context: quietReport(reads ? listed : []) },
+                    },
+                ],
+            };
+            const record = { characterId: a.chaId, id: a.chatId, revision: "r1", trashedAt: null };
+            const orders = [{ characterId: a.chaId, revision: "o1", ids: [a.chatId] }];
+            chat.assembleChats([{ chaId: a.chaId }], [{ ...record, name: saved.name, fmIndex: -1 }], orders);
+            const threadReads = serveQuietReads();
+            hypaV3ModalOpen.set(false);
+            watch();
+            await settleHealth();
+            expect(threadReads()).toHaveLength(0);
+            chat.assembleChats([{ chaId: a.chaId }], [{ ...record, data: saved }], orders);
+            await settleHealth();
+            expect(threadReads()).toHaveLength(reads);
+            // A successful read can empty the standing list. Later triggers still use the report's list.
+            expect(status.memoryQuietThreads(a)).toEqual([]);
+
+            hypaV3ModalOpen.set(true);
+            await settleHealth();
+            expect(threadReads()).toHaveLength(reads);
+            hypaV3ModalOpen.set(false);
+            await settleHealth();
+            expect(threadReads()).toHaveLength(2 * reads);
+            await returnPage(159_999);
+            expect(threadReads()).toHaveLength(2 * reads);
+            await returnPage(160_000);
+            expect(threadReads()).toHaveLength(3 * reads);
+            await status.readMemoryQuietThreads(a);
+            expect(threadReads()).toHaveLength(4 * reads);
+
+            const end = beginLocalSend(a)!;
+            await settleHealth();
+            chat.appendMessage(a, {
+                chatId: "new",
+                role: "char",
+                data: "Reply",
+                generationInfo: { context: quietReport(listed) },
+            });
+            end();
+            status.noteJobDone(a, done({ messageId: "new" }));
+            await settleHealth();
+            expect(status.memoryQuietThreads(a)).toEqual(listed);
+            expect(threadReads()).toHaveLength(4 * reads);
+        },
+    );
+
+    it("keeps an edit and a read's exclusions through a reroll and an earlier candidate until a later reply", async () => {
+        stubs.healthFetch.mockResolvedValueOnce(Response.json({ health: [healthy] }));
+        watch();
+        await settleHealth();
+        const list = (turns: number) => ["edited", "held", "remaining"].map((id) => ({ id, turns }));
+        chat.patchMessage(a, "m2", { generationInfo: { context: quietReport(list(11)) } });
+        chat.appendMessage(a, {
+            chatId: "reroll",
+            role: "char",
+            data: "Current reply",
+            generationInfo: { context: quietReport(list(12)) },
+            candidates: [
+                { id: "saved", data: "Saved reply" },
+                { id: "current", data: "Current reply" },
+            ],
+            selected: 1,
+        });
+        const { answer, pending } = holdThreadRead();
+        await settleHealth();
+        status.noteMemoryThreadEdit(a, threadRecord("edited", "open", { from: "reroll" }));
+        expect(status.memoryQuietThreads(a)).toEqual([
+            { id: "held", turns: 12 },
+            { id: "remaining", turns: 12 },
+        ]);
+        answer(threadRound([threadRecord("edited"), threadRecord("held", "paused"), threadRecord("remaining")]));
+        await pending;
+        expect(status.memoryQuietThreads(a)).toEqual([{ id: "remaining", turns: 12 }]);
+
+        chat.patchMessage(a, "reroll", { generationInfo: { context: quietReport(list(14)) } });
+        flushSync();
+        expect(status.memoryQuietThreads(a)).toEqual([{ id: "remaining", turns: 14 }]);
+        chat.selectCandidate(a, "reroll", "saved");
+        flushSync();
+        expect(status.memoryQuietThreads(a)).toEqual([{ id: "remaining", turns: 11 }]);
+        chat.appendMessage(a, {
+            chatId: "m3",
+            role: "char",
+            data: "Later reply",
+            generationInfo: { context: quietReport(list(15)) },
+        });
+        flushSync();
+        expect(status.memoryQuietThreads(a)).toEqual(list(15));
+        chat.removeMessagesUnasked(a, ["m3"]);
+        expect(status.memoryQuietThreads(a)).toEqual(list(11));
+        expect(stubs.healthFetch.mock.calls.filter(([url]) => url === threadsPath)).toHaveLength(1);
+    });
+
+    it.each(["a chat switch", "a later report"])("drops a thread read that finishes after %s", async (change) => {
+        const listed = [{ id: "promise", turns: 18 }];
+        chat.patchMessage(a, "m1", { generationInfo: { context: quietReport(listed) } });
+        const { answer, pending } = holdThreadRead();
+        await settleHealth();
+        if (change === "a chat switch") {
+            chat.patchMessage(other, "m1", { generationInfo: { context: quietReport(listed) } });
+            view(other);
+        } else {
+            chat.patchMessage(a, "m2", { generationInfo: { context: quietReport(listed) } });
+        }
+        answer(threadRound([]));
+        expect((await pending).outcome).not.toBe("ok");
+        if (change === "a chat switch") {
+            expect(status.memoryQuietThreads(other)).toEqual(listed);
+            view(a);
+        }
+        expect(status.memoryQuietThreads(a)).toEqual(listed);
+    });
 });

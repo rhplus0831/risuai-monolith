@@ -26,6 +26,7 @@ import {
     MEMORY_RESTORE_BODY_BYTES,
     MEMORY_THREAD_STATES,
     memoryEventCovers,
+    memoryThreadEnded,
     memoryScreenReason,
     memoryGreetingHashFields,
     memoryChatGreeting,
@@ -143,7 +144,8 @@ import { authFetch, ensureAuth } from "../storage/serverAuth";
  * messages first, with the same rule a send uses, so an edit shows at once and with no request.
  * `readStructuredMemoryStory` collects stored summaries at one revision for Timeline's Read view,
  * normalizing their display fields before the tab joins them by id with its coverage rows. Stored
- * chapters join those rows through `memoryChapterLayout`. The chapter cost and command result
+ * chapters join those rows through `memoryChapterLayout`. `readThreads` collects every thread at one
+ * revision for reminder reads and exports. The chapter cost and command result
  * count the requests a batch needs and report its outcome.
  * `findStructuredMemory` collects text hits, or the events and threads naming a page, at one revision,
  * keeping at most MEMORY_FIND_HITS_MAX of each and saying whether it dropped hits.
@@ -1472,8 +1474,17 @@ async function readPackage(ref: ChatRef, options?: RoundsOptions): Promise<Struc
     return read.outcome === "ok" ? { outcome: "ok", value: { revision: read.value, pages, events } } : read;
 }
 
-/** Every thread of the chat at the revision `options` names. */
-async function readThreads(ref: ChatRef, options: RoundsOptions): Promise<StructuredMemoryResult<MemoryThread[]>> {
+/** The state groups used by the thread filters, panel count, and reminders. */
+export function memoryThreadGroup(state: MemoryThread["state"]): "unresolved" | "onHold" | "ended" {
+    if (state === "paused") return "onHold";
+    return memoryThreadEnded(state) ? "ended" : "unresolved";
+}
+
+/** Every thread and its read revision, bound by the first round unless the caller names a revision. */
+export async function readThreads(
+    ref: ChatRef,
+    options?: RoundsOptions,
+): Promise<StructuredMemoryResult<{ revision: string; threads: MemoryThread[] }>> {
     const threads: MemoryThread[] = [];
     const read = await readRounds(
         `${chatPath(ref)}/threads`,
@@ -1485,7 +1496,7 @@ async function readThreads(ref: ChatRef, options: RoundsOptions): Promise<Struct
         },
         options,
     );
-    return read.outcome === "ok" ? { outcome: "ok", value: threads } : read;
+    return read.outcome === "ok" ? { outcome: "ok", value: { revision: read.value, threads } } : read;
 }
 
 /**
@@ -1726,7 +1737,7 @@ export async function readStructuredMemoryFile(
                         rows: true,
                         pages: packaged.value.pages,
                         events: packaged.value.events,
-                        threads: threaded.value,
+                        threads: threaded.value.threads,
                     },
                 };
             }),
@@ -1989,7 +2000,7 @@ export function buildStructuredMemoryPackage(
         }
         const threads = await readThreads(ref, { revision: read.value.revision });
         return threads.outcome === "ok"
-            ? { outcome: "ok", value: zipPackage(ref, read.value, threads.value) }
+            ? { outcome: "ok", value: zipPackage(ref, read.value, threads.value.threads) }
             : threads;
     });
 }
@@ -2024,10 +2035,10 @@ export function buildStructuredMemoryLog(
 }
 
 /**
- * What a panel tab can send the panel to: an event in Timeline or a page in Pages, where `historyId` opens
- * that entry's diff.
+ * A destination in the panel: an event, a page (optionally its history diff), or the Threads view.
  */
-export type MemoryPanelTarget = { tab: "timeline" | "pages"; id: string; historyId?: string };
+export type MemoryPanelTarget =
+    { tab: "timeline" | "pages"; id: string; historyId?: string } | { tab: "threads"; view?: "quiet"; review?: true };
 
 /** What a press asked of a panel that was not mounted yet, for the chat it was pressed in. */
 let pendingPanelTarget: { ref: ChatRef; target: MemoryPanelTarget } | null = null;
@@ -2059,7 +2070,7 @@ export type MemoryPanelTabProps = {
     chatRef: ChatRef;
     readOnly: boolean;
     refresh: number;
-    /** Shares a tab's accepted contents read with the panel, without another request. */
+    /** Shares contents after a tab's accepted read or edit, without another request. */
     onContents?: (contents: StructuredMemoryContentsAnswer, ref: ChatRef) => void;
     /** What to show after a jump from another tab or a receipt, or null. */
     focus: MemoryPanelTarget | null;

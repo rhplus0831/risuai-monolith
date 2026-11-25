@@ -3372,6 +3372,22 @@ export const languageKorean = {
         },
         threads: {
             empty: "이 채팅에는 아직 등록된 미결 사항이 없습니다.",
+            emptyFilter: "조건에 맞는 미결 사항이 없습니다.",
+            filterGroup: "미결 사항 필터",
+            filters: {
+                unresolved: "미해결",
+                onHold: "보류",
+                ended: "종료",
+                all: "전체",
+                quiet: "확인 필요",
+            },
+            filterTitle: "미결 사항 제목으로 검색",
+            quietFor: (turns: number) => `${turns}턴 동안 언급 없음`,
+            done: "완료",
+            cancel: "취소",
+            still: "계속 진행 중",
+            never: "다시 알리지 않기",
+            on: "다시 알리기",
             state: "상태",
             states: {
                 open: "열림",

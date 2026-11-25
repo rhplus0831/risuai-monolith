@@ -3,15 +3,21 @@ import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
 import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { fromStore, get, writable } from "svelte/store";
-import { parseContextReport, type ContextReport } from "../../../shared/contextReport.ts";
+import {
+    parseContextReport,
+    type ContextMemoryQuietThread,
+    type ContextReport,
+} from "../../../shared/contextReport.ts";
 import type { Message } from "../../../shared/database.ts";
 import type { GenerationTerminalEvent } from "../../../shared/jobs.ts";
 import type { DeepReadonly } from "../../../shared/readonly.ts";
 import {
     MEMORY_HEALTH_CHATS_MAX,
     memoryHealthState,
+    normalizeStructuredMemorySettings,
     STRUCTURED_MEMORY_ALGORITHM,
     type MemoryHealthState,
+    type MemoryThread,
     type StructuredMemoryHealthEntry,
     type StructuredMemoryHealthFacts,
 } from "../../../shared/structuredMemory.ts";
@@ -22,6 +28,7 @@ import {
     activeChatList,
     currentChatRef,
     findChat,
+    messagePositionOf,
     lockedChatKeys,
     onRemoteStreaming,
     type ChatRef,
@@ -31,7 +38,7 @@ import { PlaygroundStore, selection } from "src/ts/storage/selection.svelte";
 import { followedJobs, readChatAgain } from "src/ts/process/serverCommands";
 import { isLocalSend, localSends } from "src/ts/process/localSends";
 import { memoryTaskStatus } from "src/ts/process/memoryTasks.svelte";
-import { readStructuredMemoryHealth } from "src/ts/process/structuredMemory.svelte";
+import { memoryThreadGroup, readStructuredMemoryHealth, readThreads } from "src/ts/process/structuredMemory.svelte";
 import { bookmarkListOpen, gridOpenStore, hypaV3ModalOpen, settingsOpen } from "src/ts/screenVisibility";
 import { messageSearchPanel } from "src/ts/messageSearch.svelte";
 import { popUpEditorStore } from "src/ts/popupEditorSession.svelte";
@@ -48,6 +55,8 @@ import { isPageVisible, pageRecoveryVersion } from "src/ts/pageVisibility.svelte
  * `watchChatVisibility` owns effects and subscriptions: visibility clears badges and schedules
  * recovery reads. Visible chats discover foreign jobs on show, page recovery, and feed writes;
  * lockless marks are rechecked while shown. These marks and health facts never gate a send.
+ * Quiet-thread reminders follow the chat's newest report. This tab's edits and thread record reads
+ * narrow that list until a later message carries a valid report.
  */
 
 const MAX_UNSEEN_CHATS = 256;
@@ -288,15 +297,144 @@ async function readHealth(keys: readonly string[]): Promise<void> {
     }
 }
 
-/** The memory part of the newest valid report among `messages` when it is Structured Memory's, else null. */
-function newestMemoryReport(messages: readonly DeepReadonly<Message>[]): NonNullable<ContextReport["memory"]> | null {
+type MemoryReport = {
+    messageId: string | undefined;
+    position: number;
+    memory: NonNullable<ContextReport["memory"]> | null;
+};
+
+/** A valid report of any kind is a boundary, even when it has no Structured Memory facts. */
+function newestMemoryReport(messages: readonly DeepReadonly<Message>[]): MemoryReport | null {
     for (let index = messages.length - 1; index >= 0; index--) {
         const report = parseContextReport(messages[index].generationInfo?.context);
         if (report) {
-            return report.memory?.kind === "structuredMemory" ? report.memory : null;
+            return {
+                messageId: messages[index].chatId,
+                position: index,
+                memory: report.memory?.kind === "structuredMemory" ? report.memory : null,
+            };
         }
     }
     return null;
+}
+
+const reportFor = (ref: ChatRef) => newestMemoryReport(findChat(ref)?.message ?? []);
+
+type QuietAnchor = { messageId: string | undefined; earlierIds: ReadonlySet<string> };
+type QuietKnowledge = {
+    anchor: QuietAnchor;
+    edited: ReadonlySet<string>;
+    records?: ReadonlyMap<string, Pick<MemoryThread, "state" | "reminder">>;
+};
+const quietKnowledge = new SvelteMap<string, QuietKnowledge>();
+// Each read gets its own anchor object. Replacing or deleting it invalidates that request.
+const pendingQuietReads = new SvelteMap<string, QuietAnchor>();
+
+function quietAnchor(ref: ChatRef, report: MemoryReport | null): QuietAnchor {
+    const earlierIds = new Set<string>();
+    const messages = findChat(ref)?.message;
+    if (messages && report) {
+        for (let index = 0; index <= report.position; index++) {
+            const id = messages[index].chatId;
+            if (id !== undefined) earlierIds.add(id);
+        }
+    }
+    return { messageId: report?.messageId, earlierIds };
+}
+
+/** A saved candidate can expose an earlier report even after a reroll has removed the anchor message. */
+function laterReport(ref: ChatRef, report: MemoryReport | null, anchor: QuietAnchor): boolean {
+    if (!report || report.messageId === anchor.messageId) return false;
+    const position = anchor.messageId === undefined ? -1 : messagePositionOf(ref, anchor.messageId);
+    if (position >= 0) return report.position > position;
+    return report.messageId === undefined || !anchor.earlierIds.has(report.messageId);
+}
+
+function expireQuietObservations(ref: ChatRef, report: MemoryReport | null) {
+    const key = chatStatusKey(ref);
+    const knowledge = quietKnowledge.get(key);
+    if (knowledge && laterReport(ref, report, knowledge.anchor)) quietKnowledge.delete(key);
+    const pending = pendingQuietReads.get(key);
+    if (pending && laterReport(ref, report, pending)) pendingQuietReads.delete(key);
+}
+
+function quietReport(ref: ChatRef) {
+    const chat = chatEntry(ref);
+    const config = chatMemorySettings();
+    if (
+        chatMemoryAlgorithm(config, chat) !== STRUCTURED_MEMORY_ALGORITHM ||
+        !chatMemoryEnabled(chat, findCharacter(ref.chaId), config)
+    )
+        return null;
+    const preset = chatHypaV3Preset(config.hypaV3Presets, config.hypaV3PresetId, chat);
+    return normalizeStructuredMemorySettings(preset?.settings.structured).threadReminderTurns === 0
+        ? null
+        : reportFor(ref);
+}
+
+/** The standing list in report order, minus successful edits and what the last accepted record read rules out. */
+export function memoryQuietThreads(ref: ChatRef): readonly ContextMemoryQuietThread[] {
+    const report = quietReport(ref);
+    const listed = report?.memory?.quietThreads;
+    if (!report || !listed?.length) return [];
+    const knowledge = quietKnowledge.get(chatStatusKey(ref));
+    if (!knowledge || laterReport(ref, report, knowledge.anchor)) return listed;
+    return listed.filter(({ id }) => {
+        if (knowledge.edited.has(id)) return false;
+        if (!knowledge.records) return true;
+        const thread = knowledge.records.get(id);
+        if (!thread || memoryThreadGroup(thread.state) !== "unresolved" || thread.reminder === "never") return false;
+        return !thread.reminder || messagePositionOf(ref, thread.reminder.from) < report.position;
+    });
+}
+
+/** Quiet threads counted beyond the original report list, independent of answers in this tab. */
+export function memoryQuietUnlisted(ref: ChatRef): number {
+    const memory = quietReport(ref)?.memory;
+    return memory?.quietTotal === undefined ? 0 : memory.quietTotal - (memory.quietThreads?.length ?? 0);
+}
+
+/** A successful thread edit acknowledges its id, including while an older records read is in flight. */
+export function noteMemoryThreadEdit(ref: ChatRef, thread: MemoryThread): void {
+    const report = reportFor(ref);
+    expireQuietObservations(ref, report);
+    const key = chatStatusKey(ref);
+    const prior = quietKnowledge.get(key);
+    quietKnowledge.set(key, {
+        ...prior,
+        anchor: prior?.anchor ?? quietAnchor(ref, report),
+        edited: new Set(prior?.edited).add(thread.id),
+    });
+}
+
+/** Reads for the selected chat only. Only the latest still-applicable request returns records and a revision. */
+export async function readMemoryQuietThreads(
+    ref: ChatRef,
+): Promise<Awaited<ReturnType<typeof readThreads>> | { outcome: "superseded" }> {
+    const key = chatStatusKey(ref);
+    const current = currentChatRef();
+    const base = quietReport(ref);
+    if (!current || chatStatusKey(current) !== key || !base?.memory?.quietThreads?.length)
+        return { outcome: "superseded" };
+    expireQuietObservations(ref, base);
+    const request = quietAnchor(ref, base);
+    pendingQuietReads.set(key, request);
+    const result = await readThreads(ref);
+    const report = reportFor(ref);
+    expireQuietObservations(ref, report);
+    if (pendingQuietReads.get(key) !== request) return { outcome: "superseded" };
+    pendingQuietReads.delete(key);
+    const open = currentChatRef();
+    if (!open || chatStatusKey(open) !== key || !findChat(ref)) return { outcome: "superseded" };
+    if (result.outcome === "ok") {
+        const prior = quietKnowledge.get(key);
+        quietKnowledge.set(key, {
+            anchor: prior?.anchor ?? request,
+            edited: prior?.edited ?? new Set(),
+            records: new Map(result.value.threads.map(({ id, state, reminder }) => [id, { state, reminder }])),
+        });
+    }
+    return result;
 }
 
 const healthStates = $derived.by(() => {
@@ -315,7 +453,7 @@ const healthStates = $derived.by(() => {
         )?.settings;
         const entry = healthFacts.get(key) ?? null;
         const facts = entry === "unavailable" ? null : entry;
-        const memory = key === openKey ? newestMemoryReport(findChat(ref)?.message ?? []) : null;
+        const memory = key === openKey ? reportFor(ref)?.memory : null;
         const staleExcluded = memory?.excluded?.filter(({ reason }) => reason === "stale").length ?? 0;
         const state = memoryHealthState({
             writerPaused: memory?.writer?.state === "paused" || facts?.paused === true,
@@ -355,7 +493,8 @@ export function memoryHealthStates(): ReadonlyMap<string, MemoryHealthState> {
 }
 
 /**
- * Starts the tab's visibility and new-follow cleanup, and the health reads; the caller owns the returned disposer.
+ * Starts the tab's visibility and new-follow cleanup, health reads, and quiet reminder observation.
+ * Quiet records are read on a loaded chat opening, panel close, and the health page-return interval.
  * A visible chat discovers foreign jobs on show, page recovery, and a feed write or end naming it.
  * Reads skip locked chats and chats this tab follows or sends in. Visible lockless marks are checked
  * every `FOREIGN_JOB_RECHECK_MS`; hiding the chat or disposing stops the timer. Reads leave effects
@@ -475,6 +614,28 @@ export function watchChatVisibility(): () => void {
             previousLocks = locks;
         });
 
+        // Expire even while no component shows reminders. Returning to an older report cannot revive
+        // observations or requests that already saw a later carrier.
+        $effect(() => {
+            const open = currentChatRef();
+            const openKey = open && chatStatusKey(open);
+            for (const key of new Set([...quietKnowledge.keys(), ...pendingQuietReads.keys()])) {
+                const ref = keyRef(key);
+                expireQuietObservations(ref, reportFor(ref));
+                if (key !== openKey || !findChat(ref)) pendingQuietReads.delete(key);
+            }
+        });
+
+        let lastOpenKey: string | null = null;
+        $effect(() => {
+            const ref = selection.chatOpen ? currentChatRef() : null;
+            const key = ref && findChat(ref) ? chatStatusKey(ref) : null;
+            if (ref && key && key !== lastOpenKey) {
+                untrack(() => void readMemoryQuietThreads(ref));
+            }
+            lastOpenKey = key;
+        });
+
         // The health reads leave their effect first and nothing waits on them, so boot and the first
         // chat render go on without them. Keys the last run saw are not read again: a chat read as it
         // opens or when the panel closes is, and a pinned chat on its way back from the pins is too.
@@ -504,6 +665,7 @@ export function watchChatVisibility(): () => void {
                 return;
             }
             const open = untrack(currentChatRef);
+            if (open) untrack(() => void readMemoryQuietThreads(open));
             if (open && open.chaId !== "§playground" && untrack(() => structuredMemorySelected(open))) {
                 const key = chatStatusKey(open);
                 queueMicrotask(() => void readHealth([key]));
@@ -532,6 +694,8 @@ export function watchChatVisibility(): () => void {
                 return;
             }
             healthReadAt = Date.now();
+            const open = untrack(currentChatRef);
+            if (open) untrack(() => void readMemoryQuietThreads(open));
             const keys = untrack(() => structuredHealthChatKeys);
             if (keys.length > 0) {
                 queueMicrotask(() => void readHealth(keys));
@@ -587,6 +751,8 @@ export function resetChatStatusForTests(): void {
     healthReadGeneration = 0;
     appliedHealthGenerations.clear();
     requiredOverCapChats.clear();
+    quietKnowledge.clear();
+    pendingQuietReads.clear();
     healthReadAt = 0;
     foreignView = undefined;
     followedView = undefined;

@@ -20,6 +20,7 @@
         adoptStructuredMemory,
         declineStructuredMemory,
         memoryWriterNotice,
+        memoryThreadGroup,
         newestAssistantMessageId,
         newestMemoryReceipt,
         readStructuredMemoryContents,
@@ -65,7 +66,7 @@
 
     /**
      * The memory panel mounted by src/App.svelte under the shared `hypaV3ModalOpen` store. Each `TABS`
-     * component takes `MemoryPanelTabProps` and exists only while selected. `open` carries a record target
+     * component takes `MemoryPanelTabProps` and exists only while selected. `open` carries a record or view target
      * between tabs; `jump` opens the chat before requesting its message and closing the panel. Receipt links
      * arrive before mount through src/ts/process/structuredMemory.svelte.ts's `requestMemoryPanelTarget`.
      *
@@ -80,7 +81,7 @@
      * src/ts/storage/chatStore.svelte.ts's `setChatMeta`, with read-only disabling its controls locally.
      * The writer line uses current contents and settings, since receipts are copies.
      * Evidence missing shares Pages under a filter. It stays visible at zero only while selected, and
-     * Pages shares its accepted contents reads through `onContents` to keep that tab's count current.
+     * Pages and Threads share contents through `onContents` to keep the evidence and unresolved counts current.
      * Adoption, reset, rebuild, and recorded language come from server/src/routes/structuredMemory.ts's
      * contents answer, never the tab's HypaV3 mirror. Adoption and decline precede the writer line; reset
      * follows it, and decline and reset ask first. The server rechecks every choice.
@@ -112,10 +113,13 @@
 
     const tabs = $derived(
         TABS.filter(({ value }) => value !== "unsupported" || unsupportedSections > 0 || tab === "unsupported").map(
-            (entry) =>
-                entry.value === "unsupported"
-                    ? { ...entry, label: `${text.unsupported} (${unsupportedSections})` }
-                    : entry,
+            (entry) => {
+                if (entry.value === "unsupported")
+                    return { ...entry, label: `${text.unsupported} (${unsupportedSections})` };
+                if (entry.value === "threads" && unresolvedThreads > 0)
+                    return { ...entry, label: `${text.threads} (${unresolvedThreads})` };
+                return entry;
+            },
         ),
     );
     const activeTab = $derived(tabs.find(({ value }) => value === tab) ?? tabs[0]);
@@ -145,6 +149,7 @@
         paused: boolean;
         pendingRepairs: number;
         unsupportedSections: number;
+        unresolvedThreads: number;
         adoptable: number;
         resettable: boolean;
         rebuild: StructuredMemoryRebuild | null;
@@ -154,6 +159,7 @@
     let contentsRead = 0;
     const heldFacts = $derived(contentsFacts?.chatKey === chatKey ? contentsFacts : null);
     const unsupportedSections = $derived(heldFacts?.unsupportedSections ?? 0);
+    const unresolvedThreads = $derived(heldFacts?.unresolvedThreads ?? 0);
     /** The chat's rebuild as the server last said: a run holds the chat whether or not its task is live. */
     const rebuild = $derived(heldFacts?.rebuild ?? null);
 
@@ -190,7 +196,7 @@
         seen = now;
     });
 
-    /** The panel and Pages share accepted contents facts; older in-flight panel reads cannot replace them. */
+    /** Accepted tab facts supersede any older in-flight panel read. */
     function keepContents(value: StructuredMemoryContentsAnswer, ref: ChatRef) {
         const key = chatStatusKey(ref);
         if (key !== chatKey) {
@@ -202,6 +208,7 @@
             paused: value.health === "unavailable" ? writerPaused(value.runs) : value.health.paused,
             pendingRepairs: value.health === "unavailable" ? 0 : value.health.pendingRepairs,
             unsupportedSections: value.health === "unavailable" ? 0 : value.health.unsupportedSections,
+            unresolvedThreads: value.threads.filter(({ state }) => memoryThreadGroup(state) === "unresolved").length,
             adoptable: value.adoption.adoptable,
             resettable: value.adoption.resettable,
             rebuild: value.rebuild,

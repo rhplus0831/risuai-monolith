@@ -3496,6 +3496,22 @@ export const languageEnglish = {
         },
         threads: {
             empty: "This chat has no threads yet.",
+            emptyFilter: "No threads match these filters.",
+            filterGroup: "Filter threads",
+            filters: {
+                unresolved: "Unresolved",
+                onHold: "On hold",
+                ended: "Ended",
+                all: "All",
+                quiet: "Needs a look",
+            },
+            filterTitle: "Filter threads by title",
+            quietFor: (turns: number) => `Quiet for ${turns} ${turns === 1 ? "turn" : "turns"}`,
+            done: "Done",
+            cancel: "Cancel",
+            still: "Still going",
+            never: "Don't remind again",
+            on: "Remind again",
             state: "State",
             states: {
                 open: "Open",

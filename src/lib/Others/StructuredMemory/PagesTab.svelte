@@ -109,7 +109,8 @@
      * History's after-state comes from `memoryPageHistoryView` in src/ts/process/structuredMemory.svelte.ts;
      * no after-state is stored. One diff opens at a time and renders as spans. A target with `historyId`
      * selects Manage and opens that diff only after its page is held, keeping its scroll request until
-     * both the diff and history list render. A new selection or a person's history click cancels the scroll.
+     * both the diff and history list render. Only a Pages target changes this selection. A new selection
+     * or a person's history click cancels the scroll.
      * With `only: "unsupported"`, this same view lists flagged pages and sections, selects the next
      * flagged page after resolution, and offers evidence keeps and the latest retracted writer revert.
      * Keeps can mark text user-corrected for rebuilds; that choice lasts only while the tab is mounted.
@@ -733,7 +734,7 @@
     // The page a jump from another tab asked for.
     $effect(() => {
         const target = focus;
-        if (target && only !== "unsupported") {
+        if (target?.tab === "pages" && only !== "unsupported") {
             untrack(() => {
                 const { id, historyId } = target;
                 entryScroll = null;

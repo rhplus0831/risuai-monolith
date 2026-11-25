@@ -28,7 +28,7 @@ import { selection, setChatOpen, selectCharacter } from "src/ts/storage/selectio
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { closePopupEditorSession, hypaV3ModalOpen, loadedStore, popUpEditorStore } from "src/ts/stores.svelte";
-import { chatStatusKey } from "src/ts/process/chatStatus.svelte";
+import { chatStatusKey, resetChatStatusForTests } from "src/ts/process/chatStatus.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { followedJobs } from "src/ts/process/serverCommands";
 import { noteMemoryTaskFrame, resetMemoryTasks } from "src/ts/process/memoryTasks.svelte";
@@ -199,6 +199,7 @@ afterEach(async () => {
     for (const release of releases.splice(0)) release();
     await settle();
     resetMemoryTasks();
+    resetChatStatusForTests();
     followedJobs.set(new Map());
     hypaV3ModalOpen.set(false);
     target.remove();
@@ -867,13 +868,32 @@ function serveMemory(
     return state;
 }
 async function chooseTab(name: "pages" | "timeline" | "threads" | "coverage" | "preview" | "log" | "settings") {
-    const button = [...target.querySelectorAll<HTMLButtonElement>("[data-segment-btn]")].find(
-        (button) => button.textContent?.trim() === language.structuredMemory.panel[name],
-    );
+    // A label can carry a count, as "Threads (2)" does.
+    const label = language.structuredMemory.panel[name];
+    const button = [
+        ...target.querySelectorAll<HTMLButtonElement>(
+            `[role="group"][aria-label="${language.structuredMemory.panel.sections}"] [data-segment-btn]`,
+        ),
+    ].find((button) => {
+        const text = button.textContent?.trim();
+        return text === label || text?.startsWith(`${label} (`);
+    });
     expect(button).toBeDefined();
     button!.click();
     await settle();
     expect(query(`[data-memory-panel="${name}"]`)).not.toBeNull();
+}
+async function chooseThreadFilter(name: keyof typeof language.structuredMemory.threads.filters) {
+    const label = language.structuredMemory.threads.filters[name];
+    const button = [
+        ...target.querySelectorAll<HTMLButtonElement>(
+            `[role="group"][aria-label="${language.structuredMemory.threads.filterGroup}"] [data-segment-btn]`,
+        ),
+    ].find((button) => button.textContent?.trim().startsWith(`${label} (`));
+    expect(button).toBeDefined();
+    button!.click();
+    await settle();
+    expect(button!.getAttribute("aria-pressed")).toBe("true");
 }
 
 const pageViewButton = (view: "read" | "manage") =>
@@ -1498,6 +1518,8 @@ it.each(["pages", "threads"] as const)("makes exactly one contents request per r
     const state = serveMemory();
     await open();
     await chooseTab(tab);
+    // The fixture's only thread is done, which the default Unresolved filter hides.
+    if (tab === "threads") await chooseThreadFilter("all");
     const fetch = io.authFetch.getMockImplementation()!;
     const pending = deferred<Response>();
     const contentsPath = "/api/memory/structured/c/k";
@@ -1608,6 +1630,215 @@ function typeSection(value: string) {
     flushSync();
 }
 const sentEdits = () => reads("edits").map(([, init]) => JSON.parse(init!.body as string));
+
+function threadTabLabel() {
+    const { sections, threads } = language.structuredMemory.panel;
+    return [...target.querySelectorAll(`[role="group"][aria-label="${sections}"] [data-segment-btn]`)]
+        .map((button) => button.textContent.trim())
+        .find((label) => label.startsWith(threads));
+}
+
+const threadRows = () =>
+    [...target.querySelectorAll<HTMLElement>("[data-memory-thread]")].map((row) => row.dataset.memoryThread);
+const threadFilters = () =>
+    [...target.querySelectorAll("[data-memory-thread-filter] [data-segment-btn]")].map((button) =>
+        button.textContent.trim(),
+    );
+
+it("groups threads newest first, filters titles as typed and marks used and quiet rows independently", async () => {
+    const rows = [
+        { id: "letter", title: "Lost letter", state: "open" },
+        { id: "door", title: "Door closed", state: "done" },
+        { id: "key", title: "Find the key", state: "progress" },
+        { id: "map", title: "Lost map", state: "paused" },
+        { id: "boat", title: "Boat sold", state: "cancelled" },
+        { id: "seal", title: "Repair the seal", state: "partial" },
+    ];
+    serveResponseAt("/api/memory/structured/c/k", () =>
+        Response.json({
+            revision: "r1",
+            pages: [],
+            events: [],
+            runs: [],
+            threads: rows.map((row) => ({ ...row, bytes: 100 })),
+        }),
+    );
+    patchMessage(ref, "a1", {
+        generationInfo: {
+            context: context({
+                kind: "structuredMemory",
+                tokens: 20,
+                coverage: "covered",
+                items: [{ ...included("key"), kind: "thread", lane: "threads" }],
+                quietThreads: [
+                    { id: "letter", turns: 21 },
+                    { id: "seal", turns: 11 },
+                ],
+                quietTotal: 7,
+            }),
+        },
+    });
+    await open();
+    expect(threadTabLabel()).toBe("Threads (3)");
+    await chooseTab("threads");
+    expect(threadFilters()).toEqual(["Unresolved (3)", "On hold (1)", "Ended (2)", "All (6)", "Needs a look (2)"]);
+    expect(query("[data-memory-thread-filter]")?.dataset.memoryThreadFilter).toBe("unresolved");
+    expect(threadRows()).toEqual(["partial", "progress", "open"]);
+    expect(query('[data-memory-thread="progress"] [data-memory-thread-used]')?.getAttribute("aria-label")).toBe(
+        language.structuredMemory.panel.usedInLastSend,
+    );
+    expect(target.querySelectorAll("[data-memory-thread-used]")).toHaveLength(1);
+    const quietMarks = [...target.querySelectorAll("[data-memory-thread-quiet]")].map((mark) => [
+        mark.closest<HTMLElement>("[data-memory-thread]").dataset.memoryThread,
+        mark.textContent.trim(),
+    ]);
+    expect(quietMarks).toEqual([
+        ["partial", "Quiet for 11 turns"],
+        ["open", "Quiet for 21 turns"],
+    ]);
+
+    await chooseThreadFilter("quiet");
+    expect(threadRows()).toEqual(["partial", "open"]);
+    await chooseThreadFilter("onHold");
+    expect(threadRows()).toEqual(["paused"]);
+    await chooseThreadFilter("ended");
+    expect(threadRows()).toEqual(["cancelled", "done"]);
+    await chooseThreadFilter("all");
+    const all = ["partial", "progress", "open", "paused", "cancelled", "done"];
+    expect(threadRows()).toEqual(all);
+    for (const action of ["done", "cancelled"]) {
+        expect(
+            [...target.querySelectorAll(`[data-memory-thread-action="${action}"]`)].map(
+                (button) => button.closest<HTMLElement>("[data-memory-thread]").dataset.memoryThread,
+            ),
+        ).toEqual(["partial", "progress", "open"]);
+    }
+    typePageField("[data-memory-thread-title-filter] input", "lost");
+    expect(threadRows()).toEqual(["open", "paused"]);
+    typePageField("[data-memory-thread-title-filter] input", "");
+    expect(threadRows()).toEqual(all);
+});
+
+it.each(["done", "cancelled"] as const)(
+    "marks an unresolved thread %s from the newest eligible message and updates the tab count",
+    async (state) => {
+        const memory = serveMemory();
+        memory.thread.state = "open";
+        patchMessage(ref, "a1", { disabled: true });
+        serveResponseAt("/api/memory/structured/c/k/edits", () =>
+            Response.json({
+                revision: "finished",
+                kind: "threads",
+                data: { ...memory.thread, state, reminder: { from: "u1" } },
+            }),
+        );
+        await open();
+        expect(threadTabLabel()).toBe("Threads (1)");
+        await chooseTab("threads");
+        press(`[data-memory-thread-action="${state}"]`);
+        await settle();
+        expect(sentEdits()).toEqual([
+            { revision: memory.revision, edit: { kind: "thread", threadId: "t", state, reminder: { from: "u1" } } },
+        ]);
+        expect(threadRows()).toEqual([]);
+        expect(threadTabLabel()).toBe("Threads");
+    },
+);
+
+it("opens Needs a look when contents arrive and returns to Unresolved as the last quiet thread is acknowledged", async () => {
+    const memory = serveMemory();
+    memory.thread.state = "open";
+    const loaded = deferred<void>();
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (url === "/api/memory/structured/c/k") await loaded.promise;
+        return fetch(url, init, options);
+    });
+    requestMemoryPanelTarget(ref, { tab: "threads", view: "quiet" });
+    await open();
+    expect(query('[data-memory-panel="threads"]')).not.toBeNull();
+    expect(threadRows()).toEqual([]);
+    patchMessage(ref, "a0", {
+        generationInfo: {
+            context: context({
+                kind: "structuredMemory",
+                tokens: 0,
+                coverage: "covered",
+                quietThreads: [{ id: "t", turns: 13 }],
+                quietTotal: 1,
+            }),
+        },
+    });
+    patchMessage(ref, "a1", { disabled: true });
+    await settle();
+    loaded.resolve();
+    await settle();
+    expect(query("[data-memory-thread-filter]")?.dataset.memoryThreadFilter).toBe("quiet");
+    expect(threadRows()).toEqual(["open"]);
+    click("[data-memory-thread] button[aria-expanded]");
+    await settle();
+    const editPath = "/api/memory/structured/c/k/edits";
+    const answer = (revision: string, reminder?: MemoryThread["reminder"]) => {
+        memory.thread.reminder = reminder;
+        return Response.json({ revision, kind: "threads", data: memory.thread });
+    };
+    const acknowledgement = deferred<Response>();
+    serveResponseAt(editPath, () => acknowledgement.promise);
+    press('[data-memory-thread-action="still"]');
+    await settle();
+    expect(query("[data-memory-thread-quiet]")?.textContent.trim()).toBe("Quiet for 13 turns");
+    acknowledgement.resolve(answer("acknowledged", { from: "u1" }));
+    await settle();
+    expect(query("[data-memory-thread-filter]")?.dataset.memoryThreadFilter).toBe("unresolved");
+    expect(threadFilters()).toEqual(["Unresolved (1)", "On hold (0)", "Ended (0)", "All (1)"]);
+    expect(threadRows()).toEqual(["open"]);
+    expect(query("[data-memory-thread-quiet]")).toBeNull();
+    // The same unresolved row can be opened again if changing filters collapsed it.
+    const collapsed = query('[data-memory-thread] button[aria-expanded="false"]');
+    if (collapsed) {
+        collapsed.click();
+        await settle();
+    }
+    serveResponseAt(editPath, () => answer("muted", "never"));
+    press('[data-memory-thread-action="never"]');
+    await settle();
+    expect(query('[data-memory-thread-action="still"]')).toBeNull();
+    expect(query('[data-memory-thread-action="never"]')).toBeNull();
+    serveResponseAt(editPath, () => answer("enabled"));
+    press('[data-memory-thread-action="on"]');
+    await settle();
+    expect(query('[data-memory-thread-action="on"]')).toBeNull();
+    expect(query('[data-memory-thread-action="still"]')).not.toBeNull();
+    expect(sentEdits()).toEqual([
+        { revision: memory.revision, edit: { kind: "thread", threadId: "t", reminder: { from: "u1" } } },
+        { revision: "acknowledged", edit: { kind: "thread", threadId: "t", reminder: "never" } },
+        { revision: "muted", edit: { kind: "thread", threadId: "t", reminder: "on" } },
+    ]);
+});
+
+it("omits Still going and sends a state alone when the chat has no message to name", async () => {
+    install([]);
+    const memory = serveMemory();
+    memory.thread.state = "open";
+    serveResponseAt("/api/memory/structured/c/k/edits", () =>
+        Response.json({
+            revision: "finished",
+            kind: "threads",
+            data: { ...memory.thread, state: "done" },
+        }),
+    );
+    await open();
+    await chooseTab("threads");
+    click("[data-memory-thread] button[aria-expanded]");
+    await settle();
+    expect(query('[data-memory-thread-action="never"]')).not.toBeNull();
+    expect(query('[data-memory-thread-action="still"]')).toBeNull();
+    press('[data-memory-thread-action="done"]');
+    await settle();
+    expect(sentEdits()).toEqual([
+        { revision: memory.revision, edit: { kind: "thread", threadId: "t", state: "done" } },
+    ]);
+});
 
 it("shows the saved scene charge and warns only above the required-page limit", async () => {
     const state = serveMemory();
@@ -1824,6 +2055,8 @@ it.each(["pages", "threads"] as const)(
             await settle();
             await choosePageView("manage");
         } else {
+            // All keeps the done thread listed across its move to open and back.
+            await chooseThreadFilter("all");
             click("[data-memory-thread] button");
             await settle();
         }
@@ -1867,7 +2100,7 @@ it.each(["pages", "threads"] as const)(
         const edit = (value: string) =>
             tab === "pages"
                 ? { kind: "page", pageId: "p", contextMode: value }
-                : { kind: "thread", threadId: "t", state: value };
+                : { kind: "thread", threadId: "t", state: value, reminder: { from: "a1" } };
         expect(sentEdits()).toEqual([
             { revision: "read-revision", edit: edit(attempted) },
             { revision: "reread-revision", edit: edit(attempted) },
@@ -2025,6 +2258,7 @@ it("follows record links between tabs and opens the chat and closes the panel fo
     setChatOpen(false);
     await open();
     await chooseTab("threads");
+    await chooseThreadFilter("all");
     click("[data-memory-thread] button");
     await settle();
     click('[data-memory-link="p"]');
