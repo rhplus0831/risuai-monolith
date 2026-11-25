@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -45,18 +45,39 @@ function project() {
         if (process.env.AGENT_TEST_FIXTURE_MUTATE === "1") {
             writeFileSync(${JSON.stringify(fixture)}, "fail");
         }
+        // A file that fails in the full run and passes when the wrapper names it alone.
+        if (process.env.AGENT_TEST_FIXTURE_FLAKY === "1") {
+            const alone = process.argv.includes("flaky.test.ts");
+            const file = { file: "flaky.test.ts", passed: alone ? 1 : 0, failed: alone ? 0 : 1, skipped: 0, pending: 0, errors: 0 };
+            const failures = alone ? [] : [{ name: "flaky.test.ts > waits", message: "timed out" }];
+            writeFileSync(
+                process.env.RISU_REPORT_RESULTS_FILE,
+                JSON.stringify({
+                    reason: alone ? "passed" : "failed",
+                    durationMs: 1,
+                    unhandledErrors: 0,
+                    slowLines: [],
+                    files: [{ ...file, failures }],
+                }),
+            );
+            console.log(alone ? "OK 1 passed (1 files, 0.0s)" : "FAIL 1 failed (1 of 1 failed, 0.0s)");
+            process.exit(alone ? 0 : 1);
+        }
         console.log(\`fixture result: \${value}\`);
         console.log(\`slow threshold: [\${process.env.RISU_REPORT_SLOW_TESTS_MS}]\`);
         process.exitCode = value === "pass" ? 0 : 1;`,
     );
-    const runWith = (args: string[], mutate = false) =>
-        spawnSync(process.execPath, ["util/agentTest.mjs", "input.test.ts", "--no-rerun", "--maxWorkers=4", ...args], {
+    /** The wrapper with exactly `args`. */
+    const wrapper = (args: string[], mutate = false, extra: Record<string, string> = {}) =>
+        spawnSync(process.execPath, ["util/agentTest.mjs", ...args], {
             cwd: root,
             encoding: "utf8",
-            env: { ...env, AGENT_TEST_FIXTURE_MUTATE: mutate ? "1" : "0" },
+            env: { ...env, AGENT_TEST_FIXTURE_MUTATE: mutate ? "1" : "0", ...extra },
         });
+    const runWith = (args: string[], mutate = false) =>
+        wrapper(["input.test.ts", "--no-rerun", "--maxWorkers=4", ...args], mutate);
     const run = (mutate = false) => runWith(["--no-lock"], mutate);
-    return { run, runWith, write };
+    return { root, run, runWith, wrapper, write };
 }
 
 describe("the agent test result cache", () => {
@@ -95,5 +116,23 @@ describe("the slow-test threshold the wrapper hands the reporter", () => {
         expect(runWith(["--slow-tests=250"]).stdout).toContain("slow threshold: [250]");
         expect(runWith(["--no-lock", "--slow-tests"]).stdout).toContain("slow threshold: [1000]");
         expect(runWith(["--no-lock"]).stdout).toContain("slow threshold: []");
+    });
+});
+
+describe("the rerun of failed files alone", () => {
+    it("reports a file that passes alone as FLAKY, exits 0, and logs it with the tree it ran on", () => {
+        const { root, wrapper } = project();
+        const result = wrapper(["input.test.ts", "--no-lock"], false, { AGENT_TEST_FIXTURE_FLAKY: "1" });
+        expect(result.stderr).toBe("");
+        expect(result.stdout).toContain("FLAKY 1 test failed in the full run and passed when");
+        expect(result.stdout).toContain("  flaky.test.ts > waits\n    timed out\n");
+        expect(result.status).toBe(0);
+        const logged = readFileSync(path.join(root, "node_modules/.cache/agent-test/flaky.jsonl"), "utf8");
+        expect(JSON.parse(logged.trim())).toMatchObject({
+            tree: expect.stringMatching(/^[0-9a-f]{40}$/),
+            args: ["--tags-filter=!slow", "input.test.ts"],
+            name: "flaky.test.ts > waits",
+            message: "timed out",
+        });
     });
 });

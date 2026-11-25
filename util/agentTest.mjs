@@ -470,6 +470,7 @@ async function rerunFailedFiles(full) {
     if (merged.flaky.length > 0) {
         mkdirSync(cacheDir, { recursive: true });
         const at = new Date().toISOString();
+        const tree = inputs?.tree ?? null;
         appendFileSync(
             FLAKY_LOG,
             merged.flaky
