@@ -1,6 +1,11 @@
 #!/usr/bin/env node
-// `pnpm test:agent [--force] [--verbose] [--all] [--slow-tests[=<ms>]] [--no-rerun] [--no-lock] [vitest args]`:
+// `pnpm test:agent [--force] [--verbose] [--all] [--whole] [--slow-tests[=<ms>]] [--no-rerun] [--no-lock] [vitest args]`:
 // `pnpm test` for agents.
+//
+// With no Vitest argument the run is the gate, and it leaves out the tests the change cannot reach
+// (`util/agentTestScope.mjs`): when every changed path is under `src/`, the server tests that read no
+// client file, and the reverse for a change under `server/`. Its first line says what was decided and
+// why. `--whole` runs every test, and so does any run on `dev`.
 //
 // Runs `vitest run --tags-filter=!slow` (`--all` drops the tag filter, like `pnpm test:all`) with
 // `util/agentTestReporter.ts` (failures and one summary line only, on stdout, and a warning listing the
@@ -93,6 +98,7 @@ const force = args.includes("--force");
 const lock = !args.includes("--no-lock");
 const verbose = args.includes("--verbose");
 const all = args.includes("--all");
+const whole = args.includes("--whole");
 const e2e = args.includes("--e2e");
 const toolPackage = e2e ? "@playwright/test" : "vitest";
 /** Rerun policy is part of the cache key, so disabling reruns cannot replay a merged result. */
@@ -123,7 +129,9 @@ let keyArgs;
 const vitestArgs = [];
 if (e2e) {
     // These flags govern the Vitest reporter and per-file reruns; e2e refuses them with exit 2.
-    if (slowTestsMs !== undefined || !rerun) usage("--slow-tests and --no-rerun are for Vitest runs, not --e2e");
+    if (slowTestsMs !== undefined || !rerun || whole) {
+        usage("--slow-tests, --no-rerun, and --whole are for Vitest runs, not --e2e");
+    }
     const specArgs = e2eSpecArgs();
     const playwrightArgs = args.filter(
         (arg) =>
@@ -141,17 +149,31 @@ if (e2e) {
                 arg !== "--force" &&
                 arg !== "--verbose" &&
                 arg !== "--all" &&
+                arg !== "--whole" &&
                 arg !== "--no-rerun" &&
                 arg !== "--no-lock" &&
                 !isSlowTests(arg),
         ),
     );
+    // The gate is the run with no Vitest argument and no `--all`; only it is narrowed to the changed side.
+    // The module loads TypeScript, so a filtered run and an e2e run do not import it.
+    let scope = { excludes: [], key: [] };
+    if (vitestArgs.length === 0 && !all) {
+        scope = whole
+            ? { ...scope, line: "scope: whole suite (--whole)" }
+            : (await import("./agentTestScope.mjs")).gateScope(root);
+        log(scope.line);
+    } else if (whole) {
+        usage("--whole is for the gate: a run with Vitest arguments or --all is never narrowed");
+    }
     if (!all && !vitestArgs.some((arg) => arg === "--tags-filter" || arg.startsWith("--tags-filter="))) {
         vitestArgs.unshift("--tags-filter=!slow");
     }
-    command = [vitestBin, "run", ...vitestArgs, `--reporter=${reporter}`];
+    // The excluded paths are not in `vitestArgs`: a rerun names its file, and the flaky log stays short.
+    command = [vitestBin, "run", ...vitestArgs, ...scope.excludes, `--reporter=${reporter}`];
     keyArgs = [
         ...vitestArgs,
+        ...scope.key,
         ...(reportSlowMs === undefined ? [] : [`--slow-tests=${reportSlowMs}`]),
         rerun ? `--rerun-alone=${MAX_RERUN_FILES}` : "--no-rerun",
     ];

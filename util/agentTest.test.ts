@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -10,8 +10,17 @@ const fixture = "src/input.local";
 function project() {
     const root = mkdtempSync(path.join(tmpdir(), "agent-test-cache-"));
     onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-    const env = { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" };
-    execFileSync("git", ["init", "--quiet"], { cwd: root, env });
+    const env = {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: devNull,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_AUTHOR_NAME: "test",
+        GIT_AUTHOR_EMAIL: "test@example.invalid",
+        GIT_COMMITTER_NAME: "test",
+        GIT_COMMITTER_EMAIL: "test@example.invalid",
+    };
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, env, stdio: "pipe" });
+    git("init", "--quiet", "--initial-branch=dev");
 
     const write = (file: string, text: string) => {
         const target = path.join(root, file);
@@ -22,6 +31,7 @@ function project() {
     for (const file of [
         "agentTest.mjs",
         "agentTestResults.mjs",
+        "agentTestScope.mjs",
         "agentE2e.mjs",
         "playwright/globalSetup.mjs",
         "playwright/stack.mjs",
@@ -65,19 +75,26 @@ function project() {
         }
         console.log(\`fixture result: \${value}\`);
         console.log(\`slow threshold: [\${process.env.RISU_REPORT_SLOW_TESTS_MS}]\`);
+        console.log(\`excluded: [\${process.argv.filter((arg) => arg.startsWith("--exclude=")).join(" ")}]\`);
         process.exitCode = value === "pass" ? 0 : 1;`,
     );
-    /** The wrapper with exactly `args`. */
+    // The scope module parses test code with the repository's TypeScript.
+    symlinkSync(
+        path.join(import.meta.dirname, "../node_modules/typescript"),
+        path.join(root, "node_modules/typescript"),
+        "dir",
+    );
+    /** The wrapper with exactly `args`: none of them a Vitest argument makes the run the gate. */
     const wrapper = (args: string[], mutate = false, extra: Record<string, string> = {}) =>
         spawnSync(process.execPath, ["util/agentTest.mjs", ...args], {
             cwd: root,
             encoding: "utf8",
-            env: { ...env, AGENT_TEST_FIXTURE_MUTATE: mutate ? "1" : "0", ...extra },
+            env: { ...env, CI: "", AGENT_TEST_FIXTURE_MUTATE: mutate ? "1" : "0", ...extra },
         });
     const runWith = (args: string[], mutate = false) =>
         wrapper(["input.test.ts", "--no-rerun", "--maxWorkers=4", ...args], mutate);
     const run = (mutate = false) => runWith(["--no-lock"], mutate);
-    return { root, run, runWith, wrapper, write };
+    return { root, run, runWith, wrapper, write, git };
 }
 
 describe("the agent test result cache", () => {
@@ -116,6 +133,38 @@ describe("the slow-test threshold the wrapper hands the reporter", () => {
         expect(runWith(["--slow-tests=250"]).stdout).toContain("slow threshold: [250]");
         expect(runWith(["--no-lock", "--slow-tests"]).stdout).toContain("slow threshold: [1000]");
         expect(runWith(["--no-lock"]).stdout).toContain("slow threshold: []");
+    });
+});
+
+describe("the gate's scope", () => {
+    it("leaves out the other side's tests for a one-sided change, and --whole or a file filter runs as asked", () => {
+        const { wrapper, runWith, write, git } = project();
+        write("src/ts/feature.test.ts", `it("feature", () => {});\n`);
+        write("server/src/tests/store.test.ts", `it("store", () => {});\n`);
+        write("server/src/tests/boot.test.ts", `const dir = "../../../src/ts/fixtures/boot";\n`);
+        git("add", "--all");
+        git("commit", "--quiet", "--message", "base");
+        git("checkout", "--quiet", "-b", "work");
+        write("src/ts/feature.ts", "export const feature = 1;\n");
+
+        const gate = wrapper(["--no-lock"]);
+        expect(gate.status).toBe(0);
+        expect(gate.stdout).toContain("[agent-test] scope: 1 changed path since ");
+        expect(gate.stdout).toContain("excluded: [--exclude=server/src/tests/store.test.ts]");
+
+        const whole = wrapper(["--no-lock", "--whole"]);
+        expect(whole.stdout).toContain("[agent-test] scope: whole suite (--whole)");
+        expect(whole.stdout).toContain("excluded: []");
+        // Its own cache entry: the narrowed run's result is not replayed for the whole suite.
+        expect(whole.stdout).not.toContain("[agent-test] cached result");
+        expect(wrapper(["--no-lock"]).stdout).toContain("[agent-test] cached result");
+
+        const filtered = runWith(["--no-lock"]);
+        expect(filtered.stdout).toContain("excluded: []");
+        expect(filtered.stdout).not.toContain("[agent-test] scope:");
+        const refused = runWith(["--no-lock", "--whole"]);
+        expect(refused.status).toBe(2);
+        expect(refused.stderr).toContain("--whole is for the gate");
     });
 });
 

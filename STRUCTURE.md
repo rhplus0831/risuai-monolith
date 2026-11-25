@@ -33,11 +33,11 @@ server.
 
 ### Verification
 
-- V1. After the last source edit, run `pnpm check` or `pnpm check:changed` and the full `pnpm --silent test:agent` gate.
-  A later test-only edit needs `pnpm check` and a run of that file. While iterating, pass affected paths to the wrapper.
-  Run affected slow tests and browser specs, and `pnpm build` for build changes. Use the wrapper with `HUMAN` unset
-  unless the command needs an unsupported operation such as listing tests. See
-  [test commands](docs/structure/test-harness.md#recipes).
+- V1. After the last source edit, run `pnpm check` or `pnpm check:changed` and the bare `pnpm --silent test:agent` gate,
+  which skips the other side's tests for a change only under `src/` or `server/`. A later test-only edit needs
+  `pnpm check` and a run of that file. While iterating, pass affected paths to the wrapper. Run affected slow tests and
+  browser specs, and `pnpm build` for build changes. Use the wrapper with `HUMAN` unset unless the command needs an
+  unsupported operation such as listing tests. See [test commands](docs/structure/test-harness.md#recipes).
 - V2. Colocate `*.test.ts` files or put them in a sibling `tests/` directory. Vitest uses happy-dom by default. Select
   Node with `@vitest-environment node`. See the [harness](docs/structure/test-harness.md) for setup, mocks and the
   network guard.
