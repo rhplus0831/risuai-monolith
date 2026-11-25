@@ -7,16 +7,17 @@
 - Models: GPT-6.2-Astra (`xhigh`), read-only, run before plan-runner (three turns, about 28 minutes, 11.2 M tokens);
   the second attempt's fresh view and this report by the drafting session's model (Claude Fable 5.2)
 
-**No P1 is `open`.** The last turn left A22 open with a correction the auditor named; the owner had it applied as
-written and declined a further audit turn, so that sentence is not confirmed by the auditor. Still open for the owner:
-one P2 (A23) and two Limitation wordings, each with a named correction that is not applied.
+**No P1 or P2 is `open`.** The last turn left A22, A23 and two Limitation wordings open, each with a correction the
+auditor named. The owner had all four applied as written and declined a further audit turn, so those sentences are
+not confirmed by the auditor. The owner also added one rule the audit did not read: chat instances start only for a
+plugin whose key list is not empty (plan D1, D8), so a plugin with the option on and no key keeps today's behavior.
 
 ## Counts
 
 | Severity   | First draft | Filed about the corrections | Open now |
 | ---------- | ----------- | --------------------------- | -------- |
 | P1         | 3           | 3 (A19, A21, A22)           | 0        |
-| P2         | 10          | 3 (A18, A20, A23)           | 1 (A23)  |
+| P2         | 10          | 3 (A18, A20, A23)           | 0        |
 | P3         | 2           | 0                           | 0        |
 | unverified | 2           | 0                           | 2        |
 
@@ -46,7 +47,8 @@ Each entry: severity, class, `today` or `introduced`; the plan sentence; the cod
   ~1087, ~1233); Asset Maid ends with a detached `aSt()` and registers its hooks afterwards. **`fixed in plan`** for
   the chat instance: readiness is the startup result `ready` plus every hook kind the main instance has registered
   (confirmed). The cold-start remainder is a **`limitation`**, today's behavior: the manifest lists the kinds
-  registered when it is captured. **Wording `open`:** the auditor asks the Limitation to say "a kind absent from the
+  registered when it is captured. Wording corrected by the owner's decision, not confirmed: the auditor asked the
+  Limitation to say "a kind absent from the
   aggregate main registry at manifest capture cannot be added to that job later; a later send recovers", since another
   plugin may already advertise the kind and a send can start while the plugin is still initializing.
 - **A2** (outcome, introduced). D4/D10, first draft. `unregisterUIPart(id)` removes by id whoever registered
@@ -114,7 +116,9 @@ Each entry: severity, class, `today` or `introduced`; the plan sentence; the cod
   retries.
 - **A23** (outcome, introduced; about the third draft). D8: "every hook kind its main instance has registered." A main
   instance with two listeners of one kind and a chat instance with one passes the readiness rule, and D3 then skips
-  both main entries. **`open`.** When: a plugin adds a second callback of a kind after startup, for example from its
+  both main entries. **`fixed in plan`** by the owner's decision of 2026-11-25, not confirmed by the auditor:
+  readiness requires, for every hook kind the main instance has entries of, the same number of entries; a mismatch is
+  served by the main instance. As filed, it was `open`. When: a plugin adds a second callback of a kind after startup, for example from its
   settings UI. How often: no known plugin; Asset Maid registers one per kind at startup. What the user loses: the
   second callback's effect on every bound reply. Fix: treat a per-kind count mismatch as a readiness mismatch (the
   main instance then serves), with one test case; equal counts still do not prove equal work.
@@ -130,7 +134,9 @@ Each entry: severity, class, `today` or `introduced`; the plan sentence; the cod
 - **A17.** Whether the unpatched bundle becomes ready as a chat instance, hidden-iframe timers, native dialogs, memory,
   illustration results. Slice 2 has a gate for the first; the rest are slice 5 and Manual Checks.
 
-### Limitation wordings the last turn disputed (`open`)
+### Limitation wordings the last turn disputed
+
+Both corrected by the owner's decision, not confirmed by the auditor.
 
 - The cold-start Limitation (see A1).
 - "A tab set to prefer a worker for new jobs ... when another tab takes the job they serve nothing": the creator
@@ -149,8 +155,8 @@ Each entry: severity, class, `today` or `introduced`; the plan sentence; the cod
 
 - `narrowed`: A3 (host notices), A4 and A18 (only jobs the tab creates are bound), A5 (manifest from main entries),
   A7 (`clear` and discard events as today).
-- `limitation`: A1's cold start, A20, A21, and three the reshape added: a grant due for reconfirmation, a guard key
-  left unlisted with `chatInstances` on, a tab that prefers a worker.
+- `limitation`: A1's cold start, A20, A21, and three the reshape added: a grant due for reconfirmation, a wrong key
+  listed for a plugin's guard (an empty list now starts no chat instance), a tab that prefers a worker.
 
 ## Re-check list
 

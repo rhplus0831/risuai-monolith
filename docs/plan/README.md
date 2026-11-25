@@ -5,7 +5,7 @@ shipped behavior; [the archive](../archived-plan/README.md) indexes completed pl
 their last commit and path, and the [backlog](../README.md) holds what they left open.
 
 - [Plugin Chat Instances](plugin-chat-instances.md): a per-chat sandboxed instance of an opted-in plugin, and
-  storage keys private to each instance. Third draft; audited 2026-11-25, no P1 open.
+  storage keys private to each instance. Third draft; audited 2026-11-25, no P1 or P2 open.
 
 When a plan is completed or retired, remove its file and active link and record it
 in the archive, following the archive's procedure for the plan's open items. Use `None`

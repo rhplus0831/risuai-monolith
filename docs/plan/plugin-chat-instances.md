@@ -1,14 +1,15 @@
 # Plugin Chat Instances Plan
 
 Status: third draft, 2026-11-25. Audited at `1c33c9211` and revised twice
-([report](../reports/audits/plan-runner/plugin-chat-instances-2026-11-25.md)). No P1 is open: A22 (a job whose create
-answer was lost and replayed got no binding) is corrected as the auditor wrote it, by the owner's decision and without
-a further audit turn. Open for the owner: one P2 (A23: readiness compares hook kinds, not counts) and two Limitation
-wordings. Narrowed by the audit: only jobs the tab creates are bound (A4, A18), the manifest stays built from main
-entries (A5), `clear` and discard events stay as today (A7), host notices can still show (A3). Limitations added: the
-cold start (A1), one readiness mismatch turns chat instances off until a reload (A20), a hook kind only a chat
-instance registers (A21), a grant due for reconfirmation, a guard key left unlisted, a tab that prefers a worker.
-Holds the owner's answers of the same day (Owner decisions). Landed: none.
+([report](../reports/audits/plan-runner/plugin-chat-instances-2026-11-25.md)). No P1 or P2 is open. By the owner's
+decisions, and without a further audit turn, A22 (a job whose create answer was lost and replayed got no binding), A23
+(readiness compared hook kinds, not counts) and two Limitation wordings are corrected as the auditor wrote them, and
+one rule the audit did not read was added: chat instances start only for a plugin with a non-empty key list (D1, D8).
+Narrowed by the audit: only jobs the tab creates are bound (A4, A18), the manifest stays built from main entries (A5),
+`clear` and discard events stay as today (A7), host notices can still show (A3). Limitations added: the cold start
+(A1), one readiness mismatch turns chat instances off until a reload (A20), a hook kind only a chat instance registers
+(A21), a grant due for reconfirmation, a wrong key listed for a guard, a tab that prefers a worker. Holds the owner's
+answers of the same day (Owner decisions). Landed: none.
 
 Sources: the [plugin sandbox](../structure/plugin-sandbox.md), [network jobs](../structure/network-jobs.md),
 [server generation](../structure/server-generation.md) and [headless host](../structure/build-test-platforms.md#headless-host)
@@ -133,8 +134,10 @@ host source), **ran** (executed during the investigation).
   `KNOWN_INSTANCE_LOCAL_KEYS`, a table from plugin name to keys known to be instance guards, with one row:
   `Asset Maid` → `asset_maid:v1:active-instance`. Under the field, settings offers each known key of that plugin that
   is not in its list yet as a suggestion, added to the list by one press. The controls call `reloadPluginsWhenIdle`
-  after a change (the toggle at once, the key field when it loses focus, a suggestion when pressed). The field's help
-  says that a plugin with a startup guard needs its key listed before chat instances are turned on.
+  after a change (the toggle at once, the key field when it loses focus, a suggestion when pressed). Chat instances
+  take effect only while the list holds at least one key: a plugin with the toggle on and an empty list keeps the main
+  instance for every job, as today, and the toggle shows a line saying so. The field's help says that a plugin with a
+  startup guard needs that key listed, and that a plugin without one can list any key it does not use.
 - **D2. Identity.** Chat instances live in their own table, keyed by plugin name and chat. `v3PluginInstances` keeps
   main instances only, so lookups by name, `pluginsStarted` and safe boot's capture are unchanged. A chat instance's
   record holds its chat reference, the chat's lifetime token, its `contextOwner`, its host, its own hook sets (D3) and
@@ -183,17 +186,18 @@ host source), **ran** (executed during the investigation).
 ### Lifetime and routing
 
 - **D8. Creation and binding.** `runPinnedServerJob`, before it calls `prepareServerJob`, ensures a chat instance for
-  the job's chat of each enabled opted-in plugin whose main instance is loaded. A relaying device never reaches this.
-  Missing instances start at the same time; the wait is at most 15 s in total and ends on the send's Stop, which is
-  not a failure. An instance is **ready** when its startup answered `ready` and it has registered every hook kind its
-  main instance has registered at that moment; this is checked at every ensure. An instance that fails or is not
-  ready in time is disposed, and its main instance gets no chat instance again. When the create answers with a new
-  job, the tab records the job's **binding** under its id: each main instance to its ready, still alive chat
-  instance. The same holds when the first answer of that create exchange was lost and its automatic retry finds the
-  owned, running job it started. A replay of an earlier job, a foreign job and a cancelled one are not bound. A send
-  that ends before a job exists records nothing. The binding is dropped in the `finally` of the page's
-  follow of the job, after any late replay; a replaced socket keeps it. A job with no binding on this page is served
-  by main instances, as today. The manifest is built from main entries, as today.
+  the job's chat of each enabled plugin with `chatInstances` on, a non-empty key list (D1) and a loaded main instance.
+  A relaying device never reaches this. Missing instances start at the same time; the wait is at most 15 s in total
+  and ends on the send's Stop, which is not a failure. An instance is **ready** when its startup answered `ready` and,
+  for every hook kind its main instance has entries of at that moment, it has registered the same number of entries;
+  this is checked at every ensure. An instance that fails or is not ready in time is disposed, and its main instance
+  gets no chat instance again. When the create answers with a new job, the tab records the job's **binding** under its
+  id: each main instance to its ready, still alive chat instance. The same holds when the first answer of that create
+  exchange was lost and its automatic retry finds the owned, running job it started. A replay of an earlier job, a
+  foreign job and a cancelled one are not bound. A send that ends before a job exists records nothing. The binding is
+  dropped in the `finally` of the page's follow of the job, after any late replay; a replaced socket keeps it. A job
+  with no binding on this page is served by main instances, as today. The manifest is built from main entries, as
+  today.
 - **D9. Routing.** `runHook`'s replacer and script-handler cases and `runChatOutputListeners` walk
   `jobHooks(kind, jobId)`; `replaySkippedListeners` gets the job id from the follow that calls it. Everything else
   reads `pluginHooks`.
@@ -217,9 +221,9 @@ host source), **ran** (executed during the investigation).
 - A chat instance's in-memory state does not follow a job to another owner or across a reload, and a job the tab did
   not create is served by main instances. A plugin that needs request state captured on the previous owner (Asset
   Maid) can produce nothing for such a job, as today.
-- A plugin whose main instance holds a hook kind a fresh instance does not register by itself (for example only after
-  a user action) never becomes ready: its sends, for every chat, keep using the main instance, after one 15 s wait per
-  load of the plugin.
+- A plugin whose main instance holds a hook, or a number of hooks of one kind, that a fresh instance does not register
+  by itself (for example only after a user action) never becomes ready: its sends, for every chat, keep using the main
+  instance, after one 15 s wait per load of the plugin.
 - A guest waiting on its own timer with no host call in flight reads as idle. After 5 idle minutes with no binding its
   instance is disposed even if a timer is pending; the cap can dispose it sooner.
 - A chat instance uses a grant that is due for reconfirmation until the main instance reconfirms or loses it.
@@ -232,14 +236,17 @@ host source), **ran** (executed during the investigation).
 - A plugin that registers a provider, an MCP client, a body interceptor or a TTS processor only from a hook does not
   get it registered from a chat instance.
 - Each chat instance costs a full copy of the plugin in memory until it is disposed.
-- A send made before the main instance has registered its hooks (the first seconds after a page load, for a plugin
-  with a detached initializer) creates a job whose manifest lacks them, as today.
+- A hook kind that no main instance has registered when a job's manifest is captured cannot be added to that job
+  later, as today; for a plugin with a detached initializer that is a send in the first seconds after a page load. A
+  later send recovers.
 - A hook kind only a chat instance registers is never called.
 - A listed key can still be named in an `onStorageDiscarded` event for a write made before the list applied.
-- With `chatInstances` on and a plugin's startup guard key not listed, each new chat instance takes the guard from
-  the main instance and from its siblings. The settings help and the suggestion are the only defense.
-- A tab set to prefer a worker for new jobs still starts chat instances for the jobs it creates; when another tab
-  takes the job they serve nothing.
+- With a key list that does not hold a plugin's real startup guard key (a mistyped key, or a placeholder for a plugin
+  that has a guard), each new chat instance takes the guard from the main instance and from its siblings. An empty
+  list cannot do this (D1); the suggestion avoids the typing.
+- A tab set to prefer a worker for new jobs still starts chat instances for the jobs it creates. They serve the job's
+  callbacks until another tab becomes its owner, and its late replay when the server picks the creator; while the
+  other tab is the owner, that tab's main instances serve.
 
 ### Owner decisions (2026-11-25)
 
@@ -248,7 +255,10 @@ host source), **ran** (executed during the investigation).
 - The numbers stand: 15 s startup wait, 5 minutes idle, 4 chat instances per plugin (D8, D10).
 - A key is entered by the user and nothing is applied by default; known keys are offered as suggestions (D1).
 - A job no chat instance can serve (startup failure, the cap) falls back to the main instance (D8, D10).
-- The audit's A22 is corrected as the auditor wrote it (D8), with no further audit turn.
+- The audit's A22, A23 and two Limitation wordings are corrected as the auditor wrote them, with no further audit
+  turn.
+- Chat instances start only for a plugin whose key list is not empty; otherwise the main instance serves, as today
+  (D1, D8).
 
 ## Rules For Every Slice
 
@@ -315,8 +325,8 @@ Depends on 2.
   another and in the synced resource; the order of `keys`, `key(i)` and `length`; `removeItem` and `clear`; an
   unlisted key is shared as before; a known key that is not in the list is shared as before), a new
   `src/lib/Setting/Pages/PluginSettings.instances.test.ts`, beside the page's other tests (a plugin named `Asset Maid`
-  shows the suggestion, pressing it adds the key and removes the suggestion; another plugin shows none; a change of
-  either control requests an idle reload).
+  shows the suggestion, pressing it adds the key and removes the suggestion; another plugin shows none; the toggle on
+  with an empty list shows its line; a change of either control requests an idle reload).
 
 ### 4. Lifecycle and job routing (_hard_)
 
@@ -329,13 +339,14 @@ Depends on 2 and 3.
   `pluginBusy`, `pluginWorkIdle`): D8 to D11.
 - Tests: a new `src/ts/plugins/apiV3/chatInstances.test.ts` (an instance whose top-level script settled before it
   registered its hooks is not ready until they exist; one not ready after 15 s of fake time is disposed, the main
-  instance serves, and the next send does not wait again; a Stop during the wait is not a failure; two sends of one
-  chat share one start; a fifth chat disposes the unbound idle instance used longest ago and no bound one; idle
-  disposal after 5 minutes, not while bound; a removed chat disposes its instance; a failed start leaves nothing
-  registered), `src/ts/process/serverCommands.test.ts` (the ensure precedes the flush; Stop ends the wait; a send
-  stopped or refused before creation records no binding; a create whose first answer was lost and whose retry answers
-  an owned running replay records it, while a replay of an earlier job, a foreign job and a cancelled one do not; the
-  binding survives a reattach and is dropped after the late replay; a job taken over or resumed has none),
+  instance serves, and the next send does not wait again; two main entries of one kind and one in the chat instance is
+  not ready; a plugin with the toggle on and an empty key list starts none; a Stop during the wait is not a failure;
+  two sends of one chat share one start; a fifth chat disposes the unbound idle instance used longest ago and no bound
+  one; idle disposal after 5 minutes, not while bound; a removed chat disposes its instance; a failed start leaves
+  nothing registered), `src/ts/process/serverCommands.test.ts` (the ensure precedes the flush; Stop ends the wait; a
+  send stopped or refused before creation records no binding; a create whose first answer was lost and whose retry
+  answers an owned running replay records it, while a replay of an earlier job, a foreign job and a cancelled one do
+  not; the binding survives a reattach and is dropped after the late replay; a job taken over or resumed has none),
   `src/ts/network/remoteSend.test.ts` (a relayed send starts no chat instance), `src/ts/network/jobChannel.test.ts`
   (two bound jobs for two chats: each `replacerbeforeRequest`, `editoutput` and `chatOutput` reaches only its chat's
   instance, and the main instance's hooks do not run for them; a job with no binding uses the main instance; the late
