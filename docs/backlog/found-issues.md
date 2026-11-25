@@ -39,6 +39,7 @@ Sources the entries name (drop a line when no entry names it any more):
 - [Docs](#docs): 2
 - [Plugins](#plugins): 1
 - [Rendering](#rendering): 1
+- [Structured Memory](#structured-memory): 4
 
 ## App startup
 
@@ -156,3 +157,57 @@ stops cards that load web fonts this way; allowing only known font hosts (whose 
 most of those; loading and scoping the imported sheet is a larger change.
 
 **Decision:** owner, 2026-11-15: left as it is; the owner will deal with it separately. Do not fix it in passing.
+
+## Structured Memory
+
+### A stored event whose sources hold a null element makes a send throw
+
+Reproduced on 2026-11-25 with an in-memory store, not by a repository test; read again at `48ec40e7b`.
+`memoryEventHasReadableFields` (`shared/structuredMemory.ts:1893`) only checks that `sources` is an array, so an event
+with `sources: [null, { messageId: "m" }]` reaches `selectMemory`. `prepareRetrieval` destructures each element
+(`server/src/prompt/memory/structured/retrieve.ts:1020`) before it checks `retracted`, and `coveredMessages` in
+`shared/structuredMemory.ts` does the same for active events, so the send throws. `recordedMessages` and
+`quietThreads` already read sources through `storedMemorySources` and tolerate it. The malformed-event test in
+`retrieve.test.ts` varies only the whole `sources` field.
+
+**Why it matters:** one malformed stored row breaks every send of its chat. It needs a malformed stored body (an old
+restore or a hand edit), so it is likely rare.
+
+**Suggested handling:** check whether restore or import can admit such an element, then normalize sources with
+`storedMemorySources` in the read guard or at both readers.
+
+### The quiet-thread read on chat open skips a playground chat
+
+Traced on 2026-11-26 by a challenger, not reproduced. The effect in `watchChatVisibility`
+(`src/ts/process/chatStatus.svelte.ts:631`) starts `readMemoryQuietThreads` only while `selection.chatOpen` is true,
+and the playground transcript can be shown with `chatOpen` false (`DefaultChatScreen.svelte` ~253,
+`router.svelte.ts` ~291). There the standing list stays the report's list until the chip's popover runs its own read,
+so the chip can count a thread already answered on another device.
+
+**Why it matters:** low. A stale count on the chip beside the meter, and only when Structured Memory is used in the
+playground.
+
+**Suggested handling:** key the open read on the displayed chat rather than on `selection.chatOpen`.
+
+### The reminder popover keeps "Ask for suggestions" on while the chat is busy
+
+Read on 2026-11-26 by a challenger with a probe, not fixed. In `src/lib/ChatScreens/MemoryThreadReminder.svelte`,
+`suggestionsOff` (`:98`) is true only while loading, after a failed read, or with no row left. During a local send, a
+running job, a memory-task fence, or an outstanding popover edit, the row buttons are off but this one stays on. The
+press opens the panel at `{ tab: "threads", view: "quiet", review: true }`, and the Threads tab, finding the panel
+read-only, can only consume the target with a busy notice.
+
+**Why it matters:** the press looks as if it did nothing useful.
+
+**Suggested handling:** turn the button off under the popover's `controlsOff` conditions as well.
+
+### The `GenerationCommand` comment says group chats run the memory commands
+
+Read on 2026-11-26, not fixed. The doc comment above `GenerationCommand` (`shared/jobs.ts:124`) ends with "The memory
+commands are the only ones a group chat runs." STRUCTURE.md D6 archives group chats, and job admission refuses
+generation and manual memory starts for them with `groupArchived` (`server/src/tests/generations.test.ts` lists the
+memory commands it refuses).
+
+**Why it matters:** a stale comment on a shared contract type invites group branches in memory commands.
+
+**Suggested handling:** drop or correct the sentence.
