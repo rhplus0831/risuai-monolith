@@ -167,6 +167,28 @@ describe("the reload after a remote plugins change", () => {
         expect(loads()).toEqual([["completion-settings"]]);
     });
 
+    it.each([
+        { option: "chatInstances", change: { chatInstances: true } },
+        { option: "instanceLocalKeys", change: { instanceLocalKeys: ["new-guard"] } },
+    ])("reloads at idle when a remote plugins record changes $option", async ({ change }) => {
+        const initial = plugin("instance-settings", { chatInstances: false, instanceLocalKeys: ["guard"] });
+        settings.plugins = [initial];
+        await loadPlugins();
+
+        mocks.idle = false;
+        const updated = { ...initial, ...change };
+        settings.plugins = [updated];
+        remoteChange();
+        await settle();
+        expect(mocks.loadV3Plugins).toHaveBeenCalledExactlyOnceWith([initial]);
+
+        mocks.idle = true;
+        workChanged();
+        await settle();
+        expect(mocks.loadV3Plugins).toHaveBeenCalledTimes(2);
+        expect(mocks.loadV3Plugins).toHaveBeenLastCalledWith([updated]);
+    });
+
     it("waits while plugin work runs and reloads once it is idle", async () => {
         settings.plugins = [plugin("c1"), plugin("c2")];
         await loadPlugins();

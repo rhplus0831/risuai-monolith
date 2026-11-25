@@ -27,7 +27,7 @@ import { RESOURCE_KIND } from "../../../shared/resources.ts";
 import { safeBootOff } from "../safeBoot";
 import type { GuestStartup } from "./apiV3/factory";
 import type { PluginReloadOutcome } from "../../../shared/remoteCommands.ts";
-import type { RisuPlugin, ProviderPluginCustomLink } from "../../../shared/plugins.ts";
+import { pluginInstanceLocalKeys, type RisuPlugin, type ProviderPluginCustomLink } from "../../../shared/plugins.ts";
 
 /**
  * Plugin import and serialized reload ownership. Installed records live in `shared/plugins.ts`;
@@ -528,13 +528,22 @@ async function reportUnsupportedPlugins(plugins: readonly RisuPlugin[]): Promise
 }
 
 /**
- * What `loadV3Plugins` captures of each plugin it starts: its name and script, and the `allowedIPC`
- * its own channel messages are checked against. Arguments (`realArg`) are read live, so another
- * device's `setArgument` needs no reload. Callers pass enabled API `3.0` entries in list order;
- * changing that order changes the signature too.
+ * What `loadV3Plugins` captures of each plugin it starts: its name and script, the `allowedIPC`
+ * its own channel messages are checked against, and its chat instance switch and effective
+ * instance-local key list, which each instance's storage reads once at its start. Arguments
+ * (`realArg`) are read live, so another device's `setArgument` needs no reload. Callers pass
+ * enabled API `3.0` entries in list order; changing that order changes the signature too.
  */
 function loadSignature(plugins: readonly RisuPlugin[]): string {
-    return JSON.stringify(plugins.map((p) => [p.name, p.script, p.allowedIPC ?? []]));
+    return JSON.stringify(
+        plugins.map((p) => [
+            p.name,
+            p.script,
+            p.allowedIPC ?? [],
+            p.chatInstances === true,
+            pluginInstanceLocalKeys(p),
+        ]),
+    );
 }
 
 /** The running load signature: null before the first load, during replacement, or after a failed replacement. */

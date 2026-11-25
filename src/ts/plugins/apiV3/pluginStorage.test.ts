@@ -50,7 +50,9 @@ vi.mock("src/ts/parser/parser.svelte", () => ({
 
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
-import { executePluginV3 } from "./v3.svelte";
+import type { RisuPlugin } from "../../../../shared/plugins.ts";
+import { createPluginInstanceRecord, executePluginV3, makeRisuaiAPIV3 } from "./v3.svelte";
+import { captureFixedTarget } from "./pluginContext";
 import * as pluginStorageStore from "src/ts/storage/pluginStorageStore.svelte";
 import { MutationValidationError } from "src/ts/storage/mutationValidation";
 
@@ -276,6 +278,90 @@ describe("v3 pluginStorage without cold storage", () => {
         read.injected = true;
 
         expect(stored()!._ownedPluginStorage[ownKey("prefs")]).toEqual({ a: 1 });
+    });
+});
+
+describe("v3 instance-local plugin storage", () => {
+    function instances(name: string, instanceLocalKeys: string[]) {
+        const plugin: RisuPlugin = {
+            name,
+            script: "",
+            version: "3.0",
+            enabled: true,
+            arguments: {},
+            realArg: {},
+            customLink: [],
+            argMeta: {},
+            chatInstances: true,
+            instanceLocalKeys,
+        };
+        installFlatDatabase({ plugins: [plugin], pluginCustomStorage: undefined });
+        const main = makeRisuaiAPIV3(document.createElement("iframe"), plugin, plugin, createPluginInstanceRecord());
+        const chat = makeRisuaiAPIV3(document.createElement("iframe"), plugin, plugin, createPluginInstanceRecord(), {
+            kind: "chat",
+            target: captureFixedTarget({ chaId: "character", chatId: "chat" }),
+            targetGone: () => {},
+        });
+        return { main, chat };
+    }
+
+    it("keeps listed values private to each instance through writes, enumeration, removal and clear", async () => {
+        const name = "instance-storage";
+        const { main, chat } = instances(name, ["private-first", "private-second"]);
+        const sharedValues = {
+            [`${name}\u0000before`]: 1,
+            [`${name}\u0000private-first`]: "previously shared",
+            [`${name}\u0000after`]: 2,
+        };
+        settings.pluginStorage = { _ownedPluginStorage: { ...sharedValues } };
+
+        expect(await main._getPluginStorage("private-first")).toBeNull();
+        await main._setPluginStorage("private-second", "inserted first");
+        await main._setPluginStorage("private-first", "main value");
+        expect(await main._getPluginStorage("private-first")).toBe("main value");
+        expect(await chat._getPluginStorage("private-first")).toBeNull();
+        expect(await chat._getPluginStorage("private-second")).toBeNull();
+        expect(stored()).toEqual({ _ownedPluginStorage: sharedValues });
+
+        expect(await main._keysPluginStorage()).toEqual(["before", "after", "private-second", "private-first"]);
+        expect(await main._lengthPluginStorage()).toBe(4);
+        expect(await Promise.all([0, 1, 2, 3, 4].map((index) => main._keyPluginStorage(index)))).toEqual([
+            "before",
+            "after",
+            "private-second",
+            "private-first",
+            null,
+        ]);
+        expect(await chat._keysPluginStorage()).toEqual(["before", "after"]);
+
+        await chat._setPluginStorage("private-first", "chat value");
+        await chat._setPluginStorage("after", 3);
+        expect(await main._getPluginStorage("private-first")).toBe("main value");
+        expect(await main._getPluginStorage("after")).toBe(3);
+
+        await main._removePluginStorage("private-first");
+        expect(await main._getPluginStorage("private-first")).toBeNull();
+        expect(await main._keysPluginStorage()).toEqual(["before", "after", "private-second"]);
+        expect(stored()!._ownedPluginStorage[`${name}\u0000private-first`]).toBe("previously shared");
+
+        await main._clearPluginStorage();
+        expect(await main._getPluginStorage("private-second")).toBeNull();
+        expect(await main._keysPluginStorage()).toEqual([]);
+        expect(await chat._keysPluginStorage()).toEqual(["private-first"]);
+        expect(await chat._getPluginStorage("private-first")).toBe("chat value");
+        for (const key of Object.keys(sharedValues)) {
+            expect(stored()!._ownedPluginStorage[key]).toBeUndefined();
+        }
+    });
+
+    it("shares Asset Maid's known guard key when the user's list omits it", async () => {
+        const { main, chat } = instances("Asset Maid", ["another-key"]);
+        const key = "asset_maid:v1:active-instance";
+
+        await main._setPluginStorage(key, "shared guard");
+
+        expect(await chat._getPluginStorage(key)).toBe("shared guard");
+        expect(stored()!._ownedPluginStorage[`Asset Maid\u0000${key}`]).toBe("shared guard");
     });
 });
 

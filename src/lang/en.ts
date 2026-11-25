@@ -1051,6 +1051,13 @@ export const languageEnglish = {
     pluginCompletionQuietSeconds: "Plugin quiet time (seconds)",
     pluginCompletionWaitHelp:
         "Applies only when this device is in Remote Host Mode. Plugin wait time limit in {place}: {seconds} seconds.",
+    pluginChatInstances: "Run a separate instance of this plugin for each chat",
+    pluginChatInstancesNeedKey:
+        "Chat instances stay off until a key is listed below; the main instance keeps serving every job.",
+    pluginInstanceLocalKeys: "Instance-local storage keys (one per line)",
+    pluginInstanceLocalKeysHelp:
+        "Each loaded instance of this plugin keeps its own value of these plugin storage keys, in memory only. A plugin with a startup guard needs that guard's key listed; a plugin without one can list any key it does not use.",
+    pluginInstanceLocalKeysSuggestion: "Add {key}",
     pluginPermissionsReview:
         'Permissions of "{name}"\n\nA checked permission is allowed without asking until the plugin\'s script changes. An unchecked one is asked when the plugin first needs it. Saving restarts the plugin.\n\nSave these permissions?',
     pluginPermissionsCarriedOver: "The permissions the previous version was allowed are checked.",

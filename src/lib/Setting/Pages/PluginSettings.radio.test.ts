@@ -126,6 +126,13 @@ it("keeps the last finite plain int through a blank draft and save, then saves a
     }
 });
 
+/** The first plugin argument's text field; each API 3.0 row also has an instance-local key field above it. */
+function firstArgumentField() {
+    return [...target.querySelectorAll<HTMLTextAreaElement>("textarea")].find(
+        (field) => !field.id.startsWith("plugin-instance-local-keys-"),
+    )!;
+}
+
 it.each(["reorder", "removal", "replacement"] as const)(
     "discards a duplicate-name plugin's popup draft after outside row %s",
     async (change) => {
@@ -142,7 +149,9 @@ it.each(["reorder", "removal", "replacement"] as const)(
         }));
         applyRaw("plugins", plugins);
         flushSync();
-        target.querySelector<HTMLButtonElement>(`button[aria-label="${language.hotkeyDesc.popupEditor}"]`)!.click();
+        firstArgumentField()
+            .parentElement!.querySelector<HTMLButtonElement>(`button[aria-label="${language.hotkeyDesc.popupEditor}"]`)!
+            .click();
         flushSync();
         expect(popUpEditorStore).toMatchObject({ open: true, value: "same initial" });
         popUpEditorStore.value = "draft for first";
@@ -169,6 +178,6 @@ it.each(["reorder", "removal", "replacement"] as const)(
 
         expect(JSON.parse(JSON.stringify(settings.plugins))).toEqual(expected);
         expect(stayedOpen).toBe(false);
-        expect(target.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("same initial");
+        expect(firstArgumentField().value).toBe("same initial");
     },
 );

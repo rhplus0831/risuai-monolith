@@ -527,12 +527,15 @@ export function setPlugins(list: unknown) {
 
 /**
  * Installs a plugin, replacing the installed one with the same name. Only the predecessor's
- * completion-wait settings carry over; an import or plugin API replacement cannot set them.
+ * completion-wait, chat instance and instance-local key settings carry over; an import or plugin
+ * API replacement cannot set them.
  */
 export function upsertPlugin(plugin: unknown) {
     const entry = checkedPlugin("plugin", plugin);
     delete entry.completionWait;
     delete entry.completionQuietSeconds;
+    delete entry.chatInstances;
+    delete entry.instanceLocalKeys;
     settings.plugins ??= [];
     const index = settings.plugins.findIndex((other) => other?.name === entry.name);
     if (index === -1) {
@@ -544,6 +547,12 @@ export function upsertPlugin(plugin: unknown) {
         }
         if (previous.completionQuietSeconds !== undefined) {
             entry.completionQuietSeconds = previous.completionQuietSeconds;
+        }
+        if (previous.chatInstances !== undefined) {
+            entry.chatInstances = previous.chatInstances;
+        }
+        if (previous.instanceLocalKeys !== undefined) {
+            entry.instanceLocalKeys = detach(previous.instanceLocalKeys) as RisuPlugin["instanceLocalKeys"];
         }
         settings.plugins[index] = entry;
     }

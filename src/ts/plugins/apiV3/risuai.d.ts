@@ -315,6 +315,10 @@ interface RisuPlugin {
     completionWait?: boolean;
     /** Required quiet time in seconds; controlled by user settings and preserved on replacement */
     completionQuietSeconds?: number;
+    /** Run a chat instance per chat, only while instanceLocalKeys lists a key; controlled by user settings and preserved on replacement */
+    chatInstances?: boolean;
+    /** pluginStorage keys private to each loaded instance of this plugin; controlled by user settings and preserved on replacement */
+    instanceLocalKeys?: string[];
 }
 
 /**

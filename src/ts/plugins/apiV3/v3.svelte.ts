@@ -55,7 +55,13 @@ import {
     updateSettings,
     upsertPlugin,
 } from "src/ts/storage/collectionStore.svelte";
-import { MutationTargetGoneError, MutationValidationError, requireArray } from "src/ts/storage/mutationValidation";
+import {
+    MutationTargetGoneError,
+    MutationValidationError,
+    requireArray,
+    requireJsonData,
+} from "src/ts/storage/mutationValidation";
+import { pluginInstanceLocalKeys } from "../../../../shared/plugins.ts";
 import {
     clearOwnedPluginStorage,
     getOwnedPluginStorageValue,
@@ -2840,6 +2846,17 @@ export const makeRisuaiAPIV3 = (
 ) => {
     const chat = role.kind === "chat" ? role : undefined;
     const safeLocalStorage = new SafeLocalStorage();
+    // Read once: a change of the list changes the load signature, which reloads the plugin. Null
+    // when nothing is listed, so every storage method keeps the shared path alone.
+    const listedLocalKeys = pluginInstanceLocalKeys(plugin);
+    const instanceLocalKeys = listedLocalKeys.length > 0 ? new Set(listedLocalKeys) : null;
+    /** This instance's values of its listed keys, as JSON text, in insertion order. */
+    const instanceLocalValues = new Map<string, string>();
+    /** The shared visible keys without the listed ones, then this instance's local keys. */
+    const instanceVisibleKeys = (listed: ReadonlySet<string>): string[] => [
+        ...ownedPluginStorageKeys(identity.name).filter((key) => !listed.has(key)),
+        ...instanceLocalValues.keys(),
+    ];
     let unloading = false;
     // Installed first, so every user unload callback and later async registration sees the fence.
     addPluginUnloadCallback(instance, () => {
@@ -3995,28 +4012,51 @@ export const makeRisuaiAPIV3 = (
 
             return v;
         },
-        // The mutation boundary scopes v3 storage to the loaded plugin's identity.
+        // The mutation boundary scopes v3 storage to the loaded plugin's identity. A listed
+        // instance-local key never reaches it: its value lives in this instance's memory.
         _getPluginStorage: async (key: string) => {
-            return getOwnedPluginStorageValue(identity.name, String(key));
+            const name = String(key);
+            if (instanceLocalKeys?.has(name)) {
+                const text = instanceLocalValues.get(name);
+                return text === undefined ? null : JSON.parse(text);
+            }
+            return getOwnedPluginStorageValue(identity.name, name);
         },
         _setPluginStorage: async (key: string, value: any) => {
             //JSON round trip rejects values the save file cannot hold, e.g. BigInt; the store rejects a removed plugin
             const json = JSON.stringify(value);
-            setOwnedPluginStorageItem(identity.name, String(key), json === undefined ? null : JSON.parse(json));
+            const name = String(key);
+            if (instanceLocalKeys?.has(name)) {
+                const data = json === undefined ? null : JSON.parse(json);
+                requireJsonData(name, data);
+                // Kept as text, so neither the caller's object nor a value read later aliases it.
+                instanceLocalValues.set(name, JSON.stringify(data));
+                return;
+            }
+            setOwnedPluginStorageItem(identity.name, name, json === undefined ? null : JSON.parse(json));
         },
         _removePluginStorage: async (key: string) => {
-            removeOwnedPluginStorageItem(identity.name, String(key));
+            const name = String(key);
+            if (instanceLocalKeys?.has(name)) {
+                instanceLocalValues.delete(name);
+                return;
+            }
+            removeOwnedPluginStorageItem(identity.name, name);
         },
         _clearPluginStorage: async () => {
+            instanceLocalValues.clear();
             clearOwnedPluginStorage(identity.name);
         },
         _keyPluginStorage: async (index: number) => {
+            if (instanceLocalKeys) return instanceVisibleKeys(instanceLocalKeys)[index] ?? null;
             return ownedPluginStorageKeyAt(identity.name, index);
         },
         _keysPluginStorage: async () => {
+            if (instanceLocalKeys) return instanceVisibleKeys(instanceLocalKeys);
             return ownedPluginStorageKeys(identity.name);
         },
         _lengthPluginStorage: async () => {
+            if (instanceLocalKeys) return instanceVisibleKeys(instanceLocalKeys).length;
             return ownedPluginStorageKeyCount(identity.name);
         },
         _getSafeLocalStorage: (key: string) => safeLocalStorage.getItem(key),

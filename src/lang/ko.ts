@@ -992,6 +992,13 @@ export const languageKorean = {
     pluginCompletionQuietSeconds: "플러그인 작업이 없는 시간 (초)",
     pluginCompletionWaitHelp:
         "이 기기가 원격 호스트 모드일 때만 적용됩니다. {place}의 플러그인 대기 시간 제한: {seconds}초.",
+    pluginChatInstances: "채팅마다 이 플러그인의 별도 인스턴스 실행",
+    pluginChatInstancesNeedKey:
+        "아래에 키를 하나 이상 적을 때까지 채팅 인스턴스는 꺼져 있으며, 메인 인스턴스가 모든 작업을 처리합니다.",
+    pluginInstanceLocalKeys: "인스턴스 전용 저장소 키 (한 줄에 하나)",
+    pluginInstanceLocalKeysHelp:
+        "적은 플러그인 저장소 키는 불러온 인스턴스마다 자기 값을 메모리에만 따로 가집니다. 시작 가드가 있는 플러그인은 그 가드의 키를 적어야 하고, 가드가 없는 플러그인은 쓰지 않는 아무 키나 적으면 됩니다.",
+    pluginInstanceLocalKeysSuggestion: "{key} 추가",
     pluginPermissionsReview:
         '"{name}" 플러그인의 권한\n\n체크한 권한은 플러그인 스크립트가 바뀔 때까지 묻지 않고 허용합니다. 체크하지 않은 권한은 플러그인이 처음 필요로 할 때 묻습니다. 저장하면 플러그인을 다시 시작합니다.\n\n이 권한으로 저장하시겠습니까?',
     pluginPermissionsCarriedOver: "이전 버전에 허용했던 권한이 체크되어 있습니다.",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pluginCompletionQuietMs, type RisuPlugin } from "./plugins.ts";
+import { pluginCompletionQuietMs, pluginInstanceLocalKeys, type RisuPlugin } from "./plugins.ts";
 
 const plugin = (fields: Record<string, unknown> = {}): RisuPlugin =>
     ({
@@ -38,4 +38,12 @@ describe("pluginCompletionQuietMs", () => {
             expect(pluginCompletionQuietMs(plugin({ completionWait: true, completionQuietSeconds }))).toBe(expected);
         }
     });
+});
+
+it("keeps distinct trimmed string keys in input order and defaults missing or malformed lists to empty", () => {
+    expect(
+        pluginInstanceLocalKeys(plugin({ instanceLocalKeys: [" beta ", 7, "", "alpha", "beta", null, "  "] })),
+    ).toEqual(["beta", "alpha"]);
+    expect(pluginInstanceLocalKeys(plugin())).toEqual([]);
+    expect(pluginInstanceLocalKeys(plugin({ instanceLocalKeys: "beta" }))).toEqual([]);
 });

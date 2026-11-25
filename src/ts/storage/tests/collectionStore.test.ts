@@ -633,7 +633,7 @@ describe("character order, plugins, and OAuth entries", () => {
         expect(record("characterOrder")).toEqual(["c", { id: "f", name: "F", data: ["c"] }]);
     });
 
-    it("upsertPlugin keeps the predecessor's completion settings and replaces every other field", async () => {
+    it("upsertPlugin keeps the predecessor's completion and instance settings on replacement", async () => {
         const { sync, collectionStore, record, settings } = await boot();
         collectionStore.setPlugins([
             {
@@ -644,6 +644,8 @@ describe("character order, plugins, and OAuth entries", () => {
                 displayName: "Old name",
                 completionWait: true,
                 completionQuietSeconds: 7,
+                chatInstances: true,
+                instanceLocalKeys: ["old-guard"],
             },
         ]);
         const incoming = {
@@ -653,10 +655,14 @@ describe("character order, plugins, and OAuth entries", () => {
             realArg: { new: "value" },
             completionWait: true,
             completionQuietSeconds: 60,
+            chatInstances: true,
+            instanceLocalKeys: ["imported-guard"],
         };
         // Settings can change after a replacement is prepared; carry their stored values unchanged.
         settings.plugins[0].completionWait = false;
         settings.plugins[0].completionQuietSeconds = 4.9;
+        settings.plugins[0].chatInstances = false;
+        settings.plugins[0].instanceLocalKeys = ["user-guard"];
         collectionStore.upsertPlugin(incoming);
         const expected = [
             {
@@ -666,6 +672,8 @@ describe("character order, plugins, and OAuth entries", () => {
                 realArg: { new: "value" },
                 completionWait: false,
                 completionQuietSeconds: 4.9,
+                chatInstances: false,
+                instanceLocalKeys: ["user-guard"],
             },
         ];
         expect(plain(settings.plugins)).toEqual(expected);
@@ -673,7 +681,7 @@ describe("character order, plugins, and OAuth entries", () => {
         expect(record("plugins")).toEqual(expected);
     });
 
-    it("upsertPlugin strips supplied completion settings from a new entry", async () => {
+    it("upsertPlugin strips supplied completion and instance settings on first install", async () => {
         const { sync, collectionStore, record, settings } = await boot();
         collectionStore.setPlugins([]);
         collectionStore.upsertPlugin({
@@ -681,6 +689,8 @@ describe("character order, plugins, and OAuth entries", () => {
             script: "new script",
             completionWait: true,
             completionQuietSeconds: 15,
+            chatInstances: true,
+            instanceLocalKeys: ["imported-guard"],
         });
         const expected = [{ name: "new", script: "new script" }];
         expect(plain(settings.plugins)).toEqual(expected);
@@ -688,7 +698,7 @@ describe("character order, plugins, and OAuth entries", () => {
         expect(record("plugins")).toEqual(expected);
     });
 
-    it("upsertPlugin strips supplied completion settings when the predecessor has none", async () => {
+    it("upsertPlugin strips supplied completion and instance settings when the predecessor has none", async () => {
         const { sync, collectionStore, record, settings } = await boot();
         collectionStore.setPlugins([{ name: "plug", script: "old", displayName: "Old name" }]);
         collectionStore.upsertPlugin({
@@ -696,6 +706,8 @@ describe("character order, plugins, and OAuth entries", () => {
             script: "new",
             completionWait: true,
             completionQuietSeconds: 15,
+            chatInstances: true,
+            instanceLocalKeys: ["imported-guard"],
         });
         const expected = [{ name: "plug", script: "new" }];
         expect(plain(settings.plugins)).toEqual(expected);

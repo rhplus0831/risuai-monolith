@@ -11,6 +11,7 @@
         createBlankPlugin,
         importPlugin,
         loadPlugins,
+        reloadPluginsWhenIdle,
         updatePlugin,
     } from "src/ts/plugins/plugins.svelte";
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
@@ -29,7 +30,13 @@
     import { generationClientId } from "src/ts/network/generationJobs";
     import { connectedClients, hostTargets } from "src/ts/network/handoff";
     import { hostReloadPending, requestHostReload } from "src/ts/network/remoteHost";
-    import { PLUGIN_COMPLETION_QUIET_SECONDS, pluginCompletionQuietMs } from "../../../../shared/plugins.ts";
+    import {
+        KNOWN_INSTANCE_LOCAL_KEYS,
+        PLUGIN_COMPLETION_QUIET_SECONDS,
+        pluginCompletionQuietMs,
+        pluginInstanceLocalKeys,
+    } from "../../../../shared/plugins.ts";
+    import { SvelteMap } from "svelte/reactivity";
 
     /**
      * Edits the persisted plugin list and arguments. Legacy entries stay visible with the
@@ -43,6 +50,31 @@
     let changingPermissions = $state(false);
     const selfId = generationClientId();
     const hosts = $derived(hostTargets($connectedClients, selfId));
+
+    /** Restarts the plugins at their next idle moment so a changed option applies; its outcome is not shown. */
+    function requestPluginReload() {
+        void reloadPluginsWhenIdle().catch(() => {});
+    }
+
+    /** The key field's text by plugin name while it is being edited; written to the record when the field loses focus. */
+    const instanceKeyDrafts = new SvelteMap<string, string>();
+
+    function parseInstanceLocalKeys(text: string): string[] {
+        return pluginInstanceLocalKeys({ instanceLocalKeys: text.split(/\r?\n/) });
+    }
+
+    /**
+     * Stores the normalized key list of the plugin at `index`. A reload is forced even with an unchanged
+     * signature, so it is requested only when the normalized list changed.
+     */
+    function writeInstanceLocalKeys(index: number, keys: string[]) {
+        const plugin = settings.plugins[index];
+        const next = pluginInstanceLocalKeys({ instanceLocalKeys: keys });
+        const previous = pluginInstanceLocalKeys(plugin);
+        if (next.length === previous.length && next.every((key, at) => key === previous[at])) return;
+        plugin.instanceLocalKeys = next;
+        requestPluginReload();
+    }
 
     const popupEditorContexts = new Map<string, { row: symbol }>();
     function pluginArgumentContext(plugin: RisuPlugin, index: number, arg: string) {
@@ -348,6 +380,53 @@
                                 .replace("{seconds}", String(settings.ui.completionWaitMaxSeconds))}
                         </p>
                     {/if}
+                    <CheckInput
+                        name={language.pluginChatInstances}
+                        bind:check={
+                            () => settings.plugins[i].chatInstances === true,
+                            (value) => (settings.plugins[i].chatInstances = value)
+                        }
+                        onChange={requestPluginReload}
+                    />
+                    {#if settings.plugins[i].chatInstances === true && pluginInstanceLocalKeys(settings.plugins[i]).length === 0}
+                        <p class="text-sm text-textcolor2">{language.pluginChatInstancesNeedKey}</p>
+                    {/if}
+                    <label for={`plugin-instance-local-keys-${i}`}>{language.pluginInstanceLocalKeys}</label>
+                    <TextAreaInput
+                        id={`plugin-instance-local-keys-${i}`}
+                        bind:value={
+                            () =>
+                                instanceKeyDrafts.get(plugin.name) ??
+                                pluginInstanceLocalKeys(settings.plugins[i]).join("\n"),
+                            (value) => instanceKeyDrafts.set(plugin.name, value)
+                        }
+                        onchange={(event) => {
+                            const text =
+                                "value" in event.currentTarget
+                                    ? event.currentTarget.value
+                                    : (event.currentTarget.textContent ?? "");
+                            instanceKeyDrafts.delete(plugin.name);
+                            writeInstanceLocalKeys(i, parseInstanceLocalKeys(text));
+                        }}
+                    />
+                    <p class="text-sm text-textcolor2">{language.pluginInstanceLocalKeysHelp}</p>
+                    {#each (KNOWN_INSTANCE_LOCAL_KEYS[plugin.name] ?? []).filter((key) => !pluginInstanceLocalKeys(settings.plugins[i]).includes(key)) as key (key)}
+                        <button
+                            type="button"
+                            class="self-start rounded-md border border-darkborderc px-2 py-1 text-sm hover:bg-darkbutton"
+                            onclick={() => {
+                                const draft = instanceKeyDrafts.get(plugin.name);
+                                instanceKeyDrafts.delete(plugin.name);
+                                const listed =
+                                    draft === undefined
+                                        ? pluginInstanceLocalKeys(settings.plugins[i])
+                                        : parseInstanceLocalKeys(draft);
+                                writeInstanceLocalKeys(i, [...listed, key]);
+                            }}
+                        >
+                            {language.pluginInstanceLocalKeysSuggestion.replace("{key}", key)}
+                        </button>
+                    {/each}
                 </div>
             {/if}
             <!--List up args-->

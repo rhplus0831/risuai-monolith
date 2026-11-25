@@ -17,6 +17,10 @@ interface ProviderPlugin {
     completionWait?: boolean;
     /** Required quiet time in seconds; read through `pluginCompletionQuietMs`, written by settings only, kept by `upsertPlugin`. */
     completionQuietSeconds?: number;
+    /** Run a chat instance per chat; takes effect only with a non-empty key list. Written by settings only, kept by `upsertPlugin`. */
+    chatInstances?: boolean;
+    /** Plugin storage keys private to each loaded instance; read through `pluginInstanceLocalKeys`, written by settings only, kept by `upsertPlugin`. */
+    instanceLocalKeys?: string[];
 }
 
 /** The range and default of a plugin's quiet time before a completion notification. */
@@ -35,6 +39,33 @@ export function pluginCompletionQuietMs(plugin: RisuPlugin | null | undefined): 
             Math.max(PLUGIN_COMPLETION_QUIET_SECONDS.min, Math.floor(seconds)),
         ) * 1000
     );
+}
+
+/**
+ * Plugin storage keys known to be instance guards, by plugin name. Settings offers them as
+ * suggestions for the plugin's key list; they never take effect unless the user lists them. The
+ * table has no prototype, so a plugin named like an `Object` member finds no row.
+ */
+export const KNOWN_INSTANCE_LOCAL_KEYS: Readonly<Partial<Record<string, readonly string[]>>> = Object.freeze(
+    Object.assign(Object.create(null) as Record<string, readonly string[]>, {
+        "Asset Maid": Object.freeze(["asset_maid:v1:active-instance"]),
+    }),
+);
+
+/**
+ * The plugin's effective instance-local key list: string entries only, trimmed, empty ones dropped,
+ * duplicates removed, order kept; `[]` for a missing or malformed field.
+ */
+export function pluginInstanceLocalKeys(plugin: Pick<RisuPlugin, "instanceLocalKeys"> | null | undefined): string[] {
+    const stored: unknown = plugin?.instanceLocalKeys;
+    if (!Array.isArray(stored)) return [];
+    const keys = new Set<string>();
+    for (const entry of stored) {
+        if (typeof entry !== "string") continue;
+        const key = entry.trim();
+        if (key !== "") keys.add(key);
+    }
+    return [...keys];
 }
 
 export interface ProviderPluginCustomLink {
