@@ -166,6 +166,7 @@ it("edits only consumed settings in the Structured Memory section and shares the
             ...Object.values(text.highlightKinds).map(kindBox),
             ...(conditional ? [control(conditional)] : []),
             control(text.eventsPerGroup),
+            control(text.threadReminderTurns),
             kindBox(text.chapterAuto),
         ];
         // Exhaustive editable controls: an unconsumed setting must not acquire an editor here.
@@ -485,6 +486,23 @@ it("writes the Timeline group size only in the selected preset", () => {
         { id: "first", settings: { structured: { eventsPerGroup: 10 } } },
         { id: "second", settings: { structured: { eventsPerGroup: 17 } } },
     ]);
+});
+
+it("writes the thread reminder turns only in the selected preset, 0 included", () => {
+    settings.ui.memoryAlgorithmType = "structuredMemory";
+    open();
+    change(selectWith("first"), "second");
+    expect(settings.hypaV3Presets.selectedId).toBe("second");
+
+    const input = control(text.threadReminderTurns) as HTMLInputElement;
+    expect(input).toMatchObject({ type: "number", min: "0", max: "200", value: "10" });
+    for (const turns of [25, 0]) {
+        change(input, String(turns));
+        expect(settings.hypaV3Presets.items).toMatchObject([
+            { id: "first", settings: { structured: { threadReminderTurns: 10 } } },
+            { id: "second", settings: { structured: { threadReminderTurns: turns } } },
+        ]);
+    }
 });
 
 it("shows each lane's target against the maximum a send applies, following the shares, the split and a reduced budget", () => {

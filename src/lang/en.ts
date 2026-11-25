@@ -3640,6 +3640,9 @@ export const languageEnglish = {
             eventsPerGroup: "Events per Timeline group",
             eventsPerGroupHelp:
                 "A story day with more events is shown in parts. Chapters use the same number as their target size once they exist.",
+            threadReminderTurns: "Thread reminder after turns",
+            threadReminderTurnsHelp:
+                "Marks an unresolved thread after this many recorded turns without a mention from the memory writer or an answer from a person. 0 turns reminders off.",
             chapterAuto: "Make chapter synopses automatically",
             chapterAutoHelp:
                 "After a recording, one chapter is made from older events when enough have accrued. Each chapter costs one model request.",

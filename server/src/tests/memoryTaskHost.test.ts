@@ -499,6 +499,7 @@ describe("memorySettingsFingerprint Structured Memory settings", () => {
         highlightKinds: [],
         highlightChangeGrade: 6,
         eventsPerGroup: 17,
+        threadReminderTurns: 0,
         chapterAuto: true,
     };
     const changes: [string, (scope: JobScope) => void][] = [
@@ -561,7 +562,7 @@ describe("memorySettingsFingerprint Structured Memory settings", () => {
         }
     });
 
-    it("keeps queued writer fingerprints across highlight and Timeline settings changes", () => {
+    it("keeps queued writer fingerprints across changes to highlights, the Timeline, and thread reminders", () => {
         const h = openStore();
         cleanups.push(() => h.dispose());
         for (const ownerId of ["c", "g"]) {

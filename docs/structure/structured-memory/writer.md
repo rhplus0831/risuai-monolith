@@ -262,6 +262,8 @@ avoiding wording relative to the reading day.
 - `eventsPerGroup` (3 to 30, default `STRUCTURED_MEMORY_LIMITS.eventsPerGroup`) sets the Timeline's display group size
   and the target size for new chapters. Chapter eligibility reads the chat's currently bound memory preset.
 - `chapterAuto` (default false) turns on the writer task's chapter step. A change applies from the next task.
+- `threadReminderTurns` (0 to 200, default `STRUCTURED_MEMORY_LIMITS.threadReminderTurns`, 0 off) is the number of
+  recorded turns after which an unresolved thread counts as quiet. The writer does not read it.
 - `omitUserMessages` defaults to false and applies to events recorded from then on. On, the writer is handed no user
   message, as a window message or a context line, and a quote only a user message holds is `quoteNotFound`; its events
   still cite the user messages, so coverage and reconciliation read them as before, and turning it off leaves no message
@@ -310,12 +312,12 @@ avoiding wording relative to the reading day.
   unset. The Settings tab's editor shows an owner's stored instructions whole, past the writer's cut. No normalizer
   deletes one: the tab holds what it sent, so a server-only deletion would make a later conflict merge against a record
   the server does not have.
-- `memorySettingsFingerprint` digests `structured` without its highlight fields, `eventsPerGroup`, and `chapterAuto`,
-  the language overrides, the owner's instructions while set (not the chat's highlight either: a highlight only marks a
-  commit), and `db.language` only while the chat's algorithm is Structured Memory, so a change to them never marks
-  another algorithm's queued task stale. The stored mode itself is not digested: a mode change that resolves to the same
-  algorithm keeps a queued task. Its preset is the scope's chat preset, so changing another preset leaves that task
-  current.
+- `memorySettingsFingerprint` digests `structured` without its highlight fields, `eventsPerGroup`,
+  `threadReminderTurns`, and `chapterAuto`, the language overrides, the owner's instructions while set (not the chat's
+  highlight: a highlight only marks a commit), and `db.language` only while the chat's algorithm is Structured Memory,
+  so changing them never marks another algorithm's queued task stale. The stored mode itself is not digested: a mode
+  change that resolves to the same algorithm keeps a queued task. Its preset is the scope's chat preset; changing
+  another one leaves the task current.
 - A message is recorded when a readable stored event cites it, in any status, retracted and stale included: that stops
   the writer recording it again automatically, so nothing brings back what the user retracted. It is not coverage:
   dropping raw history asks whether an active event covers it, and never reads this set. The greeting is recorded the
@@ -335,7 +337,8 @@ avoiding wording relative to the reading day.
 
 - A new writer setting: `StructuredMemorySettings`, `normalizeStructuredMemorySettings`, and the fresh-boot fixture
   `src/ts/storage/tests/fixtures/boot/boot-snapshot.json`. Verify its inclusion in `structuredMemoryFingerprint`.
-  History highlight settings, the Timeline and chapter group size (`eventsPerGroup`), and `chapterAuto` are excluded.
+  History highlight settings, the Timeline and chapter group size (`eventsPerGroup`), `threadReminderTurns`, and
+  `chapterAuto` are excluded.
 
 ## Tests
 

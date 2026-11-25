@@ -1038,6 +1038,15 @@
         STRUCTURED_MEMORY_LIMITS.eventsPerGroupMax,
         text.eventsPerGroupHelp,
     )}
+    {@render structuredCount(
+        preset,
+        text.threadReminderTurns,
+        0,
+        (read) => read.threadReminderTurns,
+        (next, count) => (next.threadReminderTurns = count),
+        STRUCTURED_MEMORY_LIMITS.threadReminderTurnsMax,
+        text.threadReminderTurnsHelp,
+    )}
     <div class="mb-2 flex items-center" data-structured-memory-chapter-auto>
         <Check
             name={text.chapterAuto}

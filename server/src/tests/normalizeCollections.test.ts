@@ -571,6 +571,7 @@ const structuredDefaults = {
     highlightKinds: ["create", "contradiction", "delete"],
     highlightChangeGrade: 5,
     eventsPerGroup: 10,
+    threadReminderTurns: 10,
     chapterAuto: false,
     volatileBeforeLastUser: false,
 };
@@ -599,6 +600,7 @@ const structuredCustom = {
     highlightKinds: ["change", "create"],
     highlightChangeGrade: 9,
     eventsPerGroup: 30,
+    threadReminderTurns: 200,
     chapterAuto: true,
     volatileBeforeLastUser: true,
 };
@@ -694,6 +696,7 @@ describe("Structured Memory settings", () => {
             highlightMode: ["sometimes", "", null, 1],
             highlightChangeGrade: [-1, 10, 0.5, "5", null, NaN, Infinity],
             eventsPerGroup: [2, 31, 10.5, "12"],
+            threadReminderTurns: [-1, 10.5, 201, "12"],
         };
         for (const [key, values] of Object.entries(invalid)) {
             for (const value of [...values, undefined]) {
@@ -724,8 +727,15 @@ describe("Structured Memory settings", () => {
                 cadenceRatio: 0.99,
                 highlightChangeGrade: 0,
                 eventsPerGroup: 3,
+                threadReminderTurns: 0,
             }),
-        ).toStrictEqual({ ...structuredCustom, cadenceRatio: 0.99, highlightChangeGrade: 0, eventsPerGroup: 3 });
+        ).toStrictEqual({
+            ...structuredCustom,
+            cadenceRatio: 0.99,
+            highlightChangeGrade: 0,
+            eventsPerGroup: 3,
+            threadReminderTurns: 0,
+        });
     });
 
     it("defaults existing presets to auto and keeps stored lane counts and shares through mode switches", () => {

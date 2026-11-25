@@ -470,7 +470,8 @@ export function memorySettingsFingerprint(scope: JobScope): string {
 
 /**
  * What Structured Memory's writer adds to `memorySettingsFingerprint`. Highlights mark commit history,
- * `eventsPerGroup` sizes Timeline groups and chapters, and `chapterAuto` applies after recording.
+ * `eventsPerGroup` sizes Timeline groups and chapters, `threadReminderTurns` is a display setting,
+ * and `chapterAuto` applies after recording.
  * Edits to these settings keep queued runs current because the writer's input stays the same.
  */
 function structuredMemoryFingerprint(scope: JobScope, preset: HypaV3Preset | undefined): unknown {
@@ -483,6 +484,7 @@ function structuredMemoryFingerprint(scope: JobScope, preset: HypaV3Preset | und
               highlightKinds: _kinds,
               highlightChangeGrade: _grade,
               eventsPerGroup: _eventsPerGroup,
+              threadReminderTurns: _threadReminderTurns,
               chapterAuto: _chapterAuto,
               ...rest
           }) => rest)(structured)

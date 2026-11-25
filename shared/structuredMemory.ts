@@ -203,6 +203,8 @@ export const STRUCTURED_MEMORY_LIMITS = {
     eventsPerGroup: 10,
     eventsPerGroupMin: 3,
     eventsPerGroupMax: 30,
+    threadReminderTurns: 10,
+    threadReminderTurnsMax: 200,
     /** Near-identical summaries: the character-bigram Jaccard index from which an event merges into the last one. */
     dedupeSimilarity: 0.8,
     eventTitleChars: 120,
@@ -1000,6 +1002,8 @@ export interface StructuredMemorySettings {
     highlightChangeGrade: number;
     /** Timeline group size and target number of events in a new chapter. */
     eventsPerGroup: number;
+    /** Reminds the user of unresolved threads quiet for this many recorded turns. A value of 0 turns reminders off. */
+    threadReminderTurns: number;
     /** Makes at most one chapter when a detached writer finishes recording its windows. Defaults to false. */
     chapterAuto: boolean;
     /** The memory card's volatile part goes right before the latest user message, the stable part stays. */
@@ -2265,6 +2269,12 @@ export function normalizeStructuredMemorySettings(input: unknown): StructuredMem
             STRUCTURED_MEMORY_LIMITS.eventsPerGroup,
             STRUCTURED_MEMORY_LIMITS.eventsPerGroupMin,
             STRUCTURED_MEMORY_LIMITS.eventsPerGroupMax,
+        ),
+        threadReminderTurns: integerIn(
+            source.threadReminderTurns,
+            STRUCTURED_MEMORY_LIMITS.threadReminderTurns,
+            0,
+            STRUCTURED_MEMORY_LIMITS.threadReminderTurnsMax,
         ),
         chapterAuto: typeof source.chapterAuto === "boolean" ? source.chapterAuto : false,
         volatileBeforeLastUser:
