@@ -1,3 +1,4 @@
+import { isValidResourceId } from "../../../../../shared/resources.ts";
 import {
     isStoryDate,
     MEMORY_CONTEXT_MODES,
@@ -218,6 +219,14 @@ const isEvent = shaped<Omit<MemoryEventWrite, "rerecord">>({
     userCorrected: optional(isFlag),
 });
 
+const isThreadReminder: Check = (value) => {
+    if (isPlainObject(value)) {
+        const keys = Reflect.ownKeys(value);
+        return keys.length === 1 && keys[0] === "from" && isValidResourceId(value.from);
+    }
+    return value === "never";
+};
+
 const isThread = shaped<MemoryThread>({
     id: isText,
     title: isText,
@@ -225,6 +234,7 @@ const isThread = shaped<MemoryThread>({
     state: oneOf(MEMORY_THREAD_STATES),
     openedBy: optional(isText),
     closedBy: optional(isText),
+    reminder: optional(isThreadReminder),
 });
 
 /**

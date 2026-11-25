@@ -171,6 +171,31 @@ it("transfers re-recorded thread ownership and ended moves so retracting the rep
     }
 });
 
+it("keeps a thread reminder when re-recording transfers its closing event", () => {
+    const store = messageStore([]);
+    const [old, replacement] = memoryRecords(["old", "replacement"]).events;
+    old.rerecord = true;
+    old.openThreads.close = ["return"];
+    const thread: MemoryThread = {
+        id: "return",
+        title: "Return",
+        who: [],
+        state: "done",
+        closedBy: "old",
+        reminder: "never",
+    };
+    writeMemory(store, "c", "k", { events: [old], threads: [thread] });
+
+    const changes = retireRerecorded(
+        store,
+        { chaId: "c", chatId: "k" },
+        { rerecords: "old" },
+        { events: [replacement] },
+    );
+
+    expect(changes?.threads).toStrictEqual([{ ...thread, closedBy: "replacement" }]);
+});
+
 it("leaves a retired event's non-ended transition out of its replacement and preserves that thread on retraction", () => {
     const store = messageStore([]);
     const [opening, old, replacement] = memoryRecords(["opening", "old", "replacement"]).events;

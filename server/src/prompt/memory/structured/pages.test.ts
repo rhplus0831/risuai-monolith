@@ -564,6 +564,24 @@ it("merges references onto the target and trashes the source with an eventless h
     expect(event.participants).toEqual(["source", "target"]);
 });
 
+it("keeps a thread reminder when a page merge moves its participant", () => {
+    const source = page("source", { title: "Old Port" });
+    const target = page("target", { title: "Harbor" });
+    const thread: MemoryThread = {
+        id: "thread",
+        title: "Return",
+        who: ["source"],
+        state: "open",
+        reminder: { from: "turn-2" },
+    };
+    const result = applyPageTool(
+        toolRecords([source, target], [], [thread]),
+        { kind: "merge", sourceId: "source", targetId: "target" },
+        { now: 200, newId: () => "merge-history" },
+    );
+    expect(result.changes.threads).toStrictEqual([{ ...thread, who: ["target"] }]);
+});
+
 it("merges an event loaded without participants and leaves it without them", () => {
     // A snapshot's row is checked by its columns, so its record can lack them.
     const loaded: Partial<MemoryEvent> = {

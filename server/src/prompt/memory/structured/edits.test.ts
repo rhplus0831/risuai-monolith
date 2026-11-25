@@ -224,6 +224,61 @@ it("lets threads enter every state and removes closing evidence when an ended th
     }
 });
 
+const promiseThread = memoryRecords(["t"]).threads[0];
+
+it('stores "never" over an existing reminder anchor', () => {
+    const thread: MemoryThread = { ...promiseThread, reminder: { from: "earlier-message" } };
+    const edit = { kind: "thread", threadId: thread.id, reminder: "never" } as const;
+    expect(parseMemoryEdit(edit)).toStrictEqual(edit);
+    expect(applyThreadEdit(thread, edit)).toStrictEqual({ ...promiseThread, reminder: "never" });
+});
+
+it('removes the stored reminder field when turned "on"', () => {
+    const thread: MemoryThread = { ...promiseThread, reminder: "never" };
+    const edit = { kind: "thread", threadId: thread.id, reminder: "on" } as const;
+    expect(parseMemoryEdit(edit)).toStrictEqual(edit);
+    expect(applyThreadEdit(thread, edit)).toStrictEqual(promiseThread);
+});
+
+it("sets a new reminder anchor while leaving the thread state alone", () => {
+    const thread: MemoryThread = { ...promiseThread, reminder: { from: "earlier-message" } };
+    const edit = { kind: "thread", threadId: thread.id, reminder: { from: "later-message" } } as const;
+    expect(parseMemoryEdit(edit)).toStrictEqual(edit);
+    expect(applyThreadEdit(thread, edit)).toStrictEqual({ ...promiseThread, reminder: { from: "later-message" } });
+});
+
+it('leaves a reminder disabled when an anchor is set over "never"', () => {
+    const thread: MemoryThread = { ...promiseThread, reminder: "never" };
+    const edit = { kind: "thread", threadId: thread.id, reminder: { from: "later-message" } } as const;
+    expect(applyThreadEdit(thread, edit)).toBeNull();
+});
+
+it("applies a thread state change and a reminder anchor together", () => {
+    const edit = { kind: "thread", threadId: promiseThread.id, state: "paused", reminder: { from: "turn-2" } } as const;
+    expect(parseMemoryEdit(edit)).toStrictEqual(edit);
+    expect(applyThreadEdit(promiseThread, edit)).toStrictEqual({
+        ...promiseThread,
+        state: "paused",
+        reminder: { from: "turn-2" },
+    });
+});
+
+it("refuses a thread edit with neither a state nor a reminder", () => {
+    expect(parseMemoryEdit({ kind: "thread", threadId: promiseThread.id })).toBeNull();
+});
+
+it("refuses an invalid reminder anchor even with a valid state change", () => {
+    expect(
+        parseMemoryEdit({ kind: "thread", threadId: promiseThread.id, state: "paused", reminder: { from: ".." } }),
+    ).toBeNull();
+});
+
+it("clears closing evidence when a thread is reopened with a reminder change", () => {
+    const thread: MemoryThread = { ...promiseThread, state: "done", closedBy: "closing" };
+    const edit = { kind: "thread", threadId: thread.id, state: "open", reminder: "never" } as const;
+    expect(applyThreadEdit(thread, edit)).toStrictEqual({ ...promiseThread, state: "open", reminder: "never" });
+});
+
 it("keeps only the seen source state, marks rerecord without replacing evidence, and makes retraction final", () => {
     const original: Message[] = [
         { chatId: "u", role: "user", data: "Question" },

@@ -1,4 +1,5 @@
 import type { Message } from "../../../../../shared/database.ts";
+import { isValidResourceId } from "../../../../../shared/resources.ts";
 import {
     MEMORY_CONTEXT_MODES,
     MEMORY_THREAD_STATES,
@@ -36,8 +37,9 @@ import { isPlainObject } from "../../../../../shared/valueKinds.ts";
  * - Releasing a section removes `userCorrected` and nothing else: the text is the writer's to change,
  *   compact, and drop at a full rebuild again. The lock, the text, and the history stay as they are.
  * - The scene page stays `always`: it is the stage every send reads.
- * - A thread that moves from an ended state to a non-ended state loses `closedBy`; moving between
- *   ended states keeps it.
+ * - A thread edit can change state and reminder together. Reopening clears `closedBy`, and moving
+ *   between ended states keeps it. `never` disables the reminder, `on` clears the choice, and
+ *   `{ from }` resets the quiet-turn count if reminders are enabled.
  * - An event text edit changes only its title, summary, and `userCorrected` mark. Retracted events
  *   refuse text edits. Releasing the mark keeps every other field, even on a retracted event.
  * - A repair settles what reconciliation found. Retract takes an event out for good, and no control
@@ -95,9 +97,21 @@ export function parseMemoryEdit(value: unknown): StructuredMemoryEdit | null {
     }
     const { kind, pageId, heading } = value;
     if (kind === "thread") {
-        const { threadId } = value;
+        const { threadId, reminder } = value;
         const state = MEMORY_THREAD_STATES.find((entry) => entry === value.state);
-        return typeof threadId === "string" && state ? { kind, threadId, state } : null;
+        if (typeof threadId !== "string" || (value.state !== undefined && state === undefined)) {
+            return null;
+        }
+        const edit: ThreadEdit = { kind, threadId, ...(state === undefined ? {} : { state }) };
+        if (reminder === undefined) {
+            return state === undefined ? null : edit;
+        }
+        if (reminder === "never" || reminder === "on") {
+            return { ...edit, reminder };
+        }
+        return isPlainObject(reminder) && isValidResourceId(reminder.from)
+            ? { ...edit, reminder: { from: reminder.from } }
+            : null;
     }
     if (kind === "event") {
         const { eventId, repair, state } = value;
@@ -327,18 +341,26 @@ export function applyPageEdit(
 
 /**
  * `edit` over `thread`, the thread as stored: the thread to store, or null for no change. A person can
- * choose any state, including reopening an ended thread. Only an ended-to-non-ended transition clears
- * `closedBy`; switching between `done` and `cancelled` keeps it.
+ * choose any state, including reopening an ended thread. Reopening clears `closedBy`, and switching
+ * between `done` and `cancelled` keeps it. `never` disables the reminder and `on` removes the stored
+ * choice. `{ from }` sets the message where quiet turns start counting again when reminders are enabled.
  */
-export function applyThreadEdit(thread: MemoryThread, { state }: ThreadEdit): MemoryThread | null {
-    if (thread.state === state) {
-        return null;
-    }
+export function applyThreadEdit(
+    thread: MemoryThread,
+    { state = thread.state, reminder }: ThreadEdit,
+): MemoryThread | null {
     const edited: MemoryThread = { ...thread, state };
     if (memoryThreadEnded(thread.state) && !memoryThreadEnded(state)) {
         delete edited.closedBy;
     }
-    return edited;
+    if (reminder === "on") {
+        delete edited.reminder;
+    } else if (reminder === "never") {
+        edited.reminder = reminder;
+    } else if (reminder !== undefined && thread.reminder !== "never" && thread.reminder?.from !== reminder.from) {
+        edited.reminder = { from: reminder.from };
+    }
+    return edited.state === thread.state && edited.reminder === thread.reminder ? null : edited;
 }
 
 /**

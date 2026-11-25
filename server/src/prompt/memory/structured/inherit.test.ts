@@ -300,6 +300,25 @@ it("drops later threads and restores moved threads from crossing events in recor
     ]);
 });
 
+it("keeps a thread reminder when branching rewinds a later closure", () => {
+    const sourceMessages = [message("early", "Before"), message("late", "After")];
+    const opening = event("opening", [anchor(sourceMessages[0], 0)]);
+    const closing = event("closing", [anchor(sourceMessages[1], 1)]);
+    closing.openThreads.close = ["return"];
+    const open: MemoryThread = { id: "return", title: "Return", who: [], state: "open", openedBy: "opening" };
+    const reminder = { from: "late" };
+
+    const result = inheritedRecords({
+        pages: [],
+        events: [opening, closing],
+        threads: [{ ...open, state: "done", closedBy: "closing", reminder }],
+        sourceMessages,
+        messages: sourceMessages.slice(0, 1),
+        hashOf,
+    });
+    expect(result.threads).toStrictEqual([{ ...open, reminder }]);
+});
+
 it("keeps a reshaped page's text and later creation across a branch while ordinary pages rewind", () => {
     const sourceMessages = [message("early", "Before branch"), message("late", "After branch")];
     const early = event("early", [anchor(sourceMessages[0], 0)]);

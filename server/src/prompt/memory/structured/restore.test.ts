@@ -23,6 +23,29 @@ it.each([
     ).toBeNull();
 });
 
+it("restores threads with disabled reminders and valid reminder anchors", () => {
+    const { pages, events, threads } = memoryRecords(["muted", "rescheduled"]);
+    const records = {
+        pages,
+        events,
+        threads: [
+            { ...threads[0], reminder: "never" },
+            { ...threads[1], reminder: { from: "absent/문" } },
+        ],
+    };
+    expect(parseRestoredRecords(records)).toStrictEqual(records);
+});
+
+it("refuses to restore a thread with an invalid reminder anchor", () => {
+    const { pages, events, threads } = memoryRecords(["saved"]);
+    expect(parseRestoredRecords({ pages, events, threads: [{ ...threads[0], reminder: { from: ".." } }] })).toBeNull();
+});
+
+it("restores a thread without a reminder field", () => {
+    const { pages, events, threads } = memoryRecords(["saved"]);
+    expect(parseRestoredRecords({ pages, events, threads })).toStrictEqual({ pages, events, threads });
+});
+
 it("keeps genuine records beyond writer limits whole, removing only runs and source lifecycle fields", () => {
     const { pages, events, threads, runs } = memoryRecords(["saved"]);
     const section = pages[0].sections[0];

@@ -1745,6 +1745,45 @@ it("refuses stale edits including no-ops without writing any record or revision"
     });
 });
 
+it("persists a thread reminder anchored to an absent message and answers the next revision", async () => {
+    const s = await server();
+    const thread: MemoryThread = { id: "t", title: "Promise", who: [], state: "open" };
+    const revision = s.write({ threads: [thread] });
+    const reminder = { from: "absent/문" };
+    const separator = revision.lastIndexOf(":");
+    const nextRevision = revision.slice(0, separator + 1) + (Number(revision.slice(separator + 1)) + 1);
+    const expected = { ...thread, reminder };
+
+    expect(
+        await answer(
+            await s.json(`${base}/edits`, { revision, edit: { kind: "thread", threadId: thread.id, reminder } }),
+        ),
+    ).toStrictEqual({ revision: nextRevision, kind: "threads", data: expected });
+    expect(await answer(await s.request(`${base}/records/threads/${thread.id}`))).toStrictEqual({
+        revision: nextRevision,
+        data: expected,
+    });
+});
+
+it("returns the current revision when a thread reminder already has the requested anchor", async () => {
+    const s = await server();
+    const thread: MemoryThread = { id: "t", title: "Promise", who: [], state: "open", reminder: { from: "turn-2" } };
+    const revision = s.write({ threads: [thread] });
+
+    expect(
+        await answer(
+            await s.json(`${base}/edits`, {
+                revision,
+                edit: { kind: "thread", threadId: thread.id, reminder: { from: "turn-2" } },
+            }),
+        ),
+    ).toStrictEqual({ revision, kind: "threads", data: thread });
+    expect(await answer(await s.request(`${base}/records/threads/${thread.id}`))).toStrictEqual({
+        revision,
+        data: thread,
+    });
+});
+
 function deferred<T = void>() {
     let resolve!: (value: T) => void;
     const promise = new Promise<T>((done) => {
@@ -2266,6 +2305,16 @@ it.each<RetractionAction>(["confirmed message deletion", "Timeline retraction"])
         expect(await s.threadIds()).toEqual(["return"]);
     },
 );
+
+it("preserves the thread reminder when retracting its closing event reopens it", async () => {
+    const s = await threadRetractionServer();
+    const reminder = { from: "a" };
+    s.write({ threads: [{ ...s.closed, reminder }] });
+
+    await s.retract("Timeline retraction", "closing", "a");
+
+    expect(s.readThread(s.closed.id)).toStrictEqual({ ...s.opened, reminder });
+});
 
 it("preserves user-edited cancelled and paused thread states when their supporting events are retracted", async () => {
     for (const action of ["confirmed message deletion", "Timeline retraction"] as const) {

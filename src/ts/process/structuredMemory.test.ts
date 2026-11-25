@@ -410,6 +410,26 @@ it("reads with encoded ids and the epoch header and zips every round into Markdo
     });
 });
 
+it("round trips stored thread reminder answers through a downloaded Markdown package", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+        const revision = "epoch:1:1";
+        const threads: MemoryThread[] = [
+            { id: "muted", title: "Return", who: [], state: "open", reminder: "never" },
+            { id: "rescheduled", title: "Promise", who: [], state: "open", reminder: { from: "turn/문" } },
+        ];
+        authFetch
+            .mockResolvedValueOnce(round(revision, [], [], null))
+            .mockResolvedValueOnce(Response.json({ revision, threads, next: null }));
+
+        const files = await packageFiles();
+        const parsed = parseMemoryPackage(Object.entries(files).map(([path, text]) => ({ path, text })));
+        expect(parsed).toStrictEqual({ pages: [], events: [], threads, refusals: [] });
+    } finally {
+        vi.useRealTimers();
+    }
+});
+
 it("discards partial pages and events on revision changes and can complete the third read", async () => {
     authFetch
         .mockResolvedValueOnce(round("epoch:1:1", [page("discarded-first")], [event("discarded-first")], 2))
@@ -1203,8 +1223,8 @@ it("reads whole chat files across package and thread rounds, restarting both at 
                 runs: [{ id: "private-run" }],
             });
         const threads = [
-            { id: "t1", title: "Return", who: ["page"], state: "open" },
-            { id: "t2", title: "Promise", who: [], state: "done", closedBy: "event" },
+            { id: "t1", title: "Return", who: ["page"], state: "open", reminder: "never" },
+            { id: "t2", title: "Promise", who: [], state: "done", closedBy: "event", reminder: { from: "turn/문" } },
         ];
         const p = page("page");
         const e = event("event", [anchored(0)]);

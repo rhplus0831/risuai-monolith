@@ -854,6 +854,8 @@ export interface MemoryThread {
     openedBy?: string;
     /** The event that closed it. */
     closedBy?: string;
+    /** `never` disables the reminder. `from` names the message where the quiet-turn count restarts. */
+    reminder?: "never" | { from: string };
 }
 
 /** What one window's recording did, kept so its changes can be inspected. */
@@ -1357,6 +1359,8 @@ export type StructuredMemoryFindRound = {
  * whichever edit set it, and hands the text back to the writer. An `event` edit is a repair of a stale
  * event, and `keep` names the `memoryAnchorState` the person saw. `eventText` changes only a standing
  * event's title and summary and marks them `userCorrected`; `eventRelease` removes only that mark.
+ * A `thread` edit sets its state, its reminder, or both. `never` disables the reminder, `on` clears
+ * the stored choice, and `{ from }` restarts the quiet-turn count at that message if reminders are enabled.
  */
 export type StructuredMemoryEdit =
     | { kind: "section"; pageId: string; heading: string; body: string }
@@ -1365,7 +1369,7 @@ export type StructuredMemoryEdit =
     | { kind: "sectionKeep"; pageId: string; heading: string; preserve: boolean }
     | { kind: "sectionRelease"; pageId: string; heading: string }
     | { kind: "page"; pageId: string; contextMode?: MemoryContextMode; grade?: number | null }
-    | { kind: "thread"; threadId: string; state: MemoryThreadState }
+    | { kind: "thread"; threadId: string; state?: MemoryThreadState; reminder?: "never" | "on" | { from: string } }
     | { kind: "eventText"; eventId: string; title: string; summary: string }
     | { kind: "eventRelease"; eventId: string }
     | { kind: "event"; eventId: string; repair: "rerecord" | "retract" }

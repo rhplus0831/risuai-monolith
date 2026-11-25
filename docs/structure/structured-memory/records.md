@@ -118,6 +118,11 @@ the mutation, and refuses with the resource routes' 503 and `Retry-After` while 
    no-op still sends an empty change set through the revision check, so a stale edit is refused too.
 3. `StructuredMemoryEditAnswer` gives the current record and the revision the next edit must name.
 
+A `thread` edit sets its state, its reminder, or both. The thread's JSON stores `reminder: "never"` to disable the
+reminder or `{ from }` to restart the quiet-turn count at a message. A `{ from }` edit respects a stored `"never"`, and
+`"on"` clears the stored reminder field. `from` must be a valid resource id. The edit and restore accept it even when
+the message is absent.
+
 [Event repairs](lifecycle.md#reconciliation-and-repairs) call `applyEventRepair`, reading the stored chat in the same
 step except for retract. Retraction also passes through `withRetractedEvidence` before the write. A `keepGreeting` names
 the greeting the panel showed: the route reads the owner for the chat's greeting, refuses `changed` when it no longer

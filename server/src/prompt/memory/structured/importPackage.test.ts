@@ -114,6 +114,18 @@ it("round trips a story date through the Markdown timeline renderer and package 
     expect(parsed).toStrictEqual({ pages: [], events: [event], threads: [], refusals: [] });
 });
 
+it("round trips thread reminder answers through Markdown package import", async () => {
+    const clientModule = "../../../../../src/ts/process/structuredMemory.svelte.ts";
+    const { renderMemoryThreads } = await import(clientModule);
+    const [muted, rescheduled] = memoryRecords(["muted", "rescheduled"]).threads;
+    const threads = [
+        { ...muted, reminder: "never" },
+        { ...rescheduled, reminder: { from: "turn/문" } },
+    ];
+    const parsed = parseMemoryPackage([{ path: "threads.md", text: renderMemoryThreads(threads, "epoch:1:1") }]);
+    expect(parsed).toStrictEqual({ pages: [], events: [], threads, refusals: [] });
+});
+
 it("round trips rendered pages, timeline and threads verbatim and drops legacy thread references once", () => {
     const files = JSON.parse(readFileSync(renderedPackage, "utf8")) as { path: string; text: string }[];
     const body = '## x\n---\n```yaml\nid: "not metadata"\n```\n> quote\n';
