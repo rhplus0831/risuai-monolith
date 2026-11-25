@@ -3017,6 +3017,7 @@ export const languageEnglish = {
             exclusions: {
                 stale: "sources changed",
                 never: "never sent",
+                "on-hold": "on hold",
                 budget: "over the budget",
                 "not-relevant": "not relevant",
             },
@@ -3502,7 +3503,7 @@ export const languageEnglish = {
                 partial: "Partly done",
                 done: "Done",
                 cancelled: "Cancelled",
-                paused: "Paused",
+                paused: "On hold",
             } as Record<string, string>,
             who: "Who",
             openedBy: "Opened by",

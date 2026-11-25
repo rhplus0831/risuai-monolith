@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Message } from "./database.ts";
 import {
     CONTEXT_MEMORY_EXCLUDED,
+    type ContextMemoryExcluded,
     type ContextReport,
     displacement,
     eligibleHistory,
@@ -10,6 +11,7 @@ import {
     parseContextReport,
     parseLoreBudgetStop,
     reportedLoreRejections,
+    reportedMemoryExclusions,
     turnCount,
 } from "./contextReport.ts";
 
@@ -97,6 +99,20 @@ describe("parseLoreBudgetStop", () => {
 });
 
 describe("parseContextReport", () => {
+    it("accepts a Structured Memory report that excludes an on-hold thread", () => {
+        const stored = changed((copy) => {
+            copy.memory = {
+                kind: "structuredMemory",
+                tokens: 40,
+                budget: 200,
+                coverage: "covered",
+                excluded: [{ id: "promise", kind: "thread", lane: "threads", reason: "on-hold" }],
+                excludedTotal: 1,
+            };
+        });
+        expect(parseContextReport(stored)).toEqual(stored);
+    });
+
     it.each(["toolSchemas", "interceptions"] as const)(
         "accepts an optional %s count outside input and rejects invalid counts",
         (kind) => {
@@ -400,6 +416,26 @@ describe("reportedLoreRejections", () => {
         expect(kept[0].name).toBe("😀".repeat(79) + "…");
         expect(kept[1].name).toBe("n".repeat(80));
         expect(parseContextReport({ ...report(), lore: { ...report().lore, rejected: kept } })).not.toBeNull();
+    });
+});
+
+describe("reportedMemoryExclusions", () => {
+    it("keeps 32 exclusions with on-hold after never and ahead of budget", () => {
+        const budget: ContextMemoryExcluded[] = Array.from({ length: 30 }, (_, i) => ({
+            id: `event${i}`,
+            kind: "event",
+            lane: "events",
+            reason: "budget",
+        }));
+        const kept = reportedMemoryExclusions([
+            { id: "absent", kind: "thread", lane: "threads", reason: "not-relevant" },
+            ...budget,
+            { id: "promise", kind: "thread", lane: "threads", reason: "on-hold" },
+            { id: "secret", kind: "page", lane: "pages", reason: "never" },
+            { id: "old", kind: "event", lane: "events", reason: "stale" },
+        ]);
+        expect(kept).toHaveLength(32);
+        expect(kept.map(({ reason }) => reason)).toEqual(["stale", "never", "on-hold", ...Array(29).fill("budget")]);
     });
 });
 

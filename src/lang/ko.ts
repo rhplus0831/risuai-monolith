@@ -2907,6 +2907,7 @@ export const languageKorean = {
             exclusions: {
                 stale: "원문과 어긋남",
                 never: "전송 안 함",
+                "on-hold": "보류 중",
                 budget: "예산 초과",
                 "not-relevant": "관련도 낮음",
             },
@@ -3378,7 +3379,7 @@ export const languageKorean = {
                 partial: "일부 완료",
                 done: "완료",
                 cancelled: "취소됨",
-                paused: "일시 중지됨",
+                paused: "보류",
             },
             who: "관련 인물",
             openedBy: "시작 사건",

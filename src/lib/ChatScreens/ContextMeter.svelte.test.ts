@@ -346,6 +346,32 @@ describe("Structured Memory in the context meter", () => {
         expect(mocks.authFetch).toHaveBeenCalledTimes(2);
         expect(panel()!.querySelector("[data-memory-manifest]")).toBeNull();
     });
+
+    it("shows the on-hold exclusion label in the memory manifest", async () => {
+        const memory: NonNullable<ContextReport["memory"]> = {
+            kind: "structuredMemory",
+            coverage: "covered",
+            tokens: 137,
+            excluded: [{ id: "promise", kind: "thread", lane: "threads", reason: "on-hold" }],
+            excludedTotal: 1,
+        };
+        mocks.authFetch.mockReset().mockResolvedValueOnce(
+            Response.json({
+                revision: "r1",
+                pages: [],
+                events: [],
+                threads: [{ id: "promise", title: "Keep the promise" }],
+                runs: [],
+            }),
+        );
+        install([reply("m1", { context: report({ memory }) })]);
+        render();
+        const opened = await openPanel();
+        const row = opened.querySelector('[data-memory-manifest-excluded="on-hold"]');
+        expect([...(row?.children ?? [])].map((cell) => cell.textContent?.trim())).toContain(
+            language.structuredMemory.manifest.exclusions["on-hold"],
+        );
+    });
 });
 
 describe("the chip", () => {

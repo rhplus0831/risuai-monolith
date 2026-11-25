@@ -562,6 +562,14 @@ it("lists open threads about who is on stage before older ones and states how ma
     expect(promptThreads(threads.slice(0, 3), new Set())).toEqual({ listed: threads.slice(0, 3), more: 0 });
 });
 
+it("lists an on-hold thread in the writer's analysis prompt", () => {
+    const thread: MemoryThread = { id: "promise", title: "Keep the promise", who: ["mira"], state: "paused" };
+    const { listed, more } = promptThreads([thread], new Set());
+    expect(analysisSlots({ ...analysisInput, threads: listed, moreThreads: more }).threads).toBe(
+        JSON.stringify(thread),
+    );
+});
+
 it("puts the greeting before anchored messages and preserves the prompt bytes when it is absent", () => {
     const message: Message = { chatId: "a", role: "char", data: "The gate opens." };
     const window = { messages: [message], sources: [{ messageId: "a", index: 0, hash: "v3:a" }] };

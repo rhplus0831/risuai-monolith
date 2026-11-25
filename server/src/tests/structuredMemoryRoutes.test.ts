@@ -2335,7 +2335,7 @@ it("preserves user-edited cancelled and paused thread states when their supporti
         await s.retract(action, "key-opening", "next");
         expect(s.readThread("return"), action).toStrictEqual(cancelled);
         expect(s.readThread("key"), action).toStrictEqual(paused);
-        expect(await s.threadIds(), action).toEqual(["key"]);
+        expect(await s.threadIds(), action).toEqual([]);
     }
 });
 

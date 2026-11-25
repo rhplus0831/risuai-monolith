@@ -68,7 +68,7 @@ export type Lane<Item extends LaneCandidate = LaneItem> = {
 
 /** A candidate a send left out, and why. */
 export type ExcludedItem = Pick<LaneItem, "id" | "kind" | "lane"> & {
-    reason: "budget" | "not-relevant" | "never" | "stale";
+    reason: "budget" | "not-relevant" | "never" | "on-hold" | "stale";
     /** Why a `stale` event is stale. */
     staleReason?: MemoryStaleReason;
 };

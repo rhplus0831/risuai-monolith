@@ -79,9 +79,9 @@ import { pageNamedInTexts, sectionVectorText } from "./pages.ts";
  *   A selection makes at most two passes; widening the pool after trimming reuses the event ranks and
  *   query vectors. A greeting is excerpted only when a covering event's recorded citation matches it.
  *   A paraphrase sharing no term is not found.
- * - Threads: any not ended, so a paused one stays. One naming nobody is listed low, as a thread recorded
- *   before its chat had pages is; one naming someone needs them on stage, which is the scene page's
- *   attendance.
+ * - Threads: paused threads are left out as `on-hold`. One naming nobody is listed low, as a thread
+ *   recorded before its chat had pages is; one naming someone needs them on stage, which is the scene
+ *   page's attendance.
  * - Selection prepares the placed records, page cast and required offer before embedding, so the card
  *   can refuse required pages or disable similarity when even its cheapest optional frame cannot fit.
  * - Every cached eligible event/auto-page text is scored. Cold records share `recordTexts` foreground
@@ -652,6 +652,10 @@ function threadItems(
             return;
         }
         const { id } = thread;
+        if (thread.state === "paused") {
+            excluded.push({ id, kind: "thread", lane: "threads", reason: "on-hold" });
+            return;
+        }
         const share = stageShare(thread.who, stage);
         if (target === 0 || (thread.who.length > 0 && share === 0)) {
             excluded.push({ id, kind: "thread", lane: "threads", reason: "not-relevant" });

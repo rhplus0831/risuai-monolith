@@ -1546,7 +1546,7 @@ describe("structured memory retrieval", () => {
         }
     });
 
-    it("lists unfinished unassigned and on-stage threads while omitting ended or off-stage threads", async () => {
+    it("lists unfinished unassigned and on-stage threads while omitting ended, on-hold or off-stage threads", async () => {
         const h = harness();
         const threads: MemoryThread[] = [
             { id: "unassigned", title: "Find the key", who: [], state: "open" },
@@ -1571,7 +1571,50 @@ describe("structured memory retrieval", () => {
                 items(result, "threads")
                     .map(({ id }) => id)
                     .sort(),
-            ).toEqual(target ? ["partial", "paused", "progress", "unassigned"] : []);
+            ).toEqual(target ? ["partial", "progress", "unassigned"] : []);
+            expect(result.excluded).toContainEqual({
+                id: "paused",
+                kind: "thread",
+                lane: "threads",
+                reason: "on-hold",
+            });
+        }
+    });
+
+    it("reports an on-hold thread when the threads lane target is zero", async () => {
+        const { host } = harness();
+        const result = await retrieveLanes(
+            host,
+            input({
+                events: [],
+                threads: [{ id: "promise", title: "Keep the promise", who: ["alice"], state: "paused" }],
+                stage: ["alice"],
+                settings: settings({ laneTargets: { flow: 0, pages: 0, events: 0, evidence: 0, threads: 0 } }),
+            }),
+        );
+        expect(items(result, "threads")).toEqual([]);
+        expect(result.excluded).toEqual([{ id: "promise", kind: "thread", lane: "threads", reason: "on-hold" }]);
+    });
+
+    it("excludes an on-hold thread with its hold reason even when all its people are off stage", async () => {
+        const { host } = harness();
+        const threads: MemoryThread[] = [
+            { id: "promise", title: "Keep the promise", who: ["bob", "cara"], state: "paused" },
+            { id: "done", title: "Finished", who: ["bob"], state: "done" },
+            { id: "cancelled", title: "Abandoned", who: ["cara"], state: "cancelled" },
+        ];
+        for (const stage of [["alice"], ["bob", "cara"]]) {
+            const result = await retrieveLanes(
+                host,
+                input({
+                    events: [],
+                    threads,
+                    stage,
+                    settings: settings({ laneTargets: { flow: 0, pages: 0, events: 0, evidence: 0, threads: 1000 } }),
+                }),
+            );
+            expect(items(result, "threads")).toEqual([]);
+            expect(result.excluded).toEqual([{ id: "promise", kind: "thread", lane: "threads", reason: "on-hold" }]);
         }
     });
 

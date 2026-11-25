@@ -14,6 +14,7 @@
 
     const text = language.structuredMemory.log;
     const receiptText = language.structuredMemory.receipt;
+    const threadStates = language.structuredMemory.threads.states;
     const pageTitle = (id: string) => pageTitles?.get(id) ?? id;
     const threadTitle = (id: string) => threadTitles?.get(id) ?? id;
 </script>
@@ -68,6 +69,6 @@
         <p>{text.threadClosed}: {threadTitle(thread)}</p>
     {/each}
     {#each event.threads.moved as move}
-        <p>{threadTitle(move.threadId)} → {move.to}</p>
+        <p>{threadTitle(move.threadId)} → {codeText(threadStates, move.to)}</p>
     {/each}
 {/if}

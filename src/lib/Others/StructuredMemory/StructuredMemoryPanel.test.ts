@@ -3331,7 +3331,7 @@ it("shows an opened Timeline event's changes below its key lines, using page and
         "Mira → The captain: trust increases (the promise was kept)",
         `${language.structuredMemory.log.threadClosed}: A promise`,
         `${language.structuredMemory.log.threadClosed}: missing-thread`,
-        "Find the key → progress",
+        `Find the key → ${language.structuredMemory.threads.states.progress}`,
     ];
     const paragraphs = [...row.querySelectorAll("p")].map((paragraph) => paragraph.textContent?.trim());
     expect(paragraphs).toEqual(expect.arrayContaining(changes));
@@ -3343,6 +3343,25 @@ it("shows an opened Timeline event's changes below its key lines, using page and
     for (const id of ["gate-page", "secret-page", "mira-page", "captain-page", "promise-thread", "search-thread"]) {
         expect(row.textContent).not.toContain(id);
     }
+});
+
+it.each([
+    { to: "paused", label: language.structuredMemory.threads.states.paused, description: "the on-hold label" },
+    { to: "awaiting-reply", label: "awaiting-reply", description: "the stored code of an unknown state" },
+])("shows $description in a Timeline thread transition", async ({ to, label }) => {
+    const { event } = serveAnchoredEvent();
+    event.openThreads.transitions = [{ threadId: "promise", to: to as MemoryThread["state"] }];
+
+    await open();
+    await chooseTab("timeline");
+    await chooseTimelineView("manage");
+    click('[data-memory-event="e"] > button');
+    await settle();
+
+    const row = query('[data-memory-event="e"]')!;
+    expect([...row.querySelectorAll("p")].map((paragraph) => paragraph.textContent?.trim())).toContain(
+        `promise → ${label}`,
+    );
 });
 
 it("moves edited held sources from covered to stale in Coverage and Timeline without rereading memory", async () => {

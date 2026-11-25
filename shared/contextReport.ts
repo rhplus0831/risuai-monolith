@@ -86,7 +86,7 @@ export type LoreBudgetStop = {
 export type ContextTrimEntry = { tokens: number; kind: "example" | "marker" | "message"; user: boolean };
 
 /** Why a send left a memory candidate out, worst first. */
-export const CONTEXT_MEMORY_EXCLUSIONS = ["stale", "never", "budget", "not-relevant"] as const;
+export const CONTEXT_MEMORY_EXCLUSIONS = ["stale", "never", "on-hold", "budget", "not-relevant"] as const;
 
 /** A memory candidate a send left out, and why. */
 export type ContextMemoryExcluded = {
