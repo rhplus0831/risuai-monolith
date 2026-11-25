@@ -7,8 +7,8 @@ their last commit and path, and the [backlog](../README.md) holds what they left
 - [Plugin Chat Instances](plugin-chat-instances.md): a per-chat sandboxed instance of an opted-in plugin, and
   storage keys private to each instance. Third draft; audited 2026-11-25, no P1 or P2 open.
 - [Memory Thread Reminders](memory-thread-reminders.md): the Threads tab's filter and order, threads on hold left
-  out of the prompt, a reminder for threads that stopped moving, and a review the memory model proposes. First draft;
-  not yet audited.
+  out of the prompt, a reminder for threads that stopped moving, and a review the memory model proposes. Third draft;
+  audited 2026-11-25, no P1 open.
 
 When a plan is completed or retired, remove its file and active link and record it
 in the archive, following the archive's procedure for the plan's open items. Use `None`
