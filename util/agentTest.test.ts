@@ -32,7 +32,12 @@ function project() {
     }
     write(".gitignore", "*.local\nnode_modules/\ndist/\nsave/\n");
     write(fixture, "pass");
-    write("node_modules/vitest/package.json", JSON.stringify({ version: "1.0.0" }));
+    write(
+        "node_modules/vitest/package.json",
+        JSON.stringify({ version: "1.0.0", exports: { "./node": "./node.mjs" } }),
+    );
+    // What the wrapper asks before taking the whole-suite lock: every run here names a file, so none takes it.
+    write("node_modules/vitest/node.mjs", `export const parseCLI = () => ({ filter: ["input.test.ts"] });`);
     write(
         "node_modules/vitest/vitest.mjs",
         `import { readFileSync, writeFileSync } from "node:fs";
@@ -41,19 +46,17 @@ function project() {
             writeFileSync(${JSON.stringify(fixture)}, "fail");
         }
         console.log(\`fixture result: \${value}\`);
+        console.log(\`slow threshold: [\${process.env.RISU_REPORT_SLOW_TESTS_MS}]\`);
         process.exitCode = value === "pass" ? 0 : 1;`,
     );
-    const run = (mutate = false) =>
-        spawnSync(
-            process.execPath,
-            ["util/agentTest.mjs", "input.test.ts", "--no-lock", "--no-rerun", "--maxWorkers=4"],
-            {
-                cwd: root,
-                encoding: "utf8",
-                env: { ...env, AGENT_TEST_FIXTURE_MUTATE: mutate ? "1" : "0" },
-            },
-        );
-    return { run, write };
+    const runWith = (args: string[], mutate = false) =>
+        spawnSync(process.execPath, ["util/agentTest.mjs", "input.test.ts", "--no-rerun", "--maxWorkers=4", ...args], {
+            cwd: root,
+            encoding: "utf8",
+            env: { ...env, AGENT_TEST_FIXTURE_MUTATE: mutate ? "1" : "0" },
+        });
+    const run = (mutate = false) => runWith(["--no-lock"], mutate);
+    return { run, runWith, write };
 }
 
 describe("the agent test result cache", () => {
@@ -82,5 +85,15 @@ describe("the agent test result cache", () => {
         expect(restored.status).toBe(0);
         expect(restored.stdout).not.toContain("[agent-test] cached result");
         expect(mutated.stdout).toContain("cache inputs changed during the run, result was not saved");
+    });
+});
+
+describe("the slow-test threshold the wrapper hands the reporter", () => {
+    it("is the default for a plain run, the given one with --slow-tests, and none for a --no-lock run", () => {
+        const { runWith } = project();
+        expect(runWith([]).stdout).toContain("slow threshold: [10000]");
+        expect(runWith(["--slow-tests=250"]).stdout).toContain("slow threshold: [250]");
+        expect(runWith(["--no-lock", "--slow-tests"]).stdout).toContain("slow threshold: [1000]");
+        expect(runWith(["--no-lock"]).stdout).toContain("slow threshold: []");
     });
 });

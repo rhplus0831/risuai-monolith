@@ -1,7 +1,8 @@
 // Vitest reporter for agents: prints nothing while tests run, then only the failures (test name,
-// error message, diff, in-repo stack frames, that test's console output) and one summary line. With
-// `test:agent --slow-tests[=<ms>]` it also lists the passed tests slower than that, as a warning
-// that never changes the exit code (the wrapper passes the threshold in RISU_REPORT_SLOW_TESTS_MS).
+// error message, diff, in-repo stack frames, that test's console output) and one summary line. It
+// also lists the passed tests slower than the threshold the wrapper passes in
+// RISU_REPORT_SLOW_TESTS_MS (DEFAULT_SLOW_TESTS_MS, or `test:agent --slow-tests[=<ms>]`), as a warning
+// that never changes the exit code.
 // The SLOW warning shows at most MAX_SLOW_TESTS (ten) slowest qualifying tests and counts the rest.
 // `--silent=passed-only` is unnecessary: passing tasks' buffered logs are never printed.
 // Module and suite errors (import failures, beforeAll throws) are printed as failures; unhandled
@@ -173,7 +174,8 @@ export default class AgentTestReporter implements Reporter {
         const seconds = (ms: number) => `${(ms / 1000).toFixed(2)}s`;
         const lines = [
             `SLOW ${slow.length} passed ${slow.length === 1 ? "test" : "tests"} took over ${seconds(this.slowTestsMs)} in this run ` +
-                "(a warning, not a failure; durations under load or beside parallel workers are inflated):",
+                "(a warning, not a failure; a duration under load or beside parallel workers is inflated, so run " +
+                "the file alone for the test's own time):",
         ];
         for (const { duration, name } of slow.slice(0, MAX_SLOW_TESTS)) lines.push(`  ${seconds(duration)} ${name}`);
         if (slow.length > MAX_SLOW_TESTS) lines.push(`  ... and ${slow.length - MAX_SLOW_TESTS} more`);

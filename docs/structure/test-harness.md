@@ -21,8 +21,9 @@ codes; the entries name the role and the identifiers to look up.
   stderr, the rerun, and the locks (`GATE_LOCK_PORT`, `E2E_LOCK_PORT`, `MAX_RERUN_FILES`, `FLAKY_LOG`).
 - `util/agentTestReporter.ts` `AgentTestReporter`: the Vitest reporter the wrapper installs: failures only, one summary
   line, the `SLOW` warning (`MAX_SLOW_TESTS`), the caps (`MAX_FRAMES`, `MAX_LOG_LINES`, ...).
-- `util/agentTestResults.mjs` owns the result file (`RESULTS_FILE_ENV`), the final verdict (`summaryLine`) and which
-  failed files to retry alone (`planRerun`, `withoutFilters`, `mergeRerun`).
+- `util/agentTestResults.mjs` owns the result file (`RESULTS_FILE_ENV`), the final verdict (`summaryLine`), which failed
+  files to retry alone (`planRerun`, `withoutFilters`, `mergeRerun`), and the slowness warnings' limits
+  (`DEFAULT_SLOW_TESTS_MS`, `slowerLine`).
 - `util/agentE2e.mjs`: which specs a change reaches (`selectSpecs`, `EVERY_SPEC_FILES`, `reachesBrowser`,
   `pageImportUses`, `touchedNames`).
 - `util/overloadTest.mjs`: `test:overload`, the gated tests under the reference overload (one CPU, eight burners).
@@ -148,6 +149,10 @@ None is in the gate; all are in `util/playwright/`.
    filters removed (`parseCLI` from `vitest/node`), then merges the results: a file that passes alone is `FLAKY` and
    logged to `flaky.jsonl`. `--no-rerun` turns the rerun off: use it for a run expected to fail (a break-test with its
    guarded line broken, or a probe that asserts a defect), where the rerun only repeats the known failure.
+5. Two warnings never change the exit code. `SLOW` lists the passed tests over 10 s (`--slow-tests[=<ms>]` lowers the
+   threshold, 1 s by default; a `--no-lock` run lists none without it). `SLOWER` ends a passing run that took over one
+   and a half times, and 30 s more than, the previous passing run with the same arguments. Run a named test's file alone
+   before calling either load: a gated test that waits on real time shows up here first.
 
 ### Browser specs
 
@@ -331,8 +336,9 @@ Playwright's server `fetch` tripwire is `util/playwright/stack.mjs` `egressGuard
 
 ### Timeouts
 
-- `vitest.config.ts` gives tests and hooks a 60 s hang guard. Gated tests and hooks inherit that timeout. Use
-  `pnpm --silent test:agent --slow-tests` to list passing tests over 1 s. A `slow` test can supply its own timeout.
+- `vitest.config.ts` gives tests and hooks a 60 s hang guard. Gated tests and hooks inherit that timeout. Every run
+  lists the passing tests over 10 s, and `pnpm --silent test:agent --slow-tests` those over 1 s
+  ([Test wrapper](#test-wrapper)). A `slow` test can supply its own timeout.
 - Verify a gate timing fix under CPU load with `pnpm --silent test:overload <files>`
   ([Overload runner](#overload-runner)); the slow tier is not run under it.
 - `server/src/tests/testSupport.ts` `waitFor` has no polling deadline by default: the test's Vitest timeout reports a

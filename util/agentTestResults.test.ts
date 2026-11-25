@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { mergeRerun, planRerun, summaryLine, withoutFilters } from "./agentTestResults.mjs";
+import { mergeRerun, planRerun, slowerLine, summaryLine, withoutFilters } from "./agentTestResults.mjs";
 
 function file(
     name: string,
@@ -130,5 +130,32 @@ describe("summaryLine", () => {
                 seconds: "1.0",
             }),
         ).toBe("FAIL 0 failed, 1 passed, 1 unhandled errors (0 of 1 files failed, 1.0s)");
+    });
+});
+
+describe("slowerLine", () => {
+    const previous = { exitCode: 0, durationMs: 85_000 };
+
+    it("warns when a passing run took much longer than the previous passing run", () => {
+        const line = slowerLine(previous, 0, 303_000);
+        expect(line).toMatch(/^SLOWER this run took 303s; the previous passing run with these arguments took 85s /);
+        expect(line).not.toContain("\n");
+    });
+
+    it("says nothing for a run within one and a half times the previous one", () => {
+        expect(slowerLine(previous, 0, 127_000)).toBe("");
+        expect(slowerLine(previous, 0, 128_000)).not.toBe("");
+    });
+
+    it("says nothing when a short run is slower by less than thirty seconds", () => {
+        expect(slowerLine({ exitCode: 0, durationMs: 2_000 }, 0, 31_000)).toBe("");
+        expect(slowerLine({ exitCode: 0, durationMs: 2_000 }, 0, 32_000)).not.toBe("");
+    });
+
+    it("compares passing runs only, and needs a previous duration", () => {
+        expect(slowerLine(previous, 1, 303_000)).toBe("");
+        expect(slowerLine({ exitCode: 1, durationMs: 85_000 }, 0, 303_000)).toBe("");
+        expect(slowerLine({ exitCode: 0 }, 0, 303_000)).toBe("");
+        expect(slowerLine(null, 0, 303_000)).toBe("");
     });
 });
