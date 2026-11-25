@@ -3507,6 +3507,18 @@ export const languageEnglish = {
             },
             filterTitle: "Filter threads by title",
             quietFor: (turns: number) => `Quiet for ${turns} ${turns === 1 ? "turn" : "turns"}`,
+            reminder: {
+                title: "Quiet threads",
+                count: (count: number) => (count === 1 ? "1 thread needs a look" : `${count} threads need a look`),
+                empty: "No quiet threads left.",
+                readFailed: "The quiet threads could not be read. Reopen this list to try again.",
+                suggestions: "Ask for suggestions",
+                openPanel: "Open memory panel",
+                unlisted: (count: number) =>
+                    count === 1
+                        ? "1 more thread was quiet at the last reply. Later replies will list it as you answer these threads."
+                        : `${count} more threads were quiet at the last reply. Later replies will list them as you answer these threads.`,
+            },
             done: "Done",
             cancel: "Cancel",
             still: "Still going",

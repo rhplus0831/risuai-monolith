@@ -3383,6 +3383,16 @@ export const languageKorean = {
             },
             filterTitle: "미결 사항 제목으로 검색",
             quietFor: (turns: number) => `${turns}턴 동안 언급 없음`,
+            reminder: {
+                title: "한동안 언급이 없는 미결 사항",
+                count: (count: number) => `확인이 필요한 미결 사항 ${count}개`,
+                empty: "확인이 필요한 미결 사항이 더 이상 없습니다.",
+                readFailed: "미결 사항을 불러오지 못했습니다. 목록을 다시 열어 주세요.",
+                suggestions: "제안 요청",
+                openPanel: "기억 패널 열기",
+                unlisted: (count: number) =>
+                    `지난 응답 시점에 한동안 언급이 없던 미결 사항이 ${count}개 더 있었습니다. 현재 목록을 처리하면 이후 응답에서 나머지 항목이 차례로 표시됩니다.`,
+            },
             done: "완료",
             cancel: "취소",
             still: "계속 진행 중",

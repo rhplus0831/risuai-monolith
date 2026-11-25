@@ -132,6 +132,7 @@
     import { composerPlaceholder } from "./composerPlaceholder";
     import Chats from "./Chats.svelte";
     import ContextMeter from "./ContextMeter.svelte";
+    import MemoryThreadReminder from "./MemoryThreadReminder.svelte";
     import ChatStatusBadge from "../SideBars/ChatStatusBadge.svelte";
     import { memoryHealthText } from "../SideBars/chatStatus";
     import Button from "../UI/GUI/Button.svelte";
@@ -1623,8 +1624,7 @@
                     : 'relative mt-2 mb-2'} chat-screen-content-width flex flex-col w-full"
                 style={settings.ui.fixedChatTextarea ? "z-index:29;" : ""}
             >
-                <!-- One line above the composer row: the remote send marker and the health badge on the left, the
-                     meter on the right. Too narrow for all of them, the meter wraps above the others. -->
+                <!-- On narrow screens the reminder and meter wrap together above the left-hand badges. -->
                 <div class="flex min-w-0 flex-wrap-reverse items-center">
                     {#if currentCharacter?.chaId !== "§playground"}
                         <RemoteSendMarker />
@@ -1650,15 +1650,20 @@
                     {/if}
                     {#if displayedChat}
                         {#key chatKey}
-                            <ContextMeter
-                                chatRef={displayedChat}
-                                group={currentCharacter.type === "group"}
-                                height={inputHeight}
-                                draft={composer.input}
-                                generating={stoppable ||
-                                    isLocalSend(displayedChat, $localSends) ||
-                                    generatingChatKeys().has(chatStatusKey(displayedChat))}
-                            />
+                            <div
+                                class="ml-auto contents min-w-0 items-center gap-1 has-[.memory-thread-reminder-chip]:flex [&>:not(:first-child)]:ml-0"
+                            >
+                                <MemoryThreadReminder chatRef={displayedChat} height={inputHeight} />
+                                <ContextMeter
+                                    chatRef={displayedChat}
+                                    group={currentCharacter.type === "group"}
+                                    height={inputHeight}
+                                    draft={composer.input}
+                                    generating={stoppable ||
+                                        isLocalSend(displayedChat, $localSends) ||
+                                        generatingChatKeys().has(chatStatusKey(displayedChat))}
+                                />
+                            </div>
                         {/key}
                     {/if}
                 </div>

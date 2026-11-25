@@ -1918,6 +1918,48 @@ it("renders a memory health badge with the context meter off and opens the panel
     hypaV3ModalOpen.set(false);
 });
 
+it("shows quiet threads with the meter off and no health badge until chat memory is switched off", async () => {
+    const { target } = await mountComposer({
+        configureChat(chat) {
+            chat.memoryMode = "structuredMemory";
+            chat.memoryEnabled = true;
+            chat.message[1].generationInfo = {
+                context: {
+                    v: 1,
+                    maxContext: 1000,
+                    maxResponse: 100,
+                    input: 250,
+                    sections: [],
+                    adjustment: 250,
+                    attributionExact: true,
+                    history: { total: 1, kept: 1, totalUser: 1, keptUser: 1, droppedTokens: 0 },
+                    lore: { budgetUsed: 0, budget: 0, rejectedCount: 0, rejectedTokens: 0, active: 0 },
+                    tokenScope: "scope",
+                    historyDigest: "digest",
+                    memory: {
+                        kind: "structuredMemory",
+                        tokens: 0,
+                        coverage: "covered",
+                        quietThreads: [{ id: "key", turns: 16 }],
+                        quietTotal: 1,
+                    },
+                },
+            };
+        },
+    });
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const { setChatMeta } = await import("src/ts/storage/chatStore.svelte");
+    settings.ui.contextMeter = false;
+    flushSync();
+    const chip = () => target.querySelector<HTMLButtonElement>(".memory-thread-reminder-chip");
+    expect(target.querySelector("[data-memory-health-badge]")).toBeNull();
+    expect(chip()?.textContent.trim()).toBe("1");
+
+    setChatMeta({ chaId: "c", chatId: "a" }, { memoryEnabled: false });
+    flushSync();
+    expect(chip()).toBeNull();
+});
+
 async function mountHookComposer(options: Parameters<typeof mountComposer>[0] = {}) {
     const ui = await mountComposer({
         configureChat: (chat) => {
