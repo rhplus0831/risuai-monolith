@@ -15,7 +15,7 @@ import {
 } from "../../../shared/jobs.ts";
 import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import { isOocId } from "../../../shared/ooc.ts";
-import { STRUCTURED_MEMORY_REBUILD_MODES } from "../../../shared/structuredMemory.ts";
+import { STRUCTURED_MEMORY_LIMITS, STRUCTURED_MEMORY_REBUILD_MODES } from "../../../shared/structuredMemory.ts";
 import { isValidResourceId } from "../data/resourceStore.ts";
 import { readJsonBody } from "../http/body.ts";
 import { parseGenerationHooks } from "../jobs/channel.ts";
@@ -78,7 +78,7 @@ function parseCommand(kind: string, value: unknown): GenerationCommand | undefin
         return value === undefined ? undefined : "command is only for a command job";
     }
     const invalidShape =
-        'command must be { type: "button", data: string }, { type: "form", key: string, values: Record<string, string | string[]> }, { type: "manual", name: string }, { type: "memoryRecord", messageId?: string }, { type: "memoryTest" }, { type: "memoryChapters", limit: integer from 1 to 20 }, { type: "memoryChapters", remake: chapterId }, { type: "memoryRebuild", mode: "rebuild" | "backfill", turns: 1 | 2 }, or { type: "memoryRebuild", resume: true }';
+        'command must be { type: "button", data: string }, { type: "form", key: string, values: Record<string, string | string[]> }, { type: "manual", name: string }, { type: "memoryRecord", messageId?: string }, { type: "memoryTest" }, { type: "memoryChapters", limit: integer from 1 to 20 }, { type: "memoryChapters", remake: chapterId }, { type: "memoryThreadReview", threadIds: 1 to 40 resource ids }, { type: "memoryRebuild", mode: "rebuild" | "backfill", turns: 1 | 2 }, or { type: "memoryRebuild", resume: true }';
     if (isPlainObject(value) && value.type === "memoryRecord") {
         if (value.messageId === undefined) {
             return { type: "memoryRecord" };
@@ -97,6 +97,17 @@ function parseCommand(kind: string, value: unknown): GenerationCommand | undefin
             return { type: "memoryChapters", limit };
         }
         return isValidResourceId(remake) ? { type: "memoryChapters", remake } : invalidShape;
+    }
+    if (isPlainObject(value) && value.type === "memoryThreadReview") {
+        const { threadIds } = value;
+        if (
+            !Array.isArray(threadIds) ||
+            threadIds.length < 1 ||
+            threadIds.length > STRUCTURED_MEMORY_LIMITS.promptThreads ||
+            !threadIds.every(isValidResourceId)
+        )
+            return invalidShape;
+        return { type: "memoryThreadReview", threadIds: [...new Set(threadIds)] };
     }
     if (isPlainObject(value) && value.type === "memoryRebuild") {
         if (value.resume === true) {

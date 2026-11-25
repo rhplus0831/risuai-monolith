@@ -55,7 +55,7 @@ function listChapters(store: ChapterStore, { chaId, chatId }: MemoryChatRef): Me
 }
 
 /** Read event bodies in storage order, the tie breaker when several share a source. */
-function readEvents(store: ChapterStore, { chaId, chatId }: MemoryChatRef, members?: ReadonlySet<string>) {
+export function readEvents(store: ChapterStore, { chaId, chatId }: MemoryChatRef, members?: ReadonlySet<string>) {
     const listed = store.memory.readKinds(chaId, chatId, ["events"]);
     const events: MemoryEvent[] = [];
     for (const { id } of listed?.events ?? []) {
@@ -66,7 +66,7 @@ function readEvents(store: ChapterStore, { chaId, chatId }: MemoryChatRef, membe
     return events;
 }
 
-function placedEvents(events: readonly MemoryEvent[], messages: readonly Message[]): ChapterEvent[] {
+export function placedEvents(events: readonly MemoryEvent[], messages: readonly Message[]): ChapterEvent[] {
     return orderMemoryEvents(events, messages).flatMap(({ event, position }) => {
         if (event.status === "retracted" || position === Infinity) return [];
         const date = storedStoryDate(event.storyTime?.date);

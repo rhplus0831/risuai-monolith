@@ -28,7 +28,7 @@ import { selection, setChatOpen, selectCharacter } from "src/ts/storage/selectio
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { closePopupEditorSession, hypaV3ModalOpen, loadedStore, popUpEditorStore } from "src/ts/stores.svelte";
-import { chatStatusKey, resetChatStatusForTests } from "src/ts/process/chatStatus.svelte";
+import { chatStatusKey, noteMemoryThreadEdit, resetChatStatusForTests } from "src/ts/process/chatStatus.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { followedJobs } from "src/ts/process/serverCommands";
 import { noteMemoryTaskFrame, resetMemoryTasks } from "src/ts/process/memoryTasks.svelte";
@@ -1838,6 +1838,290 @@ it("omits Still going and sends a state alone when the chat has no message to na
     expect(sentEdits()).toEqual([
         { revision: memory.revision, edit: { kind: "thread", threadId: "t", state: "done" } },
     ]);
+});
+
+const reviewLabel = "[data-memory-thread-review]";
+const proposalBox = "[data-memory-thread-proposal]";
+const reviewButton = () => query(reviewLabel)!.closest("button")!;
+const reviewRow = (id: string, state: MemoryThread["state"] = "open", title = id) => ({ id, state, title, bytes: 100 });
+function serveReviewRows(
+    rows: ReturnType<typeof reviewRow>[],
+    options: { chatId?: string; ready?: Promise<void> } = {},
+) {
+    serveResponseAt(`/api/memory/structured/c/${options.chatId ?? "k"}`, async () => {
+        await options.ready;
+        return Response.json({ revision: "r1", pages: [], events: [], runs: [], threads: rows });
+    });
+}
+function reportQuiet(quietThreads: { id: string; turns: number }[]) {
+    patchMessage(ref, "a1", {
+        generationInfo: {
+            context: context({
+                kind: "structuredMemory",
+                tokens: 0,
+                coverage: "covered",
+                quietThreads,
+                quietTotal: quietThreads.length,
+            }),
+        },
+    });
+}
+function expectReview(ids: string[]) {
+    expect(io.runServerJob).toHaveBeenCalledExactlyOnceWith(
+        characterList()[0],
+        ref,
+        expect.objectContaining({
+            kind: "command",
+            command: { type: "memoryThreadReview", threadIds: ids },
+        }),
+    );
+}
+
+it("reviews up to forty matching unresolved threads, quietest first even beyond Show more, and holds the chat until done", async () => {
+    const matches = Array.from({ length: 205 }, (_, i) => reviewRow(`t${i}`, "open", `Harbor ${i}`));
+    serveReviewRows([...matches, reviewRow("other"), reviewRow("paused", "paused", "Harbor on hold")]);
+    reportQuiet([
+        { id: "t1", turns: 12 },
+        { id: "paused", turns: 50 },
+        { id: "other", turns: 45 },
+        { id: "t0", turns: 24 },
+    ]);
+    const pending = deferred<Awaited<ReturnType<typeof io.runServerJob>>>();
+    releases.push(() => pending.resolve(previewAnswer({ reviews: [] })));
+    io.runServerJob.mockReturnValueOnce(pending.promise);
+    await open();
+    await chooseTab("threads");
+    await chooseThreadFilter("all");
+    typePageField("[data-memory-thread-title-filter] input", "Harbor");
+    expect(query("[data-memory-thread-show-more]")).not.toBeNull();
+    expect(target.textContent).not.toContain("Harbor 0");
+    expect(reviewButton().textContent.trim()).toBe(language.structuredMemory.threads.review);
+    expect(
+        reviewButton().compareDocumentPosition(query("[data-memory-thread]")!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    press(reviewLabel);
+    await settle();
+    expect(io.runServerJob).toHaveBeenCalledTimes(1);
+    const command = io.runServerJob.mock.calls[0][2].command;
+    expect(command?.type).toBe("memoryThreadReview");
+    if (command?.type !== "memoryThreadReview") throw new Error("Missing thread review");
+    expect(command.threadIds.slice(0, 2)).toEqual(["t0", "t1"]);
+    expect(command.threadIds).toHaveLength(40);
+    expect(new Set(command.threadIds).size).toBe(40);
+    expect(matches.map((row) => row.id)).toEqual(expect.arrayContaining(command.threadIds));
+    expect(reviewButton().disabled).toBe(true);
+    expect(query("[data-memory-panel-read-only]")).not.toBeNull();
+    const secondSend = beginLocalSend(ref);
+    if (secondSend) releases.push(secondSend);
+    expect(secondSend).toBeNull();
+    pending.resolve(previewAnswer({ reviews: [{ threadId: "t0", verdict: "keep", reason: "Still waiting." }] }));
+    await settle();
+    expect(query("[data-memory-panel-read-only]")).toBeNull();
+    expect(reviewButton().disabled).toBe(false);
+    expect(target.textContent).toContain(language.structuredMemory.threads.noSuggestions);
+    expect(query(proposalBox)).toBeNull();
+
+    await chooseThreadFilter("quiet");
+    io.runServerJob.mockClear().mockResolvedValueOnce(previewAnswer({ reviews: [] }));
+    press(reviewLabel);
+    await settle();
+    expectReview(["t0", "t1"]);
+    expect(alertConfirm).not.toHaveBeenCalled();
+});
+
+it("accepts or dismisses individual proposals and clears a suggestion on an ordinary thread edit", async () => {
+    const text = language.structuredMemory.threads;
+    serveReviewRows([reviewRow("gate", "open"), reviewRow("ferry", "partial"), reviewRow("crew", "progress")]);
+    patchMessage(ref, "a1", { disabled: true });
+    const gate = '[data-memory-thread="open"]';
+    const ferry = '[data-memory-thread="partial"]';
+    const crew = '[data-memory-thread="progress"]';
+    const suggestions = [
+        { threadId: "gate", verdict: "cancelled", reason: "The gate was removed." },
+        { threadId: "ferry", verdict: "done", reason: "The boat arrived." },
+        { threadId: "crew", verdict: "done", reason: "Everyone signed." },
+    ] as const;
+    io.runServerJob.mockResolvedValueOnce(previewAnswer({ reviews: suggestions }));
+    await open();
+    await chooseTab("threads");
+    await chooseThreadFilter("all");
+    press(reviewLabel);
+    await settle();
+    expect([...target.querySelectorAll("button")].some((button) => /accept all/i.test(button.textContent))).toBe(false);
+    for (const [i, row] of [gate, ferry, crew].entries()) {
+        const proposal = query(`${row} ${proposalBox}`);
+        expect(proposal?.textContent).toContain(text.proposal(text.states[suggestions[i].verdict]));
+        expect(proposal?.textContent).toContain(suggestions[i].reason);
+        for (const action of ["accept", "dismiss"])
+            expect(proposal?.querySelector(`[data-memory-thread-proposal-action="${action}"]`)).not.toBeNull();
+    }
+    press(`${ferry} [data-memory-thread-proposal-action="dismiss"]`);
+    expect(query(`${ferry} ${proposalBox}`)).toBeNull();
+    expect(sentEdits()).toEqual([]);
+
+    const accepted = deferred<Response>();
+    serveResponseAt("/api/memory/structured/c/k/edits", () => accepted.promise);
+    press(`${gate} [data-memory-thread-proposal-action="accept"]`);
+    await settle();
+    expect(sentEdits()).toEqual([
+        { revision: "r1", edit: { kind: "thread", threadId: "gate", state: "cancelled", reminder: { from: "u1" } } },
+    ]);
+    expect(reviewButton().disabled).toBe(true);
+    accepted.resolve(
+        Response.json({ revision: "r2", kind: "threads", data: { ...reviewRow("gate", "cancelled"), who: [] } }),
+    );
+    await settle();
+    expect(reviewButton().disabled).toBe(false);
+    expect(query('[data-memory-thread="cancelled"]')?.textContent).toContain("gate");
+    expect(target.querySelectorAll(proposalBox)).toHaveLength(1);
+    expect(query(`${crew} ${proposalBox}`)?.textContent).toContain("Everyone signed.");
+
+    // Leave the thread unresolved, so losing its proposal can only be due to the edit itself.
+    click(`${crew} button[aria-expanded]`);
+    serveResponseAt("/api/memory/structured/c/k/edits", () =>
+        Response.json({ revision: "r3", kind: "threads", data: { ...reviewRow("crew", "open"), who: [] } }),
+    );
+    changeSelect('[data-memory-thread-state="crew"]', "open");
+    await settle();
+    expect(sentEdits()[1]).toEqual({
+        revision: "r2",
+        edit: { kind: "thread", threadId: "crew", state: "open", reminder: { from: "u1" } },
+    });
+    expect(query(proposalBox)).toBeNull();
+});
+
+it("forgets removed and resolved proposals after a read and clears remaining proposals on leaving Threads", async () => {
+    const rows = ["letter", "gate", "crew"].map((id) => reviewRow(id));
+    serveReviewRows(rows);
+    io.runServerJob.mockResolvedValueOnce(
+        previewAnswer({ reviews: rows.map(({ id }) => ({ threadId: id, verdict: "done", reason: "Resolved " + id })) }),
+    );
+    await open();
+    await chooseTab("threads");
+    await chooseThreadFilter("all");
+    press(reviewLabel);
+    await settle();
+    expect(target.querySelectorAll(proposalBox)).toHaveLength(3);
+    rows.shift();
+    rows[0].state = "paused";
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect([...target.querySelectorAll(proposalBox)].map((el) => el.textContent)).toEqual([
+        expect.stringContaining("Resolved crew"),
+    ]);
+    rows.push(reviewRow("letter"));
+    rows[0].state = "open";
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(threadRows()).toHaveLength(3);
+    expect(target.querySelectorAll(proposalBox)).toHaveLength(1);
+    await chooseTab("coverage");
+    await chooseTab("threads");
+    expect(threadRows()).toHaveLength(3);
+    expect(query(proposalBox)).toBeNull();
+});
+
+it("reviews only standing quiet threads once after contents arrive, including across refresh and chat switches", async () => {
+    const ready = deferred<void>();
+    const rows = [reviewRow("gate"), reviewRow("ferry", "partial"), reviewRow("held", "paused"), reviewRow("fresh")];
+    serveReviewRows(rows, { ready: ready.promise });
+    serveReviewRows(rows, { chatId: "other" });
+    reportQuiet([
+        { id: "ferry", turns: 12 },
+        { id: "gate", turns: 20 },
+        { id: "held", turns: 30 },
+        { id: "missing", turns: 40 },
+    ]);
+    io.runServerJob.mockResolvedValue(
+        previewAnswer({ reviews: [{ threadId: "gate", verdict: "done", reason: "The gate opened." }] }),
+    );
+    requestMemoryPanelTarget(ref, { tab: "threads", view: "quiet", review: true });
+    await open();
+    expect(io.runServerJob).not.toHaveBeenCalled();
+    ready.resolve();
+    await settle();
+    expectReview(["gate", "ferry"]);
+    expect(query(proposalBox)?.textContent).toContain("The gate opened.");
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(query(proposalBox)?.textContent).toContain("The gate opened.");
+    for (const chatId of ["other", "k"]) {
+        selectChat("c", chatId);
+        await settle();
+        expect(threadRows().length).toBeGreaterThan(0);
+        expectReview(["gate", "ferry"]);
+        expect(query(proposalBox)).toBeNull();
+    }
+    expect(alertConfirm).not.toHaveBeenCalled();
+});
+
+it("leaves the fallback Unresolved list unreviewed when no standing quiet threads remain", async () => {
+    const ready = deferred<void>();
+    serveReviewRows([reviewRow("acknowledged")], { ready: ready.promise });
+    reportQuiet([{ id: "acknowledged", turns: 20 }]);
+    io.runServerJob.mockResolvedValue(previewAnswer({ reviews: [] }));
+    requestMemoryPanelTarget(ref, { tab: "threads", view: "quiet", review: true });
+    await open();
+    noteMemoryThreadEdit(ref, {
+        id: "acknowledged",
+        title: "Still underway",
+        state: "open",
+        who: [],
+        reminder: { from: "a1" },
+    });
+    ready.resolve();
+    await settle();
+    expect(query("[data-memory-thread-filter]")?.dataset.memoryThreadFilter).toBe("unresolved");
+    expect(threadRows()).toEqual(["open"]);
+    expect(io.runServerJob).not.toHaveBeenCalled();
+    expect(alertToast).not.toHaveBeenCalled();
+});
+
+it("reports a busy review target once and keeps Review disabled while the panel is read-only", async () => {
+    serveReviewRows([reviewRow("gate")]);
+    reportQuiet([{ id: "gate", turns: 20 }]);
+    followedJobs.set(new Map([["another-job", chatStatusKey(ref)]]));
+    io.runServerJob.mockResolvedValue(previewAnswer({ reviews: [] }));
+    requestMemoryPanelTarget(ref, { tab: "threads", view: "quiet", review: true });
+    await open();
+    expect(reviewButton().disabled).toBe(true);
+    expect(alertToast).toHaveBeenCalledExactlyOnceWith(language.structuredMemory.threads.reviewBusy);
+    followedJobs.set(new Map());
+    await settle();
+    expect(reviewButton().disabled).toBe(false);
+    expect(io.runServerJob).not.toHaveBeenCalled();
+});
+
+it("explains a busy chat or unavailable review result and releases the reservation after each job", async () => {
+    serveReviewRows([reviewRow("gate")]);
+    await open();
+    await chooseTab("threads");
+    const text = language.structuredMemory.threads;
+    // The chat was taken since the button rendered.
+    const release = beginLocalSend(ref)!;
+    releases.push(release);
+    reviewButton().click();
+    await settle();
+    expect(alertToast).toHaveBeenCalledExactlyOnceWith(text.reviewBusy);
+    expect(io.runServerJob).not.toHaveBeenCalled();
+    release();
+    await settle();
+    const outcomes: [Awaited<ReturnType<typeof io.runServerJob>>, string][] = [
+        [{ outcome: "followed", terminal: null }, text.reviewBusy],
+        [{ outcome: "started", terminal: "lost" }, text.reviewLost],
+        [{ outcome: "started", terminal: { type: "done", epoch: "e", revision: null } }, text.reviewLost],
+        [previewAnswer({ reviews: [{ threadId: "gate", verdict: "done", reason: 42 }] }), text.reviewLost],
+    ];
+    for (const [answer, notice] of outcomes) {
+        vi.mocked(alertToast).mockClear();
+        io.runServerJob.mockResolvedValueOnce(answer);
+        press(reviewLabel);
+        await settle();
+        expect(alertToast).toHaveBeenCalledExactlyOnceWith(notice);
+        expect(reviewButton().disabled).toBe(false);
+        expect(query(proposalBox)).toBeNull();
+        expect(target.textContent).not.toContain(text.noSuggestions);
+    }
 });
 
 it("shows the saved scene charge and warns only above the required-page limit", async () => {

@@ -1,0 +1,226 @@
+// @vitest-environment node
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { NO_GENERATION_HOOKS } from "../../../../../shared/jobs.ts";
+import { STRUCTURED_MEMORY_LIMITS as LIMITS, type MemoryThreadState } from "../../../../../shared/structuredMemory.ts";
+import { messageSourceHash, type MemoryChanges } from "../../../data/memoryStore.ts";
+import type { RunningJob } from "../../../jobs/generationJobs.ts";
+import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
+import { createFixture } from "../../../tests/fixtures/memory/structured/harness.ts";
+import { generateStory } from "../../../tests/fixtures/memory/structured/story.ts";
+import { memoryRecords, writeMemory } from "../../../tests/memoryFixtures.ts";
+import { UNHURRIED_CBS } from "../../../tests/unhurriedLimits.ts";
+import { runMemoryThreadReview } from "./threadReview.ts";
+
+beforeEach(() => vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] }));
+afterEach(() => vi.useRealTimers());
+
+const story = generateStory({ language: "en", turns: 20, seed: 17 });
+const thread = (id: string, state: MemoryThreadState) => ({ id, title: id, state, who: [] });
+
+function reviewChat() {
+    const fixture = createFixture({ story, algorithm: "structuredMemory" });
+    onTestFinished(() => fixture.dispose());
+    const {
+        store,
+        kinds,
+        chatRef: { chaId, chatId },
+    } = fixture;
+    store.applyChanges({
+        chats: [
+            {
+                characterId: chaId,
+                chatId,
+                baseRevision: store.chatRevision(chaId, chatId),
+                ops: [{ op: "meta", set: { structuredMemoryLanguage: "Italian" } }],
+            },
+        ],
+    });
+    const scope = fixture.jobScope();
+    const { host } = fixture.hostOf(scope);
+    const request = vi
+        .fn<GenerationRunnerDeps["llm"]["runInJob"]>()
+        .mockResolvedValue({ type: "success", result: '{"reviews":[]}' });
+    const emit = vi.fn<RunningJob["emit"]>();
+    const deps = {
+        store,
+        kinds,
+        rootDir: fixture.dir,
+        llm: { runInJob: request },
+        embeddings: { forJob: () => host.embeddings },
+        cbsTimeLimits: UNHURRIED_CBS,
+    } as unknown as GenerationRunnerDeps;
+    const review = (threadIds: string[]) =>
+        runMemoryThreadReview(
+            {
+                id: "review",
+                kind: "command",
+                epoch: store.epoch(),
+                signal: new AbortController().signal,
+                hooks: NO_GENERATION_HOOKS,
+                context: {
+                    characterId: chaId,
+                    chatId,
+                    presetId: scope.promptPreset.id,
+                    modelPresetId: scope.modelPreset.id,
+                    personaId: scope.effectivePersona.id,
+                    mode: "manual",
+                    input: "",
+                    chatRevision: scope.chatRevision,
+                },
+                command: { type: "memoryThreadReview", threadIds },
+                emit: (event) => emit(event),
+            } as RunningJob,
+            deps,
+        );
+    return {
+        review,
+        request,
+        emit,
+        store,
+        messages: fixture.messages(),
+        write: (changes: MemoryChanges) => writeMemory(store, chaId, chatId, changes),
+    };
+}
+
+it("asks once about the unresolved threads with bounded titles and the last twenty placed events in story order", async () => {
+    const t = reviewChat();
+    const pages = memoryRecords(Array.from({ length: LIMITS.pageRefsPerItem + 1 }, (_, i) => "p" + i)).pages;
+    pages.forEach((page, i) => {
+        page.title = i ? "Person " + i : "P".repeat(LIMITS.labelChars) + " excess";
+    });
+    const events = memoryRecords(Array.from({ length: 22 }, (_, i) => "e" + i)).events.map((event, i) => ({
+        ...event,
+        title: "Arrival " + i,
+        summary: "Detail " + i,
+        sources: [{ messageId: t.messages[i].chatId!, index: i, hash: messageSourceHash(t.messages[i]) }],
+    }));
+    const early = events[3];
+    early.title = "E".repeat(LIMITS.eventTitleChars) + " excess";
+    early.summary = "S".repeat(LIMITS.eventSummaryChars) + " excess";
+    early.storyTime = { text: "At dawn", date: { year: 2026, month: 4, day: 3 } };
+    const missing = { ...early.sources[0], messageId: "removed" };
+    // The replacement was written last. Its first listed source is gone, its second is late in the chat.
+    early.sources = [missing, ...events[21].sources, ...early.sources];
+    t.write({
+        pages,
+        threads: [
+            {
+                ...thread("gate", "open"),
+                title: "T".repeat(LIMITS.threadTitleChars) + " excess",
+                who: pages.map((p) => p.id),
+                openedBy: early.id,
+            },
+            { ...thread("ferry", "progress"), openedBy: "e0" },
+            thread("crew", "partial"),
+            thread("paused", "paused"),
+            thread("done", "done"),
+            thread("cancelled", "cancelled"),
+        ],
+        events: [
+            ...events.filter((e) => e !== early),
+            { ...early, id: "old", title: "Withdrawn arrival", status: "retracted" },
+            { ...early, id: "unplaced", title: "Removed arrival", sources: [missing] },
+        ],
+    });
+    t.write({ events: [early] });
+    const writes = t.store.writeCount();
+    await t.review(["gate", "unknown", "paused", "done", "cancelled", "ferry", "crew"]);
+    expect(t.request).toHaveBeenCalledTimes(1);
+    const [{ mode, arg }] = t.request.mock.calls[0];
+    expect(mode).toBe("memory");
+    expect(arg.formated.map((m) => m.content).join("\n")).toMatch(/reason[^.\n]*Italian/i);
+    const rows = arg.formated
+        .filter((m) => m.role === "user")
+        .flatMap((m) =>
+            m.content
+                .split("\n")
+                .filter((line) => line.trimStart().startsWith("{"))
+                .map((line) => JSON.parse(line)),
+        );
+    const threadRows = rows.filter((row) => "id" in row);
+    expect(threadRows).toHaveLength(3);
+    const byId = Object.fromEntries(threadRows.map((row) => [row.id, row]));
+    expect(byId).toMatchObject({
+        gate: {
+            id: "gate",
+            title: "T".repeat(LIMITS.threadTitleChars),
+            state: "open",
+            who: ["P".repeat(LIMITS.labelChars), ...pages.slice(1, LIMITS.pageRefsPerItem).map((p) => p.title)],
+        },
+        ferry: thread("ferry", "progress"),
+        crew: thread("crew", "partial"),
+    });
+    expect(Object.values(byId.gate)).toContain("E".repeat(LIMITS.eventTitleChars));
+    expect(Object.values(byId.ferry)).toContain("Arrival 0");
+    expect(rows.filter((row) => "summary" in row)).toEqual(
+        Array.from({ length: 20 }, (_, offset) => {
+            const i = offset + 2;
+            return i === 3
+                ? {
+                      date: "2026-04-03",
+                      title: "E".repeat(LIMITS.eventTitleChars),
+                      summary: "S".repeat(LIMITS.eventSummaryChars),
+                  }
+                : { date: null, title: "Arrival " + i, summary: "Detail " + i };
+        }),
+    );
+    expect(t.store.writeCount()).toBe(writes);
+});
+
+it("keeps a sent thread's first verdict only if valid and cuts its reason to 200 UTF-16 units", async () => {
+    const t = reviewChat();
+    const ids = ["gate", "ferry", "crew", "map", "key"];
+    t.write({ threads: [...ids, "unsent"].map((id) => thread(id, "open")) });
+    const kept = [
+        { threadId: "gate", verdict: "done", reason: "🌊".repeat(100) },
+        { threadId: "ferry", verdict: "cancelled", reason: "The river dried up." },
+        { threadId: "crew", verdict: "keep", reason: "Still at sea." },
+    ];
+    const reviews = [
+        { ...kept[0], threadId: "unsent" },
+        { ...kept[0], reason: kept[0].reason + " extra" },
+        { ...kept[0], verdict: "keep" },
+        { ...kept[0], threadId: "map", verdict: "maybe" },
+        { ...kept[0], threadId: "map" },
+        { ...kept[0], threadId: "key", reason: 5 },
+        ...kept.slice(1),
+    ];
+    t.request.mockResolvedValueOnce({
+        type: "success",
+        result: "Answer:\n```json\n" + JSON.stringify({ reviews }) + "\n```",
+    });
+    const writes = t.store.writeCount();
+    await t.review(ids);
+    expect(t.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "done", result: { reviews: kept } }));
+    expect(t.store.writeCount()).toBe(writes);
+});
+
+it("finishes with an empty review without contacting the model when no requested thread is unresolved", async () => {
+    const t = reviewChat();
+    t.write({
+        threads: [
+            thread("paused", "paused"),
+            thread("done", "done"),
+            thread("cancelled", "cancelled"),
+            thread("unsent", "open"),
+        ],
+    });
+    const writes = t.store.writeCount();
+    await t.review(["missing", "paused", "done", "cancelled"]);
+    expect(t.request).not.toHaveBeenCalled();
+    expect(t.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "done", result: { reviews: [] } }));
+    expect(t.store.writeCount()).toBe(writes);
+});
+
+it("fails a review when the extracted object has no reviews list", async () => {
+    const t = reviewChat();
+    t.write({ threads: [thread("gate", "open")] });
+    const writes = t.store.writeCount();
+    for (const answer of [{}, { reviews: {} }]) {
+        t.request.mockResolvedValueOnce({ type: "success", result: JSON.stringify(answer) });
+        await expect(t.review(["gate"])).rejects.toThrow();
+    }
+    expect(t.request).toHaveBeenCalledTimes(2);
+    expect(t.emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "done" }));
+    expect(t.store.writeCount()).toBe(writes);
+});

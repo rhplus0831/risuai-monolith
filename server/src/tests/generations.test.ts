@@ -1479,6 +1479,22 @@ describe("generation jobs over HTTP and WebSocket", () => {
         expect(owner.events[5]).not.toHaveProperty("messageId");
     });
 
+    it("admits one to forty resource ids for a thread review, collapses repeats and reserves the chat", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+        await listen();
+        const body = { kind: "command", clientId: "tab", context: await context() };
+        const post = (threadIds?: string[]) => create({ ...body, command: { type: "memoryThreadReview", threadIds } });
+        const ids = Array.from({ length: 40 }, (_, i) => `t${i}`);
+        for (const invalid of [undefined, [], [...ids, "extra"], ["ok", ".."]]) {
+            expect((await post(invalid)).status, JSON.stringify(invalid)).toBe(400);
+        }
+        const received = new Promise<RunningJob["command"]>((resolve) => step((job) => resolve(job.command)));
+        const created = await post([...ids.slice(0, 39), ids[1]]);
+        expect(created.status).toBe(200);
+        expect(await received).toEqual({ type: "memoryThreadReview", threadIds: ids.slice(0, 39) });
+        expect(await post(["t0"])).toEqual({ status: 409, body: { error: "chatBusy", jobId: created.body.jobId } });
+    });
+
     it("validates form commands and preserves an own __proto__ field as runner data", async () => {
         await listen();
         const body = { kind: "command", clientId: "tab", context: await context() };

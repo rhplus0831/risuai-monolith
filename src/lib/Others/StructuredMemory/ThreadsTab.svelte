@@ -1,8 +1,16 @@
+<script module lang="ts">
+    import type { MemoryPanelTarget } from "src/ts/process/structuredMemory.svelte";
+
+    // A panel target can outlive this chat's mounted tab.
+    const reviewedTargets = new WeakSet<MemoryPanelTarget>();
+</script>
+
 <script lang="ts">
     import { ChevronDownIcon, ChevronRightIcon } from "@lucide/svelte";
     import { onDestroy, untrack } from "svelte";
+    import { SvelteMap } from "svelte/reactivity";
     import { language } from "src/lang";
-    import { alertError } from "src/ts/alert";
+    import { alertError, alertToast } from "src/ts/alert";
     import { memoryQuietThreads, noteMemoryThreadEdit } from "src/ts/process/chatStatus.svelte";
     import {
         editStructuredMemory,
@@ -12,6 +20,7 @@
         readStructuredMemoryRecord,
         type MemoryPanelTabProps,
     } from "src/ts/process/structuredMemory.svelte";
+    import { characterList } from "src/ts/storage/characterStore.svelte";
     import { findChat, type ChatRef } from "src/ts/storage/chatStore.svelte";
     import Button from "src/lib/UI/GUI/Button.svelte";
     import OptionInput from "src/lib/UI/GUI/OptionInput.svelte";
@@ -22,18 +31,24 @@
     import { isValidResourceId } from "../../../../shared/resources.ts";
     import {
         MEMORY_THREAD_STATES,
+        STRUCTURED_MEMORY_LIMITS,
         type MemoryThread,
         type MemoryThreadState,
         type StructuredMemoryContentsAnswer,
         type StructuredMemoryEdit,
     } from "../../../../shared/structuredMemory.ts";
     import MemoryLinkButton from "./MemoryLinkButton.svelte";
+    import { pressMemoryThreadReview } from "./memoryRecordPress";
     import { codeText, memoryReadFailureText } from "./memoryText";
 
     /**
      * Threads open on Unresolved. The state filters and title search list newest first within each
      * group. Quiet marks follow the standing list, and used badges follow the last send. Opening a
      * row reads its reminder and links to related pages and events.
+     *
+     * Review sends the filtered unresolved threads, longest quiet first. A review target sends
+     * only the standing quiet threads, once per target. Proposals belong to this mounted chat
+     * and accepting one goes through the ordinary state edit.
      *
      * State and reminder edits use the contents revision and update the local copy first. One edit
      * runs at a time. A refusal restores the copy and rereads. An accepted edit acknowledges the
@@ -59,7 +74,10 @@
     let failure = $state<string | null>(null);
     let readNumber = 0;
     let sending = $state(false);
-    const controlsOff = $derived(readOnly || sending);
+    let reviewing = $state(false);
+    let noSuggestions = $state(false);
+    const proposals = new SvelteMap<string, { verdict: "done" | "cancelled"; reason: string }>();
+    const controlsOff = $derived(readOnly || sending || reviewing);
 
     let filter = $state<Filter>("unresolved");
     let query = $state("");
@@ -107,11 +125,24 @@
         const search = query.trim().toLowerCase();
         return search ? rows.filter(({ title }) => title.toLowerCase().includes(search)) : rows;
     });
+    const unresolved = $derived(new Set(groups.unresolved.map(({ id }) => id)));
+    function reviewIds(ids: Iterable<string>) {
+        return [...ids]
+            .filter((id) => unresolved.has(id))
+            .sort((a, b) => (quiet.get(b) ?? -1) - (quiet.get(a) ?? -1))
+            .slice(0, STRUCTURED_MEMORY_LIMITS.promptThreads);
+    }
+    const filteredReviewIds = $derived(reviewIds(filtered.map(({ id }) => id)));
+
     let appliedFocus: MemoryPanelTabProps["focus"] = null;
     $effect(() => {
         if (contents && focus !== appliedFocus) {
             appliedFocus = focus;
             if (focus?.tab === "threads" && focus.view === "quiet" && quiet.size) filter = "quiet";
+            if (focus?.tab === "threads" && focus.review && !reviewedTargets.has(focus)) {
+                reviewedTargets.add(focus);
+                untrack(() => void review(reviewIds(quiet.keys())));
+            }
         }
         if (filter === "quiet" && !quiet.size) filter = "unresolved";
     });
@@ -128,6 +159,33 @@
 
     const sameChat = (ref: ChatRef) => ref.chaId === chatRef.chaId && ref.chatId === chatRef.chatId;
 
+    async function review(threadIds: string[]) {
+        if (!threadIds.length) return;
+        if (controlsOff) {
+            alertToast(text.reviewBusy);
+            return;
+        }
+        const ref = chatRef;
+        const owner = characterList().find((entry) => entry?.chaId === ref.chaId);
+        if (!owner) return;
+        reviewing = true;
+        noSuggestions = false;
+        try {
+            const reviews = await pressMemoryThreadReview(owner, ref, threadIds);
+            if (!mounted || !sameChat(ref) || reviews === null) return;
+            const sent = new Set(threadIds);
+            for (const id of sent) proposals.delete(id);
+            noSuggestions = true;
+            for (const { threadId, verdict, reason } of reviews) {
+                if (verdict === "keep" || !sent.has(threadId) || !unresolved.has(threadId)) continue;
+                proposals.set(threadId, { verdict, reason });
+                noSuggestions = false;
+            }
+        } finally {
+            reviewing = false;
+        }
+    }
+
     /** Reads the contents. An answer for another chat, or one a newer read replaced, changes nothing. */
     async function readContents() {
         const ref = chatRef;
@@ -138,6 +196,9 @@
         }
         if (result.outcome === "ok") {
             contents = result.value;
+            for (const id of proposals.keys()) {
+                if (!unresolved.has(id)) proposals.delete(id);
+            }
             onContents?.(result.value, ref);
             failure = null;
         } else {
@@ -199,6 +260,7 @@
         const before = contents;
         const beforeThread = openId === id ? openThread : null;
         sending = true;
+        proposals.delete(id);
         // A read on its way may have been answered from before this edit.
         readNumber += 1;
         const { state, reminder } = change;
@@ -285,6 +347,18 @@
                 fullwidth
             />
         </label>
+        <Button
+            size="sm"
+            styled="outlined"
+            className="self-start"
+            disabled={controlsOff || !filteredReviewIds.length}
+            onclick={() => review(filteredReviewIds)}
+        >
+            <span data-memory-thread-review>{reviewing ? text.reviewing : text.review}</span>
+        </Button>
+        {#if noSuggestions}
+            <p class="text-textcolor2" role="status">{text.noSuggestions}</p>
+        {/if}
         {#if !filtered.length}
             <p class="text-textcolor2">{contents.threads.length ? text.emptyFilter : text.empty}</p>
         {/if}
@@ -293,6 +367,7 @@
                 {@const expanded = openId === thread.id}
                 {@const group = memoryThreadGroup(thread.state)}
                 {@const turns = quiet.get(thread.id)}
+                {@const proposal = proposals.get(thread.id)}
                 <li
                     class={"flex flex-col min-w-0 border rounded-md border-darkborderc break-words" +
                         (group === "ended" ? " text-textcolor2 opacity-70" : "")}
@@ -334,6 +409,33 @@
                             {@render action("cancelled", text.cancel, () => setState(thread.id, "cancelled"))}
                         {/if}
                     </div>
+                    {#if proposal}
+                        <div
+                            class="flex flex-col items-start gap-1 p-2 border-t border-darkborderc"
+                            data-memory-thread-proposal
+                        >
+                            <span>{text.proposal(text.states[proposal.verdict])}</span>
+                            <p>{proposal.reason}</p>
+                            <div class="flex gap-2">
+                                <Button
+                                    size="sm"
+                                    styled="outlined"
+                                    disabled={controlsOff}
+                                    onclick={() => setState(thread.id, proposal.verdict)}
+                                >
+                                    <span data-memory-thread-proposal-action="accept">{text.accept}</span>
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    styled="outlined"
+                                    disabled={controlsOff}
+                                    onclick={() => proposals.delete(thread.id)}
+                                >
+                                    <span data-memory-thread-proposal-action="dismiss">{text.dismiss}</span>
+                                </Button>
+                            </div>
+                        </div>
+                    {/if}
                     {#if expanded}
                         <div class="flex flex-col items-start gap-2 p-2 border-t border-darkborderc">
                             <SelectInput
@@ -354,10 +456,15 @@
                             {:else if !openThread}
                                 <p class="text-textcolor2">{panelText.loading}</p>
                             {:else}
-                                {@render links(text.who, openThread.who, pageTitles, "pages")}
+                                {@render links(
+                                    text.who,
+                                    Array.isArray(openThread.who) ? openThread.who.filter(isValidResourceId) : [],
+                                    pageTitles,
+                                    "pages",
+                                )}
                                 {@render links(
                                     text.openedBy,
-                                    openThread.openedBy ? [openThread.openedBy] : [],
+                                    isValidResourceId(openThread.openedBy) ? [openThread.openedBy] : [],
                                     eventTitles,
                                     "timeline",
                                 )}

@@ -28,7 +28,7 @@ import type { PatchRow } from "./patches.ts";
 import type { WriterWindow } from "./window.ts";
 
 /**
- * The writer and chapter prompts: ChatML frames with named slots, read through the task host's parser.
+ * Writer, chapter, and thread review prompts use ChatML frames with named slots and the task host's parser.
  * The frame and the preset's `instructions` go through ChatML and CBS. The slot values are filled in
  * afterwards, in one pass over the parsed messages, so chat and model text never reach CBS and cannot
  * start a ChatML message, and a value that holds a slot's name stays as it is.
@@ -37,14 +37,14 @@ import type { WriterWindow } from "./window.ts";
  * call (`parseCustomFrame`): the same parser and the same filling, with `instructions` left out, since
  * the person writes the frame. A custom frame is checked after CBS and before filling, so a CBS branch
  * cannot hide a slot: it must quote the call's required slots, because a call without its messages or
- * its pages has nothing to validate against. Code owns the compaction and chapter frames in both modes
+ * its pages has nothing to validate against. Code owns the compaction, chapter, and review frames in both modes
  * and defines what the slots hold, so the answer's validation is the same whatever the frame.
  * The preset's `keyLineGuidance` adds one rule to the analysis `rules` slot, including in a custom frame
  * that quotes it; default-prompts answers, patch calls, and compaction calls keep their rules.
  * The owner's own instructions (`structuredMemoryInstructionsOverride`) end the `rules` slot of the
  * analysis, patch, and compaction calls (`withOwnerInstructions`), so a custom frame that quotes the slot
  * carries them too. They are a slot value: filled after parsing, bounded, and never read as CBS or ChatML.
- * The chapter call has no rules slot and reads none.
+ * Chapter and review calls have no rules slot.
  *
  * The analysis prompt's size is a cost on every recorded turn: its fixed parts stay short and everything
  * it lists is bounded. Only `messages` is not, because a quote must be found in a read message's whole text.
@@ -462,19 +462,48 @@ export function compactSlots({ language, ownerInstructions, target }: CompactInp
     };
 }
 
+type PromptEvent = { date?: MemoryStoryDate; title: string; summary: string };
+
 /** One JSON row per event, in story order, with the same text and date its mark covers. */
-export function chapterSlots({
-    language,
-    events,
-}: {
-    language: string;
-    events: readonly { date?: MemoryStoryDate; title: string; summary: string }[];
-}) {
+export function chapterSlots({ language, events }: { language: string; events: readonly PromptEvent[] }) {
     return {
         language: clampText(language, LIMITS.labelChars),
         events: events
             .map(({ date, title, summary }) =>
                 JSON.stringify({ date: date ? formatStoryDate(date) : null, title, summary }),
+            )
+            .join("\n"),
+    };
+}
+
+/** Threads with their references resolved to titles, followed by recent events in chapter order. */
+export function threadReviewSlots({
+    language,
+    threads,
+    events,
+}: {
+    language: string;
+    threads: readonly (Pick<MemoryThread, "id" | "title" | "state" | "who"> & { opened: string | null })[];
+    events: readonly PromptEvent[];
+}) {
+    return {
+        ...chapterSlots({
+            language,
+            events: events.slice(-LIMITS.threadReviewEvents).map(({ date, title, summary }) => ({
+                date,
+                title: clampText(title, LIMITS.eventTitleChars),
+                summary: clampText(summary, LIMITS.eventSummaryChars),
+            })),
+        }),
+        threads: threads
+            .map(({ id, title, state, who, opened }) =>
+                JSON.stringify({
+                    id,
+                    title: clampText(title, LIMITS.threadTitleChars),
+                    state,
+                    who: who.slice(0, LIMITS.pageRefsPerItem).map((name) => clampText(name, LIMITS.labelChars)),
+                    opened: opened === null ? null : clampText(opened, LIMITS.eventTitleChars),
+                }),
             )
             .join("\n"),
     };
@@ -598,6 +627,22 @@ export function assembleChapterPrompt(
 Answer with one JSON object, { "title": "...", "synopsis": "..." }. Use at most ${LIMITS.eventTitleChars} characters for the title and ${LIMITS.chapterSynopsisChars} for the synopsis.
 Write both in this language: {{slot::language}}${addedInstructions(instructions)}<|im_end|>
 <|im_start|>user<|im_sep|>Events:
+{{slot::events}}<|im_end|>`;
+    return assemblePrompt(host, frame, slots);
+}
+
+/** Reviews unresolved threads against the recorded events. Each verdict is a suggestion for the reader. */
+export function assembleThreadReviewPrompt(
+    host: Pick<MemoryHost, "parseChatML">,
+    instructions: string,
+    slots: ReturnType<typeof threadReviewSlots>,
+): OpenAIChat[] {
+    const frame = `<|im_start|>system<|im_sep|>Review each listed thread using the recorded events. Choose "done" if the thread was resolved, "cancelled" if it became moot, or "keep" if it is still open or the evidence is unclear.
+Answer with one JSON object, { "reviews": [{ "threadId": "...", "verdict": "done" | "cancelled" | "keep", "reason": "..." }] }. Use the listed thread ids. Write each reason in at most ${LIMITS.threadReviewReasonChars} characters in this language: {{slot::language}}${addedInstructions(instructions)}<|im_end|>
+<|im_start|>user<|im_sep|>Threads:
+{{slot::threads}}
+
+Recent events in story order:
 {{slot::events}}<|im_end|>`;
     return assemblePrompt(host, frame, slots);
 }

@@ -103,6 +103,7 @@ import {
     type StructuredMemoryStoryEvent,
     type StructuredMemoryStoryRound,
     type StructuredMemoryTestResult,
+    type StructuredMemoryThreadReviewResult,
     type StructuredMemoryThreadsRound,
 } from "../../../shared/structuredMemory.ts";
 import type { LLMModel } from "../../../shared/llm.ts";
@@ -2923,6 +2924,24 @@ export function memoryChaptersResultView(result: unknown): StructuredMemoryChapt
     return isNonnegativeCount(made) && isNonnegativeCount(failed) && isNonnegativeCount(left)
         ? { kind, made, failed, left }
         : null;
+}
+
+/** A retained terminal may have lost the payload. Accept only a complete list of typed reviews. */
+export function memoryThreadReviewView(result: unknown): StructuredMemoryThreadReviewResult | null {
+    if (!isPlainObject(result) || !Array.isArray(result.reviews)) return null;
+    const reviews: StructuredMemoryThreadReviewResult["reviews"] = [];
+    for (const row of result.reviews) {
+        if (!isPlainObject(row)) return null;
+        const { threadId, verdict, reason } = row;
+        if (
+            typeof threadId !== "string" ||
+            typeof reason !== "string" ||
+            (verdict !== "done" && verdict !== "cancelled" && verdict !== "keep")
+        )
+            return null;
+        reviews.push({ threadId, verdict, reason });
+    }
+    return { reviews };
 }
 
 /** What the settings page shows of a test run: the shared result with its lists as plain text and its answers as data. */

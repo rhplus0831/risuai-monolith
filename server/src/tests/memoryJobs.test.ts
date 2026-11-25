@@ -4604,8 +4604,32 @@ describe("structured memory job hand-offs", () => {
                 file: path.join(rootDir, "save", "data", "resources.sqlite"),
                 kinds: createKindRegistry(DEFAULT_RESOURCE_KINDS),
             });
-        const testJob = (chaId: string, hooks?: Record<string, unknown>) =>
-            job("command", chaId, { mode: "manual" }, { command: { type: "memoryTest" }, ...(hooks ? { hooks } : {}) });
+        const testJob = (chaId: string) =>
+            job("command", chaId, { mode: "manual" }, { command: { type: "memoryTest" } });
+
+        it("delivers the thread review in done.result without changing the chat or its memory", async () => {
+            const chaId = await seedCharacter({ messages });
+            const store = testStore();
+            onTestFinished(() => store.close());
+            writeMemory(store, chaId, "k", memoryRecords(["promise"]));
+            const beforeChat = await readChat(chaId);
+            const beforeMemory = readRecordSet(store.memory, chaId, "k");
+            const result = { reviews: [{ threadId: "promise", verdict: "done", reason: "The letter arrived." }] };
+            state.summaries = [JSON.stringify(result)];
+            const reviewed = await job(
+                "command",
+                chaId,
+                { mode: "manual" },
+                {
+                    command: { type: "memoryThreadReview", threadIds: ["promise"] },
+                },
+            );
+            expect(reviewed.terminal).toMatchObject({ type: "done", revision: beforeChat.revision });
+            expect(reviewed.terminal?.type === "done" && reviewed.terminal.result).toEqual(result);
+            expect(summaries()).toHaveLength(1);
+            expect(await readChat(chaId)).toEqual(beforeChat);
+            expect(readRecordSet(store.memory, chaId, "k")).toEqual(beforeMemory);
+        });
 
         it("reports the made chapter in done and remakes it with the same frame under fine-tuning", async () => {
             const settings = { eventsPerGroup: 3, instructions: "Keep harbor names.", language: "English" };
@@ -4973,7 +4997,8 @@ describe("structured memory job hand-offs", () => {
             }
         });
 
-        it("refuses unsafe test jobs by reason without cancelling memory work and rejects rebuilds at admission", async () => {
+        const commands = [{ type: "memoryTest" }, { type: "memoryThreadReview", threadIds: ["promise"] }];
+        it.each(commands)("refuses $type during a rebuild or when the memory writer cannot run", async (command) => {
             for (const reason of [
                 "plugin",
                 "trigger",
@@ -4998,7 +5023,13 @@ describe("structured memory job hand-offs", () => {
                     });
                 const status =
                     reason === "queued" || reason === "running"
-                        ? { kind: "structuredMemory" as const, taskId: "existing", state: reason, done: 0, total: 1 }
+                        ? {
+                              kind: "structuredMemory" as const,
+                              taskId: "existing",
+                              state: reason,
+                              done: 0,
+                              total: 1,
+                          }
                         : null;
                 fake.setStatus(status);
                 const store = testStore();
@@ -5012,7 +5043,7 @@ describe("structured memory job hand-offs", () => {
                         );
                     const beforeChat = await readChat(chaId);
                     const beforeMemory = readRecordSet(store.memory, chaId, "k");
-                    const result = await testJob(chaId, pluginHooks);
+                    const result = await job("command", chaId, { mode: "manual" }, { command, hooks: pluginHooks });
                     if (reason === "rebuild") {
                         expect(result.status).toBe(409);
                         expect(result.body).toEqual({ error: "memoryRebuilding" });

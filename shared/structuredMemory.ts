@@ -207,6 +207,10 @@ export const STRUCTURED_MEMORY_LIMITS = {
     threadReminderTurnsMax: 200,
     /** The maximum number of due thread reminders listed in a send's context report. */
     reportedQuietThreads: 20,
+    /** The number of recent events a thread review prompt lists. */
+    threadReviewEvents: 20,
+    /** The maximum length of a review's reason in UTF-16 code units. */
+    threadReviewReasonChars: 200,
     /** Near-identical summaries: the character-bigram Jaccard index from which an event merges into the last one. */
     dedupeSimilarity: 0.8,
     eventTitleChars: 120,
@@ -1229,6 +1233,11 @@ export type StructuredMemoryChapterCostAnswer = { units: number };
 export type StructuredMemoryChaptersResult =
     | { kind: "memoryChapters"; made: number; failed: number; left: number }
     | { kind: "memoryChapters"; remade: "replaced" | "removed" | "kept" };
+
+/** The thread review command's suggestions, returned to the requesting tab. */
+export type StructuredMemoryThreadReviewResult = {
+    reviews: { threadId: string; verdict: "done" | "cancelled" | "keep"; reason: string }[];
+};
 
 /**
  * The input tokens of `calls` analysis calls over windows of `windowBytes` UTF-8 bytes. An estimate at three

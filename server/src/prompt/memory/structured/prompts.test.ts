@@ -22,6 +22,8 @@ import {
     assembleAnalysisPrompt,
     assembleCompactPrompt,
     assembleChapterPrompt,
+    assembleThreadReviewPrompt,
+    threadReviewSlots,
     chapterSlots,
     compactSlots,
     type AnalysisInput,
@@ -289,6 +291,31 @@ it("asks for a chapter in the writer language with the preset instructions and e
     ].map((text) => prompt.indexOf(text));
     expect(Math.min(...spans)).toBeGreaterThanOrEqual(0);
     expect(Math.max(...spans.slice(0, 3))).toBeLessThan(Math.min(...spans.slice(3)));
+});
+
+it("frames thread review verdicts and reasons with the writer language and bounded preset instructions", () => {
+    const db = { characters: [], username: "Uma" } as unknown as Database;
+    const { risuChatParser } = createNodeCbsEvaluator(db, { selectedCharID: -1 });
+    const slots = threadReviewSlots({
+        language: "Korean",
+        threads: [{ id: "gate", title: "Gate {{user}}", state: "open", who: ["Mira"], opened: "Arrival" }],
+        events: [{ title: "The key", summary: "Mira unlocked the gate." }],
+    });
+    const instructions = "Keep the spelling.".padEnd(LIMITS.promptPatchChars, "x");
+    const messages = assembleThreadReviewPrompt(
+        { parseChatML: (text) => parseChatML(text, risuChatParser) },
+        instructions + "excess instructions",
+        slots,
+    );
+    expect(messages.map((m) => m.role)).toEqual(["system", "user"]);
+    const [rules, evidence] = messages.map((m) => m.content);
+    for (const name of ["reviews", "threadId", "verdict", "reason", "done", "cancelled", "keep"])
+        expect(rules).toContain(`"${name}"`);
+    expect(rules).toMatch(/reason[^.\n]*Korean/i);
+    expect(rules).toContain(instructions);
+    expect(rules).not.toContain("excess instructions");
+    expect(evidence).toContain("Gate {{user}}");
+    expect(evidence).toContain("Mira unlocked the gate.");
 });
 
 it("inserts the entire compaction section after CBS and ChatML parse without expanding its slots", () => {

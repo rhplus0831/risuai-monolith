@@ -1,10 +1,12 @@
 import { language } from "src/lang";
 import { alertConfirm, alertError, alertToast } from "src/ts/alert";
+import { beginLocalSend } from "src/ts/process/localSends";
 import { runServerJob } from "src/ts/process/serverCommands";
 import {
     clearStructuredMemory,
     memoryChaptersResultView,
     memoryTestResultView,
+    memoryThreadReviewView,
     type MemoryTestResultView,
     readStructuredMemoryChapterCost,
     readStructuredMemoryContents,
@@ -148,6 +150,34 @@ export async function pressMemoryChapters(
         if (!result) alertToast(text.lost);
         else if ("remade" in result) alertToast(text[result.remade]);
         else alertToast(text.result(result.made, result.failed, result.left));
+    }
+}
+
+/** Reserves the chat through flush, job creation and follow. A review has no confirmation or write. */
+export async function pressMemoryThreadReview(owner: AnyClientCharacter, chatRef: ChatRef, threadIds: string[]) {
+    const text = language.structuredMemory.threads;
+    const release = beginLocalSend(chatRef);
+    if (!release) {
+        alertToast(text.reviewBusy);
+        return null;
+    }
+    try {
+        const { outcome, terminal } = await runServerJob(owner, chatRef, {
+            kind: "command",
+            command: { type: "memoryThreadReview", threadIds },
+            label: "memoryThreadReview",
+            context: { mode: "manual" },
+        });
+        if (outcome === "followed") {
+            alertToast(text.reviewBusy);
+        } else if (terminal === "lost" || terminal?.type === "done") {
+            const result = terminal === "lost" ? null : memoryThreadReviewView(terminal.result);
+            if (result) return result.reviews;
+            alertToast(text.reviewLost);
+        }
+        return null;
+    } finally {
+        release();
     }
 }
 

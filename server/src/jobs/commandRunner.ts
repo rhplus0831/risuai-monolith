@@ -6,6 +6,7 @@ import { runMemoryChapters } from "../prompt/memory/structured/chapters.ts";
 import { runMemoryRebuild } from "../prompt/memory/structured/rebuild.ts";
 import { runMemoryRecord } from "../prompt/memory/structured/recordJob.ts";
 import { runMemoryTest } from "../prompt/memory/structured/testRun.ts";
+import { runMemoryThreadReview } from "../prompt/memory/structured/threadReview.ts";
 import { runPromptJob } from "../prompt/runner.ts";
 import { localModelRefusal } from "../prompt/transformers.ts";
 import {
@@ -28,10 +29,9 @@ import {
 export type { GenerationRunnerDeps } from "./runSetup.ts";
 
 /**
- * The server's generation runner: `command` jobs run here (Lua buttons, forms, and manual triggers),
- * but for a start of the memory writer (`recordJob.ts`), a test run of it (`testRun.ts`), chapter
- * synopses (`chapters.ts`), or a chat's rebuild (`rebuild.ts`); every other kind (a send, a continue,
- * a reroll, a group chat's send, or a preview) is a prompt job (`prompt/runner.ts` `runPromptJob`).
+ * The generation runner dispatches memory commands to the writer, test run, chapter, thread review,
+ * or rebuild handler. Lua buttons, forms, and manual triggers run here. Sends, continues, rerolls,
+ * group sends, and previews use `runPromptJob`.
  */
 export function createGenerationRunner(deps: GenerationRunnerDeps): GenerationRunner {
     return async (job) => {
@@ -45,6 +45,10 @@ export function createGenerationRunner(deps: GenerationRunnerDeps): GenerationRu
         }
         if (job.command?.type === "memoryChapters") {
             await runMemoryChapters(job, deps);
+            return;
+        }
+        if (job.command?.type === "memoryThreadReview") {
+            await runMemoryThreadReview(job, deps);
             return;
         }
         if (job.command?.type === "memoryRebuild") {
