@@ -36,7 +36,8 @@ Sources the entries name (drop a line when no entry names it any more):
 - [App startup](#app-startup): 1
 - [Backup sync](#backup-sync): 1
 - [Chat screen](#chat-screen): 1
-- [Docs](#docs): 1
+- [Docs](#docs): 2
+- [Plugins](#plugins): 1
 - [Rendering](#rendering): 1
 
 ## App startup
@@ -104,6 +105,35 @@ Limitation) took it there from 35,539.
 
 **Suggested handling:** trim or split it in its own commit. Candidates: the long `### Limitations` (about 5.3 KB) and the
 route lists under `## Files`.
+
+### The plugin sandbox guide is near its size limit
+
+Measured on 2026-11-25 at `fbb5bf473`: `docs/structure/plugin-sandbox.md` is 36,953 bytes (target 36,000, limit
+40,000), and `pnpm check:docs` reports it `near`. The chat instance pointers (Files, State, the idle predicate and a
+Limitations link) took it there from 35,938; the chat instance facts themselves live in
+`docs/structure/plugin-chat-instances.md`.
+
+**Why it matters:** the next plugin fact added to this guide moves it toward the hard limit, which then forces a split
+commit first.
+
+**Suggested handling:** trim or split it in its own commit. Candidates: the long Limitations and Gotchas lists, or the
+host API and database setter facts.
+
+## Plugins
+
+### `parseRisuChat` loads its chat without pinning it
+
+Read on 2026-11-25 at `fbb5bf473`, not reproduced. The plugin API's `parseRisuChat` (`makeRisuaiAPIV3` in
+`src/ts/plugins/apiV3/v3.svelte.ts:3505`) checks the chat, awaits `ensureChatLoaded(ref)`, then reads it through
+`contextTarget` and `pluginCharacter`, and never calls `pinChat` around the load, against STRUCTURE.md D1 (pin before
+loading and hold the pin). `getCurrentLorebookEntries` in the same file does pin. Whether an eviction can land between
+the load and the synchronous read is not checked.
+
+**Why it matters:** a plugin chat instance targets a chat the tab usually does not show, so an unpinned load of an
+off-screen chat is now the common path for an opted-in plugin.
+
+**Suggested handling:** reproduce with an eviction during the load, then pin the chat for the call as
+`getCurrentLorebookEntries` does.
 
 ## Rendering
 
