@@ -13,8 +13,10 @@ import {
     clearPluginProviders,
     customProviderStore,
     pluginHooks,
+    recordHookOwner,
     type ChatOutputListener,
     type EditFunction,
+    type PluginHookSets,
     type PluginProviderArgument,
     type PluginProviderOptions,
     type ReplacerFunction,
@@ -703,14 +705,60 @@ class SafeMutationObserver {
     }
 }
 
-const pluginUnloadCallbacks: Map<string, Function[]> = new Map();
-
-const addPluginUnloadCallback = (pluginName: string, callback: Function) => {
-    if (!pluginUnloadCallbacks.has(pluginName)) {
-        pluginUnloadCallbacks.set(pluginName, []);
-    }
-    pluginUnloadCallbacks.get(pluginName)?.push(callback);
+/**
+ * Host-side state of one API instance, made before its API (`makeRisuaiAPIV3`) and kept beside its
+ * sandbox host. It never goes on the API object: the sandbox exposes every function of that object
+ * to the guest.
+ */
+export type PluginInstanceRecord = {
+    /** Keys the instance's hook context stack (`pluginContext.ts`) and is the owner recorded for each hook it wraps. */
+    readonly contextOwner: object;
+    /** Where the instance's script handlers, replacers and chat listeners are registered and removed. */
+    readonly hooks: PluginHookSets;
+    /** Cleanup of what this instance registered, in registration order; the first entry fences later registrations. */
+    readonly unloadCallbacks: Function[];
 };
+
+/** A record for an instance that registers into `hooks`: `pluginHooks`, which every hook reader walks, unless given. */
+export function createPluginInstanceRecord(hooks: PluginHookSets = pluginHooks): PluginInstanceRecord {
+    return { contextOwner: {}, hooks, unloadCallbacks: [] };
+}
+
+const addPluginUnloadCallback = (instance: PluginInstanceRecord, callback: Function) => {
+    instance.unloadCallbacks.push(callback);
+};
+
+/**
+ * Takes the instance's unload callbacks and calls each one, in registration order, before
+ * returning: the first sets the registration fence, so nothing may yield ahead of it. Returns the
+ * promises the callbacks returned.
+ */
+const callInstanceUnloadCallbacks = (instance: PluginInstanceRecord): Promise<void>[] => {
+    const callbacks = instance.unloadCallbacks.splice(0);
+    const promises: Promise<void>[] = [];
+    for (const callback of callbacks) {
+        const result = callback();
+        if (result instanceof Promise) {
+            promises.push(result);
+        }
+    }
+    return promises;
+};
+
+/**
+ * Runs one instance's cleanup and leaves every other instance's registered, including another
+ * instance of the same plugin name. The callbacks are called synchronously, as
+ * `callInstanceUnloadCallbacks` describes; the returned promise waits for the asynchronous ones for
+ * up to one second. The caller terminates the sandbox afterwards, which rejects the callbacks
+ * still pending.
+ */
+export function runInstanceUnloadCallbacks(instance: PluginInstanceRecord): Promise<unknown> {
+    const promises = callInstanceUnloadCallbacks(instance);
+    return Promise.any([
+        Promise.all(promises),
+        sleep(1000), //timeout after 1 second
+    ]);
+}
 
 const makeMenuUnloadCallback = (menuId: string, menuStore: MenuDef[]) => {
     return () => {
@@ -763,37 +811,21 @@ const removePluginChatPanels = (pluginName: string) => {
 };
 
 /**
- * Runs per-plugin cleanup before terminating the sandbox (which rejects pending RPC callbacks).
- * Hook registrations remove their replacers/script handlers; `registerMCP` unregisters only the
- * client it installed, preserving a replacement at the same identifier. Async cleanup gets up to
- * one second; the instance refuses new registrations from the start of its unload callbacks.
- * Invalidates pending consent so a replacement script cannot inherit the unloaded instance's answer.
+ * Runs the loaded instance's own cleanup (`runInstanceUnloadCallbacks`) before terminating its
+ * sandbox (which rejects pending RPC callbacks). Hook registrations remove their replacers/script
+ * handlers from the registry the instance wrote to; `registerMCP` unregisters only the client it
+ * installed, preserving a replacement at the same identifier. Async cleanup gets up to one second;
+ * the instance refuses new registrations from the start of its unload callbacks, which run with no
+ * await ahead of them. Invalidates pending consent so a replacement script cannot inherit the
+ * unloaded instance's answer.
  */
 const unloadV3Plugin = async (pluginName: string) => {
     forgetPluginPermissions(pluginName);
     permissionResetGenerations.set(pluginName, (permissionResetGenerations.get(pluginName) ?? 0) + 1);
-    const callbacks = pluginUnloadCallbacks.get(pluginName);
-    const instance = v3PluginInstances.find((p) => p.name === pluginName);
+    const index = v3PluginInstances.findIndex((p) => p.name === pluginName);
+    const instance = index === -1 ? undefined : v3PluginInstances.splice(index, 1)[0];
     if (instance) {
-        const index = v3PluginInstances.findIndex((p) => p.name === pluginName);
-        if (index !== -1) {
-            v3PluginInstances.splice(index, 1);
-        }
-    }
-    if (callbacks) {
-        pluginUnloadCallbacks.delete(pluginName);
-        let promises: Promise<void>[] = [];
-        for (const callback of callbacks) {
-            const result = callback();
-            if (result instanceof Promise) {
-                promises.push(result);
-            }
-        }
-
-        await Promise.any([
-            Promise.all(promises),
-            sleep(1000), //timeout after 1 second
-        ]);
+        await runInstanceUnloadCallbacks(instance.record);
     }
     try {
         instance?.host?.terminate();
@@ -2322,49 +2354,52 @@ const setArg = (arg: string, value: string | number) => {
     warnRefused(`the argument ${arg}`, () => setPluginArgument(name, realArg, value));
 };
 
-const addRisuScriptHandler = (name: ScriptMode, func: EditFunction) => {
-    if (pluginHooks["edit" + name]) {
-        pluginHooks["edit" + name].add(func);
+// The six helpers below write to the registry of the calling instance (`PluginInstanceRecord.hooks`).
+// A plugin names a script handler without the `edit` prefix (`"input"`, `"output"`, ...), whatever
+// the `ScriptMode` type spells.
+const addRisuScriptHandler = (hooks: PluginHookSets, name: ScriptMode, func: EditFunction) => {
+    if (hooks["edit" + name]) {
+        hooks["edit" + name].add(func);
     } else {
         throw `script handler named ${name} not found`;
     }
 };
 
-const removeRisuScriptHandler = (name: ScriptMode, func: EditFunction) => {
-    if (pluginHooks["edit" + name]) {
-        pluginHooks["edit" + name].delete(func);
+const removeRisuScriptHandler = (hooks: PluginHookSets, name: ScriptMode, func: EditFunction) => {
+    if (hooks["edit" + name]) {
+        hooks["edit" + name].delete(func);
     } else {
         throw `script handler named ${name} not found`;
     }
 };
 
-const addRisuReplacer = (name: string, func: ReplacerFunction) => {
-    if (pluginHooks["replacer" + name]) {
-        pluginHooks["replacer" + name].add(func);
+const addRisuReplacer = (hooks: PluginHookSets, name: string, func: ReplacerFunction) => {
+    if (hooks["replacer" + name]) {
+        hooks["replacer" + name].add(func);
     } else {
         throw `replacer handler named ${name} not found`;
     }
 };
 
-const removeRisuReplacer = (name: string, func: ReplacerFunction) => {
-    if (pluginHooks["replacer" + name]) {
-        pluginHooks["replacer" + name].delete(func);
+const removeRisuReplacer = (hooks: PluginHookSets, name: string, func: ReplacerFunction) => {
+    if (hooks["replacer" + name]) {
+        hooks["replacer" + name].delete(func);
     } else {
         throw `replacer handler named ${name} not found`;
     }
 };
 
-const addRisuChatListener = (mode: string, func: ChatOutputListener) => {
+const addRisuChatListener = (hooks: PluginHookSets, mode: string, func: ChatOutputListener) => {
     if (mode === "output") {
-        pluginHooks.chatOutput.add(func);
+        hooks.chatOutput.add(func);
     } else {
         throw `chat listener mode ${mode} not found`;
     }
 };
 
-const removeRisuChatListener = (mode: string, func: ChatOutputListener) => {
+const removeRisuChatListener = (hooks: PluginHookSets, mode: string, func: ChatOutputListener) => {
     if (mode === "output") {
-        pluginHooks.chatOutput.delete(func);
+        hooks.chatOutput.delete(func);
     } else {
         throw `chat listener mode ${mode} not found`;
     }
@@ -2709,14 +2744,21 @@ const readAssetImage = (path: string) => {
 };
 
 /**
- * Creates one instance's API and context owner. Wrapped hooks consume `invokeHook`'s handoff before
- * awaiting and keep it on this owner's stack until settlement; reloading creates a fresh owner.
+ * Creates one instance's API over its record: the record's context owner, the registry its script
+ * handlers, replacers and chat listeners go to, and its unload callbacks. Wrapped hooks consume
+ * `invokeHook`'s handoff before awaiting and keep it on this owner's stack until settlement, and
+ * are recorded with the owner (`recordHookOwner`); reloading creates a fresh record.
  */
-const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: RisuPlugin, identity: PluginIdentity) => {
+export const makeRisuaiAPIV3 = (
+    iframe: HTMLIFrameElement,
+    plugin: RisuPlugin,
+    identity: PluginIdentity,
+    instance: PluginInstanceRecord,
+) => {
     const safeLocalStorage = new SafeLocalStorage();
     let unloading = false;
     // Installed first, so every user unload callback and later async registration sees the fence.
-    addPluginUnloadCallback(plugin.name, () => {
+    addPluginUnloadCallback(instance, () => {
         unloading = true;
     });
     const refuseRegistration = (api: string): boolean => {
@@ -2726,9 +2768,9 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: RisuPlugin, identity
     };
     // Keyed by the original callback so removal finds its registered wrapper.
     const hookWrappers = new WeakMap<Function, Function>();
-    const contextOwner = {};
+    const { contextOwner } = instance;
     pluginChatBaselines.set(contextOwner, new Map());
-    addPluginUnloadCallback(plugin.name, () => pluginChatBaselines.delete(contextOwner));
+    addPluginUnloadCallback(instance, () => pluginChatBaselines.delete(contextOwner));
     let hintedFullDatabase = false;
     // Check synchronously at host entry, before validation, permission prompts or chat loading.
     // Refusal must not throw: a failed transform would show raw text and schedule recovery retries.
@@ -2807,6 +2849,7 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: RisuPlugin, identity
                 }
             });
         hookWrappers.set(hook, wrapped);
+        recordHookOwner(wrapped, contextOwner);
         return wrapped as unknown as F;
     };
     const registered = <F extends Function>(hook: F): F => (hookWrappers.get(hook) as unknown as F) ?? hook;
@@ -2964,21 +3007,21 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: RisuPlugin, identity
         addTTSPreprocessor: async (func: TTSHookFn<BeforeTTSContext, BeforeTTSResult>) => {
             if (refuseRegistration("addTTSPreprocessor")) return;
             registerTTSPreprocessor(func);
-            addPluginUnloadCallback(plugin.name, () => unregisterTTSPreprocessor(func));
+            addPluginUnloadCallback(instance, () => unregisterTTSPreprocessor(func));
         },
         addTTSPostprocessor: async (func: TTSHookFn<AfterTTSContext, AfterTTSResult>) => {
             if (refuseRegistration("addTTSPostprocessor")) return;
             registerTTSPostprocessor(func);
-            addPluginUnloadCallback(plugin.name, () => unregisterTTSPostprocessor(func));
+            addPluginUnloadCallback(instance, () => unregisterTTSPostprocessor(func));
         },
         addRisuScriptHandler: (name: ScriptMode, func: EditFunction) => {
             if (refuseRegistration("addRisuScriptHandler")) return;
             const handler = withContext(func);
-            addRisuScriptHandler(name, handler);
-            addPluginUnloadCallback(plugin.name, () => pluginHooks["edit" + name]?.delete(handler));
+            addRisuScriptHandler(instance.hooks, name, handler);
+            addPluginUnloadCallback(instance, () => instance.hooks["edit" + name]?.delete(handler));
         },
         removeRisuScriptHandler: (name: ScriptMode, func: EditFunction) =>
-            removeRisuScriptHandler(name, registered(func)),
+            removeRisuScriptHandler(instance.hooks, name, registered(func)),
         addRisuReplacer: async (name: string, func: Function) => {
             if (refuseRegistration("addRisuReplacer")) return;
             //permission check for replacer
@@ -2989,10 +3032,11 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: RisuPlugin, identity
             // Removed when the plugin unloads: the registry is not reset on reload, and a replacer of an
             // unloaded plugin would call into its terminated sandbox.
             const replacer = withContext(func) as any;
-            addRisuReplacer(name, replacer);
-            addPluginUnloadCallback(plugin.name, () => pluginHooks["replacer" + name]?.delete(replacer));
+            addRisuReplacer(instance.hooks, name, replacer);
+            addPluginUnloadCallback(instance, () => instance.hooks["replacer" + name]?.delete(replacer));
         },
-        removeRisuReplacer: (name: string, func: ReplacerFunction) => removeRisuReplacer(name, registered(func)),
+        removeRisuReplacer: (name: string, func: ReplacerFunction) =>
+            removeRisuReplacer(instance.hooks, name, registered(func)),
         addRisuChatListener: async (mode: "output", func: Function) => {
             if (refuseRegistration("addRisuChatListener")) return;
             //permission check, lets use same as replacer
@@ -3001,11 +3045,11 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: RisuPlugin, identity
                 return;
             }
             const listener = withContext(func) as any;
-            addRisuChatListener(mode, listener);
-            addPluginUnloadCallback(plugin.name, () => removeRisuChatListener(mode, listener));
+            addRisuChatListener(instance.hooks, mode, listener);
+            addPluginUnloadCallback(instance, () => removeRisuChatListener(instance.hooks, mode, listener));
         },
         removeRisuChatListener: (mode: string, func: ChatOutputListener) =>
-            removeRisuChatListener(mode, registered(func)),
+            removeRisuChatListener(instance.hooks, mode, registered(func)),
         setDatabaseLite: (newDb: any) => setDatabaseWithPermission("setDatabaseLite", newDb),
         setDatabase: (newDb: any) => setDatabaseWithPermission("setDatabase", newDb),
         loadPlugins: loadPlugins,
@@ -3534,11 +3578,11 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: RisuPlugin, identity
             const existingIndex = additionalSettingsMenu.findIndex((item) => item.id === menuId);
             if (existingIndex !== -1) {
                 additionalSettingsMenu[existingIndex] = menuDef;
-                addPluginUnloadCallback(plugin.name, makeMenuUnloadCallback(menuId, additionalSettingsMenu));
+                addPluginUnloadCallback(instance, makeMenuUnloadCallback(menuId, additionalSettingsMenu));
                 return { id: menuId };
             }
             additionalSettingsMenu.push(menuDef);
-            addPluginUnloadCallback(plugin.name, makeMenuUnloadCallback(menuId, additionalSettingsMenu));
+            addPluginUnloadCallback(instance, makeMenuUnloadCallback(menuId, additionalSettingsMenu));
             return { id: menuId };
         },
         registerBodyIntercepter: async (callback: (body: any, type: string) => any) => {
@@ -3553,7 +3597,7 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: RisuPlugin, identity
                 id,
                 callback,
             });
-            addPluginUnloadCallback(plugin.name, () => {
+            addPluginUnloadCallback(instance, () => {
                 const index = bodyIntercepterStore.findIndex((item) => item.id === id);
                 if (index !== -1) {
                     bodyIntercepterStore.splice(index, 1);
@@ -3605,7 +3649,7 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: RisuPlugin, identity
                 const existingIndex = store.findIndex((item) => item.id === id);
                 if (existingIndex !== -1) {
                     store[existingIndex] = menuDef;
-                    addPluginUnloadCallback(plugin.name, makeMenuUnloadCallback(id, store));
+                    addPluginUnloadCallback(instance, makeMenuUnloadCallback(id, store));
                     return { id };
                 }
             }
@@ -3614,19 +3658,19 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: RisuPlugin, identity
                 case "action": {
                     additionalFloatingActionButtons.push(menuDef);
                     addPluginUnloadCallback(
-                        plugin.name,
+                        instance,
                         makeMenuUnloadCallback(menuDef.id, additionalFloatingActionButtons),
                     );
                     break;
                 }
                 case "hamburger": {
                     additionalHamburgerMenu.push(menuDef);
-                    addPluginUnloadCallback(plugin.name, makeMenuUnloadCallback(menuDef.id, additionalHamburgerMenu));
+                    addPluginUnloadCallback(instance, makeMenuUnloadCallback(menuDef.id, additionalHamburgerMenu));
                     break;
                 }
                 case "chat": {
                     additionalChatMenu.push(menuDef);
-                    addPluginUnloadCallback(plugin.name, makeMenuUnloadCallback(menuDef.id, additionalChatMenu));
+                    addPluginUnloadCallback(instance, makeMenuUnloadCallback(menuDef.id, additionalChatMenu));
                     break;
                 }
                 default: {
@@ -3668,7 +3712,7 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: RisuPlugin, identity
                 } else {
                     chatPanelStore.push(panel);
                 }
-                addPluginUnloadCallback(plugin.name, () => removePluginChatPanels(plugin.name));
+                addPluginUnloadCallback(instance, () => removePluginChatPanels(plugin.name));
                 return { id };
             };
 
@@ -3684,7 +3728,7 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: RisuPlugin, identity
         registerMCP: (...[arg, getToolList, callTool]: Parameters<typeof registerMCPModule>) => {
             if (refuseRegistration("registerMCP")) return;
             const client = registerMCPModule(arg, withContext(getToolList), withContext(callTool));
-            addPluginUnloadCallback(plugin.name, () => {
+            addPluginUnloadCallback(instance, () => {
                 if (registeredCustomPluginMCPs.get(arg.identifier) === client) {
                     return unregisterMCPModule(arg.identifier);
                 }
@@ -3711,14 +3755,14 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: RisuPlugin, identity
         createMutationObserver(callback: SafeMutationCallback): SafeMutationObserver {
             if (refuseRegistration("createMutationObserver")) return;
             const observer = new SafeMutationObserver(callback);
-            addPluginUnloadCallback(plugin.name, () => {
+            addPluginUnloadCallback(instance, () => {
                 observer.disconnect();
             });
             return observer;
         },
         onUnload: (callback: () => void) => {
             if (refuseRegistration("onUnload")) return;
-            addPluginUnloadCallback(plugin.name, callback);
+            addPluginUnloadCallback(instance, callback);
         },
         /**
          * Storage writes resolve when queued; later losses from `src/ts/storage/resourceSync.svelte.ts`
@@ -3756,7 +3800,7 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: RisuPlugin, identity
                         console.error(`[RisuAI Plugin: ${plugin.name}] storageDiscarded listener failed`, error);
                     });
             });
-            addPluginUnloadCallback(plugin.name, unsubscribe);
+            addPluginUnloadCallback(instance, unsubscribe);
         },
         getFetchLogs: async () => {
             const unsafeFetchLog = getFetchLogs();
@@ -4005,7 +4049,7 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: RisuPlugin, identity
         addPluginChannelListener: (channelName: string, callback: Function) => {
             if (refuseRegistration("addPluginChannelListener")) return;
             pluginChannel.set(plugin.name + channelName, callback);
-            addPluginUnloadCallback(plugin.name, () => {
+            addPluginUnloadCallback(instance, () => {
                 pluginChannel.delete(plugin.name + channelName);
             });
         },
@@ -4054,6 +4098,7 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: RisuPlugin, identity
 
 type V3PluginInstance = PluginIdentity & {
     host: SandboxHost;
+    record: PluginInstanceRecord;
 };
 
 const v3PluginInstances: V3PluginInstance[] = [];
@@ -4103,7 +4148,8 @@ export async function executePluginV3(plugin: RisuPlugin) {
     document.body.appendChild(iframe);
     // Both the API and instance retain the script actually loaded, even if settings change later.
     const identity: PluginIdentity = { name: plugin.name, script: plugin.script };
-    const host = new SandboxHost(makeRisuaiAPIV3(iframe, plugin, identity));
+    const record = createPluginInstanceRecord();
+    const host = new SandboxHost(makeRisuaiAPIV3(iframe, plugin, identity, record));
     host.onActivityChanged?.(() => {
         notifyPluginWork();
         notifyPluginActivity(identity.name);
@@ -4116,6 +4162,13 @@ export async function executePluginV3(plugin: RisuPlugin) {
             settings.ui.enableDevTools ? { guestPrelude: databaseAccessRecorderScript(plugin.name) } : undefined,
         );
     } catch (error) {
+        // No instance was stored, so nothing else would run what this attempt registered before it
+        // threw. Its callbacks are called now, the fence first, and not waited for.
+        try {
+            void Promise.allSettled(callInstanceUnloadCallbacks(record));
+        } catch (cleanupError) {
+            console.error(`[RisuAI Plugin: ${plugin.name}] Error cleaning up a failed start:`, cleanupError);
+        }
         host.terminate();
         if (iframe.isConnected) iframe.remove();
         throw error;
@@ -4123,6 +4176,7 @@ export async function executePluginV3(plugin: RisuPlugin) {
     v3PluginInstances.push({
         ...identity,
         host,
+        record,
     });
     console.log(`[RisuAI Plugin: ${plugin.name}] Loaded API V3 plugin.`);
 }

@@ -863,6 +863,21 @@ describe("notices and questions", () => {
 });
 
 describe("callbacks", () => {
+    it("answers an edit callback with the hook bound to its job", async () => {
+        const { createPluginHookSets, recordHookOwner, setJobHookBindings } = await import("../plugins/pluginHooks");
+        const owner = {};
+        const main = (text: string) => text + " main";
+        recordHookOwner(main, owner);
+        hooks.editoutput.add(main);
+        const bound = createPluginHookSets();
+        bound.editoutput.add((text) => text + " bound");
+        setJobHookBindings("J", new Map([[owner, { hooks: bound, alive: () => true }]]));
+
+        send(callback("edit", "editoutput", { text: "reply" }));
+        await pump();
+        expect(tx.answers).toEqual([{ type: "answer", id: "edit", outcome: "answered", value: "reply bound" }]);
+    });
+
     it("runs the hook set in order under the job's targets and the callback as the call context, behind the barrier, flushes its writes in a scope, and answers the JSON result", async () => {
         const seen: string[] = [];
         hooks.editoutput.add(async (text) => {

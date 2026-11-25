@@ -51,8 +51,24 @@ vi.mock("./apiV3/permissionStore", async () =>
 
 import { loadPlugins } from "./plugins.svelte";
 import { SandboxHost } from "./apiV3/factory";
-import { customV3ProviderMetaStore, executePluginV3, getV3PluginInstance, loadV3Plugins } from "./apiV3/v3.svelte";
-import { customProviderStore, pluginHooks } from "./pluginHooks";
+import {
+    createPluginInstanceRecord,
+    customV3ProviderMetaStore,
+    executePluginV3,
+    getV3PluginInstance,
+    loadV3Plugins,
+    makeRisuaiAPIV3,
+    runInstanceUnloadCallbacks,
+    type PluginInstanceRecord,
+} from "./apiV3/v3.svelte";
+import {
+    createPluginHookSets,
+    customProviderStore,
+    dropJobHookBindings,
+    jobHooks,
+    pluginHooks,
+    setJobHookBindings,
+} from "./pluginHooks";
 import { getModelInfo, getModelList, LLMTokenizer, LLMFlags } from "src/ts/model/modellist";
 import {
     additionalSettingsMenu,
@@ -132,6 +148,55 @@ afterEach(async () => {
 });
 
 describe("plugin reload lifecycle", () => {
+    it("unloads one instance while the hooks and setting of its same-name sibling still work", async () => {
+        const entry = plugin("same-name");
+        const main = createPluginInstanceRecord();
+        const privateHooks = createPluginHookSets();
+        const sibling = createPluginInstanceRecord(privateHooks);
+        const calls: string[] = [];
+        async function registerInstance(record: PluginInstanceRecord, label: string) {
+            const api: Api = makeRisuaiAPIV3(document.createElement("iframe"), entry, entry, record);
+            api.addRisuScriptHandler("output", () => label + " script");
+            await api.addRisuReplacer("afterRequest", () => label + " replacer");
+            await api.addRisuChatListener("output", () => calls.push(label + " listener"));
+            api.registerSetting(label, () => calls.push(label + " setting"));
+            api.onUnload(() => calls.push(label + " unload"));
+        }
+        async function callHooks() {
+            for (const script of jobHooks("editoutput", "bound")) calls.push(await script("text"));
+            for (const replacer of jobHooks("replacerafterRequest", "bound"))
+                calls.push(await replacer("text", "model"));
+            for (const listener of jobHooks("chatOutput", "bound"))
+                await listener({ char: {}, chat: {}, characterIndex: 0, chatIndex: 0, messageIndex: 0 });
+        }
+
+        try {
+            await registerInstance(main, "main");
+            await registerInstance(sibling, "private");
+            setJobHookBindings("bound", new Map([[main.contextOwner, { hooks: privateHooks, alive: () => true }]]));
+            await callHooks();
+            expect(calls.splice(0)).toEqual(["private script", "private replacer", "private listener"]);
+
+            await runInstanceUnloadCallbacks(sibling);
+            expect(additionalSettingsMenu.map((menu) => menu.name)).toEqual(["main"]);
+            additionalSettingsMenu[0].callback();
+            await callHooks();
+            expect(calls.splice(0)).toEqual([
+                "private unload",
+                "main setting",
+                "main script",
+                "main replacer",
+                "main listener",
+            ]);
+        } finally {
+            dropJobHookBindings("bound");
+            await runInstanceUnloadCallbacks(sibling);
+            await runInstanceUnloadCallbacks(main);
+        }
+        expect(calls).toEqual(["main unload"]);
+        expect(additionalSettingsMenu).toHaveLength(0);
+    });
+
     it("refuses every hook and UI registration throughout unload and on the replaced instance, while the replacement accepts them", async () => {
         const name = "fenced-instance";
         const entry = { ...plugin(name), allowedIPC: [name] };
@@ -237,18 +302,20 @@ describe("plugin reload lifecycle", () => {
         }
     });
 
-    it("rejects a failed sandbox start, terminates its host and removes its instance and iframe", async () => {
+    it("rejects a failed sandbox start, terminates its host and removes its hook, instance and iframe", async () => {
         const entry = plugin("failed-start");
         const error = new Error("sandbox start failed");
         let iframe!: HTMLIFrameElement;
         vi.spyOn(SandboxHost.prototype, "run").mockImplementation((frame) => {
             iframe = frame as HTMLIFrameElement;
             expect(document.body.contains(iframe)).toBe(true);
+            harness.hosts[0].api.addRisuScriptHandler("output", (text: string) => text);
             throw error;
         });
 
         try {
             await expect(executePluginV3(entry)).rejects.toBe(error);
+            expect.soft(pluginHooks.editoutput.size).toBe(0);
             expect.soft(getV3PluginInstance(entry.name)).toBeUndefined();
             expect.soft(document.body.contains(iframe)).toBe(false);
             expect.soft(harness.hosts[0].terminate).toHaveBeenCalledTimes(1);

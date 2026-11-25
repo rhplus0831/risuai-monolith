@@ -6,6 +6,12 @@ import type { OpenAIChat } from "../process/index.svelte";
  * (`registeredHooks`) and reads the current registry when a server callback runs; a job does not
  * retain the original functions. `src/ts/plugins/plugins.svelte.ts` must wait for plugin work to
  * become idle before a remote change replaces these registrations.
+ *
+ * `pluginHooks` is what every reader walks. A job's callbacks walk it through `jobHooks`, which
+ * can serve one registering instance's entries from another registry for that job only: the job's
+ * bindings (`setJobHookBindings`) name, per instance, the private sets that stand in. A wrapped
+ * hook's instance is the owner `recordHookOwner` stored for it; an entry without one, and every
+ * entry of a job without bindings, is walked as it stands in `pluginHooks`.
  */
 
 /** Provider names for UI consumers; `apiV3/v3.svelte.ts` maintains one entry per registered name. */
@@ -35,8 +41,35 @@ export type PluginProviderOptions = {
 
 export type EditFunction = (content: string) => string | null | undefined | Promise<string | null | undefined>;
 export type ReplacerFunction = (content: OpenAIChat[], type: string) => OpenAIChat[] | Promise<OpenAIChat[]>;
+export type AfterRequestReplacerFunction = (content: string, type: string) => string | Promise<string>;
 type ChatOutputListenerArg = { char: any; chat: any; characterIndex: number; chatIndex: number; messageIndex: number };
 export type ChatOutputListener = (arg: ChatOutputListenerArg) => void | Promise<void>;
+
+type PluginHookFunctions = {
+    editdisplay: EditFunction;
+    editoutput: EditFunction;
+    editprocess: EditFunction;
+    editinput: EditFunction;
+    replacerbeforeRequest: ReplacerFunction;
+    replacerafterRequest: AfterRequestReplacerFunction;
+    chatOutput: ChatOutputListener;
+};
+export type PluginHookKind = keyof PluginHookFunctions;
+/** The script-handler, replacer and chat-listener sets one plugin instance registers into. */
+export type PluginHookSets = { [K in PluginHookKind]: Set<PluginHookFunctions[K]> };
+
+/** Empty sets of every kind, private to whoever holds the result: no reader of `pluginHooks` sees them. */
+export function createPluginHookSets(): PluginHookSets {
+    return {
+        editdisplay: new Set(),
+        editoutput: new Set(),
+        editprocess: new Set(),
+        editinput: new Set(),
+        replacerbeforeRequest: new Set(),
+        replacerafterRequest: new Set(),
+        chatOutput: new Set(),
+    };
+}
 
 /** Registrations are live until removed or reloaded; context-aware callers use `apiV3/pluginContext.ts:invokeHook`. */
 export const pluginHooks = {
@@ -48,14 +81,91 @@ export const pluginHooks = {
         ) => Promise<{ success: boolean; content: string | ReadableStream<string> }>
     >(),
     providerOptions: new Map<string, PluginProviderOptions>(),
-    editdisplay: new Set<EditFunction>(),
-    editoutput: new Set<EditFunction>(),
-    editprocess: new Set<EditFunction>(),
-    editinput: new Set<EditFunction>(),
-    replacerbeforeRequest: new Set<ReplacerFunction>(),
-    replacerafterRequest: new Set<(content: string, type: string) => string | Promise<string>>(),
-    chatOutput: new Set<ChatOutputListener>(),
+    ...createPluginHookSets(),
 };
+
+/**
+ * The instance (its context owner, `apiV3/v3.svelte.ts:makeRisuaiAPIV3`) that wrapped each hook.
+ * Weak, so a removed wrapper leaves no record.
+ */
+const hookOwners = new WeakMap<Function, object>();
+
+/** Records the instance a wrapped hook belongs to, for `jobHooks`. */
+export function recordHookOwner(hook: Function, owner: object) {
+    hookOwners.set(hook, owner);
+}
+
+/**
+ * The sets that stand in for one instance's `pluginHooks` entries during a job. `alive` answers
+ * false once those sets must not be called any more (their sandbox is gone).
+ */
+export type JobHookBinding = {
+    hooks: PluginHookSets;
+    alive: () => boolean;
+};
+
+/** Per job id: the context owner of an instance registered in `pluginHooks` to its binding. */
+const jobHookBindings = new Map<string, ReadonlyMap<object, JobHookBinding>>();
+
+/** Makes the job's `jobHooks` walks serve each listed owner's entries from its binding. Replaces earlier bindings. */
+export function setJobHookBindings(jobId: string, bindings: ReadonlyMap<object, JobHookBinding>) {
+    jobHookBindings.set(jobId, bindings);
+}
+
+/** Returns the job's walks to `pluginHooks` as it stands. */
+export function dropJobHookBindings(jobId: string) {
+    jobHookBindings.delete(jobId);
+}
+
+/**
+ * The hooks of one kind a job's callback calls, in `pluginHooks` order and live: an entry removed
+ * before the walk reaches it is not visited, one added during the walk is.
+ *
+ * Without a job id or bindings for it, this is the `pluginHooks` set itself. With them, the first
+ * entry of a bound owner decides for the rest of the walk. If its binding is alive and holds
+ * entries of this kind, those are walked (live as well) in place of that entry, and the owner's
+ * later entries of the kind are passed over, so the plugin runs once and in one instance.
+ * Otherwise the owner's `pluginHooks` entries are walked as usual, even if the binding gains
+ * entries before a later one. Entries of other owners, and entries no owner is recorded for, are
+ * always walked.
+ *
+ * Emptiness is a property of `pluginHooks[kind]`: a caller tests its `size`, not this walk.
+ */
+export function jobHooks<K extends PluginHookKind>(kind: K, jobId?: string): Iterable<PluginHookFunctions[K]> {
+    const sets: PluginHookSets = pluginHooks;
+    const registered = sets[kind];
+    const bindings = jobId === undefined ? undefined : jobHookBindings.get(jobId);
+    return bindings ? boundHooks(kind, registered, bindings) : registered;
+}
+
+function* boundHooks<K extends PluginHookKind>(
+    kind: K,
+    registered: Set<PluginHookFunctions[K]>,
+    bindings: ReadonlyMap<object, JobHookBinding>,
+): Generator<PluginHookFunctions[K], void, undefined> {
+    // Per bound owner met so far: whether its binding's entries were walked in its place.
+    const replaced = new Map<object, boolean>();
+    for (const hook of registered) {
+        const owner = hookOwners.get(hook);
+        const binding = owner && bindings.get(owner);
+        if (!binding) {
+            yield hook;
+            continue;
+        }
+        let stoodIn = replaced.get(owner);
+        if (stoodIn === undefined) {
+            const standIns = binding.hooks[kind];
+            stoodIn = binding.alive() && standIns.size > 0;
+            replaced.set(owner, stoodIn);
+            if (stoodIn) {
+                yield* standIns;
+            }
+        }
+        if (!stoodIn) {
+            yield hook;
+        }
+    }
+}
 
 /** Clears provider callbacks, options, and UI names together; `apiV3/v3.svelte.ts` resets model metadata separately. */
 export function clearPluginProviders() {

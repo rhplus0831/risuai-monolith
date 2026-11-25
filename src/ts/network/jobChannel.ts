@@ -53,7 +53,7 @@ import type { MCPClientLike } from "../process/mcp/internalmcp";
 import { registeredCustomPluginMCPs } from "../process/mcp/pluginmcp";
 import type { character } from "../storage/database.svelte";
 import { capturePluginContext, invokeHook, type PluginCallContext } from "../plugins/apiV3/pluginContext";
-import { pluginHooks } from "../plugins/pluginHooks";
+import { jobHooks, pluginHooks } from "../plugins/pluginHooks";
 import {
     type ChatRef,
     activeChatList,
@@ -807,6 +807,9 @@ function errorText(error: unknown): string {
  * Runs the hook set in registry order under the job's targets. Replacers and edit hooks stop at
  * the first throw; body interceptors log and continue without the hook context. Plugin MCP calls
  * receive the targets too. Registries are read at invocation, not snapshotted at job creation.
+ * Replacers, edit hooks and chat listeners are walked through `jobHooks` with the job's id, so an
+ * instance the job is bound to answers in place of the registered entries it stands in for; whether
+ * a kind is registered at all is still `pluginHooks`'s to say.
  *
  * `imggen`/`generateImage` call `stableDiff`/`generateAIImage` in `src/ts/process/stableDiff.ts`
  * with the callback's abort signal; server cancellation or job end aborts it and suppresses late
@@ -842,7 +845,7 @@ async function runHook(event: GenerationCallbackEvent, entry: Outstanding): Prom
                 throw unavailable();
             }
             let messages = payload.messages as OpenAIChat[];
-            for (const replacer of pluginHooks.replacerbeforeRequest) {
+            for (const replacer of jobHooks("replacerbeforeRequest", entry.jobId)) {
                 stillWanted();
                 messages = await invokeHook(replacer, context, messages, String(payload.model));
             }
@@ -853,7 +856,7 @@ async function runHook(event: GenerationCallbackEvent, entry: Outstanding): Prom
                 throw unavailable();
             }
             let text = String(payload.text);
-            for (const replacer of pluginHooks.replacerafterRequest) {
+            for (const replacer of jobHooks("replacerafterRequest", entry.jobId)) {
                 stillWanted();
                 text = await invokeHook(replacer, context, text, String(payload.model));
             }
@@ -863,12 +866,12 @@ async function runHook(event: GenerationCallbackEvent, entry: Outstanding): Prom
         case "editprocess":
         case "editoutput":
         case "editdisplay": {
-            const hooks = pluginHooks[event.name as ScriptHookMode];
-            if (hooks.size === 0) {
+            const mode = event.name as ScriptHookMode;
+            if (pluginHooks[mode].size === 0) {
                 throw unavailable();
             }
             let text = String(payload.text);
-            for (const hook of hooks) {
+            for (const hook of jobHooks(mode, entry.jobId)) {
                 stillWanted();
                 const result = await invokeHook(hook, context, text);
                 if (result !== null && result !== undefined) {
@@ -1008,7 +1011,7 @@ async function runHook(event: GenerationCallbackEvent, entry: Outstanding): Prom
             }
         }
         case "chatOutput":
-            await runChatOutputListeners(context, payload as CallbackPayloads["chatOutput"], stillWanted);
+            await runChatOutputListeners(context, payload as CallbackPayloads["chatOutput"], stillWanted, entry.jobId);
             return true;
         case "imggen": {
             // The image view of a server send's reply: `stableDiff` with the tab's image settings and
@@ -1197,12 +1200,14 @@ async function runHook(event: GenerationCallbackEvent, entry: Outstanding): Prom
  * The `chatOutput` listeners of a server send's reply, in order. Each gets the speaker and the chat
  * as they are now (a plain copy) and indices looked up again: an earlier listener may have changed,
  * reordered, or deleted them. A listener's throw is logged and the next one runs, as in the tab's
- * own send. Throws `CallbackFailed` (`hook`) when the chat or the speaker is gone.
+ * own send. Throws `CallbackFailed` (`hook`) when the chat or the speaker is gone. `jobId` selects
+ * the job whose bindings the walk follows (`jobHooks`); without one the registered listeners run.
  */
 async function runChatOutputListeners(
     context: PluginCallContext,
     payload: CallbackPayloads["chatOutput"],
     stillWanted: () => void,
+    jobId?: string,
 ): Promise<void> {
     const { chaId, chatId } = context.chatRef;
     const messageId = String(payload.messageId);
@@ -1222,7 +1227,7 @@ async function runChatOutputListeners(
     try {
         // The live set, as the tab's own send walks it: a listener an earlier one removed does not
         // run, one it added does.
-        for (const listener of pluginHooks.chatOutput) {
+        for (const listener of jobHooks("chatOutput", jobId)) {
             stillWanted();
             participants();
             await loadChats(speakerId, true);
@@ -1259,11 +1264,14 @@ async function runChatOutputListeners(
  * empties the registry meanwhile; the plugins' startup is awaited (`pluginsStarted`: a boot resume
  * reaches here before the guests have registered their listeners). A chat or speaker gone meanwhile
  * is logged, and the other hooks of the list (`editoutput`, `replacerafterRequest`) have nothing to
- * run late. Nothing runs with no listener registered or no plugin context for the chat.
+ * run late. Nothing runs with no listener registered or no plugin context for the chat. With the
+ * `jobId` of the job the replies belong to, the walk follows that job's bindings as its live
+ * callbacks did.
  */
 export async function replaySkippedListeners(
     ref: ChatRef,
     terminal: Extract<GenerationTerminalEvent, { type: "done" }>,
+    jobId?: string,
 ): Promise<void> {
     const replies = (terminal.skipped ?? []).filter((entry) => entry.name === "chatOutput");
     if (replies.length === 0) {
@@ -1280,7 +1288,7 @@ export async function replaySkippedListeners(
     }
     for (const entry of replies) {
         try {
-            await runChatOutputListeners(context, entry.payload, () => {});
+            await runChatOutputListeners(context, entry.payload, () => {}, jobId);
         } catch (error) {
             console.error("[Channel]", error);
         }
