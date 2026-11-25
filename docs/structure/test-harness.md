@@ -86,8 +86,9 @@ None is in the gate; all are in `util/playwright/`.
 - Against the dev stack: `checkLiveUpdates.mjs`, `checkCredentialTraffic.mjs`, `checkLlmTransport.mjs`,
   `checkStreamingModes.mjs`, `checkServerTransform.mjs`, `checkMcpFixes.mjs`, `checkDurableDrafts.mjs`,
   `checkAssetLifecycle.mjs` (asset sweep via the dev clock offset), `checkSidebarChatStatus.mjs`, `checkBootCache.mjs`,
-  `checkServerRestartRaces.mjs`, and, with real v3 plugins under `offline.sh`, `checkJobProtocol.mjs` and
-  `checkJobHandoff.mjs` (two tabs hand a job off).
+  `checkServerRestartRaces.mjs`, and, with real v3 plugins under `offline.sh`, `checkJobProtocol.mjs`,
+  `checkJobHandoff.mjs` (two tabs hand a job off) and `checkChatInstances.mjs`
+  ([chat instances](../reports/measurements/client/chat-instances-2026-11-25.md)).
 - `util/playwright/checkHeadlessHost.mjs` checks that the child exits when the server password is unset. Another context
   sets it, then the host logs in and a second run reuses its profile without a password. The driver also checks
   presence, plugin dialog denial, remote reload and cleanup after SIGTERM and SIGINT. Its header gives the Linux
