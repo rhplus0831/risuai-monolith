@@ -514,13 +514,16 @@
     /**
      * The line: what the last reply kept, the memory word, then the percentage and a fixed share over its
      * warning. `word` is a Structured Memory writer word a task mark can stand in for: a live task says
-     * more than "pending" or "recorded", and a failed one repeats "failed".
+     * more than "pending" or "recorded" and retries what a "failed" run left unrecorded, and a failed one
+     * repeats "failed".
      */
     type Chip = {
         lead: string[];
         memory: { text: string; warn: boolean; word?: string } | null;
         tail: string[];
         summary: string;
+        /** The summary without a Structured Memory writer word, for a label whose live task mark retries a failure. */
+        summaryWithoutWord?: string;
     };
 
     const chip: Chip | null = $derived.by(() => {
@@ -555,6 +558,7 @@
             result.lead.push(tokens);
             result.memory = { text: status, warn: word === "gap", word };
             result.summary = s.memorySummary(keptText, memoryNowName, `${tokens}, ${status}`);
+            result.summaryWithoutWord = s.memorySummary(keptText, memoryNowName, tokens);
         } else if (reportedNow) {
             // "covered" only says nothing left out is unsummarized: with nothing left out, no summary is behind it.
             const coverage =
@@ -568,15 +572,21 @@
         } else {
             result.summary = withStated(leftOut > 0 ? s.trimmedSummary(keptText) : s.fullSummary(percent));
         }
+        const notes: string[] = [];
         if (fixedOver) {
             result.tail.push(s.fixedPart(Math.round(fixed)));
-            result.summary += `; ${s.fixedWarnSummary}`;
+            notes.push(s.fixedWarnSummary);
         }
         if (loreWarn) {
-            result.summary += `; ${s.loreWarnSummary(r.lore.rejectedCount)}`;
+            notes.push(s.loreWarnSummary(r.lore.rejectedCount));
         }
         if (budgetReduced.length > 0) {
-            result.summary += `; ${s.memoryReducedSummary}`;
+            notes.push(s.memoryReducedSummary);
+        }
+        const suffix = notes.map((note) => `; ${note}`).join("");
+        result.summary += suffix;
+        if (result.summaryWithoutWord !== undefined) {
+            result.summaryWithoutWord += suffix;
         }
         return result;
     });
@@ -584,7 +594,8 @@
     /**
      * The line with a task's mark, which sits where the memory word ends: in place of a word it stands in
      * for, else after it, so the line still opens with what the last reply kept. A failed task marks the
-     * line too, since nothing else on it says the summaries or records stopped.
+     * line too, since nothing else on it says the summaries or records stopped. A live task in place of
+     * "failed" drops it from the label as well: the report's failure is the one that task is retrying.
      */
     const chipLine = $derived.by(() => {
         if (!chip) {
@@ -599,13 +610,15 @@
         const word = chip.memory?.word;
         const replaced =
             mark?.tone === "live"
-                ? word === "pending" || word === "recorded"
+                ? word === "pending" || word === "recorded" || word === "failed"
                 : mark?.tone === "failed" && word === "failed";
         return {
             lead: chip.lead.join(" · "),
             memory: replaced ? null : chip.memory,
             mark,
             tail: chip.tail.join(" · "),
+            summary:
+                mark?.tone === "live" && word === "failed" ? (chip.summaryWithoutWord ?? chip.summary) : chip.summary,
         };
     });
 
@@ -614,7 +627,8 @@
             return "";
         }
         const s = language.contextUsage;
-        const summary = chip.summary + (chipLine?.mark ? `; ${s.taskSummary(chipLine.mark.text)}` : "");
+        const summary =
+            (chipLine?.summary ?? chip.summary) + (chipLine?.mark ? `; ${s.taskSummary(chipLine.mark.text)}` : "");
         return (
             (source ? s.chipLabel(summary) : s.chipLabelNoReply(summary)) +
             (estimate ? ` ${s.estimateTitle}: ${estimate.line}` : "")

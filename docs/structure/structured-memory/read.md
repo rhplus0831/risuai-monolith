@@ -118,7 +118,9 @@ copy, so its `failed` writer outlives the failure: a record now, a task, or a re
 The meter therefore passes a Structured Memory report through `standingMemoryReport` with the open chat's
 [health facts](#the-health-badge) and the newest reply's receipt. Once the facts say the newest finished run did not
 fail, the line and the popover's manifest stop saying failed: `recorded` when that receipt says so, else no writer word,
-since a fill gaps writes no receipt. With no facts read, the report stands.
+since a fill gaps writes no receipt. With no facts read, the report stands. While a writer task is queued or running,
+its mark stands in for the line's `failed` and the line's label drops the word, since that task retries the windows the
+failed run left unrecorded; until then, and between the task's end and the facts read it triggers, the word shows.
 
 ### Receipts
 

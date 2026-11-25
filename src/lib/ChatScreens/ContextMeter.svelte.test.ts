@@ -1522,7 +1522,7 @@ const withTask = (plain: string, word: string) => {
 describe("the background summary task", () => {
     const hypaReport = () => trimmed({ memory: { kind: "hypaV3", tokens: 300, coverage: "gap" } });
 
-    it("puts a running writer in place of a pending or recorded memory word, and after any other word", () => {
+    it("puts a running writer in place of a pending, recorded, or failed memory word, and after any other word", () => {
         install([reply("m1", { context: report() })], { memoryMode: "structuredMemory", memoryEnabled: true });
         render();
         const s = language.contextUsage;
@@ -1540,11 +1540,22 @@ describe("the background summary task", () => {
             flushSync();
             const word = language.structuredMemory.meter.status[state];
             expect(chipText(), state).toBe(
-                state === "recorded" || state === "pending"
+                state === "recorded" || state === "pending" || state === "failed"
                     ? `3 turns · ${tokens} · ${running} · 75%`
                     : `3 turns · ${tokens} · ${word} · ${running} · 75%`,
             );
-            expect(chip()!.getAttribute("aria-label"), state).toContain(word);
+            // The running task retries what the failed run left unrecorded, so the label drops that word too.
+            const label = chip()!.getAttribute("aria-label")!;
+            if (state === "failed") {
+                expect(label).not.toContain(word);
+                expect(label).toBe(
+                    s.chipLabel(
+                        `${s.memorySummary("3 turns", s.memoryKinds.structuredMemory, tokens)}; ${s.taskSummary(running)}`,
+                    ),
+                );
+            } else {
+                expect(label, state).toContain(word);
+            }
         }
     });
 
