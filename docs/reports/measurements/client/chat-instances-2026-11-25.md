@@ -1,6 +1,6 @@
 # Plugin chat instances in Chrome
 
-Measured 2026-11-25 at `fda62cfd2` (the [Plugin Chat Instances plan](../../../plan/plugin-chat-instances.md) with
+Measured 2026-11-25 at `fda62cfd2` (the Plugin Chat Instances plan, [archived](../../../archived-plan/README.md), with
 slices 1 to 4 landed) with `util/playwright/checkChatInstances.mjs`, in headless Google Chrome 156.0.8078.47 on an AMD
 Ryzen 9 3950X (32 threads, 31 GiB) under WSL2 (Linux 6.18.58.1), Node 24.21.0. The check proves the feature in a real
 browser and records how long a chat instance takes to become ready and what it costs in memory.
