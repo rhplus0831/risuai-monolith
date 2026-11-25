@@ -7,14 +7,15 @@
 - Models: GPT-6.2-Astra (`xhigh`), read-only, run before plan-runner (three turns, about 28 minutes, 11.2 M tokens);
   the second attempt's fresh view and this report by the drafting session's model (Claude Fable 5.2)
 
-**Held: one P1 is `open` (A22), with one P2 (A23) and two Limitation wordings.** Each has a correction the auditor
-named; none was applied, because the audit's three turns are used and the owner decides.
+**No P1 is `open`.** The last turn left A22 open with a correction the auditor named; the owner had it applied as
+written and declined a further audit turn, so that sentence is not confirmed by the auditor. Still open for the owner:
+one P2 (A23) and two Limitation wordings, each with a named correction that is not applied.
 
 ## Counts
 
 | Severity   | First draft | Filed about the corrections | Open now |
 | ---------- | ----------- | --------------------------- | -------- |
-| P1         | 3           | 3 (A19, A21, A22)           | 1 (A22)  |
+| P1         | 3           | 3 (A19, A21, A22)           | 0        |
 | P2         | 10          | 3 (A18, A20, A23)           | 1 (A23)  |
 | P3         | 2           | 0                           | 0        |
 | unverified | 2           | 0                           | 2        |
@@ -69,11 +70,14 @@ Each entry: severity, class, `today` or `introduced`; the plan sentence; the cod
   the job's binding under its id." When the first create answer is lost, the automatic retry returns
   `replayed: true, owned: true` for the same job (`src/ts/network/generationJobs.ts` ~503, ~675; the existing case in
   `src/ts/process/serverCommands.test.ts` ~1442), so no binding is recorded and the main instance serves the reply.
-  **`open`.** When: the server admitted the job and its answer did not arrive. How often: a dropped connection at
+  **`fixed in plan`** by the owner's decision of 2026-11-25, not confirmed by the auditor: D8 also records the
+  binding when the create exchange's first answer was lost and its automatic retry finds the owned, running job it
+  started; a replay of an earlier job, a foreign job and a cancelled one stay unbound. As filed, it was `open`. When:
+  the server admitted the job and its answer did not arrive. How often: a dropped connection at
   that moment, rare on a phone network and practically never on a headless host talking to its own machine. What the
-  user loses: chat-instance service for that one reply, which is today's behavior; no stored data. Fix: also record
-  the binding when this page's own create exchange ends in an owned replay of a running job (one condition in
-  `runPinnedServerJob`, one test case). Class as the drafting session reads it: `edge` with a cheap fix.
+  user loses: chat-instance service for that one reply, which is today's behavior; no stored data. The fix is one
+  condition in `runPinnedServerJob` and one test case. Class as the drafting session reads it: `edge` with a cheap
+  fix.
 
 ### P2
 

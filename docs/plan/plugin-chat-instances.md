@@ -1,13 +1,14 @@
 # Plugin Chat Instances Plan
 
 Status: third draft, 2026-11-25. Audited at `1c33c9211` and revised twice
-([report](../reports/audits/plan-runner/plugin-chat-instances-2026-11-25.md)). **Held:** one P1 is open (A22: a job
-whose create answer was lost and replayed gets no binding), with one P2 (A23: readiness compares hook kinds, not
-counts) and two Limitation wordings; the owner decides. Narrowed by the audit: only jobs the tab creates are bound (A4,
-A18), the manifest stays built from main entries (A5), `clear` and discard events stay as today (A7), host notices can
-still show (A3). Limitations added: the cold start (A1), one readiness mismatch turns chat instances off until a
-reload (A20), a hook kind only a chat instance registers (A21), a grant due for reconfirmation, a guard key left
-unlisted, a tab that prefers a worker. Holds the owner's answers of the same day (Owner decisions). Landed: none.
+([report](../reports/audits/plan-runner/plugin-chat-instances-2026-11-25.md)). No P1 is open: A22 (a job whose create
+answer was lost and replayed got no binding) is corrected as the auditor wrote it, by the owner's decision and without
+a further audit turn. Open for the owner: one P2 (A23: readiness compares hook kinds, not counts) and two Limitation
+wordings. Narrowed by the audit: only jobs the tab creates are bound (A4, A18), the manifest stays built from main
+entries (A5), `clear` and discard events stay as today (A7), host notices can still show (A3). Limitations added: the
+cold start (A1), one readiness mismatch turns chat instances off until a reload (A20), a hook kind only a chat
+instance registers (A21), a grant due for reconfirmation, a guard key left unlisted, a tab that prefers a worker.
+Holds the owner's answers of the same day (Owner decisions). Landed: none.
 
 Sources: the [plugin sandbox](../structure/plugin-sandbox.md), [network jobs](../structure/network-jobs.md),
 [server generation](../structure/server-generation.md) and [headless host](../structure/build-test-platforms.md#headless-host)
@@ -188,7 +189,9 @@ host source), **ran** (executed during the investigation).
   main instance has registered at that moment; this is checked at every ensure. An instance that fails or is not
   ready in time is disposed, and its main instance gets no chat instance again. When the create answers with a new
   job, the tab records the job's **binding** under its id: each main instance to its ready, still alive chat
-  instance. A send that ends before that records nothing. The binding is dropped in the `finally` of the page's
+  instance. The same holds when the first answer of that create exchange was lost and its automatic retry finds the
+  owned, running job it started. A replay of an earlier job, a foreign job and a cancelled one are not bound. A send
+  that ends before a job exists records nothing. The binding is dropped in the `finally` of the page's
   follow of the job, after any late replay; a replaced socket keeps it. A job with no binding on this page is served
   by main instances, as today. The manifest is built from main entries, as today.
 - **D9. Routing.** `runHook`'s replacer and script-handler cases and `runChatOutputListeners` walk
@@ -245,6 +248,7 @@ host source), **ran** (executed during the investigation).
 - The numbers stand: 15 s startup wait, 5 minutes idle, 4 chat instances per plugin (D8, D10).
 - A key is entered by the user and nothing is applied by default; known keys are offered as suggestions (D1).
 - A job no chat instance can serve (startup failure, the cap) falls back to the main instance (D8, D10).
+- The audit's A22 is corrected as the auditor wrote it (D8), with no further audit turn.
 
 ## Rules For Every Slice
 
@@ -329,15 +333,17 @@ Depends on 2 and 3.
   chat share one start; a fifth chat disposes the unbound idle instance used longest ago and no bound one; idle
   disposal after 5 minutes, not while bound; a removed chat disposes its instance; a failed start leaves nothing
   registered), `src/ts/process/serverCommands.test.ts` (the ensure precedes the flush; Stop ends the wait; a send
-  stopped or refused before creation records no binding; the binding survives a reattach and is dropped after the
-  late replay; a job taken over or resumed has none), `src/ts/network/remoteSend.test.ts` (a relayed send starts no
-  chat instance), `src/ts/network/jobChannel.test.ts` (two bound jobs for two chats: each `replacerbeforeRequest`,
-  `editoutput` and `chatOutput` reaches only its chat's instance, and the main instance's hooks do not run for them;
-  a job with no binding uses the main instance; the late replay uses the binding while the instance lives),
-  `src/ts/plugins/pluginDeferredReload.test.ts` (a bound or busy chat instance defers a reload; the reload disposes
-  it; an ensure during a reload starts nothing), `src/ts/plugins/apiV3/pluginWorkIdle.test.ts` (`pluginBusy` is true
-  for a sibling instance's pending call; `pluginsStarted` is not delayed by a starting chat instance),
-  `src/ts/plugins/pluginQuiet.test.ts` (a chat instance's activity resets its plugin's quiet clock).
+  stopped or refused before creation records no binding; a create whose first answer was lost and whose retry answers
+  an owned running replay records it, while a replay of an earlier job, a foreign job and a cancelled one do not; the
+  binding survives a reattach and is dropped after the late replay; a job taken over or resumed has none),
+  `src/ts/network/remoteSend.test.ts` (a relayed send starts no chat instance), `src/ts/network/jobChannel.test.ts`
+  (two bound jobs for two chats: each `replacerbeforeRequest`, `editoutput` and `chatOutput` reaches only its chat's
+  instance, and the main instance's hooks do not run for them; a job with no binding uses the main instance; the late
+  replay uses the binding while the instance lives), `src/ts/plugins/pluginDeferredReload.test.ts` (a bound or busy
+  chat instance defers a reload; the reload disposes it; an ensure during a reload starts nothing),
+  `src/ts/plugins/apiV3/pluginWorkIdle.test.ts` (`pluginBusy` is true for a sibling instance's pending call;
+  `pluginsStarted` is not delayed by a starting chat instance), `src/ts/plugins/pluginQuiet.test.ts` (a chat
+  instance's activity resets its plugin's quiet clock).
 
 ### 5. Browser check (_small_)
 
