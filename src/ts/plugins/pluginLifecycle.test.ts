@@ -13,6 +13,7 @@ vi.mock("src/ts/storage/serverAuth", async () =>
 );
 vi.mock("./apiV3/factory", () => ({
     SandboxHost: class {
+        startup = Promise.resolve("ready");
         result: unknown;
         terminate = vi.fn();
         constructor(readonly api: Api) {
@@ -54,11 +55,13 @@ import { SandboxHost } from "./apiV3/factory";
 import {
     createPluginInstanceRecord,
     customV3ProviderMetaStore,
+    disposeChatInstance,
     executePluginV3,
     getV3PluginInstance,
     loadV3Plugins,
     makeRisuaiAPIV3,
     runInstanceUnloadCallbacks,
+    startChatInstance,
     type PluginInstanceRecord,
 } from "./apiV3/v3.svelte";
 import {
@@ -78,13 +81,15 @@ import {
     bodyIntercepterStore,
     chatPanelStore,
 } from "src/ts/stores.svelte";
+import { alertConfirm } from "src/ts/alert";
+import * as permissionStore from "./apiV3/permissionStore";
 import { getTTSPreprocessors, getTTSPostprocessors } from "src/ts/process/ttsHooks";
 import * as resourceSync from "src/ts/storage/resourceSync.svelte";
 import { registeredHooks } from "src/ts/network/jobChannel";
 import { registeredCustomPluginMCPs } from "src/ts/process/mcp/pluginmcp";
 import { callTool, getTools, initializeMCPs, MCPs, callOnlyMCPs } from "src/ts/process/mcp/mcp";
 import { settings } from "src/ts/storage/settingsViews.svelte";
-import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
+import { installFlatDatabase, installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 
 const plugin = (name: string, version = "old", enabled = true): RisuPlugin => ({
     name,
@@ -145,6 +150,130 @@ afterEach(async () => {
     vi.restoreAllMocks();
     vi.clearAllTimers();
     vi.useRealTimers();
+});
+
+describe("chat instance registrations", () => {
+    const ref = { chaId: "c", chatId: "chat" };
+    beforeEach(() => {
+        installFlatDatabaseWithChats({
+            characters: [{ chaId: ref.chaId, name: "C", type: "character", chats: [{ id: ref.chatId, message: [] }] }],
+            plugins: [],
+            modules: [],
+            enabledModules: [],
+        });
+    });
+
+    it("leaves the main registrations working through chat registration, removal and disposal", async () => {
+        const name = "shared-registrations";
+        const entry = { ...plugin(name), allowedIPC: [name] };
+        settings.plugins = [entry];
+        await executePluginV3(entry);
+        const main = host(name).api;
+        const instance = startChatInstance(getV3PluginInstance(name)!, ref);
+        const chat = harness.hosts.at(-1).api;
+        const mainCallback = vi.fn(() => "main");
+        const chatCallback = vi.fn(() => "chat");
+
+        async function registerParts(api: Api, label: string, callback: typeof mainCallback) {
+            expect(api.registerSetting(label, callback, "", "none", "setting")).toEqual({ id: "setting" });
+            expect(api.registerButton({ name: label, icon: "", iconType: "none", id: "button" }, callback)).toEqual({
+                id: "button",
+            });
+            expect(api.setChatPanel(`<p>${label}</p>`, { id: "panel" })).toEqual({ id: "panel" });
+            await register(api, label);
+            await api.addTTSPreprocessor(() => ({ text: label }));
+            await api.addTTSPostprocessor(() => ({ mimeType: `audio/${label}` }));
+            api.addProvider(label, async () => ({ success: true, content: label }));
+            api.addPluginChannelListener("shared", callback);
+            return api.registerBodyIntercepter(callback);
+        }
+        async function expectMainRegistrations() {
+            expect(additionalSettingsMenu.map((menu) => menu.callback())).toEqual(["main"]);
+            expect(additionalFloatingActionButtons.map((button) => button.callback())).toEqual(["main"]);
+            expect(chatPanelStore.map((panel) => panel.html)).toEqual(["<p>main</p>"]);
+            expect(await registeredCustomPluginMCPs.get(metadata.identifier)?.callTool("version", {})).toEqual([
+                { type: "text", text: "main" },
+            ]);
+            expect(await Promise.all(bodyIntercepterStore.map((item) => item.callback({}, "model")))).toEqual(["main"]);
+            const tts = { ttsMode: "custom", characterId: "c" };
+            expect(
+                await Promise.all(getTTSPreprocessors().map((process) => process({ ...tts, text: "sample" }))),
+            ).toEqual([{ text: "main" }]);
+            expect(
+                await Promise.all(
+                    getTTSPostprocessors().map((process) =>
+                        process({ ...tts, audio: new ArrayBuffer(0), mimeType: "audio/wav" }),
+                    ),
+                ),
+            ).toEqual([{ mimeType: "audio/main" }]);
+            expect([...pluginHooks.providers.keys()]).toEqual(["main"]);
+            mainCallback.mockClear();
+            main.postPluginChannelMessage(name, "shared", "message");
+            expect(mainCallback).toHaveBeenCalledExactlyOnceWith("message", { sender: name, channel: "shared" });
+            expect(chatCallback).not.toHaveBeenCalled();
+        }
+        try {
+            const interceptor = await registerParts(main, "main", mainCallback);
+            expect(await registerParts(chat, "chat", chatCallback)).toEqual({ id: expect.any(String) });
+            await expectMainRegistrations();
+            for (const id of ["setting", "button", "panel"]) chat.unregisterUIPart(id);
+            chat.setChatPanel(null, { id: "panel" });
+            await chat.unregisterMCP(metadata.identifier);
+            chat.unregisterBodyIntercepter(interceptor.id);
+            await expectMainRegistrations();
+        } finally {
+            await disposeChatInstance(instance);
+        }
+        await expectMainRegistrations();
+    });
+
+    it("keeps the chat's three hook kinds private and disposes only its callbacks", async () => {
+        const entry = {
+            ...plugin("private-hooks"),
+            script: `
+                risuai.addRisuScriptHandler("output", text => text + " edit");
+                return Promise.all([
+                    risuai.addRisuReplacer("afterRequest", text => text + " replacement"),
+                    risuai.addRisuChatListener("output", event => event.chat.id)
+                ]);
+            `,
+        };
+        await executePluginV3(entry);
+        const main = host(entry.name);
+        await main.result;
+        const mainUnload = vi.fn();
+        main.api.onUnload(mainUnload);
+        const instance = startChatInstance(getV3PluginInstance(entry.name)!, ref);
+        const chat = harness.hosts.at(-1);
+        const chatUnload = vi.fn();
+        try {
+            await chat.result;
+            chat.api.onUnload(chatUnload);
+            for (const kind of ["editoutput", "replacerafterRequest", "chatOutput"] as const) {
+                const [mainHook] = pluginHooks[kind];
+                const [chatHook] = instance.record.hooks[kind];
+                expect(pluginHooks[kind].size, kind).toBe(1);
+                expect(instance.record.hooks[kind].size, kind).toBe(1);
+                expect(chatHook).not.toBe(mainHook);
+            }
+            expect(await main.api.requestPluginPermission("fetchLogs")).toBe(true);
+            vi.spyOn(permissionStore, "hasPermissionGrant").mockReturnValue(false);
+            vi.mocked(alertConfirm).mockClear();
+        } finally {
+            await disposeChatInstance(instance);
+        }
+        expect(chatUnload).toHaveBeenCalledTimes(1);
+        expect(mainUnload).not.toHaveBeenCalled();
+        expect(main.terminate).not.toHaveBeenCalled();
+        for (const kind of ["editoutput", "replacerafterRequest", "chatOutput"] as const) {
+            expect(instance.record.hooks[kind].size, kind).toBe(0);
+            expect(pluginHooks[kind].size, kind).toBe(1);
+        }
+        expect(await main.api.requestPluginPermission("fetchLogs")).toBe(true);
+        expect(alertConfirm).not.toHaveBeenCalled();
+        await loadV3Plugins([]);
+        expect(mainUnload).toHaveBeenCalledTimes(1);
+    });
 });
 
 describe("plugin reload lifecycle", () => {

@@ -11,6 +11,7 @@ import { settings, activePreset } from "../../storage/settingsViews.svelte";
 import { allowedDbKeys, handlePluginInstallViaPlugin, loadPlugins, type RisuPlugin } from "../plugins.svelte";
 import {
     clearPluginProviders,
+    createPluginHookSets,
     customProviderStore,
     pluginHooks,
     recordHookOwner,
@@ -21,7 +22,7 @@ import {
     type PluginProviderOptions,
     type ReplacerFunction,
 } from "../pluginHooks";
-import { hostCallSignal, SandboxHost } from "./factory";
+import { hostCallSignal, SandboxHost, type GuestStartup } from "./factory";
 import { databaseAccessRecorderScript } from "./developMode";
 import {
     cachedDetachedChat,
@@ -79,11 +80,14 @@ import {
     pluginCharacterOrder,
 } from "src/ts/storage/snapshots.svelte";
 import {
+    captureFixedTarget,
     currentContext,
     enterContext,
+    fixedTargetContext,
     hasReadOnlyContext,
     PluginTargetGoneError,
     takeHandoff,
+    type FixedPluginTarget,
     type PluginCallContext,
 } from "./pluginContext";
 import {
@@ -215,6 +219,13 @@ import {
  * refuse without throwing while a transform context is active. Plugin storage and the plugin's own
  * arguments stay writable. New UI and hooks need `addPluginUnloadCallback` cleanup, and external
  * HTML/URLs need sanitization.
+ *
+ * An API object is made for a role (`PluginInstanceRole`). A plugin's main instance is the one above.
+ * A chat instance (`startChatInstance`) runs the same script for one chat: without a hook in flight
+ * its selection-dependent APIs act on that chat, it has no UI and asks the user nothing, and only
+ * its script handlers, replacers and chat listeners are registered, in sets of its own. A new
+ * selection-dependent API reads `targetContext`, a new permission check goes through the API's own
+ * `permission`, and a new registration or dialog needs its chat-role branch.
  */
 
 const pluginChannel = new Map<string, Function>();
@@ -1147,13 +1158,18 @@ const pendingPermissionChecks = new Map<string, Promise<boolean>>();
  * persist nor remain cached, including while the consent write waits in the permission store's queue.
  * Calls of one plugin for the same permission and reconfirm mode share one check while it decides,
  * so a plugin that repeats a call behind an open prompt opens no second prompt.
+ *
+ * A `silent` check (every check of a chat instance) asks nobody and changes nothing:
+ * `silentPluginPermission` answers it after the unknown-name rejection.
  */
 const getPluginPermission = (
     plugin: PluginIdentity,
     permissionDesc: PluginPermission,
     reconfirm: boolean | "periodically" = false,
+    silent = false,
 ): Promise<boolean> => {
     if (!Object.hasOwn(permissionConsentTexts, permissionDesc)) return Promise.resolve(false);
+    if (silent) return silentPluginPermission(plugin, permissionDesc);
     const answered = permissionAnswers.get(permissionAnswerKey(plugin.name, permissionDesc));
     if (answered !== undefined) return Promise.resolve(answered.granted);
     const generation = permissionResetGenerations.get(plugin.name) ?? 0;
@@ -1165,6 +1181,25 @@ const getPluginPermission = (
     });
     pendingPermissionChecks.set(pendingKey, check);
     return check;
+};
+
+/**
+ * A check that opens no prompt: the page's answer when there is one, else whether the script holds a
+ * saved grant, else false. A grant due for its periodic reconfirmation counts, standing or not, and
+ * is not renewed. It joins no pending check and writes neither the page's answers nor the permission
+ * store, so a prompt another instance has open is decided by its own answer alone. Hashing awaits:
+ * an answer given meanwhile wins, and a reset or unload meanwhile answers false.
+ */
+const silentPluginPermission = async (plugin: PluginIdentity, permissionDesc: PluginPermission): Promise<boolean> => {
+    const answerKey = permissionAnswerKey(plugin.name, permissionDesc);
+    const answered = permissionAnswers.get(answerKey);
+    if (answered !== undefined) return answered.granted;
+    const generation = permissionResetGenerations.get(plugin.name) ?? 0;
+    const grantKey = (await scriptHash(plugin.script)) + `_${permissionDesc}`;
+    const answeredMeanwhile = permissionAnswers.get(answerKey);
+    if (answeredMeanwhile !== undefined) return answeredMeanwhile.granted;
+    if (generation !== (permissionResetGenerations.get(plugin.name) ?? 0)) return false;
+    return hasPermissionGrant(grantKey);
 };
 
 /** One uncached check of `getPluginPermission`, begun at reset generation `generation`. */
@@ -1277,9 +1312,10 @@ function contextTarget(context: PluginCallContext) {
 
 /**
  * The hook's character and chat by membership (the chat may be unloaded): refused with
- * `PluginTargetGoneError` when either is gone. For checks before a load and for index reads.
+ * `PluginTargetGoneError` when either is gone. For checks before a load and for index reads, and
+ * the test a chat instance's fixed target passes at each call made outside a hook.
  */
-function contextMember(context: PluginCallContext) {
+function contextMember(context: Pick<PluginCallContext, "chatRef" | "owner">) {
     const characters = pluginCharacterList();
     const characterIndex = characters.findIndex((entry) => entry?.chaId === context.chatRef.chaId);
     const character = characters[characterIndex];
@@ -1324,14 +1360,17 @@ function rotatingWindow<T>(list: readonly T[], size: number, cursor: { at: numbe
 /** Snapshot of selected ids; memoized selectors must reflect membership/order changes before returning. */
 type ChatMemberSelector = (chaId: string) => readonly { id: string }[];
 
+/** The chat a read is made for: a hook's context, or a chat instance's fixed target. */
+type ReadAbout = Pick<PluginCallContext, "chatRef">;
+
 /**
  * The selected members a read of `chaIds` returns (all by default), the chat it is about first:
- * the hook's, else the selected one.
+ * the hook's or the chat instance's (`context`), else the selected one.
  * That order is what `refreshChatProjections` keeps when it has to cut the list.
  */
 function chatsOfRead(
     chaIds: readonly (string | undefined)[],
-    context: PluginCallContext | undefined,
+    context: ReadAbout | undefined,
     members: ChatMemberSelector = activeChatList,
 ): ChatRef[] {
     if (chaIds.length === 0) return [];
@@ -1546,13 +1585,15 @@ const sameChatMembers = (before: readonly { id: string }[], after: readonly { id
  * state (including behind/protected chats) and loads only missing page members, at most four at
  * once. More than 32 missing members use the existing batched character loader. Owner and page
  * order are rechecked after loading and projection refresh, with three attempts for moving pages.
- * A fast-path miss returns undefined; fallback exhaustion refuses the read.
+ * A fast-path miss returns undefined; fallback exhaustion refuses the read. `about` orders the
+ * projection refresh (`chatsOfRead`).
  */
 async function withHeldChatPage<T>(
     chaId: string,
     run: () => T,
     members: ChatMemberSelector,
     load: boolean,
+    about?: ReadAbout,
 ): Promise<{ value: T } | undefined> {
     const owner = chatOwnerToken(chaId);
     const page = () => (pluginCharacter(chaId) ? members(chaId) : []);
@@ -1585,7 +1626,7 @@ async function withHeldChatPage<T>(
             }
             checkOwner();
             if (!sameChatMembers(selected, page()) || refs.some((ref) => !findChat(ref))) continue;
-            await refreshChatProjections(chatsOfRead([chaId], undefined, () => selected));
+            await refreshChatProjections(chatsOfRead([chaId], about, () => selected));
             checkOwner();
             if (!sameChatMembers(selected, page()) || refs.some((ref) => !findChat(ref))) continue;
             if (!load && refs.some(isChatBehind)) return undefined;
@@ -1714,11 +1755,14 @@ async function readSharedDetachedChats(
  * discards all detached copies. Either retries once after flushing; a second switch uses held-state
  * loading. A body whose mode disagrees with its list entry takes the held path for that ref alone.
  * A restore halt refuses every result, including fully held pages and held-state fallbacks.
+ * `about` (a chat instance's chat, for a read it makes outside a hook) orders the projection
+ * refreshes in place of the selected chat (`chatsOfRead`).
  */
 async function withDetachedDatabaseChats<T>(
     chaIds: readonly (string | undefined)[],
     run: (detached?: ReadonlyMap<string, ReadonlyMap<string, Chat>>) => T,
     selectMembers?: ChatMemberSelector,
+    about?: ReadAbout,
 ): Promise<T> {
     const ids = [...new Set(chaIds.filter((chaId): chaId is string => typeof chaId === "string"))];
     const owners = new Map(ids.map((chaId) => [chaId, chatOwnerToken(chaId)]));
@@ -1751,7 +1795,7 @@ async function withDetachedDatabaseChats<T>(
     };
     checkOwners();
     pinLoadedMembers();
-    const refreshed = () => chatsOfRead(ids, undefined, members);
+    const refreshed = () => chatsOfRead(ids, about, members);
     const loaded = async () => {
         checkOwners();
         if (selectMembers) {
@@ -1763,6 +1807,7 @@ async function withDetachedDatabaseChats<T>(
                 },
                 members,
                 true,
+                about,
             );
             return result!.value;
         }
@@ -1785,6 +1830,7 @@ async function withDetachedDatabaseChats<T>(
                 },
                 members,
                 false,
+                about,
             );
             checkOwners();
             if (held) return held.value;
@@ -1976,7 +2022,7 @@ async function withDetachedDatabaseChats<T>(
                     }
                     return { value: run(detached) };
                 },
-                prepared ? () => chatsOfRead(ids, undefined, (chaId) => prepared.get(chaId) ?? []) : refreshed,
+                prepared ? () => chatsOfRead(ids, about, (chaId) => prepared.get(chaId) ?? []) : refreshed,
             );
             checkOwners();
             if (assembled && "changedAlgorithms" in assembled) {
@@ -2062,11 +2108,14 @@ function captureCharacterChatReads(owner: object, chaId: string | undefined) {
 }
 
 /**
- * The hook's character with a context, else the selected one: a detached copy in the legacy shape,
- * with its chats (`withChatsCopy`). A hook's character reports the hook's chat as its `chatPage`, so
- * `chats[chatPage]` is the chat the hook runs for. Retains bounded read baselines for its setters.
+ * The context's character (a hook's, or a chat instance's own), else the selected one: a detached
+ * copy in the legacy shape, with its chats (`withChatsCopy`). A context's character reports the
+ * context's chat as its `chatPage`, so `chats[chatPage]` is the chat the hook or the chat instance
+ * runs for. Retains bounded read baselines for its setters. `target` is read before anything
+ * yields, and a target it refuses rejects this call.
  */
-const getChar = async (context: PluginCallContext | undefined, owner: object) => {
+const getChar = async (target: () => PluginCallContext | undefined, owner: object) => {
+    const context = target();
     const character = context ? contextMember(context).character : pluginCharacter(selection.characterId);
     if (!character) return undefined;
     const chaId = character.chaId;
@@ -2479,8 +2528,8 @@ function applyPluginKey(
 }
 
 /**
- * Both database setters: the lite setter has already dropped `plugins`, and the full setter has
- * confirmed the plugins to install. Each key is applied on its own, so a refused value (warned
+ * Both database setters: the lite setter has already dropped `plugins`, and the full setter holds
+ * only the plugins its install handler confirmed. Each key is applied on its own, so a refused value (warned
  * about) keeps that key's previous value and the other keys still apply. Forwarded preset keys use
  * the captured scope. Before any key applies, a missing preset needed by those keys refuses the
  * entire call: `PluginTargetGoneError` inside a hook (`context`), `MutationTargetGoneError` otherwise.
@@ -2702,7 +2751,9 @@ const setPluginDatabaseLite = async (
  * skip reconciliation while character fields and a numeric `chatPage` still apply. Preset fields target
  * the hook's captured ids; without context they use the settings write scope captured at call start
  * (`src/ts/storage/collectionStore.svelte.ts:settingsWriteScope`), before any waits. A missing target
- * needed by those fields refuses the whole call before any key applies.
+ * needed by those fields refuses the whole call before any key applies. `confirmInstalls` answers
+ * which of the supplied plugins to install: the user's confirmations, or none for a caller that
+ * may open no dialog (`declinePluginInstalls`).
  */
 const setPluginDatabase = async (
     newDb: any,
@@ -2711,6 +2762,7 @@ const setPluginDatabase = async (
     targets: readonly string[],
     owners: ReadonlyMap<string, string>,
     unchangedChats: ReadonlySet<string>,
+    confirmInstalls: typeof handlePluginInstallViaPlugin,
 ) => {
     if (Object.hasOwn(newDb, "plugins")) {
         console.warn(
@@ -2724,12 +2776,18 @@ const setPluginDatabase = async (
                 return plugin as unknown as RisuPlugin;
             });
         });
-        // Only the plugins the user confirms are installed; the installed ones stay.
-        newDb = { ...newDb, plugins: await handlePluginInstallViaPlugin(plugins) };
+        // Only the confirmed plugins are installed; the installed ones stay.
+        newDb = { ...newDb, plugins: await confirmInstalls(plugins) };
     }
     // After chats load, no await: preflight the captured scope and apply every key synchronously.
     await applyPluginDatabaseWithChats(newDb, context, scope, targets, owners, unchangedChats);
 };
+
+/**
+ * The install handler of an instance that may open no dialog: every installation is answered as
+ * the user's "no" would answer it, so nothing is installed and the installed plugins stay.
+ */
+const declinePluginInstalls: typeof handlePluginInstallViaPlugin = async () => [];
 
 const readAssetImage = (path: string) => {
     if (path.startsWith("assets/")) {
@@ -2744,17 +2802,43 @@ const readAssetImage = (path: string) => {
 };
 
 /**
+ * What an API instance serves; it is never inferred from the record's hook sets.
+ *
+ * A main instance is a plugin's one loaded instance: outside hooks it follows the tab's selection,
+ * it owns the plugin's UI and every registry entry, and its permission checks ask the user.
+ *
+ * A chat instance runs the same script beside it for one chat (`target`):
+ * - With no hook in flight, its "current" character, chat and presets are that chat's, checked at
+ *   every call (`targetContext` in `makeRisuaiAPIV3`). `targetGone` is called, inside the refused
+ *   call, when the chat is no longer a member under the lifetime it was created with; it must leave
+ *   the teardown for after that call returned.
+ * - It shows nothing and asks nothing: no root document, container, alert, confirmation or
+ *   installation prompt, and its permission checks are silent (`getPluginPermission`).
+ * - Only its script handlers, replacers and chat listeners are registered, into its record's hook
+ *   sets. Its other registrations, its removals by id and its `loadPlugins` do nothing and answer
+ *   as a main instance's would, so the shared registries hold main entries only.
+ */
+export type PluginInstanceRole =
+    | { readonly kind: "main" }
+    | { readonly kind: "chat"; readonly target: FixedPluginTarget; readonly targetGone: () => void };
+
+const mainRole: PluginInstanceRole = { kind: "main" };
+
+/**
  * Creates one instance's API over its record: the record's context owner, the registry its script
  * handlers, replacers and chat listeners go to, and its unload callbacks. Wrapped hooks consume
  * `invokeHook`'s handoff before awaiting and keep it on this owner's stack until settlement, and
- * are recorded with the owner (`recordHookOwner`); reloading creates a fresh record.
+ * are recorded with the owner (`recordHookOwner`); reloading creates a fresh record. `role` selects
+ * the main profile unless given (`PluginInstanceRole`).
  */
 export const makeRisuaiAPIV3 = (
     iframe: HTMLIFrameElement,
     plugin: RisuPlugin,
     identity: PluginIdentity,
     instance: PluginInstanceRecord,
+    role: PluginInstanceRole = mainRole,
 ) => {
+    const chat = role.kind === "chat" ? role : undefined;
     const safeLocalStorage = new SafeLocalStorage();
     let unloading = false;
     // Installed first, so every user unload callback and later async registration sees the fence.
@@ -2771,6 +2855,31 @@ export const makeRisuaiAPIV3 = (
     const { contextOwner } = instance;
     pluginChatBaselines.set(contextOwner, new Map());
     addPluginUnloadCallback(instance, () => pluginChatBaselines.delete(contextOwner));
+    /** Every permission check of this API: a chat instance's are silent. */
+    const permission = (permissionDesc: PluginPermission, reconfirm: boolean | "periodically" = false) =>
+        getPluginPermission(identity, permissionDesc, reconfirm, chat !== undefined);
+    /**
+     * The target of a selection-dependent call, read on the method's first line: the innermost hook
+     * in flight; else a chat instance's own chat with its binding as it is now, refused (as a hook's
+     * missing target is) once the chat is gone or replaced; else none, and the caller uses the tab's
+     * selection. Whether a hook is in flight stays a question for `currentContext` and
+     * `hasReadOnlyContext`: the fixed target is no hook, so it neither selects a hook's chat loading
+     * nor makes a call read-only.
+     */
+    const targetContext = (): PluginCallContext | undefined => {
+        const hook = currentContext(contextOwner);
+        if (hook || !chat) return hook;
+        try {
+            contextMember(chat.target);
+        } catch (error) {
+            // Only this check retires the instance: another target found gone says nothing about its chat.
+            if (error instanceof PluginTargetGoneError) chat.targetGone();
+            throw error;
+        }
+        return fixedTargetContext(chat.target);
+    };
+    /** The chat a read is about, which only orders its projection refresh: the hook's, else a chat instance's own. */
+    const readAbout = () => currentContext(contextOwner) ?? chat?.target;
     let hintedFullDatabase = false;
     // Check synchronously at host entry, before validation, permission prompts or chat loading.
     // Refusal must not throw: a failed transform would show raw text and schedule recovery retries.
@@ -2781,7 +2890,7 @@ export const makeRisuaiAPIV3 = (
     };
     /** Checks dbWrite once per setter call, warning without throwing when consent is refused. */
     const refuseDbWrite = async (api: string): Promise<boolean> => {
-        if (await getPluginPermission(identity, "dbWrite", "periodically")) return false;
+        if (await permission("dbWrite", "periodically")) return false;
         console.warn(`[RisuAI Plugin: ${identity.name}] Refused ${api}: the dbWrite permission was not granted`);
         return true;
     };
@@ -2789,7 +2898,7 @@ export const makeRisuaiAPIV3 = (
     const setCharacterWithPermission = async (api: string, char: any, index?: number) => {
         if (refuseTransformWrite(api)) return;
         const indexed = api === "setCharacterToIndex";
-        const context = indexed ? undefined : currentContext(contextOwner);
+        const context = indexed ? undefined : targetContext();
         const chaId = indexed
             ? pluginCharacterList()[index!]?.chaId
             : (context?.chatRef.chaId ?? selectedCharacter()?.chaId);
@@ -2808,7 +2917,7 @@ export const makeRisuaiAPIV3 = (
     };
     const setDatabaseWithPermission = async (api: "setDatabase" | "setDatabaseLite", newDb: any) => {
         if (refuseTransformWrite(api)) return;
-        const context = currentContext(contextOwner);
+        const context = targetContext();
         const scope = context ?? settingsWriteScope();
         const archivedAtEntry = archivedEntryIndex(newDb?.characters);
         const targets = archivedAtEntry === -1 ? charactersReconciled(newDb) : [];
@@ -2826,8 +2935,11 @@ export const makeRisuaiAPIV3 = (
         } else {
             checkPluginOwners(owners);
         }
-        const write = api === "setDatabase" ? setPluginDatabase : setPluginDatabaseLite;
-        return write(newDb, context, scope, targets, owners, unchangedChats);
+        if (api === "setDatabaseLite") {
+            return setPluginDatabaseLite(newDb, context, scope, targets, owners, unchangedChats);
+        }
+        const confirmInstalls = chat ? declinePluginInstalls : handlePluginInstallViaPlugin;
+        return setPluginDatabase(newDb, context, scope, targets, owners, unchangedChats, confirmInstalls);
     };
     const withContext = <F extends Function>(hook: F): F => {
         const cached = hookWrappers.get(hook);
@@ -2917,7 +3029,7 @@ export const makeRisuaiAPIV3 = (
             // RequestInit is public; internal routing, logging and interceptor options are not.
             return fetchNative(url, { method, headers, body, signal: options.signal ?? callSignal });
         },
-        getChar: () => getChar(currentContext(contextOwner), contextOwner),
+        getChar: () => getChar(targetContext, contextOwner),
         /** Requires dbWrite and keeps the character captured at entry; see `setChar`. */
         setChar: (char: any) => setCharacterWithPermission("setChar", char),
         /**
@@ -2965,6 +3077,7 @@ export const makeRisuaiAPIV3 = (
             if (!isModelDescriptor(modelData)) {
                 throw new TypeError("Invalid plugin provider model descriptor");
             }
+            if (chat) return;
             const provs = get(customProviderStore);
             (pluginHooks.providers.set(name, async (arg, abortSignal) => {
                 // The request's call context is taken before the first await (the permission prompt).
@@ -2973,7 +3086,7 @@ export const makeRisuaiAPIV3 = (
                 // Plugin work from here, the permission prompt included (no guest callback is pending yet).
                 hostHookStarted(identity.name);
                 try {
-                    const conf = await getPluginPermission(identity, "provider", "periodically");
+                    const conf = await permission("provider", "periodically");
                     if (!conf) {
                         return {
                             success: false,
@@ -3005,12 +3118,12 @@ export const makeRisuaiAPIV3 = (
             }
         },
         addTTSPreprocessor: async (func: TTSHookFn<BeforeTTSContext, BeforeTTSResult>) => {
-            if (refuseRegistration("addTTSPreprocessor")) return;
+            if (refuseRegistration("addTTSPreprocessor") || chat) return;
             registerTTSPreprocessor(func);
             addPluginUnloadCallback(instance, () => unregisterTTSPreprocessor(func));
         },
         addTTSPostprocessor: async (func: TTSHookFn<AfterTTSContext, AfterTTSResult>) => {
-            if (refuseRegistration("addTTSPostprocessor")) return;
+            if (refuseRegistration("addTTSPostprocessor") || chat) return;
             registerTTSPostprocessor(func);
             addPluginUnloadCallback(instance, () => unregisterTTSPostprocessor(func));
         },
@@ -3025,7 +3138,7 @@ export const makeRisuaiAPIV3 = (
         addRisuReplacer: async (name: string, func: Function) => {
             if (refuseRegistration("addRisuReplacer")) return;
             //permission check for replacer
-            const conf = await getPluginPermission(identity, "replacer", "periodically");
+            const conf = await permission("replacer", "periodically");
             if (!conf || refuseRegistration("addRisuReplacer")) {
                 return;
             }
@@ -3040,7 +3153,7 @@ export const makeRisuaiAPIV3 = (
         addRisuChatListener: async (mode: "output", func: Function) => {
             if (refuseRegistration("addRisuChatListener")) return;
             //permission check, lets use same as replacer
-            const conf = await getPluginPermission(identity, "replacer", "periodically");
+            const conf = await permission("replacer", "periodically");
             if (!conf || refuseRegistration("addRisuChatListener")) {
                 return;
             }
@@ -3052,10 +3165,11 @@ export const makeRisuaiAPIV3 = (
             removeRisuChatListener(instance.hooks, mode, registered(func)),
         setDatabaseLite: (newDb: any) => setDatabaseWithPermission("setDatabaseLite", newDb),
         setDatabase: (newDb: any) => setDatabaseWithPermission("setDatabase", newDb),
-        loadPlugins: loadPlugins,
+        // A reload restarts every plugin's main instance: not for a chat instance to ask.
+        loadPlugins: chat ? async () => {} : loadPlugins,
         readImage: readAssetImage,
         readInlay: async (id: string) => {
-            const conf = await getPluginPermission(identity, "inlay", "periodically");
+            const conf = await permission("inlay", "periodically");
             if (!conf) {
                 return null;
             }
@@ -3067,14 +3181,16 @@ export const makeRisuaiAPIV3 = (
         },
         /** Full chat snapshots by default; summaries read only this tab's held metadata, even inside hooks. */
         getDatabase: async (includeOnly: string[] | "all" = "all", options?: { chats?: "full" | "summaries" }) => {
-            const context = currentContext(contextOwner);
+            const context = targetContext();
+            // A chat instance's read outside a hook has a target (its presets) and is still an outside-hook read.
+            const inHook = currentContext(contextOwner) !== undefined;
             if (options !== undefined && (options === null || typeof options !== "object")) {
                 throw new Error(`Invalid getDatabase options: ${String(options)}`);
             }
             if (options?.chats !== undefined && options.chats !== "full" && options.chats !== "summaries") {
                 throw new Error(`Invalid getDatabase chats option: ${String(options.chats)}`);
             }
-            const conf = await getPluginPermission(identity, "db", "periodically");
+            const conf = await permission("db", "periodically");
             if (!conf) {
                 return null;
             }
@@ -3086,7 +3202,7 @@ export const makeRisuaiAPIV3 = (
                 : [];
             const keys = allowedDbKeys.filter(included);
             const read = (detached?: ReadonlyMap<string, ReadonlyMap<string, Chat>>) => {
-                // Inside a hook, the forwarded preset keys come from the hook's preset (refused when it
+                // With a target, the forwarded preset keys come from its preset (refused when it
                 // is gone), so a read-modify-write through setDatabase stays in one preset.
                 const missing = context ? missingPresetTarget(context, keys) : undefined;
                 if (missing !== undefined) {
@@ -3114,9 +3230,9 @@ export const makeRisuaiAPIV3 = (
             if (included("characters")) {
                 touchDetachedChatCache();
                 try {
-                    return await (context
+                    return await (inHook
                         ? withChatsLoaded(characterIds, read, () => chatsOfRead(characterIds, context))
-                        : withDetachedDatabaseChats(characterIds, read));
+                        : withDetachedDatabaseChats(characterIds, read, undefined, context));
                 } finally {
                     touchDetachedChatCache();
                 }
@@ -3129,7 +3245,9 @@ export const makeRisuaiAPIV3 = (
          * Selects only its ids and reuses them until membership changes, including across awaits.
          */
         getChats: async (chaId: string, { offset = 0, limit }: { offset?: number; limit?: number } = {}) => {
-            const context = currentContext(contextOwner);
+            // The character is named by the caller: a hook in flight only selects the loading path.
+            const inHook = currentContext(contextOwner) !== undefined;
+            const about = readAbout();
             if (!Number.isSafeInteger(offset) || offset < 0) {
                 throw new Error(`Invalid getChats offset: ${String(offset)}; expected a non-negative safe integer`);
             }
@@ -3137,7 +3255,7 @@ export const makeRisuaiAPIV3 = (
                 throw new Error(`Invalid getChats limit: ${String(limit)}; expected a non-negative safe integer`);
             }
             const visibleAtEntry = !!pluginCharacter(chaId);
-            const conf = await getPluginPermission(identity, "db", "periodically");
+            const conf = await permission("db", "periodically");
             if (!conf || !visibleAtEntry || !pluginCharacter(chaId)) return null;
             const pages = new Map<string, { version: number; entries: readonly { id: string }[] }>();
             const members: ChatMemberSelector = (id) => {
@@ -3167,9 +3285,9 @@ export const makeRisuaiAPIV3 = (
             touchDetachedChatCache();
             try {
                 if (members(chaId).length === 0) return read();
-                const result = await (context
-                    ? withChatsLoaded([chaId], read, () => chatsOfRead([chaId], context, members))
-                    : withDetachedDatabaseChats([chaId], read, members));
+                const result = await (inHook
+                    ? withChatsLoaded([chaId], read, () => chatsOfRead([chaId], about, members))
+                    : withDetachedDatabaseChats([chaId], read, members, about));
                 return pluginCharacter(chaId) ? result : null;
             } catch (error) {
                 if (!pluginCharacter(chaId)) return null;
@@ -3179,7 +3297,7 @@ export const makeRisuaiAPIV3 = (
             }
         },
 
-        installPlugin: handlePluginInstallViaPlugin,
+        installPlugin: chat ? declinePluginInstalls : handlePluginInstallViaPlugin,
 
         // --- Color Scheme APIs ---
         changeColorScheme: (name: string) => {
@@ -3281,7 +3399,7 @@ export const makeRisuaiAPIV3 = (
         },
         // The plugin index APIs address the character list by position (creation order).
         getCharacterFromIndex: async (index: number) => {
-            const context = currentContext(contextOwner);
+            const about = readAbout();
             const chaId = pluginCharacterList()[index]?.chaId;
             if (chaId === undefined) {
                 return null;
@@ -3294,7 +3412,7 @@ export const makeRisuaiAPIV3 = (
                         ? null
                         : rememberCharacterReads(contextOwner, withChatsCopy($state.snapshot(character)));
                 },
-                () => chatsOfRead([chaId], context),
+                () => chatsOfRead([chaId], about),
             );
         },
         /** Captures the indexed character and owner before dbWrite consent, then loads and writes it. */
@@ -3342,8 +3460,8 @@ export const makeRisuaiAPIV3 = (
             },
         ) => {
             const readOnly = hasReadOnlyContext(contextOwner);
-            const context = currentContext(contextOwner);
-            // The hook's chat (refused at once when it is gone), else the one selected when the call
+            const context = targetContext();
+            // The target's chat (refused at once when it is gone), else the one selected when the call
             // came, loaded first; the target is found again after the load.
             if (context) {
                 contextMember(context);
@@ -3461,12 +3579,12 @@ export const makeRisuaiAPIV3 = (
             }
         },
         getCurrentCharacterIndex: () => {
-            const context = currentContext(contextOwner);
+            const context = targetContext();
             if (context) return contextMember(context).characterIndex;
             return pluginCharacterList().findIndex((entry) => entry?.chaId === selection.characterId);
         },
         getCurrentChatIndex: () => {
-            const context = currentContext(contextOwner);
+            const context = targetContext();
             if (context) {
                 return contextMember(context).chatIndex;
             }
@@ -3475,9 +3593,9 @@ export const makeRisuaiAPIV3 = (
             return selectedChatIndex(char.chaId);
         },
         getCurrentLorebookEntries: async () => {
-            // The hook's chat, else the one selected when the call came, loaded first (its local lore
+            // The target's chat, else the one selected when the call came, loaded first (its local lore
             // and its chat modules' lore are part of the result).
-            const context = currentContext(contextOwner);
+            const context = targetContext();
             if (context) {
                 contextMember(context);
             }
@@ -3511,7 +3629,7 @@ export const makeRisuaiAPIV3 = (
             }
         },
         //New names for character APIs, to match API naming conventions
-        getCharacter: () => getChar(currentContext(contextOwner), contextOwner),
+        getCharacter: () => getChar(targetContext, contextOwner),
         /** Requires dbWrite and keeps the character captured at entry; see `setChar`. */
         setCharacter: (char: any) => setCharacterWithPermission("setCharacter", char),
 
@@ -3519,6 +3637,7 @@ export const makeRisuaiAPIV3 = (
             //more types may be added in future
             type: "fullscreen" = "fullscreen",
         ) => {
+            if (chat) return;
             iframe.style.display = "block";
 
             switch (type) {
@@ -3544,10 +3663,13 @@ export const makeRisuaiAPIV3 = (
             }
         },
         hideContainer: () => {
+            if (chat) return;
             iframe.style.display = "none";
         },
         getRootDocument: async () => {
-            const conf = await getPluginPermission(identity, "mainDom");
+            // A chat instance has no root document, whatever `mainDom` answers.
+            if (chat) return null;
+            const conf = await permission("mainDom");
             if (!conf) {
                 return null;
             }
@@ -3568,6 +3690,7 @@ export const makeRisuaiAPIV3 = (
                 throw new Error("name must be a non-empty string");
             }
             const menuId = id || v4();
+            if (chat) return { id: menuId };
             const menuDef: MenuDef = {
                 id: menuId,
                 name,
@@ -3587,12 +3710,13 @@ export const makeRisuaiAPIV3 = (
         },
         registerBodyIntercepter: async (callback: (body: any, type: string) => any) => {
             if (refuseRegistration("registerBodyIntercepter")) return;
-            if ((await getPluginPermission(identity, "replacer")) === false) {
+            if ((await permission("replacer")) === false) {
                 return null;
             }
             if (refuseRegistration("registerBodyIntercepter")) return null;
 
             const id = v4();
+            if (chat) return { id };
             bodyIntercepterStore.push({
                 id,
                 callback,
@@ -3607,6 +3731,7 @@ export const makeRisuaiAPIV3 = (
         },
 
         unregisterBodyIntercepter: (id: string) => {
+            if (chat) return;
             const index = bodyIntercepterStore.findIndex((item) => item.id === id);
             if (index !== -1) {
                 bodyIntercepterStore.splice(index, 1);
@@ -3636,6 +3761,7 @@ export const makeRisuaiAPIV3 = (
                 throw new Error("icon must be a string");
             }
             const id = providedId || v4();
+            if (chat) return { id };
             const menuDef: MenuDef = {
                 name,
                 icon,
@@ -3688,6 +3814,8 @@ export const makeRisuaiAPIV3 = (
         ) => {
             if (refuseRegistration("setChatPanel")) return;
             const id = options.id || `${plugin.name}:default`;
+            // Before the claim: a claim alone would void a main instance's call waiting for consent.
+            if (chat) return { id };
             // A call that waits for consent applies only while it is still the latest for its panel.
             const call = claimChatPanel(id);
 
@@ -3719,14 +3847,14 @@ export const makeRisuaiAPIV3 = (
             const html = DOMPurify.sanitize(content);
             if (!hasStyleElement(html)) return show(html);
             // The panel is inserted into the main document, where a style element's rules reach the whole app.
-            return getPluginPermission(identity, "globalStyle").then((allowed) => {
+            return permission("globalStyle").then((allowed) => {
                 if (refuseRegistration("setChatPanel")) return;
                 if (chatPanelCalls.get(id) !== call) return { id };
                 return show(allowed ? html : withoutStyleElements(content));
             });
         },
         registerMCP: (...[arg, getToolList, callTool]: Parameters<typeof registerMCPModule>) => {
-            if (refuseRegistration("registerMCP")) return;
+            if (refuseRegistration("registerMCP") || chat) return;
             const client = registerMCPModule(arg, withContext(getToolList), withContext(callTool));
             addPluginUnloadCallback(instance, () => {
                 if (registeredCustomPluginMCPs.get(arg.identifier) === client) {
@@ -3734,8 +3862,9 @@ export const makeRisuaiAPIV3 = (
                 }
             });
         },
-        unregisterMCP: unregisterMCPModule,
+        unregisterMCP: chat ? async (_identifier: string) => {} : unregisterMCPModule,
         unregisterUIPart: (id: string) => {
+            if (chat) return;
             const removeFromMenuStore = (menuStore: MenuDef[]) => {
                 const index = menuStore.findIndex((item) => item.id === id);
                 if (index !== -1) {
@@ -3804,7 +3933,7 @@ export const makeRisuaiAPIV3 = (
         },
         getFetchLogs: async () => {
             const unsafeFetchLog = getFetchLogs();
-            const conf = await getPluginPermission(identity, "fetchLogs");
+            const conf = await permission("fetchLogs");
             if (!conf) {
                 return null;
             }
@@ -3819,13 +3948,23 @@ export const makeRisuaiAPIV3 = (
             });
         },
 
+        // A chat instance opens no dialog: its messages go to the console, and a confirmation is declined.
         alert: (msg: string) => {
+            if (chat) {
+                console.log(`[RisuAI Plugin: ${plugin.name}] ${msg}`);
+                return;
+            }
             return alertNormal(msg);
         },
         alertConfirm: (msg: string) => {
+            if (chat) return Promise.resolve(false);
             return alertConfirm(msg);
         },
         alertError: (msg: string) => {
+            if (chat) {
+                console.error(`[RisuAI Plugin: ${plugin.name}] ${msg}`);
+                return;
+            }
             return alertError(msg);
         },
         getRuntimeInfo: () => {
@@ -3842,8 +3981,8 @@ export const makeRisuaiAPIV3 = (
             if (refuseTransformWrite("checkCharOrder")) return;
             return checkCharOrder();
         },
-        requestPluginPermission: (permission: string) => {
-            return getPluginPermission(identity, permission as any);
+        requestPluginPermission: (permissionDesc: string) => {
+            return permission(permissionDesc as any);
         },
         //Internal use APIs
         _getPropertiesForInitialization: () => {
@@ -3927,9 +4066,9 @@ export const makeRisuaiAPIV3 = (
             staticModel?: string;
             allowPlugins?: boolean;
         }) => {
-            // Inside a hook, the request is for the hook's chat (refused when it is gone), and its plugin
-            // hooks get the hook's context.
-            const context = currentContext(contextOwner);
+            // With a target, the request is for its chat (refused when it is gone), and its plugin
+            // hooks get that context. Only a hook's context can name a job callback as the parent.
+            const context = targetContext();
             if (context) {
                 contextMember(context);
             }
@@ -3964,12 +4103,12 @@ export const makeRisuaiAPIV3 = (
         },
         sendChat: async (message: string) => {
             if (refuseTransformWrite("sendChat")) return false;
-            const context = currentContext(contextOwner);
+            const context = targetContext();
             // Consent must not move a context-free send to a chat opened while the dialog waits.
             const ref = context ? context.chatRef : currentChatRef();
             const owner = ref ? chatOwnerToken(ref.chaId) : undefined;
             const missingCharacter = ref && !pluginCharacter(ref.chaId);
-            const conf = await getPluginPermission(identity, "sendChat");
+            const conf = await permission("sendChat");
             if (!conf) {
                 return false;
             }
@@ -4047,7 +4186,7 @@ export const makeRisuaiAPIV3 = (
             }
         },
         addPluginChannelListener: (channelName: string, callback: Function) => {
-            if (refuseRegistration("addPluginChannelListener")) return;
+            if (refuseRegistration("addPluginChannelListener") || chat) return;
             pluginChannel.set(plugin.name + channelName, callback);
             addPluginUnloadCallback(instance, () => {
                 pluginChannel.delete(plugin.name + channelName);
@@ -4096,12 +4235,159 @@ export const makeRisuaiAPIV3 = (
     };
 };
 
-type V3PluginInstance = PluginIdentity & {
+/** A plugin's loaded main instance: at most one per internal name, in `v3PluginInstances`. */
+export type V3PluginInstance = PluginIdentity & {
+    /** The entry the instance was loaded with: its API reads the name and `allowedIPC` there. */
+    plugin: RisuPlugin;
     host: SandboxHost;
     record: PluginInstanceRecord;
 };
 
 const v3PluginInstances: V3PluginInstance[] = [];
+
+/**
+ * A chat instance: a second sandbox of a loaded plugin, serving one chat (`PluginInstanceRole`). It
+ * runs what its main instance was loaded with (script, identity, `allowedIPC`), whatever the
+ * plugin list says by now.
+ */
+export type ChatPluginInstance = {
+    readonly chatRef: ChatRef;
+    /** The chat's owner lifetime (`chatOwnerToken`) when the instance was created. */
+    readonly owner: string;
+    /** Its context owner, its private hook sets (no reader of `pluginHooks` walks them) and its unload callbacks. */
+    readonly record: PluginInstanceRecord;
+    readonly host: SandboxHost;
+    readonly iframe: HTMLIFrameElement;
+    /** The main instance that was loaded when this one started. */
+    readonly main: V3PluginInstance;
+    /**
+     * How the guest's start ended, `failed` also when the sandbox could not be started at all.
+     * Never rejects. A start that ended `failed` or `stopped` disposes the instance.
+     */
+    readonly start: Promise<GuestStartup>;
+};
+
+/** Chat instances by plugin name and chat. `v3PluginInstances` holds main instances only. */
+const chatPluginInstances = new Map<string, ChatPluginInstance>();
+/** The disposal of each instance whose disposal began: such an instance is retiring or gone. */
+const chatInstanceDisposals = new WeakMap<ChatPluginInstance, Promise<void>>();
+const chatInstanceKey = (name: string, ref: ChatRef) => JSON.stringify([name, ref.chaId, ref.chatId]);
+
+/** The plugin's chat instance for `chatRef`: none before a start, and none once its disposal began. */
+export function getChatInstance(name: string, chatRef: ChatRef): ChatPluginInstance | undefined {
+    const instance = chatPluginInstances.get(chatInstanceKey(name, chatRef));
+    return instance && !chatInstanceDisposals.has(instance) ? instance : undefined;
+}
+
+/**
+ * Starts `main`'s chat instance for `chatRef`, or returns the one it has, whose start may still be
+ * in flight (`start`). The instance is in the table before its guest runs and before anything
+ * yields. Its sandbox stays hidden and allows no modals; the developer prelude is chosen as for a
+ * main instance. Whether the chat exists is not checked here: the instance's first call that needs
+ * its chat does that.
+ *
+ * Nothing else follows the instance: `pluginsStarted` and boot wait for main instances only, its
+ * sandbox's activity is not reported (`onPluginActivity`), and `pluginWorkIdle` and `pluginBusy` ask
+ * main sandboxes only; a hook of it that runs still counts as host hook work under the plugin's
+ * name. Unloading its main instance leaves it running: the caller disposes it
+ * (`disposeChatInstance`).
+ *
+ * Throws when `main` is not the loaded instance of its name.
+ */
+export function startChatInstance(main: V3PluginInstance, chatRef: ChatRef): ChatPluginInstance {
+    if (!v3PluginInstances.includes(main)) {
+        throw new Error(`Plugin ${main.name} is not loaded`);
+    }
+    const key = chatInstanceKey(main.name, chatRef);
+    const existing = chatPluginInstances.get(key);
+    if (existing) {
+        if (existing.main === main && !chatInstanceDisposals.has(existing)) return existing;
+        // Retiring, or left by an earlier load of the plugin: replaced. Its disposal keeps the new row.
+        void disposeChatInstance(existing);
+    }
+
+    const iframe = document.createElement("iframe");
+    iframe.style.display = "none";
+    document.body.appendChild(iframe);
+    const identity: PluginIdentity = { name: main.name, script: main.script };
+    const record = createPluginInstanceRecord(createPluginHookSets());
+    const target = captureFixedTarget(chatRef);
+    const host = new SandboxHost(
+        makeRisuaiAPIV3(iframe, main.plugin, identity, record, {
+            kind: "chat",
+            target,
+            // After the refused call returned: tearing down inside it would run unload callbacks in its stack.
+            targetGone: () => queueMicrotask(() => void disposeChatInstance(instance)),
+        }),
+    );
+    let settleStart!: (startup: GuestStartup | Promise<GuestStartup>) => void;
+    const start = new Promise<GuestStartup>((resolve) => (settleStart = resolve));
+    const instance: ChatPluginInstance = {
+        chatRef: target.chatRef,
+        owner: target.owner,
+        record,
+        host,
+        iframe,
+        main,
+        start,
+    };
+    chatPluginInstances.set(key, instance);
+    try {
+        host.run(iframe, identity.script, {
+            ...(settings.ui.enableDevTools ? { guestPrelude: databaseAccessRecorderScript(identity.name) } : {}),
+            modals: false,
+        });
+        settleStart(host.startup);
+    } catch (error) {
+        console.error(`[RisuAI Plugin: ${identity.name}] Could not start a chat instance:`, error);
+        settleStart("failed");
+        void disposeChatInstance(instance);
+    }
+    void start.then((startup) => {
+        if (startup === "failed" || startup === "stopped") return disposeChatInstance(instance);
+    });
+    return instance;
+}
+
+/**
+ * Ends one chat instance, once: a later call returns the same disposal. Before returning it marks
+ * the instance as retiring and calls its unload callbacks, the first of which fences its later
+ * registrations. After their bounded wait (`runInstanceUnloadCallbacks`) it empties the instance's
+ * hook sets, terminates its sandbox, removes its iframe, and removes its table row unless another
+ * instance took the row meanwhile. The plugin's permission answers, its pending consent and its
+ * main instance are left as they are. The returned promise never rejects.
+ */
+export function disposeChatInstance(instance: ChatPluginInstance): Promise<void> {
+    const begun = chatInstanceDisposals.get(instance);
+    if (begun) return begun;
+    let disposed!: () => void;
+    const disposal = new Promise<void>((resolve) => (disposed = resolve));
+    // Recorded first: an unload callback that comes back here joins this disposal.
+    chatInstanceDisposals.set(instance, disposal);
+    const { record, host, iframe, main } = instance;
+    let cleanup: Promise<unknown> = Promise.resolve();
+    try {
+        cleanup = runInstanceUnloadCallbacks(record);
+    } catch (error) {
+        console.error(`[RisuAI Plugin: ${main.name}] Error unloading a chat instance:`, error);
+    }
+    void cleanup.then(() => {
+        try {
+            for (const hooks of Object.values(record.hooks)) hooks.clear();
+            try {
+                host.terminate();
+            } catch (error) {
+                console.error(`[RisuAI Plugin: ${main.name}] Error terminating a chat instance:`, error);
+            }
+            if (iframe.isConnected) iframe.remove();
+            const key = chatInstanceKey(main.name, instance.chatRef);
+            if (chatPluginInstances.get(key) === instance) chatPluginInstances.delete(key);
+        } finally {
+            disposed();
+        }
+    });
+    return disposal;
+}
 
 /**
  * Replaces a snapshot of the loaded instances, waiting for unload cleanup and termination first.
@@ -4175,6 +4461,7 @@ export async function executePluginV3(plugin: RisuPlugin) {
     }
     v3PluginInstances.push({
         ...identity,
+        plugin,
         host,
         record,
     });

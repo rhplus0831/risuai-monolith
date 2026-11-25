@@ -39,6 +39,7 @@ const { db, captured, grants, standing, times, resets, recorded, confirm, checkl
 
 vi.mock("./factory", () => ({
     SandboxHost: class {
+        startup = Promise.resolve("ready");
         constructor(apiFactory: CapturedApi) {
             captured.api = apiFactory;
         }
@@ -47,6 +48,7 @@ vi.mock("./factory", () => ({
             return Promise.resolve();
         }
         dispose() {}
+        terminate() {}
     },
 }));
 vi.mock("src/ts/storage/database.svelte", () => ({
@@ -85,9 +87,18 @@ vi.mock("./permissionStore", async () =>
 );
 vi.mock("src/ts/process/files/inlays", () => ({ getInlayAsset: vi.fn(async () => ({ name: "inlay" })) }));
 
-import { executePluginV3, getV3PluginInstance, loadV3Plugins, reviewPluginPermissions } from "./v3.svelte";
+import {
+    disposeChatInstance,
+    executePluginV3,
+    getV3PluginInstance,
+    loadV3Plugins,
+    reviewPluginPermissions,
+    startChatInstance,
+    type ChatPluginInstance,
+} from "./v3.svelte";
 import { chatPanelStore } from "src/ts/stores.svelte";
 import { StalePermissionListError } from "./permissionStore";
+import { alertError, alertNormal } from "src/ts/alert";
 import { language } from "src/lang";
 import { endJobChannel, handleChannelEvent } from "src/ts/network/jobChannel";
 import { requestChatData } from "src/ts/process/request/request";
@@ -198,6 +209,102 @@ describe("grants", () => {
         expect(await api.requestPluginPermission("sendChat")).toBe(true);
         expect(await api.requestPluginPermission("sendChat")).toBe(true);
         expect(confirm).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("chat instance permissions and dialogs", () => {
+    let main: CapturedApi;
+    let chat: CapturedApi;
+    let instance: ChatPluginInstance;
+
+    beforeEach(async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        const { api, plugin } = await makeApi("chat-script");
+        main = api;
+        const ref = { chaId: "c", chatId: "chat" };
+        installFlatDatabaseWithChats({
+            characters: [{ chaId: ref.chaId, type: "character", name: "C", chats: [{ id: ref.chatId, message: [] }] }],
+            plugins: [plugin],
+            theme: "before",
+        });
+        instance = startChatInstance(getV3PluginInstance(plugin.name)!, ref);
+        chat = captured.api!;
+        onTestFinished(async () => {
+            await disposeChatInstance(instance);
+            await loadV3Plugins([]);
+            vi.useRealTimers();
+        });
+    });
+
+    it("keeps the container hidden, withholds a granted root document and declines confirmation", async () => {
+        expect(await chat.getRootDocument()).toBeNull();
+        grants.add("h(chat-script)_mainDom");
+        expect(await main.getRootDocument()).not.toBeNull();
+        expect(await chat.getRootDocument()).toBeNull();
+        chat.showContainer();
+        expect(instance.iframe.style.display).toBe("none");
+        vi.mocked(alertNormal).mockClear();
+        vi.mocked(alertError).mockClear();
+        chat.alert("notice");
+        chat.alertError("error");
+        expect(alertNormal).not.toHaveBeenCalled();
+        expect(alertError).not.toHaveBeenCalled();
+        expect(await chat.alertConfirm("Continue?")).toBe(false);
+        expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it("denies an ungranted permission without caching it or joining the main prompt", async () => {
+        expect(await chat.requestPluginPermission("fetchLogs")).toBe(false);
+        expect(await chat.registerBodyIntercepter(() => {})).toBeNull();
+        expect(confirm).not.toHaveBeenCalled();
+        let answer!: (value: boolean) => void;
+        confirm.mockReturnValueOnce(new Promise<boolean>((resolve) => (answer = resolve)));
+        const mainAnswer = vi.fn();
+        const pending = [main.requestPluginPermission("fetchLogs").then(mainAnswer)];
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(confirm).toHaveBeenCalledTimes(1);
+            const chatAnswer = vi.fn();
+            void chat.requestPluginPermission("fetchLogs").then(chatAnswer);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(chatAnswer).toHaveBeenCalledExactlyOnceWith(false);
+            // Another main call still joins the original prompt.
+            pending.push(main.requestPluginPermission("fetchLogs").then(mainAnswer));
+            await vi.advanceTimersByTimeAsync(0);
+            expect(confirm).toHaveBeenCalledTimes(1);
+            expect(mainAnswer).not.toHaveBeenCalled();
+            expect(recorded).not.toHaveBeenCalled();
+        } finally {
+            answer(true);
+            await Promise.all(pending);
+        }
+        expect(mainAnswer.mock.calls).toEqual([[true], [true]]);
+        expect(await main.requestPluginPermission("fetchLogs")).toBe(true);
+        expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it("honors a grant due for reconfirmation until the main instance denies it", async () => {
+        grants.add("h(chat-script)_inlay");
+        times.set(`${instance.main.name}_inlay_lastGrantTime`, Date.now() - 4 * 24 * 60 * 60 * 1000);
+        expect(await chat.readInlay("x")).toEqual({ name: "inlay" });
+        expect(confirm).not.toHaveBeenCalled();
+        expect(recorded).not.toHaveBeenCalled();
+
+        confirm.mockResolvedValue(false);
+        expect(await main.readInlay("x")).toBeNull();
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(await chat.requestPluginPermission("inlay")).toBe(false);
+        expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it("declines both installation paths silently and applies the other database keys", async () => {
+        grants.add("h(chat-script)_dbWrite");
+        const candidate = { name: "new-plugin", script: "new script", version: "3.0" };
+        expect(await chat.installPlugin([candidate])).toEqual([]);
+        await chat.setDatabase({ plugins: [candidate], theme: "after" });
+        expect(settings.plugins.map(({ name }) => name)).toEqual([instance.main.name]);
+        expect(settings.ui.theme).toBe("after");
+        expect(confirm).not.toHaveBeenCalled();
     });
 });
 

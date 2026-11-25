@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { SandboxHost } from "./factory";
+import {
+    disposeChatInstance,
+    executePluginV3,
+    getV3PluginInstance,
+    loadV3Plugins,
+    startChatInstance,
+} from "./v3.svelte";
+
+vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
 // `SandboxHost.startup` (safe boot, `plugin-sandbox.md`): how the guest's start ended. `ready` on
 // `SCRIPT_SETTLED`, `failed` on `SCRIPT_SETTLED` with `failed: true` (the script threw or never ran),
@@ -87,4 +97,30 @@ describe("SandboxHost.startup", () => {
         headers.resolve("answer");
         await vi.waitFor(() => expect(posted.at(-1)).toMatchObject({ type: "RESPONSE", reqId: "fetch" }));
     });
+});
+
+it("allows modals only in the main instance's sandbox", async () => {
+    const name = "sandbox-modals";
+    const ref = { chaId: "c", chatId: "chat" };
+    installFlatDatabaseWithChats({
+        characters: [{ chaId: ref.chaId, name: "C", type: "character", chats: [{ id: ref.chatId, message: [] }] }],
+    });
+    await executePluginV3({
+        name,
+        script: "",
+        version: "3.0",
+        arguments: {},
+        realArg: {},
+        argMeta: {},
+        customLink: [],
+    });
+    const mainFrame = document.body.querySelector("iframe")!;
+    const chat = startChatInstance(getV3PluginInstance(name)!, ref);
+    try {
+        expect([...mainFrame.sandbox].sort()).toEqual(["allow-downloads", "allow-modals", "allow-scripts"]);
+        expect([...chat.iframe.sandbox].sort()).toEqual(["allow-downloads", "allow-scripts"]);
+    } finally {
+        await disposeChatInstance(chat);
+        await loadV3Plugins([]);
+    }
 });

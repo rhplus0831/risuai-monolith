@@ -57,6 +57,7 @@ const { captured, alerts, grants, sends, sendResults, transforms } = vi.hoisted(
 
 vi.mock("./factory", () => ({
     SandboxHost: class {
+        startup = Promise.resolve("ready");
         constructor(apiFactory: CapturedApi) {
             captured.apis.push(apiFactory);
         }
@@ -211,7 +212,16 @@ import { getModuleLorebooks } from "src/ts/process/modules";
 import { risuChatParser, risuChatParserScoped } from "src/ts/parser/parser.svelte";
 import { clearPluginHooks, pluginHooks } from "../pluginHooks";
 import { capturePluginContext, invokeHook, PluginTargetGoneError, type PluginCallContext } from "./pluginContext";
-import { executePluginV3, getV3PluginInstance, loadV3Plugins } from "./v3.svelte";
+import {
+    disposeChatInstance,
+    executePluginV3,
+    getChatInstance,
+    getV3PluginInstance,
+    loadV3Plugins,
+    startChatInstance,
+    type ChatPluginInstance,
+    type V3PluginInstance,
+} from "./v3.svelte";
 
 // `getModelInfo` clones an unknown built-in model (`undefined`) before it looks the plugin model up;
 // the JSON stand-in of `vitest.setup.ts` cannot clone `undefined`, as `structuredClone` can.
@@ -241,7 +251,7 @@ const chat = (id: string, fields: Record<string, unknown> = {}) => ({
     name: id.toUpperCase(),
     note: "",
     localLore: [],
-    message: [{ role: "char", data: `hello from ${id}`, chatId: `m-${id}` }],
+    message: [{ role: "char" as const, data: `hello from ${id}`, chatId: `m-${id}` }],
     ...fields,
 });
 
@@ -358,10 +368,10 @@ function heldPrompts(expected: number) {
 }
 
 /** Registers `fn` as a `chatOutput` listener of `api` and returns the wrapper the runner would call. */
-async function listenerOf(api: CapturedApi, fn: Function) {
-    const before = new Set(pluginHooks.chatOutput);
+async function listenerOf(api: CapturedApi, fn: Function, listeners = pluginHooks.chatOutput) {
+    const before = new Set(listeners);
     await api.addRisuChatListener("output", fn);
-    const added = [...pluginHooks.chatOutput].filter((entry) => !before.has(entry));
+    const added = [...listeners].filter((entry) => !before.has(entry));
     expect(added).toHaveLength(1);
     return added[0];
 }
@@ -677,6 +687,152 @@ describe("attribution", () => {
         invokeHook(() => undefined, capturePluginContext(refB1));
         expect(await invokeHook(listener, undefined, listenerArg)).toEqual([0, 0]);
     });
+});
+
+describe("a chat instance's target", () => {
+    let main: V3PluginInstance;
+    let mainApi: CapturedApi;
+    const instances: ChatPluginInstance[] = [];
+
+    beforeEach(async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        const name = `fixed-target-${++counter}`;
+        mainApi = await makeApi(name);
+        main = getV3PluginInstance(name)!;
+    });
+
+    function start(ref: chatStore.ChatRef) {
+        const instance = startChatInstance(main, ref);
+        instances.push(instance);
+        return { instance, api: captured.apis.at(-1)! };
+    }
+
+    afterEach(async () => {
+        await Promise.all(instances.splice(0).map(disposeChatInstance));
+        await loadV3Plugins([]);
+        vi.useRealTimers();
+    });
+
+    it("keeps its chat after a hook settles and when the hook's timer fires", async () => {
+        const { instance, api } = start(refB1);
+        const timerRead = vi.fn();
+        const listener = await listenerOf(
+            api,
+            () => {
+                setTimeout(() => timerRead(where(api)), 10);
+            },
+            instance.record.hooks.chatOutput,
+        );
+        await invokeHook(listener, capturePluginContext(refB1), listenerArg);
+
+        expect(where(mainApi)).toEqual([0, 0]);
+        expect(where(api)).toEqual([1, 1]);
+        const character = await api.getCharacter();
+        expect([character.chaId, character.chats[character.chatPage].id]).toEqual(["b", "b1"]);
+        const legacy = await api.getChar();
+        expect([legacy.chaId, legacy.chats[legacy.chatPage].id]).toEqual(["b", "b1"]);
+        await api.setChar({ ...legacy, desc: "legacy write" });
+        expect(characterOf("b").desc).toBe("legacy write");
+        await api.setCharacter({ ...character, desc: "from b1" });
+        expect(characterOf("b").desc).toBe("from b1");
+        expect(characterOf("a").desc).toBe("alpha");
+
+        await vi.advanceTimersByTimeAsync(10);
+        expect(timerRead).toHaveBeenCalledExactlyOnceWith([1, 1]);
+    });
+
+    it("keeps overlapping hooks of two chat instances on their own chats", async () => {
+        const first = start(refA1);
+        const refB2 = { chaId: "b", chatId: "b2" };
+        const second = start(refB2);
+        const gate = deferred<void>();
+        function heldListener({ instance, api }: typeof first) {
+            return listenerOf(
+                api,
+                async () => {
+                    await gate.promise;
+                    return where(api);
+                },
+                instance.record.hooks.chatOutput,
+            );
+        }
+        const [firstListener, secondListener] = await Promise.all([heldListener(first), heldListener(second)]);
+        const firstCall = invokeHook(firstListener, capturePluginContext(refA1), listenerArg);
+        const secondCall = invokeHook(secondListener, capturePluginContext(refB2), listenerArg);
+        gate.resolve();
+        expect(await Promise.all([firstCall, secondCall])).toEqual([
+            [0, 1],
+            [1, 2],
+        ]);
+        expect(where(mainApi)).toEqual([0, 0]);
+    });
+
+    it("uses its bound chat for lore, parsing, model calls and sends between hooks", async () => {
+        bind(refB1, "q");
+        chatStore.setChatMeta(refB1, { localLore: [{ comment: "b1 lore" }] });
+        const { api } = start(refB1);
+        expect(await api.getCurrentLorebookEntries()).toEqual([{ comment: "b1 lore" }]);
+        await api.parseRisuChat("message");
+        expect(risuChatParserScoped).toHaveBeenLastCalledWith(
+            "message",
+            expect.objectContaining({ chatRef: refB1, chara: expect.objectContaining({ chaId: "b" }) }),
+            { presetId: "a", modelPresetId: "a", personaId: "q" },
+        );
+        vi.mocked(requestChatDataMain).mockResolvedValueOnce({ type: "success", result: "reply" });
+        await api.runLLMModel({ mode: "model", messages: [{ role: "user", content: "hello" }] });
+        expect(vi.mocked(requestChatDataMain).mock.calls[0][0]).toMatchObject({
+            chatRef: refB1,
+            pluginContext: { chatRef: refB1 },
+        });
+        expect(await api.sendChat("sent from b1")).toBe(true);
+        expect(sends[0].arg.target).toEqual(refB1);
+        expect(texts(refB1)).toEqual(["hello from b1", "sent from b1"]);
+        expect(texts({ chaId: "a", chatId: "a0" })).toEqual(["hello from a0"]);
+    });
+
+    it("reads the rebound preset on the next call and writes back to it", async () => {
+        bind(refB1, "q");
+        const { api, instance } = start(refB1);
+        const context = capturePluginContext(refB1);
+        const listener = await listenerOf(
+            api,
+            () => api.getDatabase(["temperature"]),
+            instance.record.hooks.chatOutput,
+        );
+        expect(await api.getDatabase(["temperature"])).toEqual({ temperature: 10 });
+        chatBindingPatch(refB1, { promptPresetId: "b" });
+        expect(await invokeHook(listener, context, listenerArg)).toEqual({ temperature: 10 });
+        expect(await api.getDatabase(["temperature"])).toEqual({ temperature: 20 });
+        await api.setDatabaseLite({ temperature: 33 });
+        expect(preset("b").temperature).toBe(33);
+        await api.setDatabase({ temperature: 45 });
+        expect(preset("b").temperature).toBe(45);
+        expect(activePreset.temperature).toBe(10);
+    });
+
+    it.each(["deleted", "replaced under the same ids"])(
+        "refuses calls and disposes the instance when its chat is %s",
+        async (change) => {
+            const { api, instance } = start(refB1);
+            expect(getChatInstance(main.name, refB1)).toBe(instance);
+            if (change === "deleted") {
+                chatStore.acceptRemoteChat({ characterId: "b", id: "b1", revision: null, data: null });
+            } else {
+                chatStore.installCharacterChats(
+                    "b",
+                    ["b0", "b1", "b2"].map((id) => chat(id)),
+                    {},
+                );
+                expect(chatStore.findChat(refB1)?.id).toBe("b1");
+            }
+
+            await expect(api.getCharacter()).rejects.toBeInstanceOf(PluginTargetGoneError);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(instance.iframe.isConnected).toBe(false);
+            expect(getChatInstance(main.name, refB1)).toBeUndefined();
+            expect(where(mainApi)).toEqual([0, 0]);
+        },
+    );
 });
 
 describe("settings inside a hook", () => {

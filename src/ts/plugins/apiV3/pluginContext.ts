@@ -6,6 +6,8 @@ import { chatOwnerToken, type ChatRef } from "../../storage/chatStore.svelte";
  * Hook targeting across the iframe RPC boundary. Runners hand context over synchronously through
  * `invokeHook`; `src/ts/plugins/apiV3/v3.svelte.ts` owns a separate stack for each loaded API instance.
  * Host functions capture that instance's context before awaiting; unrelated instances never inherit it.
+ * An instance bound to one chat (`FixedPluginTarget`) has a target with no hook in flight too:
+ * `fixedTargetContext` builds the context of such a call, which never goes on a stack.
  */
 
 /**
@@ -68,17 +70,50 @@ export function capturePluginContext(chatRef: ChatRef | null | undefined): Plugi
     if (!chatRef) {
         return undefined;
     }
-    return untrack(() => {
-        // The list entry: the binding holds also while the chat is not loaded.
-        const { presetId, modelPresetId, personaId } = chatDisplayIds(chatRef);
-        return {
-            chatRef: { chaId: chatRef.chaId, chatId: chatRef.chatId },
-            presetId,
-            modelPresetId,
-            personaId,
-            owner: chatOwnerToken(chatRef.chaId),
-        };
-    });
+    return untrack(() => bindingContext(chatRef, chatOwnerToken(chatRef.chaId)));
+}
+
+/** Untracked by the callers. The list entry: the binding holds also while the chat is not loaded. */
+function bindingContext(chatRef: ChatRef, owner: string): PluginCallContext {
+    const { presetId, modelPresetId, personaId } = chatDisplayIds(chatRef);
+    return {
+        chatRef: { chaId: chatRef.chaId, chatId: chatRef.chatId },
+        presetId,
+        modelPresetId,
+        personaId,
+        owner,
+    };
+}
+
+/**
+ * The one chat an API instance acts on for its whole life, and that chat's owner lifetime
+ * (`chatOwnerToken`) when the instance was created. With no hook in flight, the instance's
+ * selection-dependent host functions act on this chat instead of the tab's selection, and refuse
+ * once it is no longer a member under that lifetime.
+ */
+export interface FixedPluginTarget {
+    readonly chatRef: ChatRef;
+    readonly owner: string;
+}
+
+/** The fixed target for `chatRef`, under its owner lifetime as it is now. */
+export function captureFixedTarget(chatRef: ChatRef): FixedPluginTarget {
+    return {
+        chatRef: { chaId: chatRef.chaId, chatId: chatRef.chatId },
+        owner: untrack(() => chatOwnerToken(chatRef.chaId)),
+    };
+}
+
+/**
+ * The context of one host call a chat-bound instance makes with no hook in flight: the chat's
+ * binding as it is at this call (read as `capturePluginContext` reads it, so a preset bound since
+ * the last call is used), under the owner lifetime the instance was created with, so every later
+ * check of the call refuses a chat replaced under the same ids. It names no `channelCall`: only a
+ * hook run as a job callback has a parent. The caller checks the chat's membership first; this does
+ * not.
+ */
+export function fixedTargetContext(target: FixedPluginTarget): PluginCallContext {
+    return untrack(() => bindingContext(target.chatRef, target.owner));
 }
 
 let handoff: PluginCallContext | undefined;
@@ -127,7 +162,10 @@ export function enterContext(owner: object, context: PluginCallContext): () => v
     };
 }
 
-/** The context of `owner`'s innermost hook in flight, or none (the tab's selection applies). */
+/**
+ * The context of `owner`'s innermost hook in flight, or none: the instance's fixed target applies
+ * then (`fixedTargetContext`), else the tab's selection.
+ */
 export function currentContext(owner: object): PluginCallContext | undefined {
     const stack = stacks.get(owner);
     return stack?.[stack.length - 1]?.context;

@@ -1,6 +1,7 @@
 /**
  * Iframe-only plugin execution and bidirectional RPC. `SandboxHost.run` installs the sandbox, CSP,
  * and `GUEST_BRIDGE_SCRIPT`; calls, callbacks, abort signals, and stream credit/cancel cross this bridge.
+ * The sandbox allows scripts, downloads and, unless the caller of `run` turns them off, modals.
  * Host callback arguments use the same value conversion as call results.
  * Finalized guest proxies release refs in microtask batches; IDs are monotonic per host and released
  * refs passed back are refused.
@@ -1041,8 +1042,16 @@ export class SandboxHost {
         this.activeStreamCleanups.clear();
     }
 
-    /** The optional guest prelude runs after bridge initialization, before the plugin's code. */
-    public run(container: HTMLElement | HTMLIFrameElement, userCode: string, options?: { guestPrelude?: string }) {
+    /**
+     * The optional guest prelude runs after bridge initialization, before the plugin's code.
+     * `modals: false` leaves `allow-modals` out of the sandbox: the guest's native `alert`, `confirm`,
+     * `prompt` and `print` then open nothing.
+     */
+    public run(
+        container: HTMLElement | HTMLIFrameElement,
+        userCode: string,
+        options?: { guestPrelude?: string; modals?: boolean },
+    ) {
         if (container instanceof HTMLIFrameElement) {
             this.iframe = container;
         } else {
@@ -1058,7 +1067,7 @@ export class SandboxHost {
         this.iframe.setAttribute("allowTransparency", "true");
 
         this.iframe.sandbox.add("allow-scripts");
-        this.iframe.sandbox.add("allow-modals");
+        if (options?.modals !== false) this.iframe.sandbox.add("allow-modals");
         this.iframe.sandbox.add("allow-downloads");
 
         this.iframe.setAttribute("csp", this.csp);
