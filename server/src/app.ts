@@ -37,6 +37,7 @@ import {
 import { createSnapshotManager, MaintenanceError } from "./data/snapshots.ts";
 import { clampRequestHistoryLimit, createRequestHistory, REQUEST_HISTORY_MAX_BYTES } from "./data/requestHistory.ts";
 import { createGenerationReceipts } from "./data/generationReceipts.ts";
+import { createTokenCountCache } from "./data/tokenCountCache.ts";
 import { createVectorCache } from "./data/vectorCache.ts";
 import { createDiagnosticsJournal, DIAGNOSTICS_MAX_BYTES } from "./diagnostics/journal.ts";
 import { createRequestShares } from "./diagnostics/share.ts";
@@ -464,8 +465,11 @@ export function createServerContext(options: {
         ownerSilentMs: options.generationOwnerSilentMs,
     });
     // The request layer and token routes share one counter. Local tokenizers load and run in a worker on first use.
+    // Its local counts persist in a cache file of their own (in no snapshot or archive, kept across a restore or an
+    // import: a count depends only on its text and tokenizer).
     const tokenizers = createWorkerTokenizers({ rootDir: options.rootDir });
-    const tokenCounter = createTokenCounter({ tokenizers });
+    const tokenCountCache = createTokenCountCache({ file: path.join(savePath, "data", "tokenCounts.sqlite") });
+    const tokenCounter = createTokenCounter({ tokenizers, countCache: tokenCountCache });
     // Memory on the server: the embedding vectors are a cache in a file of their own (in no snapshot
     // or archive; `save/data/`, `save/models/`, and `save/cache/` are not storage namespaces), and the local models
     // run in a child process that starts with the first task.
@@ -1323,6 +1327,7 @@ export function createServerContext(options: {
                 .then(() => transformers.dispose())
                 .then(() => mcpRegistry.dispose())
                 .then(() => vectorCache.close())
+                .then(() => tokenCountCache.close())
                 .then(() => requestHistory.close())
                 .then(() => generationReceipts.close())
                 .then(() => assetLifecycle.close())

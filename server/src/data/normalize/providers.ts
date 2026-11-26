@@ -30,7 +30,7 @@ const spec: SectionSpec<"providers"> = {
     autoContinueChat: ["boolean", false],
     autoContinueMinTokens: ["number", 0],
     removeIncompleteResponse: ["boolean"],
-    useTokenizerCaching: ["boolean"],
+    useTokenizerCaching: ["boolean", true],
     OAIPrediction: ["string", ""],
     vertexRegion: ["string", "global"],
     googleClaudeTokenizing: ["boolean"],

@@ -23,9 +23,13 @@
   (`server/src/prompt/tokenizers/worker.ts`, each owning a `createTokenizers` set); an encode answers a `Uint32Array`.
   `encode` and `count` of the `Tokenizers` type take an optional signal.
 - `server/src/prompt/tokens.ts` `createTokenCounter`, `isTokenizerTextRefusal`, `GOOGLE_COUNT_MAX_CONCURRENT`: the
-  server counter; the routes are `server/src/routes/tokens.ts`. `countLocal` is the same choice without either cache and
+  server counter; the routes are `server/src/routes/tokens.ts`. `countLocal` is the same choice without any cache and
   without Google's endpoint (a `googleCloud` choice counts with `gemmaSentencePiece`); the streamed reply's output meter
   uses it.
+- `server/src/data/tokenCountCache.ts` `createTokenCountCache`: the persistent count cache
+  (`save/data/tokenCounts.sqlite`) behind `count`. `server/src/prompt/tokenizers/countVersions.ts`
+  `TOKENIZER_COUNT_VERSIONS`, `tokenizerCountIdentity`: each family's count version, part of its key (`tokens.ts`
+  `tokenCountKey`).
 - `shared/prompt/chatTokens.ts` `ChatTokenCounter`, `ChatTokenHost`, and `shared/prompt/imageTokens.ts` `imageTokens`: a
   prompt's token arithmetic, the same on both runtimes.
 - `shared/contextReport.ts`: `assemblePrompt` records its existing counts, with `toolSchemas` and `interceptions`
@@ -57,6 +61,11 @@
   that request's fallback (with no signal it calls the set with two arguments); `countLocal` passes none, and the encode
   route passes its request's signal. The counter checks the signal on entry (a cache hit included) and again after the
   set answers, so nothing aborted reaches its cache. The in-thread set only checks the signal before it encodes.
+- `count` of a local family reads the in-memory id cache (with `useTokenizerCaching`), then the persistent count cache,
+  then counts: with the setting on through `encode`, which fills the id cache, otherwise through the set's `count`. It
+  stores the count whatever the setting says, keyed by the family's count identity and the text (`tokenCountKey`), so
+  two models of one family share counts.
+- A Google count, a refusal, an aborted count, `encode` and `countLocal` store nothing in the persistent cache.
 - In the worker set, a call whose signal aborts rejects with the signal's reason at once: a queued call is removed, a
   running long call terminates the long worker and its queue goes on in a new one, and a running ordinary call is left
   to finish, its answer dropped, so the ordinary worker is never terminated for a caller.
@@ -67,6 +76,9 @@
 
 ## State
 
+- `save/data/tokenCounts.sqlite`: one row per counted text and family (a hash and the count, no text), bounded to
+  `TOKEN_COUNT_CACHE_MAX_ROWS` (1,000,000) by evicting the rows used longest ago. It is a cache: in no snapshot or
+  archive, kept across a restore or an import, and a file that fails is a miss. Deleting it is safe.
 - Encoders stay loaded in the server context's ordinary tokenizer worker until that worker exits or the set is disposed,
   and in the long worker until it ends when idle. See
   [tokenizer selection and server counting](#tokenizer-selection-and-server-counting).
@@ -93,7 +105,8 @@
   1. Append to `LLMTokenizer` (`shared/llm.ts`), add the `TokenizerFamily` and its `selectTokenizer` case
      (`shared/tokenizerChoice.ts`), and for a name a user can pick, `byName` and `playgroundFamily` there and
      `tokenizerList` (`src/ts/tokenizer.ts`). Add the `CustomModelsSettings` option.
-  2. Put the payload under `server/assets/token/` and add a `LOADERS` row (`json` or `sentencePiece`).
+  2. Put the payload under `server/assets/token/` and add a `LOADERS` row (`json` or `sentencePiece`), and its
+     `TOKENIZER_COUNT_VERSIONS` number (`countVersions.ts`) with a pin in `tokenCountVersions.test.ts`.
   3. Text refusal: only the tiktoken families refuse text with a special token. If a new encoder refuses, it must throw
      the message `isTokenizerTextRefusal` matches (`server/src/prompt/tokens.ts`), so the count route answers that text
      `null`; any other throw fails the whole batch.
@@ -109,8 +122,13 @@
 - `tokenWorker.test.ts`: the worker set's queue, a worker's end, dispose, the `ref` rule, the choice by length, the long
   worker's idle end (fake timers), and abort on each worker against scripted ports; ids, a refusal, a replaced worker,
   and an aborted long count against a real worker (held by the worker's test latch); and that the server context's count
-  reaches the worker. `tokens.test.ts` covers the counter's signal (a cache hit, a late answer, the shared Google
-  fallback); `tokenRoutes.test.ts` covers an encode whose client disconnects.
+  reaches the worker and a repeat is answered from its persistent count cache. `tokens.test.ts` covers the counter's
+  signal (a cache hit, a late answer, the shared Google fallback); `tokenRoutes.test.ts` covers an encode whose client
+  disconnects.
+- `tokenCountCache.test.ts`: the persistent cache's file (reopen, hashes only, the row bound and startup trim, the touch
+  after an hour, a file that cannot be opened) and the counter's use of it (stored with the setting off, shared within a
+  family, nothing stored for Google, a refusal, an abort, or `countLocal`). `tokenCountVersions.test.ts` pins each
+  family's fixture ids and tiktoken's split counts at its count version: a failure means bump that family's number.
 - Token fixtures: `server/src/tests/tokenFixtures.ts` loads the frozen ids in `fixtures/tokens/browser-ids.json` for the
   tokenizer tests ([test fixtures](test-harness.md#fixtures)).
 - Not tested: aborting the last caller while `server/src/prompt/tokens.ts` `scheduleGoogleCount` waits for a limiter
@@ -133,6 +151,8 @@
   tokens more per cut. Text with a code point whose Unicode category differs between Node and the package, non-ASCII
   text on an unmeasured Unicode version, and a pattern JavaScript cannot compile keep the package path. The other
   families are not bounded. Decision: owner, 2026-11-15.
+- The split follows Node's Unicode tables, so the persistent count cache keys the tiktoken families by
+  `process.versions.unicode` too, and a change to the split bumps their count versions.
 - The length limit is not a bound on time, and no local count has a deadline or a length limit of its own (the count
   route keeps its 2 MiB body and 512 texts): a long text costs its own caller the time it takes, one long text is
   counted at a time, and an ordinary count waits behind the texts under the limit before it, whatever those take. At the
@@ -149,6 +169,9 @@
 
 ### Gotchas
 
+- Stored counts follow `TOKENIZER_COUNT_VERSIONS`, not the code: a change to a family's counts that its pins in
+  `tokenCountVersions.test.ts` do not catch keeps serving the old counts from `save/data/tokenCounts.sqlite` until its
+  number is bumped (or the file is deleted).
 - The server's local families load and encode in its tokenizer workers, one call at a time per worker, so a count holds
   the counts behind it in the same worker, not the server. Inside a worker the web-tokenizer module loader is shared and
   serialized; an in-thread `createTokenizers` set elsewhere loads its own families, and its disposal does not guarantee

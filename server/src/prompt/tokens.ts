@@ -1,14 +1,18 @@
 import { LRUMap } from "mnemonist";
 import type { LLMTokenizer } from "../../../shared/llm.ts";
 import { selectTokenizer, tokenizerIdentityKey, type TabTokenScope } from "../../../shared/tokenizerChoice.ts";
-import type { Tokenizers } from "./tokenizers/index.ts";
+import type { TokenCountCache } from "../data/tokenCountCache.ts";
+import { tokenizerCountIdentity } from "./tokenizers/countVersions.ts";
+import type { TokenizerFamily, Tokenizers } from "./tokenizers/index.ts";
 
 /**
  * The server's token counter for jobs and tab-supplied scopes (`/api/tokens/count` and LLM requests).
  * The routing is the shared `selectTokenizer`, the families are the server's tokenizers, and with
- * `useTokenizerCaching` the results stay in an LRU of 1,500, keyed by the captured scope including
- * the model's `internalID`. Browser ids are a frozen reference captured from the former client
- * tokenizer (`server/src/tests/fixtures/tokens/browser-ids.json`).
+ * `useTokenizerCaching` the encoded ids stay in an LRU of 1,500, keyed by the captured scope including
+ * the model's `internalID`. A local family's counts also go to the persistent count cache
+ * (`server/src/data/tokenCountCache.ts`, when the counter has one) whatever the setting says, keyed by
+ * `tokenCountKey`; Google counts do not. Browser ids are a frozen reference captured from the former
+ * client tokenizer (`server/src/tests/fixtures/tokens/browser-ids.json`).
  *
  * - A legacy plugin provider's `custom` tokenizer (`tokenizerFunc`) is never called; the text is
  *   counted with `cl100k_base`, including counts requested by the tab.
@@ -16,7 +20,7 @@ import type { Tokenizers } from "./tokenizers/index.ts";
  *   a count rejects after 30 s.
  */
 
-/** The entries of the encode cache and of the Google count cache. */
+/** The entries of the in-memory encode cache and of the Google count cache. */
 export const TOKEN_CACHE_SIZE = 1500;
 /** Deadline for an active Google count, starting when its fetch is sent rather than while queued. */
 export const GOOGLE_COUNT_TIMEOUT_MS = 30_000;
@@ -81,6 +85,14 @@ type PendingGoogleCount = {
 /** Scope-aware asynchronous encoding and counting, with optional caller cancellation. */
 export type TokenCounter = ReturnType<typeof createTokenCounter>;
 
+/**
+ * The persistent count cache's key of `text` in `family`: the family's count identity (its count version, and Node's
+ * Unicode version for tiktoken), not the scope's, so two models of one family share their counts.
+ */
+export function tokenCountKey(family: TokenizerFamily, text: string): string {
+    return JSON.stringify([tokenizerCountIdentity(family), text]);
+}
+
 /** Server scopes never invoke a legacy plugin's tokenizer function. */
 function tokenizerForScope(scope: TokenCountScope) {
     const choice = selectTokenizer({
@@ -100,8 +112,13 @@ function tokenizerForScope(scope: TokenCountScope) {
  * outstanding. A non-200 Google answer counts
  * with `gemmaSentencePiece`.
  */
-export function createTokenCounter(options: { tokenizers: Tokenizers; fetchImpl?: typeof fetch }) {
-    const { tokenizers } = options;
+export function createTokenCounter(options: {
+    tokenizers: Tokenizers;
+    fetchImpl?: typeof fetch;
+    /** The persistent count cache; without one, counts use the in-memory cache only. */
+    countCache?: TokenCountCache;
+}) {
+    const { tokenizers, countCache } = options;
     const fetchImpl = options.fetchImpl ?? fetch;
     const encodeCache = new LRUMap<string, Encoded>(TOKEN_CACHE_SIZE);
     const googleCache = new LRUMap<string, number>(TOKEN_CACHE_SIZE);
@@ -275,10 +292,40 @@ export function createTokenCounter(options: { tokenizers: Tokenizers; fetchImpl?
         return result;
     }
 
+    /**
+     * A local family's count: the in-memory encode cache first (with `useTokenizerCaching`), then the persistent
+     * cache, then the family. A refusal throws and an aborted count is not stored.
+     */
+    async function count(text: string, scope: TokenCountScope, signal?: AbortSignal): Promise<number> {
+        signal?.throwIfAborted();
+        const choice = tokenizerForScope(scope);
+        if (choice.kind !== "family" || !countCache) {
+            return (await encode(text, scope, signal)).length;
+        }
+        if (scope.useTokenizerCaching) {
+            const cached = encodeCache.get(JSON.stringify([text, tokenizerIdentityKey(scope)]));
+            if (cached !== undefined) {
+                return cached.length;
+            }
+        }
+        const key = tokenCountKey(choice.family, text);
+        const stored = countCache.get(key);
+        if (stored !== null) {
+            return stored;
+        }
+        // With the setting on, the ids also fill the in-memory cache as before; without it only the count crosses
+        // from the worker.
+        const result = scope.useTokenizerCaching
+            ? (await encode(text, scope, signal)).length
+            : await (signal ? tokenizers.count(choice.family, text, signal) : tokenizers.count(choice.family, text));
+        signal?.throwIfAborted();
+        countCache.set(key, result);
+        return result;
+    }
+
     return {
         encode,
-        count: async (text: string, scope: TokenCountScope, signal?: AbortSignal): Promise<number> =>
-            (await encode(text, scope, signal)).length,
+        count,
         /** Counts locally without touching either cache or Google's endpoint. */
         countLocal: async (text: string, scope: TokenCountScope): Promise<number> => {
             const choice = tokenizerForScope(scope);

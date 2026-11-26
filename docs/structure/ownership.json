@@ -210,7 +210,7 @@
       "guide": "llm-requests"
     },
     {
-      "match": "server/src/tests/{imageTokens,tokenParity,tokenPlainNode,tokens,tokenWorker}.test.ts",
+      "match": "server/src/tests/{imageTokens,tokenCountCache,tokenCountVersions,tokenParity,tokenPlainNode,tokens,tokenWorker}.test.ts",
       "guide": "tokenizers"
     },
     { "match": "server/src/tests/tokenFixtures.ts", "guide": "tokenizers" },
@@ -376,6 +376,7 @@
     { "match": "server/src/llm/**", "guide": "llm-requests" },
     { "match": "server/src/routes/llm.ts", "guide": "llm-requests" },
     { "match": "server/src/prompt/tokens.ts", "guide": "tokenizers" },
+    { "match": "server/src/data/tokenCountCache.ts", "guide": "tokenizers" },
     { "match": "server/src/prompt/tokenizers/**", "guide": "tokenizers" },
     { "match": "server/assets/token/**", "guide": "tokenizers" },
     { "match": "src/ts/horde/**", "guide": "llm-requests" },

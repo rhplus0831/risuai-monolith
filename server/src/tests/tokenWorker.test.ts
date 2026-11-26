@@ -383,7 +383,7 @@ describe("the tokenizer thread", () => {
     });
 });
 
-it("posts an encode for the first authenticated local count through the server context", async () => {
+it("posts a count for the first authenticated local count through the server context", async () => {
     const posts = vi.spyOn(Worker.prototype, "postMessage");
     onTestFinished(() => {
         posts.mockRestore();
@@ -397,7 +397,7 @@ it("posts an encode for the first authenticated local count through the server c
     const text = materialize(fixture.texts.ascii);
 
     expect(tokenizerCalls()).toEqual([]);
-    const response = await client.json(TOKEN_COUNT_PATH, {
+    const body = {
         scope: {
             aiModel: "gpt-3.5-turbo",
             modelTokenizer: LLMTokenizer.tiktokenCl100kBase,
@@ -408,8 +408,14 @@ it("posts an encode for the first authenticated local count through the server c
             useTokenizerCaching: false,
         },
         texts: [text],
-    });
+    };
+    const response = await client.json(TOKEN_COUNT_PATH, body);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ counts: [2] }); // Frozen cl100k_base count for the ASCII fixture.
-    expect(tokenizerCalls()).toEqual([{ id: expect.any(Number), op: "encode", family: "cl100k_base", text }]);
+    // With caching off only the number crosses from the worker (the persistent count cache misses on a new save).
+    expect(tokenizerCalls()).toEqual([{ id: expect.any(Number), op: "count", family: "cl100k_base", text }]);
+    // The server context's persistent count cache answers the same text again without the worker.
+    const again = await client.json(TOKEN_COUNT_PATH, { scope: body.scope, texts: [text] });
+    expect(await again.json()).toEqual({ counts: [2] });
+    expect(tokenizerCalls()).toHaveLength(1);
 });

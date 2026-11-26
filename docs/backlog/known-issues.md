@@ -29,7 +29,7 @@ Guide: [Server generation: jobs, channels, transforms, LLM and token routes](../
 
 - Every send runs the history's scripts again for every history message: `assemblePrompt` awaits one
   `scripts.process(..., "editprocess")` per entry, a script worker round trip each, and keeps no result between sends.
-  On a long chat this is most of what a send prepares once Tokenizer Caching is on: 772 worker calls, 2.6 of 2.9 s.
+  On a long chat this is most of what a send prepares once its token counts are cached: 772 worker calls, 2.6 of 2.9 s.
   Measured on 2026-11-26 at `9a03c3133` with `util/sendProbe.mjs --tokenizer-caching on` (a preview of a
   384-message, 7.0 MB chat, warm median of four runs).
   [History loop](../../server/src/prompt/assemble.ts#L1816) ·

@@ -232,8 +232,8 @@ Runtime data defaults to `save/`; `RISU_DIAGNOSTICS_DIR` can place diagnostics e
 - `cache/thumbnails/`: the [thumbnail cache](#thumbnail-cache).
 - `data/resources.sqlite` and `backups/`: [the resource store](server-resources.md#state).
 - `data/generation-jobs.sqlite`: [the job receipts](server-generation.md#job-receipts).
-- `data/` also holds the [request history](diagnostics.md), the [vector cache](memory.md), and the
-  [asset ledger](#asset-mark).
+- `data/` also holds the [request history](diagnostics.md), the [vector cache](memory.md), the
+  [token count cache](tokenizers.md#state), and the [asset ledger](#asset-mark).
 
 ### Auth and push files
 

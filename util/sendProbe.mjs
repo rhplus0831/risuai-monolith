@@ -35,7 +35,9 @@
 // (similarity then fails, and the send continues without it, as on the server).
 //
 // `--tokenizer-caching on|off` sets the copy's `useTokenizerCaching` (Settings, Tokenizer Caching) before the
-// server opens it, to compare a send with the token count cache and without it on the same data.
+// server opens it. Since the persistent token count cache (`save/data/tokenCounts.sqlite`, not copied, so the
+// first run counts cold) holds local counts whatever the setting says, it only switches the in-memory id cache:
+// with either value the warm runs read stored counts, and "off" no longer measures uncached counting.
 //
 // The report (`report.md`, `report.json`, `cpu.cpuprofile` in `--out`) holds timings, counts, byte
 // sizes, host names, function names and source paths: no message, lore, memory or setting text. Server
