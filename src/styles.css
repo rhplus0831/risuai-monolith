@@ -693,6 +693,19 @@ annotation {
     align-content: unsafe end;
 }
 
+/* Screenshot selection mode (`DefaultChatScreen.svelte`): a row is one click target, dimmed until selected; the
+   screen writes the selected rows' rule by key. */
+.default-chat-screen.screenshot-selecting .risu-chat {
+    cursor: pointer;
+    user-select: none;
+    opacity: 0.5;
+    transition: opacity 0.15s;
+}
+
+.default-chat-screen.screenshot-selecting .risu-chat > * {
+    pointer-events: none;
+}
+
 /* Near rows stay uncontained so fixed overlays and overflowing highlights keep their viewport. */
 .chat-message-container.far {
     content-visibility: auto;

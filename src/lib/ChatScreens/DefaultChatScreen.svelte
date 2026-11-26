@@ -150,6 +150,12 @@
     import { runMessageJump } from "./messageJump";
     import { prepareScreenshotCapture } from "./screenshotCapture";
     import { composeScreenshot, measureScreenshotRow, planScreenshotPages, untilAborted } from "./screenshotExport";
+    import {
+        screenshotKeyIndex,
+        screenshotRowKey,
+        screenshotSelectionWindow,
+        toggleScreenshotRow,
+    } from "./screenshotSelection";
 
     /**
      * The chat screen inside the layout of `ChatScreen.svelte`: the composers, send/reroll, and the menus. It shows
@@ -240,6 +246,18 @@
     /** The chat scroller (`.default-chat-screen`): jumps look their rows and images up under it. */
     let chatScroller: HTMLElement | undefined = $state();
     let takingScreenshot = $state(false);
+    /**
+     * The screenshot's selection mode (`screenshotSelection.ts`): the menu's Screenshot opens it, a click on a row
+     * toggles it (Shift, or the bar's range toggle, adds the rows from the last clicked row), and the bar captures
+     * the selected rows or every row. Leaving the chat ends it.
+     */
+    let screenshotSelecting = $state(false);
+    let screenshotSelected = $state.raw(new Set<string>());
+    let screenshotRangeMode = $state(false);
+    let screenshotAnchor: string | null = null;
+    const screenshotSelectedCount = $derived(
+        [...screenshotSelected].filter((key) => screenshotKeyIndex(key, messages) !== null).length,
+    );
     // The chat rows' shared stylesheets: one per distinct CSS, after the rows.
     const chatStyles = new ChatStyleRegistry();
     setChatStyleRegistry(chatStyles);
@@ -308,6 +326,24 @@
         chatKey;
         chatShown;
         displayGeneration++;
+    });
+    $effect(() => {
+        chatKey;
+        chatShown;
+        untrack(endScreenshotSelection);
+    });
+    // The selected rows' mark: a rule by key, so a row that remounts or is trimmed and mounted again keeps it.
+    $effect(() => {
+        if (!screenshotSelecting || screenshotSelected.size === 0) return;
+        const selectors = [...screenshotSelected].map((key) =>
+            key.startsWith("#")
+                ? `.screenshot-selecting .risu-chat[data-chat-id=""][data-chat-index="${CSS.escape(key.slice(1))}"]`
+                : `.screenshot-selecting .risu-chat[data-chat-id="${CSS.escape(key)}"]`,
+        );
+        const style = document.createElement("style");
+        style.textContent = `${selectors.join(",\n")} { opacity: 1; box-shadow: inset 0 0 0 2px var(--risu-theme-primary-500); }`;
+        document.head.append(style);
+        return () => style.remove();
     });
     $effect(() => {
         chatKey;
@@ -1439,9 +1475,11 @@
     });
 
     /**
-     * Captures the transcript as whole-row PNG Blob pages. `loadPages = Infinity` mounts every row (while folded,
-     * every row up to the fold), which `Chats.svelte` takes as a capture: no staging, reveal batch, held rows, or
-     * containment, and `takingScreenshot` suspends trimming.
+     * Captures the transcript as whole-row PNG Blob pages: every row, or only the rows of `selection` (selection
+     * mode's keys). `loadPages = Infinity` mounts every row (while folded, every row up to the fold); a selection
+     * grows the window just to its oldest row (`screenshotSelectionWindow`). `Chats.svelte` takes either as a
+     * capture (`capture={takingScreenshot}`): no staging, reveal batch, held rows, or containment, and
+     * `takingScreenshot` suspends trimming.
      * The capture starts only once every row and the greeting have rendered their current markdown
      * (`whenRendered`). The previous window and scroll offset come back in `finally`, only while the same chat is
      * still open.
@@ -1450,7 +1488,44 @@
      * stops at the next check (the row being captured runs to its end) and shows no error; when some pages were
      * already downloaded, a notice says how many of them, since a download cannot be taken back.
      */
-    async function screenShot() {
+    function startScreenshotSelection() {
+        screenshotSelected = new Set();
+        screenshotAnchor = null;
+        screenshotRangeMode = false;
+        screenshotSelecting = true;
+    }
+
+    function endScreenshotSelection() {
+        screenshotSelecting = false;
+        screenshotSelected = new Set();
+        screenshotAnchor = null;
+        screenshotRangeMode = false;
+    }
+
+    /** Selection mode's row click, at the scroller's capture phase: the row's own controls never see it. */
+    function selectScreenshotRow(event: MouseEvent) {
+        if (!screenshotSelecting || !chatScroller) return;
+        const row = (event.target as Element | null)?.closest?.(".risu-chat");
+        if (!(row instanceof HTMLElement) || !chatScroller.contains(row)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const key = screenshotRowKey(row);
+        screenshotSelected = toggleScreenshotRow(screenshotSelected, key, {
+            range: event.shiftKey || screenshotRangeMode,
+            anchor: screenshotAnchor,
+            ordered: [...chatScroller.querySelectorAll<HTMLElement>(".risu-chat")].map(screenshotRowKey),
+        });
+        // A range only adds rows, so the next range may start from this click too.
+        screenshotAnchor = key;
+    }
+
+    /** Ends selection mode, then captures the given rows (every row without a selection). */
+    function captureScreenshot(selection?: ReadonlySet<string>) {
+        endScreenshotSelection();
+        void screenShot(selection);
+    }
+
+    async function screenShot(selection?: ReadonlySet<string>) {
         const previousWindow = loadPages;
         const capturedChat = chatKey;
         const scroller = document.querySelector(".default-chat-screen");
@@ -1473,11 +1548,19 @@
         takingScreenshot = true;
         try {
             showProgress("Taking screenShot...");
-            loadPages = Infinity;
+            loadPages = selection
+                ? screenshotSelectionWindow({
+                      keys: selection,
+                      messages,
+                      loadPages,
+                      folded: chatFoldedStateMessageIndex.index,
+                  })
+                : Infinity;
             await tick();
             const html2canvas = await untilAborted(import("html-to-image"), signal);
             await untilAborted(Promise.all([chatsInstance?.whenRendered(), greetingInstance?.whenRendered()]), signal);
-            const chats = document.querySelectorAll<HTMLElement>(".default-chat-screen .risu-chat");
+            let chats = [...document.querySelectorAll<HTMLElement>(".default-chat-screen .risu-chat")];
+            if (selection) chats = chats.filter((row) => selection.has(screenshotRowKey(row)));
             const pages = planScreenshotPages(chats, measureScreenshotRow);
             pageCount = pages.length;
             await withFileSrcFetch(async () => {
@@ -1594,6 +1677,39 @@
             </button>
         {/if}
     {/if}
+    {#if screenshotSelecting && chatShown && currentChat}
+        <div
+            class="absolute top-2 left-1/2 -translate-x-1/2 z-50 flex w-max max-w-[calc(100%-2rem)] flex-col items-center gap-2 rounded-md border border-darkborderc bg-darkbg px-4 py-2 text-textcolor shadow-lg"
+            role="toolbar"
+            aria-label={language.screenshot}
+            data-screenshot-selection-bar
+        >
+            <span class="text-sm text-textcolor2">{language.screenshotSelectHint}</span>
+            <div class="flex flex-wrap items-center justify-center gap-2">
+                <span class="text-sm font-semibold">{language.screenshotSelectedCount(screenshotSelectedCount)}</span>
+                <Button
+                    size="sm"
+                    styled={screenshotRangeMode ? "primary" : "outlined"}
+                    onclick={() => (screenshotRangeMode = !screenshotRangeMode)}
+                >
+                    {language.screenshotRangeSelect}
+                </Button>
+                <Button
+                    size="sm"
+                    disabled={screenshotSelectedCount === 0}
+                    onclick={() => captureScreenshot(screenshotSelected)}
+                >
+                    {language.screenshotCaptureSelected}
+                </Button>
+                <Button size="sm" styled="outlined" onclick={() => captureScreenshot()}>
+                    {language.screenshotCaptureAll}
+                </Button>
+                <Button size="sm" styled="outlined" onclick={endScreenshotSelection}>
+                    {language.cancel}
+                </Button>
+            </div>
+        </div>
+    {/if}
     {#if isScrollingToMessage}
         <div
             class="absolute inset-0 z-50 flex items-center justify-center bg-black/50 text-white text-xl font-bold backdrop-blur-sm"
@@ -1626,6 +1742,8 @@
             class="min-h-0 flex-1 w-full flex flex-col-reverse overflow-y-auto relative default-chat-screen"
             bind:this={chatScroller}
             class:metatron-chat-theme={settings.ui.theme === "metatron"}
+            class:screenshot-selecting={screenshotSelecting}
+            onclickcapture={selectScreenshotRow}
             style:--chat-screen-width="{settings.ui.chatScreenWidth ?? 900}px"
             onscroll={(e) => {
                 //@ts-expect-error scrollHeight/clientHeight/scrollTop don't exist on EventTarget, but target is HTMLElement here
@@ -2052,7 +2170,7 @@
                             <div
                                 class="flex items-center cursor-pointer hover:text-green-500 transition-colors"
                                 onclick={() => {
-                                    screenShot();
+                                    startScreenshotSelection();
                                 }}
                             >
                                 <CameraIcon />
@@ -2285,6 +2403,7 @@
                 {messages}
                 {loadPages}
                 suspendTrim={takingScreenshot || isScrollingToMessage}
+                capture={takingScreenshot}
                 onTrim={(keep) => {
                     if (takingScreenshot || isScrollingToMessage || !Number.isFinite(loadPages)) return;
                     loadPages = keep;

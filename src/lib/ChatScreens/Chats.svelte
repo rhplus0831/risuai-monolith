@@ -37,9 +37,9 @@
      * whole reply its generation still locks) takes text changes and its release as updates instead.
      *
      * Scrolling follows a scroll anchor (`ScrollAnchor`) that input releases to the reader. `suspendTrim` (a
-     * screenshot or a message jump) and an unbounded window (`loadPages === Infinity`, a screenshot) skip the
-     * opening's staging and reveal, show held rows at once, release the anchor, and never trim; only the unbounded
-     * window also turns containment off.
+     * screenshot or a message jump) and a capture (`loadPages === Infinity` or `capture`, a screenshot) skip the
+     * opening's staging and reveal, show held rows at once, release the anchor, and never trim; only a capture also
+     * turns containment off.
      */
 
     const getCurrentChatRoomId = () => {
@@ -59,6 +59,7 @@
         userIconPortrait,
         onTrim,
         suspendTrim = false,
+        capture = false,
         hasNewUnreadMessage = $bindable(false),
         revealing = $bindable(false),
         holding = $bindable(false),
@@ -74,6 +75,8 @@
         userIconPortrait?: boolean;
         onTrim?: (keep: number) => number | undefined;
         suspendTrim?: boolean;
+        /** A screenshot of a bounded window (selected rows): treated as the unbounded window's capture. */
+        capture?: boolean;
         hasNewUnreadMessage?: boolean;
         revealing?: boolean;
         /** Whether rows added above the view are still held out of the layout. */
@@ -136,7 +139,7 @@
     // The rows are mounted by hand; they get this component's contexts (the chat screen's shared
     // stylesheets among them) explicitly rather than from whichever effect mounts them.
     const rowContexts = getAllContexts();
-    const capturing = $derived(loadPages === Infinity);
+    const capturing = $derived(capture || loadPages === Infinity);
     const avatarThumb: 512 | undefined = $derived(settings.ui.theme === "cardboard" ? undefined : 512);
 
     // Mounting outlives the visibility batch: neither images nor its 1200 ms deadline arm rows.

@@ -1463,6 +1463,11 @@ export const languageEnglish = {
     screenshot: "Screenshot",
     screenshotSaved: "Screenshot Saved",
     screenshotCancelling: "Cancelling screenshot...",
+    screenshotSelectHint: "Click the messages to capture. Shift+click or Range selects every message in between.",
+    screenshotSelectedCount: (count: number) => `${count} selected`,
+    screenshotRangeSelect: "Range",
+    screenshotCaptureSelected: "Capture selected",
+    screenshotCaptureAll: "Capture all",
     screenshotCanceledAfterPages: (saved: number, total: number) =>
         `Screenshot canceled. ${saved} of ${total} pages were already saved.`,
     createBotwithAI: "Create Bot from AI",

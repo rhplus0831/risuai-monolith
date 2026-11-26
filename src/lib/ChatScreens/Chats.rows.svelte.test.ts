@@ -200,6 +200,7 @@ function render(
         unReroll: () => {},
         loadPages: window,
         suspendTrim: options.suspendTrim,
+        capture: false,
         revealing: false,
         holding: false,
         hasNewUnreadMessage: false,
@@ -586,6 +587,23 @@ describe("distant row containment", () => {
         expect(state.rows.some((row) => row.element.classList.contains("far"))).toBe(false);
         for (const row of state.rows) Observer.live[0].deliver(row.element, false);
         expect(state.rows.some((row) => row.element.classList.contains("far"))).toBe(false);
+    });
+
+    it("clears far for a bounded capture as for an unbounded window, without growing the window", () => {
+        const { props } = render();
+        const mounted = state.rows.length;
+        for (const row of state.rows) Observer.live[0].deliver(row.element, false);
+        expect(state.rows.some((row) => row.element.classList.contains("far"))).toBe(true);
+        props.capture = true;
+        flushSync();
+        expect(state.rows.some((row) => row.element.classList.contains("far"))).toBe(false);
+        for (const row of state.rows) Observer.live.at(-1)!.deliver(row.element, false);
+        expect(state.rows.some((row) => row.element.classList.contains("far"))).toBe(false);
+        expect(state.rows).toHaveLength(mounted);
+        props.capture = false;
+        flushSync();
+        for (const row of state.rows) Observer.live.at(-1)!.deliver(row.element, false);
+        expect(state.rows.some((row) => row.element.classList.contains("far"))).toBe(true);
     });
 
     it("does not mark rows far without IntersectionObserver", () => {

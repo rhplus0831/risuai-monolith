@@ -1890,6 +1890,12 @@ export const languageKorean = {
     screenshot: "스크린샷",
     screenshotSaved: "스크린샷 저장됨",
     screenshotCancelling: "스크린샷 취소 중...",
+    screenshotSelectHint:
+        "캡처할 메시지를 누르세요. Shift+클릭이나 범위 모드로 사이의 메시지를 한꺼번에 고를 수 있습니다.",
+    screenshotSelectedCount: (count: number) => `${count}개 선택됨`,
+    screenshotRangeSelect: "범위",
+    screenshotCaptureSelected: "선택 캡처",
+    screenshotCaptureAll: "전체 캡처",
     screenshotCanceledAfterPages: (saved: number, total: number) =>
         `스크린샷을 취소했습니다. ${total}개 페이지 중 ${saved}개는 이미 저장되었습니다.`,
     createBotwithAI: "AI로 캐릭터 생성하기",

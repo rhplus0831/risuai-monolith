@@ -1,0 +1,297 @@
+import { flushSync, mount, unmount } from "svelte";
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createFakeLockManager } from "src/ts/storage/tests/fakeLockManager";
+import type { ChatsControl } from "./tests/ChatsStub.svelte";
+
+const io = vi.hoisted(() => ({
+    rowClicks: [] as number[],
+    readProps: null as ChatsControl["readProps"],
+    alertWait: vi.fn<typeof import("src/ts/alert").alertWait>(),
+    alertClear: vi.fn<typeof import("src/ts/alert").alertClear>(),
+    alertError: vi.fn<typeof import("src/ts/alert").alertError>(),
+    alertNormal: vi.fn<typeof import("src/ts/alert").alertNormal>(),
+    plan: vi.fn(),
+    compose: vi.fn<typeof import("./screenshotExport").composeScreenshot>(),
+}));
+
+vi.mock("src/ts/alert", async () =>
+    (await import("src/ts/tests/alertMock")).createAlertMock({
+        alertWait: io.alertWait,
+        alertClear: io.alertClear,
+        alertError: io.alertError,
+        alertNormal: io.alertNormal,
+    }),
+);
+vi.mock("src/ts/storage/serverAuth", async () =>
+    (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock(),
+);
+vi.mock("src/ts/network/generationJobs", async () =>
+    (await import("src/ts/network/tests/generationJobsMock")).createGenerationJobsMock({
+        generationClientId: () => "this-tab",
+    }),
+);
+// happy-dom has no layout or 2D context: the plan records the rows it is given and composing is the test's to settle.
+vi.mock("./screenshotExport", async (original) => ({
+    ...(await original<typeof import("./screenshotExport")>()),
+    planScreenshotPages: (rows: Iterable<HTMLElement>) => {
+        const list = [...rows];
+        io.plan(list.map((row) => row.dataset.chatId));
+        return [{ rows: list.map((row) => ({ row, y: 0, width: 1, height: 1, pixelRatio: 1 })), width: 1, height: 1 }];
+    },
+    composeScreenshot: io.compose,
+}));
+vi.mock("./screenshotCapture", () => ({
+    SCREENSHOT_CAPTURE_OPTIONS: { includeQueryParams: true },
+    prepareScreenshotCapture: async () => async () => document.createElement("canvas"),
+}));
+vi.mock("./Chats.svelte", async () => {
+    const stub = await import("./tests/ChatsStub.svelte");
+    const control: ChatsControl = {
+        followsLatest: () => false,
+        scrollToLatestMessage: () => {},
+        readProps: null,
+        setHolding: null,
+        rows: { clicked: (index) => io.rowClicks.push(index) },
+    };
+    stub.setChatsControl(
+        new Proxy(control, {
+            set(target, key, value) {
+                if (key === "readProps") io.readProps = value;
+                return Reflect.set(target, key, value);
+            },
+        }),
+    );
+    return { default: stub.default };
+});
+// The greeting row: the capture waits for its render.
+vi.doMock("./Chat.svelte", () => ({ default: () => ({ whenRendered: async () => {} }) }));
+for (const child of [
+    "./Suggestion.svelte",
+    "./CreatorQuote.svelte",
+    "./ContextMeter.svelte",
+    "../UI/MainMenu.svelte",
+    "../UI/RefusedDataBanner.svelte",
+])
+    vi.doMock(child, () => ({ default: () => {} }));
+
+import { language } from "src/lang";
+import { selectChat } from "src/ts/storage/chatStore.svelte";
+import { pageDraftJournal } from "src/ts/storage/draftJournal";
+import { seedResources } from "src/ts/storage/resourceSync.svelte";
+import { selectCharacter, selection } from "src/ts/storage/selection.svelte";
+import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
+
+const locks = Object.getOwnPropertyDescriptor(navigator, "locks");
+let target: HTMLElement;
+let component: ReturnType<typeof mount>;
+
+async function settle<T>(promise: Promise<T>): Promise<T> {
+    let done = false;
+    const result = promise.finally(() => (done = true));
+    for (let step = 0; !done && step < 2000; step++) await vi.advanceTimersByTimeAsync(1);
+    expect(done, "IndexedDB work completed under the controlled clock").toBe(true);
+    return result;
+}
+
+async function until(check: () => boolean) {
+    for (let step = 0; !check() && step < 2000; step++) {
+        await vi.advanceTimersByTimeAsync(1);
+        flushSync();
+    }
+    expect(check()).toBe(true);
+}
+
+const chat = (id: string, count: number) => ({
+    id,
+    name: id,
+    message: Array.from({ length: count }, (_, index) => ({
+        role: index % 2 ? ("char" as const) : ("user" as const),
+        data: `${id} message ${index}`,
+        chatId: `${id}-${index}`,
+    })),
+    note: "",
+    localLore: [],
+});
+
+beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    vi.setSystemTime(2000);
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    Object.defineProperty(navigator, "locks", { value: createFakeLockManager(), configurable: true });
+    io.rowClicks.length = 0;
+    io.plan.mockReset();
+    io.compose.mockReset().mockResolvedValue(undefined);
+    for (const alert of [io.alertWait, io.alertClear, io.alertError, io.alertNormal]) alert.mockReset();
+    installFlatDatabaseWithChats({
+        characters: [
+            {
+                chaId: "c",
+                type: "character",
+                name: "Character",
+                image: "",
+                firstMessage: "",
+                creatorNotes: "",
+                alternateGreetings: [],
+                globalLore: [],
+                customscript: [],
+                chats: [chat("k", 4), chat("other", 2)],
+            },
+        ],
+        modules: [],
+        plugins: [],
+        theme: "classic",
+    });
+    seedResources({ epoch: "11111111-2222-4333-8444-555555555555", kinds: {} });
+    selectCharacter("c");
+    selectChat("c", "k");
+    selection.chatOpen = true;
+    await settle(pageDraftJournal().start());
+    const { default: DefaultChatScreen } = await import("./DefaultChatScreen.svelte");
+    target = document.createElement("div");
+    document.body.append(target);
+    component = mount(DefaultChatScreen, { target });
+    flushSync();
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+});
+
+afterEach(async () => {
+    if (component) await unmount(component);
+    // The journal owns an IndexedDB connection beyond the component's lifetime.
+    await settle(pageDraftJournal().close());
+    target?.remove();
+    document.head.querySelectorAll("style").forEach((style) => {
+        if (style.textContent?.includes(".screenshot-selecting")) style.remove();
+    });
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    if (locks) Object.defineProperty(navigator, "locks", locks);
+    else Reflect.deleteProperty(navigator, "locks");
+});
+
+const click = (element: Element | null | undefined, init: MouseEventInit = {}) => {
+    expect(element).toBeTruthy();
+    element!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init }));
+    flushSync();
+};
+const bar = () => target.querySelector("[data-screenshot-selection-bar]");
+const barButton = (label: string) =>
+    [...(bar()?.querySelectorAll("button") ?? [])].find((button) => button.textContent?.trim() === label);
+const row = (index: number) => target.querySelector(`.risu-chat[data-chat-index="${index}"] .row-control`);
+const scroller = () => target.querySelector(".default-chat-screen");
+function openSelection() {
+    click(target.querySelector("svg.lucide-menu")?.closest("button"));
+    const item = [...target.querySelectorAll("span")].find((node) => node.textContent === language.screenshot);
+    click(item?.parentElement);
+}
+
+it("opens selection mode from the menu without capturing, and toggles rows without reaching their controls", () => {
+    openSelection();
+    expect(bar()).not.toBeNull();
+    expect(scroller()?.classList.contains("screenshot-selecting")).toBe(true);
+    expect(io.compose).not.toHaveBeenCalled();
+    expect(barButton(language.screenshotCaptureSelected)?.disabled).toBe(true);
+
+    click(row(1));
+    expect(io.rowClicks).toEqual([]);
+    expect(bar()?.textContent).toContain(language.screenshotSelectedCount(1));
+    expect(barButton(language.screenshotCaptureSelected)?.disabled).toBe(false);
+    const mark = [...document.head.querySelectorAll("style")].find((style) =>
+        style.textContent?.includes('[data-chat-id="k-1"]'),
+    );
+    expect(mark).toBeDefined();
+
+    click(row(1));
+    expect(bar()?.textContent).toContain(language.screenshotSelectedCount(0));
+    expect(mark?.isConnected).toBe(false);
+
+    click(barButton(language.cancel));
+    expect(bar()).toBeNull();
+    expect(scroller()?.classList.contains("screenshot-selecting")).toBe(false);
+    click(row(1));
+    expect(io.rowClicks).toEqual([1]);
+});
+
+it("selects the rows between the last plain click and a Shift click, or a tap in range mode", () => {
+    openSelection();
+    click(row(0));
+    click(row(2), { shiftKey: true });
+    expect(bar()?.textContent).toContain(language.screenshotSelectedCount(3));
+
+    click(barButton(language.cancel));
+    openSelection();
+    click(barButton(language.screenshotRangeSelect));
+    click(row(3));
+    click(row(1));
+    expect(bar()?.textContent).toContain(language.screenshotSelectedCount(3));
+});
+
+it("captures only the selected rows in a bounded capture window, then restores the window", async () => {
+    let finish!: () => void;
+    io.compose.mockImplementation(() => new Promise<void>((resolve) => (finish = resolve)));
+    const before = io.readProps!().loadPages;
+    openSelection();
+    click(row(0));
+    click(row(2));
+
+    click(barButton(language.screenshotCaptureSelected));
+    expect(bar()).toBeNull();
+    expect(scroller()?.classList.contains("screenshot-selecting")).toBe(false);
+    await until(() => io.compose.mock.calls.length === 1);
+    // Newest first, in DOM order.
+    expect(io.plan).toHaveBeenCalledWith(["k-2", "k-0"]);
+    expect(io.readProps!().capture).toBe(true);
+    expect(Number.isFinite(io.readProps!().loadPages)).toBe(true);
+
+    finish();
+    await until(() => io.alertNormal.mock.calls.length === 1);
+    expect(io.alertNormal).toHaveBeenCalledWith(language.screenshotSaved);
+    expect(io.readProps!().capture).toBe(false);
+    expect(io.readProps!().loadPages).toBe(before);
+});
+
+it("captures every row from the bar's Capture all", async () => {
+    openSelection();
+    click(row(0));
+    click(barButton(language.screenshotCaptureAll));
+    await until(() => io.compose.mock.calls.length === 1);
+    expect(io.plan).toHaveBeenCalledWith(["k-3", "k-2", "k-1", "k-0"]);
+});
+
+it("ends selection mode when the reader opens another chat", async () => {
+    openSelection();
+    click(row(0));
+    selectChat("c", "other");
+    await until(() => target.querySelector('.risu-chat[data-chat-id="other-0"]') !== null);
+    expect(bar()).toBeNull();
+    expect(scroller()?.classList.contains("screenshot-selecting")).toBe(false);
+});
+
+it("clears its own wait without an error when the wait's Cancel stops the capture", async () => {
+    // Installs the status as the real helper does, so the screen can clear exactly the one it showed.
+    io.alertWait.mockImplementation((msg, onInstall, onCancel) => onInstall?.({ type: "wait", msg, onCancel }));
+    io.compose.mockImplementation(
+        ({ signal }) =>
+            new Promise<void>((_, reject) => signal!.addEventListener("abort", () => reject(signal!.reason))),
+    );
+    const before = io.readProps!().loadPages;
+    openSelection();
+    click(row(0));
+    click(barButton(language.screenshotCaptureSelected));
+    await until(() => io.compose.mock.calls.length === 1);
+
+    const cancel = io.alertWait.mock.calls.at(-1)![2];
+    expect(cancel).toBeTypeOf("function");
+    cancel!();
+    expect(io.alertWait.mock.calls.at(-1)![0]).toBe(language.screenshotCancelling);
+    expect(io.alertWait.mock.calls.at(-1)![2]).toBeUndefined();
+    await until(() => io.alertClear.mock.calls.length === 1);
+    expect(io.alertClear).toHaveBeenCalledWith(expect.objectContaining({ msg: language.screenshotCancelling }));
+    expect(io.alertError).not.toHaveBeenCalled();
+    expect(io.alertNormal).not.toHaveBeenCalled();
+    expect(io.readProps!().loadPages).toBe(before);
+});

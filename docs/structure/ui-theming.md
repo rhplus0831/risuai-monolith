@@ -47,6 +47,13 @@ comments on its exports. An entry names the path, its role, and the identifiers 
   width and `metatron` card theme are in `src/styles.css`.
 - Screenshot capture uses `src/lib/ChatScreens/screenshotCapture.ts` `prepareScreenshotCapture`; preserve its source
   contract. Follow [asset sources](assets.md#asset-sources) for `withFileSrcFetch` and `SCREENSHOT_CAPTURE_OPTIONS`.
+- The menu's Screenshot opens selection mode (`src/lib/ChatScreens/screenshotSelection.ts`). The scroller takes row
+  clicks at its capture phase, so the row's controls never see them; `src/styles.css` dims the rows and turns their
+  content's pointer events off. Rows are keyed by message id (`#<index>` without one, `#-1` the greeting), and a rule by
+  key in `document.head` marks the selected ones. Shift or the bar's Range adds the rows from the last click.
+- Capturing the selection ends the mode, grows the window only to the oldest selected row (`screenshotSelectionWindow`)
+  and passes `capture` to `Chats.svelte`, which treats it as the unbounded window's capture. Capture all keeps
+  `loadPages = Infinity`. Opening another chat ends the mode.
 - A screenshot's wait carries Cancel from before the row window opens. `screenShot` aborts the mount wait through
   `untilAborted` and passes the signal to `composeScreenshot`, which stops between rows and pages; pages already
   downloaded stay, and a notice names how many (`screenshotCanceledAfterPages`). A cancel with none saved only clears
@@ -395,6 +402,9 @@ comments on its exports. An entry names the path, its role, and the identifiers 
 - `GenerationProgressWindow.test.ts` drives the window from the real progress store with fake `Date` and intervals, and
   mocks `openPinnedChat` at the module boundary.
 - `screenshotExport.test.ts` fakes canvases (happy-dom has no 2D context), counting sizes, draws, and releases.
+- `DefaultChatScreen.screenshot.test.ts` mounts the screen with `tests/ChatsStub.svelte` rendering `.risu-chat` rows
+  (`rows`, newest first) and mocks the export's plan and compose: selection clicks, ranges, the bounded capture, Capture
+  all, the chat switch, and the wait's Cancel.
 - `src/lib/UI/tests/`: `reactiveProps.svelte.ts` changes a mounted component's props from a `.test.ts` file;
   `LazyCharImageFixture.svelte` awaits the image as real consumers do. `ChatStyleProviderFixture.svelte`
   (`src/lib/ChatScreens/tests/`) provides the `ChatStyleRegistry` the chat screen would.
@@ -404,9 +414,9 @@ comments on its exports. An entry names the path, its role, and the identifiers 
   and streams (no assertions; happy-dom has no layout, so this is the check for a scroll change); `probeEditorOpen.mjs`
   beside it asserts the inline editor's open, cancel, save and two-editor cases.
 - Not tested: the search-to-transcript claim and scroll wiring, sidebar composition, mobile interactions, and a failed
-  screenshot's restore, and a canceled screenshot's notice and restore need a browser check. The mounted
-  `DefaultChatScreen.svelte` bookmark path through `scrollToMessageId` is also untested; `messageJump.test.ts` drives
-  only the pure helper.
+  screenshot's restore, a canceled screenshot's notice and restore, and selection mode's marks, touch taps and
+  custom-CSS rows need a browser check. The mounted `DefaultChatScreen.svelte` bookmark path through `scrollToMessageId`
+  is also untested; `messageJump.test.ts` drives only the pure helper.
 - Not tested automatically: lost-follow recovery. Switch away from a running chat, stop the server until reattach
   attempts fail, confirm its recovery badges, then restart the server and reopen the chat.
 - `Chat.draft.test.ts` and `Chat.test.ts` cover an open editor's text across a row remount and an outside change of the
