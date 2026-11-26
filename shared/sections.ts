@@ -283,6 +283,7 @@ export const SECTION_FIELDS = {
         "promptDiffPrefs",
         "enableBookmark",
         "hideAllImages",
+        "memoMarkdown",
         "autoScrollToNewMessage",
         "alwaysScrollToNewMessage",
         "scrollToReplyStartAfterStreaming",

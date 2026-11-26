@@ -113,6 +113,7 @@ const spec: SectionSpec<"ui"> = {
     promptDiffPrefs: ["object"],
     enableBookmark: ["boolean"],
     hideAllImages: ["boolean", false],
+    memoMarkdown: ["boolean"],
     autoScrollToNewMessage: ["boolean", true],
     alwaysScrollToNewMessage: ["boolean", false],
     scrollToReplyStartAfterStreaming: ["boolean", true],

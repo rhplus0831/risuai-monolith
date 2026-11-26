@@ -601,6 +601,8 @@ export interface Database {
     promptDiffPrefs: PromptDiffPrefs;
     enableBookmark?: boolean;
     hideAllImages?: boolean;
+    /** Whether chat memo cards render their text as Markdown. */
+    memoMarkdown?: boolean;
     autoScrollToNewMessage?: boolean;
     alwaysScrollToNewMessage?: boolean;
     scrollToReplyStartAfterStreaming?: boolean;

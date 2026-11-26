@@ -2972,6 +2972,7 @@ export const languageEnglish = {
     chatMemos: {
         title: "Memos",
         notInPrompt: "Memos are not included in the prompt.",
+        markdown: "Show as Markdown",
         add: "Add memo",
         close: "Close memos",
         empty: "No memos yet.",

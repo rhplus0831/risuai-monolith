@@ -17,13 +17,17 @@
         type ChatMemoSourceLine,
         type ChatMemoWriteResult,
     } from "src/ts/chatMemos";
+    import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
     import { topBindingLayer } from "src/ts/gui/dialogLayers";
     import { requestMessageJump } from "src/ts/messageSearch.svelte";
+    import { parseMarkdownSafe } from "src/ts/parser/parser.svelte";
     import { memoPanelOpen } from "src/ts/screenVisibility";
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
     import { currentChatRef } from "src/ts/storage/chatStore.svelte";
     import { setChatOpen } from "src/ts/storage/selection.svelte";
+    import { settings } from "src/ts/storage/settingsViews.svelte";
     import { findCharacterbyId, getUserName } from "src/ts/util";
+    import CheckInput from "../UI/GUI/CheckInput.svelte";
 
     /** The selected chat's memo cards and detached editor, mounted by App over the transcript once loaded. */
     const ref = currentChatRef();
@@ -234,10 +238,16 @@
         class="bg-darkbg text-textcolor p-3 rounded-md flex flex-col gap-4 min-w-0 max-w-4xl w-full max-h-[90%] overflow-y-auto overflow-x-hidden"
     >
         <div class="flex flex-wrap items-start gap-3">
-            <div class="min-w-0 flex-1">
+            <div class="min-w-0 flex-1 basis-40">
                 <h2 class="text-xl font-bold">{language.chatMemos.title}</h2>
                 <p class="text-sm text-textcolor2">{language.chatMemos.notInPrompt}</p>
             </div>
+            <CheckInput
+                bind:check={settings.ui.memoMarkdown}
+                name={language.chatMemos.markdown}
+                margin={false}
+                className="min-w-0 self-center break-words text-sm"
+            />
             <div class="flex shrink-0 items-center gap-2">
                 <button
                     type="button"
@@ -272,7 +282,16 @@
                         {@render editor(draft)}
                     {:else}
                         <div class="min-w-0 rounded-lg border border-darkborderc p-3 flex flex-col gap-3">
-                            <div class="whitespace-pre-wrap break-words">{item.memo.text}</div>
+                            {#if settings.ui.memoMarkdown}
+                                <div
+                                    class="prose max-w-none min-w-0 break-words overflow-x-auto"
+                                    class:prose-invert={$ColorSchemeTypeStore !== "light"}
+                                >
+                                    {@html parseMarkdownSafe(item.memo.text, { forbidTags: ["mark", "form"] })}
+                                </div>
+                            {:else}
+                                <div class="whitespace-pre-wrap break-words">{item.memo.text}</div>
+                            {/if}
                             {#each item.memo.messageIds ?? [] as messageId (messageId)}
                                 <div class="flex min-w-0 text-sm">
                                     {@render sourceLine(messageId)}

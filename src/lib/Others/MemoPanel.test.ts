@@ -9,6 +9,7 @@ import { alertConfirm, alertError, doingAlert, terminalNotice } from "src/ts/ale
 import * as jumps from "src/ts/messageSearch.svelte";
 import * as chatStore from "src/ts/storage/chatStore.svelte";
 import * as selection from "src/ts/storage/selection.svelte";
+import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { loadedStore, memoPanelOpen, openPersonaList } from "src/ts/stores.svelte";
 import MemoPanel from "./MemoPanel.svelte";
@@ -179,6 +180,61 @@ it("adds, cancels and edits plain text with only one editor at a time", async ()
         [id]: { text: "Saved edit\nsecond line", createdAt: 1000, updatedAt: 2000 },
     });
     expect(merge).toHaveBeenCalledTimes(2);
+});
+
+it("renders memo formatting when the Markdown checkbox is enabled and keeps the editor raw", () => {
+    const text = [
+        "# Trip notes",
+        "",
+        "*Remember* {{user}}",
+        "",
+        "| Item |",
+        "| --- |",
+        "| Map |",
+        "",
+        "3. Pack a bag",
+    ].join("\n");
+    install({ original: { ...original, text } });
+    open();
+    const panel = dialog()!;
+    const checkbox = [...panel.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((input) =>
+        [...(input.labels ?? [])].some((label) => label.textContent?.trim() === labels.markdown),
+    );
+
+    expect(settings.ui.memoMarkdown).toBeUndefined();
+    expect(checkbox?.checked).toBe(false);
+    expect(panel.textContent).toContain(text);
+    expect(panel.querySelector("h1")).toBeNull();
+
+    click(checkbox!);
+    expect(settings.ui.memoMarkdown).toBe(true);
+    expect(checkbox?.checked).toBe(true);
+    expect(panel.querySelector("h1")?.textContent).toBe("Trip notes");
+    expect(panel.querySelector("em")?.textContent).toBe("Remember");
+    expect(panel.textContent).toContain("Remember {{user}}");
+    expect([...panel.querySelectorAll("table th, table td")].map((cell) => cell.textContent)).toEqual(["Item", "Map"]);
+    const list = panel.querySelector("ol");
+    expect(list?.getAttribute("start")).toBe("3");
+    expect(list?.querySelector("li")?.textContent).toBe("Pack a bag");
+
+    click(button(labels.edit));
+    expect(editor().value).toBe(text);
+});
+
+it("strips script, style, form and link markup from Markdown memo cards", () => {
+    // Happy DOM can skip later siblings after DOMPurify removes an element.
+    install({
+        script: { ...original, text: "Script sample\n\n<script>void 0</script>" },
+        style: { ...original, text: "Style sample\n\n<style>p { color: red }</style>" },
+        form: { ...original, text: '<form><button type="button">Form action</button></form>' },
+        link: { ...original, text: "[Memo reference](https://example.test/memo)" },
+    });
+    settings.ui.memoMarkdown = true;
+    open();
+
+    const panel = dialog()!;
+    expect([...panel.querySelectorAll("p")].map((paragraph) => paragraph.textContent)).toContain("Memo reference");
+    expect(panel.querySelector("script, style, form, a, [href]")).toBeNull();
 });
 
 it("keeps a refused save in the editor and shows its error", async () => {

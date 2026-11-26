@@ -475,6 +475,13 @@ describe("llmSecrets", () => {
 });
 
 describe("ui", () => {
+    it("keeps both memo Markdown preferences and leaves missing or invalid values absent", () => {
+        expect(Object.hasOwn(normalizeUi({}), "memoMarkdown")).toBe(false);
+        expect(normalizeUi({ memoMarkdown: true }).memoMarkdown).toBe(true);
+        expect(normalizeUi({ memoMarkdown: false }).memoMarkdown).toBe(false);
+        expect(Object.hasOwn(normalizeUi({ memoMarkdown: "true" }), "memoMarkdown")).toBe(false);
+    });
+
     it("repairs blocked Realm creators and keeps only the first entry for each id", () => {
         const out = normalizeUi({
             blockedRealmCreators: [
