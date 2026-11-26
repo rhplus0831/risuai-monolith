@@ -5,8 +5,8 @@ shipped behavior; [the archive](../archived-plan/README.md) indexes completed pl
 their last commit and path, and the [backlog](../README.md) holds what they left open.
 
 - [Chat Memos](chat-memos.md): a per-chat list of the person's own notes that never enters the prompt, each able to
-  point at a message; kept across checkpoint loads and left out of exported files unless asked. First draft; not
-  audited.
+  point at a message; kept across checkpoint loads and left out of chat exports unless asked. Second draft;
+  audited 2026-11-26, no P1 open.
 
 When a plan is completed or retired, remove its file and active link and record it
 in the archive, following the archive's procedure for the plan's open items. Use `None`
