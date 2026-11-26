@@ -3,7 +3,9 @@ import { isArchivedGroup } from "./storage/archivedGroup";
 import { settings } from "./storage/settingsViews.svelte";
 import { writable } from "svelte/store";
 import { saveImage, type character, type Chat, defaultSdDataFunc } from "./storage/database.svelte";
+import { chatMemosError } from "../../shared/chatMemos.ts";
 import type { StructuredMemoryFileEntry, StructuredMemoryFileRecords } from "../../shared/structuredMemory.ts";
+import { isPlainObject } from "../../shared/valueKinds.ts";
 import {
     alertAddCharacter,
     alertClear,
@@ -247,6 +249,11 @@ export function rmCharEmotion(chaId: string, emotionId: number) {
     }
 }
 
+async function confirmExportChatMemos(question: string) {
+    const { exportLeaveOut, exportInclude } = language.chatMemos;
+    return (await alertSelect([exportLeaveOut, exportInclude], question)) === "1";
+}
+
 /** Exports the named chat. A bare chat id uses the character selected before the dialogs. */
 export async function exportChat(target: string | ChatRef) {
     try {
@@ -314,6 +321,12 @@ export async function exportChat(target: string | ChatRef) {
         };
 
         if (mode === "0") {
+            const includeMemos =
+                Object.keys(chat.memos ?? {}).length > 0 &&
+                (await confirmExportChatMemos(language.chatMemos.exportQuestion));
+            if (!includeMemos) {
+                delete chat.memos;
+            }
             let folders = [];
             if (chat.folderId) {
                 folders = char.chatFolders?.filter((f) => f.id === chat.folderId);
@@ -331,6 +344,7 @@ export async function exportChat(target: string | ChatRef) {
 
             await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + ".json", stringl);
         } else if (mode === "2") {
+            delete chat.memos;
             let chatContentHTML = "";
 
             let i = 0;
@@ -483,6 +497,12 @@ export async function exportChat(target: string | ChatRef) {
     }
 }
 
+function dropInvalidImportedChatMemos(chat: unknown) {
+    if (isPlainObject(chat) && Object.hasOwn(chat, "memos") && chatMemosError(chat.memos) !== null) {
+        delete chat.memos;
+    }
+}
+
 /**
  * Imports chats from a file into the character selected when it starts: its id is captured before the file dialog
  * and resolved again afterwards (a deleted one stops with `importTargetGone`). Only the Tavern `.jsonl` import
@@ -515,6 +535,7 @@ export async function importChat() {
          * the action. Every chat is validated before the first write, so a refused chat leaves the import unapplied.
          */
         const addChats = (chats: Chat[], records: (StructuredMemoryFileRecords | undefined)[] = []) => {
+            chats.forEach(dropInvalidImportedChatMemos);
             chats.forEach(validateChatInput);
             const scope = beginMutationScope();
             const restores: ChatMemoryRestore[] = [];
@@ -586,6 +607,7 @@ export async function importChat() {
             if ((json.type === "risuAllChats" || json.type === "risuChat") && json.ver === 2) {
                 const folders = json.folders || [];
                 const chats = Array.isArray(json.data) ? json.data : [json.data];
+                chats.forEach(dropInvalidImportedChatMemos);
                 chats.forEach(validateChatInput);
                 let folderIdMap = {};
                 folders.forEach((folder) => {
@@ -690,11 +712,15 @@ export async function exportAllChats() {
             }
             withoutRecords += failed ? 1 : 0;
         }
+        const includeMemos =
+            allChats.some((chat) => Object.keys(chat.memos ?? {}).length > 0) &&
+            (await confirmExportChatMemos(language.chatMemos.exportAllQuestion));
+        const data = includeMemos ? allChats : allChats.map(({ memos, ...chat }) => chat);
         const stringl = Buffer.from(
             JSON.stringify({
                 type: "risuAllChats",
                 ver: 2,
-                data: allChats,
+                data,
                 folders: allFolders,
                 ...(structuredMemory.length > 0 ? { structuredMemory } : {}),
             }),

@@ -566,12 +566,22 @@ describe("branching a pinned chat", () => {
         expect(findChat(ref)).toMatchObject(ooc);
     });
 
-    it("creates an unpinned branch of the surviving messages and requests memory from its source", async () => {
+    it("creates an unpinned branch that keeps memos even for cut messages and requests memory from its source", async () => {
         vi.useFakeTimers();
         try {
             const { ref } = boot("pinned-source");
             answerWith(async () => json(200, { revision: "memory-r1", inherited: true }));
-            setChatMeta(ref, { pinned: true });
+            const memos = {
+                "opening-note": { text: "Keep this opening", messageIds: ["a"], createdAt: 10, updatedAt: 10 },
+                "reply-note": {
+                    text: "A private note on the cut reply",
+                    messageIds: ["b"],
+                    createdAt: 20,
+                    updatedAt: 30,
+                    pinned: true,
+                },
+            } satisfies ChatRecord["memos"];
+            setChatMeta(ref, { pinned: true, memos });
             const ui = render();
             ui.click(ui.target.querySelector(".button-icon-menu"));
             await vi.advanceTimersByTimeAsync(0);
@@ -591,6 +601,7 @@ describe("branching a pinned chat", () => {
             expect(branchedChat.message.filter(({ isComment }) => !isComment)).toEqual([
                 { chatId: "a", role: "char", data: "A" },
             ]);
+            expect(branchedChat.memos).toEqual(memos);
             expect(findChat(ref)?.message.map(({ chatId }) => chatId)).toEqual(["a", "b"]);
             expect(fetchCalls).toEqual([
                 {

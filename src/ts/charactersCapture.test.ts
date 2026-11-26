@@ -1,5 +1,7 @@
 import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { language } from "src/lang";
+import type { Chat } from "../../shared/database.ts";
 import { bootMutations, plain } from "./storage/tests/mutationStoresHarness";
 
 // The handlers that await a dialog or a save capture their character (and chat) by id before the
@@ -388,5 +390,141 @@ describe("handlers that await keep their target", () => {
         again.resolve(moduleId);
         await expect(second).resolves.toBeUndefined();
         expect(plain(character("c").globalLore)).toHaveLength(1);
+    });
+});
+
+describe("chat memo exports", () => {
+    const ref = { chaId: "c", chatId: "k" };
+    const other = { chaId: "c", chatId: "j" };
+    const memos = {
+        "plot-note": {
+            text: "A private note about the plot",
+            messageIds: ["a", "c"],
+            createdAt: 10,
+            updatedAt: 20,
+            pinned: true,
+        },
+    } satisfies Chat["memos"];
+    const otherMemos = {
+        "next-scene": { text: "A private note for next time", createdAt: 30, updatedAt: 30 },
+    } satisfies Chat["memos"];
+    const memoOptions = [language.chatMemos.exportLeaveOut, language.chatMemos.exportInclude];
+
+    async function bootExport() {
+        const booted = await boot();
+        const { fake, characterStore, chat } = booted;
+        const { fetch } = fake;
+        vi.spyOn(fake, "fetch").mockImplementation(async (path, init) =>
+            path.startsWith("/api/memory/structured/")
+                ? Response.json({ revision: "memory", pages: [], events: [], threads: [], runs: [] })
+                : fetch(path, init),
+        );
+        characterStore.selectCharacter(ref.chaId);
+        await chat.ensureChatLoaded(ref);
+        await chat.ensureChatLoaded(other);
+        return booted;
+    }
+
+    it.each([
+        { state: "an absent memo map", memos: undefined },
+        { state: "an empty memo map", memos: {} },
+    ])("exports JSON with no memo dialog or field for $state", async ({ memos }) => {
+        const { characters, chat, downloads } = await bootExport();
+        if (memos !== undefined) {
+            chat.setChatMeta(ref, { memos });
+        }
+        alerts.select.mockResolvedValueOnce("0");
+
+        await characters.exportChat(ref);
+
+        expect(downloads).toHaveLength(1);
+        const file = JSON.parse(downloads[0].data);
+        expect(file).toMatchObject({ type: "risuChat", data: { id: ref.chatId } });
+        expect(file.data).not.toHaveProperty("memos");
+        expect(alerts.select).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        { choice: "the first option", answer: "0", include: false },
+        { choice: "dismissal", answer: "", include: false },
+        { choice: "the second option", answer: "1", include: true },
+    ])("honors $choice in the memo dialog for a JSON export", async ({ answer, include }) => {
+        const { characters, chat, downloads } = await bootExport();
+        chat.setChatMeta(ref, { memos });
+        alerts.select.mockResolvedValueOnce("0").mockResolvedValueOnce(answer);
+
+        await characters.exportChat(ref);
+
+        expect(downloads).toHaveLength(1);
+        const file = JSON.parse(downloads[0].data);
+        expect(file).toMatchObject({ type: "risuChat", data: { id: ref.chatId } });
+        if (include) {
+            expect(file.data.memos).toEqual(memos);
+        } else {
+            expect(file.data).not.toHaveProperty("memos");
+        }
+        expect(alerts.select).toHaveBeenCalledTimes(2);
+        expect(alerts.select.mock.calls[1][0]).toEqual(memoOptions);
+        expect(chat.findChat(ref)?.memos).toEqual(memos);
+    });
+
+    it("omits private memos from the embedded chat data in an HTML file", async () => {
+        const { characters, chat, downloads } = await bootExport();
+        chat.setChatMeta(ref, { memos, fmIndex: -1 });
+        alerts.select.mockResolvedValueOnce("2").mockResolvedValueOnce("1").mockResolvedValueOnce("0");
+
+        await characters.exportChat(ref);
+
+        expect(downloads).toHaveLength(1);
+        const html = new DOMParser().parseFromString(downloads[0].data, "text/html");
+        const data = JSON.parse(html.querySelector(".idat")!.textContent!);
+        expect(data.id).toBe(ref.chatId);
+        expect(data).not.toHaveProperty("memos");
+        expect(alerts.select).toHaveBeenCalledTimes(3);
+    });
+
+    it("exports all chats without a memo dialog when no chat has a memo", async () => {
+        const { characters, chat, downloads, sync } = await bootExport();
+        chat.setChatMeta(other, { memos: {} });
+        await sync.flushResources();
+
+        await characters.exportAllChats();
+
+        expect(downloads).toHaveLength(1);
+        const file: { type: string; data: Chat[] } = JSON.parse(downloads[0].data);
+        expect(file.type).toBe("risuAllChats");
+        expect(file.data.map(({ id }) => id).sort()).toEqual([other.chatId, ref.chatId]);
+        for (const exported of file.data) {
+            expect(exported).not.toHaveProperty("memos");
+        }
+        expect(alerts.select).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { choice: "leave memos out", answer: "0", include: false },
+        { choice: "include memos", answer: "1", include: true },
+    ])("asks once to $choice and applies the choice to every exported chat", async ({ answer, include }) => {
+        const { characters, chat, downloads, sync } = await bootExport();
+        chat.setChatMeta(ref, { memos });
+        chat.setChatMeta(other, { memos: otherMemos });
+        await sync.flushResources();
+        alerts.select.mockResolvedValueOnce(answer);
+
+        await characters.exportAllChats();
+
+        expect(downloads).toHaveLength(1);
+        const file: { type: string; data: Chat[] } = JSON.parse(downloads[0].data);
+        expect(file.type).toBe("risuAllChats");
+        expect(file.data.map(({ id }) => id).sort()).toEqual([other.chatId, ref.chatId]);
+        const byId = Object.fromEntries(file.data.map((exported) => [exported.id, exported]));
+        if (include) {
+            expect(byId[ref.chatId].memos).toEqual(memos);
+            expect(byId[other.chatId].memos).toEqual(otherMemos);
+        } else {
+            expect(byId[ref.chatId]).not.toHaveProperty("memos");
+            expect(byId[other.chatId]).not.toHaveProperty("memos");
+        }
+        expect(alerts.select).toHaveBeenCalledTimes(1);
+        expect(alerts.select.mock.calls[0][0]).toEqual(memoOptions);
     });
 });

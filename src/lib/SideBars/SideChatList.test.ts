@@ -700,7 +700,7 @@ describe("the sidebar's new chat button", () => {
         expect(copy.id).not.toBe("j");
     });
 
-    it("choosing Copy creates the chat and POSTs memory inheritance from its source", async () => {
+    it("choosing Copy keeps the chat's memos and requests memory inheritance from its source", async () => {
         vi.useFakeTimers();
         const save = vi.spyOn(resourceSync, "flushResources").mockResolvedValue({ discarded: [], refused: [] });
         const signIn = vi.spyOn(serverAuth, "ensureAuth").mockResolvedValue();
@@ -708,6 +708,16 @@ describe("the sidebar's new chat button", () => {
             .spyOn(serverAuth, "authFetch")
             .mockResolvedValue(Response.json({ revision: "memory-r1", inherited: true }));
         try {
+            const memos = {
+                "private-note": {
+                    text: "A private note about the reply",
+                    messageIds: ["m-j"],
+                    createdAt: 10,
+                    updatedAt: 20,
+                    pinned: true,
+                },
+            };
+            setChatMeta({ chaId: "c", chatId: "j" }, { memos });
             alerts.chatOption = 0;
             selectChat("c", "k");
             const side = renderSide("c");
@@ -718,9 +728,9 @@ describe("the sidebar's new chat button", () => {
             expect(ids("c")).toHaveLength(4);
             const copy = chatList("c").find((entry) => entry.name === "Chat J (Copy)")!;
             expect(copy.id).not.toBe("j");
-            expect(findChat({ chaId: "c", chatId: copy.id })?.message).toEqual([
-                { role: "char", data: "hi from j", chatId: "m-j" },
-            ]);
+            const copiedChat = findChat({ chaId: "c", chatId: copy.id });
+            expect(copiedChat?.message).toEqual([{ role: "char", data: "hi from j", chatId: "m-j" }]);
+            expect(copiedChat?.memos).toEqual(memos);
             expect(
                 request.mock.calls.map(([path, init]) => ({
                     path,

@@ -2861,6 +2861,12 @@ export const languageKorean = {
             queueFull: "메모리 작업을 대기 중인 채팅이 너무 많습니다",
         },
     },
+    chatMemos: {
+        exportQuestion: "이 채팅에 메모가 있습니다. 파일에 포함할까요?",
+        exportAllQuestion: "일부 채팅에 메모가 있습니다. 파일에 포함할까요?",
+        exportLeaveOut: "메모 제외",
+        exportInclude: "메모 포함",
+    },
     structuredMemory: {
         name: "구조화 기억",
         requiredOverCap: (

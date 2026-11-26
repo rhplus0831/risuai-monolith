@@ -2969,6 +2969,12 @@ export const languageEnglish = {
             queueFull: "too many chats are waiting for memory work",
         } as Record<string, string>,
     },
+    chatMemos: {
+        exportQuestion: "This chat has memos. Include them in the file?",
+        exportAllQuestion: "Some chats have memos. Include them in the file?",
+        exportLeaveOut: "Leave memos out",
+        exportInclude: "Include memos",
+    },
     structuredMemory: {
         name: "Structured memory",
         requiredOverCap: (

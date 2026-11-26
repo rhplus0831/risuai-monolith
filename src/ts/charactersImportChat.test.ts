@@ -98,6 +98,25 @@ const v2 = () => ({
     }),
 });
 const folder = (id: string, name: string) => ({ id, name, color: "", folded: false });
+const memoImportFormats = ["risuChat v2", "risuAllChats v2", "HTML .idat"] as const;
+function memoImportFile(format: (typeof memoImportFormats)[number], chat: unknown) {
+    if (format === "HTML .idat") {
+        const embedded = document.createElement("div");
+        embedded.className = "idat";
+        embedded.textContent = JSON.stringify(chat);
+        return { name: "chat.html", data: new TextEncoder().encode(embedded.outerHTML) };
+    }
+    const single = format === "risuChat v2";
+    return {
+        name: "chat.json",
+        data: encode({
+            type: single ? "risuChat" : "risuAllChats",
+            ver: 2,
+            folders: [folder("memo-folder", "Memo import")],
+            data: single ? chat : [chat],
+        }),
+    };
+}
 const originalGlobals = { location: globalThis.location, safeStructuredClone: globalThis.safeStructuredClone };
 
 /**
@@ -221,29 +240,24 @@ describe("importChat writes the character selected when the dialog opened", () =
         expect(serverText()).toBe(serverBefore);
     });
 
-    it("refuses a JSON chat whose OOC log the server would refuse through the error alert and adds no chat", async () => {
-        const { run, alpha, chatsOf, sync, serverText } = await boot();
-        const before = chatsOf(alpha);
+    it("refuses a risuChat v2 file with an invalid OOC log before writing a folder or chat", async () => {
+        const { run, alpha, chatsOf, character, sync, serverText } = await boot();
+        const chatsBefore = chatsOf(alpha);
+        const foldersBefore = plain(character(alpha).chatFolders);
         const serverBefore = serverText();
 
-        await run({
-            name: "invalid-ooc.json",
-            data: encode({
-                type: "risuChat",
-                ver: 2,
-                data: {
-                    name: "Invalid OOC log",
-                    note: "",
-                    localLore: [],
-                    message: [{ role: "user", data: "Hello" }],
-                    oocLog: { q: null },
-                },
+        await run(
+            memoImportFile("risuChat v2", {
+                ...chatV2("Invalid OOC log", "memo-folder", "Hello"),
+                memos: null,
+                oocLog: { q: null },
             }),
-        });
+        );
 
         expect(alerts.error).toHaveBeenCalledExactlyOnceWith(new Error("a chat.oocLog entry must be a plain object"));
         expect(alerts.normal).not.toHaveBeenCalled();
-        expect(chatsOf(alpha)).toEqual(before);
+        expect(chatsOf(alpha)).toEqual(chatsBefore);
+        expect(plain(character(alpha).chatFolders)).toEqual(foldersBefore);
         await sync.flushResources();
         expect(serverText()).toBe(serverBefore);
     });
@@ -319,7 +333,7 @@ describe("importChat writes the character selected when the dialog opened", () =
                 ver: 2,
                 folders: [folder("new-folder", "New folder")],
                 data: [
-                    chatV2("Valid", "new-folder", "one"),
+                    { ...chatV2("Valid after dropping memos", "new-folder", "one"), memos: null },
                     { ...chatV2("Invalid", "new-folder", "two"), message: [{ role: "user", data: 42 }] },
                 ],
             }),
@@ -402,6 +416,57 @@ describe("importChat writes the character selected when the dialog opened", () =
         await characters.importChat();
         expect(opened).not.toHaveBeenCalled();
         expect(alerts.error).not.toHaveBeenCalled();
+    });
+});
+
+describe("importing chat memos", () => {
+    const message = { role: "user", data: "Hello", chatId: "source-message" };
+    const chat = {
+        ...chatV2("Memo chat", "memo-folder", message.data),
+        message: [message],
+    };
+    const memos = {
+        "private-note": {
+            text: "Keep this private",
+            messageIds: ["source-message", "deleted-message"],
+            createdAt: 10,
+            updatedAt: 20,
+            pinned: true,
+        },
+    } satisfies Chat["memos"];
+
+    it.each(memoImportFormats)("preserves the memo map and its source IDs from %s", async (format) => {
+        const { run, alpha, chatsOf, sync, fake } = await boot();
+
+        await run(memoImportFile(format, { ...chat, memos }));
+
+        const chats = chatsOf(alpha);
+        expect(chats.map(({ name }) => name)).toEqual(["Memo chat", "A1"]);
+        expect(chats[0].message).toEqual([message]);
+        expect(chats[0].memos).toEqual(memos);
+        expect(alerts.error).not.toHaveBeenCalled();
+        await sync.flushResources();
+        expect(fake.chat(alpha, chats[0].id)?.data.memos).toEqual(memos);
+    });
+
+    it.each(memoImportFormats)("drops malformed memos and imports the chat from %s", async (format) => {
+        const { run, alpha, chatsOf, sync, fake } = await boot();
+        const malformedMemos = {
+            ...memos,
+            "broken-note": { text: "Broken timestamp", createdAt: 10, updatedAt: "yesterday" },
+        };
+
+        await run(memoImportFile(format, { ...chat, memos: malformedMemos }));
+
+        const chats = chatsOf(alpha);
+        expect(chats.map(({ name }) => name)).toEqual(["Memo chat", "A1"]);
+        expect(chats[0].message).toEqual([message]);
+        expect(chats[0]).not.toHaveProperty("memos");
+        expect(alerts.error).not.toHaveBeenCalled();
+        await sync.flushResources();
+        const saved = fake.chat(alpha, chats[0].id)?.data;
+        expect(saved?.name).toBe("Memo chat");
+        expect(saved).not.toHaveProperty("memos");
     });
 });
 
