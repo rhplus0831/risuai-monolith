@@ -9,7 +9,8 @@
 
 **No P1 is `open`.** Five calls are the orchestrator's and the owner can undo them: A2, A3, A6 and A8 are
 `narrowed`, A7 is a `limitation`. A3 and A2 change something the owner had accepted or been told: plugins now read
-memos without writing them, and a memo shown as Markdown loads an image as a message does. Three corrections were
+memos without writing them, and a memo shown as Markdown loads an image as a message does. The owner confirmed
+both on 2026-11-26, after reading this report's result. Three corrections were
 written after the last turn in the auditor's wording and were not read again.
 
 ## Counts
@@ -68,8 +69,8 @@ Each entry: severity, class, `today` or `introduced`; the plan sentence; the cod
   shown as Markdown is what a chat export shows of a message: no link, style or script, and an image or media
   element is loaded as one in a message is. The last turn probed the configuration element by element against the
   message sanitizer (`trimPurifyConfig`) and found nothing a memo can do that a message row cannot; it was a probe
-  of the returned markup under happy-dom, not a browser run. The owner had been told memos would block images: to
-  confirm.
+  of the returned markup under happy-dom, not a browser run. The owner had been told memos would block images,
+  and confirmed this shape on 2026-11-26.
 - **A3** (outcome, today for `bookmarkNames` and `oocLog`). Current State and M10, first draft: plugin writes are
   "diffing against a read baseline", and plugins "may write" memos. `getDatabase` and `getChats` keep no baseline
   (`src/ts/plugins/apiV3/v3.svelte.ts` ~3266, ~3328); without one `reconcileCharacterChats` diffs against the chat as
@@ -80,7 +81,7 @@ Each entry: severity, class, `today` or `introduced`; the plan sentence; the cod
   not to be changed (`chatBindingKeys`, `preserveBinding`: the metadata diff ~4954, the whole replacement ~4906, a
   created chat ~5049, and `withoutNewPluginChatBindings` ~2264 for a character a plugin adds or replaces). The plan
   no longer promises what the owner had accepted, that plugins write memos; they read them. A plugin that removes a
-  chat or a character still removes its memos. To confirm.
+  chat or a character still removes its memos. Confirmed by the owner on 2026-11-26.
 - **A4** (outcome, today's snapshot behavior against the new shape). M2 and M6, first draft: "A memo id is a
   non-empty string of at most 64 characters", and copies "need tests and no code". `$state.snapshot`, which the full
   copy (`SideChatList.svelte` ~173), the branch (`Chat.svelte` ~2224) and whole-chat writes
@@ -135,11 +136,12 @@ plan`** (confirmed): `setChatOpen(true)`, then the request, then the close, as `
 
 ## Changes that answer no finding
 
-- **The count limit.** The first draft had the server accept 200 memos plus a slack of 8; the corrections made it 400. The auditor's notes showed what a refusal costs: the batch rolls back and the chat's whole queue is held
-  behind the refusal banner (`resourceSync.svelte.ts` ~3711; `chatStore.svelte.ts` ~6646), until the person's next
-  edit of the chat releases it (~1942, ~5450). The reshape removed the server's count: 200 is the panel's limit, and
-  memos added on devices that had not seen each other are all kept (confirmed). Without a count `memos` is bounded
-  as `bookmarkNames` and `scriptstate` are, by the request limits only (100 MiB a batch, `server/src/app.ts` ~174).
+- **The count limit.** The first draft had the server accept 200 memos plus a slack of 8; the corrections made it 400.
+  The auditor's notes showed what a refusal costs: the batch rolls back and the chat's whole queue is held behind the
+  refusal banner (`resourceSync.svelte.ts` ~3711; `chatStore.svelte.ts` ~6646), until the person's next edit of the
+  chat releases it (~1942, ~5450). The reshape removed the server's count: 200 is the panel's limit, and memos added
+  on devices that had not seen each other are all kept (confirmed). Without a count `memos` is bounded as
+  `bookmarkNames` and `scriptstate` are, by the request limits only (100 MiB a batch, `server/src/app.ts` ~174).
 - **The pre-send check.** The memo functions validate an entry before `mergeChatMeta`, as `oocSession.svelte.ts`
   (~211) does; a failure keeps the card in the edit state and shows `alertError` (confirmed).
 - **The panel's lifecycle.** It reads `currentChatRef()`, since `visibleChatKey` is null under its own obstruction

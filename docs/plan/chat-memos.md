@@ -1,12 +1,13 @@
 # Chat Memos Plan
 
 Status: second draft, 2026-11-26. Audited at `68812784e` and reshaped once
-([report](../reports/audits/plan-runner/chat-memos-2026-11-26.md)). No P1 is open. Narrowed by the audit, for the
-owner to confirm: plugins read memos and cannot change them, where the owner had accepted reading and writing (A3,
-M10); Markdown display loads an image as a message does, and the first draft's "no memo fetches anything" is gone
-(A2, M13); recovery files hold memos and ask nothing (A6, M7); a comment row has no memo button (A8, M14); the
-server does not count memos, 200 is the panel's limit (M2). Limitations added: a selection made in one chat can
-fill a card in its copy (A7), more than 200 memos, a press before the chat has loaded, a tab of an earlier build.
+([report](../reports/audits/plan-runner/chat-memos-2026-11-26.md)). No P1 is open. Narrowed by the audit and
+confirmed by the owner the same day: plugins read memos and cannot change them (A3, M10); Markdown display loads an
+image as a message does, and the first draft's "no memo fetches anything" is gone (A2, M13). Narrowed by the audit,
+reported to the owner and left as they are: recovery files hold memos and ask nothing (A6, M7); a comment row has no
+memo button (A8, M14); the server does not count memos, 200 is the panel's limit (M2). Limitations added: a
+selection made in one chat can fill a card in its copy (A7), more than 200 memos, a press before the chat has
+loaded, a tab of an earlier build.
 The corrections made after the last turn follow the auditor's wording and were not read again (Hide All Images,
 the panel's teardown, the playground's chat list). Holds the owner's answers of the same day (Owner decisions).
 Landed: none.
@@ -312,7 +313,10 @@ by a fan-out worker, its citations spot-checked).
 - A source shows one line of the message as it is now, read at display time.
 - A selection made before pressing the message's button fills the new card.
 - The UI name is 메모; the field name differs from `note` and both carry a comment on the difference.
-- Plugins read and write memos like any other chat field. The audit narrowed this to reading (M10, A3): to confirm.
+- Plugins read memos and cannot change them (M10). The first answer was reading and writing; the owner chose reading
+  only after the audit showed a plugin's stale copy removing memos (A3).
+- A memo shown as Markdown loads an image as a message does (M13). The owner chose this over a dedicated renderer
+  that blocks images (A2).
 - The "all chats" export asks once for every chat, and the upstream-compatible export always leaves memos out (M7).
 - At most 200 memos a chat and 10,000 characters a memo (M2).
 - The panel is a modal over the transcript (M11).
