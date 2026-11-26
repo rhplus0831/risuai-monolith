@@ -3,6 +3,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     REQUEST_HISTORY_SHARE_OLDER_COPIES_REMAIN,
+    type RequestHistoryJob,
     type RequestHistoryPage,
     type RequestHistoryRecord,
     type RequestHistoryShareBody,
@@ -17,12 +18,15 @@ import {
 // shared copy" and "Withdraw share"); one operation per target at a time; a failure is a localized notice,
 // the server's "older copy could not be removed" answer (told by its `code`) its own; the "Shared copies" box lists the folder's
 // shares with a Withdraw each, keeps the last list when a read fails, and shows the error with Retry.
+// The job filter's timeline: the filtered job's spans above the rows when the server timed that job,
+// nothing for a job it did not time or a failed read, and gone once the filter is cleared.
 
 const deps = vi.hoisted(() => ({
     listRequestHistory: vi.fn<() => Promise<RequestHistoryPage>>(),
     readRequestHistory: vi.fn<(id: string) => Promise<RequestHistoryRecord | null>>(),
     shareRequestHistory: vi.fn<(body: RequestHistoryShareBody) => Promise<RequestHistoryShareResult>>(),
     listRequestHistoryShares: vi.fn<() => Promise<RequestHistoryShareList>>(),
+    readRequestHistoryJob: vi.fn<(id: string) => Promise<RequestHistoryJob | null>>(),
     alertError: vi.fn<(text: string) => void>(),
 }));
 vi.mock("src/ts/network/requestHistory", () => ({
@@ -38,6 +42,7 @@ vi.mock("src/ts/network/requestHistory", () => ({
     },
     listRequestHistory: () => deps.listRequestHistory(),
     readRequestHistory: (id: string) => deps.readRequestHistory(id),
+    readRequestHistoryJob: (id: string) => deps.readRequestHistoryJob(id),
     deleteRequestHistory: async () => {},
     shareRequestHistory: (body: RequestHistoryShareBody) => deps.shareRequestHistory(body),
     listRequestHistoryShares: () => deps.listRequestHistoryShares(),
@@ -132,6 +137,7 @@ beforeEach(() => {
         return item ? record(item) : null;
     });
     deps.listRequestHistoryShares.mockResolvedValue({ items: [] });
+    deps.readRequestHistoryJob.mockResolvedValue(null);
     target = document.createElement("div");
     document.body.appendChild(target);
 });
@@ -141,8 +147,8 @@ afterEach(async () => {
     vi.useRealTimers();
 });
 
-async function open() {
-    mounted.push(mount(ServerRequestHistory, { target, props: { jobId: null } }));
+async function open(jobId: string | null = null) {
+    mounted.push(mount(ServerRequestHistory, { target, props: { jobId } }));
     await settle();
     const buttons = () => [...target.querySelectorAll("button")];
     const button = (label: string, within: Element = target) =>
@@ -345,5 +351,51 @@ describe("ServerRequestHistory: sharing for support", () => {
         expect(deps.shareRequestHistory).toHaveBeenLastCalledWith({ jobId: JOB, shared: false });
         // No shares and no error: the box is gone.
         expect(view.text()).not.toContain(language.requestHistoryShares);
+    });
+});
+
+describe("ServerRequestHistory: the filtered job's timeline", () => {
+    const timed: RequestHistoryJob = {
+        id: JOB,
+        kind: "send",
+        chaId: null,
+        chatId: null,
+        startedAt: AT,
+        endedAt: AT + 3000,
+        status: "done",
+        errorStage: null,
+        reason: null,
+        timing: {
+            spans: [
+                { stage: "preparing", at: 0, ms: 1000 },
+                { stage: "generating", at: 1000, ms: 2000 },
+            ],
+            dropped: 0,
+        },
+        requests: 2,
+    };
+    const stages = () =>
+        [...target.querySelectorAll("tbody tr td:first-child")].map((cell) => cell.textContent?.trim());
+
+    it("shows the job's spans above its rows, and drops them with the filter", async () => {
+        deps.readRequestHistoryJob.mockResolvedValue(timed);
+        const view = await open(JOB);
+        expect(deps.readRequestHistoryJob).toHaveBeenCalledWith(JOB);
+        expect(stages()).toEqual(["Preparing", "Generating", "Total"]);
+        (target.querySelector(`button[title="${language.requestHistoryLabels.clearFilter}"]`) as HTMLElement).click();
+        await settle();
+        expect(target.querySelector("table")).toBeNull();
+        expect(view.text()).not.toContain("Preparing");
+    });
+
+    it("shows none without a filter, for a job the server did not time, or when the read failed", async () => {
+        await open();
+        expect(deps.readRequestHistoryJob).not.toHaveBeenCalled();
+        expect(target.querySelector("table")).toBeNull();
+        await open(JOB);
+        expect(target.querySelector("table")).toBeNull();
+        deps.readRequestHistoryJob.mockRejectedValue(new Error("offline"));
+        await open(JOB);
+        expect(target.querySelector("table")).toBeNull();
     });
 });

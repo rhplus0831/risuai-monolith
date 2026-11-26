@@ -47,6 +47,11 @@ export async function copyText(text: string): Promise<boolean> {
     }
 }
 
+/** Milliseconds as `850 ms` below a second, else `12.3 s`. */
+export function formatDuration(ms: number): string {
+    return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
+
 /** A byte count as `1.2 KiB`. */
 export function formatBytes(bytes: number): string {
     if (bytes < 1024) {

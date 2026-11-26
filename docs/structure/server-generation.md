@@ -39,6 +39,8 @@ holds, start here. The registry also hosts the prompt, Lua, LLM, translation and
   `server/src/prompt/displayKinds.ts` (`DISPLAY_KIND_CLASSIFICATION`; `moduleFolders` and `personaFolders` are `drop`:
   no display transform reads a folder); wire shapes in `shared/transform.ts`.
 - `server/src/data/generationReceipts.ts` `createGenerationReceipts`: the [job receipts](#job-receipts).
+- `server/src/jobs/jobTiming.ts` `createJobTiming`, `meteredDeps`: a job's timed stages
+  ([diagnostics](diagnostics.md#flows)).
 - Runtimes other guides own: `server/src/lua/` and `server/src/scripts/`, the worker-backed script runtime
   ([scripts and triggers](scripts-triggers.md)); `server/src/llm/` ([LLM requests](llm-requests.md));
   `server/src/translation/runner.ts` ([translation](translation.md)); `server/src/data/vectorCache.ts`

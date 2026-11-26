@@ -40,7 +40,7 @@ import {
     HIDDEN_HYDRATION_KINDS,
 } from "../../../shared/jobs.ts";
 import { type LoreBudgetStop, parseLoreBudgetStop } from "../../../shared/contextReport.ts";
-import { isProviderCode } from "../../../shared/requestHistory.ts";
+import { isProviderCode, type RequestHistoryJobMeter } from "../../../shared/requestHistory.ts";
 import { type BatchConflict, type ChatPatchBody, parseRevisionToken } from "../../../shared/resources.ts";
 import { type ChatWriteChange, messageOrderAfterChange } from "../data/chatStore.ts";
 import type { ResourceKindRegistry } from "../data/kinds.ts";
@@ -69,7 +69,9 @@ import {
 import type { MaintenanceGate, SnapshotManager } from "../data/snapshots.ts";
 import { type DiagnosticsRecorder, logEvent, recordSafely } from "../diagnostics/log.ts";
 import type { DiagnosticEventInput } from "../../../shared/diagnostics.ts";
+import type { RequestHistory } from "../data/requestHistory.ts";
 import { checkChatBinding, readChatBindingState } from "./chatBinding.ts";
+import { createJobTiming, type JobTiming } from "./jobTiming.ts";
 import { readOrphanedOverrideEntries } from "./loreOverrides.ts";
 import {
     type ChannelHub,
@@ -327,6 +329,11 @@ export type RunningJob = {
      * `GenerationJobEndedError` once the job ended. The job's end clears it.
      */
     registerMemoryControl?(runId: string): MemoryControl;
+    /**
+     * Starts one call of `meter` in the job's timing (`server/src/jobs/jobTiming.ts`); the returned
+     * function ends it. Present only on a registry job whose registry writes job timings.
+     */
+    meter?(meter: RequestHistoryJobMeter): () => void;
 };
 
 /**
@@ -524,6 +531,8 @@ type Job = {
     preset: Extract<GenerationEvent, { type: "preset" }> | null;
     /** The current presentation stage, retained for attach while the job runs. */
     stage: GenerationStage | null;
+    /** The job's spans and meters for its request history row; null without `timings`. */
+    timing: JobTiming | null;
     /** Re-sent provider requests since the last stage change, also retained for jobs without a stage. */
     retry: number | null;
     /** Local count of the current reply, cleared before preparing or accepting another reply. */
@@ -876,6 +885,13 @@ export function createGenerationJobs(options: {
     /** Best-effort disk receipts; memory remains authoritative. */
     receipts?: GenerationReceipts;
     /**
+     * The request history's job rows: one begun at every admission and finished at the job's end
+     * with its outcome and its timing (stage spans and the runner's meters). The store never throws.
+     */
+    timings?: Pick<RequestHistory, "beginJob" | "finishJob">;
+    /** The monotonic clock of a job's timing (default `performance.now`). */
+    timingClock?: () => number;
+    /**
      * How long an aborted runner may take before the job is ended for it (default JOB_ABORT_GRACE_MS;
      * tests raise it).
      */
@@ -908,6 +924,8 @@ export function createGenerationJobs(options: {
     const handoffOfferDelayMs = options.handoffOfferDelayMs ?? HANDOFF_OFFER_DELAY_MS;
     const handoffTicketMs = options.handoffTicketMs ?? HANDOFF_TICKET_MS;
     const clock = options.now ?? (() => Date.now());
+    const timings = options.timings;
+    const timingClock = options.timingClock ?? (() => performance.now());
     const runner = options.runner ?? unavailableRunner;
     const hub = options.hub ?? createChannelHub({ now: clock });
     const jobs = new Map<string, Job>();
@@ -1771,6 +1789,20 @@ export function createGenerationJobs(options: {
             // Even building a receipt must never strand the job's locks, slot, or finished promise.
             logEvent("generation.endDelivery", { job: job.id }, error, diagnostics);
         }
+        if (timings && job.timing) {
+            try {
+                timings.finishJob(job.id, {
+                    endedAt: job.endedAt,
+                    status: terminal.type !== "error" ? "done" : terminal.reason === "aborted" ? "aborted" : "error",
+                    errorStage: terminal.type === "error" ? (terminal.stage ?? null) : null,
+                    reason: terminal.type === "error" ? terminal.reason : null,
+                    timing: job.timing.finish(),
+                });
+            } catch (error) {
+                // Like the receipt: the timing must never strand the job's locks, slot, or finished promise.
+                logEvent("generation.endDelivery", { job: job.id }, error, diagnostics);
+            }
+        }
         record({
             kind: "job",
             phase: terminal.type === "error" ? "error" : "done",
@@ -2051,6 +2083,7 @@ export function createGenerationJobs(options: {
             ownerAttached: () => ownerAttached(job),
             epoch: job.epoch,
             signal: job.controller.signal,
+            ...(job.timing ? { meter: (meter) => job.timing!.enter(meter) } : {}),
             emit(input) {
                 if (input.type === "output") {
                     try {
@@ -2139,6 +2172,7 @@ export function createGenerationJobs(options: {
                             return;
                         }
                         job.stage = event.stage;
+                        job.timing?.stage(event.stage);
                         if (event.stage === "preparing") job.output = undefined;
                         send(job, event);
                         if (job.retry !== null) {
@@ -2377,6 +2411,7 @@ export function createGenerationJobs(options: {
             attachStamps: new Map(),
             preset: null,
             stage: null,
+            timing: timings ? createJobTiming(timingClock) : null,
             retry: null,
             lastProgressAt: startedAt,
             outputTimer: null,
@@ -2442,6 +2477,7 @@ export function createGenerationJobs(options: {
         });
         publishProgress(job);
         record({ kind: "job", phase: "accepted", jobId: job.id, jobKind: job.kind });
+        timings?.beginJob({ id: job.id, kind: job.kind, chaId: characterId, chatId, startedAt: job.startedAt });
         if (body.handoff === "prefer") openOffer(job, "preferred");
         armOffer(job);
         start(job);

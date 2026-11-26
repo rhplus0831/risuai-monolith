@@ -457,6 +457,11 @@ export function createServerContext(options: {
         onJobEnded: (jobId) => completionHolds.jobEnded(jobId),
         diagnostics,
         receipts: generationReceipts,
+        // The request history is opened below; a job starts only after the context exists.
+        timings: {
+            beginJob: (job) => requestHistory.beginJob(job),
+            finishJob: (id, end) => requestHistory.finishJob(id, end),
+        },
         publishHandoff: (event) => changeFeed.publish(event),
         publishGeneration: (event) => changeFeed.publish(event),
         clientName: (clientId) => eventSockets.clientName(clientId),

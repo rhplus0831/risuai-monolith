@@ -3,17 +3,19 @@
     import { untrack } from "svelte";
     import { language } from "src/lang";
     import { alertStore } from "src/ts/stores.svelte";
+    import ServerJobHistory from "./ServerJobHistory.svelte";
     import ServerRequestHistory from "./ServerRequestHistory.svelte";
     import TabRequestLogs from "./TabRequestLogs.svelte";
 
     /**
-     * The `requestlogs` popup (`src/ts/alert.ts`'s `alertRequestLogs`): Server history and This tab tabs.
-     * It owns the history's job filter, initialized from the alert and bound to ServerRequestHistory;
-     * switching tabs keeps that filter even though the server viewer is unmounted. This tab shows
-     * the window's own request log.
+     * The `requestlogs` popup (`src/ts/alert.ts`'s `alertRequestLogs`): Server history, Jobs and This
+     * tab tabs. It owns the history's job filter, initialized from the alert and bound to
+     * ServerRequestHistory; switching tabs keeps that filter even though the server viewer is
+     * unmounted. Jobs lists the timed generation jobs, and a job's "Show its requests" opens Server
+     * history filtered to it. This tab shows the window's own request log.
      */
 
-    let tab: "server" | "tab" = $state("server");
+    let tab: "server" | "jobs" | "tab" = $state("server");
     /** The history's job filter: the job the popup was opened for (`alertRequestLogs`), kept across tabs. */
     let jobId: string | null = $state(untrack(() => $alertStore.jobId ?? null));
     /** This popup's own dialog: its close closes only it. */
@@ -34,7 +36,7 @@
             </button>
         </div>
         <div class="flex gap-1 px-4 pt-3 border-b border-darkborderc">
-            {#each [["server", language.requestHistoryServerTab], ["tab", language.requestHistoryThisTab]] as const as [id, label]}
+            {#each [["server", language.requestHistoryServerTab], ["jobs", language.requestHistoryJobsTab], ["tab", language.requestHistoryThisTab]] as const as [id, label]}
                 <button
                     class="px-3 py-2 text-sm rounded-t-md border-b-2 transition-colors {tab === id
                         ? 'border-selected text-textcolor'
@@ -48,6 +50,13 @@
         <div class="flex-1 overflow-y-auto p-4">
             {#if tab === "server"}
                 <ServerRequestHistory bind:jobId closePopup={() => alertStore.answer("", own)} />
+            {:else if tab === "jobs"}
+                <ServerJobHistory
+                    onShowRequests={(id) => {
+                        jobId = id;
+                        tab = "server";
+                    }}
+                />
             {:else}
                 <TabRequestLogs />
             {/if}

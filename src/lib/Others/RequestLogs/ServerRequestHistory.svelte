@@ -8,13 +8,14 @@
         listRequestHistory,
         listRequestHistoryShares,
         readRequestHistory,
+        readRequestHistoryJob,
         RequestHistoryError,
         shareRequestHistory,
     } from "src/ts/network/requestHistory";
-    import { findCharacter } from "src/ts/storage/characterStore.svelte";
-    import { chatEntry, currentChatRef } from "src/ts/storage/chatStore.svelte";
+    import { currentChatRef } from "src/ts/storage/chatStore.svelte";
     import { REQUEST_HISTORY_SHARE_OLDER_COPIES_REMAIN } from "../../../../shared/requestHistory.ts";
     import type {
+        RequestHistoryJob,
         RequestHistoryRecord,
         RequestHistoryShareBody,
         RequestHistoryShareEntry,
@@ -23,14 +24,17 @@
     } from "../../../../shared/requestHistory.ts";
     import Button from "../../UI/GUI/Button.svelte";
     import CheckInput from "../../UI/GUI/CheckInput.svelte";
+    import { historyChatLabel } from "./chatLabel";
+    import JobTimeline from "./JobTimeline.svelte";
     import LogField from "./LogField.svelte";
     import { formatBytes } from "./requestLogView";
 
     /**
      * The server's request history: retained rows for admitted server LLM request attempts, newest
      * first, a page at a time. Recording is best effort. "This chat only" filters by the chat open
-     * when the viewer opened; a row's job filter shows a retried request's attempts together. A row
-     * loads its content when it is expanded.
+     * when the viewer opened; a row's job filter shows a retried request's attempts together, under
+     * where the job's time went (`JobTimeline`) when the server timed that job. A row loads its
+     * content when it is expanded.
      * "Delete all" asks for confirmation through `src/ts/alert.ts`'s `alertConfirm` before deletion.
      *
      * Sharing for support: an expanded row shares its job (every request of it the history
@@ -193,6 +197,27 @@
         untrack(() => void load(true));
     });
 
+    /**
+     * The filtered job as the server timed it; null without a filter, while it loads, when the
+     * read failed, and for a job the server did not time (a translation run, a memory task).
+     */
+    let filteredJob: RequestHistoryJob | null = $state(null);
+    $effect(() => {
+        const id = jobId;
+        filteredJob = null;
+        if (id === null) {
+            return;
+        }
+        readRequestHistoryJob(id).then(
+            (job) => {
+                if (jobId === id) {
+                    filteredJob = job;
+                }
+            },
+            () => {},
+        );
+    });
+
     async function loadDetail(id: string) {
         const token = ++detailToken;
         detailReads.set(id, token);
@@ -237,14 +262,7 @@
         alertRequestLogs({ jobId: reopenJobId });
     }
 
-    function chatLabel(item: RequestHistorySummary): string {
-        if (!item.chaId) {
-            return "";
-        }
-        const character = findCharacter(item.chaId)?.name;
-        const chat = item.chatId ? chatEntry({ chaId: item.chaId, chatId: item.chatId })?.name : undefined;
-        return [character, chat].filter((part) => !!part).join(" · ");
-    }
+    const chatLabel = (item: RequestHistorySummary) => historyChatLabel(item.chaId, item.chatId);
 
     function sourceLabel(source: string): string {
         return (language.requestHistorySource as Record<string, string>)[source] ?? source;
@@ -317,6 +335,12 @@
     <div class="flex-1"></div>
     <Button size="sm" styled="danger" onclick={deleteAll}>{language.requestHistoryDeleteAll}</Button>
 </div>
+
+{#if filteredJob}
+    <div class="border border-darkborderc rounded-lg p-3 mb-3">
+        <JobTimeline job={filteredJob} />
+    </div>
+{/if}
 
 {#if sharesLoadError || (shares && shares.length > 0)}
     <div class="border border-darkborderc rounded-lg p-3 mb-3 flex flex-col gap-2">

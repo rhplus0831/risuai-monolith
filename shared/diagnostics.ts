@@ -459,6 +459,8 @@ export const ROUTE_TEMPLATES = [
     "/api/request-history",
     "/api/request-history/share",
     "/api/request-history/shares",
+    "/api/request-history/jobs",
+    "/api/request-history/jobs/:id",
     "/api/request-history/:id",
     "/api/diagnostics",
     "/api/diagnostics/report",

@@ -4,6 +4,8 @@
  * (`server/src/routes/requestHistory.ts`) send to the app's viewer.
  */
 
+import { GENERATION_STAGES, type GenerationStage } from "./jobs.ts";
+
 export const REQUEST_HISTORY_PATH = "/api/request-history";
 
 export const REQUEST_HISTORY_STATUSES = ["pending", "success", "error", "aborted", "interrupted"] as const;
@@ -135,3 +137,124 @@ export type RequestHistoryShareEntry = RequestHistoryShareTarget & { sharedAt: n
 
 /** `GET /api/request-history/shares`: newest first. */
 export type RequestHistoryShareList = { items: RequestHistoryShareEntry[] };
+
+/**
+ * `GET`: the generation jobs the history timed (`RequestHistoryJobPage`), newest first;
+ * `GET <path>/:id` reads one (`RequestHistoryJob`).
+ */
+export const REQUEST_HISTORY_JOBS_PATH = "/api/request-history/jobs";
+
+/** `running` until the job's end is written; `interrupted` when the server stopped while it ran. */
+export const REQUEST_HISTORY_JOB_STATUSES = ["running", "done", "error", "aborted", "interrupted"] as const;
+
+export type RequestHistoryJobStatus = (typeof REQUEST_HISTORY_JOB_STATUSES)[number];
+
+/**
+ * What a job's time is metered by inside its spans: `scripts` is the script worker pool (regex
+ * scripts, single regexes, Lua, with the wait for a free worker and a Lua run's host calls), `tokens`
+ * the token counter (the tokenizer worker, its caches, and a remote count).
+ */
+export const REQUEST_HISTORY_JOB_METERS = ["scripts", "tokens"] as const;
+
+export type RequestHistoryJobMeter = (typeof REQUEST_HISTORY_JOB_METERS)[number];
+
+/**
+ * A meter inside one span: `ms` is the time at least one of its calls was outstanding (overlapping
+ * calls count once), `calls` the calls that ended in the span.
+ */
+export type RequestHistoryJobMeterValue = { ms: number; calls: number };
+
+/**
+ * A stretch of a job in one presentation stage (`GENERATION_STAGES`), in order. `stage` null is the
+ * time before the job's first stage, which is the whole job for a kind that reports none.
+ */
+export type RequestHistoryJobSpan = {
+    stage: GenerationStage | null;
+    /** Milliseconds from the job's start. */
+    at: number;
+    ms: number;
+    meters?: Partial<Record<RequestHistoryJobMeter, RequestHistoryJobMeterValue>>;
+};
+
+/** The most spans a job's timing keeps; a later stage change is only counted (`dropped`). */
+export const REQUEST_HISTORY_JOB_SPANS = 64;
+
+export type RequestHistoryJobTiming = {
+    spans: RequestHistoryJobSpan[];
+    /** Stage changes after the last kept span; their time is in no span. */
+    dropped: number;
+};
+
+/** A generation job the history timed: its outcome and where its time went, with no content. */
+export type RequestHistoryJob = {
+    id: string;
+    /** The job's `GenerationKind`. */
+    kind: string;
+    chaId: string | null;
+    chatId: string | null;
+    startedAt: number;
+    endedAt: number | null;
+    status: RequestHistoryJobStatus;
+    /** A failed job's `GenerationErrorStage`, when it named one. */
+    errorStage: string | null;
+    /** A failed job's `GenerationErrorReason`. */
+    reason: string | null;
+    /** Null until the job ended, and for an interrupted one. */
+    timing: RequestHistoryJobTiming | null;
+    /** The request rows of the job the history still holds. */
+    requests: number;
+};
+
+/** `GET /api/request-history/jobs`: a page of jobs, newest first. */
+export type RequestHistoryJobPage = {
+    items: RequestHistoryJob[];
+    /** The cursor of the next page, null on the last. */
+    next: string | null;
+};
+
+const wholeMs = (value: unknown): number | null =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.round(value) : null;
+
+/**
+ * A job timing as the history stores and answers it, from any value: whole nonnegative
+ * milliseconds and counts, known stages and meters, at most `REQUEST_HISTORY_JOB_SPANS` spans. A
+ * span with a malformed time or stage is left out; null when the value is no timing at all.
+ */
+export function parseJobTiming(value: unknown): RequestHistoryJobTiming | null {
+    if (typeof value !== "object" || value === null || !Array.isArray((value as { spans?: unknown }).spans)) {
+        return null;
+    }
+    const input = value as { spans: unknown[]; dropped?: unknown };
+    const spans: RequestHistoryJobSpan[] = [];
+    let dropped = wholeMs(input.dropped) ?? 0;
+    for (const entry of input.spans) {
+        if (typeof entry !== "object" || entry === null) {
+            continue;
+        }
+        const span = entry as { stage?: unknown; at?: unknown; ms?: unknown; meters?: unknown };
+        const stage = span.stage === null ? null : GENERATION_STAGES.find((known) => known === span.stage);
+        const at = wholeMs(span.at);
+        const ms = wholeMs(span.ms);
+        if (stage === undefined || at === null || ms === null) {
+            continue;
+        }
+        if (spans.length === REQUEST_HISTORY_JOB_SPANS) {
+            dropped++;
+            continue;
+        }
+        const meters: RequestHistoryJobSpan["meters"] = {};
+        if (typeof span.meters === "object" && span.meters !== null) {
+            for (const name of REQUEST_HISTORY_JOB_METERS) {
+                const meter = (span.meters as Record<string, unknown>)[name] as
+                    { ms?: unknown; calls?: unknown } | null | undefined;
+                const meterMs = wholeMs(meter?.ms);
+                const calls = wholeMs(meter?.calls);
+                if (meterMs !== null && calls !== null && (meterMs > 0 || calls > 0)) {
+                    meters[name] = { ms: meterMs, calls };
+                }
+            }
+        }
+        spans.push({ stage, at, ms, ...(Object.keys(meters).length > 0 ? { meters } : {}) });
+    }
+    return { spans, dropped };
+}

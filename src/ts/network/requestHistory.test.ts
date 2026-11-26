@@ -6,7 +6,12 @@ vi.mock("../storage/serverAuth", async () =>
     (await import("../storage/tests/serverAuthMock")).createServerAuthMock({ authFetch: deps.authFetch }),
 );
 
-import { RequestHistoryError, shareRequestHistory } from "./requestHistory";
+import {
+    listRequestHistoryJobs,
+    readRequestHistoryJob,
+    RequestHistoryError,
+    shareRequestHistory,
+} from "./requestHistory";
 
 beforeEach(() => {
     deps.authFetch.mockReset();
@@ -30,5 +35,37 @@ describe("shareRequestHistory failures", () => {
         const result = shareRequestHistory({ jobId: "0f6c2b1e-9a7d-4c3e-8b21-5d4e6f7a8b9c", shared: true });
         await expect(result).rejects.toBeInstanceOf(RequestHistoryError);
         await expect(result).rejects.toMatchObject({ message: body.error, status: 500, code });
+    });
+});
+
+describe("the job reads", () => {
+    it("lists the jobs with the present filters only", async () => {
+        const page = { items: [], next: null };
+        deps.authFetch.mockResolvedValue(Response.json(page));
+        await expect(listRequestHistoryJobs()).resolves.toEqual(page);
+        expect(deps.authFetch).toHaveBeenLastCalledWith("/api/request-history/jobs", { cache: "no-store" });
+        deps.authFetch.mockResolvedValue(Response.json(page));
+        await listRequestHistoryJobs({ cursor: "12", chaId: "c d", chatId: null, limit: undefined });
+        expect(deps.authFetch).toHaveBeenLastCalledWith("/api/request-history/jobs?cursor=12&chaId=c+d", {
+            cache: "no-store",
+        });
+    });
+
+    it("reads one job by its encoded id, null for a 404, and throws the server's error otherwise", async () => {
+        const job = { id: "a/b", status: "done" };
+        deps.authFetch.mockResolvedValueOnce(Response.json(job));
+        await expect(readRequestHistoryJob("a/b")).resolves.toEqual(job);
+        expect(deps.authFetch).toHaveBeenLastCalledWith("/api/request-history/jobs/a%2Fb", { cache: "no-store" });
+        deps.authFetch.mockResolvedValueOnce(Response.json({ error: "No such job" }, { status: 404 }));
+        await expect(readRequestHistoryJob("gone")).resolves.toBeNull();
+        deps.authFetch.mockResolvedValueOnce(
+            Response.json({ error: "The request history is unavailable" }, { status: 503 }),
+        );
+        await expect(readRequestHistoryJob("a")).rejects.toMatchObject({
+            message: "The request history is unavailable",
+            status: 503,
+        });
+        deps.authFetch.mockResolvedValueOnce(new Response("", { status: 500 }));
+        await expect(listRequestHistoryJobs()).rejects.toBeInstanceOf(RequestHistoryError);
     });
 });

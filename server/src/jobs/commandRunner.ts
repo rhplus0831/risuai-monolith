@@ -17,6 +17,7 @@ import {
     type RunningJob,
 } from "./generationJobs.ts";
 import { admitProviderModels, flushChatMetadata, loadJobScope } from "./jobScope.ts";
+import { meteredDeps } from "./jobTiming.ts";
 import {
     createJobRunState,
     createRunSetup,
@@ -33,8 +34,10 @@ export type { GenerationRunnerDeps } from "./runSetup.ts";
  * or rebuild handler. Lua buttons, forms, and manual triggers run here. Sends, continues, rerolls,
  * group sends, and previews use `runPromptJob`.
  */
-export function createGenerationRunner(deps: GenerationRunnerDeps): GenerationRunner {
+export function createGenerationRunner(services: GenerationRunnerDeps): GenerationRunner {
     return async (job) => {
+        // The job's script worker and token counter calls report to its timing.
+        const deps = meteredDeps(services, job);
         if (job.command?.type === "memoryRecord") {
             await runMemoryRecord(job, job.command.messageId, deps);
             return;

@@ -30,6 +30,11 @@ The tab's `fetchLog` belongs to [network-jobs](network-jobs.md); capture/credent
   `listRequestHistory`, `readRequestHistory`, `deleteRequestHistory`, `shareRequestHistory`, `listRequestHistoryShares`,
   `RequestHistoryError`. The older-copies 500 carries `code` (`REQUEST_HISTORY_SHARE_OLDER_COPIES_REMAIN`); the viewer
   maps by it.
+- Job rows: `server/src/jobs/jobTiming.ts` `createJobTiming` (a job's stage spans and meters) and `meteredDeps` (the
+  job's script worker and token counter calls); the registry's `timings` option in `server/src/jobs/generationJobs.ts`
+  begins and finishes the row. Shapes and bounds: `shared/requestHistory.ts` (`RequestHistoryJob`,
+  `RequestHistoryJobTiming`, `parseJobTiming`, `REQUEST_HISTORY_JOB_METERS`). The same routes file serves
+  `GET /api/request-history/jobs` and `/jobs/:id`; clients `listRequestHistoryJobs`, `readRequestHistoryJob`.
 
 ### Journal, reports, and support copies
 
@@ -74,16 +79,24 @@ The tab's `fetchLog` belongs to [network-jobs](network-jobs.md); capture/credent
   `canonicalDiagnosticReport`, `projectDiagnosticsState` own the report format and projections;
   `src/lib/Setting/Pages/Advanced/DiagnosticsPanel.svelte` is Settings → Advanced → Developer & diagnostics.
 - `src/ts/diagnostics/jobDebugInfo.ts` `jobDebugInfo`: the "Copy debug info" text of a failure alert.
-- `src/lib/Others/RequestLogs/RequestLogsPopup.svelte` (`alertRequestLogs`): Server history and This tab tabs and the
-  retained job filter. `src/lib/Others/RequestLogs/ServerRequestHistory.svelte`: the durable viewer and sharing.
+- `src/lib/Others/RequestLogs/RequestLogsPopup.svelte` (`alertRequestLogs`): Server history, Jobs and This tab tabs and
+  the retained job filter. `src/lib/Others/RequestLogs/ServerRequestHistory.svelte`: the durable viewer and sharing.
   `src/lib/Others/RequestLogs/TabRequestLogs.svelte`, `src/lib/Others/RequestLogs/LogField.svelte`,
   `src/lib/Others/RequestLogs/requestLogView.ts`: this tab's `getFetchLogs` view.
+- `src/lib/Others/RequestLogs/ServerJobHistory.svelte`: the Jobs tab. `src/lib/Others/RequestLogs/JobTimeline.svelte`:
+  one job's spans, in the Jobs tab and above the viewer's rows under a job filter.
+  `src/lib/Others/RequestLogs/chatLabel.ts` `historyChatLabel`: a row's chat name.
 
 ## Flows
 
 - Each admitted `start`/`runInJob` attempt starts a history row through `createHistoryObserver`; retries have separate
   request ids under the same job. Exchanges and the outcome complete it. Tab requests also retain their separate `log`
   events; plugins' `getFetchLogs` still sees only that tab's in-memory list.
+- Every admitted generation job begins a `running` job row; its end finishes the row with the outcome and the timing, so
+  a preview, a failure before its request, and an abort are kept. The timing is a span per presentation stage
+  (`GENERATION_STAGES`) in order, the first without a stage, and inside each span the time the job waited on the script
+  workers and on the token counter. Translation runs and detached memory tasks are not registry jobs and have no job
+  row. Support shares and the journal's `job` event carry no timing.
 - A checked failure shown on the tab reaches `alertJobError` (`src/ts/alert.ts`). For ordinary non-abort failures,
   `reportEnd` in `src/ts/process/serverCommands.ts` collects `jobErrorText` for the Remote Host sender when reporting is
   enabled. Maintenance and caller-handled refusals have their own paths. Copy debug info (`jobDebugInfo`, from
@@ -105,6 +118,8 @@ The tab's `fetchLog` belongs to [network-jobs](network-jobs.md); capture/credent
   is on by default; a missing `providers.requestHistoryContent` field reads as on, while `false` applies to new rows.
   The row/count/byte bounds and pruning behavior are documented by `server/src/data/requestHistory.ts`;
   `server/src/app.ts` wires `RISU_REQUEST_HISTORY_MAX_BYTES` and the provider settings.
+- Job rows are the `jobs` table of the same file: no content, outside the byte cap, the newest `requestHistoryLimit`
+  rows kept whatever became of their requests, removed by "Delete all". The table was added under schema version `"1"`.
 - `createRequestHistory` adds columns under schema version `"1"` so older servers can still open the file. The
   `interceptions` count from `requestChatDataMain` is summary metadata. It survives disabled content capture and goes
   into support shares and the viewer's expanded row ("Inserted prompts") when positive.
@@ -165,16 +180,17 @@ The tab's `fetchLog` belongs to [network-jobs](network-jobs.md); capture/credent
 ## Tests
 
 - Server Vitest:
-  `pnpm --silent test:agent shared/tests/diagnostics{,Report}.test.ts server/src/tests/{requestHistory,requestHistoryRoutes,requestShare,diagnostics,logEvent,orderedWriter,push}.test.ts`.
-  Request history uses real SQLite; journal tests use temporary directories and injected filesystem/writer behavior to
-  control I/O failures and ordering.
+  `pnpm --silent test:agent shared/tests/diagnostics{,Report}.test.ts server/src/tests/{requestHistory,requestHistoryRoutes,requestHistoryJobs,jobTiming,requestShare,diagnostics,logEvent,orderedWriter,push}.test.ts`.
+  A real send's spans and meters are asserted in `server/src/tests/promptRunner.test.ts`. Request history uses real
+  SQLite; journal tests use temporary directories and injected filesystem/writer behavior to control I/O failures and
+  ordering.
 - Browser Vitest:
   `pnpm --silent test:agent src/ts/diagnostics src/ts/network/{pushNotifications,generationJobs}.test.ts src/ts/process/serverCommands.test.ts src/ts/storage/tests/resourceSyncDiagnostics.test.ts`.
   Worker reads use fake IndexedDB; `src/ts/diagnostics/tests/collectorMock.ts` is the typed collector double.
   `src/ts/sw.share.test.ts` exercises service-worker push records with fake IndexedDB
   ([build-test](build-test-platforms.md)).
 - UI Vitest:
-  `pnpm --silent test:agent src/lib/Setting/Pages/Advanced/DiagnosticsPanel.test.ts src/lib/Others/RequestLogs/ServerRequestHistory.test.ts`.
+  `pnpm --silent test:agent src/lib/Setting/Pages/Advanced/DiagnosticsPanel.test.ts src/lib/Others/RequestLogs/Server{RequestHistory,JobHistory}.test.ts`.
   The panels mount with mocked report/history clients.
 - Run `pnpm --silent test:agent src/ts/network/requestHistory.test.ts src/lib/Others/RequestLogs/LogField.test.ts` for
   share-error parsing and request-log copy feedback. The transport test stubs `authFetch`. The component tests stub
@@ -227,6 +243,10 @@ The tab's `fetchLog` belongs to [network-jobs](network-jobs.md); capture/credent
     is idempotent); marks stay if `deleteAll` fails after the copies were removed; `eventsFor` does not detect pruned
     day files; the second redaction cannot catch a retired key or an expired Vertex token and leaves out the auxiliary
     `secrets` section.
+- A job's meters are `scripts` and `tokens` only, as wall time the job waited (a free worker's queue and a Lua run's
+  host calls included), not CPU time: embeddings, vector cache reads and CBS on the main thread are in no meter, and the
+  formatting between the memory step and the request is part of the second `preparing` span. Decision: owner,
+  2026-11-26: the four stages first, with only the meters that are cheap to take.
 - Both sockets' protocol number reaches only the server console (`[Live-update socket] proto=…`,
   `[Generation socket] proto=…`): the Diagnostics events (`DIAGNOSTIC_EVENT_KINDS`, `shared/diagnostics.ts`) and
   `logEvent` carry none, so a protocol floor decision would read console logs. Decision: Found Issues Clearance Q8

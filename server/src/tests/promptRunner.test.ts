@@ -47,8 +47,8 @@ import { UNHURRIED_CBS, UNHURRIED_SCRIPT_WORKERS } from "./unhurriedLimits.ts";
 // job channel, and a fake OpenAI-compatible provider (SSE and JSON). The input stage (the input
 // trigger, `editinput` through the worker, the plugin hook as a callback, the user message under its
 // id, the retry that skips it, the id of another role refused); the streamed reply (chunks,
-// `accepted`, `done`, the stored raw text and its generation info, the lock
-// released); a continue extending its message while a Lua `editRequest` write to it is refused; the
+// `accepted`, `done`, the stored raw text and its generation info, the job's timed stages and meters in
+// its request history row, the lock released); a continue extending its message while a Lua `editRequest` write to it is refused; the
 // checkpoint timer during a stalled stream and the text kept on abort; a non-streaming reply; a failing provider as the job's
 // error or, with `inlayErrorResponse`, a stopped send; a start trigger's stop; the request trigger's
 // effect limit ending the job before any provider call; `previewPrompt` and `preview`; `presetChain`
@@ -1416,6 +1416,19 @@ describe("a send", () => {
                     .filter((event) => event.type === "stage" || event.type === "done")
                     .map((event) => (event.type === "stage" ? event.stage : event.type)),
             ).toEqual(["preparing", "generating", "finishing", "done"]);
+            // The job's request history row holds the same stages as spans, and what the job waited on
+            // while preparing: the script workers (editinput) and the token counter.
+            const timed = (await api(`/api/request-history/jobs/${(await pending).body.jobId}`)).body;
+            expect(timed).toMatchObject({ kind: "send", status: "done", errorStage: null });
+            expect(timed.requests).toBeGreaterThan(0);
+            expect(timed.timing.spans.map((span: { stage: string | null }) => span.stage)).toEqual([
+                null,
+                "preparing",
+                "generating",
+                "finishing",
+            ]);
+            expect(timed.timing.spans[1].meters.scripts.calls).toBeGreaterThan(0);
+            expect(timed.timing.spans[1].meters.tokens.calls).toBeGreaterThan(0);
             const chat = await readChat(chaId);
             expect(texts(chat)).toEqual(["user:hello you", "char:Hello there."]);
             const [user, reply] = chat.data.message;

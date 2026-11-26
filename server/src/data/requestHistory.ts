@@ -4,8 +4,13 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 import type { FetchLogEntry } from "../llm/transport.ts";
 import {
     isProviderCode,
+    parseJobTiming,
+    REQUEST_HISTORY_JOB_STATUSES,
     type RequestHistoryExchange,
     type RequestHistoryFieldCut,
+    type RequestHistoryJob,
+    type RequestHistoryJobPage,
+    type RequestHistoryJobStatus,
     type RequestHistoryRecord,
     type RequestHistoryShareTarget,
     type RequestHistoryStatus,
@@ -39,6 +44,14 @@ import {
  * while the history is over either cap, a pending one included: a later write to a removed row is
  * skipped. The file itself (pages, indexes, the WAL) is larger than that sum, and WAL with
  * `synchronous = NORMAL` can lose the last commits on a power failure.
+ *
+ * Job rows (`jobs`, in the same file): one per generation job the registry admitted, begun `running`
+ * and finished once with its outcome and its timing (`RequestHistoryJob`), so a job with no request
+ * (a preview, a failure before its request) is kept too. They hold no content: ids, enums, and whole
+ * numbers. A job row is bounded (its timing keeps at most `REQUEST_HISTORY_JOB_SPANS` spans) and
+ * stays outside the byte cap; the newest `limit` job rows are kept, whatever became of their
+ * requests. Rows still `running` when the store opens become `interrupted`. `deleteAll` removes them
+ * with the requests. An older server ignores the table.
  *
  * The store never throws to its caller: a failure to open leaves it inert (writes skipped, reads
  * empty, `available()` false), including when a newer schema is found: its file is left untouched.
@@ -105,6 +118,34 @@ export type RequestHistoryOutcome = {
     responseBytes?: number | null;
 };
 
+/** A job's admission; its row is begun `running`. */
+export type RequestHistoryJobBegin = {
+    /** The job id; at most 256 bytes, else the row is not begun. */
+    id: string;
+    kind: string;
+    chaId: string | null;
+    chatId: string | null;
+    startedAt?: number;
+};
+
+/** A job's end; a timing that is none (`parseJobTiming`) is stored as null. */
+export type RequestHistoryJobEnd = {
+    status: Exclude<RequestHistoryJobStatus, "running" | "interrupted">;
+    endedAt?: number;
+    errorStage?: string | null;
+    reason?: string | null;
+    timing?: unknown;
+};
+
+/** Job filters and an opaque `seq` cursor, newest first. */
+export type RequestHistoryJobListQuery = {
+    cursor?: string | null;
+    /** The page size, default 50, clamped to 1–200. */
+    limit?: number;
+    chaId?: string | null;
+    chatId?: string | null;
+};
+
 /** Summary filters and an opaque `seq` cursor, traversing begin order newest first. */
 export type RequestHistoryListQuery = {
     /** The `next` of the previous page. */
@@ -148,9 +189,17 @@ export type RequestHistory = {
     list(query?: RequestHistoryListQuery): { items: RequestHistorySummary[]; next: string | null };
     /** A row with its kept content, or null when missing, pruned, or unreadable. */
     get(id: string): RequestHistoryRecord | null;
+    /** Begins a `running` job row once per id, then keeps the newest `limit` job rows. */
+    beginJob(job: RequestHistoryJobBegin): void;
+    /** Ends a `running` job row; the first finish wins. */
+    finishJob(id: string, end: RequestHistoryJobEnd): void;
+    /** Job rows in descending `seq` order, each with the count of its request rows still held. */
+    listJobs(query?: RequestHistoryJobListQuery): RequestHistoryJobPage;
+    /** A job row, or null when missing, pruned, or unreadable. */
+    getJob(id: string): RequestHistoryJob | null;
     /**
-     * Removes every row, pending ones included; returns the count, or null when nothing was removed
-     * because the store is unavailable or the delete failed.
+     * Removes every row, pending ones included, and every job row; returns the request rows'
+     * count, or null when nothing was removed because the store is unavailable or the delete failed.
      */
     deleteAll(): number | null;
     /** Sets or clears `sharedAt` on the rows; returns how many changed. */
@@ -358,6 +407,47 @@ function toSummary(row: SummaryRow): RequestHistorySummary {
     };
 }
 
+type JobRow = {
+    seq: number | bigint;
+    id: string;
+    kind: string;
+    cha_id: string | null;
+    chat_id: string | null;
+    started_at: number | bigint;
+    ended_at: number | bigint | null;
+    status: string;
+    error_stage: string | null;
+    reason: string | null;
+    timing: string | null;
+    requests: number | bigint;
+};
+
+const JOB_COLUMNS =
+    "seq, id, kind, cha_id, chat_id, started_at, ended_at, status, error_stage, reason, timing, " +
+    "(SELECT COUNT(*) FROM requests WHERE requests.job_id = jobs.id) AS requests";
+
+function toJob(row: JobRow): RequestHistoryJob {
+    let timing: RequestHistoryJob["timing"] = null;
+    if (row.timing !== null) {
+        try {
+            timing = parseJobTiming(JSON.parse(row.timing));
+        } catch {}
+    }
+    return {
+        id: row.id,
+        kind: row.kind,
+        chaId: row.cha_id,
+        chatId: row.chat_id,
+        startedAt: Number(row.started_at),
+        endedAt: nullableNumber(row.ended_at),
+        status: REQUEST_HISTORY_JOB_STATUSES.find((status) => status === row.status) ?? "interrupted",
+        errorStage: row.error_stage,
+        reason: row.reason,
+        timing,
+        requests: Number(row.requests),
+    };
+}
+
 function parseTruncation(text: string | null): RequestHistoryTruncation {
     if (text === null) {
         return {};
@@ -516,6 +606,25 @@ export function createRequestHistory(options: {
                 "SELECT url, header, body, response, success, status, date, response_type FROM exchanges WHERE request_seq = ? ORDER BY idx",
             ),
             deleteAll: open.prepare("DELETE FROM requests"),
+            insertJob: open.prepare(
+                "INSERT INTO jobs (id, kind, cha_id, chat_id, started_at, status) " +
+                    "VALUES (:id, :kind, :chaId, :chatId, :startedAt, 'running') ON CONFLICT(id) DO NOTHING",
+            ),
+            finishJob: open.prepare(
+                "UPDATE jobs SET status = :status, ended_at = :endedAt, error_stage = :errorStage, reason = :reason, " +
+                    "timing = :timing WHERE id = :id AND status = 'running'",
+            ),
+            listJobs: open.prepare(
+                `SELECT ${JOB_COLUMNS} FROM jobs WHERE (:cursor IS NULL OR seq < :cursor) ` +
+                    "AND (:chaId IS NULL OR cha_id = :chaId) AND (:chatId IS NULL OR chat_id = :chatId) " +
+                    "ORDER BY seq DESC LIMIT :limit",
+            ),
+            getJob: open.prepare(`SELECT ${JOB_COLUMNS} FROM jobs WHERE id = ?`),
+            // Everything from the row `limit` places below the newest one down.
+            pruneJobs: open.prepare(
+                "DELETE FROM jobs WHERE seq <= (SELECT seq FROM jobs ORDER BY seq DESC LIMIT 1 OFFSET ?)",
+            ),
+            deleteJobs: open.prepare("DELETE FROM jobs"),
             share: open.prepare("UPDATE requests SET shared_at = ? WHERE id = ?"),
             jobOf: open.prepare("SELECT job_id FROM requests WHERE id = ?"),
             jobSize: open.prepare(
@@ -593,9 +702,19 @@ export function createRequestHistory(options: {
                     "success INTEGER NOT NULL, status INTEGER, date TEXT NOT NULL, response_type TEXT, " +
                     "PRIMARY KEY (request_seq, idx)) WITHOUT ROWID",
             );
+            // A file created before the table gains it here, under the same version: an older server
+            // never reads it.
+            open.exec(
+                "CREATE TABLE IF NOT EXISTS jobs (" +
+                    "seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, " +
+                    "cha_id TEXT, chat_id TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, status TEXT NOT NULL, " +
+                    "error_stage TEXT, reason TEXT, timing TEXT)",
+            );
+            open.exec("CREATE INDEX IF NOT EXISTS jobs_chat ON jobs (cha_id, chat_id, seq)");
             open.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('version', ?)").run(SCHEMA_VERSION);
             // The server stopped while these ran.
             open.exec("UPDATE requests SET status = 'interrupted' WHERE status = 'pending'");
+            open.exec("UPDATE jobs SET status = 'interrupted' WHERE status = 'running'");
             open.exec("COMMIT");
         } catch (error) {
             try {
@@ -1044,10 +1163,78 @@ export function createRequestHistory(options: {
                 return row ? toRecord(row) : null;
             });
         },
+        beginJob(job) {
+            guard(undefined, () => {
+                const id = String(job.id);
+                if (id === "" || utf8(id) > REQUEST_HISTORY_BOUNDS.id) {
+                    return;
+                }
+                const cuts: RequestHistoryTruncation = {};
+                const inserted = statements!.insertJob.run({
+                    id,
+                    kind: short(job.kind, "kind", cuts) ?? "",
+                    chaId: identity(job.chaId, "chaId", cuts),
+                    chatId: identity(job.chatId, "chatId", cuts),
+                    startedAt: int(job.startedAt) ?? now(),
+                });
+                if (Number(inserted.changes) === 1) {
+                    statements!.pruneJobs.run(clampRequestHistoryLimit(limitOf()));
+                }
+            });
+        },
+        finishJob(id, end) {
+            guard(undefined, () => {
+                if (end.status !== "done" && end.status !== "error" && end.status !== "aborted") {
+                    return;
+                }
+                const cuts: RequestHistoryTruncation = {};
+                const timing = parseJobTiming(end.timing);
+                statements!.finishJob.run({
+                    id: String(id),
+                    status: end.status,
+                    endedAt: int(end.endedAt) ?? now(),
+                    errorStage: short(end.errorStage, "errorStage", cuts),
+                    reason: short(end.reason, "reason", cuts),
+                    timing: timing ? JSON.stringify(timing) : null,
+                });
+            });
+        },
+        listJobs(query = {}) {
+            return guard<RequestHistoryJobPage>({ items: [], next: null }, () => {
+                const pageSize = Math.min(LIST_MAX, Math.max(1, int(query.limit) ?? LIST_DEFAULT));
+                let cursor: number | null = null;
+                if (typeof query.cursor === "string" && /^[1-9][0-9]{0,15}$/.test(query.cursor)) {
+                    const value = Number(query.cursor);
+                    if (Number.isSafeInteger(value)) {
+                        cursor = value;
+                    }
+                }
+                const rows = statements!.listJobs.all({
+                    cursor,
+                    chaId: query.chaId ?? null,
+                    chatId: query.chatId ?? null,
+                    limit: pageSize + 1,
+                }) as JobRow[];
+                const more = rows.length > pageSize;
+                const page = more ? rows.slice(0, pageSize) : rows;
+                return { items: page.map(toJob), next: more ? String(page[page.length - 1].seq) : null };
+            });
+        },
+        getJob(id) {
+            return guard(null, () => {
+                const row = statements!.getJob.get(String(id)) as JobRow | undefined;
+                return row ? toJob(row) : null;
+            });
+        },
         deleteAll() {
             return guard<number | null>(null, () => {
                 // The sequence is not reset: a cursor from before stays past every new row.
-                const changes = Number(transaction((s) => s.deleteAll.run().changes));
+                const changes = Number(
+                    transaction((s) => {
+                        s.deleteJobs.run();
+                        return s.deleteAll.run().changes;
+                    }),
+                );
                 totalRows = 0;
                 totalBytes = 0;
                 return changes;

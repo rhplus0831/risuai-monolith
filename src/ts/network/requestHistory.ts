@@ -1,7 +1,10 @@
 import {
+    REQUEST_HISTORY_JOBS_PATH,
     REQUEST_HISTORY_PATH,
     REQUEST_HISTORY_SHARE_PATH,
     REQUEST_HISTORY_SHARES_PATH,
+    type RequestHistoryJob,
+    type RequestHistoryJobPage,
     type RequestHistoryPage,
     type RequestHistoryRecord,
     type RequestHistoryShareBody,
@@ -54,8 +57,8 @@ async function failure(response: Response): Promise<RequestHistoryError> {
     return new RequestHistoryError(message, response.status, code);
 }
 
-/** A page of summaries, newest first. */
-export async function listRequestHistory(query: RequestHistoryQuery = {}): Promise<RequestHistoryPage> {
+/** `path` with the query's present values. */
+function withQuery(path: string, query: Record<string, unknown>): string {
     const params = new URLSearchParams();
     for (const [name, value] of Object.entries(query)) {
         if (value !== undefined && value !== null && value !== "") {
@@ -63,13 +66,42 @@ export async function listRequestHistory(query: RequestHistoryQuery = {}): Promi
         }
     }
     const search = params.toString();
-    const response = await authFetch(search ? `${REQUEST_HISTORY_PATH}?${search}` : REQUEST_HISTORY_PATH, {
-        cache: "no-store",
-    });
+    return search ? `${path}?${search}` : path;
+}
+
+/** A page of summaries, newest first. */
+export async function listRequestHistory(query: RequestHistoryQuery = {}): Promise<RequestHistoryPage> {
+    const response = await authFetch(withQuery(REQUEST_HISTORY_PATH, query), { cache: "no-store" });
     if (!response.ok) {
         throw await failure(response);
     }
     return (await response.json()) as RequestHistoryPage;
+}
+
+/** Job page filters, omitted from the URL like `RequestHistoryQuery`'s. */
+export type RequestHistoryJobQuery = Pick<RequestHistoryQuery, "cursor" | "limit" | "chaId" | "chatId">;
+
+/** A page of the timed generation jobs, newest first. */
+export async function listRequestHistoryJobs(query: RequestHistoryJobQuery = {}): Promise<RequestHistoryJobPage> {
+    const response = await authFetch(withQuery(REQUEST_HISTORY_JOBS_PATH, query), { cache: "no-store" });
+    if (!response.ok) {
+        throw await failure(response);
+    }
+    return (await response.json()) as RequestHistoryJobPage;
+}
+
+/** One job's outcome and timing, or null when the history has none (a job it never timed, or a removed row). */
+export async function readRequestHistoryJob(id: string): Promise<RequestHistoryJob | null> {
+    const response = await authFetch(`${REQUEST_HISTORY_JOBS_PATH}/${encodeURIComponent(id)}`, {
+        cache: "no-store",
+    });
+    if (response.status === 404) {
+        return null;
+    }
+    if (!response.ok) {
+        throw await failure(response);
+    }
+    return (await response.json()) as RequestHistoryJob;
 }
 
 /** One request with its content, or null when the history no longer has it. */

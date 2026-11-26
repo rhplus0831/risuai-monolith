@@ -1,5 +1,6 @@
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import {
+    REQUEST_HISTORY_JOBS_PATH,
     REQUEST_HISTORY_PATH,
     REQUEST_HISTORY_SHARE_PATH,
     REQUEST_HISTORY_SHARES_PATH,
@@ -14,7 +15,7 @@ import type { AppEnv } from "../types.ts";
 import type { AuthStore } from "./auth.ts";
 import { limitedBody } from "./limitedBody.ts";
 
-export { REQUEST_HISTORY_PATH, REQUEST_HISTORY_SHARE_PATH, REQUEST_HISTORY_SHARES_PATH };
+export { REQUEST_HISTORY_JOBS_PATH, REQUEST_HISTORY_PATH, REQUEST_HISTORY_SHARE_PATH, REQUEST_HISTORY_SHARES_PATH };
 
 /** The share route's body cap (its own, after the auth; the app's 100 MiB limit skips the route). */
 export const SHARE_BODY_BYTES = 4 * 1024;
@@ -64,6 +65,9 @@ const PAGE_SIZE = /^[0-9]{1,4}$/;
  *   absent; a malformed cursor, page size, or status is a 400.
  * - `GET /api/request-history/:id`: the row with its content (prompt, exchanges, error,
  *   truncation); 404 when there is none.
+ * - `GET /api/request-history/jobs?cursor&limit&chaId&chatId`: `{ items, next }`, the timed
+ *   generation jobs newest first (`RequestHistoryJob`), paged like the summaries.
+ * - `GET /api/request-history/jobs/:id`: one job; 404 when there is none.
  * - `DELETE /api/request-history`: removes every shared copy before deleting rows; 204 on success.
  *   A partial file-removal failure answers 500 and leaves every row, but some files may be gone.
  *   A database failure after removal leaves the rows with every support file already removed
@@ -114,14 +118,25 @@ export function registerRequestHistoryRoutes(
     /** A query parameter, with an empty value as absent. */
     const param = (c: Context<AppEnv>, name: string): string | undefined => c.req.query(name) || undefined;
 
-    app.get(REQUEST_HISTORY_PATH, limiter, authenticated, (c) => {
+    /** A list's page parameters, or the 400 for a malformed one. */
+    const page = (
+        c: Context<AppEnv>,
+    ): { refused: Response } | { refused: null; cursor: string | undefined; limit: number | undefined } => {
         const cursor = param(c, "cursor");
         if (cursor !== undefined && (!CURSOR.test(cursor) || !Number.isSafeInteger(Number(cursor)))) {
-            return c.json({ error: "Invalid cursor" }, 400);
+            return { refused: c.json({ error: "Invalid cursor" }, 400) };
         }
         const limit = param(c, "limit");
         if (limit !== undefined && !PAGE_SIZE.test(limit)) {
-            return c.json({ error: "Invalid limit" }, 400);
+            return { refused: c.json({ error: "Invalid limit" }, 400) };
+        }
+        return { refused: null, cursor, limit: limit === undefined ? undefined : Number(limit) };
+    };
+
+    app.get(REQUEST_HISTORY_PATH, limiter, authenticated, (c) => {
+        const { refused, ...paging } = page(c);
+        if (refused) {
+            return refused;
         }
         const status = param(c, "status");
         if (status !== undefined && !(REQUEST_HISTORY_STATUSES as readonly string[]).includes(status)) {
@@ -132,14 +147,33 @@ export function registerRequestHistoryRoutes(
         }
         return c.json(
             history.list({
-                cursor,
-                limit: limit === undefined ? undefined : Number(limit),
+                ...paging,
                 chaId: param(c, "chaId"),
                 chatId: param(c, "chatId"),
                 jobId: param(c, "jobId"),
                 status: status as RequestHistoryStatus | undefined,
             }),
         );
+    });
+
+    // Before `/:id`, which would take `jobs` as an id.
+    app.get(REQUEST_HISTORY_JOBS_PATH, limiter, authenticated, (c) => {
+        const { refused, ...paging } = page(c);
+        if (refused) {
+            return refused;
+        }
+        if (!history.available()) {
+            return unavailable(c);
+        }
+        return c.json(history.listJobs({ ...paging, chaId: param(c, "chaId"), chatId: param(c, "chatId") }));
+    });
+
+    app.get(`${REQUEST_HISTORY_JOBS_PATH}/:id`, limiter, authenticated, (c) => {
+        if (!history.available()) {
+            return unavailable(c);
+        }
+        const job = history.getJob(c.req.param("id"));
+        return job ? c.json(job) : c.json({ error: "No such job" }, 404);
     });
 
     // Before `/:id`, which would take `shares` as an id.
