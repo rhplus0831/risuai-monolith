@@ -260,6 +260,8 @@ Not planned (the plan's Outside this plan list). Plan: `git show 48ec40e7b:docs/
 
 ## Chat Memos
 
+Not planned (the plan's Outside this plan list). Plan: `git show 6115f4600:docs/plan/chat-memos.md`.
+
 - Dock the memo panel beside the transcript so people can read the chat while writing.
 - Add tags, colors, search, manual ordering, and a view of memos across chats.
 - Allow more than one source per card in the UI.
