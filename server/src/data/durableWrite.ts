@@ -69,12 +69,34 @@ export async function syncFile(file: string): Promise<void> {
     }
 }
 
-/** The existing parent, then every directory a recursive mkdir created, down to its target. */
-function createdDirectories(dir: string, first: string): string[] {
-    const parent = path.dirname(path.resolve(first));
-    const directories = [path.resolve(dir)];
-    while (directories[directories.length - 1] !== parent) {
-        directories.push(path.dirname(directories[directories.length - 1]));
+/**
+ * A path as spelled for comparison only. On Windows a recursive mkdir can answer its first directory
+ * in another spelling than the one it was given (the `\\?\` namespace prefix, another case), so the
+ * prefix is dropped and the case folded there.
+ */
+function comparablePath(dir: string, paths: path.PlatformPath): string {
+    if (paths.sep !== "\\") {
+        return paths.resolve(dir);
+    }
+    const plain = dir.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "");
+    return paths.resolve(plain).toLowerCase();
+}
+
+/**
+ * The existing parent, then every directory a recursive mkdir created, down to its target. When
+ * `first` matches no ancestor of `dir` even so, the walk stops at the root: every ancestor is then
+ * flushed, instead of the root's own `dirname` repeating until the array overflows.
+ */
+export function createdDirectories(dir: string, first: string, paths: path.PlatformPath = path): string[] {
+    const parent = comparablePath(paths.dirname(first), paths);
+    const directories = [paths.resolve(dir)];
+    for (;;) {
+        const last = directories[directories.length - 1];
+        const up = paths.dirname(last);
+        if (comparablePath(last, paths) === parent || up === last) {
+            break;
+        }
+        directories.push(up);
     }
     return directories.reverse();
 }

@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+    createdDirectories,
+    mkdirDurableSync,
     syncDir,
     syncDirSync,
     syncFile,
@@ -277,5 +279,45 @@ describe("asynchronous durable publication", () => {
                 expect(fs.readdirSync(dir)).toEqual(["keys.json"]);
             }
         }
+    });
+});
+
+describe("durable directory creation", () => {
+    it("flushes the existing parent and every created directory, down to the target", () => {
+        const target = path.join(dir, "a", "b", "c");
+        const syncs: string[] = [];
+        vi.spyOn(fs, "fsyncSync").mockImplementation(() => {});
+        const open = vi.spyOn(fs, "openSync");
+        mkdirDurableSync(target);
+        for (const call of open.mock.calls) syncs.push(String(call[0]));
+        expect(syncs).toEqual([dir, path.join(dir, "a"), path.join(dir, "a", "b"), target]);
+        open.mockClear();
+        mkdirDurableSync(target);
+        expect(open).not.toHaveBeenCalled();
+    });
+
+    it("matches a Windows first directory spelled with the namespace prefix or another case", () => {
+        const win = path.win32;
+        const expected = ["E:\\work\\save", "E:\\work\\save\\server"];
+        expect(createdDirectories("E:\\work\\save\\server", "\\\\?\\E:\\work\\save\\server", win)).toEqual(expected);
+        expect(createdDirectories("E:\\work\\save\\server", "e:\\WORK\\save\\server", win)).toEqual(expected);
+        expect(
+            createdDirectories("\\\\host\\share\\save\\server", "\\\\?\\UNC\\host\\share\\save\\server", win),
+        ).toEqual(["\\\\host\\share\\save", "\\\\host\\share\\save\\server"]);
+    });
+
+    it("stops at the root when the first directory is no ancestor as spelled", () => {
+        expect(createdDirectories("E:\\work\\save\\server", "C:\\other\\server", path.win32)).toEqual([
+            "E:\\",
+            "E:\\work",
+            "E:\\work\\save",
+            "E:\\work\\save\\server",
+        ]);
+        expect(createdDirectories("/work/save/server", "/other/server", path.posix)).toEqual([
+            "/",
+            "/work",
+            "/work/save",
+            "/work/save/server",
+        ]);
     });
 });
