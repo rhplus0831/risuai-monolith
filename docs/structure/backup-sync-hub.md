@@ -158,6 +158,7 @@ and keeps what spans files.
 - A legacy save's MessagePack-only value (binary, a `Date`, a map or set, an `undefined` array element) in a setting,
   plugin storage value, chat, or message is stored in its JSON form and reported `messagepack-value` (`importRecords.ts`
   `storedValue`/`storedForm`); an `undefined` object property is dropped unreported.
+- `importCharacters.ts` drops malformed `memos` with `chatMemosError` and keeps the chat. A valid map is kept.
 
 ### Upstream library import
 
@@ -202,6 +203,8 @@ and keeps what spans files.
   partial dialogs list plugin files as excluded). Drafts held in a browser have no server backup source
   ([draft recovery](draft-recovery.md)); the Storage page's snapshot section says so (`storage.draftsBackupNote`).
 - `upstreamChat` counts omitted translations and reroll candidates as `message-translations` and `message-candidates`.
+- `METATRON_CHAT_FIELDS` in `exportDatabase.ts` includes `memos`. `upstreamChat` strips them and reports them under
+  excluded `chat-fields`.
 
 ## State
 

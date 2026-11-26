@@ -66,6 +66,7 @@ entrypoints.
   (`getChatFromIndex` and hooks), full and summary `getDatabase`, character copies, and job callbacks.
   `chatMembershipVersion` refreshes a page if membership changes across an await, and detached reads check the mark
   before returning or caching a chat.
+- Full chat reads by plugins include stored `memos`. `risuai.d.ts` documents the field as read-only.
 - `src/ts/storage/snapshots.svelte.ts`: `pluginCharacterList` skips groups for indexes, hook contexts and DB reads.
   `chatOutput` uses that order and skips archived owners and speakers. By-id reads like `getChats` treat groups as
   missing. `pluginCharacterOrder` filters known group ids on read and write.

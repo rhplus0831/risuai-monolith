@@ -274,6 +274,8 @@ and a valid segment anchor. Only `refreshOoc` moves a missing anchor to the newe
   `foreignJobs` and the feed's `foreignGeneration` can show a spinner and Stop before a reply locks a message. Both are
   advisory. `generatingBadgeKeys` also counts non-preview feed jobs for sidebar and home badges. Keep
   `generatingChatKeys` for writes and busy checks ([feed connection](live-updates.md#feed-connection)).
+- `visibleChatKey` in `chatStatus.svelte.ts` treats [the memo panel](app-shell.md#screen-selection) as an obstruction.
+  While `memoPanelOpen` is true, the transcript counts as hidden for unseen markers.
 - `chatStore.svelte.ts` owns chat writes, pins, job hydration and the streaming lock
   ([chat store](chat-store.md#pins-and-eviction)). For adoption of a job's own stored writes see
   [own chat changes](live-update-feed.md#own-chat-changes).

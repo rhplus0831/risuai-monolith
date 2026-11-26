@@ -234,6 +234,11 @@ entry point.
   record, so async handlers capture its id before awaiting. See [selection rules](persistence.md#settings-records).
 - `maxContextOverride` / `maxContextOverrideSize` (zero means unset) replace the main profile's `maxContext` for the
   server request and tab CBS roots; plugin roots and the settings root still expose the profile value.
+- `settings.ui.memoMarkdown` is an optional boolean in `shared/database.ts`, `SECTION_FIELDS.ui` (`shared/sections.ts`)
+  and `server/src/data/normalize/ui.ts`. It has no default, so missing reads as off and shows text as typed. Its
+  `MemoPanel.svelte` checkbox applies across chats. When on, `parseMarkdownSafe` renders cards in `prose` with
+  `prose-invert` outside light mode. The panel forbids `mark` to avoid bare highlights and `form` to prevent navigation
+  on submit. CBS stays literal in either mode.
 - `oocToggles` (prompt preset, default `{}`, bare toggle keys) holds the toggle values an OOC question forces; a chat's
   own `oocToggles` replaces it whole. `normalizePreset` checks only that it is an object, and its reader
   (`oocToggleValues` in `shared/ooc.ts`) ignores non-string values. It travels in `.risup` files; the upstream export

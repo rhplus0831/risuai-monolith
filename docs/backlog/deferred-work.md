@@ -257,3 +257,13 @@ Not planned (the plan's Outside this plan list). Plan: `git show 48ec40e7b:docs/
 - Allow multiple thread edits in one request and offer a way to accept every proposal in a review.
 - Preview review cost and allow review to start through the remote host relay.
 - Surface quiet threads on the sidebar's character and folder badges.
+
+## Chat Memos
+
+- Dock the memo panel beside the transcript so people can read the chat while writing.
+- Add tags, colors, search, manual ordering, and a view of memos across chats.
+- Allow more than one source per card in the UI.
+- Store an excerpt with the memo and keep it when the message changes.
+- Keep memos from plugins.
+- Show a memo count on the chat list or the button that opens the panel.
+- Keep an unsaved card across a reload.

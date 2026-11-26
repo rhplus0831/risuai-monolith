@@ -150,6 +150,11 @@ Inside `DefaultChatScreen.svelte`:
   name and an "Open most recent chat" button for its selected chat).
 - Otherwise the chat.
 
+`App.svelte` mounts `MemoPanel.svelte` over the transcript when `$memoPanelOpen` is true and `selectedChat()` returns
+the loaded chat. The `SideChatList.svelte` toolbar and `DefaultChatScreen.svelte` menu open it, and a chat switch or
+panel teardown clears the flag. A source jump asks to discard unsaved edits first, then opens the chat with
+`setChatOpen(true)`, calls `requestMessageJump` by message id, and closes the panel.
+
 ### URL routes
 
 The files are in [Router](#router); a new route follows [Add a screen or modal](#add-a-screen-or-modal). The stores stay
@@ -180,6 +185,9 @@ the sidebar's open state have no route.
 Escape priority is below; the global `initHotkey` handler also applies its terminal notice, IME, and text-entry guards
 (`src/ts/hotkey.ts`, export comment). An accepted Escape that answers the last dialog can also close settings
 ([Alert dialog keys](#alert-dialog-keys)).
+
+`MemoPanel.svelte` takes Escape in window capture before the document handlers below. It yields to blocking alerts, the
+terminal notice, `topBindingLayer()`, and IME composition. Closing with unsaved edits asks for confirmation.
 
 1. An alert ([Alert dialog keys](#alert-dialog-keys) has where Escape stops while a dialog is shown or queued).
 2. The prompt comparison (`PromptDiffModal`, a capture listener).
@@ -223,6 +231,8 @@ selection lives in `src/ts/storage/selection.svelte.ts`.
 - Other screen state includes `sideBarStore`, `DynamicGUI`, `OpenRealmStore`, and `CharConfigSubMenu`. Reload signals
   are `ReloadGUIPointer` (also resets script transform effects) and `ReloadChatPointer`. `LoadingStatusState` drives the
   loading branch; `botMakerMode` controls bot-maker UI.
+- `memoPanelOpen` is a store in `src/ts/screenVisibility.ts`, re-exported by `stores.svelte.ts`. It opens a modal
+  through [screen selection](#screen-selection).
 - Overlay stores include alerts/notices, popups, picker lists, bookmarks, HypaV3, and chat binding. Their mount and key
   order belongs to [UI](ui-theming.md); checkpoint state belongs to [chat store](chat-store.md#chat-checkpoints).
 - Plugin extension stores are `additionalSettingsMenu`, `additionalFloatingActionButtons`, `additionalHamburgerMenu`,

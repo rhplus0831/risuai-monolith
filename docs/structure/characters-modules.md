@@ -170,12 +170,20 @@ and commit contract is owned by [backup-sync-hub](backup-sync-hub.md#realm-downl
   Settings-level global lore pages have no import action here.
 - A chat's JSON file carries its structured memory beside `data`, which `importChat` restores behind the action:
   [Chat files](structured-memory/lifecycle.md#chat-files).
+- `importChat` drops malformed `memos` with `chatMemosError` before `validateChatInput`, including before the version-2
+  folder writes. The chat can still import and a valid memo map is kept.
 
 ### Card export
 
 `exportChar` chooses the card format; `exportCharacterCard` and `exportModuleLegacy` read assets in batches and write
 through a `LocalWriter`. Their source comments own the size, missing-asset, and failure contracts. Keep V2/V3 output
 compatible with existing readers ([card formats](#card-formats)).
+
+### Chat exports
+
+- `exportChat` in JSON mode and `exportAllChats` ask once about including memos when any exported chat has a memo. The
+  first choice is “Leave memos out,” and the answer applies to the whole file. An HTML file always omits `memos` from
+  its hidden `.idat`. TXT and HTML Embed export only the conversation.
 
 ### Drops and deep links
 

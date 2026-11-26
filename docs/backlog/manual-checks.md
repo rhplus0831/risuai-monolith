@@ -46,6 +46,8 @@ Checks that a finished plan left to a person, a device, a real provider, or a sc
 - [ ] **Bounded Client Waits**: on a phone with a throttled or interrupted connection, a checkpoint restore and a memory task start each end with their failure message within about a minute and leave their controls usable.
 - [ ] **Memory Thread Reminders**: at phone width, check that the Threads filter, row buttons, and expanded row fit without horizontal scrolling.
 - [ ] **Memory Thread Reminders**: on a phone, open the reminder popover and check that it stays on screen above the composer with the keyboard open and after rotating.
+- [ ] **Chat Memos**: at phone width, check that the memo panel, its header controls, and a card being edited with the keyboard open fit without horizontal scrolling.
+- [ ] **Chat Memos**: on a phone browser, select text in a message and press its memo button in the popup of minor buttons. Check that the new card contains the selected text. Repeat on a desktop browser with the mouse.
 
 ## iOS Safari and the Home Screen app
 
@@ -127,6 +129,11 @@ One tab:
 - [ ] **Retire /multisend and Group Chats**: On the same data set, check that a plugin listing characters by index sees no group and that a `setDatabase` round trip leaves the group stored.
 - [ ] **Retire /multisend and Group Chats**: Type `/multisend clear|||hello` in a chat and submit it. Check that one removal notice appears, the composer clears, and the transcript stays unchanged.
 - [ ] **Retire /multisend and Group Chats**: Press a bot card's button whose trigger runs `/multisend` through `v2Command`. Check that the other trigger effects run and the command sends nothing.
+- [ ] **Chat Memos**: click a memo's source line and check that it jumps to a message far up a long chat, outside the rendered window. Repeat with the chat closed and the panel opened from the chat list toolbar.
+- [ ] **Chat Memos**: load a checkpoint and check that the current memos stay and a memo linked to a message added after the checkpoint shows its source as gone.
+- [ ] **Chat Memos**: export a chat as JSON with “Leave memos out,” then export it as an HTML file. Search each file for a word from a memo and confirm it is absent.
+- [ ] **Chat Memos**: turn on Markdown and check that a memo renders a heading, a numbered list starting at 3, and a table. Check that a link renders as plain text. Turn on Hide All Images and check that a memo image shows the placeholder.
+- [ ] **Chat Memos**: preview the prompt for a send and check that it contains no memo text.
 
 Two tabs, two browsers, or a dropped connection:
 
@@ -152,6 +159,7 @@ Two tabs, two browsers, or a dropped connection:
 - [ ] **Plugin Chat Instances**: a chat instance waiting between image requests in a hidden iframe is not slowed by timer throttling, on a foreground tab and on the headless host.
 - [ ] **Memory Thread Reminders**: in a long existing chat with quiet threads, check that the first reply after the update lists them and the chip count matches the Threads tab's “Needs a look” count.
 - [ ] **Memory Thread Reminders**: put a thread on hold and use Preview to check that the next prompt omits it and the exclusions list gives the on-hold reason.
+- [ ] **Chat Memos**: open the same chat on two devices. Check that a memo added on one appears on the other. Add a memo on each device at the same time and check that both remain.
 
 ## Real providers and external services
 

@@ -109,7 +109,9 @@ comments on its exports. An entry names the path, its role, and the identifiers 
 
 ### Message row
 
-- `src/lib/ChatScreens/Chat.svelte`: one message row, its theme branches, controls, and display/streaming props.
+- `src/lib/ChatScreens/Chat.svelte`: one message row, its theme branches, controls, and display/streaming props. Its
+  memo button opens a draft linked to the message.
+- `messageSelection.ts` keeps a selection inside one `data-memo-source` span for 10 s as popup or touch can collapse it.
 - `src/lib/ChatScreens/ChatBody.svelte`: sanitized body rendering and parse lifecycle; its component contract owns
   abort, retry, and pending-body behavior. Permanent HTTP asset refusals skip its retries.
 - `src/lib/ChatScreens/TransitionImage.svelte`: an image that drops an older `src` resolving late.
@@ -205,6 +207,7 @@ comments on its exports. An entry names the path, its role, and the identifiers 
 - `src/lib/Others/RecoveryDrafts.svelte` ([draft recovery](draft-recovery.md#recovery-drafts)),
   `src/lib/Others/ChatCheckpointsDialog.svelte` ([chat store](chat-store.md#chat-checkpoints)),
   `src/lib/Others/MessageSearch.svelte` (search state belongs to [chat pipeline](chat-pipeline.md)).
+- `src/lib/Others/MemoPanel.svelte` ([shell](app-shell.md#screen-selection), [data](chat-store.md#map-merges)).
 - `src/lib/Others/OocPanel.svelte`: the selected chat's OOC session, `App`-mounted before `MessageSearch` with its
   lifecycle (open flag in `src/ts/ooc/oocPanel.svelte.ts`). Wide (`lg:`): a right-edge column without a backdrop, the
   chat usable beside it; narrow: the full viewport. Rows render through `ChatBody` with `idx={-1}`, not `Chat.svelte`; a
@@ -419,6 +422,7 @@ comments on its exports. An entry names the path, its role, and the identifiers 
   is also untested; `messageJump.test.ts` drives only the pure helper.
 - Not tested automatically: lost-follow recovery. Switch away from a running chat, stop the server until reattach
   attempts fail, confirm its recovery badges, then restart the server and reopen the chat.
+- Not tested: selecting message text for a memo on a phone browser.
 - `Chat.draft.test.ts` and `Chat.test.ts` cover an open editor's text across a row remount and an outside change of the
   stored value. Not tested: the round trip through `App.svelte`'s Settings branch, which destroys the chat screen.
 

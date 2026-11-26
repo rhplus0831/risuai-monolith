@@ -233,13 +233,21 @@ character or the tab has an unsaved create. It preserves unknown entries and the
   `oocPrune` targets `MAX_OOC_EXCHANGES`; `oocLogError` permits `OOC_LOG_CONCURRENCY_SLACK` additional entries after
   concurrent writes. Chat imports and server writes share the validators. Summaries omit all three fields, checkpoint
   loads keep their current values, and a branch drops the log and segment. Upstream export strips all three.
+- `Chat.memos` (`shared/database.ts`) is an optional map of memo ids to `ChatMemo` records. It holds the person's own
+  notes outside prompts and summaries. A full copy or branch carries the map. `CHECKPOINT_CHAT_FIELDS`
+  (`shared/chatCheckpoints.ts`) marks it `keep`, and `SETTINGS_COPY_CHAT_FIELDS` marks it `drop`. See
+  [memo writes](chat-store.md#map-merges).
+- `chatMemosError` (`shared/chatMemos.ts`) checks memo ids (1–64 ASCII letters, digits, or hyphens),
+  `MAX_CHAT_MEMO_TEXT` (10,000 UTF-16 code units), and `MAX_CHAT_MEMO_SOURCES` (8 distinct valid message ids), along
+  with the entry shape. The client caps new entries at `MAX_CHAT_MEMOS` (200). The validator accepts larger maps so
+  concurrent additions and imports can keep every entry.
 - `isStreaming`/`activeStreamingDisplayOptimizationMode` remain in the type for old data, never stored; a chat's
   streaming message is its `streamingEntry`.
 - A settings-only copy (the chat row's options) is a new chat without its source's conversation. Every `ChatMeta` field
-  has an entry in `SETTINGS_COPY_CHAT_FIELDS` (`src/ts/storage/chatSettingsCopy.ts`): the note, chat lore and overrides,
-  modules, binding, memory, translation, and toggle choices are copied; messages, `scriptstate`, memory data, bookmarks,
-  tool calls, the OOC log, `pinned`, and `memoryTrimAck` are not. `GLGlobalVariables` keeps only its `toggle_` entries.
-  It is made with `createChat`, so no memory records are inherited.
+  has an entry in `SETTINGS_COPY_CHAT_FIELDS` (`src/ts/storage/chatSettingsCopy.ts`). It copies the note, chat lore and
+  overrides, modules, binding, memory, translation, and toggle choices. It leaves out messages, `scriptstate`, memory
+  data, bookmarks, memos, tool calls, the OOC log, `pinned`, and `memoryTrimAck`. `GLGlobalVariables` keeps only its
+  `toggle_` entries. It is made with `createChat`, so no memory records are inherited.
 
 ### Chat binding
 

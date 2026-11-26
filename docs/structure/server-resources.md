@@ -177,6 +177,9 @@ numeric legacy value to the newest chat `lastDate`, but leave absence as absence
 - A chat group's ops follow the `ChatOp` contract (`shared/chats.ts`), enforced in `chatStore.ts` `applyGroup`: a group
   id its chat incarnation remembers returns its earlier result without applying again or publishing a chat feed ref, and
   a group with a non-null base below the chat's restore floor conflicts (`selectRestoreFloor`).
+- `normalizeChatMeta` checks present `memos` with `chatMemosError` from `shared/chatMemos.ts` on whole-chat writes and
+  after metadata ops. A malformed map raises `ResourceValidationError` and holds the chat's queued writes behind the
+  [refusal banner](resource-sync.md#refusals-and-quarantine).
 - [Own chat changes](live-update-feed.md#own-chat-changes) and [feed entries](live-update-feed.md#feed-chat-entries)
   stay out of the HTTP results.
 - A checkpoint load (`checkpointService.ts` `load`) checks the current chat and generation locks, then in one

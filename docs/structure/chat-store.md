@@ -25,6 +25,9 @@ Module headers and export comments hold the contracts; these lists give lookup i
   `readChatRefsDetached` serves plugin `getDatabase` and `getChats` via `withDetachedDatabaseChats` in
   `src/ts/plugins/apiV3/v3.svelte.ts`. Both check `assertSaveAdmission` before and after each chunk read, so after a
   restore halt an old-epoch answer is refused.
+- In `src/ts/chatMemos.ts`, `listChatMemos` sorts pinned first, then newest creation time, then ascending id.
+  `chatMemoSourceLine` reads the current message's role and speaker id with up to 80 code points of its text after
+  collapsing whitespace, or reports the source gone. The card stays when its source is gone.
 - `src/ts/storage/chatFieldDraft.svelte.ts` (`createChatFieldDraft`, `loreWriteFenced`),
   `src/ts/storage/{localLoreDraft.svelte,loreOverridesDraft.svelte}.ts`: the editing copies of a selected chat's array
   fields and their send fence.
@@ -121,6 +124,11 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   merge, since a refused merge refuses the chat's queued work. `oocSegment` is a plain field (`setChatMeta`).
 - The answer's merge carries `ifOocUnanswered`: the server skips it when the stored exchange is gone or already answered
   (`oocAnswerRefusals`), so the first stored answer wins, and the losing tab rereads with a notice.
+- `memos` is in `CHAT_META_MERGE_KEYS`. Memo edits go only through `mergeChatMeta`. Add, save and pin/unpin send a whole
+  entry by id, and remove sends its id as a removal. This preserves concurrent edits to different cards.
+  `ChatMemoWriteResult` returns `{ ok: true, id }` when queued or `{ ok: false, reason }` for local failures. Add, save
+  and pin/unpin validate the entry before queuing. `validateChatInput` uses the same `chatMemosError` for a chat. A save
+  can recreate a removed memo under the same id if the chat has room.
 
 ### Stored translations
 
@@ -236,6 +244,7 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 - The client protocol (request, preparation, and answer rules) is the module header of `chatCheckpoints.svelte.ts`; the
   server side is [chat writes and checkpoints](server-resources.md#chat-writes-and-checkpoints). The HypaV3 modal and
   the local lore draft follow a loaded chat's external replacement without writing it back.
+- A checkpoint load keeps the current chat's `memos`. A source created after the checkpoint reads as gone after load.
 - Every checkpoint request (list, policy, save, rename, delete, load) waits at most 30 s for its answer and body,
   counted after sign-in (`chatRequest.ts` `request`, `deadlineMs`); chat trash keeps no bound. A timeout is the
   request's transport failure, so a timed-out restore re-reads the chat, answers `unknown`, and releases
