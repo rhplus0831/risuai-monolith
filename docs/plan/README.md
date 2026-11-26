@@ -4,7 +4,9 @@ Plans live here while work is in progress. Current architecture guides describe
 shipped behavior; [the archive](../archived-plan/README.md) indexes completed plans with
 their last commit and path, and the [backlog](../README.md) holds what they left open.
 
-None
+- [Chat Memos](chat-memos.md): a per-chat list of the person's own notes that never enters the prompt, each able to
+  point at a message; kept across checkpoint loads and left out of exported files unless asked. First draft; not
+  audited.
 
 When a plan is completed or retired, remove its file and active link and record it
 in the archive, following the archive's procedure for the plan's open items. Use `None`
