@@ -201,6 +201,7 @@ const kept = {
     id: "k",
     name: "Original name",
     pinned: true,
+    memos: { "memo-old": { text: "Kept memo", messageIds: ["past"], createdAt: 1, updatedAt: 2 } },
     folderId: "folder-old",
     lastDate: 123,
     bindedPersona: "persona-old",
@@ -919,6 +920,7 @@ describe("chat checkpoints", () => {
         const currentKept = {
             name: "Current name",
             pinned: false,
+            memos: { "memo-new": { text: "Current memo", createdAt: 3, updatedAt: 4, pinned: true } },
             folderId: "folder-new",
             lastDate: 456,
             bindedPersona: "persona-new",

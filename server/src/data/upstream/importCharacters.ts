@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { CharacterShapeError, normalizeCharacter } from "../../../../shared/characters.ts";
 import type { Chat, Message, MessageCandidate } from "../../../../shared/database.ts";
 import type { ChatGroup } from "../../../../shared/chats.ts";
+import { chatMemosError } from "../../../../shared/chatMemos.ts";
 import { ModuleShapeError, upgradeLorebook } from "../../../../shared/modules.ts";
 import {
     candidateOf,
@@ -497,6 +498,9 @@ function convertChat(
                 reset("toolCalls");
             }
         }
+    }
+    if (chat.memos !== undefined && chatMemosError(chat.memos) !== null) {
+        reset("memos");
     }
     if (isPlainObject(chat.GLGlobalVariables)) {
         chat.GLGlobalVariables = withoutEmptyToggles(chat.GLGlobalVariables);

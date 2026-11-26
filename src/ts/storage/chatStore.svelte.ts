@@ -27,6 +27,7 @@ import type {
     MessageAnchor,
 } from "../../../shared/chats.ts";
 import { CHAT_META_FORBIDDEN_KEYS, CHAT_META_MERGE_KEYS } from "../../../shared/chats.ts";
+import { chatMemosError } from "../../../shared/chatMemos.ts";
 import type { ChatStreaming, ChatStreamingSnapshot } from "../../../shared/events.ts";
 import type { GenerationChatPatchEvent, GenerationChunkEvent, StreamingMessage } from "../../../shared/jobs.ts";
 import { readChatBindingIds, type ChatBindingFields } from "../../../shared/chatBinding.ts";
@@ -1786,17 +1787,20 @@ function sendChat(chat: Chat): Chat {
 }
 
 /**
- * Checks a chat's message data and OOC fields without changing them; imports validate every chat before
- * any write. The OOC checks are the server's (`normalizeChatMeta`), which would refuse the chat's save
- * only after the tab held it, and whose shape the OOC panel reads without checking.
+ * Checks a chat's message data, memos, and OOC fields without changing them; imports validate every chat
+ * before any write. The memo and OOC checks are the server's (`normalizeChatMeta`), which would refuse
+ * the chat's save only after the tab held it; the OOC panel reads the OOC fields' shape without checking.
  */
-export function validateChatInput(chat: DeepReadonly<Pick<Chat, "message" | "oocLog" | "oocSegment" | "oocToggles">>) {
+export function validateChatInput(
+    chat: DeepReadonly<Pick<Chat, "message" | "memos" | "oocLog" | "oocSegment" | "oocToggles">>,
+) {
     for (const message of chat.message ?? []) {
         if (typeof message.data !== "string") {
             throw new Error("message.data must be a string");
         }
     }
     const error =
+        (chat.memos !== undefined ? chatMemosError(chat.memos) : null) ??
         (chat.oocLog !== undefined ? oocLogError(chat.oocLog) : null) ??
         (chat.oocSegment !== undefined ? oocSegmentError(chat.oocSegment) : null) ??
         (chat.oocToggles !== undefined ? oocTogglesError(chat.oocToggles) : null);
@@ -4695,8 +4699,8 @@ export function setChatMeta(
 }
 
 /**
- * Adds entries to, and removes entry ids from, a chat field that is a map (`CHAT_META_MERGE_KEYS`:
- * `toolCalls`, `GLGlobalVariables`, `scriptstate`). The server applies them to the map as stored
+ * Adds entries to, and removes entry ids from, a chat map field named by `CHAT_META_MERGE_KEYS`.
+ * The server applies them to the map as stored
  * (`merge`, `mergeUnset`; removals first), so the entries this call does not name keep what another
  * device wrote meanwhile (a `meta` set would replace the map; a named entry is still last writer
  * wins). An id both added and removed is added. A removal is sent also
@@ -4822,12 +4826,13 @@ const nonMetaKeys = new Set(["message", "id", "isStreaming", "activeStreamingDis
  * chat is replaced, but only if it has not changed since the baseline and no generation runs in it
  * (otherwise the order change is dropped with a warning). The locks and the message patches are
  * checked before the mirror changes. A `hypaV3Data` that stays as held (`keepsHeldHypaV3Data`) is
- * dropped from the result alone: the rest of it still applies.
+ * dropped from the result alone: the rest of it still applies. `preserveFields` keeps the current
+ * values of the named binding or memo fields, both in a diff and in a whole-chat replacement.
  */
 export function applyChatResult(
     baseline: ChatBaseline,
     result: DeepReadonly<Chat>,
-    preserveBinding: readonly (keyof ChatBindingFields)[] = [],
+    preserveFields: readonly (keyof ChatBindingFields | "memos")[] = [],
 ) {
     const { ref } = baseline;
     const current = heldChat(ref);
@@ -4903,7 +4908,7 @@ export function applyChatResult(
     if (reordered) {
         if (replaces) {
             // A whole-chat replacement bypasses the metadata diff below.
-            for (const key of preserveBinding) {
+            for (const key of preserveFields) {
                 if (Object.hasOwn(current, key)) {
                     Object.assign(next, { [key]: current[key] });
                 } else {
@@ -4951,7 +4956,7 @@ export function applyChatResult(
     for (const key of new Set([...Object.keys(baseFields), ...Object.keys(nextFields)])) {
         if (
             nonMetaKeys.has(key) ||
-            preserveBinding.some((field) => field === key) ||
+            preserveFields.some((field) => field === key) ||
             (key === "hypaV3Data" && heldHypaV3Data) ||
             JSON.stringify(baseFields[key]) === JSON.stringify(nextFields[key])
         ) {
@@ -4998,14 +5003,15 @@ export function applyChatResult(
  * Applies a whole character's chats handed back by a plugin: chats matched by id are diffed against
  * a supplied read baseline, else the current mirror; new ones are created, and supplied active members exchange slots in the incoming order. Changes to a
  * message being generated are skipped with a warning. Without a read baseline, omitted memory
- * preferences are kept even when a reorder replaces the whole chat.
+ * preferences are kept even when a reorder replaces the whole chat. `preserveFields` keeps the named
+ * binding or memo fields on existing chats and strips them from new chats.
  */
 export function reconcileCharacterChats(
     chaId: string,
     incoming: readonly DeepReadonly<Chat>[],
     chatPage?: number,
     takeBaseline?: (ref: ChatRef) => ChatBaseline | undefined,
-    preserveBinding: readonly (keyof ChatBindingFields)[] = [],
+    preserveFields: readonly (keyof ChatBindingFields | "memos")[] = [],
 ) {
     const character = findCharacter(chaId);
     if (!character || !Array.isArray(incoming)) {
@@ -5038,7 +5044,7 @@ export function reconcileCharacterChats(
                         }
                     }
                 }
-                applyChatResult(baseline, chat, preserveBinding);
+                applyChatResult(baseline, chat, preserveFields);
             } catch (error) {
                 console.warn(
                     "[Chat] Skipped a plugin change to a chat (a message being generated, or a refused field)",
@@ -5046,7 +5052,7 @@ export function reconcileCharacterChats(
                 );
             }
         } else {
-            for (const key of preserveBinding) delete chat[key];
+            for (const key of preserveFields) delete chat[key];
             createChat(chaId, chat);
         }
     }

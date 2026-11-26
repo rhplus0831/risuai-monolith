@@ -46,6 +46,7 @@ export const SETTINGS_COPY_CHAT_FIELDS: Record<keyof ChatMeta, "copy" | "drop" |
     id: "drop",
     name: "drop",
     pinned: "drop",
+    memos: "drop",
     lastDate: "drop",
     scriptstate: "drop",
     supaMemoryData: "drop",
@@ -64,7 +65,7 @@ export const SETTINGS_COPY_CHAT_FIELDS: Record<keyof ChatMeta, "copy" | "drop" |
 
 /**
  * The input of a new chat that keeps `source`'s settings and none of its conversation: no messages, variables,
- * memory data, bookmarks, or OOC log. A variable map keeps only its prompt toggles (`isToggleKey`) and is left
+ * memory data, bookmarks, memos, or OOC log. A variable map keeps only its prompt toggles (`isToggleKey`) and is left
  * out when it has none. The caller gives the name and the id, and the messages a group chat starts with.
  * Values are shared with `source`, so pass a detached chat or hand the result to `createChat`, which clones it.
  */

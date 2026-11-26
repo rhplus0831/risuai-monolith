@@ -1331,6 +1331,16 @@ export type FormatingOrderItem =
     | "postEverything"
     | "personaPrompt";
 
+export interface ChatMemo {
+    text: string;
+    /** Ids of messages of this chat the memo points at. The UI writes at most one. */
+    messageIds?: string[];
+    createdAt: number;
+    updatedAt: number;
+    /** Present only while pinned. */
+    pinned?: true;
+}
+
 /**
  * A chat's assembled view: metadata plus ordered messages. `server/src/data/chats.ts` normalizes
  * the metadata and message rows stored separately; tab mutations go through
@@ -1339,7 +1349,16 @@ export type FormatingOrderItem =
  */
 export interface Chat {
     message: Message[];
+    /**
+     * The author's note, written into the prompt. `memos` is the person's own record;
+     * no prompt, CBS, Lua, or MCP reader names it.
+     */
     note: string;
+    /**
+     * The person's own record, unlike `note`, the author's note written into the prompt.
+     * No prompt, CBS, Lua, or MCP reader names `memos`.
+     */
+    memos?: { [id: string]: ChatMemo };
     name: string;
     /**
      * A list (summary) field, stored as sent. Present only while pinned (unset to unpin, never false).

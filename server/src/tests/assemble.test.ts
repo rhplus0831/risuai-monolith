@@ -495,6 +495,20 @@ describe("assemblePrompt final token recheck", () => {
         };
     }
 
+    it("keeps private memo text out of the assembled prompt", async () => {
+        const { chat, host, run } = assembly([{ chatId: "m", data: "Visible conversation" }], "");
+        const marker = "PRIVATE-MEMO-MARKER-8391";
+        chat.memos = { note: { text: marker, messageIds: ["m"], createdAt: 0, updatedAt: 1, pinned: true } };
+        chat.note = "Visible author note";
+        host.db.promptTemplate = [{ type: "authornote" }, { type: "chat", rangeStart: 0, rangeEnd: "end" }];
+        const result = await run();
+        expect(result.type).toBe("prompt");
+        if (result.type !== "prompt") throw new Error(JSON.stringify(result));
+        expect(JSON.stringify(result.formated)).toContain("Visible conversation");
+        expect(JSON.stringify(result.formated)).toContain("Visible author note");
+        expect(JSON.stringify(result)).not.toContain(marker);
+    });
+
     it("snapshots toggle labels and raw text using chat, legacy, and kind defaults including the owner", async () => {
         const { host, chat, run } = assembly([{ chatId: "m", data: "hello" }], "");
         Object.assign(host.db, {

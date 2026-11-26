@@ -11,6 +11,7 @@ const source = {
     id: "source",
     name: "Source",
     pinned: true,
+    memos: { note: { text: "Private note", createdAt: 0, updatedAt: 1 } },
     lastDate: 1,
     message: [{ role: "user", data: "hello", chatId: "m1" }],
     note: "Stay in character.",

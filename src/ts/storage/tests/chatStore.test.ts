@@ -705,6 +705,31 @@ describe("mirror and queue", () => {
         expect(clone(row())).toEqual(expected);
     });
 
+    it("queues memo entries and removals as a merge and saves them without replacing another writer's memos", async () => {
+        const { chat, ref, server, commit } = await boot();
+        const old = { text: "Remove me", createdAt: 0, updatedAt: 0 };
+        chat.mergeChatMeta(ref, "memos", { old });
+        commit();
+        const remote = { text: "Other writer", createdAt: 0, updatedAt: 1 };
+        server.store.applyChanges({
+            chats: [
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: server.chat("c", "k")!.revision,
+                    ops: [{ op: "meta", merge: { memos: { remote } } }],
+                },
+            ],
+        });
+        const local = { text: "My note", createdAt: 0, updatedAt: 2 };
+        chat.mergeChatMeta(ref, "memos", { local }, ["old"]);
+        const { work } = commit();
+        expect(work.groups[0].ops).toEqual([
+            { op: "meta", merge: { memos: { local } }, mergeUnset: { memos: ["old"] } },
+        ]);
+        expect(server.chat("c", "k")!.data.memos).toEqual({ remote, local });
+    });
+
     it("updates the mirror synchronously from detached copies of the input and the anchor", async () => {
         const { server, chat, ref, commit } = await boot();
         const input = m("x", "X");
@@ -827,6 +852,14 @@ describe("membership and selection", () => {
         const before = clone(input);
         expect(() => chat.validateChatInput(input)).toThrow("message.data must be a string");
         expect(input).toEqual(before);
+        expect(chat.hasChatWork()).toBe(false);
+    });
+
+    it("refuses malformed memos during input validation", async () => {
+        const { chat } = await boot();
+        expect(() =>
+            chat.validateChatInput({ message: [], memos: { note: { text: 1, createdAt: 0, updatedAt: 1 } } } as never),
+        ).toThrow(/memos/);
         expect(chat.hasChatWork()).toBe(false);
     });
 

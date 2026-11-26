@@ -33,6 +33,7 @@ export const CHECKPOINT_CHAT_FIELDS: Record<keyof ChatMeta, "capture" | "keep" |
     id: "keep",
     name: "keep",
     pinned: "keep",
+    memos: "keep",
     oocLog: "keep",
     oocSegment: "keep",
     oocToggles: "keep",

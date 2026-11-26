@@ -2327,6 +2327,46 @@ describe("job memory writes", () => {
 });
 
 describe("meta merge", () => {
+    it("merges and removes memos on stale revisions while keeping another writer's entries", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        const first = { text: "First writer", createdAt: 0, updatedAt: 1 };
+        const second = { text: "Second writer", createdAt: 0, updatedAt: 2 };
+        store.applyChanges({ chats: [group("k", base, [{ op: "meta", merge: { memos: { first } } }])] });
+        const added = store.applyChanges({ chats: [group("k", base, [{ op: "meta", merge: { memos: { second } } }])] })
+            .chats[0];
+        expect(added).toMatchObject({ stale: true });
+        expect(chat(store, "k")!.data.memos).toEqual({ first, second });
+        const updated = { ...second, text: "Revised note", updatedAt: 3 };
+        store.applyChanges({ chats: [group("k", base, [{ op: "meta", merge: { memos: { second: updated } } }])] });
+        expect(chat(store, "k")!.data.memos).toEqual({ first, second: updated });
+        const removed = store.applyChanges({
+            chats: [group("k", base, [{ op: "meta", mergeUnset: { memos: ["first"] } }])],
+        }).chats[0];
+        expect(removed).toMatchObject({ stale: true });
+        expect(chat(store, "k")!.data.memos).toEqual({ second: updated });
+    });
+
+    it.each(["merge", "set", "create", "replace"] as const)(
+        "refuses malformed memos in a %s and keeps stored data",
+        (write) => {
+            const store = memoryStore();
+            const base = seed(store).chat;
+            const memos = { bad: { text: "Bad pin", createdAt: 0, updatedAt: 1, pinned: false } };
+            const op: ChatOp =
+                write === "merge" || write === "set"
+                    ? { op: "meta", [write]: { memos } }
+                    : { op: write, chat: { name: "K", note: "", localLore: [], message: [], memos } as never };
+            const before = snapshotState(store);
+            expect(() =>
+                store.applyChanges({
+                    chats: [group(write === "create" ? "new" : "k", write === "create" ? null : base, [op])],
+                }),
+            ).toThrow(ResourceValidationError);
+            expect(snapshotState(store)).toBe(before);
+        },
+    );
+
     it("merges an OOC exchange on an older revision while keeping another device's exchange", () => {
         const store = memoryStore();
         const base = seed(store).chat;

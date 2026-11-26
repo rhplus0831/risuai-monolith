@@ -1327,6 +1327,32 @@ describe("convertUpstreamDatabase: recovery of malformed input", () => {
         },
     );
 
+    it("drops malformed memos with an invalid-data report while keeping the chat and valid memos", () => {
+        const valid = { note: { text: "My note", messageIds: ["m"], createdAt: 0, updatedAt: 1, pinned: true } };
+        const chats = [
+            {
+                id: "bad",
+                name: "Bad memos",
+                memos: { note: { ...valid.note, pinned: false } },
+                message: [msg("user", "Kept message", { chatId: "m" })],
+            },
+            {
+                id: "good",
+                name: "Good memos",
+                memos: valid,
+                message: [msg("user", "Another message", { chatId: "m" })],
+            },
+        ];
+        const out = convert({ formatversion: 5, characters: [{ chaId: "a", name: "A", chats }] });
+        const imported = chatsOf(out, "a");
+        expect(imported).toHaveLength(2);
+        expect(imported[0]).toMatchObject({ id: "bad", name: "Bad memos", message: chats[0].message });
+        expect(imported[0]).not.toHaveProperty("memos");
+        expect(imported[1]).toMatchObject({ id: "good", memos: valid, message: chats[1].message });
+        expect(excluded(out, "invalid-data")).toMatchObject({ count: 1 });
+        expect(excluded(out, "invalid-chat")).toBeUndefined();
+    });
+
     it("drops invalid imported lore overrides while keeping each chat and its messages and retaining valid overrides", () => {
         const valid = [{ entry: { id: "owner", content: "Frozen content" }, off: false }];
         const invalid = [null, {}, [{ entry: { id: "" }, off: false }], [{ entry: { id: "owner" }, off: "false" }]];

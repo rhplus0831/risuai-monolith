@@ -19,6 +19,22 @@ const rejects = (fn: () => unknown, error: string, label = error) => {
 };
 
 describe("normalizeChatMeta", () => {
+    it.each([1, 201])("keeps a valid map of %i memos", (count) => {
+        const memos = Object.fromEntries(
+            Array.from({ length: count }, (_, i) => [
+                `memo-${i}`,
+                { text: "My note", messageIds: ["m".repeat(512)], createdAt: 0, updatedAt: 1, pinned: true },
+            ]),
+        );
+        expect(normalizeChatMeta({ memos }, "k").memos).toEqual(memos);
+    });
+
+    it("refuses malformed memos with a resource validation error", () => {
+        expect(() => normalizeChatMeta({ memos: { note: { text: 1, createdAt: 0, updatedAt: 1 } } }, "k")).toThrow(
+            ResourceValidationError,
+        );
+    });
+
     const oocExchange = { id: "q", segment: "s", anchorMessageId: null, question: "Why?", time: 1 };
 
     it.each([
@@ -638,27 +654,27 @@ describe("chat.toolCalls", () => {
             rejects(() => prepareChatGroups([group([op])]), `chats[0].ops[0]: ${error}`);
         groupRejects(
             { op: "meta", merge: { note: { a: 1 } } },
-            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog",
+            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos",
         );
         groupRejects(
             { op: "meta", merge: { toolCalls: "x" } },
-            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog",
+            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos",
         );
         groupRejects(
             { op: "meta", merge: { toolCalls: [] } },
-            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog",
+            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos",
         );
         groupRejects(
             { op: "meta", merge: { toolCalls: null } },
-            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog",
+            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos",
         );
         groupRejects(
             { op: "meta", merge: 5 },
-            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog",
+            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos",
         );
         groupRejects(
             { op: "meta", merge: [] },
-            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog",
+            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos",
         );
         groupRejects(
             { op: "meta", merge: { toolCalls: {} }, set: { toolCalls: {} } },
@@ -800,7 +816,7 @@ describe("patchMessage and meta.mergeUnset", () => {
             mergeUnset: {},
         });
         const shape =
-            "meta.mergeUnset takes entry ids for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog";
+            "meta.mergeUnset takes entry ids for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos";
         for (const mergeUnset of [
             null,
             [],

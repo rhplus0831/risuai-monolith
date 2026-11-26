@@ -1,6 +1,7 @@
 import { normalizeCandidateFields } from "../../../shared/rerollCandidates.ts";
 import { randomUUID } from "node:crypto";
 import { CHAT_META_FORBIDDEN_KEYS, MAX_TOOL_CALL_RECORD_BYTES } from "../../../shared/chats.ts";
+import { chatMemosError } from "../../../shared/chatMemos.ts";
 import { isToolContentEntry } from "../../../shared/llm/validate.ts";
 import { firstOverridePerId } from "../../../shared/lore/overrides.ts";
 import { oocLogError, oocSegmentError, oocTogglesError } from "../../../shared/ooc.ts";
@@ -11,7 +12,7 @@ import { isValidResourceId, ResourceValidationError } from "./resourceStore.ts";
  * Pure normalizers for chats. Minimum shapes only, as for the plain record kinds: the client
  * keeps building chats and messages; the server checks what it needs to store and address them and
  * fills the defaults readers rely on (`name`, `note`, `localLore`, `fmIndex`). Lore overrides, tool
- * calls, and OOC metadata are checked when present because their readers rely on their stored shapes.
+ * calls, memos, and OOC metadata are checked when present because their readers rely on their stored shapes.
  */
 
 /** Version of the stored chat metadata, kept in `chats.schemaVersion`. */
@@ -27,7 +28,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 /**
  * The stored metadata of chat `id`: every field of the input except `message` and the client-only
  * streaming flags, with `id` set and `name`, `note`, `localLore`, `fmIndex` (-1) defaulted. A present `id`
- * must equal the chat id. Present lore overrides, tool calls, OOC log, segment, and toggles are validated.
+ * must equal the chat id. Present lore overrides, tool calls, memos, OOC log, segment, and toggles are validated.
  */
 export function normalizeChatMeta(input: unknown, id: string): Record<string, unknown> {
     if (!isPlainObject(input)) {
@@ -65,6 +66,12 @@ export function normalizeChatMeta(input: unknown, id: string): Record<string, un
     }
     if (meta.toolCalls !== undefined) {
         assertToolCalls(meta.toolCalls);
+    }
+    if (meta.memos !== undefined) {
+        const error = chatMemosError(meta.memos);
+        if (error !== null) {
+            throw new ResourceValidationError(error);
+        }
     }
     if (meta.oocLog !== undefined) {
         const error = oocLogError(meta.oocLog);

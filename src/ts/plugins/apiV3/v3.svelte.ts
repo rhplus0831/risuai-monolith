@@ -2259,13 +2259,14 @@ function archivedCharacterWrite(char: unknown, chaId: string | undefined): "targ
     if (archivedPluginEntry(char, groups)) return "payload";
 }
 
-const chatBindingKeys = ["promptPresetId", "modelPresetId", "bindedPersona", "bindingReview"] as const;
+/** Plugin writes keep these fields on existing chats and omit them from new chats. */
+const pluginPreservedChatKeys = ["promptPresetId", "modelPresetId", "bindedPersona", "bindingReview", "memos"] as const;
 
-function withoutNewPluginChatBindings(fields: Record<string, unknown>) {
+function withoutPluginPreservedChatKeys(fields: Record<string, unknown>) {
     if (!Array.isArray(fields.chats)) return fields;
     const chats = fields.chats.map((chat) => {
         const copy: Chat = { ...chat };
-        for (const key of chatBindingKeys) delete copy[key];
+        for (const key of pluginPreservedChatKeys) delete copy[key];
         return copy;
     });
     return { ...fields, chats };
@@ -2307,7 +2308,7 @@ function applyPluginCharacter(
             }
             checkCharacterInput(char);
             const { chatSummaries: _summaries, ...fields } = char;
-            replaceCharacterAt(index, withoutNewPluginChatBindings(fields));
+            replaceCharacterAt(index, withoutPluginPreservedChatKeys(fields));
             return;
         }
         // Turning memory on counts, as the sidebar toggle's (`supaMemoryOnCount`): it voids every
@@ -2332,7 +2333,7 @@ function applyPluginCharacter(
                 chats,
                 typeof chatPage === "number" ? chatPage : undefined,
                 takeBaseline,
-                chatBindingKeys,
+                pluginPreservedChatKeys,
             );
         } else if (typeof chatPage === "number" && Number.isInteger(chatPage) && chatPage >= 0) {
             // An unchanged list names the chat by its own entry: a chat trashed in another tab while the
@@ -2400,7 +2401,7 @@ function applyPluginCharacters(
         entries.flatMap((char, i) => {
             if (typeof char.chaId === "string" && existingIds.has(char.chaId)) return [];
             const { chatSummaries: _summaries, ...fields } = char;
-            const ready = prepareNewCharacter(withoutNewPluginChatBindings(fields), `characters[${i}]`);
+            const ready = prepareNewCharacter(withoutPluginPreservedChatKeys(fields), `characters[${i}]`);
             if (reservedIds.has(ready.chaId)) {
                 throw new MutationValidationError("characters", `a character with chaId ${ready.chaId} already exists`);
             }
@@ -3621,7 +3622,7 @@ export const makeRisuaiAPIV3 = (
                     applyChatResult(
                         takeChatRead(contextOwner, ref, baseline) ?? captureChatBaseline(ref),
                         { ...chat, id: chatId },
-                        chatBindingKeys,
+                        pluginPreservedChatKeys,
                     );
                 } catch (error) {
                     console.warn(

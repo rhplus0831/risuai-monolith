@@ -74,6 +74,7 @@ const fullChat = (id: string, name: string) => ({
     id,
     name,
     note: `the note of ${id}`,
+    memos: { note: { text: "Private note", createdAt: 0, updatedAt: 1 } },
     localLore: [{ key: "k", content: "lore" }],
     folderId: `folder-${id}`,
     bindedPersona: `persona-${id}`,
@@ -232,7 +233,7 @@ describe("the store's summary reads", () => {
         expect(summaries.map((summary) => summary.revision)).toEqual(full.chats!.map((chat) => chat.revision));
         for (const summary of summaries) {
             expect(Object.keys(summary).every((key) => SUMMARY_KEYS.includes(key))).toBe(true);
-            expect(JSON.stringify(summary)).not.toMatch(/message|hypa|supa|bookmark|note|lore/);
+            expect(JSON.stringify(summary)).not.toMatch(/message|hypa|supa|bookmark|note|lore|memos/);
         }
         // The optional fields are absent, not null, when the chat has none.
         expect(summaries[1]).not.toHaveProperty("folderId");

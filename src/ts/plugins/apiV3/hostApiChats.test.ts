@@ -88,6 +88,7 @@ import { executePluginV3, resetPluginPermissions } from "./v3.svelte";
 import { alertConfirm } from "src/ts/alert";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import * as permissionStore from "./permissionStore";
+import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
 import { advanceUntil, settleFlush } from "src/ts/storage/tests/flushRetry";
 
 const refK = { chaId: "c", chatId: "k" };
@@ -320,6 +321,17 @@ describe("the getters", () => {
         expect(chatIds("c")).toEqual(["k", "j"]);
         expect(await api.getCharacterFromIndex(5)).toBeNull();
         expect(chatStore.isChatPinned("c")).toBe(false);
+    });
+
+    it("shows stored memos in plugin chat and database reads", async () => {
+        const memos = { note: { text: "My private note", createdAt: 0, updatedAt: 1 } };
+        const characters = liveCharacters();
+        Object.assign(characters[0].chats[0], { memos });
+        installDatabase({ characters });
+        const api = await makeApi();
+        expect((await api.getChatFromIndex(0, 0)).memos).toEqual(memos);
+        const db = await pastSaveWait(() => api.getDatabase(["characters"]));
+        expect(db.characters[0].chats[0].memos).toEqual(memos);
     });
 
     it("getDatabase with characters answers every character with its chats, read in one pass after the load", async () => {
@@ -602,6 +614,99 @@ describe("the setters", () => {
             expect(chatIds("d")).toEqual(["kd"]);
         },
     );
+
+    it("keeps a saved memo when a plugin writes back an earlier database read without a baseline", async () => {
+        fakeSaveClock();
+        vi.spyOn(permissionStore, "recordPermissionGrants").mockResolvedValue(undefined);
+        const server = await StoreBackedServer.create();
+        onTestFinished(() => server.close());
+        server.store.applyChanges({
+            ops: liveCharacters().map((character) => ({
+                kind: server.kind("characters"),
+                id: character.chaId,
+                baseRevision: null,
+                data: { chaId: character.chaId, name: character.name },
+            })),
+            chats: liveCharacters().flatMap((character) =>
+                character.chats.map((entry) => ({
+                    characterId: character.chaId,
+                    chatId: entry.id,
+                    baseRevision: null,
+                    ops: [{ op: "create" as const, chat: entry }],
+                })),
+            ),
+        });
+        onTestFinished(() => chatStore.seedChats([...reads.chats.values()], []));
+        const api = await makeApi();
+        // getDatabase deliberately retains no per-chat read baseline.
+        const copy = await settleFlush<any>(api.getDatabase(["characters"]));
+        const memos = { saved: { text: "Saved after the read", createdAt: 0, updatedAt: 1 } };
+        server.store.applyChanges({
+            chats: [
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: server.chat("c", "k")!.revision,
+                    ops: [{ op: "meta", merge: { memos } }],
+                },
+            ],
+        });
+        // A saved update arrives after the plugin's detached database read.
+        chatStore.acceptRemoteChat(server.chat("c", "k")!);
+        expect(chatStore.findChat(refK)!.memos).toEqual(memos);
+        copy.characters[0].chats[0].note = "Plugin note";
+        await api.setDatabase(copy);
+        expect(chatStore.findChat(refK)!.note).toBe("Plugin note");
+        expect(chatStore.findChat(refK)!.memos).toEqual(memos);
+    });
+
+    it.each(["changed", "missing"])(
+        "setChatToIndex keeps stored memos when the plugin's memos are %s",
+        async (mode) => {
+            fakeSaveClock();
+            vi.spyOn(permissionStore, "recordPermissionGrants").mockResolvedValue(undefined);
+            const memos = { note: { text: "My private note", createdAt: 0, updatedAt: 1 } };
+            chatStore.mergeChatMeta(refK, "memos", memos);
+            const api = await makeApi();
+            const copy: Chat = await api.getChatFromIndex(0, 0);
+            if (mode === "changed") {
+                copy.memos = { note: { text: "Plugin overwrite", createdAt: 0, updatedAt: 2 } };
+                // Exercise preservation when a reorder replaces the whole chat, too.
+                copy.message.reverse();
+            } else delete copy.memos;
+            copy.note = "Plugin note";
+            await api.setChatToIndex(0, 0, copy);
+            expect(chatStore.findChat(refK)!.note).toBe("Plugin note");
+            expect(chatStore.findChat(refK)!.message.map((message) => message.chatId)).toEqual(
+                mode === "changed" ? ["b", "a"] : ["a", "b"],
+            );
+            expect(chatStore.findChat(refK)!.memos).toEqual(memos);
+            expect(warnings()).toEqual([]);
+        },
+    );
+
+    it.each([
+        { setter: "setChar", chaId: "c" },
+        { setter: "setCharacterToIndex", chaId: "replacement" },
+        { setter: "setDatabase", chaId: "added" },
+    ])("$setter creates chats without plugin-supplied memos", async ({ setter, chaId }) => {
+        fakeSaveClock();
+        vi.spyOn(permissionStore, "recordPermissionGrants").mockResolvedValue(undefined);
+        const api = await makeApi();
+        const characters = liveCharacters();
+        const created = {
+            ...chat("new", "New chat"),
+            note: "Plugin note",
+            memos: { note: { text: "Plugin memo", createdAt: 0, updatedAt: 1 } },
+        };
+        const incoming = { ...characters[0], chaId };
+        if (setter === "setChar") await api.setChar({ ...incoming, chats: [...incoming.chats, created] });
+        else if (setter === "setCharacterToIndex") await api.setCharacterToIndex(0, { ...incoming, chats: [created] });
+        else await api.setDatabase({ characters: [...characters, { ...incoming, chats: [created] }] });
+        const stored = chatStore.findChat({ chaId, chatId: "new" });
+        expect(stored).toMatchObject({ name: "New chat", note: "Plugin note" });
+        expect(stored).not.toHaveProperty("memos");
+    });
 
     it("setChar outside a hook applies the fields, keeps an omitted chat in its slot, and a chatPage selects in the plugin's list", async () => {
         const api = await makeApi();

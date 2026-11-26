@@ -628,14 +628,16 @@ describe("by-id chat feed patches", () => {
 
     it("sends only changed metadata fields beside large memory, including map entries and whole shape transitions", () => {
         const b = setup();
-        const maps = ["scriptstate", "toolCalls", "GLGlobalVariables", "bookmarkNames"];
+        const maps = ["scriptstate", "toolCalls", "GLGlobalVariables", "bookmarkNames", "memos"];
         const entries = (key: string, values: Record<string, string>) =>
             Object.fromEntries(
                 Object.entries(values).map(([id, text]) => [
                     id,
                     key === "toolCalls"
                         ? { call: { id, name: "t", arg: {} }, response: [{ type: "text", text }] }
-                        : text,
+                        : key === "memos"
+                          ? { text, createdAt: 0, updatedAt: 1 }
+                          : text,
                 ]),
             );
         b.write([

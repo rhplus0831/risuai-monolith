@@ -1349,6 +1349,7 @@ interface RisuaiPluginAPI {
 
     /**
      * Gets the current character, retaining read baselines for its chats (up to 16 per plugin instance).
+     * Chats include readable, read-only `memos`, the person's own notes (see getChatFromIndex).
      * @returns Current character object
      *
      * @example
@@ -1361,6 +1362,7 @@ interface RisuaiPluginAPI {
 
     /**
      * Sets the current character. Its chats use the same read-baseline rules as setChatToIndex.
+     * Writes never change a chat's `memos`; chats a plugin creates start without memos.
      * @param character - Character object to set
      *
      * @example
@@ -1388,6 +1390,7 @@ interface RisuaiPluginAPI {
 
     /**
      * Gets a character by index, retaining read baselines for its chats (up to 16 per plugin instance).
+     * Chats include readable, read-only `memos`, the person's own notes (see getChatFromIndex).
      * Character indexes skip archived group chats. An index saved before groups were archived may
      * now name another character. Re-resolve it by chaId before use.
      * @param index - Character index
@@ -1400,6 +1403,7 @@ interface RisuaiPluginAPI {
      * setChatToIndex: new or missing ids create chats. Omitted chats keep their slots. Plugins cannot
      * delete chats. `chatPage` selects an active chat from the supplied list in this tab only. A
      * character that is generating a reply is not replaced by one with another `chaId`.
+     * Writes never change a chat's `memos`; chats a plugin creates start without memos.
      * @param index - Character index
      * @param character - Character object to save
      * Read-only transform/display continuations warn and return undefined without writing or throwing.
@@ -1409,6 +1413,8 @@ interface RisuaiPluginAPI {
 
     /**
      * Gets a chat by index, retaining its read baseline (up to 16 chats per plugin instance).
+     * `memos` holds the person's own notes: `{ [id]: { text, messageIds?, createdAt, updatedAt, pinned? } }`.
+     * It is readable and read-only: writes never change it, and chats a plugin creates start without memos.
      * @param characterIndex - Character index
      * @param chatIndex - Chat index
      * @returns Chat object or null if not found
@@ -1464,6 +1470,7 @@ interface RisuaiPluginAPI {
      * current chat. Reads retain at most 16 chats, evicting the least recently read; unload clears them.
      * Reordering messages after the chat changed drops the reorder with a console warning.
      * Skipped (with a console warning) when it changes the message a reply is being generated into.
+     * The chat's `memos` (the person's own notes) is read-only; writes never change or remove it.
      * @param characterIndex - Character index
      * @param chatIndex - Chat index
      * @param chat - Chat object to save
@@ -1551,6 +1558,7 @@ interface RisuaiPluginAPI {
 
     /**
      * Gets the database with limited access
+     * Full chats include readable, read-only `memos`, the person's own notes (see getChatFromIndex).
      * @param includeOnly - Array of keys to include or 'all' for all allowed keys. defaults to 'all'.
      * @param options - chats defaults to "full". "summaries" replaces characters' chats and chatPage
      * with chatSummaries from this tab, without reading, flushing, pinning or loading chats, even
@@ -1580,6 +1588,8 @@ interface RisuaiPluginAPI {
 
     /**
      * Gets a character's active chats in member order, in the same shape as getDatabase's full chats.
+     * `memos` holds the person's own notes: `{ [id]: { text, messageIds?, createdAt, updatedAt, pinned? } }`.
+     * It is readable and read-only: writes never change it, and chats a plugin creates start without memos.
      * Requires the same database access consent; returns null without it or when chaId is unknown
      * (including an archived group or a character deleted during the call).
      * @param chaId - Stable character id.
@@ -1603,6 +1613,7 @@ interface RisuaiPluginAPI {
      * Both database setters preserve archived groups. A group entry or a group chaId refuses the characters key.
      * Existing characters with chats omitted or undefined keep their chats without loading them.
      * chatSummaries is ignored by character setters and never saved in a character record.
+     * Writes never change a chat's `memos`; chats a plugin creates start without memos.
      * @param db - DatabaseSubset object to save
      * In a read-only transform/display continuation the entire call warns and returns undefined,
      * without writing or throwing, including custom keys. Use pluginStorage for plugin-private data.
@@ -1613,7 +1624,7 @@ interface RisuaiPluginAPI {
     /**
      * Sets the database (full save with sync)
      * Model roots and per-key refusals follow the same rules as setDatabaseLite().
-     * Omitted/undefined chats and chatSummaries follow the same rules as setDatabaseLite().
+     * Omitted/undefined chats, chatSummaries, and read-only memos follow the same rules as setDatabaseLite().
      * In `plugins`, only API 3.0 plugins that are new or whose script changed are applied, each
      * after the user confirms. Removing or reordering plugins and changes that only enable or
      * disable them are ignored.

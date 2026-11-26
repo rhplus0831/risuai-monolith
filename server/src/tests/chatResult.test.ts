@@ -299,16 +299,21 @@ describe("applyTriggerChat", () => {
     });
 
     it("reconciles map entries against the baseline while other metadata keeps whole-field set and unset", () => {
-        for (const key of ["scriptstate", "GLGlobalVariables", "toolCalls", "bookmarkNames"] as const) {
+        for (const key of ["scriptstate", "GLGlobalVariables", "toolCalls", "bookmarkNames", "memos"] as const) {
             const s = setup();
             const entries = (values: Record<string, string>) =>
                 Object.fromEntries(
-                    Object.entries(values).map(([id, text]) => [
-                        id,
-                        key === "toolCalls"
-                            ? { call: { id, name: "lookup", arg: {} }, response: [{ type: "text", text }] }
-                            : text,
-                    ]),
+                    Object.entries(values).map(([id, text]) =>
+                        key === "memos"
+                            ? // Memo ids take no "$".
+                              [id.slice(1), { text, createdAt: 0, updatedAt: 1 }]
+                            : [
+                                  id,
+                                  key === "toolCalls"
+                                      ? { call: { id, name: "lookup", arg: {} }, response: [{ type: "text", text }] }
+                                      : text,
+                              ],
+                    ),
                 );
             s.external([
                 {

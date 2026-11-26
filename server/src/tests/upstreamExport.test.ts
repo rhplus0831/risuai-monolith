@@ -282,6 +282,7 @@ function seedLibrary(w: Writer): void {
     w.chat("c1", "k1", {
         name: "K1",
         pinned: true,
+        memos: { note: { text: "Private note", createdAt: 0, updatedAt: 1 } },
         togglePresetId: "tp",
         promptPresetId: "ppA",
         modelPresetId: "mpA",
@@ -1099,6 +1100,7 @@ describe("buildUpstreamDatabase: characters and chats", () => {
         const k1 = chats[1];
         for (const field of [
             "pinned",
+            "memos",
             "togglePresetId",
             "promptPresetId",
             "modelPresetId",
@@ -1123,7 +1125,9 @@ describe("buildUpstreamDatabase: characters and chats", () => {
         expect(k1.lastDate).toBe(3000);
         expect(chats[0].lastDate).toBe(2000);
         expect(excluded(report, "chat-fields")).toMatchObject({ count: 1 });
-        expect(excluded(report, "chat-fields")!.examples).toEqual(expect.arrayContaining(["pinned", "togglePresetId"]));
+        expect(excluded(report, "chat-fields")!.examples).toEqual(
+            expect.arrayContaining(["pinned", "memos", "togglePresetId"]),
+        );
         expect(excluded(report, "message-translations")).toMatchObject({ count: 1 });
         expect(excluded(report, "inlays")).toMatchObject({ count: 1, examples: ["Alice"] });
         // Zed and the group hold the empty first chat each.
