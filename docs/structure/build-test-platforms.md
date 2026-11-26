@@ -184,6 +184,9 @@ a page error carries its stack. URLs keep their origins and, for the app's own o
   target per process, lists what neither target runs, and holds each target's approved stub uses.
 - `util/memoryEval.mjs` runs the [structured memory](structured-memory/README.md) fixture measurements outside Vitest.
   Its header gives the section filters, inputs and export options.
+- `util/sendProbe.mjs` (manual): times one chat's `preview` or `send` job on a copy of a real save, with the server in
+  process. It never makes a model request and its report holds no content. Its header gives the options and what is
+  timed.
 
 ### Service worker and PWA
 
