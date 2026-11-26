@@ -2866,6 +2866,7 @@ export const languageKorean = {
         notInPrompt: "메모는 프롬프트에 포함되지 않습니다.",
         markdown: "마크다운으로 표시",
         add: "메모 추가",
+        addFromMessage: "메모 추가",
         close: "메모 닫기",
         empty: "아직 메모가 없습니다.",
         pin: "메모 고정",

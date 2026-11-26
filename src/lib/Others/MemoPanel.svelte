@@ -1,3 +1,15 @@
+<script module lang="ts">
+    import { memoPanelOpen } from "src/ts/screenVisibility";
+    import type { ChatRef } from "src/ts/storage/chatStore.svelte";
+
+    let pendingSource = $state<{ ref: ChatRef; messageId: string; text: string } | null>(null);
+
+    export function openMemoPanelWithSource(ref: ChatRef, messageId: string, text: string): void {
+        pendingSource = { ref: { ...ref }, messageId, text };
+        memoPanelOpen.set(true);
+    }
+</script>
+
 <script lang="ts">
     import { PencilIcon, PinIcon, PinOffIcon, PlusIcon, TrashIcon, XIcon } from "@lucide/svelte";
     import { onDestroy } from "svelte";
@@ -21,7 +33,6 @@
     import { topBindingLayer } from "src/ts/gui/dialogLayers";
     import { requestMessageJump } from "src/ts/messageSearch.svelte";
     import { parseMarkdownSafe } from "src/ts/parser/parser.svelte";
-    import { memoPanelOpen } from "src/ts/screenVisibility";
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
     import { currentChatRef } from "src/ts/storage/chatStore.svelte";
     import { setChatOpen } from "src/ts/storage/selection.svelte";
@@ -60,8 +71,23 @@
         if (!isCurrent()) memoPanelOpen.set(false);
     });
 
+    $effect(() => {
+        const request = pendingSource;
+        pendingSource = null;
+        if (!request || !isCurrent() || request.ref.chaId !== ref?.chaId || request.ref.chatId !== ref?.chatId) {
+            return;
+        }
+        if (draft) return;
+        if (!canAdd) {
+            alertError(language.chatMemos.errorLimit);
+            return;
+        }
+        startEdit(undefined, request);
+    });
+
     onDestroy(() => {
         destroyed = true;
+        pendingSource = null;
         memoPanelOpen.set(false);
     });
 
@@ -83,14 +109,14 @@
         }
     }
 
-    function startEdit(item?: ChatMemoItem) {
+    function startEdit(item?: ChatMemoItem, source?: { messageId: string; text: string }) {
         if (!isCurrent() || draft || (!item && !canAdd)) return;
         const text = item?.memo.text ?? "";
         const messageIds = [...(item?.memo.messageIds ?? [])];
         draft = {
             id: item?.id ?? null,
-            text,
-            messageIds,
+            text: source?.text ?? text,
+            messageIds: source ? [source.messageId] : messageIds,
             original: { text, messageIds: [...messageIds] },
         };
     }

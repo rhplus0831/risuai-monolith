@@ -45,6 +45,7 @@
         RefreshCcwIcon,
         RotateCwIcon,
         SplitIcon,
+        StickyNoteIcon,
         TrashIcon,
         UserIcon,
         Volume2Icon,
@@ -133,6 +134,8 @@
     import ChatBody from "./ChatBody.svelte";
     import MemoryReceiptLine from "./MemoryReceiptLine.svelte";
     import { waitForSettledRender } from "./settledRender.svelte";
+    import { takeMessageSelection, trackMessageSelection } from "./messageSelection";
+    import { openMemoPanelWithSource } from "../Others/MemoPanel.svelte";
     import PopupButton from "../UI/PopupButton.svelte";
     import PartialEditController from "./PartialEditController.svelte";
     import { chatFolderOf } from "../SideBars/chatFolders";
@@ -1221,6 +1224,7 @@
     const unsubscribers: Unsubscriber[] = [];
 
     onMount(() => {
+        trackMessageSelection();
         unsubscribers.push(
             ReloadGUIPointer.subscribe((v) => {
                 updateDisplayedMessage();
@@ -1620,6 +1624,7 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <span
             class="text chat-width chattext prose minw-0"
+            data-memo-source={messageId}
             class:hidden={editTranslationMode}
             class:prose-invert={$ColorSchemeTypeStore !== "light"}
             bind:this={bodyRoot}
@@ -2143,6 +2148,21 @@
 
 {#snippet minorIconButtonsBody(showNames: boolean)}
     {#if messageId}
+        <button
+            class="flex items-center hover:text-primary-500 transition-colors button-icon-memo"
+            title={language.chatMemos.addFromMessage}
+            onclick={() => {
+                const target = messageTarget();
+                const current = currentChatRef();
+                if (!target || current?.chaId !== target.ref.chaId || current?.chatId !== target.ref.chatId) return;
+                openMemoPanelWithSource(target.ref, target.id, takeMessageSelection(target.id));
+            }}
+        >
+            <StickyNoteIcon size={20} />
+            {#if showNames}
+                <span class="ml-1">{language.chatMemos.addFromMessage}</span>
+            {/if}
+        </button>
         <!-- The server transform keeps a message as first rendered: this renders it again, bypassing the cache. -->
         <button
             class="flex items-center hover:text-blue-500 transition-colors button-icon-rerender"

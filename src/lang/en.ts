@@ -2974,6 +2974,7 @@ export const languageEnglish = {
         notInPrompt: "Memos are not included in the prompt.",
         markdown: "Show as Markdown",
         add: "Add memo",
+        addFromMessage: "Add memo",
         close: "Close memos",
         empty: "No memos yet.",
         pin: "Pin memo",

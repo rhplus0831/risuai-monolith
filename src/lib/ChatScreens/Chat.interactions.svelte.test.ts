@@ -17,7 +17,7 @@ vi.mock("src/ts/translator/translator", async (importOriginal) => ({
 }));
 
 import { language } from "src/lang";
-import { alertToast, doingAlert } from "src/ts/alert";
+import { alertConfirm, alertToast, doingAlert } from "src/ts/alert";
 import { chatFoldedStateMessageIndex, foldChatToMessage } from "src/ts/globalApi.svelte";
 import { displaySettingsItems } from "src/ts/setting/displaySettingsData.svelte";
 import { captureTransform, rerenderMessage, serverProcessScript } from "src/ts/parser/transformClient";
@@ -42,6 +42,7 @@ import {
 } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
+import { memoPanelOpen } from "src/ts/screenVisibility";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import {
     bookmarkListOpen,
@@ -51,13 +52,17 @@ import {
     openPersonaList,
     openPresetList,
     popUpEditorStore,
+    popupStore,
     ReloadChatPointer,
 } from "src/ts/stores.svelte";
 import { translateHTML } from "src/ts/translator/translator";
 import BookmarkList from "../Others/BookmarkList.svelte";
+import MemoPanel from "../Others/MemoPanel.svelte";
 import PopupEditor from "../Others/PopupEditor.svelte";
+import PopupList from "../UI/PopupList.svelte";
 import Chat from "./Chat.svelte";
 import Chats from "./Chats.svelte";
+import { takeMessageSelection } from "./messageSelection";
 
 const ref = { chaId: "owner", chatId: "own-chat" };
 const otherRef = { chaId: "other", chatId: "other-chat" };
@@ -80,7 +85,7 @@ async function settle(ms = 0) {
     flushSync();
 }
 
-function renderChat(message = markup, row: { messageId?: string; idx?: number } = {}) {
+function renderChat(message = markup, row: { messageId?: string; idx?: number; isComment?: boolean } = {}) {
     const element = target();
     const instance = mount(Chat, {
         target: element,
@@ -209,6 +214,135 @@ afterEach(async () => {
     flushSync();
     vi.clearAllTimers();
     vi.useRealTimers();
+});
+
+describe("memos from message popups", () => {
+    const labels = language.chatMemos;
+    const source = "Before **remember this** after.";
+
+    function resetMemoUi() {
+        document.getSelection()?.removeAllRanges();
+        // Consuming this fixture's message also clears a collapsed selection retained by the singleton.
+        takeMessageSelection("message");
+        memoPanelOpen.set(false);
+        popupStore.children = null;
+        popupStore.openId = 0;
+        popupStore.mouseX = 0;
+        popupStore.mouseY = 0;
+    }
+
+    beforeEach(() => {
+        resetMemoUi();
+        vi.mocked(alertConfirm).mockResolvedValue(false);
+        setMessageText(ref, "message", source);
+        setChatMeta(ref, { memos: {} });
+    });
+
+    afterEach(resetMemoUi);
+
+    async function openMessageMenu(element: Element) {
+        click(element, ".button-icon-menu");
+        await settle(); // PopupButton's zero-delay toggle publishes the snippet.
+        expect(popupStore.children).not.toBeNull();
+        const menu = target();
+        mounted.push(mount(PopupList, { target: menu }));
+        flushSync();
+        await settle(); // PopupList installs its document click listener after another zero-delay step.
+        return menu;
+    }
+
+    function renderMemoPanel() {
+        const panel = target();
+        mounted.push(mount(MemoPanel, { target: panel }));
+        flushSync();
+        return panel;
+    }
+
+    it.each([
+        {
+            behavior: "opens an unsaved memo with selected text from the message popup",
+            text: "remember this",
+            alreadyOpen: false,
+        },
+        {
+            behavior: "opens an unsaved source-only memo when no text is selected",
+            text: "",
+            alreadyOpen: false,
+        },
+        {
+            behavior: "adds a source draft to an already-mounted memo panel",
+            text: "remember this",
+            alreadyOpen: true,
+        },
+    ])("$behavior", async ({ text, alreadyOpen }) => {
+        const { element, instance } = renderChat(source);
+        await settle(10);
+        await instance.whenRendered();
+        let panel: HTMLDivElement | undefined;
+        if (alreadyOpen) {
+            memoPanelOpen.set(true);
+            panel = renderMemoPanel();
+            expect(panel.querySelector("textarea")).toBeNull();
+        }
+
+        if (text) {
+            const range = document.createRange();
+            range.selectNodeContents(element.querySelector(".chattext strong")!);
+            const selection = document.getSelection()!;
+            selection.addRange(range);
+            document.dispatchEvent(new Event("selectionchange"));
+            // Touching the popup can collapse the selection before the memo action runs.
+            selection.collapseToEnd();
+            document.dispatchEvent(new Event("selectionchange"));
+            await settle(5_000);
+        }
+
+        const menu = await openMessageMenu(element);
+        click(menu, ".button-icon-memo");
+        expect(get(memoPanelOpen)).toBe(true);
+        panel ??= renderMemoPanel();
+        const editor = () => panel!.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${labels.text}"]`);
+        expect(editor()?.value).toBe(text);
+        expect(panel.querySelector(`button[title="${labels.jumpToSource}"]`)?.textContent?.trim()).toBe(
+            "owner: Before **remember this** after.",
+        );
+        expect(findChat(ref)?.memos).toEqual({});
+
+        click(panel, `button[aria-label="${labels.close}"]`);
+        await settle();
+        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(labels.confirmDiscard);
+        expect(get(memoPanelOpen)).toBe(true);
+        expect(editor()?.value).toBe(text);
+        expect(findChat(ref)?.memos).toEqual({});
+
+        const save = [...panel.querySelectorAll("button")].find((button) => button.textContent?.trim() === labels.save);
+        expect(save).toBeDefined();
+        save!.click();
+        flushSync();
+        expect(editor()).toBeNull();
+        expect(Object.values(findChat(ref)!.memos!)).toEqual([
+            { text, messageIds: ["message"], createdAt: Date.now(), updatedAt: Date.now() },
+        ]);
+    });
+
+    it("omits the memo action from a message without an id", async () => {
+        const { element } = renderChat("Greeting without an id", { messageId: undefined, idx: -1 });
+        await settle(10);
+        const menu = await openMessageMenu(element);
+        expect(menu.querySelector("button")).not.toBeNull();
+        expect(menu.querySelector(".button-icon-memo")).toBeNull();
+        expect(get(memoPanelOpen)).toBe(false);
+    });
+
+    it("shows only Remove and no memo action for a comment row", async () => {
+        const { element } = renderChat("A comment", { isComment: true });
+        await settle(10);
+        const buttons = [...element.querySelectorAll("button")];
+        expect(buttons).toHaveLength(1);
+        expect(buttons[0].classList.contains("button-icon-remove")).toBe(true);
+        expect(element.querySelector(".button-icon-memo, .button-icon-menu")).toBeNull();
+        expect(get(memoPanelOpen)).toBe(false);
+    });
 });
 
 describe("chat message interactions", () => {
