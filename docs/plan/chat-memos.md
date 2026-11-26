@@ -10,7 +10,7 @@ selection made in one chat can fill a card in its copy (A7), more than 200 memos
 loaded, a tab of an earlier build.
 The corrections made after the last turn follow the auditor's wording and were not read again (Hide All Images,
 the panel's teardown, the playground's chat list). Holds the owner's answers of the same day (Owner decisions).
-Landed: 1 (`a5bf2d900`), 6 (`ba1b06ddb`).
+Landed: 1 (`a5bf2d900`), 2 (`047103cfa`, `0e10f198f`), 6 (`ba1b06ddb`).
 
 Sources: the guides named under each slice and the source, read at `64cd37e89`; a six-question read-only fan-out over
 the same commit (the registries a new chat field must join, checkpoints, copies with exports and imports, the chat
