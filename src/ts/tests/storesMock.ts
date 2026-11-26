@@ -35,6 +35,7 @@ export function createStoresMock(overrides: StoresMockOverrides = {}): StoresMod
         chatBindingDialog: writable<ChatRef | null>(null),
         loreBudgetStopDialog: writable<LoreBudgetStopRequest | null>(null),
         bookmarkListOpen: writable(false),
+        memoPanelOpen: writable(false),
         SettingsMenuIndex: writable(-1),
         ReloadGUIPointer: writable(0),
         ReloadChatPointer: writable<Record<string, number>>({}),

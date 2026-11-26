@@ -9,6 +9,8 @@ export const settingsOpen = writable(false);
 export const gridOpenStore = writable(false);
 /** Full-page panels over the transcript (`BookmarkList`, `HypaV3Modal`). */
 export const bookmarkListOpen = writable(false);
+/** The selected chat's memo panel, mounted by App once that chat is loaded. */
+export const memoPanelOpen = writable(false);
 /**
  * The selected chat's memory panel: `App.svelte` mounts `StructuredMemoryPanel` or `HypaV3Modal` by
  * `chatMemoryAlgorithm` for that chat, and only once that chat is loaded.

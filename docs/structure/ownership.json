@@ -514,6 +514,7 @@
     { "match": "src/lang/**", "guide": "settings-i18n" },
     { "match": "src/lib/UI/PromptDataItem.{svelte,test.ts}", "guide": "settings-i18n" },
     { "match": "src/lib/Others/PromptDiffModal.svelte", "guide": "settings-i18n" },
+    { "match": "src/lib/Others/MemoPanel.{svelte,test.ts}", "guide": "ui-theming" },
     { "match": "index.html", "guide": "app-shell" },
     { "match": "src/{main,boot,startApp}.ts", "guide": "app-shell" },
     { "match": "src/App.svelte", "guide": "app-shell" },

@@ -1,4 +1,5 @@
 import { flushSync, mount, unmount } from "svelte";
+import { get } from "svelte/store";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createFakeLockManager } from "src/ts/storage/tests/fakeLockManager";
@@ -91,6 +92,7 @@ import { pageDraftJournal } from "src/ts/storage/draftJournal";
 import { seedResources } from "src/ts/storage/resourceSync.svelte";
 import { selectCharacter, selection } from "src/ts/storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
+import { memoPanelOpen } from "src/ts/stores.svelte";
 
 const locks = Object.getOwnPropertyDescriptor(navigator, "locks");
 let target: HTMLElement;
@@ -131,6 +133,7 @@ const chat = (id: string, count: number) => ({
 });
 
 beforeEach(async () => {
+    memoPanelOpen.set(false);
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     vi.setSystemTime(2000);
     vi.stubGlobal("indexedDB", new IDBFactory());
@@ -180,6 +183,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+    memoPanelOpen.set(false);
     if (component) await unmount(component);
     // The journal owns an IndexedDB connection beyond the component's lifetime.
     await settle(pageDraftJournal().close());
@@ -210,6 +214,19 @@ function openSelection() {
     const item = [...target.querySelectorAll("span")].find((node) => node.textContent === language.screenshot);
     click(item?.parentElement);
 }
+
+it("opens the memo panel from the menu item beside Screenshot", () => {
+    click(target.querySelector("svg.lucide-menu")?.closest("button"));
+    const item = [...target.querySelectorAll("span")].find(
+        (node) => node.textContent === language.chatMemos.title,
+    )?.parentElement;
+    expect(item).toBeDefined();
+    expect(item?.previousElementSibling?.textContent?.trim()).toBe(language.screenshot);
+    expect(get(memoPanelOpen)).toBe(false);
+    click(item);
+    expect(get(memoPanelOpen)).toBe(true);
+    expect(item?.isConnected).toBe(false);
+});
 
 it("opens selection mode from the menu without capturing, and toggles rows without reaching their controls", () => {
     openSelection();

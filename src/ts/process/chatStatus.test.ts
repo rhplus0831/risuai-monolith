@@ -213,6 +213,21 @@ afterEach(() => {
 });
 
 describe("chat status sources", () => {
+    it("hides the visible chat key while the memo panel is open and restores it when closed", async () => {
+        vi.useFakeTimers();
+        const { memoPanelOpen } = await import("../screenVisibility");
+        vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+        view(a);
+        watch();
+        expect(status.visibleChatKey()).toBe(keyA);
+        memoPanelOpen.set(true);
+        flushSync();
+        expect(status.visibleChatKey()).toBeNull();
+        memoPanelOpen.set(false);
+        flushSync();
+        expect(status.visibleChatKey()).toBe(keyA);
+    });
+
     it.each([
         "settings",
         "grid",

@@ -1,0 +1,393 @@
+// @vitest-environment happy-dom
+import { flushSync, mount, tick, unmount } from "svelte";
+import { get, type Writable } from "svelte/store";
+import { afterEach, beforeAll, beforeEach, expect, it, vi, type MockInstance } from "vitest";
+import { MAX_CHAT_MEMOS } from "../../../shared/chatMemos.ts";
+import type { Chat, ChatMemo } from "../../../shared/database.ts";
+import { language } from "src/lang";
+import { alertConfirm, alertError, doingAlert, terminalNotice } from "src/ts/alert";
+import * as jumps from "src/ts/messageSearch.svelte";
+import * as chatStore from "src/ts/storage/chatStore.svelte";
+import * as selection from "src/ts/storage/selection.svelte";
+import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
+import { loadedStore, memoPanelOpen, openPersonaList } from "src/ts/stores.svelte";
+import MemoPanel from "./MemoPanel.svelte";
+
+vi.mock("src/ts/alert", async () => {
+    const { writable } = await import("svelte/store");
+    return (await import("src/ts/tests/alertMock")).createAlertMock({ terminalNotice: writable(null) });
+});
+
+const ref = { chaId: "c", chatId: "k" };
+const labels = language.chatMemos;
+const original = { text: "Original memo", createdAt: 100, updatedAt: 100 } satisfies ChatMemo;
+const other = { text: "Newer memo", createdAt: 200, updatedAt: 200 } satisfies ChatMemo;
+const plainText = "  **keep this**\n<b>as typed</b> {{user}}  ";
+const chat = (id: string, memos?: Chat["memos"]): Chat => ({
+    id,
+    name: id,
+    note: "",
+    localLore: [],
+    message: [{ chatId: "message-1", role: "char", data: "Old reply" }],
+    memos,
+});
+let App: typeof import("../../App.svelte").default;
+let target: HTMLDivElement;
+let instance: ReturnType<typeof mount> | undefined;
+let merge: MockInstance<typeof chatStore.mergeChatMeta>;
+let openChat: MockInstance<typeof selection.setChatOpen>;
+let jump: MockInstance<typeof jumps.requestMessageJump>;
+
+beforeAll(async () => {
+    // Import the shell once, outside a test's controlled clock; loadedStore keeps the transcript unmounted.
+    ({ default: App } = await import("../../App.svelte"));
+});
+
+function install(memos?: Chat["memos"]) {
+    installFlatDatabaseWithChats({
+        characters: [
+            { chaId: "c", type: "character", name: "Mira", firstMessage: "", chats: [chat("k", memos), chat("other")] },
+        ],
+    });
+    selection.selectCharacter("c");
+    chatStore.selectChat("c", "k");
+    selection.selection.chatOpen = false;
+}
+
+beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+    vi.mocked(alertConfirm).mockReset().mockResolvedValue(false);
+    vi.mocked(alertError).mockClear();
+    vi.mocked(doingAlert).mockReturnValue(false);
+    (terminalNotice as Writable<string | null>).set(null);
+    openPersonaList.set(false);
+    loadedStore.set(false);
+    install();
+    merge = vi.spyOn(chatStore, "mergeChatMeta");
+    openChat = vi.spyOn(selection, "setChatOpen");
+    jump = vi.spyOn(jumps, "requestMessageJump").mockImplementation(() => 1);
+    memoPanelOpen.set(true);
+    target = document.createElement("div");
+    document.body.append(target);
+});
+
+afterEach(async () => {
+    if (instance) await unmount(instance);
+    instance = undefined;
+    memoPanelOpen.set(false);
+    openPersonaList.set(false);
+    (terminalNotice as Writable<string | null>).set(null);
+    target.remove();
+    vi.restoreAllMocks();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+});
+
+function open(shell = false) {
+    instance = mount(shell ? App : MemoPanel, { target });
+    flushSync();
+}
+const dialog = () => target.querySelector<HTMLElement>(`[role="dialog"][aria-label="${labels.title}"]`);
+const buttons = (label: string) =>
+    [...target.querySelectorAll<HTMLButtonElement>("button")].filter(
+        (button) =>
+            button.getAttribute("aria-label") === label ||
+            button.title === label ||
+            button.textContent?.trim() === label,
+    );
+const button = (label: string, index = 0) => {
+    const found = buttons(label)[index];
+    expect(found, `button: ${label}`).toBeDefined();
+    return found;
+};
+function click(element: HTMLElement) {
+    element.click();
+    flushSync();
+}
+const editor = () => target.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${labels.text}"]`)!;
+async function type(text: string) {
+    editor().value = text;
+    editor().dispatchEvent(new Event("input", { bubbles: true }));
+    // Let the binding finish its post-input tick before the next user action removes the editor.
+    await tick();
+    flushSync();
+}
+async function settle() {
+    await tick();
+    flushSync();
+}
+function escape() {
+    const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    (editor() ?? dialog())!.dispatchEvent(event);
+    flushSync();
+    return event;
+}
+
+it("shows the empty state and explains that memos are not in the prompt", () => {
+    open();
+    expect(dialog()?.getAttribute("aria-modal")).toBe("true");
+    expect(dialog()?.textContent).toContain(labels.empty);
+    expect(dialog()?.textContent).toContain(labels.notInPrompt);
+    expect(button(labels.add).disabled).toBe(false);
+});
+
+it("adds, cancels and edits plain text with only one editor at a time", async () => {
+    install({ original, other });
+    open();
+    click(button(labels.add));
+    expect(editor().value).toBe("");
+    // The new editor precedes every existing card in reading order.
+    expect(editor().compareDocumentPosition(button(labels.edit)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(button(labels.add).disabled).toBe(true);
+    for (const action of [labels.edit, labels.delete]) {
+        expect(buttons(action)).toHaveLength(2);
+        expect(buttons(action).every((item) => item.disabled)).toBe(true);
+    }
+    await type("Discard this new memo");
+    click(button(labels.cancel));
+    expect(editor()).toBeNull();
+    expect(merge).not.toHaveBeenCalled();
+    expect(chatStore.findChat(ref)?.memos).toEqual({ original, other });
+
+    click(button(labels.add));
+    await type(plainText);
+    click(button(labels.save));
+    expect(editor()).toBeNull();
+    const added = Object.entries(chatStore.findChat(ref)!.memos!).find(([id]) => id !== "original" && id !== "other")!;
+    expect(added).toBeDefined();
+    const [id] = added;
+    expect(merge).toHaveBeenLastCalledWith(ref, "memos", {
+        [id]: { text: plainText, createdAt: 1000, updatedAt: 1000 },
+    });
+    expect([...dialog()!.querySelectorAll("div")].some((node) => node.textContent === plainText)).toBe(true);
+    expect(dialog()?.querySelector("b, strong")).toBeNull();
+
+    click(button(labels.edit));
+    expect(editor().value).toBe(plainText);
+    await type("Canceled edit");
+    click(button(labels.cancel));
+    expect(chatStore.findChat(ref)?.memos?.[id].text).toBe(plainText);
+    click(button(labels.edit));
+    await type("Saved edit\nsecond line");
+    vi.setSystemTime(2000);
+    click(button(labels.save));
+    expect(editor()).toBeNull();
+    expect(chatStore.findChat(ref)?.memos).toEqual({
+        original,
+        other,
+        [id]: { text: "Saved edit\nsecond line", createdAt: 1000, updatedAt: 2000 },
+    });
+    expect(merge).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a refused save in the editor and shows its error", async () => {
+    install({ original });
+    open();
+    click(button(labels.edit));
+    await type("");
+    click(button(labels.save));
+    expect(alertError).toHaveBeenCalledWith(labels.errorEmpty);
+    expect(editor()?.value).toBe("");
+    expect(merge).not.toHaveBeenCalled();
+    expect(chatStore.findChat(ref)?.memos).toEqual({ original });
+    await type("Corrected memo");
+    click(button(labels.save));
+    expect(editor()).toBeNull();
+    expect(chatStore.findChat(ref)?.memos?.original.text).toBe("Corrected memo");
+});
+
+it("deletes a card only after confirmation and preserves the other cards", async () => {
+    install({ original, other });
+    open();
+    click(button(labels.delete));
+    expect(alertConfirm).toHaveBeenCalledWith(labels.confirmDelete);
+    await settle();
+    expect(merge).not.toHaveBeenCalled();
+    expect(dialog()?.textContent).toContain(other.text);
+    let answer!: (yes: boolean) => void;
+    vi.mocked(alertConfirm).mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+            answer = resolve;
+        }),
+    );
+    click(button(labels.delete));
+    expect(merge).not.toHaveBeenCalled();
+    answer(true);
+    await settle();
+    expect(merge).toHaveBeenCalledExactlyOnceWith(ref, "memos", {}, ["other"]);
+    expect(chatStore.findChat(ref)?.memos).toEqual({ original });
+    expect(dialog()?.textContent).not.toContain(other.text);
+    expect(dialog()?.textContent).toContain(original.text);
+});
+
+it("moves a pinned card before newer cards and restores creation order when unpinned", () => {
+    install({ original, other });
+    open();
+    click(button(labels.pin, 1));
+    expect(chatStore.findChat(ref)?.memos?.original.pinned).toBe(true);
+    click(button(labels.edit));
+    expect(editor().value).toBe(original.text);
+    click(button(labels.cancel));
+    click(button(labels.unpin));
+    expect(chatStore.findChat(ref)?.memos?.original.pinned).not.toBe(true);
+    click(button(labels.edit));
+    expect(editor().value).toBe(other.text);
+});
+
+it("disables Add when the selected chat holds 200 memos", () => {
+    install(Object.fromEntries(Array.from({ length: MAX_CHAT_MEMOS }, (_, index) => [`memo-${index}`, original])));
+    open();
+    expect(button(labels.add).disabled).toBe(true);
+    click(button(labels.add));
+    expect(editor()).toBeNull();
+    expect(merge).not.toHaveBeenCalled();
+});
+
+it("shows current source text, leaves gone sources inert, and opens the chat before jumping and closing", () => {
+    install({ original: { ...original, messageIds: ["message-1", "gone"] } });
+    open();
+    chatStore.setMessageText(ref, "message-1", "Updated\n  reply <b>plain</b>");
+    flushSync();
+    expect(button(labels.jumpToSource).textContent?.trim()).toBe("Mira: Updated reply <b>plain</b>");
+    expect(button(labels.jumpToSource).querySelector("b")).toBeNull();
+    const gone = [...dialog()!.querySelectorAll<HTMLElement>("span")].find(
+        (node) => node.textContent === labels.sourceGone,
+    )!;
+    expect(gone).toBeDefined();
+    click(gone);
+    expect(jump).not.toHaveBeenCalled();
+    expect(openChat).not.toHaveBeenCalled();
+    expect(get(memoPanelOpen)).toBe(true);
+    expect(buttons(labels.jumpToSource)).toHaveLength(1);
+    const atJump: { chatOpen: boolean; panelOpen: boolean; openCalls: boolean[] }[] = [];
+    jump.mockImplementation(() => {
+        atJump.push({
+            chatOpen: selection.selection.chatOpen,
+            panelOpen: get(memoPanelOpen),
+            openCalls: openChat.mock.calls.map(([open]) => open),
+        });
+        return 1;
+    });
+    click(button(labels.jumpToSource));
+    expect(atJump).toEqual([{ chatOpen: true, panelOpen: true, openCalls: [true] }]);
+    expect(jump).toHaveBeenCalledExactlyOnceWith(ref, "message-1");
+    expect(get(memoPanelOpen)).toBe(false);
+    expect(chatStore.findChat(ref)?.memos?.original.messageIds).toEqual(["message-1", "gone"]);
+});
+
+it("keeps an unsaved draft when a source jump is refused and jumps after discard is accepted", async () => {
+    install({ original: { ...original, messageIds: ["message-1"] } });
+    open();
+    click(button(labels.edit));
+    await type("Unsaved source memo");
+    click(button(labels.jumpToSource));
+    expect(alertConfirm).toHaveBeenCalledWith(labels.confirmDiscard);
+    await settle();
+    expect(get(memoPanelOpen)).toBe(true);
+    expect(editor().value).toBe("Unsaved source memo");
+    expect(openChat).not.toHaveBeenCalled();
+    expect(jump).not.toHaveBeenCalled();
+    vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+    click(button(labels.jumpToSource));
+    await settle();
+    expect(openChat).toHaveBeenCalledExactlyOnceWith(true);
+    expect(jump).toHaveBeenCalledExactlyOnceWith(ref, "message-1");
+    expect(get(memoPanelOpen)).toBe(false);
+    expect(merge).not.toHaveBeenCalled();
+});
+
+it.each(["Close button", "scrim", "Escape"])("asks before discarding an unsaved draft through %s", async (action) => {
+    open(true);
+    click(button(labels.add));
+    await type("Keep this draft");
+    const close = () => {
+        if (action === "Close button") click(button(labels.close));
+        else if (action === "scrim") click(dialog()!.parentElement!);
+        else escape();
+    };
+    close();
+    expect(alertConfirm).toHaveBeenCalledWith(labels.confirmDiscard);
+    await settle();
+    expect(get(memoPanelOpen)).toBe(true);
+    expect(editor().value).toBe("Keep this draft");
+    vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+    close();
+    await settle();
+    expect(get(memoPanelOpen)).toBe(false);
+    expect(dialog()).toBeNull();
+    expect(merge).not.toHaveBeenCalled();
+});
+
+it("yields Escape to alerts, terminal notices and binding layers, then closes before document handlers", () => {
+    open();
+    vi.mocked(doingAlert).mockReturnValue(true);
+    escape();
+    expect(get(memoPanelOpen)).toBe(true);
+    vi.mocked(doingAlert).mockReturnValue(false);
+    (terminalNotice as Writable<string | null>).set("Terminal notice");
+    escape();
+    expect(get(memoPanelOpen)).toBe(true);
+    (terminalNotice as Writable<string | null>).set(null);
+    openPersonaList.set(true);
+    escape();
+    expect(get(memoPanelOpen)).toBe(true);
+    openPersonaList.set(false);
+    const documentEscape = vi.fn();
+    document.addEventListener("keydown", documentEscape);
+    try {
+        expect(escape().defaultPrevented).toBe(true);
+        expect(get(memoPanelOpen)).toBe(false);
+        expect(documentEscape).not.toHaveBeenCalled();
+        expect(alertConfirm).not.toHaveBeenCalled();
+    } finally {
+        document.removeEventListener("keydown", documentEscape);
+    }
+});
+
+it("closes when the selected chat changes instead of showing the next chat's memos", () => {
+    install({ original });
+    open(true);
+    expect(dialog()?.textContent).toContain(original.text);
+    chatStore.selectChat("c", "other");
+    flushSync();
+    expect(get(memoPanelOpen)).toBe(false);
+    expect(dialog()).toBeNull();
+});
+
+it("App waits for the selected chat to load and keeps the panel closed after switching to a loading chat", () => {
+    const assemble = (loaded: string[]) =>
+        chatStore.assembleChats(
+            [{ chaId: "c" }],
+            ["k", "other"].map((id) => ({
+                characterId: "c",
+                id,
+                revision: "r1",
+                trashedAt: null,
+                ...(loaded.includes(id)
+                    ? { data: chat(id, { original: { ...original, text: `Memo for ${id}` } }) }
+                    : { name: id, fmIndex: -1 }),
+            })),
+            [{ characterId: "c", revision: "o1", ids: ["k", "other"] }],
+        );
+    assemble([]);
+    expect(chatStore.selectedChat()).toBeNull();
+    open(true);
+    expect(dialog()).toBeNull();
+    expect(get(memoPanelOpen)).toBe(true);
+    assemble(["k", "other"]);
+    flushSync();
+    expect(dialog()?.textContent).toContain("Memo for k");
+    chatStore.selectChat("c", "other");
+    // Present the next chat's loading state in the same turn as selection, without starting transport I/O.
+    assemble(["k"]);
+    flushSync();
+    expect(chatStore.selectedChat()).toBeNull();
+    expect(dialog()).toBeNull();
+    expect(get(memoPanelOpen)).toBe(false);
+    assemble(["k", "other"]);
+    flushSync();
+    expect(chatStore.selectedChat()?.id).toBe("other");
+    expect(dialog()).toBeNull();
+    expect(get(memoPanelOpen)).toBe(false);
+});

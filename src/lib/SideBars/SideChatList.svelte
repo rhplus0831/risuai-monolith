@@ -15,6 +15,7 @@
         FolderIcon,
         FolderPlusIcon,
         BookmarkCheckIcon,
+        StickyNoteIcon,
         CircleAlertIcon,
         TextSearchIcon,
         ArrowLeftIcon,
@@ -34,7 +35,7 @@
     import { exportChat, importChat, exportAllChats } from "src/ts/characters";
     import { alertChatOptions, alertConfirm, alertError, alertSelect, alertStore } from "src/ts/alert";
     import { findCharacterbyId, sleep, sortableOptions } from "src/ts/util";
-    import { bookmarkListOpen } from "src/ts/stores.svelte";
+    import { bookmarkListOpen, memoPanelOpen } from "src/ts/stores.svelte";
     import { language } from "src/lang";
     import { confirmTrashChat, deleteChatForever, restoreChat } from "src/ts/checkpoints/chatTrash";
     import { changeChatTo, createChatCopyName } from "src/ts/globalApi.svelte";
@@ -897,6 +898,16 @@
                 }}
             >
                 <BookmarkCheckIcon size={18} />
+            </button>
+            <button
+                class="text-textcolor2 hover:text-green-500 mr-2 cursor-pointer"
+                title={language.chatMemos.title}
+                aria-label={language.chatMemos.title}
+                onclick={() => {
+                    $memoPanelOpen = true;
+                }}
+            >
+                <StickyNoteIcon size={18} />
             </button>
             <button
                 class="text-textcolor2 hover:text-green-500 mr-2 cursor-pointer"

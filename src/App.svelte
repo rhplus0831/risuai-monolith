@@ -21,6 +21,7 @@
         alertStore,
         LoadingStatusState,
         bookmarkListOpen,
+        memoPanelOpen,
         popupStore,
         popUpEditorStore,
         irisStore,
@@ -39,6 +40,7 @@
     import RealmPopUp from "./lib/UI/Realm/RealmPopUp.svelte";
     import GridChars from "./lib/Others/GridCatalog.svelte";
     import BookmarkList from "./lib/Others/BookmarkList.svelte";
+    import MemoPanel from "./lib/Others/MemoPanel.svelte";
     import MessageSearch from "./lib/Others/MessageSearch.svelte";
     import OocPanel from "./lib/Others/OocPanel.svelte";
     import Settings from "./lib/Setting/Settings.svelte";
@@ -379,6 +381,10 @@
             {:else}
                 <HypaV3Modal />
             {/if}
+        {/if}
+        <!-- The selected chat's memos: shown once that chat is loaded. -->
+        {#if $memoPanelOpen && selectedChat()}
+            <MemoPanel />
         {/if}
         <SavePopupIconComp />
         <!-- The selected chat's own memory run, else the legacy overlay. -->

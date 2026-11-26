@@ -14,10 +14,11 @@ import { resetTransformEffects } from "./parser/transformClient";
  * plugin extension points. Navigation selection (the selected character, whether its chat is open) is not here but in
  * `src/ts/storage/selection.svelte.ts`.
  *
- * Some stores are declared elsewhere and re-exported here: `settingsOpen`, `gridOpenStore`, `bookmarkListOpen`, and
- * `hypaV3ModalOpen` in `screenVisibility.ts`, the popup editor session in `popupEditorSession.svelte.ts`, and
- * `PlaygroundStore` in `src/ts/storage/selection.svelte.ts`. A module that needs only those writables imports those
- * files directly to avoid this module's effects; importing them through this module still evaluates it.
+ * Some stores are declared elsewhere and re-exported here: `settingsOpen`, `gridOpenStore`, `bookmarkListOpen`,
+ * `memoPanelOpen`, and `hypaV3ModalOpen` in `screenVisibility.ts`, the popup editor session in
+ * `popupEditorSession.svelte.ts`, and `PlaygroundStore` in `src/ts/storage/selection.svelte.ts`. A module that needs
+ * only those writables imports those files directly to avoid this module's effects; importing them through this
+ * module still evaluates it.
  *
  * Evaluating this module starts its effects: the `resize` listener feeding `SizeStore` and `DynamicGUI`, the
  * `CustomCSSStore` subscription that writes the `#customcss` style element, the `ReloadGUIPointer` subscriber, and
@@ -52,7 +53,7 @@ export const sideBarStore = writable(window.innerWidth > 1024);
 export const CurrentTriggerIdStore = writable<string | null>(null);
 export const CharEmotion = writable({} as { [key: string]: [string, string, number][] });
 export const ViewBoxsize = writable({ width: 12 * 16, height: 12 * 16 }); // Default width and height in pixels
-export { settingsOpen, gridOpenStore, bookmarkListOpen, hypaV3ModalOpen } from "./screenVisibility";
+export { settingsOpen, gridOpenStore, bookmarkListOpen, memoPanelOpen, hypaV3ModalOpen } from "./screenVisibility";
 export {
     popUpEditorStore,
     openPopupEditorSession,

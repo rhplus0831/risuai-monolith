@@ -39,7 +39,7 @@ import { followedJobs, readChatAgain } from "src/ts/process/serverCommands";
 import { isLocalSend, localSends } from "src/ts/process/localSends";
 import { memoryTaskStatus } from "src/ts/process/memoryTasks.svelte";
 import { memoryThreadGroup, readStructuredMemoryHealth, readThreads } from "src/ts/process/structuredMemory.svelte";
-import { bookmarkListOpen, gridOpenStore, hypaV3ModalOpen, settingsOpen } from "src/ts/screenVisibility";
+import { bookmarkListOpen, gridOpenStore, hypaV3ModalOpen, memoPanelOpen, settingsOpen } from "src/ts/screenVisibility";
 import { messageSearchPanel } from "src/ts/messageSearch.svelte";
 import { popUpEditorStore } from "src/ts/popupEditorSession.svelte";
 import { readChatGeneration } from "src/ts/network/generationJobs";
@@ -76,6 +76,7 @@ let unseenView: { current: ReadonlySet<string> } | undefined;
 let settingsView: { current: boolean } | undefined;
 let gridView: { current: boolean } | undefined;
 let bookmarkView: { current: boolean } | undefined;
+let memoView: { current: boolean } | undefined;
 let hypaV3View: { current: boolean } | undefined;
 let foreignView: { current: ReadonlyMap<string, string> } | undefined;
 
@@ -197,7 +198,7 @@ export function noteJobDone(ref: ChatRef, end: GenerationTerminalEvent): void {
 /**
  * The loaded chat while its transcript is shown on a visible page, including the playground
  * (reactive). Settings, the grid, and the full-page panels over the transcript (bookmarks, message
- * search, HypaV3 memory, the popup editor) hide it; the smaller pickers and dialogs do not.
+ * search, memos, HypaV3 memory, the popup editor) hide it; the smaller pickers and dialogs do not.
  */
 export function visibleChatKey(): string | null {
     if (
@@ -205,6 +206,7 @@ export function visibleChatKey(): string | null {
         (settingsView ??= fromStore(settingsOpen)).current ||
         (gridView ??= fromStore(gridOpenStore)).current ||
         (bookmarkView ??= fromStore(bookmarkListOpen)).current ||
+        (memoView ??= fromStore(memoPanelOpen)).current ||
         (hypaV3View ??= fromStore(hypaV3ModalOpen)).current ||
         messageSearchPanel.open ||
         popUpEditorStore.open
@@ -761,5 +763,6 @@ export function resetChatStatusForTests(): void {
     unseenView = undefined;
     settingsView = undefined;
     gridView = undefined;
+    memoView = undefined;
     hypaV3View = undefined;
 }

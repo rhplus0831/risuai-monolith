@@ -5,6 +5,7 @@
     import Suggestion from "./Suggestion.svelte";
     import {
         CameraIcon,
+        StickyNoteIcon,
         DatabaseIcon,
         DicesIcon,
         GlobeIcon,
@@ -29,6 +30,7 @@
         PlaygroundStore,
         createSimpleCharacter,
         hypaV3ModalOpen,
+        memoPanelOpen,
         ScrollToMessageStore,
         ShowLatestMessageStore,
         additionalChatMenu,
@@ -2222,6 +2224,17 @@
                             >
                                 <CameraIcon />
                                 <span class="ml-2">{language.screenshot}</span>
+                            </div>
+
+                            <div
+                                class="flex items-center cursor-pointer hover:text-green-500 transition-colors"
+                                onclick={() => {
+                                    $memoPanelOpen = true;
+                                    openMenu = false;
+                                }}
+                            >
+                                <StickyNoteIcon />
+                                <span class="ml-2">{language.chatMemos.title}</span>
                             </div>
 
                             <div

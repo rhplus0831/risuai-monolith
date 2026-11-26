@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { flushSync, mount, unmount } from "svelte";
-import { fromStore, writable } from "svelte/store";
+import { fromStore, get, writable } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The two new-chat buttons (`SideChatList.svelte`'s and the chat list modal's,
@@ -106,6 +106,7 @@ import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { getResourceEpoch, setResourceEpoch } from "src/ts/storage/resourceClient";
 import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
+import { memoPanelOpen } from "src/ts/stores.svelte";
 import ChatList from "../Others/ChatList.svelte";
 import SideChatList from "./SideChatList.svelte";
 
@@ -127,6 +128,7 @@ const TAB = { modelPresetId: "m2", promptPresetId: "p2", bindedPersona: "u2" };
  * new chat starts from.
  */
 beforeEach(() => {
+    memoPanelOpen.set(false);
     sortables.length = 0;
     sessionStorage.clear();
     localStorage.clear();
@@ -179,6 +181,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+    memoPanelOpen.set(false);
     await Promise.all(mounted.splice(0).map((instance) => unmount(instance)));
     document.body.replaceChildren();
 });
@@ -220,6 +223,19 @@ const strip = (entry: Record<string, unknown>) => {
     const { id, name, fmIndex, ...rest } = entry;
     return rest;
 };
+
+it("opens the memo panel from the toolbar button beside bookmarks", () => {
+    selectCharacter("c");
+    selectChat("c", "k");
+    const { target } = renderSide("c");
+    const button = target.querySelector<HTMLButtonElement>(`button[aria-label="${language.chatMemos.title}"]`);
+    expect(button).not.toBeNull();
+    expect(button?.previousElementSibling?.querySelector("svg.lucide-bookmark-check")).toBeTruthy();
+    expect(get(memoPanelOpen)).toBe(false);
+    button!.click();
+    flushSync();
+    expect(get(memoPanelOpen)).toBe(true);
+});
 
 describe("chat pins in the sidebar", () => {
     it.each(["root", "folder"])("shows a pin before only the pinned %s row's name", (placement) => {

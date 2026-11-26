@@ -1,0 +1,322 @@
+<script lang="ts">
+    import { PencilIcon, PinIcon, PinOffIcon, PlusIcon, TrashIcon, XIcon } from "@lucide/svelte";
+    import { onDestroy } from "svelte";
+    import { get } from "svelte/store";
+    import { MAX_CHAT_MEMO_TEXT } from "../../../shared/chatMemos.ts";
+    import { language } from "src/lang";
+    import { alertConfirm, alertError, doingAlert, terminalNotice } from "src/ts/alert";
+    import {
+        addChatMemo,
+        canAddChatMemo,
+        chatMemoSourceLine,
+        listChatMemos,
+        removeChatMemo,
+        saveChatMemo,
+        setChatMemoPinned,
+        type ChatMemoItem,
+        type ChatMemoSourceLine,
+        type ChatMemoWriteResult,
+    } from "src/ts/chatMemos";
+    import { topBindingLayer } from "src/ts/gui/dialogLayers";
+    import { requestMessageJump } from "src/ts/messageSearch.svelte";
+    import { memoPanelOpen } from "src/ts/screenVisibility";
+    import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
+    import { currentChatRef } from "src/ts/storage/chatStore.svelte";
+    import { setChatOpen } from "src/ts/storage/selection.svelte";
+    import { findCharacterbyId, getUserName } from "src/ts/util";
+
+    /** The selected chat's memo cards and detached editor, mounted by App over the transcript once loaded. */
+    const ref = currentChatRef();
+    const currentCharacter = $derived(selectedCharacter());
+    const memos = $derived(ref ? listChatMemos(ref) : []);
+    const canAdd = $derived(ref !== null && canAddChatMemo(ref));
+    let destroyed = false;
+
+    type MemoDraft = {
+        id: string | null;
+        text: string;
+        messageIds: string[];
+        original: { text: string; messageIds: string[] };
+    };
+    let draft = $state<MemoDraft | null>(null);
+    const dirty = $derived(
+        draft !== null &&
+            (draft.text !== draft.original.text ||
+                draft.messageIds.length !== draft.original.messageIds.length ||
+                draft.messageIds.some((id, index) => id !== draft.original.messageIds[index])),
+    );
+    const draftAtTop = $derived(draft !== null && (draft.id === null || !memos.some(({ id }) => id === draft.id)));
+
+    function isCurrent(): boolean {
+        const current = currentChatRef();
+        return !destroyed && ref !== null && current?.chaId === ref.chaId && current?.chatId === ref.chatId;
+    }
+
+    $effect(() => {
+        if (!isCurrent()) memoPanelOpen.set(false);
+    });
+
+    onDestroy(() => {
+        destroyed = true;
+        memoPanelOpen.set(false);
+    });
+
+    function showFailure(result: ChatMemoWriteResult) {
+        if (result.ok !== false) return;
+        switch (result.reason) {
+            case "limit":
+                alertError(language.chatMemos.errorLimit);
+                break;
+            case "empty":
+                alertError(language.chatMemos.errorEmpty);
+                break;
+            case "missing":
+                alertError(language.chatMemos.errorMissing);
+                break;
+            case "invalid":
+                alertError(`${language.chatMemos.errorInvalid} ${result.error}`);
+                break;
+        }
+    }
+
+    function startEdit(item?: ChatMemoItem) {
+        if (!isCurrent() || draft || (!item && !canAdd)) return;
+        const text = item?.memo.text ?? "";
+        const messageIds = [...(item?.memo.messageIds ?? [])];
+        draft = {
+            id: item?.id ?? null,
+            text,
+            messageIds,
+            original: { text, messageIds: [...messageIds] },
+        };
+    }
+
+    function save() {
+        if (!ref || !isCurrent() || !draft) return;
+        const messageIds = draft.messageIds.length ? [...draft.messageIds] : undefined;
+        const result =
+            draft.id === null
+                ? addChatMemo(ref, draft.text, messageIds)
+                : saveChatMemo(ref, draft.id, draft.text, messageIds);
+        if (result.ok) draft = null;
+        else showFailure(result);
+    }
+
+    async function remove(id: string) {
+        if (!ref || !isCurrent() || draft) return;
+        const confirmed = await alertConfirm(language.chatMemos.confirmDelete);
+        if (!isCurrent() || !confirmed) return;
+        showFailure(removeChatMemo(ref, id));
+    }
+
+    function togglePin({ id, memo }: ChatMemoItem) {
+        if (!ref || !isCurrent()) return;
+        showFailure(setChatMemoPinned(ref, id, !memo.pinned));
+    }
+
+    async function requestClose() {
+        if (!isCurrent()) return;
+        if (dirty) {
+            const confirmed = await alertConfirm(language.chatMemos.confirmDiscard);
+            if (!isCurrent() || !confirmed) return;
+        }
+        memoPanelOpen.set(false);
+    }
+
+    function closeOnEscape(event: KeyboardEvent) {
+        if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+        if (doingAlert() || get(terminalNotice) !== null || topBindingLayer() !== null) return;
+        event.stopPropagation();
+        event.preventDefault();
+        void requestClose();
+    }
+
+    function sourceText(source: Extract<ChatMemoSourceLine, { present: true }>): string {
+        const speaker =
+            source.role === "user"
+                ? getUserName()
+                : currentCharacter?.type === "group"
+                  ? findCharacterbyId(source.saying ?? "")?.name
+                  : currentCharacter?.name;
+        return `${speaker ?? ""}: ${source.preview}`;
+    }
+
+    async function jump(messageId: string) {
+        if (!ref || !isCurrent()) return;
+        if (dirty) {
+            const confirmed = await alertConfirm(language.chatMemos.confirmDiscard);
+            if (!isCurrent() || !confirmed) return;
+        }
+        setChatOpen(true);
+        requestMessageJump(ref, messageId);
+        memoPanelOpen.set(false);
+    }
+</script>
+
+<svelte:window onkeydowncapture={closeOnEscape} />
+
+{#snippet sourceLine(messageId: string)}
+    {@const source = ref ? chatMemoSourceLine(ref, messageId) : { present: false as const }}
+    {#if source.present}
+        <button
+            type="button"
+            class="min-w-0 flex-1 truncate text-left text-textcolor2 hover:text-textcolor"
+            title={language.chatMemos.jumpToSource}
+            onclick={() => jump(messageId)}
+        >
+            {sourceText(source)}
+        </button>
+    {:else}
+        <span class="min-w-0 flex-1 truncate text-textcolor2">{language.chatMemos.sourceGone}</span>
+    {/if}
+{/snippet}
+
+{#snippet editor(editing: MemoDraft)}
+    <div class="min-w-0 rounded-lg border border-darkborderc p-3 flex flex-col gap-3">
+        <textarea
+            class="w-full min-w-0 max-w-full resize-y rounded-md border border-darkborderc bg-darkbg p-2 text-textcolor"
+            rows="6"
+            maxlength={MAX_CHAT_MEMO_TEXT}
+            aria-label={language.chatMemos.text}
+            bind:value={editing.text}></textarea>
+        {#each editing.messageIds as messageId (messageId)}
+            <div class="flex min-w-0 items-center gap-2 text-sm">
+                {@render sourceLine(messageId)}
+                <button
+                    type="button"
+                    class="shrink-0 p-1 text-textcolor2 hover:text-textcolor"
+                    title={language.chatMemos.removeSource}
+                    aria-label={language.chatMemos.removeSource}
+                    onclick={() => {
+                        editing.messageIds = editing.messageIds.filter((id) => id !== messageId);
+                    }}
+                >
+                    <XIcon size={18} />
+                </button>
+            </div>
+        {/each}
+        <div class="flex flex-wrap gap-2">
+            <button
+                type="button"
+                class="rounded-md border border-darkborderc px-3 py-1 hover:bg-selected"
+                onclick={save}
+            >
+                {language.chatMemos.save}
+            </button>
+            <button
+                type="button"
+                class="rounded-md border border-darkborderc px-3 py-1 hover:bg-selected"
+                onclick={() => (draft = null)}
+            >
+                {language.chatMemos.cancel}
+            </button>
+        </div>
+    </div>
+{/snippet}
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+    class="fixed top-0 left-0 w-full h-full z-30 bg-black/50 flex justify-center items-center p-2"
+    onclick={(event) => {
+        if (event.target === event.currentTarget) void requestClose();
+    }}
+    onkeydown={(event) => {
+        if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+            void requestClose();
+        }
+    }}
+>
+    <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={language.chatMemos.title}
+        tabindex="-1"
+        class="bg-darkbg text-textcolor p-3 rounded-md flex flex-col gap-4 min-w-0 max-w-4xl w-full max-h-[90%] overflow-y-auto overflow-x-hidden"
+    >
+        <div class="flex flex-wrap items-start gap-3">
+            <div class="min-w-0 flex-1">
+                <h2 class="text-xl font-bold">{language.chatMemos.title}</h2>
+                <p class="text-sm text-textcolor2">{language.chatMemos.notInPrompt}</p>
+            </div>
+            <div class="flex shrink-0 items-center gap-2">
+                <button
+                    type="button"
+                    class="flex items-center gap-1 rounded-md border border-darkborderc px-2 py-1 hover:bg-selected disabled:opacity-50 disabled:cursor-not-allowed"
+                    disabled={!canAdd || draft !== null}
+                    onclick={() => startEdit()}
+                >
+                    <PlusIcon size={18} />
+                    {language.chatMemos.add}
+                </button>
+                <button
+                    type="button"
+                    class="p-1 text-textcolor2 hover:text-textcolor"
+                    title={language.chatMemos.close}
+                    aria-label={language.chatMemos.close}
+                    onclick={requestClose}
+                >
+                    <XIcon size={24} />
+                </button>
+            </div>
+        </div>
+
+        {#if memos.length === 0 && !draft}
+            <p class="text-textcolor2">{language.chatMemos.empty}</p>
+        {:else}
+            <div class="flex min-w-0 flex-col gap-3">
+                {#if draftAtTop && draft}
+                    {@render editor(draft)}
+                {/if}
+                {#each memos as item (item.id)}
+                    {#if draft?.id === item.id}
+                        {@render editor(draft)}
+                    {:else}
+                        <div class="min-w-0 rounded-lg border border-darkborderc p-3 flex flex-col gap-3">
+                            <div class="whitespace-pre-wrap break-words">{item.memo.text}</div>
+                            {#each item.memo.messageIds ?? [] as messageId (messageId)}
+                                <div class="flex min-w-0 text-sm">
+                                    {@render sourceLine(messageId)}
+                                </div>
+                            {/each}
+                            <div class="flex justify-end gap-2">
+                                <button
+                                    type="button"
+                                    class="p-1 text-textcolor2 hover:text-textcolor"
+                                    title={item.memo.pinned ? language.chatMemos.unpin : language.chatMemos.pin}
+                                    aria-label={item.memo.pinned ? language.chatMemos.unpin : language.chatMemos.pin}
+                                    onclick={() => togglePin(item)}
+                                >
+                                    {#if item.memo.pinned}
+                                        <PinOffIcon size={18} />
+                                    {:else}
+                                        <PinIcon size={18} />
+                                    {/if}
+                                </button>
+                                <button
+                                    type="button"
+                                    class="p-1 text-textcolor2 hover:text-textcolor disabled:opacity-50 disabled:cursor-not-allowed"
+                                    title={language.chatMemos.edit}
+                                    aria-label={language.chatMemos.edit}
+                                    disabled={draft !== null}
+                                    onclick={() => startEdit(item)}
+                                >
+                                    <PencilIcon size={18} />
+                                </button>
+                                <button
+                                    type="button"
+                                    class="p-1 text-textcolor2 hover:text-textcolor disabled:opacity-50 disabled:cursor-not-allowed"
+                                    title={language.chatMemos.delete}
+                                    aria-label={language.chatMemos.delete}
+                                    disabled={draft !== null}
+                                    onclick={() => remove(item.id)}
+                                >
+                                    <TrashIcon size={18} />
+                                </button>
+                            </div>
+                        </div>
+                    {/if}
+                {/each}
+            </div>
+        {/if}
+    </div>
+</div>
