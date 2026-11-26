@@ -38,8 +38,9 @@
      *
      * Scrolling follows a scroll anchor (`ScrollAnchor`) that input releases to the reader. `suspendTrim` (a
      * screenshot or a message jump) and a capture (`loadPages === Infinity` or `capture`, a screenshot) skip the
-     * opening's staging and reveal, show held rows at once, release the anchor, and never trim; only a capture also
-     * turns containment off.
+     * opening's staging and reveal, show held rows at once, and release the anchor; only a capture also turns
+     * containment off. Trimming stops for `suspendTrim` and for an unbounded window, not for `capture` alone (the
+     * screenshot passes both).
      */
 
     const getCurrentChatRoomId = () => {

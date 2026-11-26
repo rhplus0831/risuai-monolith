@@ -153,6 +153,7 @@
     import {
         screenshotKeyIndex,
         screenshotRowKey,
+        screenshotRowSelector,
         screenshotSelectionWindow,
         toggleScreenshotRow,
     } from "./screenshotSelection";
@@ -255,6 +256,12 @@
     let screenshotSelected = $state.raw(new Set<string>());
     let screenshotRangeMode = $state(false);
     let screenshotAnchor: string | null = null;
+    /** The running screenshot's abort (its wait's Cancel, or leaving its chat), and the selection it captures. */
+    let screenshotController: AbortController | null = null;
+    /** How long a canceled capture's font preparation keeps asset fetches signed (`screenShot`). */
+    const FONT_SIGNING_HOLD_MS = 60_000;
+    let capturingSelection: { keys: ReadonlySet<string>; chat: string | null } | null = $state.raw(null);
+    onDestroy(() => screenshotController?.abort());
     const screenshotSelectedCount = $derived(
         [...screenshotSelected].filter((key) => screenshotKeyIndex(key, messages) !== null).length,
     );
@@ -330,15 +337,29 @@
     $effect(() => {
         chatKey;
         chatShown;
-        untrack(endScreenshotSelection);
+        untrack(() => {
+            endScreenshotSelection();
+            screenshotController?.abort();
+        });
+    });
+    // A selected capture's window follows the transcript: a reply appended meanwhile would otherwise push its
+    // oldest selected row out. Before the DOM update, so `Chats` never unmounts that row.
+    // Only in the capture's own chat: a chat switch aborts it, but this effect runs before that abort settles.
+    $effect.pre(() => {
+        const capturing = capturingSelection;
+        if (!capturing || capturing.chat !== chatKey) return;
+        const length = messages.length;
+        const folded = chatFoldedStateMessageIndex.index;
+        untrack(() => {
+            if (length === 0) return;
+            loadPages = screenshotSelectionWindow({ keys: capturing.keys, messages, loadPages, folded });
+        });
     });
     // The selected rows' mark: a rule by key, so a row that remounts or is trimmed and mounted again keeps it.
     $effect(() => {
         if (!screenshotSelecting || screenshotSelected.size === 0) return;
-        const selectors = [...screenshotSelected].map((key) =>
-            key.startsWith("#")
-                ? `.screenshot-selecting .risu-chat[data-chat-id=""][data-chat-index="${CSS.escape(key.slice(1))}"]`
-                : `.screenshot-selecting .risu-chat[data-chat-id="${CSS.escape(key)}"]`,
+        const selectors = [...screenshotSelected].map(
+            (key) => `.screenshot-selecting .risu-chat${screenshotRowSelector(key)}`,
         );
         const style = document.createElement("style");
         style.textContent = `${selectors.join(",\n")} { opacity: 1; box-shadow: inset 0 0 0 2px var(--risu-theme-primary-500); }`;
@@ -1474,21 +1495,8 @@
         void tick().then(updateInputSizeAll);
     });
 
-    /**
-     * Captures the transcript as whole-row PNG Blob pages: every row, or only the rows of `selection` (selection
-     * mode's keys). `loadPages = Infinity` mounts every row (while folded, every row up to the fold); a selection
-     * grows the window just to its oldest row (`screenshotSelectionWindow`). `Chats.svelte` takes either as a
-     * capture (`capture={takingScreenshot}`): no staging, reveal batch, held rows, or containment, and
-     * `takingScreenshot` suspends trimming.
-     * The capture starts only once every row and the greeting have rendered their current markdown
-     * (`whenRendered`). The previous window and scroll offset come back in `finally`, only while the same chat is
-     * still open.
-     *
-     * The wait shows a Cancel button from the start, so the mount of a long transcript can be stopped too. Cancel
-     * stops at the next check (the row being captured runs to its end) and shows no error; when some pages were
-     * already downloaded, a notice says how many of them, since a download cannot be taken back.
-     */
     function startScreenshotSelection() {
+        if (takingScreenshot) return;
         screenshotSelected = new Set();
         screenshotAnchor = null;
         screenshotRangeMode = false;
@@ -1500,6 +1508,14 @@
         screenshotSelected = new Set();
         screenshotAnchor = null;
         screenshotRangeMode = false;
+    }
+
+    /** Selection mode keeps a focused row form from submitting (Enter in its field), at the scroller's capture phase. */
+    function blockScreenshotRowSubmit(event: SubmitEvent) {
+        if (!screenshotSelecting) return;
+        if (!(event.target as Element | null)?.closest?.(".risu-chat")) return;
+        event.preventDefault();
+        event.stopPropagation();
     }
 
     /** Selection mode's row click, at the scroller's capture phase: the row's own controls never see it. */
@@ -1521,16 +1537,36 @@
 
     /** Ends selection mode, then captures the given rows (every row without a selection). */
     function captureScreenshot(selection?: ReadonlySet<string>) {
+        if (takingScreenshot) return;
         endScreenshotSelection();
         void screenShot(selection);
     }
 
+    /**
+     * Captures the transcript as whole-row PNG Blob pages: every row, or only the rows of `selection` (selection
+     * mode's keys). `loadPages = Infinity` mounts every row (while folded, every row up to the fold); a selection
+     * grows the window just to its oldest row (`screenshotSelectionWindow`, again on every append while it runs:
+     * `capturingSelection`). `Chats.svelte` takes either as a
+     * capture (`capture={takingScreenshot}`): no staging, reveal batch, held rows, or containment, and
+     * `takingScreenshot` suspends trimming.
+     * The capture starts only once every row and the greeting have rendered their current markdown
+     * (`whenRendered`). The previous window and scroll offset come back in `finally`, only while the same chat is
+     * still open.
+     *
+     * The wait shows a Cancel button from the start, so the mount of a long transcript can be stopped too. Cancel
+     * stops at the next check (the row being captured runs to its end) and shows no error; when some pages were
+     * already downloaded, a notice says how many of them, since a download cannot be taken back. Leaving the chat
+     * cancels the same way, so no row of the next chat is captured, and font preparation is raced against the
+     * cancel. One screenshot runs at a time.
+     */
     async function screenShot(selection?: ReadonlySet<string>) {
+        if (takingScreenshot) return;
         const previousWindow = loadPages;
         const capturedChat = chatKey;
-        const scroller = document.querySelector(".default-chat-screen");
+        const scroller = chatScroller;
         const previousScroll = scroller?.scrollTop ?? 0;
         const controller = new AbortController();
+        screenshotController = controller;
         const { signal } = controller;
         let status: alertData | undefined;
         const installStatus = (data: alertData) => {
@@ -1548,6 +1584,7 @@
         takingScreenshot = true;
         try {
             showProgress("Taking screenShot...");
+            capturingSelection = selection ? { keys: selection, chat: capturedChat } : null;
             loadPages = selection
                 ? screenshotSelectionWindow({
                       keys: selection,
@@ -1559,15 +1596,22 @@
             await tick();
             const html2canvas = await untilAborted(import("html-to-image"), signal);
             await untilAborted(Promise.all([chatsInstance?.whenRendered(), greetingInstance?.whenRendered()]), signal);
-            let chats = [...document.querySelectorAll<HTMLElement>(".default-chat-screen .risu-chat")];
+            // This screen's own rows only.
+            let chats = [...(scroller?.querySelectorAll<HTMLElement>(".risu-chat") ?? [])];
             if (selection) chats = chats.filter((row) => selection.has(screenshotRowKey(row)));
             const pages = planScreenshotPages(chats, measureScreenshotRow);
             pageCount = pages.length;
             await withFileSrcFetch(async () => {
-                const capture = await prepareScreenshotCapture(
+                // Font preparation cannot be stopped; a cancel leaves it to finish (and clean up) on its own. The
+                // nested scope keeps its asset fetches signed until then, also after this run has ended, but for
+                // at most FONT_SIGNING_HOLD_MS, so a font request that never settles does not sign the page's
+                // asset reads for good.
+                const preparing = prepareScreenshotCapture(
                     html2canvas,
                     pages.flatMap((page) => page.rows.map(({ row }) => row)),
                 );
+                void withFileSrcFetch(() => Promise.race([preparing.catch(() => {}), sleep(FONT_SIGNING_HOLD_MS)]));
+                const capture = await untilAborted(preparing, signal);
                 return composeScreenshot({
                     pages,
                     background:
@@ -1594,6 +1638,8 @@
                 alertError("Error while taking screenshot");
             }
         } finally {
+            capturingSelection = null;
+            if (screenshotController === controller) screenshotController = null;
             if (chatKey === capturedChat) {
                 loadPages = previousWindow;
                 await tick();
@@ -1744,6 +1790,7 @@
             class:metatron-chat-theme={settings.ui.theme === "metatron"}
             class:screenshot-selecting={screenshotSelecting}
             onclickcapture={selectScreenshotRow}
+            onsubmitcapture={blockScreenshotRowSubmit}
             style:--chat-screen-width="{settings.ui.chatScreenWidth ?? 900}px"
             onscroll={(e) => {
                 //@ts-expect-error scrollHeight/clientHeight/scrollTop don't exist on EventTarget, but target is HTMLElement here

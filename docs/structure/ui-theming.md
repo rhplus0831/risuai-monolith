@@ -48,19 +48,19 @@ comments on its exports. An entry names the path, its role, and the identifiers 
 - Screenshot capture uses `src/lib/ChatScreens/screenshotCapture.ts` `prepareScreenshotCapture`; preserve its source
   contract. Follow [asset sources](assets.md#asset-sources) for `withFileSrcFetch` and `SCREENSHOT_CAPTURE_OPTIONS`.
 - The menu's Screenshot opens selection mode (`src/lib/ChatScreens/screenshotSelection.ts`). The scroller takes row
-  clicks at its capture phase, so the row's controls never see them; `src/styles.css` dims the rows and turns their
-  content's pointer events off. Rows are keyed by message id (`#<index>` without one, `#-1` the greeting), and a rule by
-  key in `document.head` marks the selected ones. Shift or the bar's Range adds the rows from the last click.
-- Capturing the selection ends the mode, grows the window only to the oldest selected row (`screenshotSelectionWindow`)
-  and passes `capture` to `Chats.svelte`, which treats it as the unbounded window's capture. Capture all keeps
-  `loadPages = Infinity`. Opening another chat ends the mode.
-- A screenshot's wait carries Cancel from before the row window opens. `screenShot` aborts the mount wait through
-  `untilAborted` and passes the signal to `composeScreenshot`, which stops between rows and pages; pages already
-  downloaded stay, and a notice names how many (`screenshotCanceledAfterPages`). A cancel with none saved only clears
-  the wait.
-
-### Composer
-
+  clicks and form submits at its capture phase, so the row's controls never see them; `src/styles.css` dims the rows and
+  turns their content's pointer events off. Rows are keyed `id:<message id>`, or `#<index>` without an id (`#-1` the
+  greeting), and a rule by key in `document.head` marks the selected ones. Shift or the bar's Range adds the rows from
+  the last click.
+- Capturing the selection ends the mode, grows the window only to the oldest selected row (`screenshotSelectionWindow`,
+  again on each append while the capture runs) and passes `capture` to `Chats.svelte`, which treats it as the unbounded
+  window's capture. Capture all keeps `loadPages = Infinity`. Opening another chat ends the mode. One screenshot runs at
+  a time.
+- A screenshot's wait carries Cancel from before the row window opens. `screenShot` aborts the mount wait and font
+  preparation through `untilAborted` and passes the signal to `composeScreenshot`, which stops between rows and pages;
+  leaving the chat or the screen (Settings) aborts the same way, and an abandoned font preparation keeps its fetches
+  signed until it settles, for at most a minute. Pages already downloaded stay, and a notice names how many
+  (`screenshotCanceledAfterPages`). A cancel with none saved only clears the wait.
 - Both composers are textareas in `DefaultChatScreen.svelte`; `createComposer` in
   `src/ts/process/composerDrafts.svelte.ts` owns text/files and `inputTranslation.svelte.ts` owns key routing. A new
   button goes in the composer row; popup behavior follows

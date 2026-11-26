@@ -1,13 +1,21 @@
 /**
  * The chat screenshot's selection mode in `DefaultChatScreen.svelte`: which transcript rows (`.risu-chat`) the
  * reader picked, kept by a key that outlives a row's remount or trim, and the row window that mounts them all
- * again before the capture. A key is the row's message id, or `#<index>` for a row without one; the greeting
- * (index -1) is `#-1`.
+ * again before the capture. A key is `id:<message id>`, or `#<index>` for a row without an id; the greeting
+ * (index -1) is `#-1`. The prefix keeps an imported id that itself starts with `#` apart from an index key.
  */
 
-/** The selection key of a rendered row: its `data-chat-id`, or `#<data-chat-index>` when the id is empty. */
+/** The selection key of a rendered row: `id:<data-chat-id>`, or `#<data-chat-index>` when the id is empty. */
 export function screenshotRowKey(row: HTMLElement): string {
-    return row.dataset.chatId || `#${row.dataset.chatIndex ?? ""}`;
+    const id = row.dataset.chatId;
+    return id ? `id:${id}` : `#${row.dataset.chatIndex ?? ""}`;
+}
+
+/** The attribute selector that matches a key's row (`.risu-chat` plus this). */
+export function screenshotRowSelector(key: string): string {
+    return key.startsWith("id:")
+        ? `[data-chat-id="${CSS.escape(key.slice(3))}"]`
+        : `[data-chat-id=""][data-chat-index="${CSS.escape(key.slice(1))}"]`;
 }
 
 /**
@@ -41,7 +49,9 @@ export function screenshotKeyIndex(key: string, messages: readonly { readonly ch
         // An index key stands for a row without an id; a message that gained one since is a different row.
         return index === -1 || !messages[index].chatId ? index : null;
     }
-    const index = messages.findIndex((message) => message.chatId === key);
+    if (!key.startsWith("id:")) return null;
+    const id = key.slice(3);
+    const index = messages.findIndex((message) => message.chatId === id);
     return index === -1 ? null : index;
 }
 

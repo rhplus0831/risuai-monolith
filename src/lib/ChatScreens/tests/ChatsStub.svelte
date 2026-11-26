@@ -9,7 +9,13 @@
         readProps: (() => ChatsProps) | null;
         setHolding: ((holding: boolean) => void) | null;
         /** Renders a `.risu-chat` row per message, as `Chat.svelte` does, whose inner control reports its clicks. */
-        rows?: { clicked: (index: number) => void };
+        rows?: {
+            clicked: (index: number) => void;
+            /** A row form's submit reached the row. */
+            submitted?: (index: number) => void;
+            /** What `whenRendered` waits for; settled at once without it. */
+            rendered?: () => Promise<void>;
+        };
     }
 
     let control: ChatsControl;
@@ -36,7 +42,7 @@
     }
 
     export function whenRendered() {
-        return Promise.resolve();
+        return control.rows?.rendered?.() ?? Promise.resolve();
     }
 
     const rows = control.rows;
@@ -51,6 +57,15 @@
     {#each shown as { message, index } (message.chatId ?? index)}
         <div class="risu-chat" data-chat-index={index} data-chat-id={message.chatId ?? ""}>
             <button class="row-control" onclick={() => rows.clicked(index)}>{message.data}</button>
+            <form
+                class="row-form"
+                onsubmit={(event) => {
+                    event.preventDefault();
+                    rows.submitted?.(index);
+                }}
+            >
+                <input name="answer" />
+            </form>
         </div>
     {/each}
 {/if}

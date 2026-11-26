@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import {
     screenshotKeyIndex,
     screenshotRowKey,
+    screenshotRowSelector,
     screenshotSelectionWindow,
     toggleScreenshotRow,
 } from "./screenshotSelection";
@@ -16,39 +17,51 @@ function rowElement(index: number, chatId: string) {
 const messages = [{ chatId: "m0" }, {}, { chatId: "m2" }, { chatId: "m3" }, { chatId: "m4" }];
 
 it("keys a row by its message id, and a row without one or the greeting by its index", () => {
-    expect(screenshotRowKey(rowElement(2, "m2"))).toBe("m2");
+    expect(screenshotRowKey(rowElement(2, "m2"))).toBe("id:m2");
     expect(screenshotRowKey(rowElement(1, ""))).toBe("#1");
     expect(screenshotRowKey(rowElement(-1, ""))).toBe("#-1");
 });
 
+it("keeps an imported id that starts with # apart from an index key", () => {
+    const imported = [{ chatId: "#chapter-1" }, { chatId: "#-1" }];
+    expect(screenshotRowKey(rowElement(1, "#-1"))).toBe("id:#-1");
+    expect(screenshotKeyIndex("id:#chapter-1", imported)).toBe(0);
+    expect(screenshotKeyIndex("id:#-1", imported)).toBe(1);
+    expect(screenshotKeyIndex("chapter-1", imported)).toBeNull();
+    expect(screenshotRowSelector("id:#-1")).toBe(`[data-chat-id="${CSS.escape("#-1")}"]`);
+    expect(screenshotRowSelector("#-1")).toBe(`[data-chat-id=""][data-chat-index="${CSS.escape("-1")}"]`);
+});
+
 it("toggles a plainly clicked row", () => {
-    const once = toggleScreenshotRow(new Set(), "m2");
-    expect([...once]).toEqual(["m2"]);
-    expect([...toggleScreenshotRow(once, "m2")]).toEqual([]);
+    const once = toggleScreenshotRow(new Set(), "id:m2");
+    expect([...once]).toEqual(["id:m2"]);
+    expect([...toggleScreenshotRow(once, "id:m2")]).toEqual([]);
 });
 
 it("adds every row between the anchor and a range click, in either direction, keeping other selections", () => {
-    const ordered = ["m4", "m3", "m2", "#1", "m0"];
-    const selected = new Set(["m4"]);
-    expect(toggleScreenshotRow(selected, "#1", { range: true, anchor: "m3", ordered })).toEqual(
-        new Set(["m4", "m3", "m2", "#1"]),
+    const ordered = ["id:m4", "id:m3", "id:m2", "#1", "id:m0"];
+    const selected = new Set(["id:m4"]);
+    expect(toggleScreenshotRow(selected, "#1", { range: true, anchor: "id:m3", ordered })).toEqual(
+        new Set(["id:m4", "id:m3", "id:m2", "#1"]),
     );
-    expect(toggleScreenshotRow(new Set(["m2"]), "m3", { range: true, anchor: "m0", ordered })).toEqual(
-        new Set(["m0", "#1", "m2", "m3"]),
+    expect(toggleScreenshotRow(new Set(["id:m2"]), "id:m3", { range: true, anchor: "id:m0", ordered })).toEqual(
+        new Set(["id:m0", "#1", "id:m2", "id:m3"]),
     );
 });
 
 it("toggles a range click without an anchor among the rendered rows", () => {
-    const ordered = ["m4", "m3"];
-    expect(toggleScreenshotRow(new Set(), "m3", { range: true, anchor: null, ordered })).toEqual(new Set(["m3"]));
-    expect(toggleScreenshotRow(new Set(["m3"]), "m3", { range: true, anchor: "m0", ordered })).toEqual(new Set());
+    const ordered = ["id:m4", "id:m3"];
+    expect(toggleScreenshotRow(new Set(), "id:m3", { range: true, anchor: null, ordered })).toEqual(new Set(["id:m3"]));
+    expect(toggleScreenshotRow(new Set(["id:m3"]), "id:m3", { range: true, anchor: "id:m0", ordered })).toEqual(
+        new Set(),
+    );
 });
 
 it("finds a key's message, the greeting, and no index for a key the chat no longer holds", () => {
-    expect(screenshotKeyIndex("m3", messages)).toBe(3);
+    expect(screenshotKeyIndex("id:m3", messages)).toBe(3);
     expect(screenshotKeyIndex("#1", messages)).toBe(1);
     expect(screenshotKeyIndex("#-1", messages)).toBe(-1);
-    expect(screenshotKeyIndex("gone", messages)).toBeNull();
+    expect(screenshotKeyIndex("id:gone", messages)).toBeNull();
     expect(screenshotKeyIndex("#9", messages)).toBeNull();
     expect(screenshotKeyIndex("#x", messages)).toBeNull();
     // The message at that index has an id now: the key named a different row.
@@ -58,15 +71,15 @@ it("finds a key's message, the greeting, and no index for a key the chat no long
 it("grows the window to the oldest selected row and never shrinks it", () => {
     const window = (keys: string[], loadPages: number, folded = -1) =>
         screenshotSelectionWindow({ keys, messages, loadPages, folded });
-    expect(window(["m4", "m2"], 2)).toBe(3);
-    expect(window(["m0"], 2)).toBe(5);
-    expect(window(["m4"], 4)).toBe(4);
-    expect(window(["gone"], 2)).toBe(2);
+    expect(window(["id:m4", "id:m2"], 2)).toBe(3);
+    expect(window(["id:m0"], 2)).toBe(5);
+    expect(window(["id:m4"], 4)).toBe(4);
+    expect(window(["id:gone"], 2)).toBe(2);
 });
 
 it("needs the whole history for the greeting and counts from the fold while folded", () => {
     expect(screenshotSelectionWindow({ keys: ["#-1"], messages, loadPages: 2, folded: -1 })).toBe(5);
     // Folded at 3: rows 3 down to 3 - loadPages render; row 4 is hidden by the fold and adds nothing.
-    expect(screenshotSelectionWindow({ keys: ["m0"], messages, loadPages: 1, folded: 3 })).toBe(3);
-    expect(screenshotSelectionWindow({ keys: ["m4"], messages, loadPages: 1, folded: 3 })).toBe(1);
+    expect(screenshotSelectionWindow({ keys: ["id:m0"], messages, loadPages: 1, folded: 3 })).toBe(3);
+    expect(screenshotSelectionWindow({ keys: ["id:m4"], messages, loadPages: 1, folded: 3 })).toBe(1);
 });

@@ -6,6 +6,9 @@ import type { ChatsControl } from "./tests/ChatsStub.svelte";
 
 const io = vi.hoisted(() => ({
     rowClicks: [] as number[],
+    rowSubmits: [] as number[],
+    rendered: null as null | (() => Promise<void>),
+    prepare: null as null | (() => Promise<void>),
     readProps: null as ChatsControl["readProps"],
     alertWait: vi.fn<typeof import("src/ts/alert").alertWait>(),
     alertClear: vi.fn<typeof import("src/ts/alert").alertClear>(),
@@ -43,7 +46,10 @@ vi.mock("./screenshotExport", async (original) => ({
 }));
 vi.mock("./screenshotCapture", () => ({
     SCREENSHOT_CAPTURE_OPTIONS: { includeQueryParams: true },
-    prepareScreenshotCapture: async () => async () => document.createElement("canvas"),
+    prepareScreenshotCapture: async () => {
+        await io.prepare?.();
+        return async () => document.createElement("canvas");
+    },
 }));
 vi.mock("./Chats.svelte", async () => {
     const stub = await import("./tests/ChatsStub.svelte");
@@ -52,7 +58,11 @@ vi.mock("./Chats.svelte", async () => {
         scrollToLatestMessage: () => {},
         readProps: null,
         setHolding: null,
-        rows: { clicked: (index) => io.rowClicks.push(index) },
+        rows: {
+            clicked: (index) => io.rowClicks.push(index),
+            submitted: (index) => io.rowSubmits.push(index),
+            rendered: () => io.rendered?.() ?? Promise.resolve(),
+        },
     };
     stub.setChatsControl(
         new Proxy(control, {
@@ -76,7 +86,7 @@ for (const child of [
     vi.doMock(child, () => ({ default: () => {} }));
 
 import { language } from "src/lang";
-import { selectChat } from "src/ts/storage/chatStore.svelte";
+import { appendMessage, selectChat } from "src/ts/storage/chatStore.svelte";
 import { pageDraftJournal } from "src/ts/storage/draftJournal";
 import { seedResources } from "src/ts/storage/resourceSync.svelte";
 import { selectCharacter, selection } from "src/ts/storage/selection.svelte";
@@ -102,6 +112,12 @@ async function until(check: () => boolean) {
     expect(check()).toBe(true);
 }
 
+function deferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((settle) => (resolve = settle));
+    return { promise, resolve };
+}
+
 const chat = (id: string, count: number) => ({
     id,
     name: id,
@@ -121,6 +137,9 @@ beforeEach(async () => {
     vi.stubGlobal("IDBKeyRange", IDBKeyRange);
     Object.defineProperty(navigator, "locks", { value: createFakeLockManager(), configurable: true });
     io.rowClicks.length = 0;
+    io.rowSubmits.length = 0;
+    io.rendered = null;
+    io.prepare = null;
     io.plan.mockReset();
     io.compose.mockReset().mockResolvedValue(undefined);
     for (const alert of [io.alertWait, io.alertClear, io.alertError, io.alertNormal]) alert.mockReset();
@@ -136,12 +155,15 @@ beforeEach(async () => {
                 alternateGreetings: [],
                 globalLore: [],
                 customscript: [],
-                chats: [chat("k", 4), chat("other", 2)],
+                // `branch` reuses k's message ids, as a branch copy does.
+                chats: [chat("k", 4), chat("other", 2), { ...chat("k", 8), id: "branch", name: "branch" }],
             },
         ],
         modules: [],
         plugins: [],
         theme: "classic",
+        // A window smaller than the chat, so a selected capture has to grow it.
+        chatLoadInitialPages: 2,
     });
     seedResources({ epoch: "11111111-2222-4333-8444-555555555555", kinds: {} });
     selectCharacter("c");
@@ -294,4 +316,141 @@ it("clears its own wait without an error when the wait's Cancel stops the captur
     expect(io.alertError).not.toHaveBeenCalled();
     expect(io.alertNormal).not.toHaveBeenCalled();
     expect(io.readProps!().loadPages).toBe(before);
+});
+
+it("captures nothing of the next chat when the reader leaves the chat while its rows render", async () => {
+    const paint = deferred();
+    io.rendered = () => paint.promise;
+    openSelection();
+    click(barButton(language.screenshotCaptureAll));
+    await until(() => io.alertWait.mock.calls.length > 0);
+    selectChat("c", "other");
+    await until(() => target.querySelector('.risu-chat[data-chat-id="other-0"]') !== null);
+    paint.resolve();
+    await until(() => io.alertClear.mock.calls.length === 1);
+    expect(io.compose).not.toHaveBeenCalled();
+    expect(io.plan).not.toHaveBeenCalled();
+    expect(io.alertNormal).not.toHaveBeenCalled();
+    expect(io.alertError).not.toHaveBeenCalled();
+    expect(io.readProps!().capture).toBe(false);
+});
+
+it("grows a selected capture's window when a reply is appended while its rows render", async () => {
+    const paint = deferred();
+    io.rendered = () => paint.promise;
+    openSelection();
+    click(row(0));
+    click(barButton(language.screenshotCaptureSelected));
+    await until(() => io.alertWait.mock.calls.length > 0);
+    // k-0 is the oldest of four: the window must reach it from the end.
+    expect(io.readProps!().loadPages).toBe(4);
+    appendMessage({ chaId: "c", chatId: "k" }, { role: "char", chatId: "k-new", data: "New reply" });
+    flushSync();
+    expect(io.readProps!().loadPages).toBe(5);
+    paint.resolve();
+    await until(() => io.compose.mock.calls.length === 1);
+    expect(io.plan).toHaveBeenCalledWith(["k-0"]);
+});
+
+it("settles a cancel while font preparation is still pending", async () => {
+    const fonts = deferred();
+    io.prepare = () => fonts.promise;
+    io.alertWait.mockImplementation((msg, onInstall, onCancel) => onInstall?.({ type: "wait", msg, onCancel }));
+    openSelection();
+    click(barButton(language.screenshotCaptureAll));
+    await until(() => io.plan.mock.calls.length === 1);
+    io.alertWait.mock.calls.at(-1)![2]!();
+    await until(() => io.alertClear.mock.calls.length === 1);
+    expect(io.compose).not.toHaveBeenCalled();
+    expect(io.readProps!().capture).toBe(false);
+    expect(Number.isFinite(io.readProps!().loadPages)).toBe(true);
+    fonts.resolve();
+});
+
+it("keeps a focused row form from submitting in selection mode", () => {
+    openSelection();
+    const form = target.querySelector<HTMLFormElement>('.risu-chat[data-chat-index="1"] .row-form')!;
+    form.requestSubmit();
+    flushSync();
+    expect(io.rowSubmits).toEqual([]);
+    click(barButton(language.cancel));
+    form.requestSubmit();
+    expect(io.rowSubmits).toEqual([1]);
+});
+
+it("opens no selection and starts no second capture while a screenshot runs", async () => {
+    const paint = deferred();
+    io.rendered = () => paint.promise;
+    openSelection();
+    click(barButton(language.screenshotCaptureAll));
+    await until(() => io.alertWait.mock.calls.length > 0);
+    openSelection();
+    expect(bar()).toBeNull();
+    paint.resolve();
+    await until(() => io.compose.mock.calls.length === 1);
+    await until(() => io.alertNormal.mock.calls.length === 1);
+    expect(io.compose).toHaveBeenCalledOnce();
+});
+
+it("leaves the next chat's window alone when a selected capture is aborted by opening it", async () => {
+    const paint = deferred();
+    io.rendered = () => paint.promise;
+    openSelection();
+    click(row(0));
+    click(barButton(language.screenshotCaptureSelected));
+    await until(() => io.alertWait.mock.calls.length > 0);
+    selectChat("c", "branch");
+    await until(() => target.querySelector('.risu-chat[data-chat-index="7"]') !== null);
+    await until(() => io.alertClear.mock.calls.length === 1);
+    // k-0 is also branch's oldest row; growing for it would mount all eight.
+    expect(io.readProps!().loadPages).toBe(2);
+    paint.resolve();
+});
+
+it("keeps asset fetches signed until a canceled capture's font preparation settles", async () => {
+    const fonts = deferred();
+    io.prepare = () => fonts.promise;
+    const unsigned = globalThis.fetch;
+    io.alertWait.mockImplementation((msg, onInstall, onCancel) => onInstall?.({ type: "wait", msg, onCancel }));
+    openSelection();
+    click(barButton(language.screenshotCaptureAll));
+    await until(() => io.plan.mock.calls.length === 1);
+    expect(globalThis.fetch).not.toBe(unsigned);
+    io.alertWait.mock.calls.at(-1)![2]!();
+    await until(() => io.alertClear.mock.calls.length === 1);
+    expect(globalThis.fetch).not.toBe(unsigned);
+    fonts.resolve();
+    await until(() => globalThis.fetch === unsigned);
+});
+
+it("stops signing asset fetches a minute after a cancel when font preparation never settles", async () => {
+    const fonts = deferred();
+    io.prepare = () => fonts.promise;
+    const unsigned = globalThis.fetch;
+    io.alertWait.mockImplementation((msg, onInstall, onCancel) => onInstall?.({ type: "wait", msg, onCancel }));
+    openSelection();
+    click(barButton(language.screenshotCaptureAll));
+    await until(() => io.plan.mock.calls.length === 1);
+    io.alertWait.mock.calls.at(-1)![2]!();
+    await until(() => io.alertClear.mock.calls.length === 1);
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(globalThis.fetch).not.toBe(unsigned);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(globalThis.fetch).toBe(unsigned);
+    fonts.resolve();
+});
+
+it("captures nothing when the screen is destroyed while its rows render", async () => {
+    const paint = deferred();
+    io.rendered = () => paint.promise;
+    openSelection();
+    click(barButton(language.screenshotCaptureAll));
+    await until(() => io.alertWait.mock.calls.length > 0);
+    await unmount(component);
+    component = undefined!;
+    paint.resolve();
+    await until(() => io.alertClear.mock.calls.length === 1);
+    expect(io.plan).not.toHaveBeenCalled();
+    expect(io.compose).not.toHaveBeenCalled();
+    expect(io.alertError).not.toHaveBeenCalled();
 });
