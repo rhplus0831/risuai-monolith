@@ -1889,6 +1889,9 @@ export const languageKorean = {
     animationSpeed: "애니메이션 속도",
     screenshot: "스크린샷",
     screenshotSaved: "스크린샷 저장됨",
+    screenshotCancelling: "스크린샷 취소 중...",
+    screenshotCanceledAfterPages: (saved: number, total: number) =>
+        `스크린샷을 취소했습니다. ${total}개 페이지 중 ${saved}개는 이미 저장되었습니다.`,
     createBotwithAI: "AI로 캐릭터 생성하기",
     changeFolderName: "새 폴더 이름을 입력해 주세요(취소하려면 비워 두세요).",
     cancel: "취소",

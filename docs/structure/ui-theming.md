@@ -47,6 +47,10 @@ comments on its exports. An entry names the path, its role, and the identifiers 
   width and `metatron` card theme are in `src/styles.css`.
 - Screenshot capture uses `src/lib/ChatScreens/screenshotCapture.ts` `prepareScreenshotCapture`; preserve its source
   contract. Follow [asset sources](assets.md#asset-sources) for `withFileSrcFetch` and `SCREENSHOT_CAPTURE_OPTIONS`.
+- A screenshot's wait carries Cancel from before the row window opens. `screenShot` aborts the mount wait through
+  `untilAborted` and passes the signal to `composeScreenshot`, which stops between rows and pages; pages already
+  downloaded stay, and a notice names how many (`screenshotCanceledAfterPages`). A cancel with none saved only clears
+  the wait.
 
 ### Composer
 
@@ -400,8 +404,9 @@ comments on its exports. An entry names the path, its role, and the identifiers 
   and streams (no assertions; happy-dom has no layout, so this is the check for a scroll change); `probeEditorOpen.mjs`
   beside it asserts the inline editor's open, cancel, save and two-editor cases.
 - Not tested: the search-to-transcript claim and scroll wiring, sidebar composition, mobile interactions, and a failed
-  screenshot's restore need a browser check. The mounted `DefaultChatScreen.svelte` bookmark path through
-  `scrollToMessageId` is also untested; `messageJump.test.ts` drives only the pure helper.
+  screenshot's restore, and a canceled screenshot's notice and restore need a browser check. The mounted
+  `DefaultChatScreen.svelte` bookmark path through `scrollToMessageId` is also untested; `messageJump.test.ts` drives
+  only the pure helper.
 - Not tested automatically: lost-follow recovery. Switch away from a running chat, stop the server until reattach
   attempts fail, confirm its recovery badges, then restart the server and reopen the chat.
 - `Chat.draft.test.ts` and `Chat.test.ts` cover an open editor's text across a row remount and an outside change of the

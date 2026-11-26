@@ -10,6 +10,10 @@
  * before the next page, also on failure.
  *
  * Each page sends one PNG Blob to `download`. An empty plan, a null Blob, or an empty Blob is an error.
+ *
+ * An aborted `signal` rejects with its reason at the next check: before each page, after each row capture (the
+ * capture itself runs to its end and its canvas is released undrawn), and after each encode, before its download.
+ * Pages already sent to `download` stay downloaded.
  */
 import { getImageSize, getPixelRatio } from "html-to-image/es/util.js";
 import { SCREENSHOT_CAPTURE_OPTIONS } from "./screenshotCapture";
@@ -107,6 +111,7 @@ export interface ScreenshotComposeOptions<Row> {
     background: string;
     onProgress?(done: number, total: number): void;
     warn?(message: string): void;
+    signal?: AbortSignal;
 }
 
 export async function composeScreenshot<Row>({
@@ -118,12 +123,14 @@ export async function composeScreenshot<Row>({
     background,
     onProgress,
     warn = console.warn,
+    signal,
 }: ScreenshotComposeOptions<Row>): Promise<void> {
     if (pages.length === 0) throw new Error("No screenshot rows to export");
     const total = pages.reduce((count, page) => count + page.rows.length, 0);
     let done = 0;
 
     for (const [index, page] of pages.entries()) {
+        signal?.throwIfAborted();
         const canvas = createCanvas();
         try {
             canvas.width = page.width;
@@ -136,6 +143,7 @@ export async function composeScreenshot<Row>({
             for (const slot of page.rows) {
                 const source = await capture(slot.row, slot.pixelRatio);
                 try {
+                    signal?.throwIfAborted();
                     if (source.width !== slot.width || source.height !== slot.height) {
                         warn(
                             `Screenshot capture size changed: ${source.width}x${source.height}, expected ${slot.width}x${slot.height}`,
@@ -155,6 +163,7 @@ export async function composeScreenshot<Row>({
             }
 
             const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+            signal?.throwIfAborted();
             if (!blob || blob.size === 0) throw new Error("Screenshot PNG encoding failed");
             const name = pages.length === 1 ? `${baseName}.png` : `${baseName}-${index + 1}of${pages.length}.png`;
             await download(name, blob);
@@ -163,4 +172,15 @@ export async function composeScreenshot<Row>({
             canvas.height = 0;
         }
     }
+}
+
+/** Settles as `promise` does, or rejects with the signal's reason once it aborts; `promise` itself keeps running. */
+export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = () => reject(signal.reason);
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+        // Attached even when already aborted, so a later rejection of `promise` is handled.
+        promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+    });
 }

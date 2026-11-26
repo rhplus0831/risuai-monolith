@@ -95,7 +95,7 @@
     import { sleep } from "../../ts/util";
     import { language } from "../../lang";
     import { isExpTranslator, translate } from "../../ts/translator/translator";
-    import { alertError, alertNormal, alertWait, showHypaV2Alert } from "../../ts/alert";
+    import { alertClear, type alertData, alertError, alertNormal, alertWait, showHypaV2Alert } from "../../ts/alert";
     import sendSound from "../../etc/send.mp3";
     import CreatorQuote from "./CreatorQuote.svelte";
     import { stopTTS } from "src/ts/process/tts";
@@ -149,7 +149,7 @@
     } from "src/ts/messageSearch.svelte";
     import { runMessageJump } from "./messageJump";
     import { prepareScreenshotCapture } from "./screenshotCapture";
-    import { composeScreenshot, measureScreenshotRow, planScreenshotPages } from "./screenshotExport";
+    import { composeScreenshot, measureScreenshotRow, planScreenshotPages, untilAborted } from "./screenshotExport";
 
     /**
      * The chat screen inside the layout of `ChatScreen.svelte`: the composers, send/reroll, and the menus. It shows
@@ -1445,21 +1445,41 @@
      * The capture starts only once every row and the greeting have rendered their current markdown
      * (`whenRendered`). The previous window and scroll offset come back in `finally`, only while the same chat is
      * still open.
+     *
+     * The wait shows a Cancel button from the start, so the mount of a long transcript can be stopped too. Cancel
+     * stops at the next check (the row being captured runs to its end) and shows no error; when some pages were
+     * already downloaded, a notice says how many of them, since a download cannot be taken back.
      */
     async function screenShot() {
         const previousWindow = loadPages;
         const capturedChat = chatKey;
         const scroller = document.querySelector(".default-chat-screen");
         const previousScroll = scroller?.scrollTop ?? 0;
+        const controller = new AbortController();
+        const { signal } = controller;
+        let status: alertData | undefined;
+        const installStatus = (data: alertData) => {
+            status = data;
+        };
+        const cancel = () => {
+            controller.abort();
+            alertWait(language.screenshotCancelling, installStatus);
+        };
+        const showProgress = (msg: string) => {
+            if (!signal.aborted) alertWait(msg, installStatus, cancel);
+        };
+        let pageCount = 0;
+        let savedPages = 0;
         takingScreenshot = true;
         try {
+            showProgress("Taking screenShot...");
             loadPages = Infinity;
             await tick();
-            const html2canvas = await import("html-to-image");
-            await Promise.all([chatsInstance?.whenRendered(), greetingInstance?.whenRendered()]);
+            const html2canvas = await untilAborted(import("html-to-image"), signal);
+            await untilAborted(Promise.all([chatsInstance?.whenRendered(), greetingInstance?.whenRendered()]), signal);
             const chats = document.querySelectorAll<HTMLElement>(".default-chat-screen .risu-chat");
             const pages = planScreenshotPages(chats, measureScreenshotRow);
-            alertWait("Taking screenShot...");
+            pageCount = pages.length;
             await withFileSrcFetch(async () => {
                 const capture = await prepareScreenshotCapture(
                     html2canvas,
@@ -1472,15 +1492,24 @@
                         "#282a36",
                     capture,
                     createCanvas: () => document.createElement("canvas"),
-                    download: downloadFile,
+                    download: async (name, blob) => {
+                        await downloadFile(name, blob);
+                        savedPages++;
+                    },
                     baseName: `chat-${v4()}`,
-                    onProgress: (done, total) => alertWait("Taking screenShot... " + done + "/" + total),
+                    onProgress: (done, total) => showProgress("Taking screenShot... " + done + "/" + total),
+                    signal,
                 });
             });
             alertNormal(language.screenshotSaved);
         } catch (error) {
-            console.error(error);
-            alertError("Error while taking screenshot");
+            if (signal.aborted) {
+                if (savedPages > 0) alertNormal(language.screenshotCanceledAfterPages(savedPages, pageCount));
+                else alertClear(status);
+            } else {
+                console.error(error);
+                alertError("Error while taking screenshot");
+            }
         } finally {
             if (chatKey === capturedChat) {
                 loadPages = previousWindow;

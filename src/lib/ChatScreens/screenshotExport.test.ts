@@ -5,6 +5,7 @@ import {
     MAX_EXPORT_SIDE,
     measureScreenshotRow,
     planScreenshotPages,
+    untilAborted,
 } from "./screenshotExport";
 
 const baseName = "chat-11111111-2222-4333-8444-555555555555";
@@ -392,4 +393,135 @@ it("passes the original Blob to URL.createObjectURL when downloading a file", as
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     expect(createObjectURL.mock.calls[0][0]).toBe(blob);
     expect(links).toEqual([[`${baseName}.png`, "blob:screenshot"]]);
+});
+
+it("stops after the capture that saw the abort, releasing its canvas undrawn, and downloads nothing", async () => {
+    const controller = new AbortController();
+    const rows = [row("a", 100, 10), row("b", 100, 10)];
+    const io = exportIO();
+    const capture = io.capture;
+    io.capture = vi.fn(async (row: Row) => {
+        const source = await capture(row);
+        controller.abort();
+        return source;
+    });
+    const onProgress = vi.fn();
+
+    await expect(
+        composeScreenshot({
+            ...io,
+            pages: planScreenshotPages(rows, (row) => row),
+            baseName,
+            onProgress,
+            signal: controller.signal,
+        }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+
+    expect(io.capture).toHaveBeenCalledOnce();
+    expect(io.sources[0].widthAssignments).toEqual([0]);
+    expect(io.sources[0].heightAssignments).toEqual([0]);
+    expect(io.canvases[0].context.drawImage).not.toHaveBeenCalled();
+    expect(io.canvases[0].toBlob).not.toHaveBeenCalled();
+    expect(io.canvases[0].width).toBe(0);
+    expect(io.canvases[0].height).toBe(0);
+    expect(onProgress).not.toHaveBeenCalled();
+    expect(io.download).not.toHaveBeenCalled();
+});
+
+it("keeps the pages downloaded before an abort and creates no later page", async () => {
+    const controller = new AbortController();
+    // Each row fills most of a page's side, so every row gets a page of its own.
+    const rows = [row("a", 100, 10_000), row("b", 100, 10_000), row("c", 100, 10_000)];
+    const io = exportIO([png(), png(), png()]);
+    io.download.mockImplementation(async () => controller.abort());
+
+    await expect(
+        composeScreenshot({
+            ...io,
+            pages: planScreenshotPages(rows, (row) => row),
+            baseName,
+            signal: controller.signal,
+        }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+
+    expect(io.download.mock.calls.map(([name]) => name)).toEqual([`${baseName}-1of3.png`]);
+    expect(io.canvases).toHaveLength(1);
+    expect(io.canvases[0].width).toBe(0);
+});
+
+it("skips the download of a page whose encoding finished after the abort", async () => {
+    const controller = new AbortController();
+    const io = exportIO();
+    const createCanvas = io.createCanvas;
+    io.createCanvas = () => {
+        const canvas = createCanvas();
+        const page = io.canvases.at(-1)!;
+        const encode = page.toBlob.getMockImplementation()!;
+        page.toBlob.mockImplementation((callback, type) => {
+            controller.abort();
+            encode(callback, type);
+        });
+        return canvas;
+    };
+
+    await expect(
+        composeScreenshot({
+            ...io,
+            pages: planScreenshotPages([row("a", 100, 10)], (row) => row),
+            baseName,
+            signal: controller.signal,
+        }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+
+    expect(io.download).not.toHaveBeenCalled();
+    expect(io.canvases[0].width).toBe(0);
+});
+
+it("creates no canvas and captures nothing for an already aborted signal", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const io = exportIO();
+
+    await expect(
+        composeScreenshot({
+            ...io,
+            pages: planScreenshotPages([row("a", 100, 10)], (row) => row),
+            baseName,
+            signal: controller.signal,
+        }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+
+    expect(io.canvases).toHaveLength(0);
+    expect(io.capture).not.toHaveBeenCalled();
+});
+
+it("untilAborted rejects on abort while the promise is pending and otherwise settles as the promise does", async () => {
+    const controller = new AbortController();
+    let resolvePending!: (value: string) => void;
+    const pending = untilAborted(new Promise<string>((resolve) => (resolvePending = resolve)), controller.signal);
+    controller.abort();
+    resolvePending("late");
+    await expect(pending).rejects.toBe(controller.signal.reason);
+
+    const live = new AbortController();
+    await expect(untilAborted(Promise.resolve("done"), live.signal)).resolves.toBe("done");
+    const failure = new Error("render failed");
+    await expect(untilAborted(Promise.reject(failure), live.signal)).rejects.toBe(failure);
+});
+
+it("untilAborted handles a later rejection of a promise it gave up on", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+        const controller = new AbortController();
+        controller.abort();
+        let rejectLater!: (error: Error) => void;
+        const given = untilAborted(new Promise<never>((_, reject) => (rejectLater = reject)), controller.signal);
+        await expect(given).rejects.toBe(controller.signal.reason);
+        rejectLater(new Error("render failed later"));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+        process.off("unhandledRejection", unhandled);
+    }
 });

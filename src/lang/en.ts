@@ -1462,6 +1462,9 @@ export const languageEnglish = {
     animationSpeed: "Animation Speed",
     screenshot: "Screenshot",
     screenshotSaved: "Screenshot Saved",
+    screenshotCancelling: "Cancelling screenshot...",
+    screenshotCanceledAfterPages: (saved: number, total: number) =>
+        `Screenshot canceled. ${saved} of ${total} pages were already saved.`,
     createBotwithAI: "Create Bot from AI",
     changeFolderName: "Input the new folder name (blank to cancel)",
     cancel: "Cancel",
