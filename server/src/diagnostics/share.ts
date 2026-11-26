@@ -2,6 +2,7 @@ import type { DiagnosticEvent } from "../../../shared/diagnostics.ts";
 import { REQUEST_HISTORY_SHARE_OLDER_COPIES_REMAIN } from "../../../shared/requestHistory.ts";
 import type {
     RequestHistoryErrorCode,
+    RequestHistoryJob,
     RequestHistoryRecord,
     RequestHistoryShareEntry,
     RequestHistoryShareResult,
@@ -37,11 +38,14 @@ export type RequestShares = {
  * `shared/`, which the developer pulls over sftp. A share is a snapshot: requests the job makes
  * later, and rows the caps already removed, are not in it; sharing again replaces it.
  *
- * - The copy: `{ format, version: 1, sharedAt, app: { version }, jobId, requestId, failure, eventsPartial,
- *   events, requests }`. `requests` are the rows oldest first, each built field by field: a row
- *   stored with content off is its summary only (no error text, prompt, or exchanges). `events` are
- *   the journal's server events of the job (its `jobId`) or of its requests (`requestId`), and
- *   `failure` the fields of the last `job` error among them (a translation run has no `job` events).
+ * - The copy: `{ format, version: 1, sharedAt, app: { version }, jobId, requestId, failure, job,
+ *   eventsPartial, events, requests }`. `requests` are the rows oldest first, each built field by
+ *   field: a row stored with content off is its summary only (no error text, prompt, or exchanges).
+ *   `events` are the journal's server events of the job (its `jobId`) or of its requests
+ *   (`requestId`), and `failure` the fields of the last `job` error among them (a translation run has
+ *   no `job` events). `job` is the history's job row as read now (`RequestHistoryJob`: its kind,
+ *   times, outcome, and timing, with no content), or null when the history holds none: a request
+ *   without a job, a translation run, a memory task, or a row the cap removed.
  *   `eventsPartial` includes a journal line dropped in the interval, even if the ring still has it.
  * - Redaction, a second time: every string of the copy goes through a redactor built now from every
  *   LLM credential the store holds (`secrets`), the named header values of an exchange's header are
@@ -102,6 +106,7 @@ export function createRequestShares(options: {
                     : unavailable();
         }
         const { target, records } = read;
+        const job = target.jobId !== null ? history.getJob(target.jobId) : null;
         const ids = records.map((record) => record.id);
         const from = Math.min(...records.map((record) => record.startedAt));
         const own = new Set(ids);
@@ -115,7 +120,7 @@ export function createRequestShares(options: {
         const app = { version: journal.state().app.version };
         const saved = journal.saveShare(
             target,
-            shareChunks({ target, records, events, partial, at, app, redactor }),
+            shareChunks({ target, records, job, events, partial, at, app, redactor }),
             at,
         );
         if (!saved.ok) {
@@ -172,13 +177,14 @@ export function createRequestShares(options: {
 function* shareChunks(arg: {
     target: RequestHistoryShareTarget;
     records: RequestHistoryRecord[];
+    job: RequestHistoryJob | null;
     events: DiagnosticEvent[];
     partial: boolean;
     at: number;
     app: { version: string | null };
     redactor: Redactor;
 }): Generator<string> {
-    const { target, records, events, partial, at, app, redactor } = arg;
+    const { target, records, job, events, partial, at, app, redactor } = arg;
     let failure: Record<string, unknown> | null = null;
     for (const event of events) {
         if (event.kind === "job" && event.phase === "error") {
@@ -198,6 +204,15 @@ function* shareChunks(arg: {
         jobId: target.jobId,
         requestId: target.requestId,
         failure,
+        job: job && {
+            kind: job.kind,
+            startedAt: job.startedAt,
+            endedAt: job.endedAt,
+            status: job.status,
+            errorStage: job.errorStage,
+            reason: job.reason,
+            timing: job.timing,
+        },
         eventsPartial: partial,
         events,
     });

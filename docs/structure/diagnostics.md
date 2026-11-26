@@ -96,7 +96,11 @@ The tab's `fetchLog` belongs to [network-jobs](network-jobs.md); capture/credent
   a preview, a failure before its request, and an abort are kept. The timing is a span per presentation stage
   (`GENERATION_STAGES`) in order, the first without a stage, and inside each span the time the job waited on the script
   workers and on the token counter. Translation runs and detached memory tasks are not registry jobs and have no job
-  row. Support shares and the journal's `job` event carry no timing.
+  row.
+- The timing also leaves the history content-free: the journal's `job` end carries its totals (`jobTimingTotals`:
+  `preparingMs`, `memoryMs`, `generatingMs`, `finishingMs`, `scriptsMs`, `tokensMs`, each only when the job reported
+  that stage or used that meter), so reports and a share's `events` show them, and a support share copies the job row
+  with its spans as `job` (null when the history holds none).
 - A checked failure shown on the tab reaches `alertJobError` (`src/ts/alert.ts`). For ordinary non-abort failures,
   `reportEnd` in `src/ts/process/serverCommands.ts` collects `jobErrorText` for the Remote Host sender when reporting is
   enabled. Maintenance and caller-handled refusals have their own paths. Copy debug info (`jobDebugInfo`, from

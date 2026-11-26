@@ -40,7 +40,7 @@ import {
     HIDDEN_HYDRATION_KINDS,
 } from "../../../shared/jobs.ts";
 import { type LoreBudgetStop, parseLoreBudgetStop } from "../../../shared/contextReport.ts";
-import { isProviderCode, type RequestHistoryJobMeter } from "../../../shared/requestHistory.ts";
+import { isProviderCode, jobTimingTotals, type RequestHistoryJobMeter } from "../../../shared/requestHistory.ts";
 import { type BatchConflict, type ChatPatchBody, parseRevisionToken } from "../../../shared/resources.ts";
 import { type ChatWriteChange, messageOrderAfterChange } from "../data/chatStore.ts";
 import type { ResourceKindRegistry } from "../data/kinds.ts";
@@ -880,7 +880,10 @@ export function createGenerationJobs(options: {
     onJobEnded?: (jobId: string) => void;
     /** The channel hub (tests inject one with a fake clock). */
     hub?: ChannelHub;
-    /** The diagnostics journal: a `job` event at admission and at the end, and the caught faults. */
+    /**
+     * The diagnostics journal: a `job` event at admission and at the end (with `timings`, the end
+     * carries the timing's stage and meter totals), and the caught faults.
+     */
     diagnostics?: DiagnosticsRecorder;
     /** Best-effort disk receipts; memory remains authoritative. */
     receipts?: GenerationReceipts;
@@ -1789,14 +1792,15 @@ export function createGenerationJobs(options: {
             // Even building a receipt must never strand the job's locks, slot, or finished promise.
             logEvent("generation.endDelivery", { job: job.id }, error, diagnostics);
         }
-        if (timings && job.timing) {
+        const timing = job.timing?.finish() ?? null;
+        if (timings && timing) {
             try {
                 timings.finishJob(job.id, {
                     endedAt: job.endedAt,
                     status: terminal.type !== "error" ? "done" : terminal.reason === "aborted" ? "aborted" : "error",
                     errorStage: terminal.type === "error" ? (terminal.stage ?? null) : null,
                     reason: terminal.type === "error" ? terminal.reason : null,
-                    timing: job.timing.finish(),
+                    timing,
                 });
             } catch (error) {
                 // Like the receipt: the timing must never strand the job's locks, slot, or finished promise.
@@ -1809,6 +1813,7 @@ export function createGenerationJobs(options: {
             jobId: job.id,
             jobKind: job.kind,
             durationMs: job.endedAt - job.startedAt,
+            ...(timing ? jobTimingTotals(timing) : {}),
             ...(terminal.type === "error"
                 ? {
                       reason: terminal.reason,

@@ -622,6 +622,17 @@ const SCHEMAS: Record<DiagnosticEventKind, Record<string, Check>> = {
         requestId: id,
         providerCode: isProviderCode,
         durationMs: count,
+        /**
+         * An end's timing (`jobTimingTotals`, `shared/requestHistory.ts`): the job's time in each
+         * presentation stage it reported, and the time it waited on the script workers and on the
+         * token counter. The time in no stage is `durationMs` less the stages.
+         */
+        preparingMs: count,
+        memoryMs: count,
+        generatingMs: count,
+        finishingMs: count,
+        scriptsMs: count,
+        tokensMs: count,
     },
     request: {
         requestId: id,

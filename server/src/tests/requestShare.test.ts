@@ -43,7 +43,7 @@ import { createResourceTestClient, waitFor } from "./testSupport.ts";
 // `clearShared`), the credentials of the second redaction (`loadStoredSecrets`), and the routes on
 // the real app. The copy: one file per share named by the target, the rows oldest first with a
 // content-off row as its summary only, the head's checked `app.version`, the job's events and its
-// last error as `failure`. The second redaction: every stored credential (a named key the
+// last error as `failure`, the history's job row with its timing as `job` (null when it holds none). The second redaction: every stored credential (a named key the
 // collection no longer names, an id of `__proto__`) replaced in every string, headers masked by
 // name, a trailing credential start trimmed from every cut field (a summary field, an exchange's
 // metadata, a summary-only row) and from every response; a credential set that cannot be read
@@ -315,6 +315,7 @@ describe("the share module: the copy", () => {
             "jobId",
             "requestId",
             "failure",
+            "job",
             "eventsPartial",
             "events",
             "requests",
@@ -327,6 +328,8 @@ describe("the share module: the copy", () => {
             jobId: JOB,
             requestId: null,
             failure: { stage: "request", reason: "failed", status: 500, requestId: REQ(2), providerCode: "overloaded" },
+            // The history timed no job of this id.
+            job: null,
             eventsPartial: false,
         });
         expect(SHARE_FORMAT).toBe("metatron-request-share");
@@ -378,6 +381,61 @@ describe("the share module: the copy", () => {
         expect(warn).not.toHaveBeenCalled();
     });
 
+    it("copies the job's history row with its timing, as it is when shared, and no other job's", () => {
+        const { shared, history, shares } = open();
+        seed(history);
+        const timing = {
+            spans: [
+                { stage: null, at: 0, ms: 3 },
+                {
+                    stage: "preparing",
+                    at: 3,
+                    ms: 400,
+                    meters: { scripts: { ms: 120, calls: 7 }, tokens: { ms: 30, calls: 40 } },
+                },
+                { stage: "generating", at: 403, ms: 1500 },
+            ],
+            dropped: 0,
+        };
+        history.beginJob({
+            id: JOB,
+            kind: "send",
+            chaId: "private character",
+            chatId: "private chat",
+            startedAt: NOON,
+        });
+        history.beginJob({ id: OTHER_JOB, kind: "preview", chaId: null, chatId: null, startedAt: NOON });
+        expect(shares.share({ jobId: JOB })).toMatchObject({ ok: true });
+        const running = readShare(shared, `${stamp(clock)}-job-${JOB}.json`);
+        expect(running.job).toEqual({
+            kind: "send",
+            startedAt: NOON,
+            endedAt: null,
+            status: "running",
+            errorStage: null,
+            reason: null,
+            timing: null,
+        });
+        history.finishJob(JOB, {
+            status: "error",
+            endedAt: NOON + 1903,
+            errorStage: "request",
+            reason: "failed",
+            timing,
+        });
+        clock += 1000;
+        expect(shares.share({ requestId: REQ(1) })).toMatchObject({ ok: true });
+        expect(readShare(shared, `${stamp(clock)}-job-${JOB}.json`).job).toEqual({
+            kind: "send",
+            startedAt: NOON,
+            endedAt: NOON + 1903,
+            status: "error",
+            errorStage: "request",
+            reason: "failed",
+            timing,
+        });
+    });
+
     it("shares a request without a job alone as `-request-<id>.json`, answers 404 for an unknown request, and shares nothing (no `shared/`) when the credentials cannot be read", () => {
         const { shared, history, shares } = open();
         seed(history);
@@ -394,6 +452,7 @@ describe("the share module: the copy", () => {
             jobId: null,
             requestId: REQ(3),
             failure: null,
+            job: null,
             events: [],
         });
         const refusing = open({

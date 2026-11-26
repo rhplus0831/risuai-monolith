@@ -5,6 +5,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
+    jobTimingTotals,
     parseJobTiming,
     REQUEST_HISTORY_JOB_SPANS,
     REQUEST_HISTORY_JOBS_PATH,
@@ -21,9 +22,11 @@ import { createResourceTestClient, type ResourceTestClient, waitFor } from "./te
 // newest `limit` job rows kept; `deleteAll` removing them with the requests; a reopen sweeping
 // `running` to `interrupted`; a file from before the table gaining it; an inert store answering
 // empty. `parseJobTiming` (`shared/requestHistory.ts`): whole nonnegative numbers, known stages and
-// meters, the span cap. The routes on the real app: the JWT first, the page and its 400s, a job by id
+// meters, the span cap; `jobTimingTotals`: each reported stage's spans and each used meter added up.
+// The routes on the real app: the JWT first, the page and its 400s, a job by id
 // and its 404, a 503 once the store is closed. The wiring: a real job's row is `running` from its
-// admission, and its stages and meters reach the row at its end, also for a job that failed.
+// admission, and its stages and meters reach the row at its end, also for a job that failed; the
+// journal's `job` end carries the timing's totals.
 
 const dirs: string[] = [];
 const stores: RequestHistory[] = [];
@@ -126,6 +129,32 @@ describe("parseJobTiming", () => {
         });
         expect(many?.spans).toHaveLength(REQUEST_HISTORY_JOB_SPANS);
         expect(many?.dropped).toBe(7);
+    });
+});
+
+describe("jobTimingTotals", () => {
+    it("adds up each reported stage's spans and each used meter over every span", () => {
+        expect(
+            jobTimingTotals({
+                spans: [
+                    { stage: null, at: 0, ms: 9, meters: { scripts: { ms: 4, calls: 1 } } },
+                    {
+                        stage: "preparing",
+                        at: 9,
+                        ms: 100,
+                        meters: { scripts: { ms: 30, calls: 2 }, tokens: { ms: 0, calls: 5 } },
+                    },
+                    { stage: "memory", at: 109, ms: 50 },
+                    { stage: "preparing", at: 159, ms: 20, meters: { scripts: { ms: 6, calls: 1 } } },
+                    { stage: "generating", at: 179, ms: 0 },
+                ],
+                dropped: 0,
+            }),
+        ).toEqual({ preparingMs: 120, memoryMs: 50, generatingMs: 0, scriptsMs: 40, tokensMs: 0 });
+    });
+
+    it("has no field for a job that reported no stage and used no meter", () => {
+        expect(jobTimingTotals({ spans: [{ stage: null, at: 0, ms: 70 }], dropped: 0 })).toEqual({});
     });
 });
 
@@ -443,6 +472,20 @@ describe("a real job's row", () => {
         expect(ended.timing?.spans[1].meters?.scripts?.calls).toBe(1);
         expect(ended.timing?.spans[1].meters?.tokens?.calls).toBe(2);
         expect(ended.timing?.spans[2].meters).toBeUndefined();
+        // The journal's end of the job carries the same timing as totals, and its admission none.
+        const [accepted, done] = s.context.diagnostics.recent().filter((event) => event.kind === "job");
+        expect(Object.keys(accepted)).not.toContain("preparingMs");
+        expect(done).toMatchObject({
+            phase: "done",
+            jobId,
+            durationMs: expect.any(Number),
+            preparingMs: ended.timing!.spans[1].ms,
+            generatingMs: ended.timing!.spans[2].ms,
+            scriptsMs: ended.timing!.spans[1].meters!.scripts!.ms,
+            tokensMs: ended.timing!.spans[1].meters!.tokens!.ms,
+        });
+        expect(Object.keys(done)).not.toContain("memoryMs");
+        expect(Object.keys(done)).not.toContain("finishingMs");
     });
 
     it("is finished for a job that failed, with its reason", async () => {

@@ -199,6 +199,40 @@ describe("projectDiagnosticEvent", () => {
         expect(projectDiagnosticEvent({ at: AT, kind: "http", durationMs: 0 })).toHaveProperty("durationMs", 0);
     });
 
+    it("job: the stage and meter totals of an end as whole nonnegative milliseconds, on no other kind", () => {
+        const end = {
+            at: AT,
+            kind: "job",
+            phase: "done",
+            jobId: ID,
+            durationMs: 2000,
+            preparingMs: 300,
+            memoryMs: 0,
+            generatingMs: 1600,
+            finishingMs: 4,
+            scriptsMs: 250,
+            tokensMs: 40,
+        };
+        expect(projectDiagnosticEvent(end)).toEqual(end);
+        expect(
+            projectDiagnosticEvent({
+                at: AT,
+                kind: "job",
+                preparingMs: -1,
+                memoryMs: 1.5,
+                generatingMs: "1600",
+                finishingMs: Number.NaN,
+                scriptsMs: "250",
+                tokensMs: [3],
+                setupMs: 3,
+            }),
+        ).toEqual({ at: AT, kind: "job" });
+        expect(projectDiagnosticEvent({ at: AT, kind: "request", preparingMs: 300, scriptsMs: 250 })).toEqual({
+            at: AT,
+            kind: "request",
+        });
+    });
+
     it("job: the phase, ids by the generation id pattern, the kind, stage, and reason by their lists, the status, a provider code, the duration", () => {
         const full = {
             at: AT,

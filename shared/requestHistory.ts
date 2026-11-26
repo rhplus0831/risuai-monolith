@@ -258,3 +258,27 @@ export function parseJobTiming(value: unknown): RequestHistoryJobTiming | null {
     }
     return { spans, dropped };
 }
+
+/** A timing's sums as a diagnostics `job` event carries them: `<stage>Ms` and `<meter>Ms`. */
+export type JobTimingTotals = Partial<Record<`${GenerationStage | RequestHistoryJobMeter}Ms`, number>>;
+
+/**
+ * The time of each stage a timing holds (every span of the stage added up) and of each meter with a
+ * call or a time (added up over all spans, the span without a stage included). A stage the job never
+ * reported and a meter it never used have no field.
+ */
+export function jobTimingTotals(timing: RequestHistoryJobTiming): JobTimingTotals {
+    const totals: JobTimingTotals = {};
+    for (const span of timing.spans) {
+        if (span.stage !== null) {
+            totals[`${span.stage}Ms`] = (totals[`${span.stage}Ms`] ?? 0) + span.ms;
+        }
+        for (const name of REQUEST_HISTORY_JOB_METERS) {
+            const meter = span.meters?.[name];
+            if (meter) {
+                totals[`${name}Ms`] = (totals[`${name}Ms`] ?? 0) + meter.ms;
+            }
+        }
+    }
+    return totals;
+}
