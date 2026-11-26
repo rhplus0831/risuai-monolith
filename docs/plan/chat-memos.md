@@ -337,6 +337,8 @@ by a fan-out worker, its citations spot-checked).
 - User-visible strings go in `src/lang/en.ts` and `src/lang/ko.ts`, in one `chatMemos` group (U2); colors use theme
   tokens (U1); confirmations use `src/ts/alert.ts` (U3).
 - Comments and test titles describe behavior, never this plan or its slices (T5).
+- A slice that adds a file routes it in `docs/structure/ownership.json` and runs `pnpm --silent check:docs`:
+  the docs check fails on a path no rule owns.
 
 ## Slices
 
@@ -448,7 +450,7 @@ Depends on 1 to 6.
   [characters and modules](../structure/characters-modules.md) (the chat exports' question and the import rule),
   [plugin sandbox](../structure/plugin-sandbox.md) (plugins see memos),
   [settings and i18n](../structure/settings-i18n.md) (the new setting); route the new files in
-  `docs/structure/ownership.json`; then `pnpm check:docs`.
+  `docs/structure/ownership.json` (slices 1 to 6 route their own new files); then `pnpm check:docs`.
 - Move the Manual Checks below to [manual checks](../backlog/manual-checks.md), and the items of Outside this plan
   that are still wanted to [deferred work](../backlog/deferred-work.md).
 
