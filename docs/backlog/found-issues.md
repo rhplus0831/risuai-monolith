@@ -35,11 +35,13 @@ Sources the entries name (drop a line when no entry names it any more):
 
 - [App startup](#app-startup): 1
 - [Backup sync](#backup-sync): 1
-- [Chat screen](#chat-screen): 1
-- [Docs](#docs): 2
+- [Chat screen](#chat-screen): 2
+- [Chat store](#chat-store): 1
+- [Docs](#docs): 4
 - [Plugins](#plugins): 1
 - [Rendering](#rendering): 1
 - [Structured Memory](#structured-memory): 4
+- [Tests](#tests): 4
 
 ## App startup
 
@@ -93,25 +95,57 @@ scroll back.
 **Suggested handling:** record the editor place on the popup path too (without the inline reveal), so the close
 restores it.
 
+### Escape on the bookmark list also closes a wide-screen OOC panel
+
+Read on 2026-11-27 at `6115f4600`, with a happy-dom propagation probe; not run in a browser. `BookmarkList.svelte`
+(`closeOnEscape`, `src/lib/Others/BookmarkList.svelte:71`, bound at `:138`) and `OocPanel.svelte` (`closeOnEscape`,
+`src/lib/Others/OocPanel.svelte:151`, bound at `:182`) are both `document` capture listeners. The bookmark list's
+`stopPropagation()` does not stop another listener on the same node, and the OOC panel yields only to the message
+search panel and to dialogs (`:153`), not to `bookmarkListOpen`. On a wide screen the OOC panel stays open beside the
+transcript, so opening the bookmark list from the chat list toolbar and pressing Escape closes both, against the
+Escape order in `docs/structure/app-shell.md`. The memo panel avoids this by listening on `window` in the capture
+phase.
+
+**Why it matters:** the OOC panel closes without the person asking for it.
+
+**Suggested handling:** make the OOC panel yield while `bookmarkListOpen` is true, or move the bookmark list's handler
+to a `window` capture listener as `MemoPanel.svelte` does.
+
+## Chat store
+
+### A chat whose stored `memos` is malformed refuses every later metadata write
+
+Read on 2026-11-27 at `6115f4600`, not reproduced. `normalizeChatMeta` (`server/src/data/chats.ts:70`) validates a
+present `memos` with `chatMemosError` on every whole-chat write and after every `meta` op is applied. A chat whose
+stored metadata already holds a field named `memos` in another shape (written by a plugin before the validator
+existed) then has every metadata write refused: retry fails the same way, and discard reloads the same stored value.
+Only an explicit unset of `memos` clears it, and no UI offers one. No code in the repository, vendored upstream
+included, wrote a `memos` field before the validator, so it takes a plugin that invented one.
+
+**Why it matters:** low likelihood, but the chat then sits behind the refusal banner with no way out from the UI.
+
+**Suggested handling:** drop a malformed stored `memos` when the server reads the chat, or let the refusal banner
+unset it.
+
 ## Docs
 
 ### The server resources guide is near its size limit
 
-Measured on 2026-11-23 at `667444a93`: `docs/structure/server-resources.md` is 38,481 bytes (target 36,000, limit
+Measured on 2026-11-27 at `6115f4600`: `docs/structure/server-resources.md` is 39,304 bytes (target 36,000, limit
 40,000), and `pnpm check:docs` reports it `near`. The Chat Trash sections (`### Chat Trash`, `### Chat Trash
 retention`, the column bullet under `### Store tables`, the snapshot layout paragraph under `### Install`, and a
-Limitation) took it there from 35,539.
+Limitation) and the chat memo validator took it there from 35,539.
 
-**Why it matters:** with 1,519 bytes left, the next server-side change that adds to this guide has to split it first.
+**Why it matters:** with 696 bytes left, the next server-side change that adds to this guide has to split it first.
 
 **Suggested handling:** trim or split it in its own commit. Candidates: the long `### Limitations` (about 5.3 KB) and the
 route lists under `## Files`.
 
 ### The plugin sandbox guide is near its size limit
 
-Measured on 2026-11-25 at `fbb5bf473`: `docs/structure/plugin-sandbox.md` is 36,953 bytes (target 36,000, limit
+Measured on 2026-11-27 at `6115f4600`: `docs/structure/plugin-sandbox.md` is 37,117 bytes (target 36,000, limit
 40,000), and `pnpm check:docs` reports it `near`. The chat instance pointers (Files, State, the idle predicate and a
-Limitations link) took it there from 35,938; the chat instance facts themselves live in
+Limitations link) and the read-only chat memos took it there from 35,938; the chat instance facts themselves live in
 `docs/structure/plugin-chat-instances.md`.
 
 **Why it matters:** the next plugin fact added to this guide moves it toward the hard limit, which then forces a split
@@ -119,6 +153,30 @@ commit first.
 
 **Suggested handling:** trim or split it in its own commit. Candidates: the long Limitations and Gotchas lists, or the
 host API and database setter facts.
+
+### The UI and theming guide is 11 bytes under its hard limit
+
+Measured on 2026-11-27 at `6115f4600`: `docs/structure/ui-theming.md` is 39,989 bytes (target 36,000, limit 40,000).
+It was 39,633 before the chat memo panel, its message button and the selection tracker were added; the panel's other
+facts went to the app shell and chat store guides for lack of room.
+
+**Why it matters:** any further UI fact fails `pnpm check:docs`, and `docs/structure/README.md` (Size limits) asks
+for the split to land first in its own commit.
+
+**Suggested handling:** trim or split it toward the 36,000-byte target in its own commit.
+
+### The plugin sandbox guide says a chat a plugin leaves out is deleted
+
+Read on 2026-11-27 at `6115f4600`. `docs/structure/plugin-sandbox.md:430` (Gotchas, "Plugins hand back whole
+objects") says "a chat left out is deleted, never the last one". The code keeps it: the JSDoc of
+`applyPluginCharacter` (`src/ts/plugins/apiV3/v3.svelte.ts:2280`) says omitted chats are kept, and `risuai.d.ts`
+tells plugin authors "Omitted chats keep their slots. Plugins cannot delete chats."
+
+**Why it matters:** an agent reading the guide expects a plugin's omission to delete a chat, on a data-safety
+contract.
+
+**Suggested handling:** confirm in `reconcileCharacterChats` (`src/ts/storage/chatStore.svelte.ts`) that omitted chats
+are kept, then fix the guide sentence.
 
 ## Plugins
 
@@ -211,3 +269,53 @@ memory commands it refuses).
 **Why it matters:** a stale comment on a shared contract type invites group branches in memory commands.
 
 **Suggested handling:** drop or correct the sentence.
+
+## Tests
+
+### The server transform e2e spec's locked-row case fails
+
+Run on 2026-11-27 at `9057d7154` (a clean worktree) and on two branches built from it. `e2e/serverTransform.spec.ts:376`
+("a locked message that is not the last row renders raw while locked and transformed once when the lock ends") fails
+at its assertion on line 402: `row(page, "m-u2")` never contains "Hello u2" within 10 s and shows only " User ". Any
+change to `shared/sections.ts` selects this spec under `test:agent --e2e --e2e-since`, so every such change reports a
+red e2e run.
+
+**Why it matters:** a standing red spec hides a real failure in the same selection.
+
+**Suggested handling:** check whether a message row renders its text while another message is locked, or whether
+the spec's expectation is stale.
+
+### A screenshot test fails under whole-suite load
+
+Seen on 2026-11-27 in two whole-suite runs, each while other test runs shared the machine:
+`src/lib/ChatScreens/DefaultChatScreen.screenshot.test.ts:272` ("captures only the selected rows in a bounded capture
+window, then restores the window") failed and passed when its file ran again alone; the wrapper logged it as flaky.
+The cause is not looked at.
+
+**Why it matters:** a load-sensitive test (V3) turns a whole-suite gate red at random.
+
+**Suggested handling:** reproduce under load and look for a real-time wait or an unawaited render in the test.
+
+### The side chat list's copy test saw two memory inheritance requests once
+
+Seen on 2026-11-27 in one whole-suite run with other slices' runs on the machine:
+`src/lib/SideBars/SideChatList.test.ts:719` ("choosing Copy keeps the chat's memos and requests memory inheritance from
+its source") failed with two requests where it expects one, and passed when its file ran again alone.
+
+**Why it matters:** a load-sensitive test (V3); a second inheritance request or a duplicate write can arrive before
+the assertion.
+
+**Suggested handling:** reproduce under load, or read the file's timers, before changing the test or the copy path.
+
+### The chat lore overrides e2e spec's off-folder case timed out in a long run
+
+Seen on 2026-11-27 at `6115f4600`: in a 14-spec `test:agent --e2e --e2e-since` run (11.6 minutes),
+`e2e/chatLoreOverrides.spec.ts:232` ("an off folder drops its members from the prompt, entries added later included,
+and on brings them back") hit its 240 s test timeout, and its `finally` cleanup at `:444` then failed on a closed page.
+Run alone on the same tree right after, the spec passed both tests in 26 s. The cause is not looked at.
+
+**Why it matters:** a run-wide e2e gate can turn red without a defect; the timed-out run also skips the spec's cleanup,
+which later specs that share the store rely on.
+
+**Suggested handling:** read the run's trace for the step that stalled, and check whether an earlier spec in the same
+run leaves state that slows this one.
