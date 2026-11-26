@@ -249,7 +249,7 @@ Not a plan: the upgrade rounds of 2026-10-30 left these behind on purpose. Versi
 
 ## Memory Thread Reminders
 
-Not planned (the plan's Outside this plan list). Plan: `git show 346d8839c:docs/plan/memory-thread-reminders.md`.
+Not planned (the plan's Outside this plan list). Plan: `git show 48ec40e7b:docs/plan/memory-thread-reminders.md`.
 
 - Add a writer rule to cancel moot threads, rotate older threads into the writer's 40-thread list, and put quiet threads on hold automatically.
 - Let people edit thread titles and delete, add, or merge threads.
