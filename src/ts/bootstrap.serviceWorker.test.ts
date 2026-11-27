@@ -184,6 +184,40 @@ describe("loadData on a store's first boot", () => {
     });
 });
 
+describe("window errors after loadData", () => {
+    beforeEach(async () => {
+        const current = await app();
+        await current.loadData();
+        expect(get(current.stores.loadedStore)).toBe(true);
+        vi.stubGlobal("Worker", class Worker {});
+        vi.spyOn(console, "error").mockImplementation(() => {});
+    });
+
+    it.each([
+        { payload: "null", error: null },
+        { payload: "a string", error: "Script error." },
+    ])("handles a window error carrying $payload without throwing or alerting", ({ error }) => {
+        const event = new ErrorEvent("error", { error });
+        expect(event.error).toBe(error);
+        expect(() => window.dispatchEvent(event)).not.toThrow();
+        expect(mocks.alertError).not.toHaveBeenCalled();
+    });
+
+    it("logs and alerts a window error carrying an Error", () => {
+        const error = new Error("Example page error");
+        window.dispatchEvent(new ErrorEvent("error", { error }));
+        expect(console.error).toHaveBeenCalledExactlyOnceWith(error);
+        expect(mocks.alertError).toHaveBeenCalledExactlyOnceWith(error);
+    });
+
+    it("logs a window error from a Worker without opening an alert", () => {
+        const error = Object.assign(new Error("Worker error"), { target: Object.create(Worker.prototype) });
+        window.dispatchEvent(new ErrorEvent("error", { error }));
+        expect(console.error).toHaveBeenCalledExactlyOnceWith(error);
+        expect(mocks.alertError).not.toHaveBeenCalled();
+    });
+});
+
 describe("loadData with a controlling service worker", () => {
     it("replaces cached worker URLs in file sources and Markdown after controllerchange loses the controller", async () => {
         const current = await app();

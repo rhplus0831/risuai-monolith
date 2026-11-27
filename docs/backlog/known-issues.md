@@ -23,24 +23,11 @@ Sources the entries name (drop a line when no entry names it any more):
 
 ## Contents
 
-- [app-shell](#app-shell) (1)
 - [chat-transcript](#chat-transcript) (1)
 - [server-generation](#server-generation) (1)
 - [server-resources](#server-resources) (1)
 - [test-harness](#test-harness) (2)
 - [ui-theming](#ui-theming) (1)
-
-## app-shell
-
-Guide: [App Shell](../structure/app-shell.md#known-hazards).
-
-- The window error handler throws on an `error` event without an error: `updateErrorHandling` reads
-  `event.error.target`, so an event whose `error` is null (Chrome sends one for "ResizeObserver loop completed with
-  undelivered notifications", and a cross-origin script error has none) makes the listener throw a `TypeError` of its
-  own before it decides whether to alert. No current code path is known to set off a ResizeObserver loop. Reproduced on
-  2026-11-27 at `561f3adbc` by the reproduction round's probe `src/ts/WindowErrorHandling.probe.test.ts` (a happy-dom
-  `ErrorEvent` with `error: null` after `loadData`; an event carrying an `Error` alerts as designed).
-  [Handler](../../src/ts/bootstrap.ts#L445)
 
 ## chat-transcript
 

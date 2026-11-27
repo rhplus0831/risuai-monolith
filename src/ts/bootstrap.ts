@@ -441,9 +441,11 @@ async function registerSw(): Promise<"ready" | "unavailable" | "reloading"> {
  */
 function updateErrorHandling() {
     const errorHandler = (event: ErrorEvent) => {
-        console.error(event.error);
-        if (!(event.error.target instanceof Worker)) {
-            alertError(event.error);
+        const { error } = event;
+        console.error(error);
+        if (error === null || typeof error !== "object") return;
+        if (!(error.target instanceof Worker)) {
+            alertError(error);
         }
     };
     const rejectHandler = (event: PromiseRejectionEvent) => {
