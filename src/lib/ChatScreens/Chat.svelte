@@ -245,7 +245,8 @@
         role?: string;
         onReroll?: () => void;
         unReroll?: () => void;
-        onOpenInlineEditor?: () => void;
+        /** The popup replaces the same body, but its underlying field does not need revealing. */
+        onOpenInlineEditor?: (reveal?: boolean) => void;
         onCloseInlineEditor?: () => void;
         /** Called when an editor opens, through every path (the automatic popup included), before it renders. */
         onEditing?: () => void;
@@ -844,7 +845,7 @@
             ? openMessageEditorDraft(target.ref, target.id, "message", initial)
             : (messageDraft ?? { ...initial, open: true });
         messageDraft.open = true;
-        if (!autoPopupMessageEditor) onOpenInlineEditor?.();
+        onOpenInlineEditor?.(!autoPopupMessageEditor);
     }
 
     function setOriginalDraft(value: string | null) {
@@ -1064,7 +1065,7 @@
                 translation: edit,
             });
             editTranslationTarget = { kind: "stored", edit };
-            if (!autoPopupTranslationEditor) onOpenInlineEditor?.();
+            onOpenInlineEditor?.(!autoPopupTranslationEditor);
             return;
         }
 
@@ -1089,7 +1090,7 @@
             observedCacheText = cached;
             editTranslationTarget = { kind: "cache", key, reply, session };
             suppressAutoPopupTranslationEditor = translationChangedElsewhere;
-            if (!autoPopupTranslationEditor) onOpenInlineEditor?.();
+            onOpenInlineEditor?.(!autoPopupTranslationEditor);
         } catch (error) {
             editTranslationTarget = null;
             throw error;

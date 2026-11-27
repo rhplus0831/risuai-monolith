@@ -14,7 +14,7 @@ type RowProps = {
     name: string;
     img: string | Promise<string>;
     largePortrait: boolean;
-    onOpenInlineEditor?: () => void;
+    onOpenInlineEditor?: (reveal?: boolean) => void;
     onCloseInlineEditor?: () => void;
     onEditing?: () => void;
 };
@@ -1689,26 +1689,26 @@ describe("latest message scroll anchor", () => {
         expect(ui.scroller.scrollTop).toBe(-120);
     });
 
-    describe("keeping the reader's place through inline editing", () => {
+    describe("keeping the reader's place through editing", () => {
         const wheel = (scroller: HTMLElement) => scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 80 }));
 
-        function reading() {
+        function reading(scrollTop = -500) {
             const ui = anchored();
             ui.natural.set("m5", { top: -450, height: 700 });
             ui.natural.set("m4", { top: -650, height: 240 });
             resize();
             endReveal();
             wheel(ui.scroller);
-            ui.scroller.scrollTop = -500;
+            ui.scroller.scrollTop = scrollTop;
             ui.scroller.dispatchEvent(new Event("scroll"));
             return ui;
         }
 
-        async function open(ui: ReturnType<typeof reading>, id: string, fieldTop: number) {
+        async function open(ui: ReturnType<typeof reading>, id: string, fieldTop: number, reveal?: boolean) {
             const row = latest(id);
             const field = document.createElement("textarea");
             field.className = "message-edit-area";
-            row.props.onOpenInlineEditor?.();
+            row.props.onOpenInlineEditor?.(reveal);
             row.editing = true;
             row.element.append(field);
             vi.spyOn(field, "getBoundingClientRect").mockImplementation(() => {
@@ -1726,9 +1726,16 @@ describe("latest message scroll anchor", () => {
             };
         }
 
-        it.each(["cancel", "save"])("restores the remembered row top once after %s renders", async (action) => {
+        it.each([
+            { mode: "inline", action: "cancel", reveal: undefined },
+            { mode: "inline", action: "save", reveal: undefined },
+            { mode: "popup", action: "close", reveal: false },
+            { mode: "popup", action: "save", reveal: false },
+        ])("restores the remembered row top once after $mode $action renders", async ({ action, reveal }) => {
             const ui = reading();
-            const editor = await open(ui, "m5", -300);
+            ui.scrollWrite.mockClear();
+            const editor = await open(ui, "m5", -550, reveal);
+            expect.soft(ui.scrollWrite.mock.calls).toEqual(reveal === false ? [] : [[-650]]);
             editor.close();
             if (action === "save") {
                 ui.props.messages[5].data = "Revised reply";
@@ -1746,20 +1753,43 @@ describe("latest message scroll anchor", () => {
             expect(ui.scrollWrite.mock.calls).toEqual([[-600]]);
         });
 
-        it("keeps the reader's later transcript scroll when the editor closes", async () => {
-            const ui = reading();
-            const editor = await open(ui, "m5", -550);
-            expect(ui.scroller.scrollTop).toBe(-650);
-            wheel(ui.scroller);
-            ui.scroller.scrollTop = -720;
+        it("remembers the bottom without revealing the popup field and returns there once after close", async () => {
+            const ui = reading(0);
             ui.scrollWrite.mockClear();
-            // Close before the browser's scroll event is delivered.
+            const editor = await open(ui, "m5", -100, false);
+            expect.soft(ui.scrollWrite).not.toHaveBeenCalled();
+
+            // Model layout moving the transcript away from the bottom without reader input.
+            ui.scroller.scrollTop = -80;
+            ui.scroller.dispatchEvent(new Event("scroll"));
             editor.close();
+            ui.natural.set("m5", { top: -550, height: 700 });
+            ui.scrollWrite.mockClear();
             editor.row.settle();
             await vi.advanceTimersByTimeAsync(0);
-            expect(ui.scrollWrite).not.toHaveBeenCalled();
-            expect(ui.scroller.scrollTop).toBe(-720);
+            expect(ui.scrollWrite.mock.calls).toEqual([[0]]);
         });
+
+        it.each([
+            { mode: "inline", reveal: undefined, offsetOnOpen: -650 },
+            { mode: "popup", reveal: false, offsetOnOpen: -500 },
+        ])(
+            "keeps the reader's later transcript scroll when the $mode editor closes",
+            async ({ reveal, offsetOnOpen }) => {
+                const ui = reading();
+                const editor = await open(ui, "m5", -550, reveal);
+                expect.soft(ui.scroller.scrollTop).toBe(offsetOnOpen);
+                wheel(ui.scroller);
+                ui.scroller.scrollTop = -720;
+                ui.scrollWrite.mockClear();
+                // Close before the browser's scroll event is delivered.
+                editor.close();
+                editor.row.settle();
+                await vi.advanceTimersByTimeAsync(0);
+                expect(ui.scrollWrite).not.toHaveBeenCalled();
+                expect(ui.scroller.scrollTop).toBe(-720);
+            },
+        );
 
         it.each(["before the first Save", "while the first close is rendering"])(
             "skips the superseded restore when another editor opens %s",

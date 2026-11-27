@@ -23,24 +23,10 @@ Sources the entries name (drop a line when no entry names it any more):
 
 ## Contents
 
-- [chat-transcript](#chat-transcript) (1)
 - [server-generation](#server-generation) (1)
 - [server-resources](#server-resources) (1)
 - [test-harness](#test-harness) (2)
 - [ui-theming](#ui-theming) (1)
-
-## chat-transcript
-
-Guide: [Chat Transcript: Rows, Scrolling, Message Row, Editors](../structure/chat-transcript.md#known-hazards).
-
-- Saving a long message through the automatic popup editor (the default) moves the view when the view's top is inside
-  that row: the popup path records no `editorPlace`, the row collapses to its editor layout while the popup is open,
-  scroll anchoring moves to an earlier row, and the save leaves the reader there. In the run a 1,313 px row went to
-  439 px while editing and the marked passage ended 874 px lower in the view; the inline editor and the popup with the
-  view's top near the row's start return to the place, and a close without changes keeps it. Reproduced on 2026-11-27
-  at `561f3adbc` in headless Chrome by the reproduction round's script
-  `docs/reports/surveys/fork-chat-scroll/probePopupSave.mjs`. [Popup guard](../../src/lib/ChatScreens/Chat.svelte#L847)
-  · [Record](../../src/lib/ChatScreens/Chats.svelte#L803) · [Restore](../../src/lib/ChatScreens/Chats.svelte#L838)
 
 ## server-generation
 

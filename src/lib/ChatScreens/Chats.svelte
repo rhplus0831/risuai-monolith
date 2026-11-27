@@ -800,7 +800,7 @@
 
     let latestEditorOpen = 0;
 
-    async function openInlineEditor(row: Row) {
+    async function openInlineEditor(row: Row, reveal = true) {
         const openId = ++latestEditorOpen;
         const scroller = chatBody?.parentElement;
         if (!scroller || capturing || suspendTrim) return;
@@ -819,16 +819,20 @@
         await tick();
         const area = row.element.querySelector<HTMLTextAreaElement>("textarea.message-edit-area");
         if (row.editorPlace !== place || place.openId !== latestEditorOpen || !area || !row.element.isConnected) return;
-        applyAnchor();
-        const view = scroller.getBoundingClientRect();
-        const rect = area.getBoundingClientRect();
-        const delta =
-            rect.top < view.top ? Math.floor(rect.top - view.top) : Math.max(0, Math.ceil(rect.bottom - view.bottom));
-        if (rect.height <= view.height && delta && revealBatch?.next !== 0) {
-            // Only yield an existing anchor if it would clip the editor. The opening's mask still owns its view.
-            place.anchor = anchor;
-            anchor = null;
-            scroller.scrollTop += delta;
+        if (reveal) {
+            applyAnchor();
+            const view = scroller.getBoundingClientRect();
+            const rect = area.getBoundingClientRect();
+            const delta =
+                rect.top < view.top
+                    ? Math.floor(rect.top - view.top)
+                    : Math.max(0, Math.ceil(rect.bottom - view.bottom));
+            if (rect.height <= view.height && delta && revealBatch?.next !== 0) {
+                // Only yield an existing anchor if it would clip the editor. The opening's mask still owns its view.
+                place.anchor = anchor;
+                anchor = null;
+                scroller.scrollTop += delta;
+            }
         }
         // A queued scroll from mounting or revealing the field is part of opening it.
         place.offset = scroller.scrollTop;
@@ -1054,7 +1058,7 @@
                                 chatRef: ref,
                                 onReroll,
                                 unReroll,
-                                onOpenInlineEditor: () => void openInlineEditor(row),
+                                onOpenInlineEditor: (reveal) => void openInlineEditor(row, reveal),
                                 onCloseInlineEditor: () => closeInlineEditor(row),
                                 onEditing: () => unlockRow(row),
                                 get rerollBusy() {

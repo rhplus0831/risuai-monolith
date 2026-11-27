@@ -178,12 +178,14 @@ function bootDraftChat(theme = "") {
     selectChat("c", ref.chatId);
 }
 
-function render(theme = "", overrides: { message?: string; idx?: number; isComment?: boolean } = {}) {
+type RowOverrides = Partial<Pick<Parameters<typeof Chat>[1], "message" | "idx" | "isComment" | "onOpenInlineEditor">>;
+
+function render(theme = "", overrides: RowOverrides = {}) {
     bootDraftChat(theme);
     return mountRow(overrides);
 }
 
-function mountRow(overrides: { message?: string; idx?: number; isComment?: boolean } = {}) {
+function mountRow(overrides: RowOverrides = {}) {
     const target = document.createElement("div");
     document.body.append(target);
     const instance = mount(Chat, {
@@ -688,6 +690,18 @@ describe("Chat message editor auto popup", () => {
         settings.ui.disableAutoPopupMessageEditor = false;
     });
 
+    it("records the original message's place before rendering the automatic popup field without revealing it", async () => {
+        const onOpenInlineEditor = vi.fn();
+        const ui = render("", { onOpenInlineEditor });
+        onOpenInlineEditor.mockImplementation(() => expect(ui.textarea()).toBeNull());
+        await ui.instance.whenRendered();
+
+        ui.toggle();
+
+        expect(popUpEditorStore).toMatchObject({ open: true, value: "Original" });
+        expect(onOpenInlineEditor).toHaveBeenCalledExactlyOnceWith(false);
+    });
+
     it("opens the popup on the draft when editing starts and saves the popup's text on close", async () => {
         const ui = render();
         await ui.instance.whenRendered();
@@ -820,11 +834,13 @@ describe("Chat message editor auto popup", () => {
     });
 
     it("opens no popup while the setting turns the auto popup off, and the inline editor still works", async () => {
-        const ui = render();
+        const openAtPlace = vi.fn();
+        const ui = render("", { onOpenInlineEditor: (reveal = true) => openAtPlace(reveal) });
         await ui.instance.whenRendered();
         expect(ui.text()).toBe("Original");
         settings.ui.disableAutoPopupMessageEditor = true;
         ui.toggle();
+        expect(openAtPlace).toHaveBeenCalledExactlyOnceWith(true);
         expect(popUpEditorStore.open).toBe(false);
         expect(ui.textarea().value).toBe("Original");
         // The expand button stays, so the popup is one click away.

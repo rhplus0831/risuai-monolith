@@ -118,7 +118,13 @@ import { messageEditorReplyKey, openCachedTranslationDraft } from "src/ts/storag
 import { selectCharacter, selectModelPreset, selectPersona, selectPreset } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
-import { createSimpleCharacter, popupStore, ReloadChatPointer, reloadChatKey } from "src/ts/stores.svelte";
+import {
+    createSimpleCharacter,
+    popUpEditorStore,
+    popupStore,
+    ReloadChatPointer,
+    reloadChatKey,
+} from "src/ts/stores.svelte";
 import { readLLMCacheEntry, writeLLMCacheEntry } from "src/ts/translator/translator";
 import PopupEditor from "../Others/PopupEditor.svelte";
 import PopupList from "../UI/PopupList.svelte";
@@ -249,7 +255,14 @@ function render(
     props: Partial<
         Pick<
             Parameters<typeof Chat>[1],
-            "message" | "messageId" | "idx" | "rerollIcon" | "altGreeting" | "onReroll" | "unReroll"
+            | "message"
+            | "messageId"
+            | "idx"
+            | "rerollIcon"
+            | "altGreeting"
+            | "onReroll"
+            | "unReroll"
+            | "onOpenInlineEditor"
         >
     > = {},
 ) {
@@ -1034,10 +1047,25 @@ describe("the stored path: requests", () => {
 });
 
 describe("the stored path: the full editor", () => {
+    it("records the stored translation's place before rendering the automatic popup field without revealing it", async () => {
+        vi.useFakeTimers();
+        boot("stored-translation-popup", { autoTranslate: true, translation: tr("Stored", "A") });
+        const onOpenInlineEditor = vi.fn();
+        const ui = render({ onOpenInlineEditor });
+        onOpenInlineEditor.mockImplementation(() => expect(ui.textarea()).toBeNull());
+        await ui.instance.whenRendered();
+
+        ui.click(ui.button(language.editTranslation));
+
+        expect(popUpEditorStore).toMatchObject({ open: true, value: "Stored" });
+        expect(onOpenInlineEditor).toHaveBeenCalledExactlyOnceWith(false);
+    });
+
     it("keeps a stored translation draft selectable and disables Save and Retranslate until the reply unlocks", async () => {
         const { ref, held } = boot("locked-translation", { autoTranslate: true, translation: tr("Stored", "A") });
         settings.ui.disableAutoPopupMessageEditor = true;
-        const ui = render();
+        const openAtPlace = vi.fn();
+        const ui = render({ onOpenInlineEditor: (reveal = true) => openAtPlace(reveal) });
         await ui.instance.whenRendered();
         const retranslate = ui.button(language.retranslate)!;
         expect(retranslate.disabled).toBe(false);
@@ -1054,6 +1082,7 @@ describe("the stored path: the full editor", () => {
         expect(retranslate.disabled).toBe(false);
 
         ui.click(ui.button(language.editTranslation));
+        expect(openAtPlace).toHaveBeenCalledExactlyOnceWith(true);
         const draft = ui.textarea()!;
         draft.value = "My translation";
         draft.dispatchEvent(new Event("input", { bubbles: true }));
@@ -1248,8 +1277,8 @@ describe("the rendered path is unchanged", () => {
 });
 
 describe("cached translation drafts", () => {
-    async function renderTranslatedRow() {
-        const row = render();
+    async function renderTranslatedRow(props?: Parameters<typeof render>[0]) {
+        const row = render(props);
         await vi.advanceTimersByTimeAsync(20);
         await row.instance.whenRendered();
         expect(row.text()).toBe("[T]A");
@@ -1279,11 +1308,25 @@ describe("cached translation drafts", () => {
         vi.restoreAllMocks();
     });
 
+    it("records the cached translation's place before rendering the automatic popup field without revealing it", async () => {
+        boot("cached-translation-popup", { autoTranslate: true, target: "rendered" });
+        const onOpenInlineEditor = vi.fn();
+        const row = await renderTranslatedRow({ onOpenInlineEditor });
+        onOpenInlineEditor.mockImplementation(() => expect(row.textarea()).toBeNull());
+
+        await openTranslation(row);
+
+        expect(popUpEditorStore).toMatchObject({ open: true, value: "Cached reply" });
+        expect(onOpenInlineEditor).toHaveBeenCalledExactlyOnceWith(false);
+    });
+
     it.each(["inline", "expanded"])("recovers the %s draft after the row remounts", async (mode) => {
         boot(`cache-remount-${mode}`, { autoTranslate: true, target: "rendered" });
         settings.ui.disableAutoPopupMessageEditor = true;
-        const row = await renderTranslatedRow();
+        const openAtPlace = vi.fn();
+        const row = await renderTranslatedRow({ onOpenInlineEditor: (reveal = true) => openAtPlace(reveal) });
         let field = await openTranslation(row);
+        expect(openAtPlace).toHaveBeenCalledExactlyOnceWith(true);
         expect(field.value).toBe("Cached reply");
         if (mode === "expanded") {
             vi.spyOn(popupEditorMode, "readPopupEditorMonaco").mockReturnValue(false);
