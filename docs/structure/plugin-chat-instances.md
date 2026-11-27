@@ -11,7 +11,7 @@
 - Not here: the sandbox, host API, permissions and reload in general ([plugin sandbox](plugin-sandbox.md)); job creation
   and following ([network jobs](network-jobs.md), [chat pipeline](chat-pipeline.md)); the server's callback dispatch
   ([generation channels](server-generation.md#generation-channels)). Plugin authors read the
-  [plugin author guide](../../plugins.md#chat-instances).
+  [plugin author guide](../plugin-api/lifecycle.md#chat-instances).
 
 ## Files
 
@@ -158,7 +158,7 @@
 - Offer a known guard key for another plugin: add a row to `KNOWN_INSTANCE_LOCAL_KEYS` (plugin name to keys). It is only
   a suggestion; nothing applies until the user adds it.
 - Change a limit: `CHAT_INSTANCE_READY_MS`, `CHAT_INSTANCE_IDLE_MS` or `CHAT_INSTANCES_PER_PLUGIN`, and the
-  [plugin author guide](../../plugins.md#chat-instances) that states them.
+  [plugin author guide](../plugin-api/lifecycle.md#chat-instances) that states them.
 
 ## Tests
 

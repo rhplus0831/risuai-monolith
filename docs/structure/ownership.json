@@ -458,7 +458,7 @@
     { "match": "shared/plugins.{ts,test.ts}", "guide": "plugin-sandbox" },
     { "match": "src/ts/storage/pluginStorageStore.svelte.ts", "guide": "plugin-sandbox" },
     { "match": "src/ts/plugins/**", "guide": "plugin-sandbox" },
-    { "match": "plugins.md", "guide": "plugin-sandbox" },
+    { "match": "docs/plugin-api/**", "guide": "plugin-sandbox" },
     { "match": "src/lib/Setting/Pages/PluginSettings.svelte", "guide": "plugin-sandbox" },
     { "match": "src/lib/Setting/Pages/PluginDataSettings.svelte", "guide": "plugin-sandbox" },
     { "match": "src/lib/Others/Plugin*.svelte", "guide": "plugin-sandbox" },

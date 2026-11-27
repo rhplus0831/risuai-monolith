@@ -8,7 +8,7 @@
 - Not here:
   - The sandbox, RPC, permissions, plugin storage, hooks, and `sendChat` → `plugin-sandbox.md`.
   - How a handed-back chat is saved → `chat-store.md`.
-  - The plugin author's contract → `plugins.md`.
+  - The plugin author's contract → `docs/plugin-api/data.md`.
 
 ## Files
 

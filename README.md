@@ -33,7 +33,7 @@ Risuai Metatron is a fork of [Risuai](https://github.com/kwaroran/Risuai), an AI
 - **Lorebook**: Keyword-activated context, also known as world info or a memory book.
 - **Prompting**: Prompt presets with a freely ordered prompt, conditions, and variables.
 - **Regex scripts, triggers, and Lua**: Change the model's output or build a custom GUI.
-- **Plugins**: Add model providers, hooks, UI, MCP tools, and storage from a sandboxed iframe. See [plugins.md](plugins.md).
+- **Plugins**: Add model providers, hooks, UI, MCP tools, and storage from a sandboxed iframe. See the [plugin guide](docs/plugin-api/README.md).
 - **MCP**: Connect remote MCP servers (streamable HTTP or SSE, with OAuth) or use the built-in tools.
 - **Translation**: Google, DeepL, DeepLX, or an LLM translate input and output. A message keeps its translation, and the chat can show both texts.
 - **Long-term memory**: SupaMemory, HypaMemory V2 and V3, HanuraiMemory, and Structured memory.
@@ -130,7 +130,7 @@ The server makes every provider request itself, so inside the container `localho
 ## Documentation
 
 - [STRUCTURE.md](STRUCTURE.md): The index of the architecture guides, for contributors and coding agents.
-- [plugins.md](plugins.md): The plugin author guide.
+- [docs/plugin-api/](docs/plugin-api/README.md): The plugin author guide.
 - [docs/backlog/upstream-ledger.md](docs/backlog/upstream-ledger.md): Which Risuai changes this fork has taken.
 
 ## Upstream and license

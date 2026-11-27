@@ -3,7 +3,7 @@
 ## Scope
 
 - Install, update, or reload an API 3.0 plugin. For metadata and the public API, see the
-  [plugin author guide](../../plugins.md). The starter is `public/plugin_start.7z`.
+  [plugin author guide](../plugin-api/README.md). The starter is `public/plugin_start.7z`.
 - Change iframe RPC, permissions, storage, UI extensions, providers, or a hook's chat context. The
   [hook entry points](#hook-entry-points) identify which process invokes each callback.
 - For a plugin's per-chat sandboxes, job hook bindings and instance-local storage keys, see
@@ -241,7 +241,7 @@ instance's ambient context.
 - Transform continuations refuse durable-data writes at host entry without throwing. `hasReadOnlyContext` checks every
   active context of the calling instance before any await; `currentContext` still selects targets. Job-channel callbacks
   remain writable unless a transform on the same instance overlaps. API returns and exclusions are in the
-  [plugin author contract](../../plugins.md#read-only-transform-continuations); the rendering
+  [plugin author contract](../plugin-api/hooks.md#read-only-transform-continuations); the rendering
   [limitations](cbs-rendering.md#limitations) record attribution and indirect effects.
 - A hook runner captures the call context before its first await and passes it to every hook it calls; a new
   selection-dependent host function reads `currentContext` on its first line.
@@ -279,12 +279,12 @@ instance's ambient context.
   1. Implement it in `v3.svelte.ts:makeRisuaiAPIV3`. Nested objects need flat host functions plus `_getAliases`.
      Constants go in `_getPropertiesForInitialization`.
   2. Declare it in `risuai.d.ts:RisuaiPluginAPI`.
-  3. Document it in `plugins.md`.
+  3. Document it on the matching page of `docs/plugin-api/`.
   4. Verify with a real v3 plugin, including the callback and error paths.
 - Change a per-plugin completion wait in `shared/plugins.ts`, `PluginSettings.svelte` and `pluginQuiet.ts`. For host
   selection and release of the notification follow [Activity by plugin](#activity-by-plugin).
 - Add plugin metadata: `importPlugin`, `RisuPlugin` (`shared/plugins.ts`), `PluginSettings.svelte`, `risuai.d.ts`
-  comments, and `plugins.md`.
+  comments, and `docs/plugin-api/getting-started.md`.
 
 ## Tests
 

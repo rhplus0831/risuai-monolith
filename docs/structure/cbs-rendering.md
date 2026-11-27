@@ -273,7 +273,7 @@ inlay, whose tag stays as text. Images use `getFileSrc` ([assets](assets.md)). A
   detached at once but unmounted over the next frames, and keep their sheets until then.
 - Plugin continuations run with `PluginCallContext.purpose: "transform"`; the host's write boundary and API results are
   owned by [plugin-sandbox](plugin-sandbox.md#invariants) and the
-  [plugin author contract](../../plugins.md#read-only-transform-continuations).
+  [plugin author contract](../plugin-api/hooks.md#read-only-transform-continuations).
 - Transform batches key the captured plugin context as well as the server context so purposes, owner lifetimes and job
   parents cannot be borrowed from another call. Job-channel callbacks keep their normal write contract.
 - Mutating functions must respect `rmVar`/`runVar`. Display evaluation uses `rmVar:true`. `setvar` is a no-op unless
@@ -372,8 +372,8 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md).
   and upstream parity (`server/src/tests/fixtures/cbs-parity.json`).
 - Plugin-private writes and allowed indirect host effects can change opaque handler output without invalidating its
   transform cache entry. See the [host write boundary](plugin-sandbox.md#invariants). Decision: the
-  [plugin author contract](../../plugins.md#read-only-transform-continuations); a plugin-side "re-render me" call is to
-  be part of the plugin API design (owner, 2026-11-10).
+  [plugin author contract](../plugin-api/hooks.md#read-only-transform-continuations); a plugin-side "re-render me" call
+  is to be part of the plugin API design (owner, 2026-11-10).
 - The evaluator has quadratic paths: `{{` nesting (`unshift`), the `#each` splice, `filter` with `unique`/`all`; the
   limits bound them on both hosts, and a row that reaches the client budget shows the limit text instead of its content.
   A fan-out of `call::` (a function calling itself twice) is bounded by the work budget only, so on the server it fails

@@ -23,7 +23,7 @@ describe("changedSide", () => {
         );
         expect(changedSide(["server/src/a.ts", "package.json"]).whole).toBe("package.json is outside src/ and server/");
         // A root guide is counted: tests outside `util/` are free to read one.
-        expect(changedSide(["src/ts/a.ts", "plugins.md"]).whole).toContain("plugins.md is outside");
+        expect(changedSide(["src/ts/a.ts", "README.md"]).whole).toContain("README.md is outside");
         expect(changedSide(["src/ts/a.ts", "server/src/a.ts"]).whole).toBe("the change touches both src/ and server/");
         expect(changedSide(["docs/plans/x.md"]).whole).toBe("no changed path under a source root");
         expect(changedSide([]).whole).toBe("no changed path under a source root");
