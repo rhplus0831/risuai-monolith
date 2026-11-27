@@ -24,7 +24,6 @@ Sources the entries name (drop a line when no entry names it any more):
 ## Contents
 
 - [app-shell](#app-shell) (1)
-- [backup-sync-hub](#backup-sync-hub) (1)
 - [chat-store](#chat-store) (1)
 - [chat-transcript](#chat-transcript) (1)
 - [server-generation](#server-generation) (1)
@@ -44,20 +43,6 @@ Guide: [App Shell](../structure/app-shell.md#known-hazards).
   2026-11-27 at `561f3adbc` by the reproduction round's probe `src/ts/WindowErrorHandling.probe.test.ts` (a happy-dom
   `ErrorEvent` with `error: null` after `loadData`; an event carrying an `Error` alerts as designed).
   [Handler](../../src/ts/bootstrap.ts#L445)
-
-## backup-sync-hub
-
-Guide: [Backups, Realm Hub](../structure/backup-sync-hub.md#known-hazards).
-
-- An upstream backup commit whose 200 body cannot be read is reported as failed: `commitUpstreamImport` swallows the
-  `res.json()` error, the empty answer becomes a malformed-answer error, and that path unregisters the
-  restore-selection hook, although the server answers 200 only after it has replaced the database. The user is told
-  "The answer is not a committed RisuAI backup import", and after the reload the tab keeps its old prompt preset, model
-  preset and persona where they still resolve (otherwise the first restored ones) instead of the backup's selection. A
-  gateway status keeps the hook and shows the "may have been restored; reload" notice. Reproduced on 2026-11-27 at
-  `561f3adbc` by the reproduction round's probe `src/ts/drive/upstreamCommitUnreadable.probe.test.ts` (a truncated
-  JSON body on a 200; controls: a 524 and a readable 200). [Answer read](../../src/ts/drive/upstreamBackupClient.ts#L137)
-  · [Unregister](../../src/ts/drive/upstreamBackupClient.ts#L288)
 
 ## chat-store
 

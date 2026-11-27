@@ -205,7 +205,12 @@ vi.mock("../storage/serverAuth", () => ({
     },
 }));
 
-import { setEpochMismatchListener, setMutationAdmission, setResourceEpoch } from "../storage/resourceClient";
+import {
+    epochMismatch,
+    setEpochMismatchListener,
+    setMutationAdmission,
+    setResourceEpoch,
+} from "../storage/resourceClient";
 import { installFlatDatabase, installFlatDatabaseWithChats } from "../storage/tests/installFlatDatabase";
 import {
     LoadLocalBackup,
@@ -1074,6 +1079,33 @@ describe("LoadLocalBackup with a RisuAI backup (the upstream import)", () => {
         expect(alerts.alertError).toHaveBeenCalledWith("connection lost while restoring; it may have been restored");
         expect(hooks.current).not.toBeNull();
         expect(hooks.unregistered).toBe(0);
+        expect((location as any).reload).not.toHaveBeenCalled();
+    });
+
+    it("warns that the restore may have happened and saves the prepared selection on a later epoch notice after a truncated 200", async () => {
+        upstream.prepare = () => ndjson([prepared]);
+        upstream.commit = () => new Response('{"epoch":"epoch-9",', { status: 200 });
+        setEpochMismatchListener(() => hooks.current?.());
+
+        await load(upstreamFile());
+
+        expect(alerts.alertError).toHaveBeenCalledWith(language.upstreamImport.commitInterrupted);
+        expect((location as any).reload).not.toHaveBeenCalled();
+        expect(persisted).not.toHaveBeenCalled();
+        epochMismatch("epoch-9");
+        expect(persisted).toHaveBeenCalledExactlyOnceWith(storedSelection);
+    });
+
+    it("reports a malformed commit answer and unregisters the selection hook for a readable 200 with the wrong shape", async () => {
+        upstream.prepare = () => ndjson([prepared]);
+        upstream.commit = () => Response.json({ epoch: "epoch-9" });
+
+        await load(upstreamFile());
+
+        expect(alerts.alertError).toHaveBeenCalledWith("The answer is not a committed RisuAI backup import");
+        expect(hooks.current).toBeNull();
+        expect(hooks.unregistered).toBe(1);
+        expect(persisted).not.toHaveBeenCalled();
         expect((location as any).reload).not.toHaveBeenCalled();
     });
 

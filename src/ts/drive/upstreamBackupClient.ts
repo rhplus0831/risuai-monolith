@@ -121,7 +121,8 @@ export type UpstreamCommitOutcome = { committed: UpstreamImportCommitted } | { c
 /**
  * Commits a prepared import with this tab's epoch; `acceptWrites` confirms that many changes made
  * since the prepare. Throws `ResourceEpochMismatchError` for a 412 (after the restore listener ran),
- * `ServerImportRequestError` for any other refusal, `ServerImportAnswerError` for a malformed answer.
+ * `ServerImportRequestError` for any other refusal, `ServerImportAnswerError` for a malformed answer,
+ * and `TypeError` when a successful answer's body cannot be read.
  * `beforeEpochMismatch` unregisters this import's selection hook before another restore is reported.
  */
 export async function commitUpstreamImport(
@@ -137,7 +138,12 @@ export async function commitUpstreamImport(
     let body: unknown = null;
     try {
         body = await res.json();
-    } catch {}
+    } catch (error) {
+        // A successful status can arrive after the restore even if its body is lost or truncated.
+        if (res.ok) {
+            throw new TypeError("The backup commit answer could not be read", { cause: error });
+        }
+    }
     const answer = isPlainObject(body) ? body : {};
     if (res.status === 412 && answer.error === "EpochMismatch") {
         hooks.beforeEpochMismatch?.();
