@@ -101,15 +101,16 @@ Guide: [Server generation: jobs, channels, transforms, LLM and token routes](../
 
 Guide: [Server resources](../structure/server-resources.md#known-hazards).
 
-- A chat whose stored metadata holds a malformed `memos` refuses unrelated metadata and whole-chat writes (rename,
-  bookmark, folder) with `chat.memos must be a plain object`, because `normalizeChatMeta` checks the whole map after
-  each op; Retry resends the same snapshot and Discard reloads the same stored value. A write that repairs the field
-  gets through: an unset, a valid map, or adding a memo in the memo panel (the merge treats a non-map as empty). No
-  current path stores such a value (chat import drops invalid memos, restores and the upstream import check or reset
-  it, plugins keep the stored value), so it takes old or hand-edited data. Reproduced on 2026-11-27 at `561f3adbc` by
-  the reproduction round's probe `server/src/tests/malformedMemos.probe.test.ts` (stored `memos: []`; controls: no
-  memos, an unset, a valid map, a memo add). [Validator](../../server/src/data/chats.ts#L70) ·
-  [Meta op](../../server/src/data/chatStore.ts#L2591)
+- A chat whose stored metadata holds a malformed `memos` refuses a candidate switch and a reroll rollback with
+  `chat.memos must be a plain object`: both writes put the chat's variables through `normalizeChatMeta` with the memo
+  check on. A metadata op that does not name `memos` (rename, bookmark, folder) and a whole-chat write that carries the
+  stored value back leave it as stored and succeed, and an unset, a valid map, or adding a memo in the memo panel
+  repairs it. The restore's validation refuses a snapshot that holds such a row (`walkChatSnapshot`). No current path
+  stores such a value (chat import drops invalid memos, restores and the upstream import check or reset it, plugins
+  keep the stored value), so it takes old or hand-edited data. The two remaining writers were read on 2026-11-27, not
+  run; the reproduction round's probe covered the metadata and whole-chat writes with a stored `memos: []`.
+  [Validator](../../server/src/data/chats.ts#L75) · [Candidate switch](../../server/src/data/chatStore.ts#L2897) ·
+  [Reroll rollback](../../server/src/data/chatStore.ts#L2981)
 
 ## structured-memory
 

@@ -29,8 +29,13 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * The stored metadata of chat `id`: every field of the input except `message` and the client-only
  * streaming flags, with `id` set and `name`, `note`, `localLore`, `fmIndex` (-1) defaulted. A present `id`
  * must equal the chat id. Present lore overrides, tool calls, memos, OOC log, segment, and toggles are validated.
+ * Live writes may defer the memo check until they can compare with stored metadata.
  */
-export function normalizeChatMeta(input: unknown, id: string): Record<string, unknown> {
+export function normalizeChatMeta(
+    input: unknown,
+    id: string,
+    { checkMemos = true }: { checkMemos?: boolean } = {},
+): Record<string, unknown> {
     if (!isPlainObject(input)) {
         throw new ResourceValidationError("chat must be an object");
     }
@@ -67,7 +72,7 @@ export function normalizeChatMeta(input: unknown, id: string): Record<string, un
     if (meta.toolCalls !== undefined) {
         assertToolCalls(meta.toolCalls);
     }
-    if (meta.memos !== undefined) {
+    if (checkMemos && meta.memos !== undefined) {
         const error = chatMemosError(meta.memos);
         if (error !== null) {
             throw new ResourceValidationError(error);

@@ -2327,6 +2327,54 @@ describe("job memory writes", () => {
 });
 
 describe("meta merge", () => {
+    function storeWithLegacyMemos() {
+        const dir = tempDir();
+        const store = fileStore(dir);
+        seed(store);
+        const db = new DatabaseSync(path.join(dir, "live.sqlite"));
+        try {
+            db.exec("UPDATE chats SET meta = json_set(meta, '$.memos', json('[]')) WHERE id = 'k'");
+        } finally {
+            db.close();
+        }
+        expect(chat(store, "k")!.data.memos).toEqual([]);
+        return store;
+    }
+
+    it.each(["a metadata edit", "a whole-chat replacement"])("preserves malformed stored memos through %s", (write) => {
+        const store = storeWithLegacyMemos();
+        const before = chat(store, "k")!;
+        const op: ChatOp =
+            write === "a metadata edit"
+                ? { op: "meta", set: { name: "Renamed" } }
+                : { op: "replace", chat: { ...before.data, name: "Renamed" } };
+
+        expect(() => store.applyChanges({ chats: [group("k", before.revision, [op])] })).not.toThrow();
+        expect(chat(store, "k")!.data).toMatchObject({ name: "Renamed", memos: [], message: before.data.message });
+    });
+
+    it("repairs malformed stored memos through unset, set, and merge operations", () => {
+        const memo = { text: "New memo", createdAt: 1, updatedAt: 1 };
+        const repairs: { op: ChatOp; memos: unknown }[] = [
+            { op: { op: "meta", unset: ["memos"] }, memos: undefined },
+            { op: { op: "meta", set: { memos: {} } }, memos: {} },
+            { op: { op: "meta", merge: { memos: { note: memo } } }, memos: { note: memo } },
+        ];
+        for (const { op, memos } of repairs) {
+            const store = storeWithLegacyMemos();
+            const before = chat(store, "k")!;
+            store.applyChanges({ chats: [group("k", before.revision, [op])] });
+            const repaired = chat(store, "k")!;
+            store.applyChanges({ chats: [group("k", repaired.revision, [{ op: "meta", set: { name: "Renamed" } }])] });
+            const { name, memos: savedMemos, message } = chat(store, "k")!.data;
+            expect({ name, memos: savedMemos, message }).toEqual({
+                name: "Renamed",
+                memos,
+                message: before.data.message,
+            });
+        }
+    });
+
     it("merges and removes memos on stale revisions while keeping another writer's entries", () => {
         const store = memoryStore();
         const base = seed(store).chat;

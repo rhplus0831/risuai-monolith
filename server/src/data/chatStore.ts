@@ -1,4 +1,5 @@
 import { chatMemorySummary } from "../../../shared/chatMemory.ts";
+import { chatMemosError } from "../../../shared/chatMemos.ts";
 import {
     isRerollCarrier,
     selectCandidateChange,
@@ -873,11 +874,12 @@ function withoutProjection(fields: Record<string, unknown>): Record<string, unkn
 function prepareWholeChat(
     chat: unknown,
     chatId: string,
+    checkMemos = true,
 ): { meta: string; summary: string; messages: PreparedMessage[]; renamed: boolean } {
     if (!isPlainObject(chat)) {
         throw new ResourceValidationError("chat must be an object");
     }
-    const { text: meta, stored } = serialize(normalizeChatMeta(withoutProjection(chat), chatId));
+    const { text: meta, stored } = serialize(normalizeChatMeta(withoutProjection(chat), chatId, { checkMemos }));
     const summary = summaryText(stored as Record<string, unknown>);
     // Keep whole-array JSON semantics, but measure depth per message as `prepareMessage` does.
     const sent = chat.message === undefined ? undefined : serialize(chat.message, { arrayElementDepth: true }).stored;
@@ -988,7 +990,8 @@ function prepareOp(raw: unknown, chatId: string): PreparedOp {
         case "delete":
             return { op: "delete" };
         case "replace":
-            return { op: "replace", ...prepareWholeChat(raw.chat, chatId) };
+            // Only apply time can tell an unchanged stored memo value from a new malformed one.
+            return { op: "replace", ...prepareWholeChat(raw.chat, chatId, false) };
         case "meta": {
             const set = raw.set === undefined ? {} : raw.set;
             const unset = raw.unset === undefined ? [] : raw.unset;
@@ -2452,6 +2455,10 @@ export function createChatTables(
                     }[];
                     const stored = JSON.parse(row!.meta) as Record<string, unknown>;
                     const incoming = JSON.parse(op.meta) as Record<string, unknown>;
+                    if (incoming.memos !== undefined && !sameJson(stored.memos, incoming.memos)) {
+                        const error = chatMemosError(incoming.memos);
+                        if (error !== null) throw new ResourceValidationError(error);
+                    }
                     recordMap(attempt, jobToken, stored.scriptstate, incoming.scriptstate);
                     let { meta, summary } = op;
                     if (
@@ -2588,7 +2595,12 @@ export function createChatTables(
                         }
                         current[key] = { ...map };
                     }
-                    const { text: meta, stored: copy } = serialize(normalizeChatMeta(current, chatId));
+                    const checkMemos =
+                        Object.hasOwn(op.set, "memos") ||
+                        op.unset.includes("memos") ||
+                        Object.hasOwn(op.merge, "memos") ||
+                        Object.hasOwn(op.mergeUnset, "memos");
+                    const { text: meta, stored: copy } = serialize(normalizeChatMeta(current, chatId, { checkMemos }));
                     summaryAfter = summaryText(copy as Record<string, unknown>);
                     writeChatMeta({ kind: "update", seq: chatSeq, revision: row!.revision, meta }, summaryAfter);
                     row = { ...row!, meta };
