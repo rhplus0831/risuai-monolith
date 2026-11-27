@@ -14,7 +14,7 @@ landed, with the same command, and the acceptance verdicts.
   parsed once, so the old field no longer counted preparations. In the baseline both counts were equal in every
   scenario (15 / 75 / 300 on `open`, 13 / 73 / 273 after `switch-mounted`), so the baseline numbers stay comparable;
   every measured count is taken as before. Its header describes the fixture, the scenarios, the settling rule and
-  every environment variable; the [test harness guide](../../../structure/test-harness.md#check-and-measurement-scripts)
+  every environment variable; the [test harness guide](../../../structure/playwright-harness.md#check-and-measurement-scripts)
   has the coverage and peak-memory recipes it uses.
 - Command, on a Linux host with no other dev stack of the checkout running:
   `RENDER_OUT=<file> RENDER_TRACE_DIR=<dir> util/playwright/offline.sh node util/playwright/measureRenderWork.mjs`

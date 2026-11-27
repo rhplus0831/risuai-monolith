@@ -3,7 +3,7 @@
 What this is: things sessions learned while writing and running `util/playwright/` checks, scratch drivers, and heap
 snapshot analysis between 2026-10-16 and 2026-11-06, collected from the agents' notes on 2026-11-11. Each line was true
 on the date it carries and was not run again for this report. The rules that still bind an editor are in the
-[test harness guide](../../../structure/test-harness.md); a driver's own header holds what that driver needs.
+[test harness guide](../../../structure/playwright-harness.md); a driver's own header holds what that driver needs.
 
 ## Running checks
 

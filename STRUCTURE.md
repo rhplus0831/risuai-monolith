@@ -166,16 +166,17 @@ server.
 
 ### Server, build and repository tools
 
-| Task                                                                                                        | Guide                                                          |
-| ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| Hono routes, auth, static serving, assets, thumbnails, proxy, remote command relay, push and Docker         | [self-host-server](docs/structure/self-host-server.md)         |
-| Server resource store, normalization, chat tables, chat trash and checkpoints                               | [server-resources](docs/structure/server-resources.md)         |
-| Server snapshots, restore, version-2 and upstream backups, module, CharX and Realm imports                  | [server-backups](docs/structure/server-backups.md)             |
-| Generation jobs, prompt assembly, plugin callbacks, completion push holds, transforms, LLM and token routes | [server-generation](docs/structure/server-generation.md)       |
-| Server live-update socket, hello, frame admission, chat entries and publication budget                      | [live-update-feed](docs/structure/live-update-feed.md)         |
-| Build and dev runners, headless host CLI, docs tools, worker/PWA, upstream checks, CI and releases          | [build-test-platforms](docs/structure/build-test-platforms.md) |
-| Test wrapper, slow tests, network guard, Playwright stack and two-client checks                             | [test-harness](docs/structure/test-harness.md)                 |
-| Guide edits, path ownership, fact ledgers, budgets and issue placement                                      | [Doc Maintenance](docs/structure/README.md)                    |
+| Task                                                                                                            | Guide                                                          |
+| --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Hono routes, auth, static serving, assets, thumbnails, proxy, remote command relay, push and Docker             | [self-host-server](docs/structure/self-host-server.md)         |
+| Server resource store, normalization, chat tables, chat trash and checkpoints                                   | [server-resources](docs/structure/server-resources.md)         |
+| Server snapshots, restore, version-2 and upstream backups, module, CharX and Realm imports                      | [server-backups](docs/structure/server-backups.md)             |
+| Generation jobs, prompt assembly, plugin callbacks, completion push holds, transforms, LLM and token routes     | [server-generation](docs/structure/server-generation.md)       |
+| Server live-update socket, hello, frame admission, chat entries and publication budget                          | [live-update-feed](docs/structure/live-update-feed.md)         |
+| Build and dev runners, headless host CLI, docs tools, worker/PWA, upstream checks, CI and releases              | [build-test-platforms](docs/structure/build-test-platforms.md) |
+| Test wrapper and one-sided gate, slow tests, mock factories, network guard                                      | [test-harness](docs/structure/test-harness.md)                 |
+| Playwright spec selection, browser stack and fixtures, two-client checks, browser check and measurement scripts | [playwright-harness](docs/structure/playwright-harness.md)     |
+| Guide edits, path ownership, fact ledgers, budgets and issue placement                                          | [Doc Maintenance](docs/structure/README.md)                    |
 
 For unfinished work, see [active plans](docs/plan/README.md). Completed plans and retrieval commands are in the
 [archive](docs/archived-plan/README.md).
@@ -184,7 +185,7 @@ For unfinished work, see [active plans](docs/plan/README.md). Completed plans an
 
 `pnpm docs:owner <path>...` prints the first matching guide in `docs/structure/ownership.json`. For shared files it also
 names the other guides and their parts. It accepts planned paths. Tests route to the area they exercise, and browser
-harnesses to test-harness. `pnpm check:changed` reports the owners of changed paths.
+harnesses to playwright-harness. `pnpm check:changed` reports the owners of changed paths.
 
 Search-excluded payloads in `.ignore` are `server/assets/token/`, `public/plugin_start.7z`, `src/etc/docs/`, and
 `src/ts/rpack/`. For intentional searches of these paths, follow [AGENTS.md](AGENTS.md).
