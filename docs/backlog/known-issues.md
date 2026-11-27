@@ -31,7 +31,9 @@ Sources the entries name (drop a line when no entry names it any more):
 Guide: [Server generation: jobs, channels, transforms, LLM and token routes](../structure/server-generation.md#known-hazards).
 
 - Every send runs the history's scripts again for every history message: `assemblePrompt` awaits one
-  `scripts.process(..., "editprocess")` per entry, a script worker round trip each, and keeps no result between sends.
+  `scripts.process(..., "editprocess")` per entry and keeps no result between sends. Each call is a script worker round
+  trip when a script of that mode applies and the job's cache has no result for the text (`runScriptTail` in
+  `server/src/prompt/scripts.ts`).
   On a long chat this is most of what a send prepares once its token counts are cached: 772 worker calls, 2.6 of 2.9 s.
   Measured on 2026-11-26 at `9a03c3133` with `util/sendProbe.mjs --tokenizer-caching on` (a preview of a
   384-message, 7.0 MB chat, warm median of four runs).
