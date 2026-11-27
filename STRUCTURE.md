@@ -168,7 +168,8 @@ server.
 | Task                                                                                                        | Guide                                                          |
 | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
 | Hono routes, auth, static serving, assets, thumbnails, proxy, remote command relay, push and Docker         | [self-host-server](docs/structure/self-host-server.md)         |
-| Server resource store, normalization, chat tables, checkpoints, snapshots, backups and file imports         | [server-resources](docs/structure/server-resources.md)         |
+| Server resource store, normalization, chat tables, chat trash and checkpoints                               | [server-resources](docs/structure/server-resources.md)         |
+| Server snapshots, restore, version-2 and upstream backups, module, CharX and Realm imports                  | [server-backups](docs/structure/server-backups.md)             |
 | Generation jobs, prompt assembly, plugin callbacks, completion push holds, transforms, LLM and token routes | [server-generation](docs/structure/server-generation.md)       |
 | Server live-update socket, hello, frame admission, chat entries and publication budget                      | [live-update-feed](docs/structure/live-update-feed.md)         |
 | Build and dev runners, headless host CLI, docs tools, worker/PWA, upstream checks, CI and releases          | [build-test-platforms](docs/structure/build-test-platforms.md) |

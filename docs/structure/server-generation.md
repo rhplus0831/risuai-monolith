@@ -344,7 +344,7 @@ mode); like the request history, in no snapshot or archive.
 
 - [Server resources](server-resources.md): a job's writes go through the store;
   [chat summaries](server-resources.md#chat-summaries), [chat activity](server-resources.md#chat-activity), whole-chat
-  reads with `streaming`, and [maintenance](server-resources.md#maintenance) are defined there.
+  reads with `streaming`, and [maintenance](server-backups.md#maintenance) are defined there.
 - [Self-host server](self-host-server.md): [Routes](self-host-server.md#routes),
   [Rate limits](self-host-server.md#rate-limits), and [Proxying](self-host-server.md#proxying) for the local-network
   route of a streaming request; its abort rule is in [Generation channels](#generation-channels).

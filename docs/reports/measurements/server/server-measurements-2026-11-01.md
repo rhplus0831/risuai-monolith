@@ -20,7 +20,7 @@ last line. Report: TJ04 in the
 ## A restore's install and re-hash
 
 Observed at `228b23f6d`, ext4, Node v24.21.0, written into the guide on 2026-11-01 by `f19f25924`. The conclusion is in
-[server resources](../../../structure/server-resources.md#limitations).
+[server backups](../../../structure/server-backups.md#limitations).
 
 Measured with `byte-budgets-probe.mjs`, case `restore`:
 
@@ -43,7 +43,7 @@ under `after.cases.restore`. Report:
 ## A row far over a worker's heap limit
 
 Observed on Node 24.21, written into the guide on 2026-11-01 by `c4a6775ef`. The conclusion is in
-[server resources](../../../structure/server-resources.md#limitations).
+[server backups](../../../structure/server-backups.md#limitations).
 
 A 32 MiB row under a 16 MiB limit aborted the whole process with exit 134 instead of ending the worker. The store and
 the epoch stayed as they were, and the next start emptied the staging.

@@ -19,7 +19,7 @@
 - Not here:
   - The save adapter → [resource sync](resource-sync.md); resources → [persistence](persistence.md).
   - The archive format, snapshots, and the backup routes →
-    [server resources](server-resources.md#backup-and-import-internals).
+    [server resources](server-backups.md#backup-and-import-internals).
   - Hub URL and card codecs → `characters-modules.md` (`characterCards.ts`).
   - Node `/hub-proxy` → `self-host-server.md`.
   - `localNetwork.ts` → `network-jobs.md`.
@@ -30,7 +30,7 @@ The module headers and export comments hold each module's rules; an entry names 
 and keeps what spans files.
 
 - `src/ts/drive/backuplocal.ts`: the backup buttons over the server's backup routes (the server builds and reads the
-  version-2 archive: [server-resources](server-resources.md)). `SaveLocalBackup`, `SavePartialLocalBackup`
+  version-2 archive: [server-backups](server-backups.md)). `SaveLocalBackup`, `SavePartialLocalBackup`
   (`partialBackupFirstConfirm`, `partialBackupSecondConfirm`), `SaveUpstreamLocalBackup`, `LoadLocalBackup`,
   `readFirstRecordName`, `upstreamBackupFileName`.
   - Internals: `downloadArchive`, `streamToFile` (the `LocalWriter` loop both downloads share), `tryReadManifest`,
@@ -59,8 +59,8 @@ and keeps what spans files.
 - `src/lib/Setting/Pages/Storage/storageController.svelte.ts` restores a server snapshot and reloads (the Storage page's
   snapshots section; `UserSettings.svelte` links there). `take` flushes this tab's pending saves first, takes no
   snapshot when the flush fails, and names discarded and refused work with the file backup's notes. Snapshot retention,
-  validation, and restore ordering are in [server-resources](server-resources.md#snapshots-and-restore); checkpoint
-  tables are in its [Checkpoint tables](server-resources.md#checkpoint-tables).
+  validation, and restore ordering are in [server-resources](server-backups.md#snapshots-and-restore); checkpoint tables
+  are in its [Checkpoint tables](server-resources.md#checkpoint-tables).
 - Realm, the Realm part of `src/ts/characterCards.ts`: `hubURL`, `getRisuHub`, `hubAdditionalHTML`, `hubType`,
   `getRealmInfo`, `showRealmInfoStore`, `downloadRisuHub`, `commitRealmCard`, `getHubResources`; its staged import
   client `src/ts/storage/realmImportClient.ts` (`prepareRealmImport`, `commitRealmImport`, `cancelRealmImport`,
@@ -74,7 +74,7 @@ and keeps what spans files.
   its complete field projection are in [persistence](persistence.md)), the request logs popup (`alertRequestLogs`,
   [diagnostics](diagnostics.md)), and statistics.
 - The `.bin` converters under `server/src/data/upstream/` (their workers and staging are
-  [server-resources](server-resources.md)'s):
+  [server-backups](server-backups.md)'s):
   - import: `server/src/data/upstream/importDatabase.ts` (`convertUpstreamDatabase`),
     `server/src/data/upstream/importCharacters.ts` (`convertCharacters`),
     `server/src/data/upstream/importCollections.ts` (`convertPluginStorage`),
@@ -142,8 +142,8 @@ and keeps what spans files.
   card and answers its text and a token; the tab never fetches Realm or holds the file. The tab asks the card's
   questions (`commitRealmCard`), then commits (the server stores the assets and image) or cancels the stage. The stage
   limits (10 minutes, four waiting) and the routes are `shared/realmImport.ts` and `server/src/routes/importRealm.ts`
-  ([server-resources](server-resources.md)). Legacy JSON is imported in hub mode, its portrait and assets fetched
-  through `/hub-proxy`.
+  ([server-backups](server-backups.md)). Legacy JSON is imported in hub mode, its portrait and assets fetched through
+  `/hub-proxy`.
 - While a stage waits, a `pagehide` sends its cancel as one `keepalive` request with a `risu-auth` token signed ahead
   (best effort; the TTL stays the fallback). A commit refused as busy (409 `Another import is running`) or in
   maintenance (503 `Maintenance in progress`) is retried once after five seconds; any other refusal cancels the stage.
@@ -226,7 +226,7 @@ and keeps what spans files.
 - The archive format (version 2, `manifest.json` first) is defined by the server; the client only streams it and reads
   the manifest.
   - Native archives and snapshots must use the server's current resource schema; the restore validator refuses a
-    mismatch. See [server resources](server-resources.md#backup-and-import-internals).
+    mismatch. See [server resources](server-backups.md#backup-and-import-internals).
   - Archives in the upstream format (upstream RisuAI and older metatron backups with `database.risudat`) are restored
     through the upstream import under the compatibility rule ([persistence](persistence.md#invariants)): a one-way,
     full-replace migration with a report before anything is replaced.
@@ -241,9 +241,9 @@ and keeps what spans files.
   `server/src/data/upstream/importCollections.ts` `convertPluginStorage` into the `pluginStorage` record, v3 values
   under `_pluginStorage`): preserve the upstream forms and precedence documented on `convertPluginStorage`; cold-record
   classification and selection are documented on `server/src/data/upstream/archive.ts` `readColdRecord`/`readColdEntry`.
-  The prepared import commits as a staged full replacement ([server-resources](server-resources.md#upstream-backups)).
+  The prepared import commits as a staged full replacement ([server-resources](server-backups.md#upstream-backups)).
 - A backup restore replaces every resource and installs assets under
-  [the content-name rule](server-resources.md#backup-and-import-internals) (`server/src/routes/backups.ts`
+  [the content-name rule](server-backups.md#backup-and-import-internals) (`server/src/routes/backups.ts`
   `restoreValidated`); the app reloads afterwards because every revision the tab held is void (new epoch).
 - Validation failures, including the server's restore memory limit (`RISU_RESTORE_HEAP_MB`), precede maintenance. They
   leave running jobs alone and take no safety snapshot. The tab shows the route's `error` text.

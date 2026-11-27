@@ -5,8 +5,9 @@
 The Hono/Node process, HTTP middleware, static client, authentication, asset storage and cleanup, thumbnails, proxy, Web
 Push, remote-command relay, TLS, Docker and launch scripts.
 
-- For record, backup and file-import routes, use [server resources](server-resources.md). For generation jobs, their
-  socket and completion holds, use [server generation](server-generation.md). The provider routes belong to
+- For record routes, use [server resources](server-resources.md); for backup and file-import routes,
+  [server backups](server-backups.md). For generation jobs, their socket and completion holds, use
+  [server generation](server-generation.md). The provider routes belong to
   [LLM requests](llm-requests.md#server-request-layer), and history, diagnostic reports and shares to
   [diagnostics](diagnostics.md).
 - The [live-update feed](live-update-feed.md#presence) owns socket presence and addressed notices.
@@ -31,12 +32,12 @@ A module's contract is its doc comments; an entry names its path, role, and iden
 - `RISU_AI_DISCLOSURE`: `1` or `true` (trimmed, any case) turns the client's AI disclosure on (the empty-chat warning,
   the request-info disclaimer, and the model button on rows with generation model metadata); unset or any other value
   leaves it off. `createServerContext` reads it once, so a change needs a restart and a page reload.
-- `RISU_PASSWORD_SHA256`; `RISU_MAX_IMPORT_BYTES` ([backup routes](server-resources.md#backup-routes));
-  `RISU_MAX_UPSTREAM_DB_BYTES` ([upstream backups](server-resources.md#upstream-backups));
-  `RISU_UPSTREAM_IMPORT_HEAP_MB`, `RISU_UPSTREAM_EXPORT_HEAP_MB`, and `RISU_RESTORE_HEAP_MB`
-  ([heap limits](server-resources.md#limitations)); `RISU_SQLITE_SYNCHRONOUS`
-  ([store connection](server-resources.md#store-connection)); and `RISU_REQUEST_HISTORY_MAX_BYTES`,
-  `RISU_DIAGNOSTICS_DIR`, and `RISU_DIAGNOSTICS_MAX_BYTES` ([diagnostics](diagnostics.md)).
+- `RISU_PASSWORD_SHA256`; `RISU_MAX_IMPORT_BYTES` ([backup routes](server-backups.md#backup-routes));
+  `RISU_MAX_UPSTREAM_DB_BYTES` ([upstream backups](server-backups.md#upstream-backups)); `RISU_UPSTREAM_IMPORT_HEAP_MB`,
+  `RISU_UPSTREAM_EXPORT_HEAP_MB`, and `RISU_RESTORE_HEAP_MB` ([heap limits](server-backups.md#limitations));
+  `RISU_SQLITE_SYNCHRONOUS` ([store connection](server-resources.md#store-connection)); and
+  `RISU_REQUEST_HISTORY_MAX_BYTES`, `RISU_DIAGNOSTICS_DIR`, and `RISU_DIAGNOSTICS_MAX_BYTES`
+  ([diagnostics](diagnostics.md)).
 
 ### Services and helpers
 
@@ -167,7 +168,7 @@ admission, wire keys, body caps, and response policy.
    state, routes), `serve()`, `attachWebSocket`, `startBackgroundTasks` (`generationJobs.startGc`, `snapshots.start`,
    `diagnostics.start`, the thumbnail sweep, the [asset mark](#asset-mark)).
 2. SIGINT or SIGTERM: `beginShutdown`, the HTTP drain (`SHUTDOWN_GRACE_MS`), `dispose()`; for a restore or an import see
-   [shutdown during a restore](server-resources.md#shutdown-during-a-restore). `dispose()` ends the tokenizer workers
+   [shutdown during a restore](server-backups.md#shutdown-during-a-restore). `dispose()` ends the tokenizer workers
    after the job, translation and memory drains and before it awaits the snapshot drain, so a queued count rejects (a
    scene read answers its saved record) while admitted writes still finish.
 
@@ -280,8 +281,8 @@ request replaces the key meanwhile.
 - The browser signs requests in `src/ts/storage/serverAuth.ts`, reads and writes through the [asset client](assets.md),
   and reaches the [Realm hub](backup-sync-hub.md#realm-access) through `hubURL`. Proxy requests originate in
   [network jobs](network-jobs.md).
-- [Resource maintenance](server-resources.md#maintenance) also closes storage mutations. Imports and restores share the
-  [content-name verification rule](server-resources.md#backup-and-import-internals) with asset storage.
+- [Resource maintenance](server-backups.md#maintenance) also closes storage mutations. Imports and restores share the
+  [content-name verification rule](server-backups.md#backup-and-import-internals) with asset storage.
 
 ## Invariants
 

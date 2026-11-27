@@ -290,7 +290,7 @@ of the group: no walk reads them.
   routes. [Selection in assemblePrompt](../memory.md#selection-in-assembleprompt)
 
 - The tables follow the [epoch rules](../server-resources.md#epoch-and-response-rules) and the snapshot walk of
-  [server resources](../server-resources.md#snapshots-and-restore); the export's walk of them is
+  [server resources](../server-backups.md#snapshots-and-restore); the export's walk of them is
   [projection](projection.md#the-upstream-export)'s.
 - The memory revision says nothing about the chat's messages. A whole-chat `replace` keeps `chats.seq`, so rows and
   revision survive it; only the memory task's fence stops a writer working from the old messages

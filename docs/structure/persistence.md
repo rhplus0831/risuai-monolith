@@ -9,8 +9,9 @@
   [LLM requests](llm-requests.md)).
 - Not here: [save loop, boot](resource-sync.md), [live updates](live-updates.md),
   [chat module, checkpoints](chat-store.md), [journal, recovery](draft-recovery.md),
-  [server store, routes, archives](server-resources.md), [backup UI, upstream converters](backup-sync-hub.md),
-  [asset client and queues](assets.md#asset-client), [import transports](characters-modules.md#import-transports).
+  [server store, routes](server-resources.md), [snapshots, archives](server-backups.md),
+  [backup UI, upstream converters](backup-sync-hub.md), [asset client and queues](assets.md#asset-client),
+  [import transports](characters-modules.md#import-transports).
 - A `Decision:` plan name resolves through [the archive](../archived-plan/README.md).
 
 ## Files

@@ -33,22 +33,10 @@ Sources the entries name (drop a line when no entry names it any more):
 
 ## Contents
 
-- [Docs](#docs): 2
+- [Docs](#docs): 1
 - [Rendering](#rendering): 1
 
 ## Docs
-
-### The server resources guide is near its size limit
-
-Measured on 2026-11-27 at `6115f4600`: `docs/structure/server-resources.md` is 39,304 bytes (target 36,000, limit
-40,000), and `pnpm check:docs` reports it `near`. The Chat Trash sections (`### Chat Trash`, `### Chat Trash
-retention`, the column bullet under `### Store tables`, the snapshot layout paragraph under `### Install`, and a
-Limitation) and the chat memo validator took it there from 35,539.
-
-**Why it matters:** with 696 bytes left, the next server-side change that adds to this guide has to split it first.
-
-**Suggested handling:** trim or split it in its own commit. Candidates: the long `### Limitations` (about 5.3 KB) and the
-route lists under `## Files`.
 
 ### The plugin sandbox guide is near its size limit
 

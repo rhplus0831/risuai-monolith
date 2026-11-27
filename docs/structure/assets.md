@@ -74,7 +74,7 @@ fallback, `fileSources` in `src/ts/globalApi.svelte.ts` tracks pinned page reads
   [server storage routes](self-host-server.md#storage-routes). Inlay metadata belongs to
   [the chat pipeline](chat-pipeline.md).
 - An archive shares the batch record framing. A codec change also reaches `server/src/data/archive.ts` and the
-  [backup importer and exporter](server-resources.md#archive-export-and-import).
+  [backup importer and exporter](server-backups.md#archive-export-and-import).
 
 ## Invariants
 

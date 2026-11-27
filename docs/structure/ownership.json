@@ -229,8 +229,12 @@
       "guide": "server-generation"
     },
     {
-      "match": "server/src/tests/{backups,chatCheckpoint*,chatPatch,chats,chatSourceGeneration,chatStore,chatSummaries,importCharx,importModule,importRealm,kinds,messageSearch,normalizationPass,normalizeCharacters,normalizeModules,normalizeSections,recordPatchText,resource*,restoreWorker,snapshots,sqliteSynchronous}.test.ts",
+      "match": "server/src/tests/{chatCheckpoint*,chatPatch,chats,chatSourceGeneration,chatStore,chatSummaries,kinds,messageSearch,normalizationPass,normalizeCharacters,normalizeModules,normalizeSections,recordPatchText,resource*,sqliteSynchronous}.test.ts",
       "guide": "server-resources"
+    },
+    {
+      "match": "server/src/tests/{backups,importCharx,importModule,importRealm,restoreWorker,snapshots}.test.ts",
+      "guide": "server-backups"
     },
     {
       "match": "server/src/tests/{memoryStore,normalizeCollections,restoreStage,structuredMemoryRoutes}.test.ts",
@@ -494,7 +498,7 @@
     { "match": "src/ts/storage/realmImportClient.ts", "guide": "backup-sync-hub" },
     { "match": "src/lib/UI/Realm/**", "guide": "backup-sync-hub" },
     { "match": "src/lib/Setting/Pages/Advanced/SettingsExportButtons.svelte", "guide": "backup-sync-hub" },
-    { "match": "server/src/data/upstream/{export,import}{Runner,Stage,Worker}.ts", "guide": "server-resources" },
+    { "match": "server/src/data/upstream/{export,import}{Runner,Stage,Worker}.ts", "guide": "server-backups" },
     { "match": "server/src/data/upstream/**", "guide": "backup-sync-hub" },
     { "match": "shared/{upstreamBackup,upstreamExportReport}.ts", "guide": "backup-sync-hub" },
     { "match": "src/lib/Others/HandoffStatus.svelte", "guide": "network-jobs" },
@@ -536,19 +540,21 @@
     { "match": "shared/greetings.ts", "guide": "ui-theming" },
     { "match": "src/etc/bg.jpg", "guide": "ui-theming" },
     {
-      "match": "server/src/data/{chats,kinds,snapshots,archive,checkpointStore,checkpointService}.ts",
+      "match": "server/src/data/{chats,kinds,checkpointStore,checkpointService}.ts",
       "guide": "server-resources"
     },
     { "match": "server/src/data/{databaseProjection,recordPatchText,chatTrashPurge}.ts", "guide": "server-resources" },
-    { "match": "server/src/data/{exportScrub,normalize,restore}/**", "guide": "server-resources" },
-    { "match": "server/src/http/{spool,fileImport,contentAsset,recordStream}.ts", "guide": "server-resources" },
+    { "match": "server/src/data/normalize/**", "guide": "server-resources" },
+    { "match": "server/src/data/{snapshots,archive}.ts", "guide": "server-backups" },
+    { "match": "server/src/data/{exportScrub,restore}/**", "guide": "server-backups" },
+    { "match": "server/src/http/{spool,fileImport,contentAsset,recordStream}.ts", "guide": "server-backups" },
     {
       "match": "server/src/routes/{resources,resourceBoot,llmSecrets,messageSearch,chatCheckpoints,chatTrash}.ts",
       "guide": "server-resources"
     },
     {
       "match": "server/src/routes/{backups,backupsUpstream,backupsUpstreamExport,importModule,importCharx,importPng,importRealm}.ts",
-      "guide": "server-resources"
+      "guide": "server-backups"
     },
     { "match": "server/src/data/changeFeed.ts", "guide": "live-update-feed" },
     { "match": "server/src/routes/events.ts", "guide": "live-update-feed" },
@@ -583,7 +589,7 @@
     { "match": "shared/remoteCommands.ts", "guide": "self-host-server" },
     { "match": "shared/hotkeys.ts", "guide": "app-shell" },
     { "match": "shared/{openai,presetTemplates}.ts", "guide": "chat-pipeline" },
-    { "match": "shared/realmImport.ts", "guide": "server-resources" },
+    { "match": "shared/realmImport.ts", "guide": "server-backups" },
     { "match": "shared/transform.ts", "guide": "server-generation" },
     { "match": "src/ts/storage/**", "guide": "persistence" },
     { "match": "src/ts/process/**", "guide": "chat-pipeline" },
