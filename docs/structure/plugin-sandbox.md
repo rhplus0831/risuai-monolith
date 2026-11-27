@@ -8,6 +8,8 @@
   [hook entry points](#hook-entry-points) identify which process invokes each callback.
 - For a plugin's per-chat sandboxes, job hook bindings and instance-local storage keys, see
   [plugin chat instances](plugin-chat-instances.md).
+- For what the host API's database, character and chat getters and setters read and write, see
+  [plugin data access](plugin-data-access.md).
 - For the host's remote command or completion Web Push, see [remote sends](network-jobs.md#remote-send) and
   [completion holds](server-generation.md#completion-holds). For unattended Chrome, see
   [headless host](build-test-platforms.md#headless-host).
@@ -57,19 +59,6 @@ entrypoints.
   [Sandbox host](#sandbox-host)), `onStorageDiscarded`, `parseRisuChat`, `runLLMModel`, `loadV3Plugins`,
   `unloadV3Plugin`, `pluginWorkIdle`, `onPluginWorkChange`, `pluginBusy`, `onPluginActivity`,
   `customV3ProviderMetaStore`.
-- Database setters: `setPluginDatabase`, `setPluginDatabaseLite`, `applyPluginDatabaseWithChats`, `applyPluginKey`,
-  `pluginKeyOrder`, `warnRefused` (`[Plugin] Refused ...`). Model roots go to `writeModelRoot`
-  ([compatibility model-root write rules](llm-requests.md#compatibility-model-root-writes)); a refusal warns
-  `[Settings] Refused ...`. Preset fields go to the hook's ids, else `settingsWriteScope` taken at call start; a target
-  gone by the apply refuses the whole call.
-- Plugin v3 uses the [active chat view](chat-store.md#chat-trash) for pages and totals (`getChats`), indexes
-  (`getChatFromIndex` and hooks), full and summary `getDatabase`, character copies, and job callbacks.
-  `chatMembershipVersion` refreshes a page if membership changes across an await, and detached reads check the mark
-  before returning or caching a chat.
-- Full chat reads by plugins include stored `memos`. `risuai.d.ts` documents the field as read-only.
-- `src/ts/storage/snapshots.svelte.ts`: `pluginCharacterList` skips groups for indexes, hook contexts and DB reads.
-  `chatOutput` uses that order and skips archived owners and speakers. By-id reads like `getChats` treat groups as
-  missing. `pluginCharacterOrder` filters known group ids on read and write.
 
 ## Flows
 
@@ -244,9 +233,6 @@ instance's ambient context.
 - Main-document DOM access uses `getRootDocument`, which requires the `mainDom` permission and returns the Safe
   wrappers.
 - Any new v3 UI or hook must call `addPluginUnloadCallback` and sanitize external HTML and URLs.
-- A plugin or MCP write goes through a mutation module (`characterStore.svelte.ts`, `collectionStore.svelte.ts`,
-  `pluginStorageStore.svelte.ts`, the chat module); a new host setter or tool never writes a record or a chat directly.
-  A refused value warns (plugins) or answers an error (MCP) and changes nothing.
 - `setDatabase`, `setDatabaseLite`, `setChar`, `setCharacter`, `setCharacterToIndex` and `setChatToIndex` need the
   `dbWrite` grant (asked `periodically`; a `db` grant does not count), checked after `refuseTransformWrite` and before
   validation, chat loading or the install prompt. The context, settings write scope, target ids, their owner tokens and
@@ -271,14 +257,6 @@ instance's ambient context.
 - Plugin key listeners (`keydown`/`keyup`/`keypress`, on any element or the document, capture phase included) receive
   nothing from the terminal notice's opening until reload, its acknowledgement key release included
   (`terminalNoticeShown`): the notice stops only bubbling.
-- A plugin character applied over the same `chaId` (`applyPluginCharacter`) keeps the stored `supaMemoryOnCount`
-  whatever its copy says, and bumps it when it turns `supaMemory` on (`memory.md`).
-- Index writes recheck the captured chat's active status. `reconcileCharacterChats` skips trashed members, keeps them
-  and omitted chats in their slots, and resolves `chatPage` against the supplied list. New ids create active chats. The
-  plugin chat APIs cannot delete chats.
-- Index setters capture and revalidate the visible `chaId`. `applyPluginCharacters` preserves archived groups. A group
-  payload or id refuses only the `characters` key of either database setter. Single-character setters refuse group
-  targets and payloads.
 - The v3 `sendChat` captures the hook's chat, else the selection at API entry, and its owner before consent; it pins
   through loading and dispatch and refuses an archived, deleted or replaced target. It returns whether the send ran,
   refusing ("A chat is already in progress") before appending, checked again after loading:
@@ -289,11 +267,6 @@ instance's ambient context.
 - After those checks, orphaned lore overrides refuse before appending, with an alert and false.
 - With no job channel callback running, idle chat B can send while A sends here; shared flush
   (`GenerationBlockedError`), binding, and server refusals still apply.
-- A plugin changes the installed plugin list only through `setDatabase({ plugins })`, which asks the user to confirm
-  each new or changed plugin. `setDatabaseLite` drops `plugins` before it applies anything; the call's other keys still
-  apply.
-- `updateModule` validates a detached patched copy, then applies the patch to the live module in place, so a plugin's or
-  editor's retained module reference stays current.
 
 ## Recipes
 
@@ -332,9 +305,6 @@ instance's ambient context.
 - `pluginWorkIdle.test.ts`: a controllable sandbox idle flag, the job channel real; it also covers `pluginBusy` and
   `onPluginActivity`.
 - `pluginQuiet.test.ts`: `waitForPluginsQuiet` under fake timers. `shared/plugins.test.ts`: `pluginCompletionQuietMs`.
-- `storeBackedServer.ts`: the real save adapter over the real server store, for writes and detached reads.
-- `getDatabaseDetached.test.ts`: database reads, cache reuse, setter load skipping, and scoped reads (summaries,
-  `getChats`) over `StoreBackedServer`.
 - `permissionStore.test.ts`: grants over `FakeResourceServer`.
 - Browser checks, not in the gate ([test-harness](test-harness.md)): `util/playwright/checkJobProtocol.mjs` (a real v3
   plugin provider answers job callbacks from the sandbox) and `checkJobHandoff.mjs` (hooks move between two tabs). Its
@@ -348,11 +318,6 @@ instance's ambient context.
 ### Limitations
 
 - Chat instances have [their own limitations](plugin-chat-instances.md#limitations).
-- A character index saved before archiving groups can now name a different character. Re-resolve it by `chaId`.
-  Decision: owner, 2026-11-23 ([archived groups](characters-modules.md#archived-groups)).
-- A plugin that writes back an earlier chat list can recreate a permanently deleted or purged chat as active. A chat
-  still in the trash stays there. Decision: owner, 2026-11-22 (tracking every id a plugin read costs extra bookkeeping
-  for a rare write).
 - The completion wait estimates quiet from in-flight plugin work, so a plugin waiting on its own timer can read as
   quiet. Busy work in another chat by an opted-in plugin delays the notification until it goes quiet or the time limit
   passes. See the [decision in the archive](../archived-plan/README.md) at `41d8239df`.
@@ -374,12 +339,6 @@ instance's ambient context.
 - A plugin's ambient context carries its hook callback, but body interceptors have no context, a provider's context ends
   when it returns its stream, and tab `internal:aiaccess` captures chat context without `channelCall`; requests from
   those paths are not ended with the callback. Decision: Per-Chat Send D8, archive.
-- A plugin setter's non-null section value is not normalized on the writing tab: the server normalizes its copy, but the
-  batch answer carries revisions only, so the tab keeps the value until reread or a live update. Decision: accepted
-  mirror-normalization limit in [persistence](persistence.md#known-hazards).
-- A plugin call that adds a character and also passes `characterOrder` without the new id: the order is written after
-  the add and overwrites the add's repair, so the id is missing from the order until the next `checkCharOrder`.
-  Decision: [`pluginKeyOrder`](../../src/ts/plugins/apiV3/v3.svelte.ts).
 - An owned `setItem` that reaches the server between a plugin's removal (with its data deleted) and another tab's
   receipt of the plugin list change can still restore a key; delete it again from the plugin data page. A removed
   plugin's `onUnload` writes are refused in the removing tab too, so with "Also delete its stored data" unchecked its
@@ -406,39 +365,5 @@ instance's ambient context.
   omitted without dropping the other records in the batch.
 - `PluginSettings.svelte` uses one `alertConfirmWithCheckbox` for removal; "Also delete its stored data" controls
   `deleteOwnedPluginStorage`, which runs after `loadPlugins`, so removing a plugin alone retains its stored data.
-- Full character reads use `withChatsCopy`; records hold no chats. Outside hooks, `getDatabase` and `getChats` use
-  `withDetachedDatabaseChats`: flush, then shared unloaded reads or `src/ts/plugins/apiV3/detachedChatCache.ts`, never
-  installed; held chats stay pinned until the synchronous copy. A fully held current page skips the flush. Unsafe copies
-  and failed flushes or reads fall back to loading. Restore halts reject these outside-hook reads, fully held pages
-  included.
-- Full-chat reads inside hooks use `withChatsLoaded`, loading whole characters. Outside-hook page fallbacks use
-  `withHeldChatPage` (JSDoc); more than 32 missing members use the whole-character loader.
-- The server projects a detached read by each chat's saved memory algorithm (its stored mode, else the saved global
-  selection), so every unloaded copy carries its chat's classification. A chat whose classification moves before the
-  final assembly discards only its own copy, a change of the global fallback discards them all, and either reads once
-  more after flushing; a second change loads. A body whose mode disagrees with its list entry loads that chat alone.
-- `getDatabase(keys, { chats: "summaries" })` reads, flushes, pins, and loads no chat (`chatSummaryList` in
-  `src/ts/storage/chatStore.svelte.ts`); every plugin character setter strips `chatSummaries`.
-- `getChatFromIndex`, `setChatToIndex`, `parseRisuChat`, and `sendChat` capture their chat by id first and await
-  `ensureChatLoaded`; the two index accessors take only a nonnegative integer index and read one member
-  (`chatMemberPage`). Other character setters capture targets, pin and load, then apply synchronously.
-- `setDatabase` and `setDatabaseLite` capture exact chat round trips at entry and preserve them across consent and
-  installation prompts; omitted chats also skip loading and reconciliation. Other supplied chats follow
-  `applyPluginDatabaseWithChats`'s match recheck or load before applying.
-- Plugins hand back whole objects, but [chats are saved as changes](chat-store.md#whole-chat-writers).
-  `applyPluginCharacter`/`applyPluginCharacters` JSDoc holds reconciliation rules (`reconcileCharacterChats`,
-  `applyChatResult`); a chat left out is deleted, never the last one. New characters append in one batch after the
-  updates (`addPreparedCharacters`). New setters use these functions, never assign `chats` or `chatPage`.
-- A plugin's write never changes a [chat's binding](persistence.md#chat-binding) or its `memos`: the setters pass
-  `pluginPreservedChatKeys` so the four binding fields and `memos` stay as held, and a chat a plugin creates starts
-  unbound and without memos.
-- The chat and character getters retain the read as a baseline (16 chats per instance, least recently read evicted,
-  cleared on unload) and the setters consume it once, so a change another writer made after the read survives; a write
-  without a retained read diffs against the chat at the call. A setter captures the baseline at entry, before the
-  `dbWrite` prompt, so a read made during the prompt cannot replace it.
-- When a whole-chat diff would change or remove a message being generated (`assertUnlocked`), that chat's update is
-  skipped with a warning; a reorder of unchanged messages while it generates drops only the order change.
-- Generating-character and duplicate-id refusals: `applyPluginCharacter`/`applyPluginCharacters`; `removeChar` also
-  refuses permanent deletion during generation.
 - A custom `tokenizerFunc` is never called: tab token counts run on the server, which uses `cl100k_base` for a
   provider's `custom` tokenizer ([tokenizer limitations](tokenizers.md#limitations)).

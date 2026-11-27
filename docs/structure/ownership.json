@@ -91,8 +91,18 @@
       "part": "chat instances"
     },
     {
+      "match": "src/ts/plugins/apiV3/v3.svelte.ts",
+      "guide": "plugin-data-access",
+      "shared": true,
+      "part": "database, character and chat getters and setters"
+    },
+    {
       "match": "src/ts/plugins/{jobChatInstances.ts,apiV3/chatInstances.test.ts}",
       "guide": "plugin-chat-instances"
+    },
+    {
+      "match": "src/ts/plugins/apiV3/{detachedChatCache.ts,getDatabaseDetached.test.ts,hostApiChats.test.ts,v3RecordWrites.test.ts,v3SavedWrites.test.ts,v3SetDatabase.test.ts,v3SetPersonas.test.ts}",
+      "guide": "plugin-data-access"
     },
     {
       "match": "server/src/data/upstream/exportDatabase.ts",

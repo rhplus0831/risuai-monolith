@@ -33,23 +33,7 @@ Sources the entries name (drop a line when no entry names it any more):
 
 ## Contents
 
-- [Docs](#docs): 1
 - [Rendering](#rendering): 1
-
-## Docs
-
-### The plugin sandbox guide is near its size limit
-
-Measured on 2026-11-27 at `6115f4600`: `docs/structure/plugin-sandbox.md` is 37,117 bytes (target 36,000, limit
-40,000), and `pnpm check:docs` reports it `near`. The chat instance pointers (Files, State, the idle predicate and a
-Limitations link) and the read-only chat memos took it there from 35,938; the chat instance facts themselves live in
-`docs/structure/plugin-chat-instances.md`.
-
-**Why it matters:** the next plugin fact added to this guide moves it toward the hard limit, which then forces a split
-commit first.
-
-**Suggested handling:** trim or split it in its own commit. Candidates: the long Limitations and Gotchas lists, or the
-host API and database setter facts.
 
 ## Rendering
 

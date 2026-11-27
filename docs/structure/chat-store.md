@@ -177,7 +177,7 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 - `installChatTrashState` takes the mark from summaries, whole reads, [sync updates](resource-sync.md#chat-trash-sync),
   and trash route answers. It ignores older deliveries and requests readback for a newer bare revision when needed.
   `readChatsDetached` and `readChatRefsDetached` carry the mark beside the data so chat and dataset exports can omit
-  trash and plugin reads can apply their [active-chat contract](plugin-sandbox.md#host-api).
+  trash and plugin reads can apply their [active-chat contract](plugin-data-access.md#files).
 
 ### Whole-chat writers
 

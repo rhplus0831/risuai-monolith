@@ -137,8 +137,8 @@ Identifiers the flows below name are not repeated here.
   memory and lore-draft fences read the feed locks.
 - [Draft recovery](draft-recovery.md#journal-writes): the restore journal `haltForRestore` waits for. The terminal
   notice it shows is [global-api](global-api.md)'s.
-- [Plugin sandbox](plugin-sandbox.md#gotchas): detached chat-cache reuse depends on `eventFeed.ts` `liveFeedCurrent`;
-  preserve its module-header contract when changing reconciliation, liveness or resume
+- [Plugin data access](plugin-data-access.md#gotchas): detached chat-cache reuse depends on `eventFeed.ts`
+  `liveFeedCurrent`; preserve its module-header contract when changing reconciliation, liveness or resume
   (`src/ts/plugins/apiV3/detachedChatCache.ts` `bodyCurrent`).
 
 ## Invariants

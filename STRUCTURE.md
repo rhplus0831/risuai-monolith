@@ -147,6 +147,7 @@ server.
 | globalApi facade, file writers, chat fold, utilities, alerts, toasts and Iris                 | [global-api](docs/structure/global-api.md)                       |
 | Regex, trigger v2, Lua editors, script engines and server command effects                     | [scripts-triggers](docs/structure/scripts-triggers.md)           |
 | Plugin v3 sandbox, host API, hooks, providers, storage, permissions and reload                | [plugin-sandbox](docs/structure/plugin-sandbox.md)               |
+| Plugin database, character and chat getters and setters, detached chat reads                  | [plugin-data-access](docs/structure/plugin-data-access.md)       |
 | Plugin chat instances: per-chat sandboxes, job hook bindings, instance-local storage keys     | [plugin-chat-instances](docs/structure/plugin-chat-instances.md) |
 | MCP client registry, internal and remote clients, RisuAccess and tool dispatch                | [mcp](docs/structure/mcp.md)                                     |
 | Backups, upstream import/export, Realm hub, creator blocking and settings reports             | [backup-sync-hub](docs/structure/backup-sync-hub.md)             |
