@@ -143,6 +143,25 @@ function harness(vector: (text: string) => number[] = () => [1, 0]) {
     return { host, calls, control };
 }
 
+it("places events by valid sources and ignores non-object sources when deciding retrieval eligibility", async () => {
+    const old = event("recorded", ["old"]);
+    const recent = event("current", ["reply"]);
+    for (const recorded of [old, recent]) {
+        recorded.sources = [null, "legacy", [], ...recorded.sources] as unknown as MemoryEvent["sources"];
+    }
+    const events = [old, recent];
+    const before = structuredClone(events);
+
+    const prepared = await prepareRetrieval(input({ events }));
+
+    expect(prepared.placed.map(({ event, place }) => [event.id, place])).toEqual([
+        ["recorded", 0],
+        ["current", 2],
+    ]);
+    expect(prepared.eligible.map(({ event }) => event.id)).toEqual(["recorded"]);
+    expect(events).toEqual(before);
+});
+
 describe("retrieved story dates", () => {
     it("recomputes the newest valid placed date, including raw records, stored ties and greetings", async () => {
         const { host } = harness();
@@ -561,6 +580,25 @@ describe("selectMemory evidence from trimmed history", () => {
             ...fields,
         };
     }
+
+    it.each([
+        { kind: "an active event with a valid anchor", status: "active", anchored: true, covers: true },
+        { kind: "an event with an unanchored source", status: "active", anchored: false, covers: false },
+        { kind: "a retracted event", status: "retracted", anchored: true, covers: false },
+    ] as const)("selects memory with a null source in $kind", async ({ status, anchored, covers }) => {
+        const old: Message = { chatId: "old", role: "char", data: "The gate is open." };
+        const source = anchored ? { messageId: "old", index: 0, hash: messageSourceHash(old) } : { messageId: "old" };
+        const sources = [null, source];
+        const stored = event("saved", [], { status, sources: sources as unknown as MemoryEvent["sources"] });
+        const request = selectionInput([old, ...tail]);
+
+        const result = await selectMemory(request, { ...records, events: [stored] });
+
+        expect(result.type).toBe("selected");
+        if (result.type !== "selected") throw new Error(JSON.stringify(result));
+        expect(result.chats.some(({ memo }) => memo === old.chatId)).toBe(!covers);
+        expect(stored.sources).toEqual([null, source]);
+    });
 
     it("subtracts a covered greeting from the send token count without counting it as a trim gap", async () => {
         const greeting = { fmIndex: -1, hash: "recorded greeting" };

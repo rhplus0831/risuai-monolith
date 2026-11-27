@@ -1,4 +1,5 @@
 import { truncateCheckpointText as clampText } from "../../../../../shared/chatCheckpoints.ts";
+import { isPlainObject } from "../../../../../shared/valueKinds.ts";
 import {
     type CharacterSectionSlot,
     MEMORY_STALE_REASONS,
@@ -692,7 +693,9 @@ function knownFacts(
     for (const event of events.filter(memoryEventCovers)) {
         const place = Math.max(
             storedMemoryGreeting(event.greeting) ? greetingIndex : -1,
-            ...event.sources.map(({ messageId }) => positions.get(messageId) ?? -1),
+            ...event.sources.flatMap((source) =>
+                isPlainObject(source) ? (positions.get(source.messageId) ?? -1) : [],
+            ),
         );
         for (const item of event.knowledge) {
             const text = flattened(item.fact);
@@ -1017,7 +1020,9 @@ export async function prepareRetrieval(input: RetrievalInput) {
     };
     const placed: PlacedEvent[] = [];
     for (const event of events) {
-        const sources = event.sources.flatMap(({ messageId }) => positions.get(messageId) ?? []);
+        const sources = event.sources.flatMap((source) =>
+            isPlainObject(source) ? (positions.get(source.messageId) ?? []) : [],
+        );
         if (greetingIndex >= 0 && storedMemoryGreeting(event.greeting)) sources.push(greetingIndex);
         sources.sort((a, b) => b - a);
         if (event.status === "retracted") {
@@ -1062,7 +1067,7 @@ export async function prepareRetrieval(input: RetrievalInput) {
         .map((entry) => ({ ...entry, text: clampText(entry.text.trim(), RETRIEVAL_LIMITS.queryChars) }));
     const eligible = placed.filter(
         ({ event, sources }) =>
-            event.sources.some(({ messageId }) => !positions.has(messageId)) ||
+            event.sources.some((source) => isPlainObject(source) && !positions.has(source.messageId)) ||
             sources.some((index) => index < window.start || !hasText(entries[index])),
     );
     const scene = pages.find(({ type }) => type === "scene");

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, onTestFinished } from "vitest";
 import type { Message } from "../../../../../shared/database.ts";
-import type { MemoryThread } from "../../../../../shared/structuredMemory.ts";
+import type { MemoryEvent, MemoryThread } from "../../../../../shared/structuredMemory.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../../../data/kinds.ts";
 import { messageSourceHash } from "../../../data/memoryStore.ts";
 import { createResourceStore } from "../../../data/resourceStore.ts";
@@ -80,6 +80,55 @@ describe("analysis admission", () => {
         expect(admitted.event.id).toBe("stored");
         expect(admitted.event.sources).toEqual(sources);
         expect(admitted.event.storyTime).toStrictEqual({ text: "The first morning", date: expected });
+    });
+
+    it("consolidates a repeated event and preserves every stored source", () => {
+        const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+        const store = createResourceStore({ file: ":memory:", kinds });
+        onTestFinished(() => store.close());
+        const messages: Message[] = [
+            { chatId: "first", role: "char", data: "Cara promises to return." },
+            { chatId: "repeat", role: "char", data: "Cara promises to return." },
+        ];
+        store.put(kinds.get("characters")!, "c", { chaId: "c" }, null);
+        store.applyChanges({
+            chats: [
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: null,
+                    ops: [{ op: "create", chat: { name: "K", note: "", localLore: [], message: messages } }],
+                },
+            ],
+        });
+        const [first, repeat] = messages.map((message, index) => ({
+            messageId: message.chatId!,
+            index,
+            hash: messageSourceHash(message),
+        }));
+        const stored = memoryRecords(["saved"], "Cara promises to return.").events[0];
+        stored.sources = [null, first] as unknown as MemoryEvent["sources"];
+        writeMemory(store, "c", "k", { events: [stored] });
+        const lastEvent = store.memory.readRecord("c", "k", "events", stored.id)!.data;
+        const parsed = parseAnalysis(JSON.stringify(draft({ title: stored.title, summary: stored.summary })));
+        if (!parsed.ok) throw new Error(parsed.error);
+
+        const admitted = admitAnalysis({
+            draft: parsed.analysis.event,
+            warnings: [],
+            window: { messages: [messages[1]], sources: [repeat] },
+            messages,
+            runId: "repeat-run",
+            pages: new Set(),
+            threads: new Map(),
+            lastEvent,
+            newId: () => "new-event",
+        });
+        expect(admitted.repeated).toBe(true);
+        expect(admitted.event.id).toBe(stored.id);
+        writeMemory(store, "c", "k", { events: [admitted.event] });
+
+        expect(store.memory.readRecord("c", "k", "events", stored.id)!.data.sources).toEqual([null, first, repeat]);
     });
 
     it("rejects user-only quotes as quoteNotFound under omission and keeps the full source coverage", () => {

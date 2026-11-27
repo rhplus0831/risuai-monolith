@@ -562,6 +562,18 @@ it.each([
     expect(stored).toEqual(original);
 });
 
+it("orders timeline events by valid sources and exports the original source list", () => {
+    const sources = [null, anchored(1)];
+    const first = event("first", sources as unknown as MemorySource[]);
+    const last = event("last", [anchored(3)]);
+
+    const timeline = renderMemoryTimeline([last, first], "r");
+
+    expect(timeline.match(/^## .+$/gm)).toEqual(["## Event first", "## Event last"]);
+    expect(timeline).toContain(`sources: ${JSON.stringify([null, anchored(1)])}`);
+    expect(first.sources).toEqual([null, anchored(1)]);
+});
+
 it("orders events by their smallest anchored source index, preserving arrival ties and placing unanchored events last", () => {
     const events = [
         event("no-sources"),

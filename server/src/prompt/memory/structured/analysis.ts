@@ -515,6 +515,7 @@ function repeatsEvent(
     }
     const stored = new Map(messages.map((message) => [message.chatId, message]));
     return last.sources.every((source) => {
+        if (!isPlainObject(source)) return true;
         if (source.hash === null) {
             return true;
         }

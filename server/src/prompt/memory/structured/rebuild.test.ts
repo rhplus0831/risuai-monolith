@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { createResourceStore } from "../../../data/resourceStore.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../../../data/kinds.ts";
 import { createHypaV3Preset } from "../../../../../shared/hypaV3Presets.ts";
@@ -13,7 +13,7 @@ import {
     type MemoryPage,
 } from "../../../../../shared/structuredMemory.ts";
 import { greetingSourceHash, messageSourceHash } from "../../../data/memoryStore.ts";
-import { memoryRecords } from "../../../tests/memoryFixtures.ts";
+import { memoryRecords, writeMemory } from "../../../tests/memoryFixtures.ts";
 import { applyPageTool } from "./pages.ts";
 import { backfillFolds, memoryWorkCost, rebuildChanges, rebuildPlan, rebuildSeed, rebuildWindow } from "./rebuild.ts";
 import { writerGreeting } from "./window.ts";
@@ -64,6 +64,39 @@ it("folds three turns into the newest active adopted event in chat order without
     expect(reconcileMemoryEvents([expected], messages, messageSourceHash)).toEqual([expected]);
     expect(backfillFolds({ ...args, live: [expected, stale, older] })).toEqual([]);
     expect(args).toEqual(before);
+});
+
+it("folds a user anchor into an event while preserving a null source and the original anchor", () => {
+    const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+    const store = createResourceStore({ file: ":memory:", kinds });
+    onTestFinished(() => store.close());
+    const turn = messages.slice(0, 2);
+    store.put(kinds.get("characters")!, "c", { chaId: "c" }, null);
+    store.applyChanges({
+        chats: [
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: null,
+                ops: [{ op: "create", chat: { id: "k", message: turn } }],
+            },
+        ],
+    });
+    const reply = anchor(turn[1], 9);
+    const recorded = event("adopted", [], { sources: [null, reply] as unknown as MemoryEvent["sources"] });
+    writeMemory(store, "c", "k", { events: [recorded] });
+    const stored = store.memory.readRecord("c", "k", "events", recorded.id)!.data;
+
+    const folded = backfillFolds({ messages: turn, live: [stored], staged: [], screening: NO_SCREENING });
+
+    expect(folded).toHaveLength(1);
+    expect(stored.sources).toEqual([null, reply]);
+    writeMemory(store, "c", "k", { events: folded });
+    expect(store.memory.readRecord("c", "k", "events", recorded.id)!.data.sources).toEqual([
+        null,
+        anchor(turn[0], 0),
+        reply,
+    ]);
 });
 
 it("leaves users uncited when their reply has only retracted, stored stale, or newly stale events", () => {

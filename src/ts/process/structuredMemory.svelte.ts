@@ -1890,7 +1890,9 @@ function packageHeader(revision: string): string[] {
 function firstSourceIndex(event: MemoryEvent): number {
     if (storedMemoryGreeting(event.greeting)) return -1;
     let first = Infinity;
-    for (const { index } of event.sources) {
+    for (const source of event.sources) {
+        if (!isPlainObject(source)) continue;
+        const { index } = source;
         if (index !== null && index < first) {
             first = index;
         }

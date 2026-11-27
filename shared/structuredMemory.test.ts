@@ -63,6 +63,16 @@ function item(
 }
 
 describe("projectHypaV3Data", () => {
+    it("projects message memos from object sources and preserves the event", () => {
+        const source = { messageId: "message-2", hash: "hash-2", index: 2 };
+        const sources = [null, "legacy", [], source];
+        const recorded = event("recorded", { sources: sources as unknown as MemoryEvent["sources"] });
+        const before = structuredClone(recorded);
+
+        expect(projectHypaV3Data([recorded]).summaries.map(({ chatMemos }) => chatMemos)).toEqual([["message-2"]]);
+        expect(recorded).toEqual(before);
+    });
+
     it("puts the greeting's null memo before a greeting citation's message memos", () => {
         const early = event("early", { sources: [{ messageId: "m0", hash: "h0", index: 0 }] });
         const greeting = event("greeting", {

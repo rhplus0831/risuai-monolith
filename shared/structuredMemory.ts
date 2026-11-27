@@ -1686,7 +1686,7 @@ export function projectHypaV3Data(
             text: event.summary,
             chatMemos: [
                 ...(storedMemoryGreeting(event.greeting) ? [null] : []),
-                ...event.sources.map((source) => source.messageId),
+                ...event.sources.flatMap((source) => (isPlainObject(source) ? [source.messageId] : [])),
             ],
             isImportant:
                 event.pinned === true ||
@@ -1907,7 +1907,7 @@ export function coveredMessages(events: readonly MemoryEvent[]): MemoryCoverage 
         if (memoryEventHasReadableFields(event) && memoryEventCovers(event)) {
             greeting ||= storedMemoryGreeting(event.greeting) !== null;
             for (const source of event.sources) {
-                covered.add(source.messageId);
+                if (isPlainObject(source)) covered.add(source.messageId);
             }
         }
     }

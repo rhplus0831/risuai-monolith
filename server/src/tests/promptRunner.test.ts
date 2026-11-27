@@ -31,6 +31,7 @@ import { storedTranslation } from "../../../shared/translation/messageTranslatio
 import { parseContextReport } from "../../../shared/contextReport.ts";
 import { AIACCESS_TOOLS } from "../../../shared/mcp/aiaccess.ts";
 import { LLMFormat } from "../../../shared/llm.ts";
+import type { MemoryEvent } from "../../../shared/structuredMemory.ts";
 import { DICE_TOOLS } from "../mcp/dice.ts";
 import * as jobTools from "../mcp/jobTools.ts";
 import { createTokenizers } from "../prompt/tokenizers/index.ts";
@@ -43,6 +44,7 @@ import type { requestDataResponse } from "../llm/request.ts";
 import { loadJobScope, scopeHistoryChat } from "../jobs/jobScope.ts";
 import { createJobRunState, createRunSetup } from "../jobs/runSetup.ts";
 import * as localModels from "../prompt/transformers.ts";
+import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 import { allowListenerOrigin, createSigner, createTestServer, json, sleep, waitFor } from "./testSupport.ts";
 import { UNHURRIED_CBS, UNHURRIED_SCRIPT_WORKERS } from "./unhurriedLimits.ts";
 
@@ -762,6 +764,34 @@ it.each([
     const reply = runnerStore.readRefs([], { chats: [{ characterId: chaId, id: "k" }] }).chats[0].data!.message.at(-1)!;
     expect(reply).toMatchObject({ chatId: id, role, data: "Before. More." });
     expect(parseContextReport(reply.generationInfo?.context)).toMatchObject({ maxContext: 4000, maxResponse: 100 });
+});
+
+it("previews a prompt with a null stored memory source and preserves the event", async () => {
+    const chaId = await seedCharacter(
+        {
+            name: "Ann",
+            extra: { firstMessage: "" },
+            chat: { memoryEnabled: true, memoryMode: "structuredMemory" },
+            messages: [
+                { role: "char", chatId: "opening", data: "The gate is open." },
+                { role: "user", chatId: "question", data: "Continue." },
+                { role: "char", chatId: "reply", data: "We enter." },
+            ],
+        },
+        inProcessBatch,
+    );
+    const stored = memoryRecords(["gate"]).events[0];
+    stored.sources = [null, { messageId: "opening" }] as unknown as MemoryEvent["sources"];
+    writeMemory(runnerStore, chaId, "k", { events: [stored] });
+
+    expect(await runPromptJob("preview", chaId)).toMatchObject({
+        type: "done",
+        result: { context: { memory: { kind: "structuredMemory" } } },
+    });
+    expect(runnerStore.memory.readRecord(chaId, "k", "events", stored.id)!.data.sources).toEqual([
+        null,
+        { messageId: "opening" },
+    ]);
 });
 
 describe("trigger stage chat copies", () => {

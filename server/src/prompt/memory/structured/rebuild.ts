@@ -1,5 +1,6 @@
 import type { Chat, Message, character, groupChat } from "../../../../../shared/database.ts";
 import type { GenerationCommand, MemoryChatRef, StructuredMemoryTaskInput } from "../../../../../shared/jobs.ts";
+import { isPlainObject } from "../../../../../shared/valueKinds.ts";
 import {
     greetingCited,
     memoryCostTokens,
@@ -312,7 +313,7 @@ export function backfillFolds({
         let next = 0;
         // Every addition precedes a reply this event cites, so none needs appending at the end.
         for (const source of event.sources) {
-            const position = positions.get(source.messageId);
+            const position = isPlainObject(source) ? positions.get(source.messageId) : undefined;
             while (position !== undefined && next < additions.length && entries[next].index < position) {
                 sources.push(additions[next++]);
             }

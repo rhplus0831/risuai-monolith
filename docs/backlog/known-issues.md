@@ -29,7 +29,7 @@ Sources the entries name (drop a line when no entry names it any more):
 - [chat-transcript](#chat-transcript) (1)
 - [server-generation](#server-generation) (1)
 - [server-resources](#server-resources) (1)
-- [structured-memory](#structured-memory) (3)
+- [structured-memory](#structured-memory) (2)
 - [test-harness](#test-harness) (2)
 - [ui-theming](#ui-theming) (2)
 
@@ -117,16 +117,6 @@ Guide: [Server resources](../structure/server-resources.md#known-hazards).
 Guides: [Structured Memory Read Path](../structure/structured-memory/read.md#known-hazards) and
 [Structured Memory Threads and Reminders](../structure/structured-memory/threads.md#known-hazards).
 
-- A stored event whose `sources` hold a null element makes every send and preview of its chat fail at assembly:
-  `coveredMessages` reads `source.messageId` for an anchored active event, and `prepareRetrieval` destructures each
-  element before its `retracted` check, so retracting the event does not help (removing it after retraction does). The
-  native snapshot restore admits such an element (`checkMemoryRow` does not check the elements); the chat-file restore
-  and the memory package refuse it, and neither the writer nor the memory panel can create one. Reproduced on
-  2026-11-27 at `561f3adbc` by the reproduction round's probe
-  `server/src/prompt/memory/structured/nullSources.probe.test.ts` (a preview job ends with an assembly error;
-  well-formed sources and a non-array `sources` pass). [Coverage](../../shared/structuredMemory.ts#L1910) ·
-  [Retrieval](../../server/src/prompt/memory/structured/retrieve.ts#L1020) ·
-  [Row check](../../server/src/data/memoryStore.ts#L361)
 - The reminder popover keeps "Ask for suggestions" on during a local send and while a row edit waits for its answer
   (`suggestionsOff` covers only loading, a failed read and no rows), while the row buttons are off. During a send the
   press opens the Threads tab's "Needs a look" view read-only with a busy toast and starts nothing. Reproduced on
