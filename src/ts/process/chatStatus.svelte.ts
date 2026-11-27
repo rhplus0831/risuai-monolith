@@ -630,12 +630,19 @@ export function watchChatVisibility(): () => void {
 
         let lastOpenKey: string | null = null;
         $effect(() => {
-            const ref = selection.chatOpen ? currentChatRef() : null;
-            const key = ref && findChat(ref) ? chatStatusKey(ref) : null;
-            if (ref && key && key !== lastOpenKey) {
+            const ref = currentChatRef();
+            const playground = ref?.chaId === "§playground";
+            const open = playground
+                ? (playgroundView ??= fromStore(PlaygroundStore)).current === 2
+                : selection.chatOpen;
+            const key = ref && open && findChat(ref) ? chatStatusKey(ref) : null;
+            if (key === lastOpenKey) return;
+            lastOpenKey = null;
+            // A playground route can open under a layer. Read only once its transcript is shown.
+            if (ref && key && (!playground || visibleKey === key)) {
+                lastOpenKey = key;
                 untrack(() => void readMemoryQuietThreads(ref));
             }
-            lastOpenKey = key;
         });
 
         // The health reads leave their effect first and nothing waits on them, so boot and the first

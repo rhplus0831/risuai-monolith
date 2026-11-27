@@ -27,7 +27,6 @@ Sources the entries name (drop a line when no entry names it any more):
 - [chat-transcript](#chat-transcript) (1)
 - [server-generation](#server-generation) (1)
 - [server-resources](#server-resources) (1)
-- [structured-memory](#structured-memory) (1)
 - [test-harness](#test-harness) (2)
 - [ui-theming](#ui-theming) (1)
 
@@ -82,18 +81,6 @@ Guide: [Server resources](../structure/server-resources.md#known-hazards).
   run; the reproduction round's probe covered the metadata and whole-chat writes with a stored `memos: []`.
   [Validator](../../server/src/data/chats.ts#L75) · [Candidate switch](../../server/src/data/chatStore.ts#L2897) ·
   [Reroll rollback](../../server/src/data/chatStore.ts#L2981)
-
-## structured-memory
-
-Guides: [Structured Memory Read Path](../structure/structured-memory/read.md#known-hazards) and
-[Structured Memory Threads and Reminders](../structure/structured-memory/threads.md#known-hazards).
-
-- Opening the playground transcript does not refresh the quiet-thread list: the effect in `watchChatVisibility` reads
-  only while `selection.chatOpen` is true, and the router opens the playground with it false, so the chip counts a
-  thread answered on another device until its popover is opened. Reproduced on 2026-11-27 at `561f3adbc` by the
-  reproduction round's probe `src/ts/process/PlaygroundQuietThreads.probe.test.ts` (no thread read on playground open;
-  an ordinary chat open reads and clears the chip). [Effect](../../src/ts/process/chatStatus.svelte.ts#L633) ·
-  [Router](../../src/ts/router/router.svelte.ts#L290)
 
 ## test-harness
 

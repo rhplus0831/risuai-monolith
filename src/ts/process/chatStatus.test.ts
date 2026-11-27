@@ -1553,13 +1553,13 @@ const threadRound = (threads: MemoryThread[], next: number | null = null) =>
     Response.json({ revision: "threads-r1", threads, next });
 
 /** The visibility watcher also reads health. Count only reads of this chat's thread records. */
-function serveQuietReads() {
+function serveQuietReads(path = threadsPath, threads: MemoryThread[] = []) {
     stubs.healthFetch.mockImplementation(async (url) => {
-        if (url === threadsPath) return threadRound([]);
+        if (url === path) return threadRound(threads);
         if (url === "/api/memory/structured/health") return Response.json({ health: [healthy] });
         throw new Error(`Unexpected request: ${url}`);
     });
-    return () => stubs.healthFetch.mock.calls.filter(([url]) => url.split("?")[0] === threadsPath);
+    return () => stubs.healthFetch.mock.calls.filter(([url]) => url.split("?")[0] === path);
 }
 
 function holdThreadRead() {
@@ -1656,6 +1656,46 @@ describe("standing quiet threads", () => {
         selection.setChatOpen(true);
         await settleHealth();
         expect(reads()).toHaveLength(1);
+    });
+
+    it("refreshes quiet threads once when the playground transcript becomes visible", async () => {
+        const { startRouter } = await import("../router/router.svelte");
+        const { bookmarkListOpen } = await import("../screenVisibility");
+        const listed = [{ id: "gate", turns: 30 }];
+        chat.setChatMeta(playground, { memoryEnabled: true, memoryMode: "structuredMemory" });
+        chat.patchMessage(playground, "m2", { generationInfo: { context: quietReport(listed) } });
+        selection.selectCharacter(null);
+
+        const path = `/api/memory/structured/${encodeURIComponent(playground.chaId)}/${playground.chatId}/threads`;
+        const reads = serveQuietReads(path, [threadRecord("gate", "done")]);
+
+        const url = window.location.href;
+        const entry = window.history.state;
+        try {
+            bookmarkListOpen.set(true);
+            watch();
+            window.history.replaceState(null, "", "/playground/chat/p");
+            disposers.push(startRouter());
+            await settleHealth();
+            expect(chat.currentChatRef()).toEqual(playground);
+            expect(selection.selection.chatOpen).toBe(false);
+            expect(reads()).toHaveLength(0);
+            expect(status.memoryQuietThreads(playground)).toEqual(listed);
+
+            bookmarkListOpen.set(false);
+            await settleHealth();
+            expect(reads()).toHaveLength(1);
+            expect(status.memoryQuietThreads(playground)).toEqual([]);
+
+            bookmarkListOpen.set(true);
+            await settleHealth();
+            bookmarkListOpen.set(false);
+            await settleHealth();
+            expect(reads()).toHaveLength(1);
+        } finally {
+            bookmarkListOpen.set(false);
+            window.history.replaceState(entry, "", url);
+        }
     });
 
     it.each([
