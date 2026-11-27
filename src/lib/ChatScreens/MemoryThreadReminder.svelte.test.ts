@@ -5,6 +5,7 @@ import { get } from "svelte/store";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { resetChatStatusForTests } from "src/ts/process/chatStatus.svelte";
+import { beginLocalSend } from "src/ts/process/localSends";
 import { takeMemoryPanelTarget } from "src/ts/process/structuredMemory.svelte";
 import { patchMessage, selectChat } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
@@ -229,6 +230,59 @@ it("keeps focus on the popover while the focused row is saved and removed", asyn
     expect(rowIds()).toEqual(["map"]);
     expect(dialog()?.matches(":focus")).toBe(true);
     expect(button("Done", rows()[0]).disabled).toBe(false);
+});
+
+it("disables Ask for suggestions and row actions during a local send", async () => {
+    render();
+    fetch.mockResolvedValueOnce(threadRead([key]));
+    await open();
+    const release = beginLocalSend(ref)!;
+    try {
+        flushSync();
+        expect(rowIds()).toEqual([key.id]);
+        expect(rows()[0].querySelector("button:enabled")).toBeNull();
+        expect(button("Ask for suggestions").disabled).toBe(true);
+    } finally {
+        release();
+    }
+});
+
+it("keeps the popover open when Ask for suggestions is clicked during a local send", async () => {
+    render();
+    fetch.mockResolvedValueOnce(threadRead([key]));
+    await open();
+    const release = beginLocalSend(ref)!;
+    try {
+        flushSync();
+        button("Ask for suggestions").click();
+        await settle();
+
+        expect(get(alertStore)).toMatchObject({ type: "none" });
+        expect(dialog()).not.toBeNull();
+        expect(get(hypaV3ModalOpen)).toBe(false);
+        expect(paths()).toEqual([threadsPath]);
+    } finally {
+        release();
+        alertStore.answer("");
+    }
+});
+
+it("disables Ask for suggestions and row actions while a row edit awaits its response", async () => {
+    render();
+    fetch.mockResolvedValueOnce(threadRead([key]));
+    await open();
+    const answer = holdResponse();
+    try {
+        button("Done", rows()[0]).click();
+        await settle();
+        expect(paths()).toEqual([threadsPath, editsPath]);
+        expect(rowIds()).toEqual([key.id]);
+        expect(rows()[0].querySelector("button:enabled")).toBeNull();
+        expect(button("Ask for suggestions").disabled).toBe(true);
+    } finally {
+        answer(saved({ ...key, state: "done", reminder: { from } }));
+        await settle();
+    }
 });
 
 it("shows an edit refusal and rereads the current thread", async () => {

@@ -95,7 +95,7 @@
             memoryTaskFenced(chatRef)
         );
     });
-    const suggestionsOff = $derived(loading || failure !== null || !rows.length);
+    const suggestionsOff = $derived(controlsOff || !rows.length);
 
     function isCurrent(ref: ChatRef) {
         const current = currentChatRef();

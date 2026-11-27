@@ -27,7 +27,7 @@ Sources the entries name (drop a line when no entry names it any more):
 - [chat-transcript](#chat-transcript) (1)
 - [server-generation](#server-generation) (1)
 - [server-resources](#server-resources) (1)
-- [structured-memory](#structured-memory) (2)
+- [structured-memory](#structured-memory) (1)
 - [test-harness](#test-harness) (2)
 - [ui-theming](#ui-theming) (1)
 
@@ -88,12 +88,6 @@ Guide: [Server resources](../structure/server-resources.md#known-hazards).
 Guides: [Structured Memory Read Path](../structure/structured-memory/read.md#known-hazards) and
 [Structured Memory Threads and Reminders](../structure/structured-memory/threads.md#known-hazards).
 
-- The reminder popover keeps "Ask for suggestions" on during a local send and while a row edit waits for its answer
-  (`suggestionsOff` covers only loading, a failed read and no rows), while the row buttons are off. During a send the
-  press opens the Threads tab's "Needs a look" view read-only with a busy toast and starts nothing. Reproduced on
-  2026-11-27 at `561f3adbc` by the reproduction round's probe
-  `src/lib/ChatScreens/MemoryThreadReminderBusy.probe.test.ts`.
-  [suggestionsOff](../../src/lib/ChatScreens/MemoryThreadReminder.svelte#L98)
 - Opening the playground transcript does not refresh the quiet-thread list: the effect in `watchChatVisibility` reads
   only while `selection.chatOpen` is true, and the router opens the playground with it false, so the chip counts a
   thread answered on another device until its popover is opened. Reproduced on 2026-11-27 at `561f3adbc` by the
