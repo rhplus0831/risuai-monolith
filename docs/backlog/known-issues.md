@@ -27,7 +27,6 @@ Sources the entries name (drop a line when no entry names it any more):
 - [backup-sync-hub](#backup-sync-hub) (1)
 - [chat-store](#chat-store) (1)
 - [chat-transcript](#chat-transcript) (1)
-- [plugin-data-access](#plugin-data-access) (1)
 - [server-generation](#server-generation) (3)
 - [server-resources](#server-resources) (1)
 - [structured-memory](#structured-memory) (3)
@@ -85,17 +84,6 @@ Guide: [Chat Transcript: Rows, Scrolling, Message Row, Editors](../structure/cha
   at `561f3adbc` in headless Chrome by the reproduction round's script
   `docs/reports/surveys/fork-chat-scroll/probePopupSave.mjs`. [Popup guard](../../src/lib/ChatScreens/Chat.svelte#L847)
   · [Record](../../src/lib/ChatScreens/Chats.svelte#L803) · [Restore](../../src/lib/ChatScreens/Chats.svelte#L838)
-
-## plugin-data-access
-
-Guide: [Plugins: Database, Character and Chat Reads and Writes](../structure/plugin-data-access.md#known-hazards).
-
-- The guide's Gotchas say "a chat left out is deleted, never the last one" of a character a plugin hands back. The
-  code keeps an omitted chat in its slot, as `risuai.d.ts` tells plugin authors, moves only the supplied chats among
-  their own slots, and treats an empty list as no change. Reproduced on 2026-11-27 at `561f3adbc` by the reproduction
-  round's probe `src/ts/plugins/apiV3/pluginOmittedChats.probe.test.ts` (`getChar` then `setChar` with a partial, a
-  reordered and an empty list). [Reconciliation](../../src/ts/storage/chatStore.svelte.ts#L5032) ·
-  [Plugin contract](../../src/ts/plugins/apiV3/risuai.d.ts#L1403)
 
 ## server-generation
 

@@ -120,8 +120,9 @@ The module header and identifier JSDoc of `src/ts/plugins/apiV3/v3.svelte.ts` ho
   `applyPluginDatabaseWithChats`'s match recheck or load before applying.
 - Plugins hand back whole objects, but [chats are saved as changes](chat-store.md#whole-chat-writers).
   `applyPluginCharacter`/`applyPluginCharacters` JSDoc holds reconciliation rules (`reconcileCharacterChats`,
-  `applyChatResult`); a chat left out is deleted, never the last one. New characters append in one batch after the
-  updates (`addPreparedCharacters`). New setters use these functions, never assign `chats` or `chatPage`.
+  `applyChatResult`); a chat left out keeps its slot, and an empty list changes nothing. New characters append in one
+  batch after the updates (`addPreparedCharacters`). New setters use these functions, never assign `chats` or
+  `chatPage`.
 - A plugin's write never changes a [chat's binding](persistence.md#chat-binding) or its `memos`: the setters pass
   `pluginPreservedChatKeys` so the four binding fields and `memos` stay as held, and a chat a plugin creates starts
   unbound and without memos.
