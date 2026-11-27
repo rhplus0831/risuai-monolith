@@ -25,7 +25,6 @@ Sources the entries name (drop a line when no entry names it any more):
 
 - [server-generation](#server-generation) (1)
 - [server-resources](#server-resources) (1)
-- [test-harness](#test-harness) (1)
 - [ui-theming](#ui-theming) (1)
 
 ## server-generation
@@ -54,18 +53,6 @@ Guide: [Server resources](../structure/server-resources.md#known-hazards).
   run; the reproduction round's probe covered the metadata and whole-chat writes with a stored `memos: []`.
   [Validator](../../server/src/data/chats.ts#L75) · [Candidate switch](../../server/src/data/chatStore.ts#L2897) ·
   [Reroll rollback](../../server/src/data/chatStore.ts#L2981)
-
-## test-harness
-
-Guide: [Test Harness](../structure/test-harness.md#known-hazards).
-
-- The browser spec case "a locked message that is not the last row renders raw while locked and transformed once when
-  the lock ends" fails at its raw-text assertion: since `69fe979e7` a locked message with no stream chunk keeps its
-  last body or a spinner until the lock ends, and the spec's `seq: 0` lock plus forced remount now shows the speaker
-  and the spinner. The spec is stale, not the product. Any change to `shared/sections.ts` selects this spec, so such a
-  change reports a red e2e run. Reproduced on 2026-11-27 at `561f3adbc` (two runs of the case; the reproduction
-  round's probe `src/lib/ChatScreens/Chat.lockedRow.probe.test.ts` shows the hold below the browser).
-  [Spec](../../e2e/serverTransform.spec.ts#L402) · [Hold](../../src/lib/ChatScreens/Chat.svelte#L409)
 
 ## ui-theming
 

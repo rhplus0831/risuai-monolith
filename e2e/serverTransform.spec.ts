@@ -13,7 +13,7 @@ import type { TransformResponse } from "../shared/transform.ts";
 //   re-rendered every row before the fix: their HTML was rebuilt and an open `<details>`
 //   closed); while it streams it is the streaming message with the configured mode, which "strong"
 //   shows without markdown and the others parse;
-// - a locked message that is not the last row renders raw while locked and transformed after;
+// - a locked row with no stream chunk keeps its last body, shows a spinner on remount, and transforms once on unlock;
 // - "Re-render" asks again for that message only, bypassing the cache;
 // - switching back to a chat shows its unchanged rows' confirmed text before the answer, which
 //   confirms them in `same` without downloading their text;
@@ -373,7 +373,7 @@ for (const mode of ["off", "balanced", "strong"] as const) {
     });
 }
 
-test("a locked message that is not the last row renders raw while locked and transformed once when the lock ends", async ({
+test("a non-last locked row without a stream chunk keeps its body, shows a spinner on remount, and transforms once on unlock", async ({
     context,
     baseURL,
 }) => {
@@ -381,27 +381,35 @@ test("a locked message that is not the last row renders raw while locked and tra
     const chatId = randomUUID();
     const chaId = await seed(s, [{ id: chatId, message: messages }]);
     const { page } = s;
-    await expect(row(page, "m-u2")).toContainText("HELLO u2 [lua2]");
+    const lockedRow = row(page, "m-u2");
+    const body = lockedRow.locator(".chattext");
+    const spinner = body.locator('[style*="animation: spin"]');
+    await expect(body).toContainText("HELLO u2 [lua2]");
     await watchRow(page, "m-c2");
     const from = s.posts.length;
 
-    // A server generation job locks m-u2 (index 2 of 6), its stream holding the stored text; its row
-    // renders again while locked (a reload pointer).
+    // A generation lock with seq 0 has no stream chunk. The mounted row keeps its last body.
     await page.evaluate(
         async ({ chaId, chatId }) => {
             const chatStore = await import("/src/ts/storage/chatStore.svelte.ts");
-            const { ReloadChatPointer } = await import("/src/ts/stores.svelte.ts");
             chatStore.applyServerGeneration(
                 { chaId, chatId },
                 { jobId: "e2e-job", messageId: "m-u2", generationId: "e2e-lock", text: "Hello u2", seq: 0 },
             );
-            ReloadChatPointer.update((v: Record<string, number>) => ({ ...v, "m:m-u2": (v["m:m-u2"] ?? 0) + 1 }));
         },
         { chaId, chatId },
     );
-    await expect(row(page, "m-u2")).toContainText("Hello u2", { timeout: 10_000 });
+    await expect(body).toContainText("HELLO u2 [lua2]");
+
+    // A remount has no previously rendered body to keep.
+    await page.evaluate(async () => {
+        const { ReloadChatPointer } = await import("/src/ts/stores.svelte.ts");
+        ReloadChatPointer.update((v: Record<string, number>) => ({ ...v, "m:m-u2": (v["m:m-u2"] ?? 0) + 1 }));
+    });
+    await expect(lockedRow.getByText("User", { exact: true })).toBeVisible();
+    await expect(spinner).toBeVisible();
     await page.waitForTimeout(1000);
-    expect(await row(page, "m-u2").innerText()).not.toContain("HELLO");
+    await expect(body).not.toContainText(/Hello u2/i);
     expect(targeted(s, from)).toEqual([]);
 
     await page.evaluate(
@@ -411,7 +419,8 @@ test("a locked message that is not the last row renders raw while locked and tra
         },
         { chaId, chatId },
     );
-    await expect(row(page, "m-u2")).toContainText("HELLO u2 [lua2]", { timeout: 15_000 });
+    await expect(body).toContainText("HELLO u2 [lua2]", { timeout: 15_000 });
+    await expect(spinner).toHaveCount(0);
     await page.waitForTimeout(1500);
     expect(count(targeted(s, from))).toEqual({ "m-u2": 1 });
     expect(await mutations(page, "m-c2")).toBe(0);
