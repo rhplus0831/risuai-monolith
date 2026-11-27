@@ -33,7 +33,47 @@ Sources the entries name (drop a line when no entry names it any more):
 
 ## Contents
 
+- [Backups](#backups): 1
+- [Docs](#docs): 2
 - [Rendering](#rendering): 1
+
+## Backups
+
+### A native backup restore whose successful answer cannot be read shows the read error
+
+Read on 2026-11-27, not run: `importBackup` and `sendJson` (`src/ts/storage/resourceClient.ts`) pass a successful
+response's JSON read error to the caller, and `restoreErrorText` (`src/ts/drive/backuplocal.ts`) shows it as the
+restore's error text. The upstream `.bin` commit handles the same answer as a lost one since the found-issues round of
+2026-11-27 (`commitUpstreamImport`); the native restore was outside that fix.
+
+**Why it matters:** the server answers 200 only after it has replaced the database, so the user is told the restore
+failed with a parser message when it has probably happened.
+
+**Suggested handling:** reproduce it with a truncated 200 on the native restore route, then show the "may have been
+restored; reload to check" notice as the upstream commit does.
+
+## Docs
+
+### The test harness guide is near its size limit
+
+Measured on 2026-11-27: `docs/structure/test-harness.md` is 39,482 bytes (target 36,000, limit 40,000) after one more
+row of the slow-test table, and `pnpm check:docs` reports it `near`.
+
+**Why it matters:** with 518 bytes left, the next harness fact or slow-test row fails `pnpm check:docs`, and the split
+has to land first in its own commit.
+
+**Suggested handling:** split it in its own commit. Candidates: the slow-test table with its rules, or the Playwright
+stack and two-client checks.
+
+### The Structured Memory read guide is 187 bytes under its hard limit
+
+Measured on 2026-11-27: `docs/structure/structured-memory/read.md` is 39,813 bytes (target 36,000, limit 40,000). The
+found-issues round of 2026-11-27 left its sentence about readers skipping a non-object source element out for lack of
+room; the code comments hold it.
+
+**Why it matters:** any further read-path fact fails `pnpm check:docs`.
+
+**Suggested handling:** trim or split it toward the target in its own commit.
 
 ## Rendering
 

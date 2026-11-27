@@ -44,9 +44,10 @@ comments on its exports. An entry names the path, its role, and the identifiers 
   events: a layout read at the remount sees a row already collapsed and sets off the browser's scroll anchoring. The
   browser's anchoring stays on (no `overflow-anchor` rule) and holds a reader through other growth. Measurements and the
   cases left: [fork chat scroll](../reports/surveys/fork-chat-scroll.md).
-- Opening an inline editor remembers the row's top, or that the reader was at the bottom, and reveals the text area when
-  it fits; closing restores that place through the row-height hold unless the reader scrolled meanwhile. The editor
-  opened last owns the place, and a restore that would clip another open text area is skipped.
+- Opening a message or translation editor, the automatic popup included, remembers the row's top, or that the reader was
+  at the bottom; an inline editor also reveals its text area when it fits. Closing restores that place through the
+  row-height hold unless the reader scrolled meanwhile. The editor opened last owns the place, and a restore that would
+  clip another open text area is skipped.
 
 ### Message row
 
@@ -124,6 +125,8 @@ comments on its exports. An entry names the path, its role, and the identifiers 
   `docs/reports/surveys/fork-chat-scroll/probeChatScroll.mjs` prints the reader's position through openings, chat writes
   and streams (no assertions; happy-dom has no layout, so this is the check for a scroll change); `probeEditorOpen.mjs`
   beside it asserts the inline editor's open, cancel, save and two-editor cases.
+- `docs/reports/surveys/fork-chat-scroll/probePopupSave.mjs` asserts the reader's place through the automatic popup
+  editor's save and its close without changes.
 - Not tested: selecting message text for a memo on a phone browser.
 
 ## Known Hazards

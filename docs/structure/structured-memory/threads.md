@@ -63,9 +63,9 @@ report carrier in the held transcript. These observations are per chat and expir
 report that replaces one in the same message or a switch to an earlier saved candidate keeps them.
 
 `readMemoryQuietThreads` uses `readThreads` for a revision-consistent walk through `/threads` for the selected chat, and
-runs only with a nonempty report list. Reads happen when the loaded chat opens, when the memory panel closes, when the
-page returns after the health reread interval, and when the reminder popover opens. The send supplies the report without
-requesting thread records from the client.
+runs only with a nonempty report list. Reads happen when the loaded chat opens (the playground's transcript included),
+when the memory panel closes, when the page returns after the health reread interval, and when the reminder popover
+opens. The send supplies the report without requesting thread records from the client.
 
 The latest applicable read returns its records and revision. A newer read, a later report, or leaving the chat can
 supersede it. A failed or refused read leaves the standing observations alone, and a successful read preserves
@@ -105,9 +105,9 @@ refusal triggers a reread. New ids appearing in an open popover also trigger a r
 
 `MemoryPanelTarget` has a Threads variant `{ tab: "threads"; view?: "quiet"; review?: true }`. Open memory panel queues
 `{ tab: "threads", view: "quiet" }` for that chat with `requestMemoryPanelTarget` before mounting. Ask for suggestions
-adds `review: true` and requires a loaded row. The destination applies the filter after contents arrive and consumes the
-review request once per target, using only still-unresolved ids from the standing list. A page target is narrowed to
-`pages` before `PagesTab` reads its id.
+adds `review: true`, requires a loaded row, and is off whenever the popover's row buttons are off. The destination
+applies the filter after contents arrive and consumes the review request once per target, using only still-unresolved
+ids from the standing list. A page target is narrowed to `pages` before `PagesTab` reads its id.
 
 ### Review
 

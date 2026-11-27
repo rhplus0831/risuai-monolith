@@ -220,4 +220,8 @@ maintenance gate; the asset sweep uses only `exclusive`. Jobs, transforms, and m
 
 ### Gotchas
 
+- A snapshot is refused whole when one memory event row holds a `sources` element that is not an object
+  (`checkMemoryRow`), as it is for a chat whose stored `memos` is malformed (`walkChatSnapshot`). A store that already
+  holds such a row produces snapshots that do not restore until the row is repaired, and a chat checkpoint holding it
+  does not load.
 - Large backup, module, CharX, and upstream backup uploads share Node's four-hour whole-request timeout.

@@ -198,8 +198,8 @@ terminal notice, `topBindingLayer()`, and IME composition. Closing with unsaved 
    `topBindingLayer()`; it takes Escape before the document handlers for search and OOC.
 5. The message search panel (`MessageSearch.svelte`) or the bookmark list (`BookmarkList.svelte`), each a capture
    listener that yields to those layers.
-6. The OOC panel (`OocPanel.svelte`), a capture listener that also yields to the message search panel and acts only on
-   an Escape from inside the panel or the page body.
+6. The OOC panel (`OocPanel.svelte`), a capture listener that also yields to the message search panel and the bookmark
+   list and acts only on an Escape from inside the panel or the page body.
 7. Settings. Escape in its focused search field first clears a nonempty query.
 8. The grid.
 
