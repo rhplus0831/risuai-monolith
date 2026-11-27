@@ -4,13 +4,16 @@ import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Chat } from "../../../shared/database";
 import type { OocExchange } from "../../../shared/ooc";
+import { language } from "src/lang";
 import type { OocSegmentView, OocSessionState } from "src/ts/ooc/oocSession.svelte";
 import { openOocPanel, closeOocPanel } from "src/ts/ooc/oocPanel.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { readPresetFieldOf, writePresetField } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
+import { bookmarkListOpen } from "src/ts/stores.svelte";
 import { reactiveProps } from "../UI/tests/reactiveProps.svelte";
 import OocPanel from "./OocPanel.svelte";
+import OocBookmarkLayers from "./tests/OocBookmarkLayers.svelte";
 
 type Fixture = {
     chat: Partial<Chat>;
@@ -77,6 +80,7 @@ vi.mock("src/ts/messageSearch.svelte", () => ({ messageSearchPanel: { open: fals
 vi.mock("../ChatScreens/ChatBody.svelte", async () => ({
     default: (await import("./tests/OocChatBodyStub.svelte")).default,
 }));
+vi.mock("../ChatScreens/Chat.svelte", () => ({ default: vi.fn() }));
 
 const ref = { chaId: "character", chatId: "chat" };
 let fixture: Fixture;
@@ -168,16 +172,17 @@ beforeEach(() => {
 afterEach(async () => {
     for (const release of releases.splice(0)) release();
     closeOocPanel();
+    bookmarkListOpen.set(false);
     if (instance) await unmount(instance);
     instance = undefined;
     document.body.replaceChildren();
     localStorage.clear();
 });
 
-function render() {
+function render(component: Parameters<typeof mount>[0] = OocPanel) {
     const target = document.createElement("div");
     document.body.appendChild(target);
-    instance = mount(OocPanel, { target });
+    instance = mount(component, { target });
     openOocPanel();
     flushSync();
 }
@@ -190,6 +195,30 @@ function element<T extends Element = HTMLElement>(selector: string, root: Parent
 
 const segment = (id: string) => element(`[data-ooc-segment="${id}"]`);
 const exchange = (id: string) => element(`[data-ooc-exchange="${id}"]`);
+
+it("dismisses the bookmark list before OOC on Escape from the page body", () => {
+    render(OocBookmarkLayers);
+    bookmarkListOpen.set(true);
+    flushSync();
+    (document.activeElement as HTMLElement).blur();
+    expect(document.activeElement).toBe(document.body);
+    const bookmarks = () =>
+        [...document.querySelectorAll("h2")].find((heading) => heading.textContent === language.bookmarks);
+    const ooc = () => document.querySelector("[data-ooc-panel]");
+    const escape = () => {
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        flushSync();
+    };
+
+    expect(bookmarks()).toBeDefined();
+    expect(ooc()).not.toBeNull();
+    escape();
+    expect(bookmarks()).toBeUndefined();
+    expect(ooc()).not.toBeNull();
+
+    escape();
+    expect(ooc()).toBeNull();
+});
 
 function expandEarlier() {
     element<HTMLButtonElement>("h3 button", segment("earlier")).click();

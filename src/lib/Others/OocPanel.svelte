@@ -33,7 +33,7 @@
     import { characterList } from "src/ts/storage/characterStore.svelte";
     import { currentChatRef, findChat, setChatMeta, type ChatRef } from "src/ts/storage/chatStore.svelte";
     import { chatToggleDefinitions } from "src/ts/toggles/chatToggles.svelte";
-    import { createSimpleCharacter } from "src/ts/stores.svelte";
+    import { bookmarkListOpen, createSimpleCharacter } from "src/ts/stores.svelte";
     import { isPlainObject } from "../../../shared/valueKinds.ts";
     import OocToggleEditor from "../Setting/OocToggleEditor.svelte";
     import CheckInput from "../UI/GUI/CheckInput.svelte";
@@ -150,7 +150,13 @@
 
     function closeOnEscape(event: KeyboardEvent) {
         if (!oocPanel.open || event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
-        if (messageSearchPanel.open || doingAlert() || get(terminalNotice) !== null || topBindingLayer() !== null)
+        if (
+            messageSearchPanel.open ||
+            get(bookmarkListOpen) ||
+            doingAlert() ||
+            get(terminalNotice) !== null ||
+            topBindingLayer() !== null
+        )
             return;
         if (event.target !== document.body && !(event.target instanceof Node && panel?.contains(event.target))) return;
         event.stopPropagation();

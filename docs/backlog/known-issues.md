@@ -29,7 +29,7 @@ Sources the entries name (drop a line when no entry names it any more):
 - [server-resources](#server-resources) (1)
 - [structured-memory](#structured-memory) (2)
 - [test-harness](#test-harness) (2)
-- [ui-theming](#ui-theming) (2)
+- [ui-theming](#ui-theming) (1)
 
 ## app-shell
 
@@ -127,13 +127,6 @@ Guide: [Test Harness](../structure/test-harness.md#known-hazards).
 
 Guide: [UI Components and Theming](../structure/ui-theming.md#known-hazards).
 
-- Escape from the page body with the OOC panel and the bookmark list open closes the OOC panel and leaves the bookmark
-  list open, against the Escape order: both are `document` capture listeners, the OOC panel's runs first and yields
-  only to message search and dialogs, and its `stopPropagation` makes Svelte skip the bookmark list's callback. Escape
-  from a focused bookmark control closes only the bookmark list. Reproduced on 2026-11-27 at `561f3adbc` by the
-  reproduction round's probe `src/lib/Others/BookmarkOocEscape.probe.test.ts` (App mounted; controls: the OOC panel
-  alone, the memo panel first, a focused bookmark button). [OOC handler](../../src/lib/Others/OocPanel.svelte#L151) ·
-  [Bookmark handler](../../src/lib/Others/BookmarkList.svelte#L71)
 - The side chat list's test "choosing Copy keeps the chat's memos and requests memory inheritance from its source"
   fails under load when its whole file runs: it asserts on every `authFetch` call, and the background save of an
   earlier Copy test, whose inheritance task nothing awaits before teardown, can land inside it as a resource batch
