@@ -3,7 +3,8 @@
 ## Scope
 
 - Owns package and build config, the dev runners, the unattended system Chrome host (`pnpm host:headless`),
-  documentation tools, the PWA worker and manifest, the userscript bridge, release identifiers, and repo dotfiles.
+  documentation and analysis tools, the PWA worker and manifest, the userscript bridge, release identifiers, and repo
+  dotfiles.
 - Not here:
   - Test commands, Vitest/Playwright, and browser checks → [test-harness](test-harness.md).
   - Remote Host behavior, handoff and `fetchNative` → [network-jobs](network-jobs.md).
@@ -30,59 +31,46 @@
 
 ### Changed-file checks
 
-- `util/changedChecks.mjs` (`format`, `types`, `--base <ref>`, `isInert`, `ownersLine`): the local checks narrowed to
-  the paths git says changed against the merge base with local `dev` (`origin/dev` when there is no local `dev`); on
-  `dev` itself that is uncommitted work only. Its header defines the changed set and when `types` skips one of its three
-  programs (client, server, e2e); `types` never narrows a program to the changed files, and its first line names the
-  guides owning the changed paths and the unowned source paths.
-- `types --all` is `pnpm check`: client `svelte-check`, server `tsc` (incremental cache in `node_modules/.cache/tsc/`),
-  and e2e `tsc`, none skipped. Both `types` forms start their programs together, print one block per program as it ends,
-  and end with a verdict line (`typeCheckVerdict`) naming every failed program; the exit code is 1 when any failed. Read
-  the verdict line or the exit code: the last block is the slowest program, not the failed one.
-- `util/typeCheckCache.mjs` (`programKey`, `checkSettings`, `workingTreeFiles`, `cachedRun`) replays a stored result
-  when the program's input key matches, including a stored failure. The block and verdict identify replays. The key
-  includes git-ignored files under source roots. Before saving a result, the runner computes each program's complete
-  input key again, ignored files included, and saves only when it still matches the key the run started with.
-- Worktrees share the per-program results in `<git common dir>/type-check-cache/`. Saving a result prunes entries older
-  than 14 days. `--force` or a nonempty `CI` bypasses replay for each selected program. To run all three regardless of
-  changed paths or cached results, use `pnpm check --force`, as `util/ci/check.sh` does.
+- `util/changedChecks.mjs` implements `format` and `types`. See its header and `resolveBase` for the changed set and
+  `--base <ref>`, `isInert` and `typeCheckTargets` for whole-program selection, `ownersLine` for the ownership lookup,
+  and `typeCheckVerdict` for the final result after the parallel output blocks. `types --all` selects all three programs
+  without a changed-path lookup or owner line. It still uses Git for result-cache keys. Run `pnpm check --force` to run
+  all three without replay, as `util/ci/check.sh` does.
+- `util/typeCheckCache.mjs` owns result replay across worktrees, including failures. See its header and `programKey`,
+  `checkSettings`, `workingTreeFiles` and `cachedRun` for key inputs, retention and bypass. The caller in
+  `util/changedChecks.mjs` computes the complete input key again after a run, including git-ignored source inputs.
   [Type-check measurements](../reports/measurements/toolchain/type-check-time-2026-11-12.md).
 
 ### Documentation check
 
-- `util/docsBudget.mjs` (`pnpm check:docs`): plain Node over `STRUCTURE.md` and the guides, one `path:line rule message`
-  per finding; its header defines each rule. Failing rules: `ceiling`, `leaf`, `index-section`, `item`, `paren-depth`,
-  `sections`, `hazards`, `unresolved-link`, `self-link`, `label`, `missing-path`, `ownership`, and `verified`. The
-  budgets and targets are the [README](README.md)'s.
-- `near` does not fail: a file, a heading, or the index's invariants section over its target, with the bytes left. The
-  verdict line ends with the bytes of the guides and `STRUCTURE.md` together, a trend figure with no limit. `--report`
-  prints the sizes, content/link/path/ownership findings, and each guide's stale-identifier count (below), but omits
-  `verified` findings; it exits 0. Use plain `pnpm check:docs` as the gate.
-- Not validated: identifiers in code spans, and a path without a `/` (`package.json`, `vitest.*`). Confirm them with
-  targeted `rg` searches; the link rule checks only relative Markdown destinations and heading anchors.
-- The guide tools; each header comment holds its contract:
-  - `pnpm docs:read <guide> [heading...]` (`util/docsRead.mjs`): a guide's headings with their bytes, or the sections
-    named. A heading that names no single section gets a warning and exit 2; the sections found still print.
-  - `pnpm docs:owner <path>...` (`util/docsOwner.mjs`): each path's owning guide; exit 1 on an unowned one.
-  - `pnpm docs:contracts <file-or-dir>...` (`util/docsContracts.mjs`): each export with the `/** */` comment above it.
-  - `pnpm docs:ledger <guide> [--base <ref>] [--strict]` (`util/docsLedger.mjs`): the base's `Files` and `Flows`
-    identifiers that neither the guide nor a file it names (`--strict`: no glob) holds; exit 1 on any.
-    `pnpm docs:ledger --stale [<guide>...]`: the names in code spans of any section that no source text or file path
-    holds, one `path:line stale <id>` each; a report of drift, exit 0.
-  - `pnpm docs:due [<guide>...]` (`util/docsDue.mjs`): per guide, the commits to its owned paths since the commit in
-    `docs/structure/verified.json`, or since the guide was added when it has none; a report, exit 0.
-    `pnpm docs:due --verified <guide>...` records `HEAD` for the guides a read-and-verify pass read.
-  - `pnpm docs:reads [--out <file>] [<dir>...]` (`util/guideReads.mjs`) counts guide reads from local Claude Code
-    session transcripts for a one-off `docs/reports/measurements/toolchain/guide-reads-<date>.md`.
+- `util/docsBudget.mjs` implements `pnpm check:docs` over `STRUCTURE.md` and the guides. See its header and `checkDocs`
+  for failing rules, `nearTarget` for non-failing warnings, and the [README](README.md#size-limits) for budgets. Run
+  plain `pnpm check:docs` as the gate. `--report` exits 0 on findings and adds stale-identifier counts from
+  `util/docsLedger.mjs`. It omits `verified` findings.
+- For code spans naming repository paths, see `pathChecker` and `pathProblem` in `util/docsBudget.mjs` for brace
+  expansion, glob matching, and git-ignored runtime paths. Check identifiers and bare file names with targeted `rg`. The
+  link check covers relative `.md` links and local heading anchors.
+- Guide tools and their source contracts:
+  - `pnpm docs:read <guide> [heading...]` uses `util/docsRead.mjs` for heading selection and section output.
+  - `pnpm docs:owner <path>...` uses `util/docsOwner.mjs` to resolve single and shared owners from
+    `docs/structure/ownership.json`.
+  - `pnpm docs:contracts <file-or-dir>...` uses `util/docsContracts.mjs` to show module headers, documented and
+    undocumented exports, and re-exports. See its header for supported file types and directory exclusions.
+  - `pnpm docs:ledger <guide> [--base <ref>] [--strict]` uses `util/docsLedger.mjs` to trace base `Files` and `Flows`
+    identifiers against the working guide and its named files. `pnpm docs:ledger --stale [<guide>...]` reports
+    unresolved source identifiers across all sections. See the header for the separate scopes and exit statuses.
+  - `pnpm docs:due [<guide>...]` uses `util/docsDue.mjs` to count commits on owned paths.
+    `pnpm docs:due --verified <guide>...` records `HEAD` in `docs/structure/verified.json` after a verification pass.
+  - `pnpm docs:reads [--out <file>] [<dir>...]` uses `util/guideReads.mjs` to measure local Claude Code transcript
+    reads. It resolves historical headings against dev snapshots using the current reader's matching rules. Save a
+    measurement under `docs/reports/measurements/toolchain/`.
 
 ### Config files
 
-- `vite.config.ts`: the client build and the dev server (port 5174, `strictPort`, proxy to `RISU_DEV_SERVER`, `cacheDir`
-  from `RISU_VITE_CACHE_DIR`). Look up `risu-node-flag` (dev only: `__NODE__`, and `__RISU_AI_DISCLOSURE__` from the
-  shell), `risu-build-info` (build only: `dist/build-info.json`), and `define` (`__RISU_BUILD__`, read through
-  `src/ts/buildInfo.ts`). Besides Svelte, `@tailwindcss/vite`, and `vite-plugin-wasm`, builds use
-  `@rollup/plugin-strip`, target `baseline-widely-available`, and minify with `oxc`. Chunking and the client environment
-  prefix (`VITE_`) use Vite defaults.
+- `vite.config.ts`: the client build and dev server. See `server` for port and proxy settings, `cacheDir` for
+  `RISU_VITE_CACHE_DIR`, `risu-node-flag` for dev HTML injection, `risu-build-info` for build-only
+  `dist/build-info.json`, and `define` for `__RISU_BUILD__`, read through `src/ts/buildInfo.ts`. Builds use
+  `@rollup/plugin-strip` and minify with `oxc`. See `plugins` and `build` for the other settings.
 - `server/src/buildInfo.ts` `resolveBuildInfo`: `RISU_BUILD_COMMIT`, `RISU_BUILD_DATE`, `RISU_BUILD_DIRTY` give the
   build id without git, as the `Dockerfile` build arguments do; otherwise git. The id's shape is in [State](#state).
 - `util/compressDist.mjs`: after Vite, writes the smaller `.br` and `.gz` siblings into `dist/`; its extensions are
@@ -91,7 +79,7 @@
 - These are JSON, so their facts stay here:
   - `tsconfig.json` includes TypeScript, JavaScript and Svelte files under `src/`, `shared/**/*.ts`, and `public/sw.js`.
     Its `exclude` omits TypeScript files directly under a client web directory. It enables `noEmit` and
-    `allowImportingTsExtensions` and leaves JavaScript diagnostics off. Vite builds the client and Node runs the server.
+    `allowImportingTsExtensions` and leaves JavaScript diagnostics off.
   - `server/tsconfig.json`: strict, `erasableSyntaxOnly`, `lib: es2023` without DOM; includes `src/**/*.ts` and
     `../shared/**/*.ts`, so `pnpm check` strict-checks the shared persisted types.
   - `e2e/tsconfig.json`: extends the root config and includes `**/*.ts` relative to `e2e/`, plus the existing client
@@ -102,73 +90,34 @@
     `pnpm exec tsc -p tsconfig.node.json --noEmit` directly.
   - `.prettierrc.json`: 4-space indent, double quotes, semicolons, width 120, 2-space for JSON/YAML/Markdown,
     `prettier-plugin-svelte`, `proseWrap: "always"` for `STRUCTURE.md` and `docs/structure/`.
-- `.prettierignore` (its comments give the reasons): `.ignore`'s payloads, all of `public/` (so `public/sw.js` keeps its
-  own style), lockfiles, snapshots, `dist/`, `.claude/worktrees/`, and `src/ts/plugins/apiV3/risuai.d.ts`.
-- `.npmrc` (its comments give the reasons): pnpm's settings, among them the three-day `minimum-release-age` that
-  resolution applies to every new version.
+- `.prettierignore` owns formatting exclusions, including `public/sw.js`.
+- `.npmrc` owns the pnpm settings, including `minimum-release-age` for dependency resolution. See its comments before
+  changing the pnpm major or resolving an urgent upgrade.
 
 ### Dev runner
 
-- `util/agentDev.mjs` (`pnpm dev:agent` / `pnpm dev:human`): the server (`node --watch server/src/main.ts`) and Vite as
-  children, Vite's proxy pointed at that server. Its header holds the modes, defaults, and overrides; look up
-  `spawnManaged` and `stopGroup` (process groups and the stop), `assertPortFree` and `waitForListener` (ports and the
-  readiness wait), `acquireSandboxLock` (`save-agent.lock`), and the `readListenConfig` call (the server's own rules,
-  `server/src/listenConfig.ts`, before anything starts).
-- Modes: `agent` is server 6419, Vite 6418, `RISU_AGENT_DEV_AUTH_BYPASS=TRUE` (the server refuses it off loopback), Vite
-  cache `node_modules/.vite-agent`, storage `save-agent/`; `human` is server 6001, Vite 5174, the normal login, `save/`.
-  Both can run at once; `RISU_SAVE_DIR` replaces either storage as it is, with no sandbox and no lock.
-- `util/agentDevHost.mjs` `resolveAgentDevHost`: both modes bind to `127.0.0.1`, a secure context, which the login
-  (`crypto.subtle`) and the service worker need; `RISU_AGENT_DEV_HOST` binds elsewhere, `tailscale` to this machine's
-  Tailscale IPv4 only.
-- `util/agentDataSandbox.mjs` `prepareAgentDataSandbox` (`RISU_AGENT_DATA_MODE`: `clone`, `keep`, `fresh`): builds
-  `save-agent/` from `save/` in `.save-agent.staging-*` and swaps it in; its comments list what a clone copies and
-  leaves behind (`server/` secrets among them).
+- `util/agentDev.mjs` runs `pnpm dev:agent` and `pnpm dev:human`. Its header gives mode defaults and overrides. Look up
+  `spawnManaged` and `stopGroup` for process groups, `assertPortFree` and `waitForListener` for port checks, and
+  `acquireSandboxLock` for `save-agent.lock`.
+- `util/agentDevHost.mjs` `resolveAgentDevHost` owns `RISU_AGENT_DEV_HOST`, including Tailscale lookup and the loopback
+  default. Its header explains the secure-context requirement for login and the service worker.
+- `util/agentDataSandbox.mjs` `prepareAgentDataSandbox` owns `RISU_AGENT_DATA_MODE` and what gets cloned from `save/` to
+  `save-agent/`. See `replaceSandbox` for the staging swap.
 - Test command environment and agent restrictions: [human gate](test-harness.md#human-gate).
 
 ### Headless host
 
-- `util/headlessHost.mjs` (`pnpm host:headless`): a persistent system Chrome on the local server, with host mode and
-  name set before each document starts. Its header and `shutdown` own the process contract; settings, redaction and
-  restart timing are pure functions in `util/headlessHostConfig.mjs`. It waits for the server; it never starts it.
-- The profile is a login, created with mode `0700` (Windows ignores the mode). The default `host-profile/` is excluded
-  from Git, Docker and Prettier. SIGINT, SIGTERM, on Windows also SIGHUP (closed console) and SIGBREAK, and controlled
-  fatal exits close the context. This needs development dependencies (`playwright-core`) and system Chrome, not the
-  Docker runtime image.
-- It runs on Linux, Windows and macOS; `checkHeadlessHost.mjs` checks it on Linux only. The default Chrome is
-  `/usr/bin/google-chrome`, Google Chrome's `chrome.exe` under the Windows local and system program folders, or the
-  macOS app bundle.
-
-| Variable                      | Meaning and default                                                                                                                                                       |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `RISU_HEADLESS_HOST_NAME`     | `Headless host`; nonblank, at most `MAX_FEED_CLIENT_NAME` code units.                                                                                                     |
-| `RISU_HEADLESS_HOST_PROFILE`  | Profile folder relative to the repository root; `host-profile`.                                                                                                           |
-| `RISU_HEADLESS_HOST_PASSWORD` | Server password, typed into the app's identified login prompt once per run; needed on the first start. An unset server password must be set from a person's browser.      |
-| `RISU_HEADLESS_HOST_PORT`     | Port of the served app, else `PORT`, else 6001. Use Vite's port for a dev stack.                                                                                          |
-| `RISU_HOST`                   | Unset, blank or wildcard gives `127.0.0.1`; a numeric loopback literal is kept. Names, bracketed IPv6 and other addresses are refused.                                    |
-| `RISU_CHROME`                 | System Chrome binary. Unset or blank: the first existing path from `chromeCandidates` for the platform.                                                                   |
-| `RISU_HEADLESS_HOST_CONSOLE`  | Page console types written to the log: `error` (default), `warn` (adds warnings) or `all`. Lines are redacted and bounded like the rest, but `all` can carry app content. |
-
-Environment lookup uses exact names, including blank values. On Windows it also tries a case-insensitive match when the
-exact name is absent, including for the Chrome install folders.
-
-The startup TLS handshake chooses HTTPS or HTTP. If Node cannot verify the loopback listener's certificate, Chrome gets
-a certificate exception for that listener's public key alone. Restart the script after replacing the certificate to
-repeat the check. In `util/headlessHost.mjs`, `handleDialog` waits for the document's `/api/test_auth` answer before
-touching a secret input. An unset server password ends the run. The host submits its configured password only at an
-identified login prompt, once per run. Subsequent starts can reuse the profile's login.
-
-The host presses Escape on ordinary app dialogs, dismisses native browser dialogs, and acknowledges a terminal notice
-with its button. A plugin permission prompt therefore denies the call. Use Settings → Plugins in a signed-in browser to
-give the plugin the standing grants its unattended work needs. See the
-[permission list](plugin-sandbox.md#permission-list). A plugin's
-[chat instance](plugin-chat-instances.md#what-a-chat-instance-sees) opens no prompt at all: it uses the page's answer or
-the saved grant, else `false`, so the same standing grants serve it.
-
-Failed loads retry with a wait that starts at 5 seconds and doubles up to 300 seconds. A full minute with a live, ready
-page resets it. A page with plugins off gets time for safe boot to settle. See the [reload limits](#limitations).
-
-The script logs ISO timestamps and redacted, bounded text. A console line ends with its resource or script position and
-a page error carries its stack. URLs keep their origins and, for the app's own origin without credentials, the path.
+- `util/headlessHost.mjs` runs `pnpm host:headless` against a running local server. It uses system Chrome and the
+  `playwright-core` development dependency. See `launchBrowser`, `watchAuth`, `handleDialog`, `scheduleRestart` and
+  `shutdown` for the process contract, and [Headless host startup](#headless-host-startup) for the app handoff.
+- `util/headlessHostConfig.mjs` owns host settings, restart timing and log redaction. See `readHeadlessHostConfig` and
+  `chromeCandidates` for environment variables, defaults and the Linux, Windows and macOS Chrome paths. On Windows
+  `envValue` prefers the exact key, including a blank value, then checks case-insensitively.
+- A profile holds the app's login. `RISU_HEADLESS_HOST_PROFILE` accepts an absolute path or one relative to the repo
+  root. The default `host-profile/` stays out of Git, Docker and Prettier. Profile creation uses mode `0700` on systems
+  that honor it.
+- Set `RISU_HEADLESS_HOST_PORT` to Vite's port for a dev stack. See `resolveHeadlessHostAddress` for the numeric
+  loopback requirement.
 
 ### Analysis scripts
 
@@ -182,24 +131,26 @@ a page error carries its stack. URLs keep their origins and, for the app's own o
   read. Use trusted local files: upstream's decoder runs in this process.
 - `util/upstream/upstreamHarness.mjs` (`UPSTREAM_TARGETS`, the `REAL`, `EXTRACT`, and `OVERRIDES` tiers) loads one
   target per process, lists what neither target runs, and holds each target's approved stub uses.
-- `util/memoryEval.mjs` runs the [structured memory](structured-memory/README.md) fixture measurements outside Vitest.
-  Its header gives the section filters, inputs and export options.
-- `util/sendProbe.mjs` (manual): times one chat's `preview` or `send` job on a copy of a real save, with the server in
-  process. It never makes a model request and its report holds no content. Its header gives the options and what is
-  timed.
+- Structured Memory fixture measurements and `util/memoryEval.mjs` are in
+  [the read guide](structured-memory/read.md#tests).
+- `util/sendProbe.mjs` times one chat's `preview` or `send` job with the server in process on a temporary save. See its
+  header and `prepareCopy` for the SQLite copies, asset and model links, network modes and content-free reports. Use the
+  server's own checkout so the probe loads the same code as the running server.
+- The send probe aborts a `send` at the first provider request. Its default network mode permits embedding and remote
+  token-count calls. See `probeFetch` for which requests the probe refuses.
+- The send probe starts with an empty persistent local token count cache. `--tokenizer-caching off` disables the
+  in-memory id cache. Warm runs still read persistent counts. See [tokenizer state](tokenizers.md#state).
 
 ### Service worker and PWA
 
 - There is no mobile (Capacitor) build. Installation is only through the PWA manifest.
-- `public/manifest.json` (JSON, so here): `file_handlers` for `.charx`, `.risup`, `.risum` go through `launchQueue` to
+- `public/manifest.json`: `file_handlers` for `.charx`, `.risup`, `.risum` go through `launchQueue` to
   `characterURLImport`; `share_target` posts multipart form data to the worker's `/sw/share` with the `character`
-  (`.charx`), `preset` (`.risup`), and `module` (`.risum`) file entries. An already installed app keeps the old
-  `/receive-files/` action until the browser refreshes the manifest.
-- `public/sw.js`: the hand-written, unbundled worker. Its header holds the routes (`/sw/check`, `/sw/img/<hex>`,
-  `/sw/register`, `/sw/init`, `/sw/share`), Cache Storage `risuCache`, the takeover and activation cleanup, and the
-  direct-asset gate. Look up `fetchAsset`, `getAssetAuth`, `signAssetAuth`, `readAssetKeyPair` (signed asset loads),
-  `getSource`, `registerCache`, `checkCache` (the cache fallback), and `showPushNow`, `windowState`,
-  `appendPushRecords`, `openFromNotification` (Web Push).
+  (`.charx`), `preset` (`.risup`), and `module` (`.risum`) file entries.
+- `public/sw.js`: the hand-written, unbundled worker. Its header holds the routes, cache and update contract. Look up
+  `fetchAsset`, `getAssetAuth`, `signAssetAuth`, `readAssetKeyPair` (signed asset loads), `getSource`, `registerCache`,
+  `checkCache` (the cache fallback), and `showPushNow`, `windowState`, `appendPushRecords`, `openFromNotification` (Web
+  Push).
 - `util/risuUserscript.user.js`: exposes `GM_fetch` as `unsafeWindow.userScriptFetch`, which `globalFetch` uses when
   present, after its local-network and plain-fetch routes.
 
@@ -219,16 +170,36 @@ notice. There is no desktop build.
 `/hub-proxy` (with WebSockets) to the server (`RISU_DEV_SERVER`, default `http://localhost:6001`); the dev caveats are
 in [self-host-server](self-host-server.md).
 
+- The combined runner calls the server's `readListenConfig` before preparing storage or spawning either child. Its
+  automatic agent sandbox takes a lock and is prepared once per run, so server watch restarts reuse it. An explicit
+  `RISU_SAVE_DIR` serves that path directly and bypasses the sandbox and lock.
+- The runner waits for the first server listener before starting Vite, since a failed server can leave `node --watch`
+  alive. It chooses the Vite proxy's HTTP or HTTPS target from the certificate pair the server uses.
+- Vite's `risu-node-flag` injects `__NODE__` and the shell-derived `__RISU_AI_DISCLOSURE__` for dev HTML. Production
+  HTML gets both flags in the server's `serveCachedIndex`, so the built index stays reusable.
+
+### Headless host startup
+
+- The startup probe in `listenerScheme` chooses HTTP or HTTPS. If Node cannot verify the loopback certificate,
+  `launchBrowser` gives Chrome an exception for that public key. Chrome applies it to any origin presenting the same
+  key. Restart the script after replacing the certificate to probe again.
+- `hostLocalStorageValues` seeds host mode and name before each document starts so the tab boots as a Remote Host.
+  `handleDialog` waits for that document's `/api/test_auth` answer before touching a secret input. Set an unset server
+  password from a person's browser. `RISU_HEADLESS_HOST_PASSWORD` is entered once per run when login requires it. A
+  subsequent run can reuse the profile's login.
+- The host presses Escape on ordinary app dialogs, which denies plugin permission prompts. Use Settings → Plugins in a
+  signed-in browser to give unattended plugins [standing grants](plugin-sandbox.md#permission-list). Plugin
+  [chat instances](plugin-chat-instances.md#what-a-chat-instance-sees) use the same grants.
+- `scheduleRestart` and `tick` use the app's visible Remote Host screen to measure ready time. Only a full minute of
+  live, ready time resets backoff. A live plugins-off page can accrue ready time while waiting for safe boot to settle.
+  See the [reload limits](#limitations).
+
 ### CI
 
-- GitHub Actions runs `.github/workflows/ci.yml`, one job, `check`, on pushes to `main` and on pull requests that target
-  it; a newer run for the same ref cancels the older one. It sets up Node 24, runs `corepack enable` (so `pnpm` is the
-  `packageManager` version), and caches the pnpm store at `${{ runner.temp }}/pnpm-store` (`PNPM_STORE_DIR`), keyed on
-  `pnpm-lock.yaml`.
-- It then runs `util/ci/check.sh`, whose header lists the steps: `pnpm install --frozen-lockfile`, `pnpm check --force`,
-  `pnpm format:check`, `pnpm check:tests`, `pnpm check:docs`, `CI=1 pnpm test` (no `slow` tag), and `pnpm build`.
-  `pnpm test:slow` and `pnpm test:e2e` are not in CI.
-- The job uses no secrets and no `save/` data. A person can run the same script locally; agents keep using
+- `.github/workflows/ci.yml` runs `check` on pushes to `main` and PRs targeting it. It enables Corepack and passes the
+  cached store via `PNPM_STORE_DIR` to `util/ci/check.sh`. See the workflow for setup and cancellation and the script's
+  header for the gate sequence, which includes `CI=1 pnpm test` and excludes slow and e2e tests.
+- The job uses no secrets or `save/` data. A person can run the same script locally. Agents use
   `pnpm --silent test:agent` (V1).
 - `dev`, the branch work lands on, is left out of the triggers on purpose (owner, 2026-11-20): it mainly carries data
   between the owner's test server and the agents' sandbox server, and every agent session already runs the equivalent
@@ -239,91 +210,84 @@ in [self-host-server](self-host-server.md).
 The page, the worker, and the server's asset route together ([assets](assets.md) for `getFileSrc`'s side,
 [self-host-server](self-host-server.md) for the route):
 
-- `src/ts/bootstrap.ts` `registerSw` registers `public/sw.js` and `probeSw` fetches `/sw/init`; only a JSON answer with
-  `directAssets === true` calls `setDirectAssets(true)`, so a non-JSON answer, a missing or false flag, or an older
-  worker leaves it false. A `controllerchange` clears the capability and probes the new controller; only the newest
-  probe can set it.
-- With the capability on, `globalApi.getFileSrc` gives a page this worker controls `/api/asset/<hex>` URLs, and the
-  worker signs those subresource loads with the page's key (`fetchAsset`).
+- `src/ts/bootstrap.ts` `registerSw` registers `public/sw.js` and `probeSw` reads `/sw/init`. Direct URLs require a
+  ready, controlling worker and a successful JSON response with `directAssets === true`. See the
+  [asset flow](assets.md#flows) for re-probes and controller-loss recovery and `registerSw` for the bounded reload.
+- In direct mode, `globalApi.getFileSrc` hands out `/api/asset/<hex>` URLs. The worker signs eligible subresource loads
+  with the page's key in `fetchAsset`.
 - With it off, a page using the worker checks `risuCache` itself, registers a miss through `/sw/register/<hex>`, and
-  loads `/sw/img/<hex>`; `/sw/check` serves only when page-side Cache Storage lookup is unavailable or fails. Without
-  the worker, or when that path fails, `getFileSrc` returns an object URL. Activation drops the `/sw/img/` entries, and
-  a later miss is answered from the signed route (`getSource`), so a URL handed out before still loads.
+  loads `/sw/img/<hex>`; `/sw/check` serves only when page-side Cache Storage lookup is unavailable or fails. Without a
+  usable worker cache path, `getFileSrc` uses an object URL for bytes it can read. Activation drops `/sw/img/` entries.
+  `getSource` can recover an eligible subresource miss from the signed route, preserving an issued URL.
 
 ### Share target
 
 The manifest's `share_target` POST reaches the worker's `/sw/share`, which caches the first file at `/sw/share/<kind>`
 and redirects to `/#share_<kind>`. `characterCards.characterURLImport` uses `importPendingShare` to read the pending
 file directly from Cache Storage even on an uncontrolled page, deleting it only after a truthy import result. A thrown,
-falsy, or cancelled import retains it; missing Cache Storage or a missing entry does nothing.
+falsy, or cancelled import retains it. A missing Cache Storage API or missing entry skips the import.
 
-For module shares, the `characterURLImport` contract in `src/ts/characterCards.ts` defines consumption after addition
-even without a save acknowledgement; see [Module import](characters-modules.md#module-import).
+`bootstrap.ts` starts resource sync before invoking `characterURLImport` so an import can wait for its save. It invokes
+the import before starting the router, which rewrites the URL. For module shares, see the
+[save acknowledgement and consumption rule](characters-modules.md#saving-imported-records).
 
 ### Worker Web Push
 
 [Web Push](network-jobs.md) from the server to the worker and on to the page:
 
-- `push` shows every completion (also with a window in front: Safari requires it) under the payload's chat tag
-  (`risuai-chat-completion:<hash>`, `shared/notifications.ts` `COMPLETION_NOTIFICATION_TAG`), silent while an app window
-  is in front so it does not sound after the page's `playMessage`, and closed again if one still is.
+- The server's chat tag comes from `shared/notifications.ts` `COMPLETION_NOTIFICATION_TAG`. In `public/sw.js`,
+  `showPushNow` owns the display, sound and close rules, including the page's `playMessage` interaction.
 - Before the display, the app's windows are posted `risu-push-completion` with the checked chat route, and
   `src/ts/network/pushNotifications.ts` calls `refreshChatAfterPush` (`src/ts/process/serverCommands.ts`), which reads
-  the chat again unless a followed job covers it. `notificationclick` focuses a window and posts `risu-open-route`,
-  which `pushNotifications.ts` answers through a `MessageChannel` within 2 s, else the worker navigates the window or
+  the chat again unless a followed job covers it.
+- `notificationclick` uses `openFromNotification` to focus an app window and, for a chat route, post `risu-open-route`.
+  The page answers through a `MessageChannel`. Without a positive answer within 2 s, the worker navigates that window or
   opens one.
-- Each push and click leaves content-free records (`push` phases `received`, `shown`/`shownSilent`, `closedInFront`,
-  `showFailed`, `clicked`; `inFront`, `focusedHidden`) in IndexedDB `risu-sw-diagnostics`, which the diagnostic report
-  reads ([diagnostics](diagnostics.md)).
-- `pushsubscriptionchange` is not handled: the page registers the new subscription when it opens.
+- `appendPushRecords` writes content-free push and click records to IndexedDB `risu-sw-diagnostics`.
+  [Browser diagnostics](diagnostics.md#browser) reads them into the report.
+- The worker has no `pushsubscriptionchange` handler. The signed-in page owns subscription reconciliation. See
+  [Web Push](network-jobs.md#web-push).
 
 ## State
 
 - Compatibility version: `version.json` and `src/ts/storage/database.svelte.ts` `appVer` (marked `APP_VERSION_POINT`),
   the upstream RisuAI release the [upstream ledger](../backlog/upstream-ledger.md) has triaged through. CBS
-  `{{metadata::version}}` and `{{metadata::majorver}}`, card exports, the boot cache, and the server's
-  `serverAppVersion` read it. `getVersionString` appends `appSubVer` when set.
-- Build id: committer date (`YYYY.MM.DD`), nine hex digits of the commit, and `-dirty` when `git status` lists a change;
-  `unknown` without a commit. `MainMenu.svelte` shows it above the compatibility version and copies both with the full
-  commit on a click; the diagnostics report and `state.json` carry it.
-- `readServerBuildInfo` reports the served client from `dist/build-info.json`, falling back to the checkout when the
-  file is missing. Resource normalization uses `resolveNormalizationIdentity`: the running server checkout first, then
-  the served build only without a checkout commit. A stale `dist/` must not label normalization as another server
-  version.
+  `{{metadata::version}}` and `{{metadata::majorver}}`, the boot cache, and the server's `serverAppVersion` read it.
+  `getVersionString` appends `appSubVer` when set.
+- Build id: `shared/buildInfo.ts` `formatBuildId` formats the date, short commit and dirty flag. `MainMenu.svelte` shows
+  the client id above the compatibility version and copies both with the recorded commit. The client diagnostics report
+  and the server's `state.json` carry build ids.
+- For server diagnostics, `readServerBuildInfo` prefers the served client's `dist/build-info.json`. It falls back to the
+  checkout on a read error. Resource normalization uses `resolveNormalizationIdentity`, which prefers the running server
+  checkout so a stale `dist/` does not mislabel the normalization stamp. It uses the served build only when the checkout
+  has no commit.
 
 ## Coupling
 
-- The service worker URL conventions are coupled to `bootstrap.ts`, `globalApi.getFileSrc`, and
-  `characterCards.characterURLImport`. The `risuCache` name and `/sw/img/<hex>` keys are shared with the page's fallback
-  asset lookup; the worker handles `/sw/register/<hex>` and `/sw/img/<hex>`, with `/sw/check/<hex>` only the client's
-  lookup fallback. The worker drops the `/sw/img/` entries at activation, so the page must not treat them as durable.
-- The unbundled worker's `signAssetAuth` is a hand copy of `src/ts/storage/serverAuth.ts` `createAuth`: ES256 over
-  UTF-8/base64url JSON, `{ alg: "ES256", typ: "JWT" }`, and `{ iat, exp: iat + 300, pub }`. Its key location matches
-  `src/ts/util.ts` `getKeypairStore("node")`: IndexedDB `DPoPDB` version 1, store `node`, key `dpop`, containing
-  `{ privateKey, publicKey }`. Keep both signers in parity with a test that runs the worker against a real WebCrypto key
-  and verifies its token with `server/src/routes/auth.ts` `createAuthStore().checkAuth`.
+- Service worker paths and cache keys are shared with `bootstrap.ts`, `globalApi.getFileSrc`, and
+  `characterCards.characterURLImport`. See [Direct assets](#direct-assets) and [Share target](#share-target) before
+  changing the worker routes or `risuCache`.
+- The unbundled worker's `signAssetAuth` must match `src/ts/storage/serverAuth.ts` `createAuth`, and `readAssetKeyPair`
+  must read the same key location as `src/ts/util.ts` `getKeypairStore("node")`. See the worker's comments for the
+  duplicated formats and [Tests](#tests) for the server parity check.
 
 ## Invariants
 
 - Change the compatibility version in both places, only when the upstream ledger's triaged release moves. `package.json`
   `version` is not the app version.
-- The build id never needs a manual bump. Builds without `.git` (Docker) need `RISU_BUILD_COMMIT`, or the id is
-  `unknown`; without `RISU_BUILD_DATE` it is the hash alone, and only `RISU_BUILD_DIRTY=true` marks it dirty.
-- The service worker paths (`/sw/register` and `/sw/img` with hex paths, fallback `/sw/check`, `/sw/share/*`) and Cache
-  Storage `risuCache` are a contract with three consumers. Activation cleanup removes only `/sw/img/` entries: a pending
-  share file must survive a worker update.
+- For Docker builds, pass the build metadata arguments in `Dockerfile`. See `resolveBuildInfo` for the inputs and
+  fallback if a build has no git checkout.
+- A pending share file must survive a worker update. Keep activation cleanup limited to `/sw/img/` entries.
 - A result the type check replays must be one the programs would produce now. A new input to a program (a file kind
   `typeCheckTargets` calls inert, a tool, an environment variable that changes the output) goes into the key in
   `util/typeCheckCache.mjs` in the same change.
-- The asset signer only reads the page's key: abort any IndexedDB upgrade so an absent database stays absent, never
-  create the `node` store, and close every opened connection (including a late success after a blocked open). Cache only
-  successful tokens, not keys or missing-key results; retain the destination/method/origin/client-id gate and the single
-  401 retry.
+- Preserve the worker's read-only key and connection cleanup rules in `readAssetKeyPair`, token-only caching in
+  `getAssetAuth`, the direct request gate in the `public/sw.js` header, and the single 401 retry in `fetchAsset`.
 
 ## Recipes
 
-- Change the build: `vite.config.ts`, plus the consumers of any env var (`bootstrap.ts`). Verify with `pnpm check`,
-  `pnpm --silent test:agent`, `pnpm build`.
+- Change the build: `vite.config.ts`, plus consumers of its defines and HTML flags such as `src/ts/buildInfo.ts` and
+  `src/ts/platform.ts`. Verify with `pnpm check`, `pnpm --silent test:agent`, `pnpm build`.
 - Change the service worker: edit the hand-written `public/sw.js` and check its contracts with
   `bootstrap.ts:registerSw`, `globalApi.getFileSrc`, `characterURLImport`, and `manifest.json`. For direct assets,
   preserve the `/sw/init` capability response, interception allowlist, and signer/key-location parity with
@@ -340,17 +304,16 @@ even without a save acknowledgement; see [Module import](characters-modules.md#m
     sandbox (no `allow-same-origin`) fails.
   - A screenshot and copy-to-HTML inline the images without a 401.
 - Upgrade a dependency: move the CDN pins that name its version in the same change. They are the KaTeX stylesheet and
-  its `sha384` in `index.html`, the `source-map` `lib/mappings.wasm` URL in `src/ts/sourcemap.ts`, and the pdf.js
-  `cMapUrl` in `src/ts/process/dynamicutils/pdf.ts`.
+  its `sha384` in `index.html` and the `source-map` `lib/mappings.wasm` URL in `src/ts/sourcemap.ts`. The pdf.js
+  `cMapUrl` in `src/ts/process/dynamicutils/pdf.ts` follows `pdfjs.version`.
   - `pnpm.overrides` in `package.json` holds `dompurify` (monaco-editor pins an exact older version), `source-map-js`,
     and `@tailwindcss/typography>postcss-selector-parser` (typography pins an unpatched 6.0); drop one when its reason
     is gone.
   - `sharp` is in `neverBuiltDependencies`: after a bump, import it in the Docker image to prove the prebuilt libvips
     loads.
-  - For a test-environment bump (happy-dom, Vitest), compare the wrapper's held-stderr line count before and after. What
-    earlier rounds left behind is in [deferred work](../backlog/deferred-work.md#dependency-upgrades).
-- Release: nothing to bump; the build id comes from the commit. After an upstream intake, set `version.json` and
-  `appVer` to the triaged upstream release.
+  - For a test-environment bump (happy-dom, Vitest), compare the wrapper's held-stderr line count before and after. See
+    [deferred upgrades](../backlog/deferred-work.md#dependency-upgrades).
+- After an upstream intake, set `version.json` and `appVer` to the triaged upstream release.
 
 ## Tests
 
@@ -366,30 +329,28 @@ Test commands, rules, and the slow-test table: [test-harness](test-harness.md).
   against the real auth store through `GET /api/asset/<hex>`.
 - Build identity and the standalone Vite project:
   `pnpm --silent test:agent shared/tests/buildInfo.test.ts server/src/tests/buildInfo.test.ts` (node, no slow tags). The
-  server tests use temporary git repositories and build files; the compiler check records emitted paths and checks they
-  stay under the compiler cache without writing generated files.
+  server suite uses temporary git repositories and build files and captures compiler output paths in memory.
 - `util/agentDevHost.test.ts` and `util/agentDataSandbox.test.ts` (node) cover the `dev:agent` runner's host resolution
   and the sandbox.
-- `pnpm --silent test:agent util/headlessHostConfig.test.ts` checks host settings, Chrome paths on all supported
-  platforms, redaction and retry timing. For the real host's login, plugin dialogs, reload and shutdown, run
-  `util/playwright/offline.sh node util/playwright/checkHeadlessHost.mjs` on Linux. Windows and macOS process behavior
-  still needs manual verification.
+- `util/headlessHostConfig.test.ts` covers host settings, platform paths, redaction and retry timing.
+- `util/headlessHost.test.ts` runs the CLI body under `node:vm` with a fake clock, browser and sockets.
+- For the real host, run `util/playwright/offline.sh node util/playwright/checkHeadlessHost.mjs` on Linux. The
+  [browser check](playwright-harness.md#check-and-measurement-scripts) is outside the test gate. Windows and macOS
+  process behavior requires manual verification.
 - `util/changedChecks.test.ts` (node) covers `typeCheckTargets`, `ownersLine`, `typeCheckVerdict`, and the default base
   (`resolveBase`) over temporary git repositories.
-- `util/typeCheckCache.test.ts` (node) covers which edits change which program's key (`programKeys`), the working-tree
-  listing over temporary git repositories, and `cachedRun` (miss, replay, `--force`, what is never stored) over a
-  temporary directory. Not tested: the spawned programs and their output blocks. After changing the runner or the key,
-  run `pnpm check` twice, then add a type error to a `.svelte`, a `server/`, and an `e2e/` file in turn and check that
-  each is reported.
+- `util/typeCheckCache.test.ts` (node) uses temporary git repositories for inputs and a compiler stub for the
+  changed-file CLI. The stub can change an ignored input mid-run to check cache admission. To exercise real compiler
+  output, run `pnpm check` twice and check that a type error in each of a `.svelte`, a `server/`, and an `e2e/` file is
+  reported.
 - `util/{docsBudget,docsRead,docsOwner,docsContracts,docsLedger,docsDue,guideReads}.test.ts` (node) run the
   documentation scripts through exported functions over temporary fixtures; `docsDue` uses temporary git repositories to
   check ownership, commit counts, and verification records.
-- Not tested: the `/sw/check` route, the `fetch` handler's default `/sw/*` and `/tf` responses, the rest of the `push`
-  display (icon, title and body fallbacks), and the userscript; verify those manually.
+- See the [assets guide](assets.md#tests) for the focused command for `e2e/storedFileSrc.spec.ts` and the related
+  browser probes.
+- Not tested: the worker's `/sw/check` response, the `fetch` handler's default `/sw/*` and `/tf` responses, default push
+  title and body, and the userscript. Verify those manually.
 - Not tested: the documentation scripts' command lines (exit codes, output streams).
-- Known skews of `pnpm docs:reads`: `scanTranscripts` checks a guide name only for `docs:read`, so a fixture guide path
-  in a command (`a.md`) counts as a read; a title-heading read counts the title alone (`countEvent`); a call with
-  several quoted headings from before 2026-11-14 failed when it ran, but counts for each heading.
 - Not tested: the dev runner's process handling (process groups, the lock, the readiness wait); verify it manually when
   changing that code.
 - Not tested: `util/heap/snapshot.mjs` `loadSnapshot`/`parseSnapshot` and `dominators` in isolation; heap measurements
@@ -400,8 +361,8 @@ Test commands, rules, and the slow-test table: [test-harness](test-harness.md).
 ### Limitations
 
 - To pick up a new server build, restart the headless script or send “Reload page” from another device. The script logs
-  a sustained feed outage and the app owns reconnection. See the [decision in the archive](../archived-plan/README.md)
-  at `f545e0fb8`.
+  feed state changes and the app owns reconnection. See the [decision in the archive](../archived-plan/README.md) at
+  `f545e0fb8`.
 - `vite.config.ts`'s `server.proxy` forwards uploads, but Vite's HTTP listener keeps Node's 300 s `requestTimeout`; the
   backend's four-hour upload allowance does not extend the dev listener's deadline. Decision: Large Asset Import and
   Export, kept limits, [archive](../archived-plan/README.md).
@@ -414,11 +375,15 @@ Test commands, rules, and the slow-test table: [test-harness](test-harness.md).
 
 ### Gotchas
 
-- Playwright's bundled Firefox drops service worker control after a navigation the worker does not answer
-  (`public/sw.js` lets every navigation fall through): the next document has
-  `navigator.serviceWorker.controller === null`, so the app runs in the blob fallback instead of direct asset mode.
-  Chrome keeps control, and so does a real Firefox build
-  ([observation](../reports/measurements/client/direct-assets-browser-control-2026-10-24.md)).
+- A PWA can keep a cached share action until the browser refreshes its manifest. An installed app still posting
+  `/receive-files/` needs a manifest refresh for the current `/sw/share` action.
+- The measured Playwright Firefox build lost worker control after an unanswered navigation and used the blob fallback.
+  Chrome and the standalone Firefox build kept control. See the
+  [browser observation](../reports/measurements/client/direct-assets-browser-control-2026-10-24.md).
+- `RISU_HEADLESS_HOST_CONSOLE=all` can carry app content despite redaction. See `consoleLocationText` and
+  `redactCredentials` for URL handling and `redactStackFrame` for page error positions.
+- `pnpm docs:reads` filters unknown guide names for `docs:read` events. Other Bash events count recognized guide paths.
+  A read of the title counts under the title in `countEvent`.
 - The compression step in `pnpm build` costs build time and image size. Quality 9 above 16 MiB exists because quality 11
   on the ONNX Runtime `.wasm` took too long
   ([numbers](../reports/measurements/toolchain/build-compression-2026-10-29.md)).

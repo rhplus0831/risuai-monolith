@@ -42,14 +42,15 @@ prefix. Indexes and READMEs have a free outline.
 
 ## Update and verify a guide
 
-1. Check the current source and tests behind each changed claim. Use `pnpm docs:contracts <source files>` to see which
-   facts already have a source comment.
+1. Check the current source and tests behind each changed claim. Use `pnpm docs:contracts <file-or-dir>...` to list
+   module headers, export doc comments, and undocumented exports, and so see which facts already have a source comment.
 2. For a trim, pointer rewrite, or move, record each removed fact and its destination in the commit message. Name a
    source path and identifier, a guide heading, or `derivable:` plus the entrypoint. Keep the old heading anchor or
    update its inbound links.
-3. Run `pnpm docs:ledger <guide>` after the edit. It checks identifiers in the base revision's `Files` and `Flows`
-   against the edited guide and the files it names. Add `--strict` for guides naming globs. Review moves on the combined
-   tree so parallel trims keep a destination for each fact.
+3. Before committing, run `pnpm docs:ledger <guide>` to compare `HEAD` with the edit. Use `--base <ref>` when the old
+   text is at another revision. It checks code-span identifiers and paths from the base's `Files` and `Flows` against
+   the edited guide, the files it names, and the Markdown it links. Add `--strict` to stop wildcard paths from counting
+   as matches. Review moves on the combined tree so parallel trims keep a destination for each fact.
 4. For a new, moved, or deleted source path, check `pnpm docs:owner <path>`. Update `ownership.json` if the path has no
    rule, routes to the wrong guide, or leaves a rule without matches. Exact and shared rules precede directory
    fallbacks.
@@ -59,7 +60,8 @@ prefix. Indexes and READMEs have a free outline.
    and report mode.
 6. A rising `pnpm docs:ledger --stale` count or a leading `pnpm docs:due` entry calls for a focused pass. Read the guide
    section by section against source in one session, fix drift and file outstanding findings. Only after this pass, run
-   `pnpm docs:due --verified <guide>` to record the source revision in `docs/structure/verified.json`.
+   `pnpm docs:due --verified <guide>`. It records the current `HEAD` in `docs/structure/verified.json`, so run it while
+   `HEAD` is the revision the guide was read against.
 7. For an owner-requested full audit, read every guide, this README and the index against the same source revision. Have
    a second reader check the findings. Before committing, run `pnpm docs:due --verified <guide>...` with all the guide
    names listed by `pnpm docs:due`. The root index and this maintenance README are covered in the audit report. Write
@@ -68,7 +70,7 @@ prefix. Indexes and READMEs have a free outline.
 
 ## Size limits
 
-The index, every guide, and every README share the file, heading, item, and parenthesis limits. A trim or split should
+These limits apply to `STRUCTURE.md` and the Markdown under `docs/structure/`, READMEs included. A trim or split should
 reach the target.
 
 | Unit                                                               |       Target |          Limit |
@@ -77,7 +79,7 @@ reach the target.
 | Own text under one heading                                         |  7,000 bytes |    8,000 bytes |
 | `Repository-Wide Invariants` in the index, with its subsections    |  8,000 bytes |   10,000 bytes |
 | List item or table row, including continuation text and code spans |              | 600 characters |
-| Nested parentheses outside code spans                              |              |       2 levels |
+| Nested parentheses in prose, outside code spans and link targets   |              |       2 levels |
 
 `pnpm check:docs` reports `near` above a target and fails above a limit. Tree bytes track growth across the guides and
 index. The size limits apply at the units in the table.
@@ -101,7 +103,7 @@ bullet.
   plausible-looking file with no callers.
 
 Use [found issues](../backlog/found-issues.md) for out-of-scope findings that need verification or an owner. Retire the
-inbox entry once it is fixed or placed under known issues, Limitations or Gotchas.
+inbox entry once it is fixed, disproved by verification, or placed under known issues, Limitations or Gotchas.
 
 Triage server security findings for internet-reachable deployments. Record the lowest-cost change that closes the worst
 exposure and give any larger redesign its own entry (owner decision, 2026-11-10, known-issues review).

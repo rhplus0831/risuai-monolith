@@ -3,24 +3,21 @@
 ## Scope
 
 - Owns:
-  - the Svelte component tree below `App.svelte` (chat screen, message rendering components, sidebar),
+  - the chat screen, composers, message jumps, screenshot export, and sidebar,
   - the reusable GUI primitives,
   - popups and portals,
   - theme colors and CSS tokens,
   - GUI sizing, tooltip, and longpress actions,
   - chat branches.
 - Paths:
-  - `src/lib/ChatScreens/*`
-  - `src/lib/SideBars/*`, except `Scripts/`, `LoreBook/`, `CharConfig.svelte`
-  - `src/lib/Others/*`, except the files owned by other guides
-  - `src/lib/UI/*`, except `Realm/`, the model pickers, `PromptDataItem.svelte`, `MainMenu.svelte`, `Title.svelte`
-  - `src/lib/UI/GUI/*`, `src/lib/UI/NewGUI/*`
+  - `src/lib/ChatScreens/`, `src/lib/SideBars/`, `src/lib/Others/`, and `src/lib/UI/` have UI and feature-specific
+    owners. Use `pnpm docs:owner <path>` for individual files.
   - `src/lib/Mobile/*`
   - `src/lib/Playground/PlaygroundMenu.svelte`
   - `src/styles.css`
   - `src/ts/gui/*`, except `highlight.ts` and `codearea/`
 - Not here:
-  - Transcript rows, scrolling, the message row and its editors → `chat-transcript.md`.
+  - [Transcript rows, scrolling, the message row and its editors](chat-transcript.md#scope).
   - Screen selection in `App.svelte` → `app-shell.md`.
   - Settings pages → `settings-i18n.md`.
   - Markdown/HTML rendering internals → `cbs-rendering.md`.
@@ -28,141 +25,102 @@
 
 ## Files
 
-Each component's contract is the JSDoc block at the top of its `<script>`; a `.ts` module's is its header or the
-comments on its exports. An entry names the path, its role, and the identifiers to look up there.
+Look for component contracts in their `<script>` headers and module contracts in file headers or export comments.
 
 ### Chat screen
 
-- `src/lib/ChatScreens/ChatScreen.svelte`: the chat layout, custom background, and `isolate` that keeps local content
-  below app popups ([portals](#dialogs-popovers-and-portals)).
-- `src/lib/ChatScreens/DefaultChatScreen.svelte`: home/playground/closed-chat selection, composers and menus, the row
-  window, screenshots (`src/lib/ChatScreens/screenshotExport.ts`), and message jumps. The closed-chat branch is
-  `src/lib/ChatScreens/ClosedChatScreen.svelte`; sending and rerolling belong to [chat pipeline](chat-pipeline.md).
-- The Stop-other button (`foreignStoppable`) shows while the screen's own Stop does not and the chat has a foreign mark
-  ([chat pipeline](chat-pipeline.md#state)) or a running feed job of another client (`foreignGeneration`,
-  [live updates](live-updates.md#feed-connection)). Its ring takes `chat-process-stage-<n>` from that job's stage, the
-  colors of the screen's own ring; a mark alone leaves it uncolored.
-- `src/lib/ChatScreens/messageJump.ts` owns `runMessageJump` and `messageJumpWindow`. The screen supplies DOM lookups;
-  stored targets resolve their message id again after mounting, and a greeting target reveals the full history and finds
-  the row at `-1`. Structured Memory citations, bookmarks, and message search use the same screen jump. The chat column
-  width and `metatron` card theme are in `src/styles.css`.
-- Screenshot capture uses `src/lib/ChatScreens/screenshotCapture.ts` `prepareScreenshotCapture`; preserve its source
-  contract. Follow [asset sources](assets.md#asset-sources) for `withFileSrcFetch` and `SCREENSHOT_CAPTURE_OPTIONS`.
-- The menu's Screenshot opens selection mode (`src/lib/ChatScreens/screenshotSelection.ts`). The scroller takes row
-  clicks and form submits at its capture phase, so the row's controls never see them; `src/styles.css` dims the rows and
-  turns their content's pointer events off. Rows are keyed `id:<message id>`, or `#<index>` without an id (`#-1` the
-  greeting), and a rule by key in `document.head` marks the selected ones. Shift or the bar's Range adds the rows from
-  the last click.
-- Capturing the selection ends the mode, grows the window only to the oldest selected row (`screenshotSelectionWindow`,
-  again on each append while the capture runs) and passes `capture` to `Chats.svelte`, which treats it as the unbounded
-  window's capture. Capture all keeps `loadPages = Infinity`. Opening another chat ends the mode. One screenshot runs at
-  a time.
-- A screenshot's wait carries Cancel from before the row window opens. `screenShot` aborts the mount wait and font
-  preparation through `untilAborted` and passes the signal to `composeScreenshot`, which stops between rows and pages;
-  leaving the chat or the screen (Settings) aborts the same way, and an abandoned font preparation keeps its fetches
-  signed until it settles, for at most a minute. Pages already downloaded stay, and a notice names how many
-  (`screenshotCanceledAfterPages`). A cancel with none saved only clears the wait.
-- Both composers are textareas in `DefaultChatScreen.svelte`; `createComposer` in
-  `src/ts/process/composerDrafts.svelte.ts` owns text/files and `inputTranslation.svelte.ts` owns key routing. A new
-  button goes in the composer row; popup behavior follows
-  [Dialogs, popovers, and portals](#dialogs-popovers-and-portals).
-- `src/lib/ChatScreens/composerPlaceholder.ts` owns the main placeholder. `DefaultChatScreen.svelte` also handles
-  incomplete chat bindings, the Stop button's `processStage` ring (the chat's foreign job's stage when it has no own
-  staged job, as during a remote send), and the loading label beside Stop while a discovered job's chat loads.
+- `src/lib/ChatScreens/ChatScreen.svelte`: chat layout, custom background, and popup stacking context
+  ([portals](#dialogs-popovers-and-portals)).
+- `src/lib/ChatScreens/DefaultChatScreen.svelte`: home/playground/closed-chat selection, composers and menus, and the
+  transcript window (`loadPages`, `onTrim`). Its header defines the `chat-screen-content-width` contract with
+  `src/styles.css`, which also styles the `metatron` cards.
+- `src/lib/ChatScreens/ClosedChatScreen.svelte`: the selected character's closed-chat screen and its last selected chat
+  button.
+- `src/lib/ChatScreens/messageJump.ts`: `runMessageJump` and `messageJumpWindow`. See [Message jumps](#message-jumps).
+- `src/lib/ChatScreens/screenshotSelection.ts`: row keys, ranges, and `screenshotSelectionWindow`. See
+  [Screenshot export](#screenshot-export) for its callers.
+- `src/lib/ChatScreens/screenshotCapture.ts` (`prepareScreenshotCapture`) prepares fonts and captures rows.
+  `src/lib/ChatScreens/screenshotExport.ts` plans canvas pages and composes downloads.
+- `src/lib/ChatScreens/composerPlaceholder.ts`: main placeholder. `DefaultChatScreen.svelte` owns the Main, Translation,
+  and Draft textareas. `createComposer` in `src/ts/process/composerDrafts.svelte.ts` owns text and files.
+  `src/ts/process/inputTranslation.svelte.ts` owns translation and key routing. See `bindingIncomplete` for the
+  read-only and setup rules.
 - `src/lib/ChatScreens/RemoteSendMarker.svelte` shows the sender's selected host above the composer and opens the Device
   Link controls ([remote send](network-jobs.md#remote-send)).
-- Draft and BTW hooks are available outside the playground. The Draft textarea binds `composer.draft` and stays visible
-  while the selected id resolves to a Draft hook or draft text remains. The BTW menu opens
-  `src/lib/ChatScreens/InputHookPicker.svelte` when a choice is needed and shows plain-text results in the originating
-  chat. Keep busy, Stop, and retry behavior aligned with [input hooks](chat-pipeline.md#input-hooks).
+- `src/lib/ChatScreens/InputHookPicker.svelte`: BTW hook choice from the composer menu. See `showDraft` for the Draft
+  textarea's visibility and [Input hooks](chat-pipeline.md#input-hooks) for ownership of the results.
 - `src/lib/ChatScreens/HandoffControls.svelte` renders handoff and take-back beside Stop from the screen's followed job
-  ids; presence, target selection, and requests belong to [network jobs](network-jobs.md#generation-job-client).
+  ids; presence, target selection, and requests belong to [network jobs](network-jobs.md#generation-job-client). See
+  [Other UI](#other-ui) for the app-mounted generation progress window.
 
 ### Context meter
 
-- `src/lib/ChatScreens/ContextMeter.svelte`: the composer's context line and popover (header), over
-  `generationInfo.context` (`shared/contextReport.ts`, [chat pipeline](chat-pipeline.md)); `estimateBasis`,
-  `displacement`, `position`, `loreBudgetWarnOff`. Task wording follows `MemoryTaskStatus.kind`; [memory](memory.md)
-  owns outcomes and forecasts. The popover's `loreBudgetWarnOff` toggle also turns the chat's lore budget send stop off
-  and on ([chat pipeline](chat-pipeline.md#send)).
+- `src/lib/ChatScreens/ContextMeter.svelte`: the composer's context line and popover. See `estimateBasis`,
+  `displacement`, `position`, `SPLIT_GROUPS`, `SPLIT_FROM`, and `chipLine`. The meter colors for lore, character, and
+  memory are fixed across themes in `src/styles.css`.
 - The [quiet-thread chip](structured-memory/threads.md#chip-and-popover) sits beside the meter and can show when the
   meter is off.
-- The occupied count and percentage are `input` plus the report's `toolSchemas` and `interceptions`, each also a row of
-  its own (`contextUsage.toolSchemas`, and `contextUsage.interceptions`, "Inserted prompts (estimated)") sorted among
-  the sections. A rule edited since the last reply shows in the meter only after the next one (`estimateBasis` does not
-  track the rules).
-- The bar, legend, and row dots color by group: fixed (neutral), memory, history. `SPLIT_GROUPS` names the fixed
-  sections that grow with the bot: the lorebook, and the character group (description, examples, persona). A group at or
-  above `SPLIT_FROM` percent of the prompt budget is drawn apart from the rest of the fixed group in its own color
-  (`--color-meter-lore`, `--color-meter-character` in `src/styles.css`, fixed for every theme); a smaller one stays
-  neutral. A fixed share over its warning colors the tick and the line under the bar, never a segment.
-- The memory segment uses `--color-meter-memory`, defined the same way as the two group colors, so it stays apart from
-  history under simulated color blindness.
-- The line's memory word is the chat's memory now (`memoryNow`: `chatMemoryAlgorithm` and `chatMemoryEnabled`, as the
-  next send resolves them), so a chat with memory set up has a line before its first reply; the last reply's coverage is
-  the word only while that memory is still on (`reportedNow`). It warns on a gap, and on memory off with history left
-  out unless `memoryTrimAck` holds. The popover's memory block holds the switch (`setChatMemoryEnabled`) and opens the
-  memory panel and settings.
+- The popover's `loreBudgetWarnOff` toggle also controls the chat's lore budget send stop
+  ([chat pipeline](chat-pipeline.md#send)). Its memory switch shares `setChatMemoryEnabled` with the sidebar.
 
 ### Sidebar
 
-- `src/lib/SideBars/Sidebar.svelte`: the character rail and folders (`RISU_*`, `checkCharOrder`), settings pane, and
-  chat status badges. The `memory` badge comes from memory tasks; `health` comes from
-  [Structured Memory](structured-memory/read.md#the-health-badge).
-- `src/lib/SideBars/chatStatus.ts` owns badge priority and group states; `src/lib/SideBars/SideChatList.svelte` owns the
-  chat list, folders, filtering, and actions such as `reorderActiveChats` on a drop. A row's own buttons stop their
-  click, so only the row itself opens its chat; the options' copy and settings-only copy
-  ([fields](persistence.md#chat-fields)) select the new chat without opening it.
+- `src/lib/SideBars/Sidebar.svelte`: the character rail and folders (`RISU_SIDEBAR_DRAG_TYPE`, `checkCharOrder`), pane
+  selection and `--sidebar-gutter` contract, and chat status badges. The `memory` badge comes from memory tasks and
+  `health` comes from [Structured Memory](structured-memory/read.md#the-health-badge).
+- `src/lib/SideBars/chatStatus.ts` owns badge priority and group states. `src/lib/SideBars/SideChatList.svelte` owns the
+  chat list, folders, filtering, drag, and row actions (`chatOptions`, `reorderActiveChats`). See its header for drag
+  and view lifetime.
+- A chat with an unknown `folderId` appears at the root in `SideChatList.svelte`. A root drop keeps that id. A drop into
+  a folder replaces it.
 - The Trash button shows the character's trashed chat count when nonzero. Trash hides New Chat and shows newest-first
   rows with name, existing folder, trash time, and days left from [retention](settings-i18n.md#pages). Search filters by
-  name and the rows cannot open chats. See the `SideChatList.svelte` header for drag and view lifetime.
-- Restore asks no confirmation. Delete forever and Empty trash ask once. Empty trash freezes every trashed chat of the
-  character regardless of the filter with its [trash token](chat-store.md#chat-trash) and reports failures together.
-  Folder deletion clears `folderId` only on active chats. Trash closes an open `ChatCheckpointsDialog.svelte` with a
-  notice, and its load and delete handlers recheck the target at dispatch.
+  name. See [Sidebar actions](#sidebar-actions) for the writes and their guards.
 - `src/lib/SideBars/PinnedChatsRail.svelte` and `src/lib/SideBars/pinnedChats.ts` share the pinned-chat projection with
   home cards (`openPinnedChat`).
-- The sidebar's chat tab switches from `SideChatList` to `src/lib/SideBars/OpenChatPanel.svelte` when
-  `selection.chatOpen`. The playground keeps the list. Binding, memory (`src/lib/SideBars/ChatMemoryPanel.svelte`), and
-  translation panels work from the open chat's list entry before its messages load. The binding panel's picker receives
-  the chat ref ([binding](persistence.md#chat-binding)). The Chat settings dialog reuses the binding and memory panels.
-- The author note and `src/lib/SideBars/ChatDraftHookPanel.svelte` wait for the loaded chat. The hook panel writes
-  `draftHookId` with `setChatMeta` and keeps a missing choice visible. New-chat defaults, memory choices, and
-  translation behavior belong to [persistence](persistence.md), [memory](memory.md), and [translation](translation.md).
+- The pinned rail and modal chat list (`src/lib/Others/ChatList.svelte`) show flat lists.
+- `src/lib/SideBars/OpenChatPanel.svelte`: the open-chat view, replacing `SideChatList` in the chat tab except in the
+  playground. Its header defines which panels can use the list entry and which wait for the loaded chat. The Chat
+  settings dialog reuses `ChatBindingPanel` and `src/lib/SideBars/ChatMemoryPanel.svelte`.
+- `src/lib/SideBars/ChatDraftHookPanel.svelte`: chat-specific Draft hook choice (`draftHookId`, `setChatMeta`).
 - `src/lib/SideBars/DevTool.svelte` owns prompt/lore previews and autopilot; `src/lib/SideBars/Toggles.svelte` owns
   per-chat prompt toggles.
+- `src/ts/gui/branches.ts` (`getChatBranches`): the character's active chats as a greeting and message tree. The sidebar
+  opens the view in `src/lib/Others/AlertComp.svelte`, which pins the chats before loading and releases them when the
+  view closes.
 
 ### Dialogs, popovers, and portals
 
-- There is no shared popup/dismissal helper. Follow the nearest pattern: anchored popover (`ContextMeter`), click menu
-  (`PopupButton`/`PopupList`), composer menu, or an `App`-mounted panel (`MessageSearch`).
-- `src/lib/UI/GUI/Portal.svelte` mounts to `document.body` or a target while keeping caller contexts. `ChatScreen`'s
-  `isolate` keeps local content below app popups and alerts; use a portal or `App` mount when the popup must escape that
-  stack.
-- `src/lib/Others/LoreBudgetStopDialog.svelte` is mounted after the picker lists, one instance per shown request
-  (`loreBudgetStopDialog`); its own buttons, Escape, its teardown, and its chat leaving the list answer the request. Its
-  navigation buttons reach the sidebar's local views through one-shot stores (`sidebarLeaveDevTool`,
-  `loreBookSubmenuRequest`) that the panels take and clear.
-- `src/ts/gui/dialogLayers.ts` `topBindingLayer` follows the pickers and dialogs' mount order in `App`; see
-  [app shell](app-shell.md#escape-order) for the full Escape order. Components own their z-index classes and local
+- Match the popup to its mount and dismissal pattern. See `ContextMeter` for an anchored popover,
+  `PopupButton`/`PopupList` for a click menu, or `MessageSearch` for an app-mounted panel.
+- `src/lib/UI/GUI/Portal.svelte`: a mount that preserves caller contexts. Use a portal or `App` mount when the popup
+  must escape `ChatScreen`'s `isolate`.
+- `src/lib/Others/LoreBudgetStopDialog.svelte`: the stop request and answer lifecycle in its header. Its navigation
+  buttons open sidebar views through `sidebarLeaveDevTool` and `loreBookSubmenuRequest`, which the panels take and
+  clear.
+- `src/ts/gui/dialogLayers.ts` (`topBindingLayer`): the pickers and dialogs' stack. Follow
+  [Escape order](app-shell.md#escape-order) when adding capture handlers. Components own their z-index classes and local
   dismissal behavior.
-- Capture-phase Escape handlers yield to alerts, the terminal notice, and `topBindingLayer()` before the global hotkey
-  listener. `ContextMeter` also closes on outside press or focus leaving its trigger/panel, and restores focus when it
-  closes.
+- `ContextMeter` closes on outside press or focus leaving its trigger and panel. Escape yields to alerts, the terminal
+  notice, and `topBindingLayer()`, then closes the popover and restores trigger focus when those layers are clear.
 - `src/lib/UI/PopupButton.svelte` writes `popupStore`; `src/lib/UI/PopupList.svelte` is the fixed-position host mounted
   by `App`.
-- `src/lib/Others/RecoveryDrafts.svelte` ([draft recovery](draft-recovery.md#recovery-drafts)),
-  `src/lib/Others/ChatCheckpointsDialog.svelte` ([chat store](chat-store.md#chat-checkpoints)),
-  `src/lib/Others/MessageSearch.svelte` (search state belongs to [chat pipeline](chat-pipeline.md)).
-- `src/lib/Others/MemoPanel.svelte` ([shell](app-shell.md#screen-selection), [data](chat-store.md#map-merges)).
-- `src/lib/Others/OocPanel.svelte`: the selected chat's OOC session, `App`-mounted before `MessageSearch` with its
-  lifecycle (open flag in `src/ts/ooc/oocPanel.svelte.ts`). Wide (`lg:`): a right-edge column without a backdrop, the
-  chat usable beside it; narrow: the full viewport. Rows render through `ChatBody` with `idx={-1}`, not `Chat.svelte`; a
-  streaming answer is parsed as a stored one. Escape closes it only from inside it or the page body. Actions:
-  [chat pipeline](chat-pipeline.md#ooc-session).
+- `src/lib/Others/RecoveryDrafts.svelte`: recovery review dialog. See `apply` for confirmation on a fresh record or chat
+  write and [Apply](draft-recovery.md#apply) for settling an earlier answer and preserving unapplied work.
+- `src/lib/Others/ChatCheckpointsDialog.svelte` ([chat store](chat-store.md#chat-checkpoints)) and
+  `src/lib/Others/MessageSearch.svelte` ([search state](chat-pipeline.md#slash-commands-groups-and-search)).
+- `src/lib/Others/MemoPanel.svelte`: sidebar and composer menus open it through `memoPanelOpen`. A message row uses
+  `openMemoPanelWithSource` with a chat ref, message id, and selected text. With `settings.ui.memoMarkdown` on,
+  `parseMarkdownSafe` renders cards with literal CBS. The panel forbids `mark` to avoid bare highlights and `form` to
+  prevent navigation. See [mount and jump](app-shell.md#screen-selection) and [memo writes](chat-store.md#map-merges).
+- `src/lib/Others/OocPanel.svelte`: `App` mounts it with `MessageSearch` after loading. The open flag is in
+  `src/ts/ooc/oocPanel.svelte.ts`. The wide panel leaves the chat interactive, and the narrow panel fills the viewport.
+  Rows use `ChatBody` with `idx={-1}` and defer translation of a streamed answer until it settles. See
+  [Escape order](app-shell.md#escape-order) for bookmark and search priority and
+  [OOC actions](chat-pipeline.md#ooc-session).
 - `OocPanel`'s header gear opens an anchored settings popover: "use this chat's own OOC toggles" and, while on,
-  `OocToggleEditor` over the chat's `oocToggles`. Outside press or Escape inside the popover closes the popover, not the
-  panel. Below the header buttons the panel may show the one-time offer to force an OOC toggle on in the preset.
+  `OocToggleEditor` over the chat's `oocToggles`. Outside press or Escape inside the popover dismisses that layer. Below
+  the header buttons the panel may show the one-time offer to force an OOC toggle on in the preset.
 - `src/lib/Others/PopupEditor.svelte`, `src/ts/popupEditorSession.svelte.ts` (`openPopupEditorSession`,
   `closePopupEditorSession`, `popUpEditorStore`), `src/ts/gui/popupEditorMode.ts` (per-device Monaco/textarea).
 - HypaV3 modal/progress UI is chat-specific; its data and task fences belong to [memory](memory.md).
@@ -172,31 +130,29 @@ comments on its exports. An entry names the path, its role, and the identifiers 
 - `src/lib/UI/GUI/SelectInput.svelte` (`risu-select`), `src/lib/UI/GUI/SliderInput.svelte`,
   `src/lib/UI/GUI/OptionalInput.svelte`, `src/lib/UI/GUI/SegmentedControl.svelte`,
   `src/lib/UI/GUI/TextAreaResizable.svelte`: each one's rules are its header.
-- `src/lib/UI/GUI/Alert.svelte`: inline status box (`info`, `warning`, `error`, `success`, `neutral`) with an icon, an
-  optional title, body, and an `actions` snippet; its header has the color and `role` rules. Dialogs stay with
-  `src/ts/alert.ts`.
-- `src/lib/UI/GUI/NumberInput.svelte`: while focused it shows the typed entry, so a binding setter may refuse an empty
-  or out-of-range entry without the box snapping back; `change`, blur, or a bound value changed from outside (`seen`)
-  shows the bound value again. Adopting an outside value retires the refused draft and advances its comparison baseline,
-  so returning to an earlier number cannot revive that draft.
+- `src/lib/UI/GUI/Alert.svelte`: inline status box with an `actions` snippet. Its header has the color and `role` rules.
+  Dialogs stay with `src/ts/alert.ts`.
+- `src/lib/UI/GUI/NumberInput.svelte`: see `editing` and `seen` for the binding rules when a setter refuses an entry.
+  Adopting a distinct outside value resets the displayed draft and its comparison baseline.
 - `src/lib/UI/GUI/CheckInput.svelte` reads an absent value as false without writing through its setter on mount; user
   changes still write and notify once per change.
-- `src/lib/UI/GUI/TextAreaInput.svelte`: textarea or CBS-highlighted contenteditable that opens the popup editor
-  (`popupEditor`, `popupEditorContext`). A field tied to a selected record passes its id as `popupEditorContext`;
-  wrappers that forward it include `RegexList`, `TriggerList`, `PromptDataItem`, `MultiLangInput`, and
-  `SettingTextarea`. A row of an index-bound list (`PromptDataItem`, `RegexData`) adds `recordValueIdentity` of its row,
-  in an object replaced only when owner or row changes: a remote list replacement then drops the draft.
-- A `TextAreaInput` whose write-back can be refused mid-popup passes `onPopupUnsaved(text)`: a close while `readonly`
-  then writes nothing, and changed text the popup could not write back (read-only close, value or context change,
-  unmount) reaches the callback once per session; `LoreEntryFields` shows it for copying through `alertNormal`.
+- `src/lib/UI/GUI/TextAreaInput.svelte`: textarea or CBS-highlighted contenteditable. Its header defines popup guards
+  through `popupEditorContext` and `onPopupUnsaved`. `PromptDataItem` and `RegexData` use `recordValueIdentity` to
+  replace the context only on an owner or row change, so remote replacement drops a stale draft. `LoreEntryFields` uses
+  `onPopupUnsaved` to show unsaved text for copying through `alertNormal`.
 - `src/lib/UI/GUI/LazyFileSrc.svelte` (object-URL ownership is in [assets](assets.md)) and
   `src/lib/UI/GUI/LazyCharImage.svelte` (256/512 server thumbnails, `thumb`) defer reads until near the viewport.
+- `src/ts/gui/tooltip.ts` (`tooltip`, `tooltipRight`) and `src/ts/gui/longtouch.ts` (`longpress`): Svelte actions for
+  hover labels and hold gestures.
 
 ### Editor token counts
 
-- `CharConfig`, `ChatNoteEditor`, `LoreEntryFields`, prompt settings, `PopupEditor`, `PlaygroundTokenizer`, and
-  `ContextMeter` use `createTokenCountField` (`src/ts/tokenCountField.ts`); its header owns scope, debounce, abort, and
-  failure behavior. See [tab token counting](tokenizers.md#tab-token-counting).
+- Use `createTokenCountField` (`src/ts/tokenCountField.ts`) for editor counts. Its header and
+  [tab token counting](tokenizers.md#tab-token-counting) define the lifecycle. See `ContextMeter` for a scoped draft
+  estimate and `src/lib/SideBars/ChatNoteEditor.svelte` for a field count.
+- A Request Rule opens `PopupEditor.svelte` in `literal` mode. `openPopupEditorSession` selects `plaintext`, and the
+  popup counts the literal text while editing, with Preview hidden. A default Markdown session counts CBS-expanded text
+  in Preview.
 
 ### Other UI
 
@@ -211,9 +167,11 @@ comments on its exports. An entry names the path, its role, and the identifiers 
   and optional `data-command-code`. Change producer and reader together, including the
   [terminal and reload notices](global-api.md#terminal-and-reload-notices). See
   [headless host](build-test-platforms.md#headless-host).
-- `src/lib/Others/GenerationProgressWindow.svelte` reads non-preview jobs from the
-  [live feed](live-updates.md#feed-connection) when `ui.generationProgressWindow` is enabled. A row opens its chat
-  through `openPinnedChat`. `App` passes `memoryProgressShown` to keep the window below the memory progress overlay.
+- `src/lib/Others/GenerationProgressWindow.svelte`: the [live feed](live-updates.md#feed-connection)'s non-preview jobs.
+  Its header covers settings, ordering and navigation. `App` passes `memoryProgressShown` for placement below the memory
+  progress overlay.
+- `src/lib/Others/SavePopupIcon.svelte`: the save status, including the
+  [unconfirmed-save warning](resource-sync.md#state).
 - `src/lib/Mobile/MobileCharacters.svelte`: the list view of the character grid (`src/lib/Others/GridCatalog.svelte`).
   There is no separate mobile shell; small screens use the desktop layout.
 
@@ -228,12 +186,70 @@ comments on its exports. An entry names the path, its role, and the identifiers 
 
 ## Flows
 
-- Desktop: `App` → `Sidebar` + `ChatScreen` → `DefaultChatScreen` → `Chats` → `Chat` → `ChatBody`.
+- `App` mounts `Sidebar` beside `ChatScreen`, which wraps `DefaultChatScreen`. See
+  [Transcript flows](chat-transcript.md#flows) for the row chain.
 - First greeting: rendered as a separate `Chat` with `idx: -1`. The chat screen, prompt assembly, the CBS registry,
-  triggers (`v2GetFirstMessage`) and regex `repeatBack` read the greeting through `shared/greetings.ts`
-  (`greetingIndex`, `greetingText`, `nextGreetingIndex`, `previousGreetingIndex`). Not converted yet:
-  `src/ts/characters.ts`, `src/ts/gui/branches.ts` and `src/lib/Others/HypaV3Modal/utils.ts` index `alternateGreetings`
-  directly.
+  triggers (`v2GetFirstMessage`) and regex `repeatBack` resolve it through `shared/greetings.ts`. The screen uses
+  `greetingText` for the row and `greetingIndex`, `nextGreetingIndex`, and `previousGreetingIndex` for navigation. The
+  HTML export, branch view and HypaV3 modal (`src/ts/characters.ts`, `src/ts/gui/branches.ts`,
+  `src/lib/Others/HypaV3Modal/utils.ts`) read `alternateGreetings` directly.
+
+### Composer controls
+
+- The screen's `stoppable` uses its own abort controller and followed job ids for the selected chat. Its `processStage`
+  falls back to that chat's foreign job during a remote send. While this Stop is absent, `foreignStoppable` uses either
+  a foreign mark or a running feed job in that chat. Its `chat-process-stage-<n>` ring takes the feed stage, so it stays
+  uncolored for a mark alone. The loading label follows `loadingJobChats`.
+- `reroll` rechecks the chat and reply after waiting for the connecting feed's hello. The removal path holds the
+  page-close warning until the restore decision. See [Reroll](chat-pipeline.md#reroll) and
+  [Unload](resource-sync.md#unload).
+- The HypaV2 menu can open the alert while `memoryEditorWriteFence` is active. It initializes missing `hypaV2Data` only
+  if the sidebar's memory write fence allows it.
+
+### OOC composer
+
+- `OocPanel.send` captures the draft before `askOoc`. The unchanged text clears on a non-refusal or if another writer's
+  answer is already stored (`alreadyAnswered`). See [OOC question](chat-pipeline.md#ooc-question).
+
+### Message jumps
+
+- `DefaultChatScreen.svelte` claims search jumps once the target chat is loaded, shown, and has a transcript. Memo
+  source links and Structured Memory citations use the same `requestMessageJump` path. Bookmarks hand off an index
+  through `ScrollToMessageStore`, which the screen resolves to an id before waiting for the transcript.
+- Bookmarks and claimed jumps share the screen's `scrollToMessageId` owner and suspend trims. It supplies the DOM
+  lookups to `runMessageJump`, which resolves stored targets by id again after mounting and loads the full history for a
+  greeting target at `-1`.
+
+### Screenshot export
+
+- Screenshot opens selection mode in `DefaultChatScreen.svelte`. The scroller captures row clicks and form submits
+  before they reach row controls. `src/styles.css` dims the rows and disables content pointer events. A style in
+  `document.head` marks the selected keys even across remounts. `screenshotSelection.ts` defines keys and Range
+  behavior.
+- `screenShot` opens a window from `screenshotSelectionWindow` for selected rows or `Infinity` for all rows. It passes
+  `capture` to `Chats.svelte` to bypass staging, holding and containment until capture ends. It waits on the transcript
+  and greeting's `whenRendered` before collecting rows and only restores the previous window and scroll position for the
+  same chat. See `screenShot` and the `capturingSelection` effect for cancellation and append handling.
+- The Cancel wait is installed before the window grows. `untilAborted` releases mount and font waits and
+  `composeScreenshot` checks the signal between rows and pages. Switching chats or unmounting the screen aborts the same
+  controller. See `screenShot` for download notices, including `screenshotCanceledAfterPages`.
+- Font preparation may still be reading files after cancellation. A nested `withFileSrcFetch` keeps asset fetches signed
+  until it settles or `FONT_SIGNING_HOLD_MS` elapses. See [asset sources](assets.md#asset-sources) for
+  `SCREENSHOT_CAPTURE_OPTIONS` and the signing scope.
+
+### Sidebar actions
+
+- Row buttons stop click propagation to the row's open handler. `chatOptions` selects a copied chat without opening it.
+  It uses `createInheritingChat` for a full copy and `createChat` for a settings-only copy
+  ([copied fields](persistence.md#chat-fields)).
+- Restore acts without confirmation. Delete forever and Empty trash ask once. `emptyTrash` captures refs and
+  [trash tokens](chat-store.md#chat-trash) before asking, for the entire character's trash regardless of filter. It
+  reports a combined failure list. Folder deletion clears `folderId` only on active chats.
+- `ChatCheckpointsDialog.svelte` closes with a notice when its chat is trashed. Its Save, Load, Rename and Delete
+  actions recheck the captured chat after their prompt (`stillHere`).
+
+### Display settings
+
 - Theme: a remote `ui` record (`watchRemoteRecords`), an applied `ui` recovery draft (`applyRecoveryDraft`), and a
   plugin database write of a `ui` field (`applyPluginKey`) call `applyDisplaySettings`; the display settings and the
   plugin theme APIs call the applier they change. Every color-scheme writer also calls `updateTextThemeAndCSS`, whose
@@ -241,29 +257,40 @@ comments on its exports. An entry names the path, its role, and the identifiers 
 
 ## State
 
-- Components write settings and character/chat data through their record views; writes queue persistence
-  ([persistence](persistence.md)). Chat fields use the chat module or a synced editing copy, never a direct binding.
-- `ReloadGUIPointer` signals structural UI changes; `ReloadChatPointer` remounts a row by `reloadChatKey` (message id or
-  greeting index), so adding/removing earlier messages does not reset that row's counter. Reassign arrays after in-place
-  mutations so Svelte observes them.
+- Components read settings and character/chat records through their [record views](persistence.md). Writes queue
+  persistence through the owning store.
+- `src/ts/stores.svelte.ts` owns structural refresh via `ReloadGUIPointer` and per-row remount counters via
+  `ReloadChatPointer`. See `reloadChatKey` for the message-id and index fallback and see
+  [Transcript rows](chat-transcript.md#transcript-rows-and-the-mount-hold) for remounting.
 - `src/ts/gui/itemFolderFold.svelte.ts` shares per-device module fold state (`isFolderFolded`, `setFolderFolded`)
   between the module catalog and the chat's module menu. Folder membership is server-backed. The persona grid navigates
   into one folder in component state ([characters and modules](characters-modules.md#personas-and-conversion)).
-- Theme settings are `theme`, `colorScheme`, `colorSchemeName`, `customColorScheme`, `textTheme`, `customCSS`,
-  `textAreaSize`, `sideBarSize`, and `textAreaTextSize`.
+- Display settings come from `settings.ui` (`SECTION_FIELDS.ui` in `shared/sections.ts`). `theme` controls layout and
+  row variants. `colorScheme` and the text, sizing and animation settings are applied to CSS variables, the scheme type
+  store, and the sizing stores by their [appliers](#theme).
+- The context meter reads the newest valid `generationInfo.context` (`shared/contextReport.ts`), with a fallback to
+  legacy counts. The occupied share includes the report's separate `toolSchemas` and `interceptions` costs.
+  `estimateBasis` does not track edits to Request Rules, so the meter shows their cost once a new report arrives.
+- The context meter reads the current algorithm and switch from the chat's list entry and settings (`memoryNow`).
+  `reportedNow` uses the last report's coverage only while the same algorithm is enabled. `memoryTaskStatus` is live and
+  separate from that report. See `reportMemory` and `chipLine` for how a Structured Memory retry takes over the failure
+  word.
 
 ## Coupling
 
-- The chat tree depends on `process/index.svelte.ts` (`sendChat`), the local send registry (`localSends.ts`), the chat
-  status (`chatStatus.svelte.ts` `isChatBusy`), the parser, `scripts`, the translator, `globalApi` (`changeChatTo`,
-  assets, folding), `characters.ts`, and `database.svelte.ts`.
-- The sidebar depends on `characters.ts`, `dragTypes.ts`, SortableJS, and the GUI primitives.
+- [Send and reroll](chat-pipeline.md#send), [input hooks](chat-pipeline.md#input-hooks), and
+  [job following](network-jobs.md#generation-job-client) drive the composer and its Stop controls. The meter reads the
+  [context report](chat-pipeline.md#context-report) and [memory task state](memory.md#state).
+- The sidebar shares binding, memory, and translation controls with their owning areas. See
+  [Chat binding](persistence.md#chat-binding), [Memory](memory.md), and [Translation](translation.md).
+- Sidebar lists and pins follow the [archived group filters](characters-modules.md#archived-groups).
+- [CBS rendering](cbs-rendering.md#display) owns the parser and sanitization path for chat UI. Follow
+  [Plugin permissions](plugin-sandbox.md#permission-list) when changing how plugin panels are mounted.
 
 ## Invariants
 
-- Use theme tokens (see STRUCTURE.md U1). To add a color: a root variable, an `@theme` token, a `ColorScheme` field,
-  `updateColorScheme`, and presets. The shade ramps (`primary`, `secondary`, `danger`, `success`, `warning`, `neutral`)
-  are fixed for every theme: only a root variable and an `@theme` token per shade.
+- Use theme tokens (see STRUCTURE.md U1). The `primary`, `secondary`, `danger`, `success`, `warning`, and `neutral`
+  shade ramps are fixed in `src/styles.css` across palettes.
 - A title never differs from the text under it by weight alone: `--risu-font-family` can be the user's `customFont`,
   which may render no visible bold. Pair `font-semibold` with a size step or a muted color on the secondary text, as the
   Read view of `TimelineTab.svelte` does.
@@ -273,25 +300,25 @@ comments on its exports. An entry names the path, its role, and the identifiers 
   chat id and is never assigned.
 - Components never `bind:` a chat field directly: bind a getter/setter pair that calls the module, or a synced editing
   copy.
-- A locked message (`isMessageLocked`: generating, or its final write not yet acknowledged) has its edit, delete, and
-  regenerate controls disabled, and its open message or stored-translation editor turns read-only with the text kept
-  until release, the expanded popup included. Its Branch item is disabled too, and the handler checks the lock again
-  before it copies; an earlier, finished row can still branch. The chat list's Create a Copy is disabled while any
-  message of that chat is locked (`isChatGenerating`), and the handler checks again before and after it loads the
-  source.
-- While the chat is busy, the reroll arrows of every row, the side menu's Continue and Reroll, and checkpoint Save and
-  Load are disabled, and Enter in the draft box does what its disabled Send Draft button does. The handlers keep their
-  checks. Ctrl+M and the move-to-trash action show `chatGenerating` when blocked.
+- A locked message (`isMessageLocked`) disables edit, delete, regenerate, and Branch. An open message or
+  stored-translation editor, including its popup, keeps its text and stays read-only until the lock releases. Branch
+  rechecks the target message's lock after loading, so an earlier, unlocked reply can still branch.
+- The chat list's full copy and the checkpoint dialog's Save and Load disable on `isChatGenerating`, which checks for a
+  locked message anywhere in the chat. `chatOptions` checks again before and after loading the full-copy source. A
+  settings-only copy remains available while a message is locked.
+- `DefaultChatScreen` derives `screenBusy` from `$localSends`, generation state and hook runs. That state disables the
+  transcript reroll arrows and side menu's Continue and Reroll. Enter in Draft shares the Send Draft button's
+  `draftSendDisabled` guard. Handlers still check at dispatch. Ctrl+M and the move-to-trash action show `chatGenerating`
+  when their guard blocks them.
 - HTML boundaries:
-  - `ChatBody` sanitizes body HTML through `shownBody` and renders the fixed `LOADING_HTML` literal while translation
-    loads; `BackgroundDom` and suggestions render sanitized parser output. Plugin panels render HTML sanitized with
-    DOMPurify by `setChatPanel` in `src/ts/plugins/apiV3/v3.svelte.ts`; a `style` element in it needs the plugin's
-    `globalStyle` grant ([permission list](plugin-sandbox.md#permission-list)).
-  - Custom GUI rendering uses `risuChatParser` with `renderMode: "gui"` to escape character/nickname, `bot`, and persona
-    name substitutions before parsing the owner's template; ordinary prompt CBS keeps raw names. `renderGuiHtmlPart`
-    whitelists tags and allows only `https` links.
-  - Custom CSS is injected via `CustomCSSStore` and must stay disabled in `SafeModeStore`; so must the `customHTML`
-    theme's GUI HTML (`Chat.svelte` renders the classic row instead).
+  - `ChatBody` sanitizes body HTML through `shownBody` and uses the fixed `LOADING_HTML` literal for the loading
+    indicator. `BackgroundDom` and suggestions render sanitized parser output. `setChatPanel` in
+    `src/ts/plugins/apiV3/v3.svelte.ts` sanitizes panel HTML before publish. Preserve its
+    [`globalStyle` check](plugin-sandbox.md#permission-list).
+  - Custom GUI rendering uses `risuChatParser` with `renderMode: "gui"` to escape character, nickname, `bot`, and
+    persona name substitutions before parsing the owner's template. Ordinary prompt CBS keeps raw names.
+    `renderGuiHtmlPart` whitelists tags and keeps link targets starting with `https`.
+  - Preserve [safe boot's CSS switch](app-shell.md#safe-boot) for `CustomCSSStore` and the `customHTML` row theme.
 - For new lists that can change while an input has focus, key rows by entry and bind through guarded getter/setters;
   never bind `list[i]` in an unkeyed `#each`. Chrome fires `change` on a focused, edited control while removing it, and
   an index binding then resolves the new row at that index. Existing `CharConfig` and `ModuleMenu` index-addressed name
@@ -306,11 +333,17 @@ comments on its exports. An entry names the path, its role, and the identifiers 
 
 - Add a sidebar chat operation: `SideChatList.svelte`, plus `Chat` in `shared/database.ts` if the shape changes. Write
   through the chat module, open a chat with `changeChatTo` (or only select it with `selectChat`), and bump
-  `ReloadGUIPointer` where the operation needs a structural refresh. Cross-character pins use `openPinnedChat`,
-  selecting the chat before the character.
+  `ReloadGUIPointer` where the operation needs a structural refresh. Use `openPinnedChat` for cross-character pins.
 - Add a form primitive: follow the prop convention in `src/lib/UI/GUI/` and add cases to `guiRendering.test.ts`.
-- Add a popup or portal: a store in `stores.svelte.ts`, then the trigger and host, by
-  [the rules](#dialogs-popovers-and-portals). Clean up mounts and listeners.
+- Add a composer button in the composer row of `DefaultChatScreen.svelte`. Follow
+  [Composer controls](#composer-controls) and [Dialogs, popovers, and portals](#dialogs-popovers-and-portals).
+- Add a popup or portal: follow the nearest pattern in [Dialogs, popovers, and portals](#dialogs-popovers-and-portals).
+  Use the caller's state for a local popover or a shared store when the trigger and app-mounted host need one. Clean up
+  mounts and listeners.
+- Add a palette color: add a root variable and `@theme` token in `src/styles.css`, then update `ColorScheme` in
+  `shared/settings.ts`, `defaultColorScheme` in `shared/colorScheme.ts`, the presets and the applier in
+  `src/ts/gui/colorscheme.ts`, and the custom editor and import validator. A fixed shade needs only the root variable
+  and `@theme` token.
 
 ## Tests
 
@@ -320,7 +353,7 @@ comments on its exports. An entry names the path, its role, and the identifiers 
   for the logic outside those folders.
 - `slow`: none in this guide's paths.
 - `e2e` for the chat screen: `e2e/chatBinding.spec.ts` (incomplete-binding mark, composer placeholder and readonly
-  state, setup dialog), `e2e/openChat.spec.ts` (closed chat), `e2e/perChatSends.spec.ts` (per-chat Stop, auto mode),
+  state, setup dialog), `e2e/openChat.spec.ts` (closed chat), `e2e/perChatSends.spec.ts` (per-chat Stop and stages),
   `e2e/refusedData.spec.ts` (refused chat badge and banner export).
 - `e2e` for the sidebar and settings: `e2e/personaBinding.spec.ts` (binding panel and Chat Settings dialog),
   `e2e/readersCharacters.spec.ts` (sidebar folder menu stays addressed while the order changes),
@@ -328,26 +361,26 @@ comments on its exports. An entry names the path, its role, and the identifiers 
 - `installFlatDatabase.ts` ([persistence](persistence.md#tests)) gives most component tests their records.
 - `ContextMeter.svelte.test.ts` stubs the chip's rectangle (happy-dom has no layout) and the count route: each count is
   one request the test answers when it chooses, so fake timers and deferred answers drive the debounce and the races.
-- `OocPanel.test.ts` mocks the OOC module and stands in for `ChatBody` with `tests/OocChatBodyStub.svelte`; the panel's
-  wide and narrow layout and a real streamed answer's display scripts need a browser check.
-- `DefaultChatScreen.drafts.test.ts` mounts the screen with its children mocked; `tests/ChatsStub.svelte` stands in for
-  `Chats` (`followsLatest`, `scrollToLatestMessage`, bindable `holding`, the props it got) for the notification reveal,
-  swiped-reroll alignment, and the held load-more skip. `DefaultChatScreen.foreignProgress.test.ts` mounts it the same
-  way for the Stop-other ring of a feed job.
+- `OocPanel.test.ts` mocks the OOC module and stands in for `ChatBody` with `tests/OocChatBodyStub.svelte`.
+  `OocBookmarkLayers.svelte` mounts bookmarks and OOC together for Escape priority.
+- `DefaultChatScreen.drafts.test.ts` and `DefaultChatScreen.foreignProgress.test.ts` mock the screen's children.
+  `tests/ChatsStub.svelte` supplies the transcript's follow, reveal, and hold interfaces.
 - `GenerationProgressWindow.test.ts` drives the window from the real progress store with fake `Date` and intervals, and
   mocks `openPinnedChat` at the module boundary.
 - `screenshotExport.test.ts` fakes canvases (happy-dom has no 2D context), counting sizes, draws, and releases.
-- `DefaultChatScreen.screenshot.test.ts` mounts the screen with `tests/ChatsStub.svelte` rendering `.risu-chat` rows
-  (`rows`, newest first) and mocks the export's plan and compose: selection clicks, ranges, the bounded capture, Capture
-  all, the chat switch, and the wait's Cancel.
+- `DefaultChatScreen.screenshot.test.ts` uses `tests/ChatsStub.svelte` to supply newest-first `.risu-chat` rows and
+  mocks the export plan and capture.
 - `src/lib/UI/tests/`: `reactiveProps.svelte.ts` changes a mounted component's props from a `.test.ts` file;
   `LazyCharImageFixture.svelte` awaits the image as real consumers do. `ChatStyleProviderFixture.svelte`
   (`src/lib/ChatScreens/tests/`) provides the `ChatStyleRegistry` the chat screen would.
 - Browser script: `util/playwright/checkSidebarChatStatus.mjs` covers the status badges.
-- Not tested: the search-to-transcript claim and scroll wiring, sidebar composition, mobile interactions, and a failed
-  screenshot's restore, a canceled screenshot's notice and restore, and selection mode's marks, touch taps and
-  custom-CSS rows need a browser check. The mounted `DefaultChatScreen.svelte` bookmark path through `scrollToMessageId`
-  is also untested; `messageJump.test.ts` drives only the pure helper.
+- Not tested: the mounted screen's search claim and bookmark handoff to `scrollToMessageId`. `messageJump.test.ts`
+  drives the helper. Sidebar rail rendering and mobile catalog clicks have component tests. Responsive interaction with
+  the whole sidebar and catalog still needs a browser check.
+- Not tested in the browser: screenshot failure and cancellation scroll restoration, the notice for partial downloads,
+  and selection marks, touch taps, and custom-CSS rows. The mounted screen test covers window restoration and the wait
+  clearing on cancellation before any downloads.
+- Not tested in the browser: the OOC panel's wide and narrow layout and a real streamed answer's display scripts.
 - Not tested automatically: lost-follow recovery. Switch away from a running chat, stop the server until reattach
   attempts fail, confirm its recovery badges, then restart the server and reopen the chat.
 

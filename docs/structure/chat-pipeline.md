@@ -10,8 +10,8 @@ Follow [server generation](server-generation.md#prompt-job-execution) for assemb
 [LLM requests](llm-requests.md) for provider requests, [tokenizers](tokenizers.md) for token counts, and
 [memory](memory.md) for memory algorithms. Rendering belongs to [CBS](cbs-rendering.md), regex and Lua to
 [scripts and triggers](scripts-triggers.md), TTS and image generation to [media](media-aux.md). For message search use
-[UI](ui-theming.md) for the panel and [server resources](server-resources.md) for the endpoint. For PDF conversion in
-MCP tools see [MCP](mcp.md).
+[UI](ui-theming.md) for the panel and [server resources](server-resources.md#message-search-route) for the endpoint. For
+PDF conversion in MCP tools see [MCP](mcp.md).
 
 ## Files
 
@@ -19,24 +19,18 @@ MCP tools see [MCP](mcp.md).
 
 - `src/ts/process/index.svelte.ts`: the send and preview API (`sendChat`, `previewChat`, `previewChatReport`).
 - `shared/openai.ts`: shared prompt message and media types (`OpenAIChat`, `MultiModal`).
-- `src/ts/process/serverGeneration.ts`: the send as a server job (`sendChatOnServer`, `ServerSendResult`).
-  `ServerSendArg.localOnly` keeps host commands on this tab; `noHandoffPreference` omits the tab's preferred-handoff
-  setting for that create. `reports` is a caller-owned `SendReport[]` sink that survives throws.
+- `src/ts/process/serverGeneration.ts`: the send as a server job (`sendChatOnServer`, `ServerSendArg`,
+  `ServerSendResult`).
 - `src/ts/process/serverCommands.ts`: tab job admission, follows and recovery (`runServerJob`, `followJobToEnd`,
-  `refreshChatAfterPush`; `prepareServerJob` and `readRecoveringChat` also serve the remote send). A reports sink
-  collects admission refusals and a newly created own-job follow's errors and completion notices. Existing follows
-  retain their reporting; `reportShownElsewhere` reaches `ServerSendResult` and `sendChat.onEnd` only when that
-  lifecycle actually submitted an error for display.
+  `refreshChatAfterPush`). `prepareServerJob` and `readRecoveringChat` also serve the remote send.
 - `src/ts/network/generationJobs.ts`: job transport (`createGenerationJob`, `stopChatGeneration`,
   `followGenerationJob`); protocol details are in [network jobs](network-jobs.md).
 - `src/ts/process/localSends.ts`: the tab's send registry (`localSends`, `beginLocalSend`, `isLocalSend`,
-  `anyLocalSend`). The composer holds the chat's entry for the slash command and clears the composer only while it still
-  holds the submitted line.
+  `anyLocalSend`).
 - `src/ts/process/jobStages.ts`: job presentation stages and retry counts (`setJobStage`, `setJobRetry`, `jobRetries`,
   `dropJobStage`, `chatStageOf`).
-- `src/ts/process/chatStatus.svelte.ts`: the per-tab status sources ([State](#state)), `chatStatusKey`, `isChatBusy`,
+- `src/ts/process/chatStatus.svelte.ts`: per-tab status sources ([State](#state)), `chatStatusKey`, `isChatBusy`,
   `foreignJobs`.
-  - `isChatBusy` is a per-chat preflight; the resource flush and server admission still apply.
 - `src/ts/process/sendAborts.svelte.ts`: the screen's Stop controllers by chat (`createSendAborts`).
 - `src/ts/process/loreBudgetStop.ts`: whether a screen send asks for the lore budget stop (`wantsLoreBudgetStop`) and
   the dialog's queue (`askLoreBudgetStop`); `src/ts/process/jobLoreStop.ts` reads a stop from a terminal.
@@ -57,11 +51,8 @@ MCP tools see [MCP](mcp.md).
 
 ### Lore
 
-- `shared/lore/activation.ts`: lore activation, shared with the server (`activateLore`, `LoreHost`, `LoreBudget`,
-  `searchMatch`); the matching rules are under [Lore matching](#lore-matching). `/test_lorebook` returns the whole
-  result as JSON. With `stopOverBudget`, a budget pass that leaves out an entry not marked `@@ignore_on_max_context`
-  stops the activation: `stopped: true`, no actives, the full `budget`, and no keep or don't-activate flag written. Only
-  a send job's first assembly asks ([server generation](server-generation.md#prompt-job-execution)).
+- `shared/lore/activation.ts`: shared activation (`activateLore`, `LoreHost`, `LoreBudget`, `searchMatch`). See
+  `LoreActivation` for the `stopOverBudget` result and [Lore matching](#lore-matching) for the host boundary.
 - `shared/lore/overrides.ts`: chat overrides of the owner's lore (`mergeOwnerLore`, `offOverrideIds`,
   `orphanedOverrideEntries`).
 - `src/ts/process/loreOverrides.ts`: the local refusal and the alert both refusals share (`refuseOrphanedOverrides`,
@@ -72,21 +63,14 @@ MCP tools see [MCP](mcp.md).
 ### Context report
 
 - `shared/contextReport.ts`: generation context accounting (`ContextReport`, `parseContextReport`, `historyDigest`).
-  `input` is the assembled messages alone; `toolSchemas` and `interceptions` (the reply's request interception messages,
-  the meter's "Inserted prompts (estimated)" row, in tokens; request history counts the prompts) are the final recheck's
-  reservations, kept apart and added to `fixedShare`. Structured Memory's coverage:
-  [its report](structured-memory/read.md#the-read-path).
 - `shared/eligibleHistory.ts`: stored-history selection (`eligibleHistory`).
 
 ### Composer and drafts
 
-- `src/ts/process/sendDraft.ts`: failed sends' text and ids (`createSendDrafts`, `idsFor`, `takeUnplaced`), and
-  `composerSendText`, the one sent text of a composer: the main box, or the draft box for a draft send, plus the inlay
-  tags. A draft send's `SendDraft` also carries the raw `composer` it consumed; the retry lookup compares only the
-  retained send's own box.
+- `src/ts/process/sendDraft.ts`: failed sends' text and ids (`SendDraft`, `createSendDrafts`, `idsFor`, `takeUnplaced`).
+  `composerSendText` is shared by sending, retry lookup and journal recovery.
 - `src/ts/process/composerDrafts.svelte.ts`: the screen's per-chat composer and browser journal (`createComposer`,
-  `beginSend`, `settleSend`, `placeSend`, `restore`). The composer holds four parts (`input`, `draft`, `translate`,
-  `files`) and a `textRevision(key)` that advances on main or draft text changes only.
+  `beginSend`, `settleSend`, `placeSend`, `restore`). See `ComposerDraft` and `textRevision` for hook invalidation.
 - `src/ts/process/inputTranslation.svelte.ts`: input auto-translation (`createInputTranslation`) and the composer keys
   (`handleMainComposerKeydown`, `handleTranslationComposerKeydown`).
 
@@ -96,28 +80,24 @@ MCP tools see [MCP](mcp.md).
   `neighborCandidateId`).
 - `src/ts/process/rerollHistory.ts`: screen reroll history and failed-reroll restoration (`createRerollHistory`,
   `restoreRerolledReplies`).
+- `shared/rerollCandidates.ts`: turn boundary (`rerollTurnStart`) and the per-key merge (`restoredScriptstate`) used for
+  candidate and bundle switches and recovery.
 
 ### Slash commands, groups, and search
 
-- `src/ts/process/command.ts` handles typed slash commands. See `processMultiCommand` for pipes, quoting and the literal
-  text consumed by `/send`, `/sendas` and `/comment`. At a segment's start, `isRetiredMultisend` recognizes the retired
-  `/multisend` token. It consumes the rest of the line before argument evaluation and shows one removal notice.
-  `server/src/prompt/commands.ts` handles the [stored trigger path](scripts-triggers.md#flows).
-- `src/ts/process/files/multisend.ts` converts attachments. `postChatFile` pins the captured chat across the picker and
-  every PO translation in the batch. `sendPofile` checks that owner before further writes or downloads.
-- Each PO entry and DevTool autopilot step calls `checkServerJobBinding` before appending to the captured chat.
-  `sendPofile` ends an entry at a blank line (CRLF too) and at the end of the file, and downloads once after the last
-  entry, in the catalog's newline style.
+- `src/ts/process/command.ts` handles typed slash commands (`processMultiCommand`, `processCommand`).
+  `shared/slashCommands.ts` defines `isRetiredMultisend` for both dispatchers. `server/src/prompt/commands.ts` handles
+  the [stored trigger path](scripts-triggers.md#flows).
+- `src/ts/process/files/multisend.ts`: attachment conversion (`postChatFile`) and PO translation (`sendPofile`). See
+  [Attachment and autopilot sends](#attachment-and-autopilot-sends).
 - `src/ts/process/infunctions.ts` binds the shared CBS calculator (`calcString`) to tab variables.
-- The member edits in `src/ts/process/group.ts` are dormant. See
-  [archived groups](characters-modules.md#archived-groups).
+- `src/ts/process/group.ts`: member edits for [archived groups](characters-modules.md#archived-groups).
 
 - `shared/messageSearch.ts`: message-search wire contract (`MESSAGE_SEARCH_PATH`, `MessageSearchQuery`,
-  `MessageSearchPage`). Every server search scope skips [archived group](characters-modules.md#archived-groups) chats.
+  `MessageSearchPage`). See [server search scope](server-resources.md#message-search-route).
 - `src/ts/messageSearch.svelte.ts`: search requests, panel state, and message jumps (`searchMessages`,
-  `messageSearchPanel`, `requestMessageJump`, `claimMessageJump`). The screen consumes a jump by stable message id or
-  `{ greeting: true }`. `src/lib/ChatScreens/messageJump.ts` (`runMessageJump`) grows the rendered window and rechecks
-  ownership after each await.
+  `messageSearchPanel`, `requestMessageJump`, `claimMessageJump`). `src/lib/ChatScreens/messageJump.ts` owns the
+  transcript jump (`runMessageJump`). See [message jumps](ui-theming.md#message-jumps) for the screen hand-off.
 
 ### OOC session
 
@@ -125,23 +105,23 @@ MCP tools see [MCP](mcp.md).
   `stopOoc` for a question, `refreshOoc` for its segment and `readOocSegments` for panel order. See
   [OOC question](#ooc-question) for persistence and the two requests.
 - The composer menu opens `src/lib/Others/OocPanel.svelte` through `src/ts/ooc/oocPanel.svelte.ts` for individual chats.
-  `src/ts/ooc/oocToggleSettings.svelte.ts` resolves the chat's display preset. A chat's own toggle map replaces the
-  preset's even when empty. Checkbox suggestions are remembered per preset on this device.
+  `src/ts/ooc/oocToggleSettings.svelte.ts` resolves the chat's display preset (`presetOocToggles`, `useOwnOocToggles`).
 - `shared/ooc.ts` defines stored exchanges, segments, limits and pruning for both runtimes
   ([persistence](persistence.md)).
 
 ### Input hooks
 
-- `src/ts/process/inputHooks.ts` runs `runInputHook` with the captured chat and tokenizer scope. It pins the chat
-  through the request and stream cancellation. History slots use
-  [translator history](translation.md#translator-pipeline-and-slots) through the latest loaded message. The result is
-  one trimmed, buffered reply on `otherAx` or the hook's model profile.
-- `src/ts/process/inputHookRuns.svelte.ts` tracks one Draft or BTW run per chat (`createInputHookRuns`). `sendAborts`
-  owns Stop. `shared/inputHooks.ts` defines the hook list, limits and request rows (`inputHookMessages`).
-- `src/lib/ChatScreens/DefaultChatScreen.svelte` owns the result. `runDraftHook` guards the draft box with the chat's
-  display lifetime and text revision. `runBtwHook` reads both boxes and keeps the last successful nonblank answer in the
-  screen's per-chat `btwResults` across edits and chat switches. The composer menu uses `InputHookPicker.svelte` when
-  there are several BTW hooks.
+- `src/ts/process/inputHooks.ts`: see `runInputHook` for captured
+  [history](translation.md#translator-pipeline-and-slots), the buffered request and pin.
+- `src/ts/process/inputHookRuns.svelte.ts`: `createInputHookRuns` tracks one Draft or BTW run per chat. `sendAborts`
+  owns Stop.
+- `shared/inputHooks.ts` defines the list, limits and rows (`inputHookMessages`). Only Draft hooks carry the optional
+  `translation` flag.
+- `ChatDraftHookPanel.svelte` stores the chat's `draftHookId`. `src/lib/ChatScreens/DefaultChatScreen.svelte` resolves
+  it against `settings.inputHooks` for both composer sends. A Draft box send passes nonblank main box text as
+  `inputOriginal` when the hook has `translation: true`.
+- `runDraftHook` and `runBtwHook` apply results. See [State](#state) for lifetimes and
+  [chat controls](ui-theming.md#chat-screen).
 
 ### Inlays
 
@@ -151,8 +131,7 @@ MCP tools see [MCP](mcp.md).
   `listInlayAssets`, `removeInlayAsset`, `getInlayMedia`, `getInlayObjectUrl`, `verifyInlay`, `repairInlayMedia`).
   - `src/ts/bootstrap.ts`: boot wiring (`watchRemoteRecords`, `loadData`); remote changes connect through
     `setRemoteChatListener` to `invalidateInlayCaches`.
-  - Rendering: [CBS rendering](cbs-rendering.md) `parseInlayAssets`. The `<source>` type comes from
-    `shared/assetMime.ts`.
+  - Rendering and MIME types: [CBS rendering](cbs-rendering.md#inlays) `parseInlayAssets`.
 
 ## Flows
 
@@ -162,16 +141,16 @@ The ordinary send runs from `DefaultChatScreen.svelte` (`send` or `sendContinue`
 through `sendChat`, `sendChatOnServer`, and `runServerJob`. `runSend` may route an eligible send through another host
 tab under the same reservation ([remote send](network-jobs.md#remote-send)).
 
-1. The screen checks this chat's busy state, including hook runs (`isScreenBusy`). It processes a slash command before
-   checking the chat binding and orphaned overrides for generation. An ordinary send keeps the composer intact up to
-   admission on the screen. The later flush and server admission can still refuse it.
-2. When `draftHookId` selects a Draft hook, Send on nonblank main text runs the hook and consumes nothing. Continue, the
-   playground and Send Draft bypass that hook. `sendDraftMessage` sends the draft text and attachments, retains the
-   whole composer for recovery, and restores it only into four empty parts. With hook translation enabled, it forwards
-   the raw main box as `inputOriginal` ([translation](translation.md#send-hand-off)).
-3. The server appends processed input under the supplied `userMessageId`. Retrying the same input preserves that id. The
-   create request id lasts only while the outcome is uncertain ([Create refusal](#create-refusal-and-request-identity)).
-   Stop targets the captured chat's controller and followed jobs.
+1. `sendMain` documents the screen checks before consumption, including the reservation during slash dispatch and the
+   unchanged-line check. After an unknown command, generation proceeds only if the submitted text is still in the box
+   and the chat is still available and idle. The later flush and server admission can still refuse it.
+2. `sendDraftMessage` sends the draft box and attachments through the same job path. The raw snapshot stays with the
+   composer. With hook translation enabled and nonblank main text, the job receives the raw main box as `inputOriginal`
+   ([translation](translation.md#send-hand-off)).
+3. For nonempty serialized input, the screen starts the journal hand-off before clearing the composer and enters
+   `sendChat` without awaiting IndexedDB. The server appends processed input under the supplied `userMessageId` and
+   skips an input it already holds under that id. See [Create refusal](#create-refusal-and-request-identity) for the
+   separate request id.
 4. When `wantsLoreBudgetStop` is true, Send, Continue and either reroll set `context.stopOverLoreBudget` on the first
    assembly. Auto mode skips it. The caller handles its own `loreStop` after failed-send or reroll recovery.
    `offerLoreStop` queues the dialog for the pinned chat. If recovery returned input to the composer or could not
@@ -185,55 +164,63 @@ tab under the same reservation ([remote send](network-jobs.md#remote-send)).
 - `reroll`/`unReroll` switch the newest reply's `candidates`, then the bundle history; past the last, a one-reply tail
   rerolls [in place](server-generation.md#reroll-in-place) while the current `hello` allows it (`serverRerollsInPlace`),
   else the tail is removed and sent again.
-- A one-reply press while the feed is connecting (the socket is replaced whenever the page comes back) waits for that
-  connection's `hello` (`awaitServerRerollsInPlace`, at most `REROLL_HELLO_WAIT_MS`), and is dropped when the chat
-  changed meanwhile or was pressed again. With no connection being made, or none in time, it takes the removal.
+- A one-reply press waits for a connecting feed's `hello` (`awaitServerRerollsInPlace`). Further presses during the wait
+  are ignored. On return, `reroll` rechecks the selected chat, busy state, carrier id and candidate or bundle
+  availability. If those still allow a new reroll and the connection lacks the capability, the screen uses removal.
 - A removal of a non-empty tail holds the page's leave question (`holdUnloadWarning`,
   [resource sync](resource-sync.md#unload)) from the removal until its send ended and the restore is decided.
-- With remote sending on, the in-place reroll and Continue go through the host (a fresh request id per press; a Continue
-  without input names the message it continues); the removal reroll always runs on this tab, since its bundle history
-  cannot be kept through a host ([remote send](network-jobs.md#remote-send)).
-- A removal reroll puts back, per key, the variables its removed tail changed before it sends again, and a recovered
-  tail brings them back; the newest reply of a job carries the baseline of that tail (`rerollTurnStart`,
-  `shared/rerollCandidates.ts`). Legacy replies without that baseline keep their values.
+- [Remote send](network-jobs.md#remote-send) owns routing and request identity for Continue and both reroll paths.
+- A removal reroll queues a per-key variable rollback before it queues the removal, so a refused send can withdraw the
+  final remove op. `rerollByRemoval` takes the baseline from the last non-comment reply's `scriptstateCheckpoint` when
+  its `after` snapshot exists. Restoration undoes that rollback only for keys still at the rollback values.
 - Undo and Redo over a multi-reply bundle (`move` in `rerollHistory.ts`) move the variables with the messages by the
   candidate switch's rule: with the after-snapshot of each bundle's newest reply present, a key still at the departing
   bundle's value takes the arriving one, a key changed since keeps its value, and a missing snapshot leaves the
   variables alone.
-- `rerollHistory.ts` owns guarded tab restoration; [chat store](chat-store.md#by-id-ops) owns by-id writes; the
-  [server job](server-generation.md#reroll-in-place) commits an in-place reroll.
+- `restoreRerolledReplies` owns the guard for restoring a removed tail. An uncertain send may still write to the chat.
+  When a refresh brings the previously unseen new reply, `rerollHistory.ts` records it so Undo reaches the removed
+  replies. See [by-id ops](chat-store.md#by-id-ops) and the [in-place server job](server-generation.md#reroll-in-place).
 
 ### Job client and reply
 
-`sendChat` refuses a deleted target and takes its local send entry before its first await. `serverCommands.ts`
-`runServerJob` flushes pending writes, creates the job, follows it, and maps its outcome. A received terminal settles
-the follow without waiting for the socket close handshake, so that handshake cannot keep Stop visible. The server
-generation flow is in [server generation](server-generation.md#prompt-job-execution); tab job transport and recovery are
-in [network jobs](network-jobs.md#job-recovery).
+- `sendChat` refuses a target missing from the list and takes its local send entry before its first await. A trashed
+  chat can still be a list member. The server checks trash and archived groups after request replay lookup and before
+  reserving a slot ([generation admission](server-generation.md#generation-admission)).
+- `prepareServerJob` captures binding ids, waits for the save and refreshes the pinned chat before create. A stale
+  refresh that fails to take can trigger one more flush and refresh. Stop or the deadline ends each flush wait while the
+  shared write continues. See [remote send](network-jobs.md#remote-send) for the common preflight and timeout.
+- A local job takes the binding ids before waiting for opted-in
+  [plugin chat instances](plugin-chat-instances.md#creation-and-binding). It binds a new owned job before `onStart` or
+  any followed callback, and holds that binding through reconnect and late listener replay. A relay-only preflight
+  starts no instances.
+- `followGenerationJob` documents terminal settlement before socket close. Stop clears for an ended follow even if the
+  close handshake stays open. The screen's Stop targets this chat's controller and followed jobs. The
+  [chat-slot lookup](server-generation.md#chat-slot-lookup-and-stop) handles an unfollowed generation.
+- A caller's `reports` sink stays available even if `sendChat` throws. It collects admission refusals and errors and
+  completion notices from the new own-job follow. Existing follows keep their reporting. `reportShownElsewhere` reaches
+  `ServerSendResult` and `sendChat.onEnd` only if another lifecycle submitted an error for display.
+- Returned reports use `alert.ts`'s `jobErrorText` and `errorReportText`, without debug info or network hints.
+  Caller-owned lore stops still return `loreStop`. Maintenance restore alerts, handoff and recovery notices, save-layer
+  notices and dialogs during the job stay on the executing tab.
 
 ### Create refusal and request identity
 
-- An unanswered create remains uncertain until a decoded result fences a delayed POST. Success, replay, or a refusal
-  tied to the same frozen body can fence it. State-dependent refusals do not: `503`, `chatBusy`,
-  `chatBindingIncomplete`, `chatLoreOverrideOrphaned`, and `409 memoryRebuilding`. See `serverCommands.ts`
-  `admissionRefused`; the server admission codes are listed in [generation](server-generation.md#generation-admission).
+- An unanswered create remains uncertain until a decoded result fences a delayed POST. `registryRefusal` accepts
+  `requestIdReused`, `requestCancelled` and a 404 `Chat not found` as fences. A busy, rebuilding, trashed, archived,
+  incompletely bound or lore-orphaned chat leaves uncertainty, as does a 503. See
+  [generation admission](server-generation.md#generation-admission) for the server's checks.
 - `stale` and `chatBindingMismatch` fence only this tab's frozen request. A send already marked uncertain keeps its
   request id through one (`registryRefusal`): a remote host may still create under that id.
 - An ordinary composer’s request id survives only while the create or follow outcome is uncertain. Draft and message-id
   recovery rules live in `composerDrafts.svelte.ts` and [draft recovery](draft-recovery.md).
-- A lore budget stop is a job's `error` terminal (`loreOverBudget`), not a create refusal. Its repeat takes a fresh
-  `requestId`, since the stopped one replays the stop.
-- Returned reports use `alert.ts`'s `jobErrorText` and `errorReportText`, without debug info or network hints.
-  Caller-owned lore stops still return `loreStop`. Maintenance restore alerts, handoff/recovery notices, save-layer
-  notices and dialogs during the job remain on the executing tab.
+- A lore budget stop arrives on the admitted job's `error` terminal (`loreOverBudget`). See [Send](#send) for its
+  repeat.
 
 ### Reply and recovery
 
-- A completed job hands translation and due memory work to detached services before `done`
-  ([server prompt job](server-generation.md#prompt-job-execution), [translation](translation.md), [memory](memory.md)).
-  Reply events and kept outcomes are in [generation channels](server-generation.md#generation-channels) and
-  [job receipts](server-generation.md#job-receipts); callback hydration is in
-  [chat store](chat-store.md#callback-hydration).
+- Follow [prompt job execution](server-generation.md#prompt-job-execution) for detached translation and memory work,
+  [generation channels](server-generation.md#generation-channels) and [job receipts](server-generation.md#job-receipts)
+  for reply events and kept outcomes, and [chat store](chat-store.md#callback-hydration) for callback hydration.
 - A lost follow may still be writing. `serverCommands.ts` rereads the chat after loss or a completion push;
   [job recovery](network-jobs.md#job-recovery), [chat recovery](chat-store.md#job-hydration), and
   [feed locks](live-updates.md#feed-locks) own those boundaries.
@@ -249,25 +236,36 @@ and a valid segment anchor. Only `refreshOoc` moves a missing anchor to the newe
 2. A server `preview` job with `context.oocExchangeId` assembles the question on a detached chat. The caller holds the
    local send slot through this preview and handles its own OOC refusal codes. Only a preview result with `ooc: true`
    can launch the answer ([server generation](server-generation.md#prompt-job-execution)).
-3. The tab releases that slot, so the main chat can send while the answer streams. It calls `requestChatData` with the
-   captured owner and an empty tool list. On success it merges the answer into the existing exchange while that exchange
-   is still unanswered, on the server too; a tab whose answer loses shows the stored one with a notice. Stop or failure
-   leaves partial text in this tab. An unanswered exchange in the current segment can be retried.
+3. The tab releases the send slot before `requestChatData`, so the main chat can send while the answer streams. The
+   answer request uses the captured chat owner and `tools: []`. Stop or failure leaves partial text in this tab. An
+   unanswered exchange in the current segment can be retried.
+4. The tab merges a completed answer optimistically with `ifOocUnanswered`. The server applies it only to an existing,
+   unanswered exchange. A refusal for an answered or missing exchange gives the losing tab a notice and marks the chat
+   for an idle reread. See [map merges](chat-store.md#map-merges).
+
+### Attachment and autopilot sends
+
+- `postChatFile` pins the captured chat across the picker and all PO files. `sendPofile` rechecks its owner after each
+  send. A PO file downloads once, after every entry succeeds. The parser accepts blank lines and EOF as entry boundaries
+  and preserves the catalog's newline style.
+- PO translation and DevTool autopilot call `checkServerJobBinding` before each raw append. They append to the captured
+  chat before calling `sendChat`. See [Limitations](#limitations) for a later admission refusal.
 
 ### Not in `sendChat`
 
 - Input auto-translation (`createInputTranslation`) and suggestions call the tab request layer; the `previewRequest`
   hotkey calls `previewChat("previewPrompt")` for a server preview job. Display translation is a UI concern.
 - An OOC question's prompt and answer: [OOC question](#ooc-question).
-- An input hook run ([Input hooks](#input-hooks)): a tab request on the auxiliary model, not a job.
-- Chat paging renders loaded messages only (`chatLoadInitialPages`, `chatLoadAdditionalPages`); it does not fetch
-  history.
+- An input hook ([Input hooks](#input-hooks)) uses a tab request on `otherAx` or the hook's model profile.
+- `chatLoadInitialPages` and `chatLoadAdditionalPages` size the render window over loaded messages. See the
+  [chat screen](ui-theming.md#chat-screen) for `loadPages`.
 
 ## State
 
 - `chatStatus.svelte.ts` combines local sends, followed jobs and message locks for per-chat admission (`isChatBusy`).
-  `anyLocalSend` is the tab-wide signal for plugin reload deferral and translator cache-only mode. The module also
-  exposes [memory health](structured-memory/read.md#the-health-badge), recovery and unseen markers.
+  `anyLocalSend` is the tab-wide signal for plugin reload deferral and translator cache-only mode. Status also exposes
+  [memory health](structured-memory/read.md#the-health-badge), recovery, unseen, and
+  [quiet-thread observations](structured-memory/threads.md#standing-list-and-refreshes).
 - `followedJobs`, `loadingJobChats`, `jobStages` and `jobRetries` drive the selected chat's Stop control, loading status
   and retry count. A socket snapshot restores the retry count on reconnect. Ending the follow drops the stage.
 - `watchChatVisibility` checks the visible chat's server slot and rechecks a foreign job without a message lock.
@@ -279,16 +277,35 @@ and a valid segment anchor. Only `refreshOoc` moves a missing anchor to the newe
 - `chatStore.svelte.ts` owns chat writes, pins, job hydration and the streaming lock
   ([chat store](chat-store.md#pins-and-eviction)). For adoption of a job's own stored writes see
   [own chat changes](live-update-feed.md#own-chat-changes).
+- The reply stores `generationInfo.context`. `previewChatReport` returns the preview's parsed report when available.
+  Read stored reports with `parseContextReport`. `historyDigest` and assembly share `eligibleHistory`. See
+  `ContextReport` and `fixedShare` for token accounting and [the context meter](ui-theming.md#state) for the occupied
+  share.
+- The final recheck reserves `toolSchemas` and `interceptions` beside `input`. The meter labels the latter "Inserted
+  prompts (estimated)". [Request history](llm-requests.md#request-interception) counts inserted messages separately.
+  Structured Memory owns [coverage](structured-memory/read.md#the-read-path) and
+  [quiet-thread reporting](structured-memory/threads.md#prompt-visibility-and-quiet-turns).
+- `sendDraft.ts` holds retry identities and unplaced sends in memory. The browser journal keeps the editable draft and
+  send hand-off separately. When a new send displaces an unplaced failure, the journal can surface its whole snapshot
+  independently through [recovery drafts](draft-recovery.md#composer-api).
+- Draft hook results require the same display lifetime and `textRevision`. `runBtwHook` reads both boxes and keeps the
+  last successful nonblank answer in `btwResults` across edits and chat switches.
+- OOC exchanges and segment anchors live in chat metadata. `useOwnOocToggles` replaces the whole preset map, even with
+  an empty map. Checkbox offer decisions stay on this device per preset (`oocToggleOfferHandled`).
 
 ## Coupling
 
-- `sendChat` imports `serverGeneration.ts` (and through it `serverCommands.ts`, the job channel) and the chat module.
-- Callers: `DefaultChatScreen.svelte`, `files/multisend.ts`, `hotkey.ts`, `DevTool.svelte` (preview, autopilot),
-  `plugins/apiV3` (`sendChat` permission).
+- A change to a send identity or outcome reaches both the local job and [remote send](network-jobs.md#remote-send).
+  Changes to retry placement reach the [composer journal](draft-recovery.md#composer-api).
+- Job startup and late listener replay share the
+  [plugin instance binding](plugin-chat-instances.md#creation-and-binding). The
+  [v3 plugin API](plugin-sandbox.md#invariants) owns consent, pinning and the channel guard before its `sendChat`.
+- Prompt changes that affect token accounting reach [the final recheck](memory.md#protection-at-the-final-re-check) and
+  the [context meter](ui-theming.md#context-meter).
 
 ## Invariants
 
-- `chatId` is the address of every message write. Never address a message by index after an await; resolve the id again.
+- Address a message write with its `ChatRef` and stable `Message.chatId`. Resolve that id again after an await.
 - A send captures its target chat before any await and passes it to the job; the job's prompt and model presets and
   persona are the chat's binding, fixed at its creation (a plugin's `sendChat` inside a hook passes `pluginContext`, so
   the job acts on the hook's chat and preset). Nothing falls back to the tab's selection: a chat whose binding is
@@ -297,6 +314,9 @@ and a valid segment anchor. Only `refreshOoc` moves a missing anchor to the newe
   a chat is a settings-view request, not a send ([LLM requests](llm-requests.md)).
 - The reply being generated is locked by its server job: the tab's writes to it are refused by the server and skipped by
   the chat module.
+- Retrying a failed send reuses the `userMessageId` only when `createSendDrafts` matches the serialized input. A draft
+  send that has yet to be placed back also requires the full snapshot to match. After placement, the sent box and
+  ordered attachments determine the match. Continue and in-place reroll take a fresh `requestId` per press.
 - The server refuses every generation job for a chat with orphaned lore overrides at admission with 409
   `chatLoreOverrideOrphaned` and `entries: [{ id, name }]`.
 - The tab refuses first, with the same alert, wherever a send would write the chat before that admission: Send,
@@ -313,12 +333,9 @@ and a valid segment anchor. Only `refreshOoc` moves a missing anchor to the newe
 
 ### Lore matching
 
-`shared/lore/activation.ts` owns matching, recursion, budgeting, and decorators; read `searchMatch` and `activateLore`
-with the implementation. Overrides apply only to the chat owner's `globalLore`, not module lore. Orphans are dropped
-during activation and refused at generation admission. Child entries and keep/don't-activate decorators use
-matched-entry identities. The budget pass runs before those flags are written, so a stopped activation writes none; an
-`@@ignore_on_max_context` entry is tracked by its decorator, never by its priority, and is counted in `budget` but never
-stops it.
+`shared/lore/activation.ts` defines matching and flag writes at `searchMatch`, `activateLore`, and `LoreBudget`.
+Activation drops orphaned overrides, while [admission](#invariants) refuses them. Child entries and keep or
+don't-activate decorators use matched-entry identities.
 
 Server `preview` and `previewPrompt` jobs keep lore activation flags in a detached bindings-local overlay; repeated
 activations read those flags without writing chat metadata. The tab's `loadLoreBookV3Prompt` uses a fresh overlay per
@@ -328,8 +345,8 @@ lore.
 ## Recipes
 
 - Add a prompt card type: `shared/prompt.ts` (`PromptItem`), both template switches in `server/src/prompt/assemble.ts`,
-  `tokenizePreset`, `templateCheck`, `PromptDataItem.svelte`, `normalizePromptTemplate` (`shared/presets.ts`). Verify
-  the prompt preview (DevTool), token counts, and a preset reload.
+  `tokenizePreset`, `templateCheck`, `src/lib/UI/PromptDataItem.svelte`, and `normalizePromptTemplate` in
+  `shared/presets.ts`. Verify the prompt preview in DevTool, token counts, and a preset reload.
 - Change input processing: `DefaultChatScreen.sendMain` and the job's input stage (`server/src/prompt/runner.ts`).
   Verify sends and slash-command fallthrough.
 - Add a response command or inlay: the job's tail (`server/src/prompt/postProcess.ts` `runInlayScreen`) and
@@ -344,24 +361,28 @@ lore.
 ## Tests
 
 - Focused:
-  `pnpm --silent test:agent src/ts/process src/ts/messageSearch.test.ts src/lib/ChatScreens/DefaultChatScreen.drafts.test.ts`
-  for the tab, `pnpm --silent test:agent shared/contextReport.test.ts` for reporting,
-  `pnpm --silent test:agent src/ts/ooc` for the OOC module (real chat store, the job and the request mocked);
-  `pnpm --silent test:agent server/src/tests/{promptRunner,assemble,promptTail,lore}.test.ts` for the job. Memory jobs:
-  [memory](memory.md).
+  `pnpm --silent test:agent src/ts/process src/ts/messageSearch.test.ts src/lib/ChatScreens/{DefaultChatScreen.drafts,messageJump}.test.ts src/lib/SideBars/DevTool.test.ts`
+  for the tab. `pnpm --silent test:agent shared/contextReport.test.ts shared/tests/inputHooks.test.ts` for report and
+  hook shapes. `pnpm --silent test:agent src/ts/ooc shared/ooc.test.ts` for OOC.
+- Server:
+  `pnpm --silent test:agent server/src/tests/{promptRunner,assemble,promptTail,lore,chatTemplate,postProcess}.test.ts`.
+  See [memory](memory.md) for memory jobs.
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/{promptRunner,lore}.test.ts`
-  ([test-harness](test-harness.md) `Slow-test table`).
+  ([slow-test table](test-harness.md#slow-test-table)).
 - `e2e`: `e2e/perChatSends.spec.ts`, `e2e/rerollCandidates.spec.ts`, `e2e/chatLoreOverrides.spec.ts`,
   `e2e/chatBinding.spec.ts`.
 - `promptRunner.test.ts` runs the send with real Lua/regex workers, a plugin hook, and a fake provider.
 - `DefaultChatScreen.drafts.test.ts`: real stores; `mountComposer` controls the clock, job creation, and resource I/O
   (`FakeResourceServer`), with fake IndexedDB and Web Locks and stubbed children.
+- `src/ts/ooc/oocSession.test.ts` uses the real chat store with the preview job and answer request mocked.
 - Browser checks: `util/playwright/checkServerSend.mjs`, `checkServerJobMatrix.mjs`, `checkSidebarChatStatus.mjs`, and
   `checkStreamingModes.mjs`. `checkJobProtocol.mjs` drives the job client with a real plugin provider
   ([test-harness](test-harness.md)).
-- Not tested: mounted screen wiring for the paste write, input translation invalidation, and auto mode ending when
-  `selection.chatOpen` becomes false; IME behavior on real devices (Android Korean, desktop Japanese); Stop on a resumed
-  job beside another chat's send.
+- Not tested: a successful paste upload reaching the mounted composer's attachment list. The mounted test covers the
+  chat passed to `postChatFile`. Mounted input translation invalidation and auto mode ending when `selection.chatOpen`
+  becomes false also lack coverage.
+- Not tested: IME behavior on real devices (Android Korean, desktop Japanese). `checkServerSend.mjs` checks Stop after a
+  reload. Stop on a resumed job beside another chat's send lacks a combined check.
 - Not tested: the DevTool preview and autopilot beyond `src/lib/SideBars/DevTool.test.ts`; check by hand.
 - Not tested: killing the page after job creation but before `composerDrafts.svelte.ts` `beginSend`'s `putComposerSend`
   commits; `DefaultChatScreen.drafts.test.ts` checks recovery only after the handoff is persisted.
@@ -370,6 +391,8 @@ lore.
 
 ### Limitations
 
+- Fallback inlay audio and video URLs can outgrow the separate 64 MiB `blobCache` budget. See `getInlayObjectUrl` and
+  `mediaObjectUrls` in `src/ts/process/files/inlays.ts`. Decision: Found Issues Decisions (owner, 2026-11-08).
 - A hook prompt fills only `{{slot::content}}`, `{{slot::draft}}`, `{{slot::history::N}}`, and
   `{{slot::historytrans::N}}`, with CBS left literal. The hook editor has no import or export. See the
   [decision in the archive](../archived-plan/README.md) at `00e88ceba`.
@@ -378,8 +401,8 @@ lore.
   [archive](../archived-plan/README.md).
 - Accepted limits of sends in different chats at once (each chat has one local send and one server job; different chats
   of a tab run together). Decision: Per-Chat Send D1 and D6, [archive](../archived-plan/README.md).
-  - Ordinary send, continue and reroll jobs leave the character revision unchanged: last-chatted activity is derived
-    from the chats' final-message times (`ChatSummary.lastMessageAt` for unloaded chats).
+  - See [chat activity](server-resources.md#chat-activity) and [last chatted](chat-store.md#last-chatted) for the
+    character revision and chat-based ordering.
   - Explicit character effects (memory enable, triggers, Lua setters) patch the character without a character lock:
     simultaneous writes of the same field are last writer wins.
   - `CharEmotion` (`stores.svelte.ts`) is keyed by character, so two chats of one character share its emotion history;
@@ -388,9 +411,8 @@ lore.
   - Plugin hooks and providers of one tab stay serialized by the server's per-client channel lane
     (`server-generation.md`): a slow provider in one chat delays another chat's hooks; a queued callback's deadline
     starts at dispatch.
-- The job's chat stays live: `refreshChat` (`server/src/jobs/jobScope.ts`) reads a changed revision before writes and
-  after callbacks that may write; `refreshChatAfterWrite` adopts an eligible own change and otherwise refreshes.
-  Unrelated edits can therefore enter a later prompt stage. Decision: that file's header.
+- Unrelated chat edits can enter a later prompt stage. See `refreshChat` and `refreshChatAfterWrite` in
+  `server/src/jobs/jobScope.ts`. Decision: that file's header.
 - `svelte/store` runs every `writable.set` subscriber through one module-level subscriber queue: a subscriber that
   throws leaves the queue mid-run for the whole page, so later store updates anywhere may not notify. `beginLocalSend`
   (`src/ts/process/localSends.ts`) rolls back its own entry on a throw but cannot repair the queue; no known subscriber
@@ -399,19 +421,15 @@ lore.
 - A reroll's restore cannot see another tab's job that holds no lock yet and was not met at this tab's create: the
   restored replies land while that job runs, like any other edit. Decision: owner, 2026-11-10 (known-issues review),
   together with the live-updates reservation window.
-- OOC questions ([OOC question](#ooc-question)): a question is refused while its chat generates, and an answer that is
-  streaming when the page reloads is lost (Decision: OOC Session D5, owner, 2026-11-14). The answer request passes
-  `tools: []`, so no tool call is dispatched and no configured web search is added ([LLM requests](llm-requests.md)); a
-  provider that adds tools of its own is not stopped, and one that appends a midway error to its stream text is stored
-  as an answer.
-- Two devices that each prune a full `oocLog` and add an exchange at once store more than `MAX_OOC_EXCHANGES`: the
-  validator accepts `OOC_LOG_CONCURRENCY_SLACK` more, and the next question prunes back to the limit or is refused as
-  full when nothing is removable.
+- An OOC answer that is streaming when the page reloads is lost (Decision: OOC Session D5, owner, 2026-11-14).
+  `tools: []` disables dispatched tool calls and [configured web search](llm-requests.md#provider-responses-and-tools).
+  Providers can add tools of their own. An error a provider appends to the stream as reply text is stored as part of the
+  answer.
 - `disable_ui_prompt` lore decorators fill `disabledUIPrompts`, which nothing consumes. Decision: owner, 2026-11-10
   (known-issues review): upstream has no consumer either; the decorator is accepted and ignored.
-- `renderChatTemplate` calls Jinja's `Template.render` synchronously with no work or time limit; a costly custom
-  template occupies its caller's thread. Decision: owner, 2026-11-10 (known-issues review): worker isolation would be
-  designed together with the server CBS thread (server-generation).
+- See `renderChatTemplate` in `shared/prompt/chatTemplate.ts` for the synchronous Jinja rendering limit. Decision:
+  owner, 2026-11-10 (known-issues review): worker isolation would be designed together with the server CBS thread
+  (server-generation).
 - A removal reroll (a turn of several replies, or a one-reply turn whose `hello` did not come in time) can lose the
   replies it removes: only this tab's memory holds them from the saved removal until its send brought a reply or the
   restore ran. Leaving the page asks first; a crash, a killed page (a phone may not ask), or a confirmed leave before a
@@ -426,9 +444,9 @@ lore.
 - The screen's per-chat reroll history (the bundles of multi-reply tails) is in memory only; a single reply's reroll
   keeps the previous reply as that message's `candidates` on the server. Decision: owner, 2026-11-10 (known-issues
   review).
-- Composer recovery depends on the browser journal. Chrome aborts IndexedDB writes begun in `pagehide` on unload, so a
-  reload, close, or navigation within 500 ms of the last edit loses it. Decision: owner, 2026-11-10 (known-issues
-  review).
+- Composer edits can be lost if the page unloads before their journal commit. The composer schedules writes after 500 ms
+  of quiet, and Chrome aborts writes begun in `pagehide` during unload. See
+  [journal limitations](draft-recovery.md#limitations). Decision: owner, 2026-11-10 (known-issues review).
 - In-page recovery restores serialized text for an ordinary send, or the whole composer for a Send Draft. Journal
   recovery restores the pre-consumption composer. A successful job that removed its own user message restores nothing.
   Decision: owner, 2026-11-10 (known-issues review).
@@ -439,7 +457,9 @@ lore.
 
 ### Gotchas
 
-- `editChat`/`editChatSync` (`src/ts/storage/chatEdits.ts`) capture the baseline before their edit works on its copy, so
-  they keep another writer's change to a field the edit left alone; where both changed one field, the edit's value wins.
-  A plugin's whole-chat setter diffs against the baseline its instance's last read of that chat retained, else against
-  the chat at the call ([plugins](plugin-sandbox.md)).
+- `editChat` and `editChatSync` in `src/ts/storage/chatEdits.ts` apply changes from a detached copy. Where both writers
+  changed one field, the edit's value wins. A plugin's whole-chat setter prefers the retained baseline from its
+  instance's last read ([whole-chat writers](chat-store.md#whole-chat-writers)).
+- Two devices that each prune a full `oocLog` and add an exchange at once can exceed `MAX_OOC_EXCHANGES`. The shared
+  validator accepts `OOC_LOG_CONCURRENCY_SLACK` more. The next question makes room or is refused when it cannot prune
+  enough entries.

@@ -3,106 +3,141 @@
 ## Scope
 
 This guide owns the shared regex engine, trigger and Lua semantics, their editors and the jobs that chat buttons, forms
-and manual triggers start. For prompt orchestration and request hooks, follow [server generation](server-generation.md).
+and manual triggers start. For prompt orchestration and job admission, follow [server generation](server-generation.md).
 [CBS rendering](cbs-rendering.md#display-transform) owns the tab side of display transforms.
-[Translation](translation.md) owns the browser’s `applyEdittransRegex`, and
-[characters and modules](characters-modules.md) owns collection of enabled module scripts. The author examples are in
+[Translation](translation.md#translator) owns the browser’s `applyEdittransRegex`, and
+[characters and modules](characters-modules.md#modules) owns module selection. The author examples are in
 `src/etc/docs/regex.cbs`.
 
 ## Files
 
-Each module's contract is its header comment (a Svelte component's, the JSDoc block at the top of its `<script>`).
-
-- `shared/scripts/regex.ts`: the regex engine the server's script workers run. `runRegexScripts` (flags, `<order n>`,
-  the `@@` directives, the CBS skip rule), `RegexScriptRun` (`parse`, `repeatBackSource`, `applyEffect`),
-  `RegexScriptEffect`, `RegexScriptMode`, `regexScriptCacheKey`, `createScriptCache`.
-- `shared/triggers.ts`: the trigger model and the v2 layout. `triggerscript` (`conditions`), `triggerEffect` =
-  `triggerCode | triggerEffectV2`, the `triggerV2*` effect types (`v2Header`, `v2Else`, `v2EndIndent`, `endOfLoop`),
-  `displayAllowList`/`requestAllowList` over `safeSubset`. The runtime that executes them is
-  `server/src/prompt/triggers.ts` ([server-generation](server-generation.md)).
+- `shared/scripts/regex.ts`: the worker's regex engine. See `runRegexScripts` for flags, order, directives and the CBS
+  skip rule, `RegexScriptRun` for host calls, and `regexScriptCacheKey` / `createScriptCache` for cache behavior.
+- `shared/triggers.ts`: persisted trigger types (`triggerscript`, `triggerEffect`) and the v2 layout, documented on
+  `triggerscript`. `server/src/prompt/triggers.ts` executes triggers (`createTriggerRuntime`).
 - `server/src/scripts/workerPool.ts`: the script worker pool (`createScriptWorkerPool`, `createLuaBudget`,
   `resolveJsonLuaPath`, the `MAX_*` bounds). `server/src/scripts/worker.ts`: one worker (`REGEX_SCRIPTS_MODE`,
   `RegexScriptsInput`, `runRegexOp`, `RegexOp`). `server/src/scripts/smoke.ts`: the pool's smoke checks.
   `public/lua/json.lua`: the JSON library the workers load.
-- `server/src/lua/runtime.ts`: the Lua engine in a worker (`createLuaRuntime`, `LUA_PRELUDE`, `declareBuiltins`).
+- `server/src/lua/runtime.ts`: the Lua engine in a worker (`createLuaRuntime`, `LUA_PRELUDE`, `declareBuiltins`,
+  including `request` and `logMain`). Check `installValueGuard` and `installHook` when upgrading wasmoon.
   `server/src/lua/bindings.ts`: a job's Lua and trigger host functions (`createLuaBindings`, `LuaJobFatalError`).
-  `server/src/lua/egress.ts` guards Lua `request` (`serverLuaRequest`, `validateEgressUrl`). For a wasmoon upgrade,
-  check both private API consumers in the runtime, `installValueGuard` and `installHook`.
+  `server/src/lua/egress.ts` owns `request` admission, address pinning and limits (`serverLuaRequest`,
+  `validateEgressUrl`).
+- `server/src/prompt/scripts.ts`: job and transform adapters for the script worker (`runScriptTail`,
+  `createScriptProcessor`, `runLuaEdit`). `server/src/jobs/runSetup.ts` binds triggers and the slash-command executor to
+  the job's chat.
 - `src/ts/process/regexFiles.ts`: `exportRegex`/`importRegex` for the regex editors.
 - `src/ts/process/serverCommands.ts`: the tab's side of command and send jobs and their follow. `runServerButton`,
-  `runServerManualTrigger`, `runServerJob`, `followJobToEnd`. See [job recovery](network-jobs.md#job-recovery) for
-  follows, resume and push refreshes.
+  `runServerManualTrigger`, `runServerJob`, `followJobToEnd`.
+- `src/lib/ChatScreens/Chat.svelte`: captures the row's target and dispatches jobs (`handleButtonTriggerWithin`,
+  `handleFormTriggerWithin`). `server/src/jobs/commandRunner.ts` runs the interaction (`runLuaInteractionTrigger`,
+  `runManualTrigger`).
+- `src/ts/process/command.ts` dispatches composer slash commands (`processMultiCommand`).
+  `server/src/prompt/commands.ts` executes trigger slash commands (`createCommandExecutor`).
 - `src/lib/SideBars/Scripts/RegexData.svelte`, `src/lib/SideBars/Scripts/RegexList.svelte`: the regex editor.
 - `src/lib/SideBars/Scripts/TriggerList.svelte`: picks the editor mode (v2 or Lua); `triggerLegacyUnsupported`.
 - `src/lib/SideBars/Scripts/TriggerV2List.svelte`: the v2 editor. `effectCategories`, `checkSupported`,
   `makeDefaultEditType`, and the block helpers `deleteEffect`, `copyEffect`, `getInsertIndent`, `getBlockRange`.
 - `src/lib/SideBars/Scripts/triggerEffectDisplay.ts`: the v2 effect list's summary markup (`formatEffectDisplay`, given
   the editor's `checkSupported` answer) and its drag-preview text (`effectDisplayText`).
-- `src/lib/Playground/PlaygroundSyntax.svelte`, `src/lib/Playground/PlaygroundParser.svelte`: the CBS and
-  `ParseMarkdown` playgrounds.
+- Editor bindings: `src/lib/SideBars/CharConfig.svelte` for character regex and triggers,
+  `src/lib/Setting/Pages/PromptPresetSettings.svelte` for preset regex, and
+  `src/lib/Setting/Pages/Module/ModuleMenu.svelte` for module regex and triggers.
+- See [CBS and Markdown playgrounds](cbs-rendering.md#client-host-and-renderer) for the rendering paths.
 
 ## Flows
 
-The tab owns the editors and starts jobs. Lua and trigger effects execute on the server; the shared regex engine runs in
-the server's script worker. The translator's `edittrans` regex is the client-side exception (`translation.md`).
+### Script stages
 
-| Hook                                                               | Where                                                      |
-| ------------------------------------------------------------------ | ---------------------------------------------------------- |
-| the `input` trigger, then `editinput`                              | the send job's input stage (`server/src/prompt/runner.ts`) |
-| `start` trigger, `editprocess`, `editoutput`, `output` trigger     | the send job (`assemblePrompt`, the tail)                  |
-| `editdisplay` (Lua `editDisplay`, the display trigger, CBS, regex) | `/api/transform` (`ParseMarkdown`, `transformClient.ts`)   |
-| the `request` trigger                                              | a server job's requests, each attempt (`runSetup.ts`)      |
-| `manual` trigger                                                   | a `command` job (`runServerManualTrigger`)                 |
-| Lua `onButtonClick`                                                | a `command` job (`runServerButton`)                        |
-| Lua `onFormSubmit`                                                 | a `command` job (`Chat.svelte` `handleFormTriggerWithin`)  |
+- A send with new character-chat input runs the `input` trigger and `editinput` before appending the user message
+  (`runPromptSend`). `assemblePrompt` processes the greeting with `editprocess` before `start`. If the trigger returns a
+  result, assembly rereads history before `editprocess` runs on those messages. The send tail runs `editoutput` before
+  `output`.
+- In prompt assembly, `assemblePrompt` calls the Lua `editRequest` hook. For each request attempt, `runSetup.ts`
+  supplies the native `request` trigger, and `server/src/llm/outer.ts` runs it after the plugin before-request
+  replacers. A nonfatal trigger error keeps the messages entering the trigger, while aborts and latched failures end the
+  request. Standalone tab LLM calls have no job `request` trigger.
+- [`editdisplay`](cbs-rendering.md#display-transform) goes through `/api/transform` from `ParseMarkdown` and
+  `transformClient.ts`. [Translation](translation.md#invariants) runs `edittrans` in the tab.
+- The server script worker runs the regex engine and calls the main-thread host for CBS, repeat-back and effects where
+  they match. Compare `REGEX_SCRIPTS_MODE` in `server/src/scripts/worker.ts` with `runScriptTail`: a worker failure ends
+  the run, and a fatal host answer must latch and abort because the engine catches errors per script.
 
-The tab's own LLM requests (translation, suggestions, the HypaV3 modal, plugins) run no `request` trigger.
+### Command jobs
 
-`createCommandExecutor` consumes a retired `/multisend` segment and the rest of its line silently. A `v2Command` with
-`valueType: "value"` whose raw text starts with the token is skipped before CBS. The trigger continues with its next
-effect.
+- The chat row captures its chat before dispatch. Lua buttons call `runServerButton`, manual triggers call
+  `runServerManualTrigger` (also used by the composer’s `/trigger`), and forms submit `command.type: "form"` to
+  `runServerJob`. The tab pins the target and preflights its binding and resource saves before create. A timed-out save
+  wait refuses the command without cancelling the shared save (`prepareServerJob`, `waitForResourceFlush`).
+- The row refuses groups and the form checks that its message still belongs to the captured chat.
+  `handleFormTriggerWithin` prevents navigation and sends string values, with repeated names as arrays.
+  `server/src/routes/generations.ts` caps the form's `values` JSON at 64 KiB of UTF-8 and `runLuaInteractionTrigger`
+  passes the key and values to `onFormSubmit`. Only `started` and `replayed` outcomes remount the row, so a refused
+  submission keeps the typed values.
+- Fresh server admission refuses a trashed chat with `chatTrashed` or an archived group with `groupArchived`. See
+  [generation admission](server-generation.md#generation-admission).
+- Commands share the [plugin chat instance lifecycle](plugin-chat-instances.md#creation-and-binding). The tab can wait
+  for instances before preflight and binds them for its own creation before `onStart` and the follow. If `onStart`
+  throws, the tab still follows the admitted job to release its holds (`runPinnedServerJob`).
+- `runLuaInteractionTrigger` dispatches `onButtonClick` or `onFormSubmit` to the character's Lua scripts and then the
+  modules' under one job budget. `runManualTrigger` runs `createTriggerRuntime` on a working chat copy. See the runner
+  comments for handler failure, load failure and stop behavior.
+- `risu-id` travels in `context.triggerId` for the job's `{{trigger_id}}`. The row sets the browser's
+  `CurrentTriggerIdStore` in `onStart` for display and defers clearing it for 100 ms after the follow. The owner token
+  keeps an older job's cleanup from clearing a newer trigger's value (`handleButtonTriggerWithin`).
+- `followedJobsOf` makes a followed command job stoppable on the selected chat. See `abortChat` in
+  `src/lib/ChatScreens/DefaultChatScreen.svelte` and the `followedJobs` contract in `serverCommands.ts`.
 
-A command job of a Lua button or manual trigger on the selected chat shows Stop in
-`src/lib/ChatScreens/DefaultChatScreen.svelte`: `followedJobsOf` makes it stoppable and `abortChat` aborts it
-(`abortGenerationJob`); `stopChatJob` is the button for a job another tab started.
+### Lua callbacks to the tab
+
+- `alertInput` accepts an optional string default. The prelude and `alertInputMain` forward it as the job question's
+  `defaultValue`, which `src/ts/network/jobChannel.ts` passes to the dialog. A non-string is omitted before the
+  primitive host boundary.
+- `generateImage` forwards an optional nonempty `options.name` through `generateImageMain`. The binding rejects names
+  over `MAX_LUA_INLAY_NAME_LENGTH` before dispatch. The owning tab generates and stores the named inlay, then returns
+  its id for the Lua `{{inlay::id}}` result. See `CallbackPayloads.generateImage` in `shared/jobs.ts`.
+
+### Trigger writes and slash commands
+
+- `runOnCopy` applies pending copy edits before `v2Command` dispatch and refreshes the copy and baseline from storage
+  after it. `createCommandExecutor` reads the live chat before each command. Later trigger edits build on the commands'
+  writes, and a later append follows any messages the commands added.
+- At the end of the trigger, `applyTriggerChat` applies the remaining copy edits as one revision-checked write. It diffs
+  map entries against the baseline and retains other writers' entries (`CHAT_META_MERGE_KEYS`, including `memos`). A
+  metadata flush can advance the revision and cause a trigger's reorder to be dropped while its other changes apply.
+- A retired `/multisend` segment consumes the rest of the pipeline. The composer shows a removal notice, and the server
+  executor consumes it silently. `v2Command` skips a leading literal token before CBS and the trigger proceeds to its
+  next effect. See [Limitations](#limitations) for evaluated operands.
 
 ## State
 
-- Persisted shapes: `customscript` is `{comment, in, out, type, flag?, ableFlag?}` (`shared/database.ts`); `type` is a
-  free string. The UI also offers `edittrans` and `disabled`. Presets store active `presetRegex`; the legacy
-  `globalscript` record is not an execution source or edited in the UI, though `regexFiles.ts` uses it as the default
-  export list. Characters store `customscript`, `triggerscript`, and `lowLevelAccess`; modules store `regex`, `trigger`,
-  and `lowLevelAccess`.
-- Runtime variables live in `chat.scriptstate['$'+key]`. Readers return text, while Lua setters preserve raw finite
-  numbers and booleans. V2 setters in display and request mode keep their changes in temporary variables. A reroll in
-  place restores what its previous reply set, unless changed since; a failed one undoes its own writes
-  ([server generation](server-generation.md#reroll-in-place)).
-- The tab starts command jobs and `/api/transform`; the server owns Lua, triggers, send-script stages, and request
-  triggers. See [server-generation](server-generation.md) for job and host semantics, [cbs-rendering](cbs-rendering.md)
-  for display transforms, and [LLM requests](llm-requests.md) for request timing.
-- `runScriptTail` filters preset, character, and module scripts by `script.type === mode` before dispatch. With no
-  matching regex scripts, it skips the regex worker but still applies dynamic assets and caches final output.
-- The tab captures the target chat before flushing a command job. Chat-row forms prevent navigation, send string values
-  (repeated names become arrays), and are capped at 64 KiB of JSON by the server.
+- `customscript.type` is a string in `shared/database.ts`. The active sources are `presetRegex` in the bound prompt
+  preset, `customscript` on the character and `regex` on the enabled modules. Legacy `globalscript` remains the default
+  `exportRegex` source. Characters own `triggerscript` and modules own `trigger`.
+- Runtime variables live under `chat.scriptstate["$" + key]`. See `chatVarText` in `server/src/lua/bindings.ts` for
+  Lua's stored values and [reroll in place](server-generation.md#reroll-in-place) for variable restore and rollback. V2
+  display and request setters write to temporary variables (`createTriggerRuntime`).
+- `runScriptTail` filters preset, character, then module scripts by mode. With no scripts of that mode it skips the
+  worker and still runs the dynamic-asset stage. The final-text and dynamic-asset caches belong to one send job or
+  transform target. See `runScriptTail` for cache hits and effect replay.
+- When testing ties in script priority, follow the server order above or the
+  [tab translation order](translation.md#invariants) for `applyEdittransRegex`.
 
 ## Coupling
 
-- The tab's script entry points (`serverCommands.ts`, `transformClient.ts`) depend on the job channel, the chat module,
-  and the save adapter's flush.
-- UI owners:
-  - Character regex and triggers: `CharConfig.svelte`.
-  - `presetRegex`: `PromptPresetSettings.svelte`.
-  - Module regex and triggers: `ModuleMenu.svelte`.
+- Changes to command dispatch reach [job recovery](network-jobs.md#job-recovery),
+  [callback hydration](chat-store.md#callback-hydration) and [resource flushing](resource-sync.md#flushresources).
+- Changes to request trigger timing reach [LLM request interception](llm-requests.md#request-interception).
+- Changes to the tab's provisional display or plugin display hooks reach
+  [display transforms](cbs-rendering.md#display-transform).
 
 ## Invariants
 
-- Never rename the serialized discriminators: `customscript.type`, `triggerscript.type`, effect `type`, v2 `indent`, the
-  header at index 0.
-- Regex order matters. `<order n>` and `<cbs>` (cache key too) apply only when `ableFlag` is true. Native flags are
-  sanitized to `dgimsuvy`, deduplicated, and default to `u`.
-- The cache stores final output, not compiled `RegExp` objects. An empty-string result is falsy, so never cache-hits.
-- Display and request modes silently skip effects missing from `displayAllowList`/`requestAllowList`. The editor's
-  `checkSupported` reads the same lists (`shared/triggers.ts`).
+- Preserve `customscript.type` and the serialized trigger discriminators and block layout documented on `triggerscript`
+  in `shared/triggers.ts`. Legacy `conditions` with entries suppress runtime execution (`triggerSelected`).
+- Keep the editor and runtime on `displayAllowList` and `requestAllowList` from `shared/triggers.ts`. See
+  `checkSupported` and `effectRunsIn`.
 - Low-level effects are filtered in the UI and checked at runtime via `trigger.lowLevelAccess`, derived from the owning
   character or module rather than the stored trigger's claim. Lua edit hooks always run with `lowLevelAccess:false`.
 - Without the initiating owner's grant, `v2Command` consumes `/speak` without provider work while ordinary piped
@@ -116,54 +151,44 @@ A command job of a Lua button or manual trigger on the selected chat shows Stop 
   owner/list replacement or editor destruction.
 - Regex deletion captures owner and row identity before confirmation and resolves that row again before removal; preset
   imports parse a detached list and apply only while the captured owner/list remains current.
-- The server trigger runtime checks job cancellation during execution and enforces a 100,000-effect limit across nested
-  triggers in the job. It yields after 50 ms of effect work so pending I/O and abort callbacks can run; a privileged
-  recursive trigger is ended by the shared limit, not the JavaScript stack.
-- Lua's chat getters give each message its id twice, as `id` and as `chatId` (upstream's name). `setFullChat`
-  (`fullChatMessages`, `server/src/lua/bindings.ts`) gives each item an unused stored message by its `id`, then by its
-  `chatId`, then the one at its position when role and text are equal, and lays role and text over it, as `setChat`
-  does; a usable `id` wins over a disagreeing `chatId`, a stored message serves one item only, an unmatched item is a
-  new message with a fresh id, and a message the list leaves out is removed. The live chat and a trigger's working copy
-  follow the same rule.
+- The job's `MAX_TRIGGER_EFFECTS` limit of 100,000 applies across nested runs and ends privileged recursion. The effect
+  loop in `createTriggerRuntime` fences cancellation and yields after 50 ms so aborts and pending I/O can run.
+- Lua chat getters expose the stored message id as both `id` and `chatId`. Live and working-copy `setFullChat` use
+  `fullChatMessages` in `server/src/lua/bindings.ts` to retain stored metadata when matching rows. A positional match
+  requires equal role and text. Unmatched input rows get fresh ids, and omitted rows are removed.
 - A trigger effect or Lua function that changes a character writes one field of the run's character; never the selected
   index or the whole working copy. A lore effect writes one `globalLore` entry (`GlobalLoreChange`, applied to the
   current record inside each revision-checked write: by `id`, or by index with an unchanged-value check for legacy
   entries without one), so another writer's edit to a different entry survives the run.
-- v2 block edits must preserve paired `v2EndIndent` entries and indentation.
-- The v2 effect list renders its summaries as HTML: every stored effect value, and a `type` shown without a language
-  description, is HTML-escaped there, and `indent` is written as a number (`0` when it is not one). Only the language
-  description templates are trusted markup; an imported card's or module's trigger is not.
-- Keep Lua network requests behind the owner's low-level grant. `createLuaBindings` returns Lua `nil` on a refused
-  `request(id, url)` before any network call. `server/src/lua/egress.ts` owns URL admission, address pinning and the
-  rate, time and response-size bounds.
+- The v2 editor renders `formatEffectDisplay` output with `{@html}`. Preserve its escape of stored values and fallback
+  type names and its numeric indent coercion. Language description templates supply the trusted markup.
+- Preserve the worker's access gate for Lua `request`. `declareBuiltins` returns Lua `nil` when the key lacks low-level
+  access, before the worker pool calls `serverLuaRequest` on the main thread.
 - Lua values cross a typed store boundary. `server/src/lua/bindings.ts` (`createLuaBindings`) and
   `server/src/tests/luaBindings.test.ts` own each getter's missing-character and access results, setter value types, and
   conversion of non-finite numbers. Trigger variable serialization and lore insert order are in
   `server/src/prompt/triggers.ts`.
-
-- During rerolls, Lua getters and indexed setters share the carrier-hidden history view; setters write by message id,
+- While reroll history hides the carrier, Lua getters and indexed setters share that view. Setters write by message id,
   and insertions beside the carrier anchor as trigger insertions do. The server slash commands `/comment`, `/cut` and
   `/del` resolve "last" and indexes through the same view (`CommandHost.historyMessages`), so the carrier is never their
   target.
-- Lua `getLoreBooksMain` searches the chat's `localLore`, the character's `globalLore` with the chat's `loreOverrides`
-  applied (`mergeOwnerLore`, [chat pipeline](chat-pipeline.md)), and the chat's module lore; `upsertLocalLoreBookMain`
-  writes `localLore` only. Trigger v2 lore effects read and write the raw character lore.
-- Trigger character effects warn and skip a gone character, and a lore effect whose target entry is gone, duplicated, or
-  (without an id) changed; a patch the store refuses is a fatal failure that ends the job (`LuaJobFatalError`,
-  `server/src/lua/bindings.ts`); `v2SetLorebookActivation` warns and changes nothing for a non-integer, negative, or
-  missing lore index.
-- `logMain` passes its text through as is; the Lua `log` wrapper JSON-encodes its value before calling it.
+- Lua and native lore lookup differ. See `getLoreBooksMain` and `upsertLocalLoreBookMain` in
+  `server/src/lua/bindings.ts` for merged reads and chat-local writes.
+- Character and lore effects warn and skip missing targets. See `applyGlobalLoreChange` for stale or duplicate entries
+  and `v2SetLorebookActivation` for invalid indexes. A character patch refused by the store ends the job through the
+  `LuaJobFatalError` latch.
 
 ## Recipes
 
-- Add a regex mode: extend `RegexScriptMode` (`shared/scripts/regex.ts`), wire its caller on the server, add the UI
-  option in `RegexData.svelte`, and update `translator.ts:applyEdittransRegex` if the mode is translation-only.
+- Add the mode to `RegexData.svelte`. For a server mode, extend `RegexScriptMode` in `shared/scripts/regex.ts` and wire
+  the server caller. For a translation-only mode, update `applyEdittransRegex` in `translator.ts`.
 - Add a regex flag: add it to the UI in `RegexData.svelte`, parse the `<...>` metadata in `parseScripts` and implement
   it in `executeScript` (both in `shared/scripts/regex.ts`, strict-checked by the server `tsc`), and add the translator
   equivalent if needed.
 - Add a v2 effect:
   1. Add the type and union member in `shared/triggers.ts`.
-  2. Update `effectCategories`, `checkSupported`, and `makeDefaultEditType` in `TriggerV2List.svelte`.
+  2. Update `effectCategories` and `makeDefaultEditType` in `TriggerV2List.svelte`. Check availability with
+     `checkSupported`.
   3. Add the field editor branch.
   4. Add a case to the server runtime (`server/src/prompt/triggers.ts`).
   5. Update the allowlists (`shared/triggers.ts`) if the effect should run in display or request mode.
@@ -173,6 +198,9 @@ A command job of a Lua button or manual trigger on the selected chat shows Stop 
 - Add a Lua API: the server bindings (`server/src/lua/bindings.ts`, with the guard of its provenance), plus the prelude
   wrapper in `server/src/lua/runtime.ts` if it is async or JSON-based. Add a case to
   `server/src/tests/luaBindings.test.ts` (the name contract).
+- Change a slash command: check `processMultiCommand` for the composer and `createCommandExecutor` for `v2Command`.
+  Update the `/?` help of each executor whose command set changes. For `/trigger`, follow [Command jobs](#command-jobs)
+  and the server's nested path in `runSetup.ts`.
 
 ## Tests
 
@@ -184,6 +212,8 @@ A command job of a Lua button or manual trigger on the selected chat shows Stop 
 - For trigger writes use `server/src/tests/{manualTriggerMetadata,chatMetadataCoalescing,chatResult}.test.ts`.
   `server/src/tests/promptRunner.test.ts` runs an end-to-end send through real Lua and regex workers with a fake
   provider and a plugin hook.
+- Lua dialog defaults and image inlay names cross the job channel. `src/ts/network/jobChannel.test.ts` covers the tab
+  side, and `server/src/tests/luaBindings.test.ts` exercises the bindings.
 - For the editors and tab dispatch run
   `pnpm --silent test:agent src/lib/SideBars/Scripts src/ts/process/{command,serverCommands}.test.ts src/lib/ChatScreens/Chat.test.ts`.
   The rendered display integration runs in `e2e/transformGolden.spec.ts` and `e2e/serverTransform.spec.ts`.
@@ -196,22 +226,17 @@ A command job of a Lua button or manual trigger on the selected chat shows Stop 
 
 ### Limitations
 
-- A variable-sourced `v2Command` line or one with `/multisend` after another command runs CBS on the whole line before
-  consuming the retired segment. Decision: owner, 2026-11-23.
-- `triggercode` effects have no runtime case. Only `triggerlua` executes. Decision: `triggercode` is legacy and
+- A literal `v2Command` with `/multisend` after another command runs CBS on the whole line before the retired segment is
+  consumed. A variable-sourced line evaluates the variable name, then the executor consumes any retired segment.
+  Decision: owner, 2026-11-23.
+- See `triggerEffect` in `shared/triggers.ts` for legacy effect execution. Decision: `triggercode` is legacy and
   unsupported (`TriggerList.svelte`, Files above).
-- Trigger and command runs are not atomic: character/lore writes and mutating commands can commit before the run ends;
-  `scriptstate` and `note` setters batch, while message effects edit a working copy applied by `applyTriggerChat` in one
-  atomic write. A command pipeline rereads the chat before each command, and waits can expose intermediate revisions.
-  See `server/src/jobs/chatResult.ts:applyTriggerChat`. Decision: owner, 2026-11-10 (known-issues review): no
-  transaction or rollback policy is wanted.
-- That working copy is applied at the trigger's end and before each slash command the trigger runs; after the command
-  the copy and its baseline are read again from storage (`runOnCopy`, `server/src/jobs/runSetup.ts`). A command's write
-  is therefore not replayed over, a later setter of the trigger still wins, and a message the trigger appends after a
-  command follows the command's messages.
-- A regex script with `ableFlag` set whose action metadata leaves the flags empty runs with the legacy `g` flag.
-  `server/src/tests/regex.test.ts` pins it as a quirk. Decision: owner, 2026-11-10 (known-issues review): compatibility
-  with existing cards.
+- Character and lore writes, pending metadata and mutating slash commands can commit before the run ends. Waits can
+  expose intermediate revisions. See [Trigger writes and slash commands](#trigger-writes-and-slash-commands). Decision:
+  owner, 2026-11-10 (known-issues review): no transaction or rollback policy is wanted.
+- An enabled empty flag starts with legacy `g` before move handling and normalization. See `runRegexScripts` and
+  `server/src/tests/regex.test.ts`. Decision: owner, 2026-11-10 (known-issues review): compatibility with existing
+  cards.
 - `v2Calculate` substitutes chat variables and calls the calculator directly, outside the CBS evaluator's cooperative
   work/time budget; expensive expressions can hold the server thread. Decision: owner, 2026-11-10 (known-issues review):
   isolation would be designed with the server CBS thread (server-generation).
@@ -224,10 +249,6 @@ A command job of a Lua button or manual trigger on the selected chat shows Stop 
 - `src/ts/process/serverCommands.ts` `followJobToEnd` accepts the terminal result even when a resumed reply is already
   present and streaming; successful completion need not increase the message count, so recovery must not use that count
   as its success check.
-- `src/lib/Playground/PlaygroundRegex.svelte` is empty; it is not an implemented regex playground.
+- `src/lib/Playground/PlaygroundRegex.svelte` is empty.
 - Job `scriptstate` and `note` setters batch until a microtask or explicit flush; yielding or awaiting can split writes.
-  Other chat writes flush first, so their refusal preserves earlier setters.
-  - `applyTriggerChat` merges map fields from `shared/chats.ts` (`CHAT_META_MERGE_KEYS`, including `oocLog`) against the
-    trigger baseline via `meta.merge`/`mergeUnset`. Only changed entries win over concurrent writes.
-  - The metadata write also advances the revision, so that trigger's reorder may be dropped.
-  - `server/src/tests/chatMetadataCoalescing.test.ts` pins the batching boundary.
+  Chat writes flush first, so their refusal preserves earlier setters (`createChatMetadata` in `jobScope.ts`).

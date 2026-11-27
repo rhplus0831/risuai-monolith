@@ -3,35 +3,27 @@
 ## Scope
 
 This guide owns the shared CBS evaluator and variables, the tab’s Markdown, sanitized HTML and scoped CSS, display
-transforms, rendered assets and inlays, ChatML, partial edits and editor highlighting. The runtime, render entrypoints
-and editors are listed under **Files**. The static author docs are in `src/etc/airisu.cbs` and
-`src/etc/docs/{cbs_docs,cbs_intro,docs_text}.cbs` (search-ignored).
+transforms, rendered assets and inlays, ChatML, partial edits and editor highlighting. The static author docs are in
+`src/etc/airisu.cbs` and the search-excluded `src/etc/docs/{cbs_docs,cbs_intro,docs_text}.cbs`.
 
 Follow [scripts and triggers](scripts-triggers.md) for script execution,
 [chat transcript](chat-transcript.md#message-row) for row lifetimes, [translation](translation.md) for bilingual
-sentence grouping and translated HTML, and [persistence](persistence.md) for saved toggle values and presets.
+sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-toggles) for saved values and presets.
 
 ## Files
-
-Each entry is the path, its role, and the identifiers to look up; the rules are the doc comments on those identifiers
-and the module headers.
 
 ### CBS runtime
 
 - `shared/cbs/registry.ts`: the CBS function catalogue, re-exported by `src/ts/cbs.ts` (`registerCBS`,
   `defaultCBSRegisterArg`). A function's rule is the comment at its registration (`lorebook`, `prefillsupported`).
 - `shared/cbs/types.ts`: the host boundary (`CBSRegisterArg`, `RegisterCallback`, `CbsDatabase`, `CbsConditions`,
-  `matcherArg`). A new host read is a new `CBSRegisterArg` field, wired on both hosts (`src/ts/parser/parser.svelte.ts`,
-  `server/src/jobs/cbsHost.ts`).
+  `matcherArg`).
 - `shared/cbs/evaluator.ts`: the parse loop, block statements, and matcher (module header; `createCbsEvaluator`,
   `CbsHost`, `CbsParseArg` `callStack`, `risuEscape`/`risuUnescape`, `isCbsPlainText`).
 - `shared/cbs/limits.ts`: cooperative evaluation limits (module header; `CbsLimits`, `CbsLimitError`, `CbsLimitReason`,
-  `DEFAULT_CBS_MAX_WORK`, `enterCbsParse`/`leaveCbsParse`, `spendCbsWork`, `replaceAllBound`). The hosts are the
-  client's `CLIENT_CBS_LIMITS` (2 s per top-level parse) and the server's `serverCbsLimits` (5 s per template, 60 s per
-  job, `server/src/jobs/cbsHost.ts`), both on `DEFAULT_CBS_MAX_WORK`, so a text within the tab's work budget is within
-  the server transform's.
+  `DEFAULT_CBS_MAX_WORK`, `enterCbsParse`/`leaveCbsParse`, `spendCbsWork`, `replaceAllBound`).
 - `shared/cbs/calc.ts`: the `{{? ...}}` and trigger calculator (`calcString`, `CalcVariables`);
-  `src/ts/process/infunctions.ts` binds it to the selected chat's variables.
+  `src/ts/process/infunctions.ts` adapts it to the tab, and `server/src/jobs/cbsHost.ts` to the server.
 
 ### Client host and renderer
 
@@ -40,10 +32,6 @@ and the module headers.
   `renderMarkdown`/`renderHighlightableMarkdown`, `trimMarkdown`, `trimMarkdownSharingStyles`, `parseMarkdownSafe`;
   assets: `parseAdditionalAssets`, `assetRegex`, `resetAssetsCache`, `syncAssetsCache`, `getClosestMatch`,
   `getDistance`).
-  - A parse that reaches its budget throws `CbsLimitError` to its caller; the server's `cbs` callback fails its request
-    on purpose (`src/ts/process/request/transport.ts`). The places that show a result call `risuChatParserForDisplay`
-    instead: `src/lib/ChatScreens/Chat.svelte` `displayPrePass` (also the copy of a streaming row),
-    `src/lib/ChatScreens/BackgroundDom.svelte`, and the `src/lib/Others/PopupEditor.svelte` preview.
 - `src/ts/parser/chatStyles.ts`: the chat screen's shared row stylesheets (module header; `ChatStyleRegistry`,
   `ChatStyle`, `setChatStyleRegistry`/`getChatStyleRegistry`); `src/lib/ChatScreens/ChatRowStyles.svelte` holds a row's
   uses by value, so an equal re-render keeps them. See [Shared styles](#shared-styles).
@@ -51,31 +39,21 @@ and the module headers.
   `src/lib/ChatScreens/ChatBody.svelte`'s image prefix scan (`findAssetPrefix`).
 - `src/ts/parser/safeHtml.ts`: `escapeHtml` for scalar names and `sanitizeExportHtml`, the final HTML export policy
   shared with `parseMarkdownSafe`.
+- `src/lib/Playground/PlaygroundSyntax.svelte` runs `risuChatParser` and `src/lib/Playground/PlaygroundParser.svelte`
+  runs `ParseMarkdown`.
 
 ### Inlays
 
-`parseInlayAssets` in `src/ts/parser/parser.svelte.ts` expands the inlay tags inside `ParseMarkdown`; its comment has
-the tags, the missing-file rule, and the `<source>` `type` rule. A signature inlay's tag (a saved Gemini thought
-signature, [LLM requests](llm-requests.md#flows)) is removed, since `getInlayMedia` reports it apart from a missing
-inlay, whose tag stays as text. Images use `getFileSrc` ([assets](assets.md)). Audio and video have two modes:
-
-- Direct (`src/ts/globalApi.svelte.ts` `getDirectAssetSrc` answers a URL: worker use enabled, the `directAssets`
-  capability, and a controlling worker at the call): `/api/asset/<hex(utf-8 key)>`, the URL `getFileSrc` gives, served
-  with the `Content-Type` of `shared/assetMime.ts` `assetMimeType` (`audio/flac` and `video/x-matroska` included).
-- Fallback (`getDirectAssetSrc` answers `null`): the typed object URL of `src/ts/process/files/inlays.ts`
-  `getInlayObjectUrl`; its Blobs take their type from the same table (`application/octet-stream` for unknown media,
-  `application/json` for signatures).
+- `src/ts/parser/parser.svelte.ts` `parseInlayAssets` expands tags using `src/ts/process/files/inlays.ts`
+  `getInlayMedia`. See those contracts for media, missing records and [thought signatures](llm-requests.md#flows).
+- Audio and video use `getDirectAssetSrc` with a capable controlling worker and `getInlayObjectUrl` otherwise. Keep
+  `shared/assetMime.ts` `assetMimeType` shared between `<source>`, the asset response and fallback Blobs. See
+  [asset sources](assets.md#asset-sources) for URL lifetime.
 
 ### Script transform client
 
-- `src/ts/parser/transformClient.ts`: the client of the server script transform (`POST /api/transform`,
-  [server generation](server-generation.md)), the only script stage of a render (module header; `captureTransform`,
-  `CapturedTransform`, `serverProcessScript`, `rerenderMessage`, `resetTransformEffects`). The translator's `edittrans`
-  regex is the one regex the tab still runs ([translation](translation.md)).
-  - A capture's display ids are `chatDisplayIds` ([chat bindings](persistence.md)).
-  - `src/lib/ChatScreens/ChatBody.svelte` `markParsing` captures once and passes the capture to `ParseMarkdown`,
-    `translateHTML`, and its retries; `src/lib/ChatScreens/Chat.svelte` renders a row again once its chat's first save
-    lands (`src/ts/storage/chatStore.svelte.ts` `chatSaveVersion`).
+- `src/ts/parser/transformClient.ts`: the tab client of `POST /api/transform` (module header; `captureTransform`,
+  `CapturedTransform`, `serverProcessScript`, `rerenderMessage`, `resetTransformEffects`).
 - `src/ts/parser/transformResults.ts`: the tab's bounded transform cache (module header; `getTransformResult`,
   `replaceTransformResult`, `confirmTransformResult`, `clearTransformResults`). See [Caches](#caches).
 - `src/ts/parser/displayTransformRecovery.svelte.ts`: failed display transforms and their retry rounds (module header;
@@ -86,17 +64,9 @@ inlay, whose tag stays as text. Images use `getFileSrc` ([assets](assets.md)). A
 ### Variables
 
 - `src/ts/parser/chatVar.svelte.ts`: the variable accessors (`getChatVar`/`setChatVar`, `getChatVarOf`/`setChatVarOf`,
-  `getGlobalChatVar`/`getGlobalChatVarOf`, `globalToggleDefinitions`). Chat variables are `Chat.scriptstate` entries; a
-  write [merges that one entry](chat-store.md#map-merges) (`mergeChatMeta`). A parse given `chatRef` (the send pipeline,
-  triggers, Lua) reads and writes that chat; without it, the selected chat.
+  `getGlobalChatVar`/`getGlobalChatVarOf`, `globalToggleDefinitions`).
 - `shared/prompt/toggles.ts`: toggle definitions and the global-value resolution (`parseToggleSyntax`, `valueToggles`,
   `toggleDefault`, `resolveGlobalChatVar`).
-  - `globalToggleDefinitions` also supplies `src/ts/toggles/chatToggles.svelte.ts` `chatToggleDefinitions` for the
-    sidebar and preset operations. The sidebar and `src/ts/toggles/togglePresets.svelte.ts` call `resolveGlobalChatVar`
-    with one computed definitions text; `shared/togglePresets.ts` captures resolved values and compares/projects saved
-    keys and kinds.
-  - `setChatToggle` (`src/ts/toggles/chatToggles.svelte.ts`) writes only that loaded chat's `GLGlobalVariables` through
-    `mergeChatMeta`, skipping unchanged stored values. Opening a chat never seeds values.
 
 ### Other parsers and editors
 
@@ -109,136 +79,149 @@ inlay, whose tag stays as text. Images use `getFileSrc` ([assets](assets.md)). A
 - `src/ts/gui/codearea/cbsMonaco.ts`: `registerCBSMonaco`, empty, so `src/lib/Others/MonacoEditor.svelte` has no CBS
   language support.
 - `src/lib/ChatScreens/PartialEditController.svelte`: hover and drag-select editing of rendered messages (component
-  contract); its `save` goes to `src/lib/ChatScreens/Chat.svelte` `handlePartialEditSave`, a translation edit to the
-  `saveTranslation` prop ([translation](translation.md), the stored path).
+  contract). See [Partial edits](#partial-edits) for the row and draft boundaries.
 
 ## Flows
 
 ### Evaluation
 
-- Callers of `risuChatParser` include `src/lib/ChatScreens/Chat.svelte`, `tokenizeAccurate`, `command.ts`, the HypaV3
-  modal, the plugin API, the lorebook, and the playground; the server evaluates its own CBS with `shared/cbs/`. The
-  scan, the matcher's name normalization, and a callback's result forms are the `shared/cbs/evaluator.ts` header.
+- The tab's `CLIENT_CBS_LIMITS` and the server's `serverCbsLimits` share `DEFAULT_CBS_MAX_WORK`. The tab allows 2 s per
+  top-level parse. Server defaults are 5 s per template and 60 s cumulative per send, command run or transform request.
+  See `shared/cbs/limits.ts` for the cooperative checks.
+- `risuChatParserForDisplay` localizes `CbsLimitError` for the row and its streaming copy,
+  `src/lib/ChatScreens/BackgroundDom.svelte` and `src/lib/Others/PopupEditor.svelte`. The standalone server LLM
+  request's `cbs` callback uses `risuChatParserScoped` and reports a parse failure through
+  `src/ts/process/request/transport.ts` (`parseInLoadedChat`).
 
 ### Display
 
 1. `src/lib/ChatScreens/Chat.svelte` `displaya` runs the row's CBS pre-pass (`displayPrePass`:
    `risuChatParserForDisplay` with `rmVar` and `visualize`).
 2. `src/lib/ChatScreens/ChatBody.svelte` `markParsing` captures the transform context and calls `ParseMarkdown` in
-   `notrim` mode for the body (`pretranslate` for translation inputs); its steps are the `ParseMarkdown` comment. Only
-   the `editdisplay` step leaves the browser: [Display transform](#display-transform). The run's abort signal goes on to
-   `ParseMarkdown`, `serverProcessScript`, `translateHTML`, and `postTranslationParse`. `src/ts/parser/renderErrors.ts`
-   marks retryable reads (network, HTTP 408, 429, 5xx); the `ChatBody` contract defines retries
-   ([row](chat-transcript.md#message-row)).
+   `notrim` mode for the body. It passes one capture and abort signal through rendering, translation and retries. See
+   the `ParseMarkdown` contract for asset and Markdown stages,
+   [Rendered translation](translation.md#rendered-translation) for translation branches, and the `ChatBody` contract and
+   `src/ts/parser/renderErrors.ts` for retryable reads.
 3. `ChatBody`'s `shownBody` sanitizes the result (`pruneEmptyBilingualPairs(trimMarkdown(...))`). Under the chat screen
    (`DefaultChatScreen` provides a `ChatStyleRegistry`), a body that holds a `<style>` or `<risu-style>` goes through
    `trimMarkdownSharingStyles` instead: [Shared styles](#shared-styles).
 
 ### Display transform
 
-- The batching and in-flight join, the subscribers, the `cancelled` settlement once the last leaves (a departed target
-  gets no hook and a `cancelled` continuation entry), per-tab two-call admission, the skip of a locked (streaming)
-  message, the provisional display and its correction, and the failure toast are the `src/ts/parser/transformClient.ts`
-  header.
-- The server (`server/src/prompt/transform.ts`) runs Lua `editDisplay`, the `display` trigger, CBS, and the regex
-  scripts; the tab's `editdisplay` plugin handlers run read-only between its two calls ([Invariants](#invariants)).
+- On a cache miss, the server's first call runs Lua `editDisplay` and the `display` trigger. If tab `editdisplay`
+  handlers apply, the tab runs them between calls under the read-only transform context. The server then runs CBS, regex
+  scripts and dynamic assets (`server/src/prompt/transform.ts` `runScriptTail`). The translator's browser `edittrans`
+  pass is described under [Rendered translation](translation.md#rendered-translation).
+- `captureTransform` uses the chat's [display ids](persistence.md#chat-binding). It skips the server stage while the
+  chat has no server revision. `Chat.svelte` uses `chatSaveVersion` from `src/ts/storage/chatStore.svelte.ts` to restart
+  the render after the first save.
+- See the `src/ts/parser/transformClient.ts` header for batching, subscriber cancellation, permit lifetime and the
+  failure toast. See [server confirmations](server-generation.md#transform-confirmations) for the first-call answer.
 - Two-call transform chunks share the transcript charge and must fit the snapshot and retained-scope budgets; consult
   the [capacity measurement](../reports/measurements/server/transform-snapshot-2026-11-09.md) before changing those
   budgets.
-- `ChatBody` shows provisional text on its stored and plain display paths; translation inputs and auto-translate probes
-  wait for the answer.
-- A locked row that no stream chunk reached (a whole reply: Response Streaming off, Half Streaming, a continue or reroll
-  of either) is held (`Chat.svelte` `held`, from `isMessageStreamed`): `ChatBody` starts no render and keeps its last
-  finished body, or the loading markup without one, until the render after the lock settles, so the raw text never shows
-  during the job's tail. An empty row (a stream before its first chunk) and a streamed row render as before; a held body
-  is settled for `whenRendered`.
-  - `Chats.svelte` sends a held row's text changes and its release as updates rather than mounting `Chat` again, so a
-    continue keeps showing the reply it extends.
-  - An auto-translate decision's empty first result after the lock still shows for its 10 ms flip.
+- `ChatBody` opts into provisional text on stored and plain display paths. `serverProcessScript` requires an exact
+  cached `editdisplay` message result and a current capture with no unacknowledged work at capture time. Translation
+  inputs and auto-translate probes wait for the answer.
+- `Chat.svelte` holds a nonempty locked row until release if `isMessageStreamed` is false. `Chats.svelte` sends
+  text-only changes and release to the same mounted `Chat`, so a continue keeps its existing body. See
+  `ChatBody.svelte`'s `held` contract for abort, loading and `whenRendered` behavior.
 
 ### Display transform failures
 
-- A failed `editdisplay` transform records a `notice` `transformFailed` diagnostics event. For a message with a captured
-  id and current cache and Re-render generations, `transformClient.ts` registers it with
-  `displayTransformRecovery.svelte.ts` unless it is permanent (the `transformClient.ts` header; the server's marks come
-  from `server/src/prompt/transform.ts`: a target's own text over its limit, or a single-target request over the scope
-  or snapshot budget).
-- A refused request of several targets (a 400 or 413, or a transient scope-limit result) is split in two and both halves
-  are sent at once within the original deadline, down to single targets, which then fail permanently; the original batch
-  still shows one toast (`sendChunk`, `transformClient.ts`).
-- A first call refused with 409 `chatBindingMismatch` while its chat has unacknowledged work waits for the
-  acknowledgement within the chunk's deadline and is sent once more, with no toast or notice (`ownChangeSaved`,
-  `transformClient.ts`): a binding picked in the tab renders on the next frame, before its debounced save. A refusal
-  without such work, or of the second send, fails with the binding message.
-- When a round runs and how its backoff grows and resets are the `src/ts/parser/displayTransformRecovery.svelte.ts`
-  header.
-- Each `Chat.svelte` row reports what it shows (`displaya`: the display text and the bilingual source side) through
-  `showDisplayTransformSource`. A row showing another source (an edit or a saved edit from another tab, which mount a
-  transcript row again, a stream, or a switch to or from the stored translation) drops the old failure.
-- `editprocess` calls, greetings, and bookmark previews (no captured message id) register nothing.
+- A failed `editdisplay` answer records a `transformFailed` diagnostics notice. A current capture with a message id
+  registers a retryable failure with `displayTransformRecovery.svelte.ts`. See `sendChunk`, `ownChangeSaved` and the
+  `transformClient.ts` header for splitting, permanent failures and the binding retry after a local save.
+- When a continuation receives a splittable refusal, `sendChunk` releases its original snapshot and permit before
+  sending both halves through the first call again, within the same deadline.
+- `Chat.svelte` reports display text and the bilingual source through `showDisplayTransformSource` and retries on
+  `displayTransformRetryRound`. See the recovery module for source matching and backoff.
+- Recovery registration requires `editdisplay` and a captured message id. Greetings have no captured id. Bookmark
+  previews can capture one from the message index, while `Chat.svelte` only subscribes a row with the `messageId` prop
+  to retry rounds. `BookmarkList.svelte` supplies `bookmarkMessageId` for editing.
 
 ### Mixed render refresh
 
-- An `editdisplay` answer marks its render mixed if it began with unacknowledged work or its chat's install version
-  moved before the answer, including across the plugin continuation.
+- An `editdisplay` answer for a captured message marks its render mixed if it began with unacknowledged work or its
+  chat's install version moved before the answer, including across the plugin continuation.
 - A handed-off answer carries its originating capture's install version: the correction also marks itself mixed if it
   began with unacknowledged work, its install version moved during its asset wait, or the originating and correction
   captures have different install versions. A validated handoff still returns its text without another request; the
   mixed report schedules the settled refresh.
 - `ChatBody` reports the newest live render once, after any provisional confirmation/replacement decision; `Chat.svelte`
   registers it with `settledRender.svelte.ts`.
-- `waitForSettledRender` holds affected mounted rows per chat until it has neither unacknowledged work nor a locked
-  message, then drains each registration once, and those rows render once more through the caches (`Chat.svelte` bumps
-  `chatBodyRevision`, and disposes registrations on unmount or a chat/message change). Quarantined, deferred and
-  job-blocked work keep the chat unsettled.
+- `Chat.svelte` disposes its `waitForSettledRender` registration on unmount or chat/message change and bumps
+  `chatBodyRevision` when it drains. The [chat store](chat-store.md#coupling) supplies the settle inputs. Quarantined,
+  deferred and job-blocked writes keep the chat unsettled (`chatHasUnackedWork`).
 - This refresh covers the server transform; the browser CBS pre-pass keeps its own reactivity, and rows rendered before
   this window receive no refresh (they update on remount).
 
 ### Shared styles
 
 - `trimMarkdownSharingStyles` and the `src/ts/parser/chatStyles.ts` header have the placeholder, ordering, and
-  retained-sheet rules; `ChatBody` prunes bilingual pairs before the styles are taken out.
+  retained-sheet rules. See [Bilingual rendering](translation.md#bilingual-rendering) for pruning order.
 - Equal CSS after CBS is scoped once ([Caches](#caches)) and reaches the registry as one `css` string.
-- Retained layer sheets keep the first declaration order of layers. Their order against a newer row's shared sheet can
-  reverse, which matters only for conflicts the layer step does not already decide. An `@scope` rule does not parse
-  (`@adobe/css-tools`), so its sheet takes the CSS error fallback and is never retained.
+- Retained layer sheets keep the first declaration order of layers. The shared-sheet position still matters for
+  conflicts the layer step leaves tied. `scopeCss` sends unsupported `@scope` syntax to the CSS error fallback.
 - The registry's hidden container sits at the end of `.default-chat-screen`, after the rows, greeting, `BackgroundDom`,
   suggestions, and plugin panels. Custom-GUI sheets in `Chat.svelte` stay at their row positions.
 - `Chats` mounts its rows with its contexts (`getAllContexts`). Without a registry (`BookmarkList`, an `App` sibling,
   and component tests) a row keeps its own `<style>`s.
 
+### Partial edits
+
+- `PartialEditController.svelte` maps rendered selection back to source through `partialEdit.ts`. With a chat and
+  message id, `proceedWithEdit` opens a draft through `openPartialEditorDraft`. Remounts release the draft for reuse
+  when the same range is selected again. See [Message editors](chat-transcript.md#message-editors) for reply and range
+  identity.
+- The row's `handlePartialEditSave` cancels the original edit's `save` event when the target is locked. The controller
+  keeps the draft on refusal. Translated selections use `savePartialTranslation` for either
+  [translation path](translation.md#stored-display-and-edits).
+- `Chat.svelte` keys the controller by reply and source text and hides it during a lock or stored bilingual display.
+
 ## State
 
 ### Variable storage
 
-- See [Variables](#variables) for persisted values; temp vars and `#func` definitions are per-call.
+- Chat variables live in `Chat.scriptstate`; `setChatVarOf` and `setChatVar` use `mergeChatMeta` for
+  [single-entry writes](chat-store.md#map-merges). The accessors use the supplied `chatRef` through the host, or the
+  selected chat without one. See `shared/cbs/evaluator.ts` for temporary variables and `#func` scope.
+- `GLGlobalVariables` holds per-chat overrides. `globalToggleDefinitions` supplies `chatToggleDefinitions` for the
+  sidebar and preset operations. Those callers and CBS use `resolveGlobalChatVar` for defaults and lookup order. See
+  [Chat toggles](persistence.md#chat-toggles) for stored values and preset writes.
 
 ### Caches
 
-- Parser and page caches: the parser's file-source (`fileSrcCache`, 2,000 entries, oldest first) and CSS scope
-  (`scopeCss`: by the CSS after CBS, 256 entries / 4 MiB) maps, the fallback's media object URLs in `files/inlays.ts`
-  (`mediaObjectUrls`), the scoped evaluators (`scopedEvaluators`), the asset maps (reset by `resetAssetsCache` and by
-  `syncAssetsCache` in an `$effect.root` and at the start of an asset parse), and global `CSS.highlights`.
-- Server transform (`server/src/prompt/transformCache.ts`): an LRU of text and emotions, 512 entries / 16 MiB, at most
-  512 KiB per entry. Its key, the character identities and the all-cached probe are the `server/src/prompt/transform.ts`
-  header ([server generation](server-generation.md)). The key holds the stored chat revision, so after a save, rows that
-  mount again render on the server again.
+- Parser caches: `fileSrcCache` (2,000 entries, oldest inserted first), `scopeCss` (256 entries / 4 MiB),
+  `scopedEvaluators` and the `syncAssetsCache` maps. Controller loss in `src/ts/bootstrap.ts` clears `fileSrcCache`
+  through `invalidateFileSrcCache`. The tab's other caches include `mediaObjectUrls` in `src/ts/process/files/inlays.ts`
+  and `CSS.highlights` in `src/ts/gui/highlight.ts`.
+- The server result LRU stores text and emotions (`server/src/prompt/transformCache.ts` `createTransformCache`). Its key
+  includes the stored chat revision, so a remount after a save misses the old server result. See `baseKey`, `targetKey`
+  and `cachedResults` in `server/src/prompt/transform.ts`.
 - Tab transform (`parser/transformResults.ts`): its header has the bounds and eviction, the `transformClient.ts` header
   `knownKey`, `same`, the emotions, and the generation fences.
-  - Identity includes chat ref, mode, kind, captured message id, index, source id, a synchronous source hash with an
-    exact-source hit check, conditions, captured context, handler set, viewport and browser language.
+  - `serverProcessScript` builds the tab identity and the separate batch and operation keys. See `getTransformResult`
+    for the exact-source check after hashing.
   - `resourceClient.ts` clears the entries on a changed epoch (`setResourceEpoch`) and at once on `epochMismatch`;
     [Script transform client](#script-transform-client) has the other resets (`rerenderMessage`,
     `resetTransformEffects`).
 
 ## Coupling
 
+- The tab calculator uses the selected chat's variables even with a supplied `chatRef`. `risuChatParserScoped` keeps
+  that selection and uses the scope's preset defaults. The server calculator reads the job's chat.
+- Group-only CBS paths can remain for preserved records. See [Archived groups](characters-modules.md#archived-groups)
+  for the tab and generation boundaries and [server limitations](server-generation.md#limitations) for direct display
+  transforms.
+- `PopupEditor.svelte` passes its session's `readonly` to `MonacoEditor.svelte`. The editor updates `readOnly` on the
+  existing instance as the session's write fence changes.
 - `stores.svelte.ts` imports `resetTransformEffects` from `transformClient.ts`, which imports the stores back. The
   `ReloadGUIPointer` subscriber in `stores.svelte.ts` skips its first, synchronous call so that loading either module
   first never calls into the other before its bindings exist (`stores.importOrder.test.ts`); keep the module-level reads
   lazy.
-- `PlaygroundDocs.svelte` uses `registerCBS` through `cbs.ts` for the live function descriptions. The unused
-  `getMacroData` in `cbsMonaco.ts` references the same catalogue.
+- `src/lib/Playground/PlaygroundDocs.svelte` uses `registerCBS` for live function descriptions. The editor lists in
+  `src/ts/gui/highlight.ts` are maintained separately.
 
 ## Invariants
 
@@ -249,24 +232,16 @@ inlay, whose tag stays as text. Images use `getFileSrc` ([assets](assets.md)). A
   keep raw names. HTML chat exports and rich copy also escape scalar names. Export bodies pass through
   `sanitizeExportHtml` after transformations.
 - An aborted render still meets `ChatBody`'s run guards and the `isCurrent` fences.
-- Keep the DOMPurify hooks intact: class prefixing, the href policy (an `http(s)` link opens in a new tab with
-  `rel="noopener noreferrer"`, any other value is emptied, and a supplied `rel` is replaced), the YouTube iframe
-  allowlist, and blob `src` retention.
+- Keep the DOMPurify hooks in `parser.svelte.ts` intact. They apply across the tab, including to class prefixing, links,
+  the YouTube embed allowlist and blob media sources. The attribute hooks normalize `rel` and keep blob `src` only on
+  their tag allowlist.
 - `applyMarkdownToNode` builds its span in the text node's own document, so Markdown inside a parsed (inert) document
   never becomes markup of the live page before it is sanitized.
-- `trimMarkdown`'s config (`trimPurifyConfig`) keeps the chat's script attributes `risu-btn`, `risu-trigger`, `risu-id`,
-  and `risu-form` (a Lua form, `scripts-triggers.md`); DOMPurify's defaults keep the form controls and strip `on*`
-  handlers and `javascript:` values. A form's submit never navigates (`Chat.svelte` default-prevents every submit in a
-  row).
-- CSS must stay scoped:
-  - Selectors are prefixed with `.chattext`.
-  - Classes get the `x-risu-` prefix.
-  - `<risu-style>` uses a hex round-trip so decoded CSS cannot re-enter the HTML parser.
-  - Both trim functions process every `style` element of the sanitized tree. Nested style rules are scoped, and an
-    already emitted scope survives a second trim of translated HTML. Imported stylesheets are an
-    [open exception](../backlog/found-issues.md#an-import-in-card-or-message-css-is-installed-without-scoping).
-- On the chat screen a row's shared `<style>` elements keep their attributes and an inert `/**/` comment, and custom-GUI
-  and layer sheets remain at their row positions: [Shared styles](#shared-styles) has the rule and its cascade limits.
+- `trimPurifyConfig` admits the script attributes and DOMPurify keeps form controls while stripping event handlers and
+  `javascript:` values. `Chat.svelte`'s `handleFormTriggerWithin` prevents navigation on every row form submit.
+- Both trim functions use `restoreStyles` for encoded and ordinary styles in the sanitized tree. `decodeStyleRule` must
+  keep nested rules scoped and preserve the scope on a second trim of translated HTML. Imported stylesheets remain an
+  [open exception](../backlog/found-issues.md#an-import-in-card-or-message-css-is-installed-without-scoping).
 - Code that serializes or clones a row (plugins reading `.chattext`, `html-to-image` screenshots, which inline computed
   styles) gets the placeholders without the shared CSS, plus any retained sheets.
 - A row whose sheet was removed after a real gap (a `{#key}` reload, a remount) gets a new one. Rows `Chats` trims are
@@ -276,26 +251,21 @@ inlay, whose tag stays as text. Images use `getFileSrc` ([assets](assets.md)). A
   [plugin author contract](../plugin-api/hooks.md#read-only-transform-continuations).
 - Transform batches key the captured plugin context as well as the server context so purposes, owner lifetimes and job
   parents cannot be borrowed from another call. Job-channel callbacks keep their normal write contract.
-- Mutating functions must respect `rmVar`/`runVar`. Display evaluation uses `rmVar:true`. `setvar` is a no-op unless
-  `runVar` is set.
+- Mutating functions must respect `rmVar` and `runVar`. For example, `setvar` clears the call under `rmVar`, writes only
+  with `runVar`, and otherwise leaves the call literal.
 - Keep aliases and name normalization compatible. Shared cards use historical spellings.
-- `partialEdit` offsets refer to the original markdown, not the rendered HTML. It special-cases `{{ruby::...}}`.
-- Asset path maps are built lazily by the first parse after a change, including a chat row's `simple` character
-  argument. Asset inputs are separate derived values: the character's own asset/emotion tuples and `getModuleAssets`'
-  plain shared tuples. An enabled asset edit changes the input value and reruns readers; lorebook edits and disabled
-  modules' asset edits do not rebuild the parser maps or `ChatBody`'s `imageAssets`.
-  - A parse reads the input key itself, so it sees current assets even before an effect flush. `ChatBody` also reads its
-    shared module assets before any translation/cache await, so those paths invalidate even when the parser's reads
-    happen after an await.
+- Asset maps use the selected character's tuples and `getModuleAssets`, even for a row's `simple` argument. See
+  `syncAssetsCache` for lazy rebuild and fallback inputs. Lorebook edits and disabled module asset edits leave the
+  parser maps and `ChatBody`'s `imageAssets` intact.
+  - `ChatBody` reads module assets before any translation or cache await so a module edit invalidates a render even when
+    the parser reads assets after an await.
   - `resetAssetsCache(charAssets, emoAssets, moduleAssets)` keeps its public signature and map shape; an explicit reset
     (including `[]` modules in the golden fixture) wins until live inputs change.
-- Parser fuzzy matching uses only character additional assets. `getClosestMatch` owns the threshold, tie and cache
-  rules. `ChatBody.svelte` uses `findAssetPrefix` with character and module assets. Its hit/miss memo is tied to the
-  asset list. Preserve legacy UTF-16 distances, including Int16 overflow for long names. See `boundedDistance` and
-  `src/ts/parser/tests/assetFuzzy.test.ts` before changing either lookup.
-
-- CBS date and time functions on the server use the server's time zone and default locale; the tab's language reaches
-  CBS only as `metadata::browserlang`.
+- `parseAdditionalAssets` uses `getClosestMatch` for character additional assets. `ChatBody.svelte` uses
+  `findAssetPrefix` with character and module assets and ties its hit/miss memo to that list. Preserve the legacy UTF-16
+  distance behavior documented on `boundedDistance`.
+- CBS dates use the evaluating host's time zone. `dateTimeFormat` formats month and weekday names in English.
+  `metadata::browserlang` and its aliases read the tab language separately.
 
 ## Recipes
 
@@ -329,41 +299,44 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md).
   `pnpm --silent test:agent server/src/tests/{transform,transformService,transformBudget,dynamicAssets}.test.ts`.
 - Shared toggles: `pnpm --silent test:agent shared/prompt/toggles.test.ts`.
 - `src/lib/ChatScreens/Chat.controls.test.ts` exercises GUI name substitutions against ordinary CBS output.
-- Editor component checks (`src/lib/ChatScreens/tests/PartialEditControllerIme.test.ts`,
-  `src/lib/Others/MonacoEditor.test.ts`) run with the [UI checks](ui-theming.md#tests).
+- Editor component checks (`src/lib/ChatScreens/PartialEditController.test.ts`,
+  `src/lib/ChatScreens/tests/PartialEditControllerIme.test.ts`, `src/lib/Others/MonacoEditor.test.ts`) run with the
+  [UI checks](ui-theming.md#tests).
 - `src/ts/parser/tests/cbs/lib.ts`: the `cbs` helper writes a `{{op::args}}` string; `holdMockedChats` installs fixture
   characters and chats the way boot does.
 - Host parity: `server/src/tests/fixtures/cbs-parity.json` holds hand-derived cases pinning the legacy quirks, run
   through the client host (`src/ts/parser/tests/cbs/hostParity.test.ts`) and a Node host
   (`server/src/tests/cbs.test.ts`).
-- `src/ts/parser/tests/transformClient.test.ts`: the server is a function of the request, the chat module a few maps,
-  `transformReactive.svelte.ts` the lock source, and timers are fake.
+- `server/src/tests/cbsLimitsJobs.test.ts` drives the job channel against a fake provider to check that a CBS budget
+  error stops the job at the failing stage.
+- `src/ts/parser/tests/transformClient.test.ts` fakes requests and time. It controls binding retry by changing the
+  chat's unacknowledged-work state and render locking through `transformReactive.svelte.ts`.
+- `src/lib/ChatScreens/Chat.settledRender.svelte.test.ts` holds transform replies to drive cache confirmation, chat
+  acknowledgement and whole-reply lock transitions.
 - `src/ts/parser/tests/parseMarkdownLifetime.test.ts` stubs `getFileSrc`, `getInlayMedia`, and `serverProcessScript` to
   abort or reject a render between its awaits.
 - `src/ts/gui/highlight.test.ts` stubs `CSS.highlights` and `Highlight`, which happy-dom lacks.
-- `e2e/serverTransform.spec.ts`, and `e2e/transformGolden.spec.ts`, which compares final browser HTML with
-  `server/src/tests/fixtures/baseline/markdown.json` (read, never written).
+- `e2e`: `pnpm --silent test:agent --e2e e2e/serverTransform.spec.ts e2e/transformGolden.spec.ts`. The golden spec
+  compares final browser HTML against `server/src/tests/fixtures/baseline/markdown.json`.
 - `slow`: the fresh-process cases of `server/src/tests/cbsLimits.test.ts`.
 - `src/ts/parser/tests/chatML.test.ts` has skipped and FIXME cases.
 - The browser golden fixture excludes stored inlays and embedding-based dynamic assets. Tab media paths have focused
   coverage in `src/ts/parser/tests/{inlayAssets,parseMarkdownLifetime}.test.ts`. Not directly tested: many registry
   functions and the partial-edit matcher’s anchor, fuzzy and bigram stages.
-- Not tested: direct transform key tests still omit per-chat `GLGlobalVariables`, changes of context preset/persona ids,
-  the greeting index and background targets; preset/persona binding refusals are covered.
+- Not tested: direct cache-key variation for per-chat `GLGlobalVariables`, context preset/persona ids, greeting index
+  and background target kind. Binding refusals and the greeting's retry after a save have separate coverage.
 
 ## Known Hazards
 
 ### Issues
 
-- Unconfirmed: a hang in the additional-asset passes has not been reproduced. The source-image test in
-  `src/ts/parser/tests/assetFuzzy.test.ts` pauses and releases `getFileSrc`, but does not test a lookup that never
-  settles. A browser run on 2026-11-14 held the fallback asset read of three asset forms for 11 s: the rows stayed empty
-  while the read was held and rendered once it was released (`readRenderIO` checks abort only around the read). No
-  stored content was found that makes a lookup hang.
-- Unconfirmed: the reported duplicate row render after Re-render is not established as a user-visible defect.
-  `e2e/serverTransform.spec.ts` observes two targets in one request: the first bypasses cache and the second reuses its
-  result. A browser run on 2026-11-14 of three Re-render clicks (plain, randomized regex, interactive content) left one
-  row and one body replacement each.
+- Unconfirmed: an additional-asset lookup can hang. `readRenderIO` checks abort around the read. The source-image test
+  in `src/ts/parser/tests/assetFuzzy.test.ts` releases its paused `getFileSrc`; it does not cover a lookup that never
+  settles. A browser measurement on 2026-11-14 held fallback reads for three asset forms for 11 s. Rows stayed empty
+  during the hold and rendered on release. The search of stored content yielded no reproducible hang.
+- Unconfirmed: Re-render can visibly replace a row body twice. `e2e/serverTransform.spec.ts` allows up to two targets in
+  one request, with a cache bypass only on the first. A browser measurement on 2026-11-14 observed one body replacement
+  per click with plain, randomized and interactive content.
 
 ### Limitations
 
@@ -374,15 +347,12 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md).
   transform cache entry. See the [host write boundary](plugin-sandbox.md#invariants). Decision: the
   [plugin author contract](../plugin-api/hooks.md#read-only-transform-continuations); a plugin-side "re-render me" call
   is to be part of the plugin API design (owner, 2026-11-10).
-- The evaluator has quadratic paths: `{{` nesting (`unshift`), the `#each` splice, `filter` with `unique`/`all`; the
-  limits bound them on both hosts, and a row that reaches the client budget shows the limit text instead of its content.
-  A fan-out of `call::` (a function calling itself twice) is bounded by the work budget only, so on the server it fails
-  the job. Decision: the limits are policy (`server/src/jobs/cbsHost.ts`); the `call::` trade-off is pinned in
+- The evaluator has quadratic paths in nesting, `#each` and `filter`. The cooperative budget bounds total work across
+  branches of a `call::` fan-out, while the call stack limit bounds nesting. A budget error terminates server jobs that
+  hit it. Decision: the limits are policy (`server/src/jobs/cbsHost.ts`); the `call::` trade-off is pinned in
   `server/src/tests/cbsCallDepth.test.ts`.
-- A chat switch sends no new transform target, but already-dispatched chunks can finish before row unmount cancels their
-  last subscribers (`transformClient.ts`). The tab's `MAX_TRANSFORM_SNAPSHOTS_PER_CLIENT` admission cap applies only to
-  chunks with plugin handlers; chunks without handlers acquire no permit. Decision: Found Issues Decisions (owner,
-  2026-11-08),
+- On a chat switch, already-dispatched chunks can finish before row unmount cancels their last subscribers. See the
+  permit rules in `transformClient.ts`. Decision: Found Issues Decisions (owner, 2026-11-08),
   [measurement](../reports/measurements/client/render-work-budget-2026-11-05.md#acceptance-after-slices-14).
 - A chat write the render does not read still moves the chat revision in the transform key: with `useAutoSuggestions`
   on, a suggestion save (`Suggestion.svelte`, `setChatMeta`) costs one server re-render of the rows on the next visit,
@@ -430,6 +400,4 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md).
 - A CSS-only change to a shared sheet does not mutate the row's DOM, so `Chats` does not re-observe a `.far` row. Its
   remembered `contain-intrinsic-block-size` updates when the row renders near the viewport through
   `content-visibility: auto`.
-- The no-argument date and time functions do not pad: `YYYY-M-D` and `H:m:s`.
-- The legacy `lastmessage` returns the last message's stored `data` without parsing its CBS, and `""` with no character
-  selected.
+- See the `date`, `time`, and `lastmessage` registrations in `shared/cbs/registry.ts` for legacy output formats.

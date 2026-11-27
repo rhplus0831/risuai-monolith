@@ -21,14 +21,10 @@
 
 - `src/main.ts`: the entry and the server gate (`isNodeServer`): the dynamic `./boot` import, or only
   `NodeServerRequired`. Its header says why the app graph stays behind that import.
-- `src/boot.ts` `boot`: the diagnostics collector (`src/ts/diagnostics/collector.ts`, [diagnostics](diagnostics.md))
-  before any app module loads, then `src/startApp.ts` `startApp` (mounts `App`, starts `loadData`, `initHotkey`).
+- `src/boot.ts` `boot` starts the [diagnostics collector](diagnostics.md) and loads `src/startApp.ts` `startApp`.
 - `src/lib/Others/NodeServerRequired.svelte`: the notice without the self-host server, English only.
-- `src/App.svelte`: the screen selection ([Screen selection](#screen-selection)), the overlays, the drag/drop import,
-  and the one keep-alive controller. In Remote Host Mode (`hostMode`,
-  [network jobs](network-jobs.md#generation-job-client)) after load it mounts `src/lib/Others/RemoteHostScreen.svelte`
-  over the screen, which stays mounted, and makes the screen and the ordinary overlays `inert`; alerts, the reload and
-  terminal notices, and the lock stay usable, and a drop imports nothing.
+- `src/App.svelte`: the component contract covers root screen precedence, overlay mounts, file drops, and the keep-alive
+  gesture. See [Screen selection](#screen-selection) for the chat branches and Remote Host Mode.
 - `src/ts/keepAliveAudio.ts` `createKeepAliveAudio`: "Keep Session Alive: Via Sound"
   (`settings.ui.keepSessionAlive === "sound"`); its header documents the audio requirements.
 
@@ -43,39 +39,31 @@
 
 ### Bootstrap
 
-- `src/ts/bootstrap.ts`: `loadData` ([Boot](#boot); the snapshot read and its cache are
-  [resource sync](resource-sync.md#boot-cache)), `installBootRecords` (resource records into their owners, not a
-  whole-database object: [boot load](resource-sync.md#boot-load)), `applyFirstBootDefaults` (the UI language only; no
-  setup wizard or character default), `registerSw` (its three outcomes), `maintainCharacters`, `watchRemoteRecords`.
-- `src/ts/safeBoot.ts`: the safe-boot controller ([Safe boot](#safe-boot)): `createSafeBoot` (effects injected, so the
-  tests run it), `parseSafeFlag`, `beginSafeBoot`, `safeBootOff`, `markSafeBootContentStage`, `latchSafeBootFailure`,
-  `startSafeBootSettleWindow`, `bootErrorWithSafeBootHint`, `safeBootUrl`; `SAFE_BOOT_KEY`, `SAFE_BOOT_THRESHOLD`,
-  `SAFE_BOOT_SETTLE_MS`.
+- `src/ts/bootstrap.ts`: `loadData` ties together [record installation](resource-sync.md#boot-load) and
+  [app startup](#boot). See the contracts on `installBootRecords`, `applyFirstBootDefaults`, `registerSw`,
+  `maintainCharacters`, and `watchRemoteRecords` for their responsibilities.
+- `src/ts/safeBoot.ts`: [Safe boot](#safe-boot) uses `createSafeBoot` and `safeBootOff`. The module header and exported
+  stage hooks document the query, attempt record, and settle rules.
 
 ### Stores and platform
 
-- `src/ts/stores.svelte.ts`: the global UI stores ([State](#state)) and the effects the module starts when it loads.
-- `src/ts/screenVisibility.ts` (`settingsOpen`, `gridOpenStore`, `bookmarkListOpen`, `hypaV3ModalOpen`) and
-  `src/ts/popupEditorSession.svelte.ts` (`popUpEditorStore`, `openPopupEditorSession`): stores other modules read
-  without starting those effects; `stores.svelte.ts` re-exports them, and `PlaygroundStore` from
-  `src/ts/storage/selection.svelte.ts`.
+- `src/ts/stores.svelte.ts`: global UI [state](#state). Its header names its re-exports and import-time effects.
+- `src/ts/screenVisibility.ts` (`settingsOpen`, `gridOpenStore`, `bookmarkListOpen`, `memoPanelOpen`, `hypaV3ModalOpen`)
+  and `src/ts/popupEditorSession.svelte.ts` (`popUpEditorStore`, `openPopupEditorSession`): direct import paths for
+  consumers that need the stores without evaluating `stores.svelte.ts`.
 - `src/ts/pageVisibility.svelte.ts` `isPageVisible`, `pageRecoveryVersion`; `src/ts/ime.ts` `isImeComposing`.
-- `src/ts/platform.ts`: `isNodeServer` (read only by `main.ts`), `aiDisclosureEnabled` (the injected
-  `__RISU_AI_DISCLOSURE__` flag, read only by `aiLawApplies` in `globalApi`), `isMobile`, `isIOS`,
-  `getRisuEnvironmentLabel`, `getDetailedOSLabel`, `getFallbackOSLabel`, `isInStandaloneMode` (unused).
+- `src/ts/platform.ts`: injected flags (`isNodeServer`, `aiDisclosureEnabled`), device detection (`isMobile`, `isIOS`),
+  alert labels (`getRisuEnvironmentLabel`, `getDetailedOSLabel`, `getFallbackOSLabel`), and short labels for handoff
+  (`getBrowserName`, `getBrowserOSName`).
 - `src/ts/polyfill.ts` `safeStructuredClone` and the global polyfills; `src/vite-env.d.ts` declares the globals
   (`Buffer`, `safeStructuredClone`, `userScriptFetch`); `src/types.d.ts` holds `DeepPartial<T>` only.
-- `src/ts/mutex.ts` `Mutex`: a FIFO lock that nothing in production imports.
+- `src/ts/mutex.ts` `Mutex`: an unused async lock. See `acquire` and `runExclusive`.
 
 ### Hotkeys and observers
 
-- `src/ts/hotkey.ts`: `initHotkey` (the key handler and its dispatch switch), `hotkeyMatches`, `enabledHotkeys` and
-  `activeHotkeys` (`HotkeySettings.svelte`'s list), `changeToPreset` (Ctrl+1..9: `pickBinding` with `null`, the tab's
-  selection also with a chat open; [chat bindings](persistence.md#chat-binding)), and the `quickSettings` key, which
-  only shows `language.quickSettingsRemoved`. Alert key gating is in [global-api](global-api.md#alert-queue);
-  picker/dialog priority is in [UI](ui-theming.md#dialogs-popovers-and-portals).
-- In Remote Host Mode `initHotkey` keeps only the dialog keys (Enter and Escape on an alert): no hotkey, no Ctrl+1..9,
-  no layer, settings, or grid close, and no triple-touch quick menu.
+- `src/ts/hotkey.ts`: `initHotkey` dispatches keys, `hotkeyMatches` matches stored bindings, and `enabledHotkeys` and
+  `activeHotkeys` drive dispatch and `HotkeySettings.svelte` respectively. `changeToPreset` routes Ctrl+1..9 to the tab
+  selection even with a chat open. See [chat bindings](persistence.md#chat-binding).
 - `shared/hotkeys.ts` `defaultHotkeys`, re-exported by `src/ts/defaulthotkeys.ts` with the `Hotkey` type of
   `shared/settings.ts`.
 - `src/ts/observer.svelte.ts` `startObserveDom`: the BGM markers (`risu-ctrl`, `BGM_STOP_GRACE_MS`) and the `x-hl-lang`
@@ -83,205 +71,149 @@
 
 ### Home screen
 
-- `src/lib/UI/MainMenu.svelte` owns home. Its pinned chats use the shared sidebar projection and its recent characters
-  use `src/lib/UI/mainMenuProjection.ts` (`collectHomeRecentCharacters`). Under More, Realm sets `OpenRealmStore` to
-  show `RealmMain` in place of home, import calls `src/ts/characters.ts` `importCharacterAndSelect`, and Remote Host
-  turns on `hostMode`. `settings.ui.hideRealm` hides only the Realm card.
+- `src/lib/UI/MainMenu.svelte` owns home. Its component contract covers the shared pinned-chat projection and the More
+  cards (Realm, import and Remote Host). Pins come from `activeChatList`, so a trashed chat stays off home just as it
+  does off the sidebar.
+- `src/lib/UI/mainMenuProjection.ts` `collectHomeRecentCharacters` supplies home recents. Follow
+  [Archived groups](characters-modules.md#archived-groups) when changing home or the previous/next character hotkeys.
 - `src/lib/UI/Title.svelte`: the seasonal logo and mini-game, used only by `MainMenu.svelte`.
 
 ## Flows
 
 ### Boot
 
-1. `index.html` loads `main.ts`; without the injected `__NODE__` flag it mounts only the server-required notice (the
-   same script injects `__RISU_AI_DISCLOSURE__`, the operator's AI disclosure choice that `aiLawApplies` reads).
-   Otherwise `boot()` starts diagnostics and `startApp()` mounts `App` before data loads, leaving the loading branch up.
-2. `loadData()` reads `?safe` before navigation, reads the server snapshot, resolves the tab selection, installs
-   records, applies first-boot defaults, then awaits [draft recovery](draft-recovery.md#boot-recovery) before
-   registering the service worker. A failed snapshot read alerts and stops boot; there is no local snapshot fallback.
-   Snapshot cache rules are in [resource sync](resource-sync.md#boot-cache).
-3. Maintenance and chat setup precede the safe-boot content stage and theme. Then the save adapter and remote-record
-   watchers start, then `characterURLImport` starts without being awaited. It captures link parameters before the router
-   canonicalizes the URL and can await a save acknowledgement independently. Boot awaits browser-local migration, starts
-   the event feed, then awaits plugin loading. `bootPluginLoadOutcome` is the plugin load's outcome (boot goes on after
-   a failure), which a Remote Host `page` reload reports ([network jobs](network-jobs.md#generation-job-client)).
-4. `loadedStore` is set only after records, maintenance, and theme setup. The safe-boot settle window and router start
-   next; notifications, job resume, observers, and remaining startup hooks follow. `startResourceSync()` and
-   `startRouter()` each run once.
+1. `index.html` enters through `main.ts`'s server gate. The `boot` and `startApp` contracts cover diagnostics, mounting
+   before the data load, and starting hotkeys without waiting for that load.
+2. `loadData` reads `?safe` before navigation, then follows [Boot load](resource-sync.md#boot-load) through record
+   installation, [draft recovery](draft-recovery.md#boot-recovery), worker setup, and maintenance. A failed server
+   snapshot read stops boot with an alert. See [Boot cache](resource-sync.md#boot-cache) for the server read fallback.
+3. After the save adapter and remote-record watchers start, `loadData` calls `characterURLImport` without awaiting it.
+   The import captures the link parameters before the router strips them and can await a save acknowledgement. Boot
+   awaits browser-local migration, starts the feed, then awaits `loadPluginsForBoot`.
+4. Boot sets `loadedStore`, starts the safe-boot settle window, then starts the router before notifications, job resume,
+   and observers. A Remote Host `page` reload reports the [loader's outcome](network-jobs.md#remote-host-commands)
+   through `bootPluginLoadOutcome`, independently of guest startup.
+
+`updateErrorHandling` installs the app's window error alerts during theme setup. It logs all `error` payloads and alerts
+only for non-null objects whose `target` is not a `Worker`. Unhandled rejections log and alert the reason.
 
 ### Safe boot
 
-A plugin with main-document access or a broken custom CSS or GUI HTML can make every boot unusable; safe boot turns them
-off for one page load, client only: nothing is written to the server and no persisted field changes. The controller's
-rules (the `?safe` forms, the `risu.safeBoot.attempts` counter, the trip, settling, the notice) are in the
-`src/ts/safeBoot.ts` header; this is where its stages sit in the boot.
+Safe boot lets the tab load when plugin startup, custom CSS, or custom GUI HTML breaks the page. See the header in
+`src/ts/safeBoot.ts` for the `?safe` forms, attempt counter, and notice.
 
-- `loadData` calls `beginSafeBoot` first (`?safe` is read before the router's boot replace drops it),
-  `markSafeBootContentStage` just before the theme (a boot that fails earlier does not count), and
-  `startSafeBootSettleWindow` once `loadedStore` is true. Its catch alerts `bootErrorWithSafeBootHint`, which adds the
-  safe-boot address (`/?safe`) to every boot error.
-- A failure is latched by a rejected `loadPluginsForBoot`, the `loadData` catch, or a plugin this boot started whose
-  script threw or did not run (`SandboxHost.startup` is `failed`, [plugins](plugin-sandbox.md)). A guest unloaded before
-  it reported follows its replacement after the `pluginReload` chain (`captureBootGuests` in
-  `src/ts/plugins/plugins.svelte.ts`); a guest still silent when the settle window ends fails the attempt.
-- `plugins` off: `loadPlugins` loads nothing and registers no remote listener, so the deferred plugin reload never runs
-  and the plugin settings save without loading ([plugins](plugin-sandbox.md)). `css` off: `SafeModeStore` is set before
-  `updateTextThemeAndCSS` (custom CSS empty), and `Chat.svelte` renders the classic row instead of the `customHTML`
-  theme's GUI HTML while it is set. The `toggleCSS` hotkey still flips `SafeModeStore` both ways.
-- Not covered: modules, global regex, and Lua run on the server per job; turning them off would need a flag in the job
-  request.
+- `loadData` calls `beginSafeBoot` before navigation, `markSafeBootContentStage` before the theme, and
+  `startSafeBootSettleWindow` after `loadedStore`. A failure before the content stage, including a worker init reload,
+  leaves the attempt uncounted. The boot catch alerts with `bootErrorWithSafeBootHint`.
+- The boot catch and a rejected `loadPluginsForBoot` call `latchSafeBootFailure`. Guest startup reaches the settle
+  window through `captureBootGuests`. See [Load and reset](plugin-sandbox.md#load-and-reset) for replacement and
+  removal.
+- The `plugins` switch follows [Load and reset](plugin-sandbox.md#load-and-reset). The `css` switch sets `SafeModeStore`
+  before `updateTextThemeAndCSS`. See the store's contract for the theme and hotkey behavior.
+- Safe boot is tab-local. Disabling server-side module, global regex, or Lua work would require a job request flag.
 
 ### Screen selection
 
-This is `App.svelte`'s render order, checked top down. A new screen or overlay follows
-[Add a screen or modal](#add-a-screen-or-modal).
-
-1. April Fools branch.
-2. Loading.
-3. `$settingsOpen` → `Settings`.
-4. `$gridOpenStore` → `GridChars`.
-5. Otherwise `Sidebar` + `ChatScreen`.
-
-Inside `DefaultChatScreen.svelte`:
-
-- No selected character (`currentCharacter === undefined`) and `$PlaygroundStore === 0` → `MainMenu`.
-- No selected character and a nonzero `PlaygroundStore` → lazy `PlaygroundMenu`.
-- A character whose chat is not open (`selection.chatOpen` false; not the playground chat) → `ClosedChatScreen` (its
-  name and an "Open most recent chat" button for its selected chat).
-- Otherwise the chat.
-
-`App.svelte` mounts `MemoPanel.svelte` over the transcript when `$memoPanelOpen` is true and `selectedChat()` returns
-the loaded chat. The `SideChatList.svelte` toolbar and `DefaultChatScreen.svelte` menu open it, and a chat switch or
-panel teardown clears the flag. A source jump asks to discard unsaved edits first, then opens the chat with
-`setChatOpen(true)`, calls `requestMessageJump` by message id, and closes the panel.
+- Follow the render order in the `App.svelte` contract and the chat branch in
+  `src/lib/ChatScreens/DefaultChatScreen.svelte`. The latter lazy-loads `PlaygroundMenu` and links the selected chat
+  through `ClosedChatScreen`'s Open most recent chat button.
+- Once `hostMode` and `loadedStore` are true, `App` mounts `src/lib/Others/RemoteHostScreen.svelte`. The screen stays
+  mounted under the lock. See the component contract for inert layers and the `ondrop` guard for locked drops. Follow
+  [Remote host commands](network-jobs.md#remote-host-commands) for the command flow.
+- `App.svelte` mounts `MemoPanel.svelte` when `$memoPanelOpen` is true and `selectedChat()` returns the loaded chat. See
+  [dialog entry points](ui-theming.md#dialogs-popovers-and-portals). A chat switch or panel teardown clears the flag. A
+  source jump asks to discard unsaved edits first, then calls `setChatOpen(true)`, queues `requestMessageJump` by
+  message id, and closes the panel.
 
 ### URL routes
 
-The files are in [Router](#router); a new route follows [Add a screen or modal](#add-a-screen-or-modal). The stores stay
-the state; the router keeps the URL and the history in sync with them in both directions (the `router.svelte.ts` header
-and the comments on `sync`, `applyEntry`, and `normalize` give the step rules). Overlays, modals, the side panel, and
-the sidebar's open state have no route.
+See `routes.ts` for the `Route` kinds and canonical paths. The `router.svelte.ts` header and contracts on `sync`,
+`applyEntry`, and `normalize` cover how the router mirrors the stores into history and applies boot URLs and `popstate`
+back to the stores. Follow [Add a screen or modal](#add-a-screen-or-modal) to add a route.
 
-- Base routes (a screen of its own): `/` home, `/realm`, `/chat/:chaId` (the closed chat), `/chat/:chaId/:chatId` (the
-  open chat), `/playground`, `/playground/:tool`, `/playground/chat/:chatId` (the `§playground` character,
-  `PlaygroundStore` 2).
-- Layers over a base route: `/characters` (`gridOpenStore`), `/settings` (the list, index -1; on a screen 700 px or
-  wider it is the model page) and `/settings/:page`. Settings wins over the grid, and open settings closes the grid (one
-  layer at a time). A layer entry's `RouteState` records its depth above its base route and that base, applied first on
-  a reload.
-- Applying a URL (boot and every `popstate`, the router's own back included) sets the stores through the chat store and
-  the selection (`selectChat` before `selectCharacter`; `ensureChat` like `changeChar`), then replaces the entry with
-  the canonical path; a URL that names no record goes home or to the character's selected chat.
-- A store change of the shown route, or of the base under a layer, is written to the history: nothing, a replace, a push
-  (a settings page on a narrow screen pushes the list under it), or a back (`traverseTo`, never awaited) to an entry the
-  Navigation API lists beneath with the target. Without the Navigation API the router never goes back. A base change
-  under an open layer marks the layer entry `rebased`.
-- A layer shown at boot without its base entry beneath (a link, a bookmark, an import that finished before the router
-  started) is stamped `rootPending`; the base entry is inserted under it at the first user activation
-  (`startRootInsertion`), because Chrome's back button skips entries pushed without one.
+- `applyBase` calls `canSelectCharacter` before creating or selecting a chat. Missing and archived characters go home.
+  For eligible characters it calls `ensureChat`, then `selectChat` before `selectCharacter` to avoid loading the old
+  chat. It sets `chatOpen` after character selection, which closes a newly selected character's chat.
+- An unrecognized chat id in a URL opens the character's selected chat. A trashed member id falls back to `/chat/:chaId`
+  for ordinary characters or `/playground` for the playground. This distinction depends on `chatEntry` still finding a
+  trashed chat after `selectChat` refuses it.
+- The screen renders settings ahead of the grid. `normalize` closes the grid under settings and uses the same 700 px
+  split as `Settings.svelte` for the settings list and model page. `applyEntry` restores the saved base before a layer
+  so the settings page sees the right selected character.
+- If a character disappears or becomes archived, selection reconciliation clears it. The router replaces a base entry
+  naming it and rewrites a layer's saved base, keeping the layer open. See `namesMissingCharacter` and `sync`.
+- An import that opens settings before router startup leaves the layer open over the boot URL's base. With no underlying
+  entry, `startRouter` marks the layer `rootPending`. `startRootInsertion` inserts the base in window capture before app
+  handlers on the first user activation, so the same gesture can close to that base.
 
 ### Escape order
 
-Escape priority is below; the global `initHotkey` handler also applies its terminal notice, IME, and text-entry guards
-(`src/ts/hotkey.ts`, export comment). An accepted Escape that answers the last dialog can also close settings
-([Alert dialog keys](#alert-dialog-keys)).
-
-`MemoPanel.svelte` takes Escape in window capture before the document handlers below. It yields to blocking alerts, the
-terminal notice, `topBindingLayer()`, and IME composition. Closing with unsaved edits asks for confirmation.
-
-1. An alert ([Alert dialog keys](#alert-dialog-keys) has where Escape stops while a dialog is shown or queued).
-2. The prompt comparison (`PromptDiffModal`, a capture listener).
-3. The lore budget stop dialog, then a picker list (persona, model preset, prompt preset), the Checkpoints dialog, or
-   the chat binding dialog (`src/ts/gui/dialogLayers.ts` `topBindingLayer`, handled in `hotkey.ts`; also from a focused
-   text field). A held Escape's repeats do not answer the next waiting lore budget stop.
-4. The BTW hook chooser (`InputHookPicker`, a window capture listener) yields to alerts, the terminal notice, and
-   `topBindingLayer()`; it takes Escape before the document handlers for search and OOC.
-5. The message search panel (`MessageSearch.svelte`) or the bookmark list (`BookmarkList.svelte`), each a capture
-   listener that yields to those layers.
-6. The OOC panel (`OocPanel.svelte`), a capture listener that also yields to the message search panel and the bookmark
-   list and acts only on an Escape from inside the panel or the page body.
-7. Settings. Escape in its focused search field first clears a nonempty query.
-8. The grid.
-
-A checkpoint load blocks other hotkeys until its save, request, and refresh finish.
+- Window capture runs first. `MemoPanel` and the BTW `InputHookPicker` yield to `doingAlert()`, the terminal notice,
+  `topBindingLayer()`, and IME composition. A dirty memo asks for confirmation before closing.
+- Document capture runs before the global hotkey. `PromptDiffModal` yields to `doingAlert()` and the terminal notice.
+  `MessageSearch`, `BookmarkList`, and `OocPanel` also yield to `topBindingLayer()`. OOC yields to search and bookmarks
+  and acts only on an Escape inside OOC or from the page body.
+- The settings search field consumes Escape to clear a nonempty query. The document hotkey handles the remaining cases.
+  See `initHotkey` for the text-entry and IME guards, binding layers, repeats, and settings-before-grid order.
+  `topBindingLayer` follows the mounts in `App.svelte`. A checkpoint load blocks shortcuts until its save, request, and
+  refresh finish.
+- Remote Host Mode keeps alert Enter and Escape in `initHotkey`. It suppresses dispatch, Ctrl+1..9, layer closes, and
+  the triple-touch quick menu. See [Alert dialog keys](#alert-dialog-keys) for the alert handoff.
 
 ### Alert dialog keys
 
-The main dialog panel in `AlertComp` takes focus, or focuses the input for a text question. The legacy `wait2` dialog
-skips initial focus. When the dialog queue empties, the component restores the previous focus if the element is still
-connected and the user has not moved focus elsewhere. The status slot (`wait`, `progress`, `toast`) is separate. See
-[alert helpers](global-api.md#alert-helpers-and-alertcomp).
-
-`initHotkey` feeds each Enter/Escape stroke to `createDialogKeyGate` before dispatch. A held key cannot answer a newly
-shown dialog. A fresh Enter activates the focused dialog button or answers the eligible dialog (`answerConfirm`
-preserves checkbox choices). Escape dismisses the shown dialog and stops at the document even when rejected. It can also
-close settings when it answered the last dialog and no binding layer remains.
+- `src/lib/Others/AlertComp.svelte` takes focus for a shown dialog and keeps the previous focus across queue gaps and
+  unmounts. `restoreDialogFocus` restores it once the queue empties if the element is still connected and focus has not
+  moved elsewhere. See [alert helpers](global-api.md#alert-helpers-and-alertcomp) for the queue and UI.
+- `initHotkey` feeds `createDialogKeyGate` in window capture before answering in the document listener. The gate owns
+  the stroke rules. The document stops Escape while a dialog is shown or queued, even if the stroke cannot answer it. An
+  Escape that answers the last dialog can also close settings when no binding layer remains.
 
 ## State
 
-`src/ts/stores.svelte.ts` exports most global UI stores; some are defined in `screenVisibility.ts`, and navigation
-selection lives in `src/ts/storage/selection.svelte.ts`.
-
-- Navigation lives in `src/ts/storage/selection.svelte.ts`, not in these stores: `selection.characterId` is per-tab and
-  `null` means home; `selection.chatOpen` controls whether the selected character's chat is open. Read character
-  identity with `selectedCharacter()`/`selectCharacter()`, never a retained list index ([invariant](#invariants)).
-- `settingsOpen` and `gridOpenStore` are defined in `screenVisibility.ts`; `SettingsMenuIndex` persists across closing
-  settings and maps to `/settings/:page`. `PlaygroundStore` is re-exported from selection so chat status can avoid
-  importing this module's effects.
-- Other screen state includes `sideBarStore`, `DynamicGUI`, `OpenRealmStore`, and `CharConfigSubMenu`. Reload signals
-  are `ReloadGUIPointer` (also resets script transform effects) and `ReloadChatPointer`. `LoadingStatusState` drives the
-  loading branch; `botMakerMode` controls bot-maker UI.
-- `memoPanelOpen` is a store in `src/ts/screenVisibility.ts`, re-exported by `stores.svelte.ts`. It opens a modal
-  through [screen selection](#screen-selection).
+- `src/ts/storage/selection.svelte.ts` owns the tab's `selection.characterId` and `selection.chatOpen`. The URL restores
+  both on reload. Preset, persona, and lorebook choices use the persistence described by the `Selection` contract.
+- `hostMode` is a device preference. A change from another same-origin tab reaches this tab through the storage listener
+  in `src/ts/network/handoff.ts` `preference`.
+- `src/ts/stores.svelte.ts` holds the UI state. See `SettingsMenuIndex` for the page retained across settings close,
+  `sideBarStore` and `DynamicGUI` for sidebar layout, and `ReloadGUIPointer` and `ReloadChatPointer` for remount and
+  redraw signals.
 - Overlay stores include alerts/notices, popups, picker lists, bookmarks, HypaV3, and chat binding. Their mount and key
   order belongs to [UI](ui-theming.md); checkpoint state belongs to [chat store](chat-store.md#chat-checkpoints).
 - Plugin extension stores are `additionalSettingsMenu`, `additionalFloatingActionButtons`, `additionalHamburgerMenu`,
   `additionalChatMenu`, `chatPanelStore`, and `bodyIntercepterStore`.
-- `CustomCSSStore` injects CSS; `SafeModeStore` disables custom CSS and custom GUI HTML. The root effect reruns
-  `moduleUpdate` when module, chat, or background dependencies change.
+- `SafeModeStore` is tab-local and never persisted. See its contract and `CustomCSSStore` for their effect on the theme.
 
 ## Coupling
 
-- `stores.svelte.ts` is imported almost everywhere, with the highest fan-out in the repo. Changing a store's semantics
-  affects the UI, process, plugins, and sync code.
-- `bootstrap.ts` depends on storage, `globalApi.svelte.ts`, plugins, model registry, modules, and observers.
+- Changes to `stores.svelte.ts` can affect UI, job state, plugins, and resource sync. Use the direct import paths in
+  [Stores and platform](#stores-and-platform) when only screen visibility or the popup session is needed.
 - Service-worker edits in `bootstrap.ts` also follow [asset capability and cache recovery](assets.md#flows) and the
   [worker probe and signing contract](build-test-platforms.md#direct-assets).
-- `isNodeServer` is consumed only by `main.ts`. `isMobile`/`isIOS` are consumed by UI code.
+- `src/ts/network/handoff.ts` uses `getBrowserName` and `getBrowserOSName` for its default device name. `AlertComp` uses
+  the detailed OS and environment labels for error reports.
+- `PopupEditor.svelte` reads its language and literal token-count mode from `openPopupEditorSession`. Request Rules
+  relies on the literal count. The optional `isReadOnly` callback keeps the open editor in sync with a field's write
+  lock. Follow [GUI primitives](ui-theming.md#gui-primitives) for retaining or discarding the draft on close.
+- Follow [server routes](self-host-server.md#routes) when adding a first path segment, and
+  [settings pages](settings-i18n.md#pages) when changing a page label or slug.
 
 ## Invariants
 
-- Safe boot is per page load: it writes nothing to the server and no persisted field, only the `risu.safeBoot.attempts`
-  record. What it turns off stays off until the page reloads, in this tab only (the `toggleCSS` hotkey can still flip
-  `SafeModeStore`). Read `?safe` before anything navigates.
-- Do not flip `loadedStore` to true before `installBootRecords`, `maintainCharacters`, and theme setup finish. `App`
-  assumes the records are installed after that point. When `loadData` fails before that point it only calls
-  `alertError`, and the loading screen stays up; a rejected plugin load is latched and still sets `loadedStore`.
-- No selected character is home. Components read the selected character as
-  `const currentCharacter = $derived(selectedCharacter())` and the list as `characterList()`, never by an index; a
-  handler that awaits captures the `chaId` first and finds the character again after the await.
+- Preserve the `loadedStore` transition documented on that store. `App` uses it to switch from loading to screens backed
+  by installed records. The boot catch leaves the flag at its current value.
+- Use `selectedCharacter()` in derived UI and `characterList()` for the list. Carry the `chaId` across awaits and
+  re-resolve the record by id. See [screen actions](../../STRUCTURE.md#ui).
 - Popup editor openers follow the session contract on `src/ts/popupEditorSession.svelte.ts` `openPopupEditorSession`,
   `isPopupEditorSessionCurrent`, and `closePopupEditorSession`; fields tied to records also follow
   [GUI primitives](ui-theming.md#gui-primitives).
 - Call `startResourceSync()` only once, from `loadData`; it ignores a second call.
-- `isNodeServer` and `aiDisclosureEnabled` depend on the server's `index.html` (`serveCachedIndex` in
-  `server/src/http/staticCache.ts`, for `/`, `/index.html`, and the client routes) or the Vite dev plugin
-  `risu-node-flag` injecting one script, `globalThis.__NODE__ = true; globalThis.__RISU_AI_DISCLOSURE__ = <bool>` (the
-  server's `RISU_AI_DISCLOSURE`, or the dev shell's). Both are page-lifetime constants. Keep everything the app needs
-  behind the dynamic `boot.ts` import so the notice path initializes nothing.
-- The stores are the screen state. Change the screen by setting them; do not call `history.pushState`/`replaceState` for
-  a screen (another script's write fires no `popstate`, and the router overwrites it at the next store change). The
-  router writes paths without a query or hash: a link parameter is consumed at boot (`characterURLImport` and its
-  `getRealmInfo` remove `?realm=`, `?charahub=`, and `#import=` with `replaceState`; it reads them before its first
-  `await`).
+- Keep the app graph behind the dynamic import in `main.ts`. See the `platform.ts` contracts on `isNodeServer` and
+  `aiDisclosureEnabled` for the shared Hono and Vite page flags. See `main.ts`'s header for the polyfill import order.
+- Screen actions change the stores. See the `router.svelte.ts` header for the history write boundary and
+  `characterURLImport` in `src/ts/characterCards.ts` for startup link parameters.
 - `startRouter()` runs once, after `loadedStore` is set and the plugin load has finished or failed; a second call does
   nothing.
-- New hotkey actions need:
-  - an entry in `defaultHotkeys`,
-  - a branch in the `initHotkey` dispatch switch,
-  - a check that the server's `hotkeys` normalizer merges new default actions into saved hotkeys.
-- `safeStructuredClone` is a global installed by `polyfill.ts`, which must stay the first import in `main.ts` (before
-  the `boot.ts` import).
 
 ## Recipes
 
@@ -290,12 +222,12 @@ selection lives in `src/ts/storage/selection.svelte.ts`.
 1. Add a store in `stores.svelte.ts`.
 2. Add its branch or overlay in `App.svelte`, respecting the branch order.
 3. Set the store from the caller.
-4. A screen of its own gets a route (a modal or overlay does not): a `Route` kind with `formatRoute`/`parseRoute` in
-   `router/routes.ts`; any new first segment in `shared/routes.ts` (`CLIENT_ROUTE_SEGMENTS`); in `router.svelte.ts` the
-   store mapping in `baseRouteOfState` or `layerRouteOfState` and its application in `applyBase` or `applyLayer`; tests
-   in `routes.test.ts` and `router.test.ts`. A settings page or playground tool needs only a new slug in the router. For
-   settings navigation and search also follow the [settings page recipe](settings-i18n.md#recipes).
-5. Verify with `pnpm check`, a fresh load, and a reload on the new screen.
+4. For a new routable screen, add a `Route` kind with `formatRoute`/`parseRoute` in `router/routes.ts`. Put any new
+   first segment in `shared/routes.ts` (`CLIENT_ROUTE_SEGMENTS`). Map it in `baseRouteOfState` or `layerRouteOfState`
+   and `applyBase` or `applyLayer`. Update `routes.test.ts` and `router.test.ts`.
+5. For a page or tool within an existing route, update `SETTINGS_PAGES` or `PLAYGROUND_TOOLS`. Follow the
+   [settings page recipe](settings-i18n.md#recipes) for the index, mount, navigation and search.
+6. Verify with `pnpm check`, a fresh load, and a reload on the new screen.
 
 ### Change startup
 
@@ -312,9 +244,9 @@ selection lives in `src/ts/storage/selection.svelte.ts`.
 
 ### Add a hotkey
 
-`shared/hotkeys.ts` (`defaultHotkeys`), `hotkey.ts:initHotkey`; the server `hotkeys` normalizer
-(`server/src/data/normalize/collections.ts`) merges a new built-in hotkey into stored lists by `action`. A hotkey gated
-by a setting is filtered by the readers (`enabledHotkeys`, `activeHotkeys`), not removed from the list.
+Add the built-in action to `defaultHotkeys` in `shared/hotkeys.ts` and its dispatch to `initHotkey`. Check that
+`normalizeHotkeys` in `server/src/data/normalize/collections.ts` merges it into saved lists by `action`. Put any UI
+setting gate in the readers (`enabledHotkeys`, `activeHotkeys`) so the saved binding survives the toggle.
 
 ## Tests
 
@@ -323,18 +255,19 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
 - Boot and safe boot: `pnpm --silent test:agent src/boot.test.ts src/ts/bootstrap.*.test.ts src/ts/safeBoot.test.ts`.
 - Router: `pnpm --silent test:agent src/ts/router`.
 - Hotkeys and dialogs: `pnpm --silent test:agent src/ts/hotkey*.test.ts src/lib/Others/AlertComp.test.ts`.
+- Global stores and memo mount:
+  `pnpm --silent test:agent src/ts/stores.importOrder.test.ts src/ts/stores.simpleCharacter.test.ts src/lib/Others/MemoPanel.test.ts`.
 - Observers and home:
   `pnpm --silent test:agent src/ts/observer*.test.ts src/ts/keepAliveAudio.test.ts src/lib/UI/mainMenuProjection.test.ts src/lib/UI/MainMenu.*.test.ts`.
-- `e2e`: `e2e/openChat.spec.ts` drives the chat routes in a browser; `e2e/0-idleReload.spec.ts` the first boot's
-  defaults.
+- Browser chat routes and first-boot defaults:
+  `pnpm --silent test:agent --e2e e2e/openChat.spec.ts e2e/0-idleReload.spec.ts`.
 - `src/ts/tests/bootMocks.ts`: the complete typed service defaults the bootstrap suites share; each suite keeps its
   hoisted mock registrations and scenario overrides.
 - `src/ts/tests/storesMock.ts`: the base of handwritten `stores.svelte.ts` doubles; it omits DOM subscriptions and
   module effects.
-- Some tests mock `stores.svelte` and `platform` (the parser tests). They exercise consumers, not these modules.
 - `src/boot.test.ts` runs the entry's order over stubbed modules.
-- `src/ts/bootstrap.serviceWorker.test.ts` runs `loadData` over a store-backed server with a fake
-  `navigator.serviceWorker`, `fetch`, `location.reload`, and `sessionStorage`.
+- `src/ts/bootstrap.serviceWorker.test.ts` fakes `navigator.serviceWorker`, `fetch`, `location.reload`, and
+  `sessionStorage` around `loadData`. It also exercises post-boot window errors.
 - `src/ts/bootstrap.safeBoot.test.ts` runs safe boot through the real `loadData`; `src/ts/safeBoot.test.ts` runs the
   controller.
 - Boot cache: `src/ts/storage/tests/bootCache.test.ts` and `src/ts/storage/tests/bootCacheServer.test.ts`; see
@@ -346,12 +279,13 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
   records are delivered with `takeRecords()` because happy-dom's own timer is not faked.
 - `src/ts/keepAliveAudio.test.ts` runs the controller over stubbed `Audio`, `URL.createObjectURL`, and
   `navigator.mediaSession`.
-- Not tested: screen precedence, platform detection, the other hotkey actions, and `Mutex` (no focused unit tests).
-  `src/App.svelte`'s `ondrop` event wiring is also untested; `characterCardsCharxImport.test.ts` calls
+- Not tested: the complete root screen precedence, platform detection as a unit, and `Mutex`.
+- Not tested: global hotkey dispatch for the message translate, edit, and copy buttons.
+- Not tested: `src/App.svelte`'s `ondrop` wiring. `src/ts/characterCardsCharxImport.test.ts` exercises
   `importDroppedFile` directly.
-- Not tested: Chrome's skipping of entries pushed without a user activation, and real Navigation API behavior (checked
-  by hand).
-- Not tested: whether Chrome shows the tab as playing audio (checked by hand).
+- Not tested: Chrome skipping entries pushed without a user activation and its effect on Back from settings or the grid.
+  The browser spec covers chat history. The router suite uses a fake Navigation API.
+- Not tested: whether Chrome shows the tab as playing audio.
 
 ## Known Hazards
 
@@ -359,13 +293,13 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
 
 - Safe boot shares its attempt record across tabs, but concurrent writes are not atomic and a settled boot clears only
   its own record. Decision: D5 and D6 of RisuNest Small Wins ([archive](../archived-plan/README.md)).
-- A plugin that throws while starting fails every boot it runs in, so a normal start with it enabled is safe again every
-  third boot until it is fixed or disabled. Decision: D5 and D6 of RisuNest Small Wins
+- With readable and writable attempt storage, a plugin that always throws at startup trips safe boot after two recorded
+  failures. The cycle repeats if each safe boot clears the attempt record. Decision: D5 and D6 of RisuNest Small Wins
   ([archive](../archived-plan/README.md)).
 - The router never waits for navigation or traverses to an entry the Navigation API does not list. Decision: the
   transition model in `src/ts/router/router.svelte.ts`.
-- A browser back can do nothing after the browser drops an entry, and the URL then stays behind until another store
-  change. Decision: the transition model in `src/ts/router/router.svelte.ts`.
+- A router-initiated back can do nothing after the browser drops an entry, and the URL then stays behind until another
+  route change. Decision: the transition model in `src/ts/router/router.svelte.ts`.
 - Overlapping back actions, script history writes, and router transitions have no defined winner. Decision: the
   transition model in `src/ts/router/router.svelte.ts`.
 - Without the Navigation API, the router does not traverse back to earlier entries. Decision: the transition model in
@@ -383,7 +317,7 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
 - `src/etc/patchNote.ts` has no importers; it does not drive the current release UI.
 - `isInStandaloneMode` has no consumers. `bootstrap.ts` recomputes standalone mode locally before calling
   `navigator.storage.persist`.
-- The `ReloadGUIPointer` subscriber in `stores.svelte.ts` skips its first call: `subscribe` calls back at once while the
-  module is still evaluating, and `stores.svelte.ts` and `parser/transformClient.ts` import each other, so that call
-  could reach `resetTransformEffects` before `transformClient`'s bindings exist. Keep the skip while the cycle remains
-  (`stores.importOrder.test.ts`).
+- Keep the first-call guard in the `ReloadGUIPointer` subscriber while the import cycle with `transformClient` remains.
+  See the subscriber comment in `stores.svelte.ts` and `stores.importOrder.test.ts`.
+- `activeHotkeys` omits `quickSettings` from configuration. `initHotkey` still dispatches it to
+  `language.quickSettingsRemoved`.

@@ -22,23 +22,18 @@
 
 - `src/ts/translator/translator.ts`: tab providers and rendered translation; `translate`, `runTranslator`,
   `translateMain`, `memoryTranslationContext`, `translateVox`, `isExpTranslator`, `translateHTML`,
-  `applyEdittransRegex`, `applyEdittransToStoredTranslation`; `runTranslator` captures one translator note for all
-  chunks; its comment owns chunking, Exclude Chain-of-Thought, prepared-chunk cache keys and failures; the
-  `translateHTML` comment owns signals, permits, attempt failure, shared flights and LLM regeneration/cache-write rules.
-- `src/ts/characters.ts` `exportChat`: translated chat exports also call `translateHTML` with the export's captured
-  transform ([characters-modules](characters-modules.md)).
+  `applyEdittransRegex`, `applyEdittransToStoredTranslation`. See `runTranslator` for the snapshot and chunk contract,
+  `fetchTranslationProvider` for per-fetch deadlines, and `translateHTML` for traversal, cancellation, and publication.
+- `src/ts/characters.ts`: chat export consumer of `translateHTML` (`exportChat`).
 - `server/src/data/normalize/memoryTranslateMedia.ts`: persisted translator normalization;
-  `normalizeMemoryTranslateMedia`. Stored `translatorType: "bergamot"` becomes `"google"` with `translator` empty and
-  `useAutoTranslateInput` off: translation and chat auto-translate remain inactive until the user enables translation
-  again. `htmlTranslation` is dropped.
+  `normalizeMemoryTranslateMedia` documents the `bergamot` migration.
 
 ### LLM translation
 
 - `src/ts/translator/translator.ts`: LLM adapter and browser cache; `translateLLM`, `llmTranslationContext`,
   `getCurrentTranslatorPreset`, `llmTranslationCacheKey`, `readLLMCacheEntry`, `writeLLMCacheEntry`, `getLLMCache`,
-  `searchLLMCache`, `exportLLMCacheAsJSON`, `importLLMCacheFromJSON`, `clearLLMCache`. `translateLLM` protects the
-  renderer's entire encoded `<risu-style>` block with a placeholder and restores the block on output unless Send Text
-  As-Is is enabled. See [shared styles](cbs-rendering.md#shared-styles).
+  `searchLLMCache`, `exportLLMCacheAsJSON`, `importLLMCacheFromJSON`, `clearLLMCache`. See `translateLLM` for style
+  placeholders and LLM step routing.
 - `shared/translation/hash.ts`: stored-source and cache-context hashing; `translationSourceHash`.
 
 ### Presets and `.risutl`
@@ -75,21 +70,15 @@
 - `shared/translation/messageTranslation.ts`: stored-record validation and freshness; `isMessageTranslation`,
   `storedTranslation`, `dropInvalidTranslation`.
 
-`llmTranslationTarget` selects the LLM path: `"message"` stores translations on messages; `"rendered"` uses
-`translateHTML` and its browser cache. The `memoryTranslateMedia` normalizer accepts both; other values default to
-`"message"`.
-
 ### Chat row on the stored path
 
 - `src/lib/ChatScreens/Chat.svelte`: row display and translation controls; `storedPath`, `storedWanted`,
   `displayMessage`, `toggleStoredTranslation`, `requestRetranslation`, `getTranslationPartialEditContext`,
   `savePartialTranslation`.
 - `src/lib/ChatScreens/ChatBody.svelte`: translation rendering; `markParsing`, `storedPath`, `storedTranslationShown`,
-  `showTranslationLoading`.
+  `shownBody`.
 - `src/lib/ChatScreens/PartialEditController.svelte`: partial-edit dispatch and draft retention; `translatedView`,
   `saveTranslation`, `writeTranslation`.
-
-The stored path requires a `messageId` in the displayed chat. Greeting and bookmark previews keep the rendered path.
 
 ### Bilingual display
 
@@ -99,8 +88,6 @@ The stored path requires a `messageId` in the displayed chat. Greeting and bookm
 - `src/ts/parser/sentenceBreaks.ts`: sentence grouping before bilingual pairing; `insertSentenceParagraphBreaks`.
 - `src/styles.css`: bilingual wrapper styling under `.chattext`; `x-risu-bilingual-muted`.
 
-Partial edit is off on a row that shows a pair.
-
 ### Translator pipeline and slots
 
 - `shared/translation/pipeline.ts`: shared prompt/step execution and line protection; `translatorStepsToRun`,
@@ -108,13 +95,8 @@ Partial edit is off on a row that shows a pair.
   `stripTranslatorReasoning`, `translatorPipelineSignature`, `runTranslatorPipeline`, `isProtectedTranslationLine`,
   `translateProtectingLines`.
 - `shared/translation/historySlots.ts`: bounded source/translation history; `translatorHistoryCount`,
-  `translatorHistoryMaxTokens`, `collectTranslatorHistory`, `translatorHistoryBlock`, `buildTranslatorHistory`.
-
-The pure pipeline serves both tab and server, so a new slot form reaches both. The server's translator builds history;
-the tab's translator fills its history slots in empty. The tab builds a history only for an input hook
-(`src/ts/process/inputHooks.ts` `runInputHook`, [chat pipeline](chat-pipeline.md#input-hooks)): the same builder and
-budget (`translatorHistoryMaxTokens`), with the tab's token counter under the chat's preset scope and no
-Chain-of-Thought exclusion. CBS is never evaluated in a translator prompt.
+  `translatorHistoryMaxTokens`, `collectTranslatorHistory`, `translatorHistoryBlock`, `buildTranslatorHistory`. See
+  [Coupling](#coupling) for the history consumers.
 
 ### Settings
 
@@ -125,85 +107,84 @@ Chain-of-Thought exclusion. CBS is never evaluated in a translator prompt.
 - `src/ts/storage/collectionStore.svelte.ts`: model-profile deletion dependencies; `translatorPresetsUsingModelProfile`
   lists translator presets with a step on the deleted profile.
 - `src/lib/Setting/Pages/TranslationSettings.svelte`: Translation page composition; `translationSettingsHeader`,
-  `translationSettingsSections`. Menu 21, `/settings/translation` holds all translator settings; Language keeps only the
-  UI language ([settings-i18n](settings-i18n.md)).
+  `translationSettingsSections`. The page is `/settings/translation` (`TRANSLATION_SETTINGS_MENU`).
 - `src/ts/setting/translationSettingsData.ts`: `translationSettingsItems` defines controls and visibility conditions,
   and `translationSettingsSections` places them on the page.
-
-`llmTranslationTarget` controls which settings the LLM editor shows. Hidden rendered-path options still apply to
-previews. The stored-path history budget also applies to [input hooks](chat-pipeline.md#input-hooks). Auto-translate is
-a [chat setting](#state).
+- `src/lib/SideBars/ChatTranslationPanel.svelte`: chat settings editor. See `OpenChatPanel` for the target-language
+  gate.
 
 ## Flows
 
 ### Rendered translation
 
-1. `src/lib/ChatScreens/ChatBody.svelte` calls `translateHTML` according to chat settings. Streaming rows show the
-   original until streaming ends. Normally `ParseMarkdown` runs first; LLM's `translateBeforeHTMLFormatting` sends raw
-   text first. `src/ts/characters.ts` `exportChat` also translates parsed chat text with a captured export transform.
-2. `src/ts/translator/translator.ts` uses the selected chat's preset, falling back to global; the playground passes
-   `globalPreset`. Its LLM adapter runs `shared/translation/pipeline.ts` through `requestChatData` in translate mode.
-   With a captured context, combined paragraphs rerun `editdisplay` through `serverProcessScript` (target `translation`)
-   before Markdown. DOM jobs finish before `applyEdittransRegex`. LLM results go directly to that regex. See
-   `translateHTML` for traversal, cancellation, queue, provider deadline, and cache rules.
-3. The translation editors in `src/lib/ChatScreens/Chat.svelte` capture `llmTranslationCacheKey(text)`, then read and
-   write that full key with `readLLMCacheEntry`/`writeLLMCacheEntry`, so a later settings switch cannot redirect the
-   edit.
-4. `translateLLM` checks its result again after it restores style placeholders: one that is blank then, for non-blank
-   input, fails like a blank pipeline answer (`EmptyTranslationError`) and is not cached. A blank entry in the browser
-   cache reads as a miss (`readLLMCacheEntry`, `getLLMCache`, the plugin cache search); cache export keeps raw entries.
+- `ChatBody` leaves rendered-path streaming text untranslated. See `markParsing` for the order of `ParseMarkdown`,
+  `translateHTML` and `postTranslationParse`, including `legacyTranslation`, `translateBeforeHTMLFormatting`, and the
+  `autoTranslateCachedOnly` probe. `exportChat` calls `translateHTML` on parsed text with the exported chat's captured
+  transform.
+- See `translateHTML` for how combined paragraphs re-enter `serverProcessScript` as `editdisplay` with target
+  `translation`, then go through Markdown before `edittrans`.
+- The full and partial editors in `Chat.svelte` keep the key returned by `getTranslationCacheKey` for their write. See
+  [message editor drafts](chat-transcript.md#message-editors) for reply identity, retention and the full editor's
+  serialized save and overwrite notice.
+- After style placeholder restoration, `translateLLM` treats a blank result for nonblank pipeline input as an
+  `EmptyTranslationError`. It alerts, returns the original input and skips cache publication.
 
 ### Stored request and refresh
 
 1. `src/ts/translator/storedTranslation.svelte.ts` `requestStoredTranslation` captures `chatDisplayIds` and the source
-   hash, then saves all pending changes through `flushResources`: the server must translate this tab's text. Generation
-   locks (`GenerationBlockedError`), discarded chat work, and refused chat/chat-order drafts stop the request.
+   hash, then saves all pending changes through [`flushResources`](resource-sync.md#flushresources). The POST needs this
+   tab's committed text. `waitForResourceFlush` bounds the wait to 30 seconds. A timeout stops the request while the
+   shared save continues. Generation locks (`GenerationBlockedError`), discarded chat work and refused chat or
+   chat-order drafts also stop the request.
 2. After saving, a changed source reports `translationSourceChanged`; changed display ids report `chatBinding.mismatch`.
    The epoch-bearing POST to `/api/translate/message` enters `server/src/routes/translate.ts`, then
-   `server/src/translation/runner.ts`, using the body/answer contract in `shared/translation/route.ts`.
-3. The runner translates the stored source and writes `Message.translation` with `setTranslation`. Its `chats` resource
-   event refreshes the tab's held chat. `isTranslateMessageAnswer` validates the HTTP answer; the answer is never shown
-   directly. The request remains pending until the held message contains it, disappears, or changes source, bounded by a
-   15-second refresh wait.
+   `server/src/translation/runner.ts`, using the body/answer contract in `shared/translation/route.ts`. See
+   `requestStoredTranslation` for the exchange deadline and epoch-mismatch handling. The server run is detached from the
+   tab's exchange.
+3. The runner reads the committed source. A trashed chat refuses admission with 409 `chatTrashed`, including a request
+   retrying admission after an older source's run. If the chat is in the trash at write time, the chat store refuses the
+   `setTranslation` op. See [chat trash](chat-store.md#chat-trash).
+4. A successful `setTranslation` publishes a `chats` resource event. The tab shows the held record as it refreshes;
+   `isTranslateMessageAnswer` validates the HTTP answer for `heldCatchesUp`, which bounds the refresh wait.
 
-The write carries the translation the run started from (`expectTranslation`): when the stored one differs by then, the
-result is discarded (`ignored`) and a hand edit saved during the run stays. A translation that is blank after cleaning,
-for non-blank input, fails the run (`EmptyTranslationError`) and stores nothing.
+The write carries the translation the run started from (`expectTranslation`). A changed source hash or changed stored
+translation yields `ignored`, preserving a hand edit saved during the run. The runner maps the pipeline's
+`EmptyTranslationError` to 502. A source emptied by Exclude Chain-of-Thought can store an empty translation.
 
 ### Send hand-off
 
-1. A finished send hands its messages to `server/src/translation/runner.ts` `handOff` without waiting for translation;
-   `translateBotOnly` limits this to replies. The job's `translating` notice reaches `src/ts/network/jobChannel.ts`,
-   which calls `followStoredTranslations` in `src/ts/translator/storedTranslation.svelte.ts` for the handed-off ids.
-2. Following skips the save barrier and stability checks: the server just wrote its copy and the next send may already
-   block a save. An unforced POST joins the run; the row stays loading until the held translation arrives or failure is
-   reported. `follow.report` queues an `alertError` notice behind any question, so it cannot replace the next send's
-   question.
+1. After the final writes and before `done`, `handOffTranslations` in `server/src/prompt/runner.ts` calls `handOff`. The
+   send proceeds immediately. `handOff` checks the stored chat and settings and returns the ids with runs in flight. The
+   job's `translating` notice reaches `src/ts/network/jobChannel.ts`, which calls `followStoredTranslations` in
+   `src/ts/translator/storedTranslation.svelte.ts` for those ids.
+2. Follow requests use the same POST and refresh flow. See `requestStoredTranslation` for joining, retrying and why a
+   follow skips the save barrier. `follow.report` queues an `alertError` notice behind any question, so it cannot
+   replace the next send's question.
 3. Notices are best effort: a tab disconnected when the job sent one has no loading state or failure notice, but still
    gets the stored translation through its chat refresh.
 4. A Draft hook with translation mode ([chat pipeline](chat-pipeline.md#send)) sends the typed main box text as
    `context.inputOriginal`; the input stage appends the user message with it as a fresh record
    (`targetLanguage: "original"`, no `presetId`; [server generation](server-generation.md#prompt-job-execution)). The
    unforced hand-off request finds it fresh and starts no run; with `translateBotOnly` the message is not handed off.
-5. It shows only on the stored path ([Stored display and edits](#stored-display-and-edits)); with another translator or
-   the `rendered` target it is kept and not shown. In a bilingual pair the sent draft is the original and the typed text
-   the translation.
+5. The record is visible on the [stored path](#stored-display-and-edits). In a bilingual pair the sent draft is the
+   original and the typed text the translation.
 
 ### Stored display and edits
 
-- `src/lib/ChatScreens/Chat.svelte` chooses explicit show/hide, else `chatAutoTranslate` while a target language is set.
-  It shows a fresh stored record as `displayMessage`, through `risuChatParser` and `ChatBody`; it never automatically
-  requests translation. `ChatBody`'s `storedPath` renders `msgDisplay` without `translateHTML`, applies
-  `applyEdittransToStoredTranslation` before Markdown when shown, and shows the pending spinner only with
-  `settings.ui.showTranslationLoading` on (settings item `acc.showTranslationLoading`).
-- A fresh translation with nothing pending enables editing. `beginStoredTranslationEdit` captures the session.
-  `src/ts/storage/messageEditorDrafts.svelte.ts` keeps the stored editor's text and session across row remounts within
-  this tab. An outside edit raises an overwrite notice. `saveStoredTranslationEdit` queues `setMessageTranslation`.
-  Refusal keeps the editor open, and an open editor retains Save and Cancel across settings changes.
-- `src/lib/ChatScreens/PartialEditController.svelte` uses `Chat.svelte`'s `saveTranslation` callback for the shown
-  stored translation. A false result retains its draft; saves do not overlap, and a completion after cancel or a newer
-  edit leaves that editor alone. Both translation paths refuse a missing translation context instead of editing the
-  original.
+- `Chat.svelte` chooses explicit show/hide, else `chatAutoTranslate`. Auto-display uses a fresh held record. Turning
+  translation on can start a request only for an unlocked message with neither a fresh translation nor a pending
+  request. Retranslation uses a forced request after confirmation. `displayMessage` passes through
+  `risuChatParserForDisplay` before `ChatBody` applies `applyEdittransToStoredTranslation` and parses Markdown. The
+  pending indicator requires the row to want the translation and `settings.ui.showTranslationLoading` to be on (settings
+  item `acc.showTranslationLoading`).
+- Opening the stored editor requires a wanted, fresh translation and no pending request. `beginStoredTranslationEdit`
+  captures the session. `saveStoredTranslationEdit` queues `setMessageTranslation`. A lock makes the draft read-only and
+  disables Save; refusal keeps the editor open. An open editor retains its controls across settings changes. See
+  [message editor drafts](chat-transcript.md#message-editors) for remounts and the [overwrite limitation](#limitations)
+  for outside edits.
+- `PartialEditController.svelte` calls `Chat.svelte`'s `savePartialTranslation` through `saveTranslation` on both paths.
+  The stored path saves against the captured session and the rendered path writes the captured cache key. See the
+  `PartialEditController.svelte` contract and `writeTranslation` for refusal, serialization and draft handling.
 
 ### Bilingual rendering
 
@@ -212,89 +193,92 @@ for non-blank input, fails the run (`EmptyTranslationError`) and stores nothing.
 2. `src/lib/ChatScreens/ChatBody.svelte` applies `edittrans` to the translation, calls `bilingualInterleave` (sentence
    grouping via `src/ts/parser/sentenceBreaks.ts`), then renders through the display path. Display scripts see the pair
    wrappers between the lines.
-3. Every rendered body is pruned: `pruneEmptyBilingualPairs` on the string path, `pruneEmptyBilingualPairsIn` on the
-   parsed-tree/style-sharing path, from `src/ts/translator/bilingualInterleave.ts`.
+3. `ChatBody` prunes through `pruneEmptyBilingualPairs` after string sanitization, or through
+   `pruneEmptyBilingualPairsIn` during [style sharing](cbs-rendering.md#shared-styles), before the styles are taken out.
 
 ### Input translation
 
-`DefaultChatScreen` uses `src/ts/process/inputTranslation.svelte.ts` `createInputTranslation` when
-`useAutoTranslateInput` ([chat-pipeline](chat-pipeline.md)).
+See [chat pipeline](chat-pipeline.md#files) for `DefaultChatScreen`'s composer and `createInputTranslation` wiring.
 
 ## State
 
-- Browser LLM cache: LocalForage `LLMTranslateCache` (`LLMCacheStorage` in `src/ts/translator/translator.ts`) uses
-  `llm:<hash>:<source>` keys, separate from stored `Message.translation`. See `llmCacheKeyPrefix` for hash inputs and
-  legacy-key compatibility. Beside it: `llmInFlight` and `llmGenerations`, per key in flight.
+- `llmTranslationTarget` selects the LLM path. `"message"` uses the held `Message.translation`, with freshness defined
+  by `storedTranslation`. `"rendered"` uses `translateHTML` and the browser cache. `normalizeMemoryTranslateMedia`
+  defaults other values to `"message"`. Pending requests and explicit show/hide choices are tab-local.
+- Browser LLM cache: LocalForage `LLMTranslateCache` (`LLMCacheStorage`) is separate from `Message.translation`. See
+  `llmCacheKeyPrefix`, `readLLMCacheEntry`, `searchLLMCache` and `exportLLMCacheAsJSON` for key, blank-read and raw
+  export rules. `llmInFlight` and `llmGenerations` track live producers by key.
 - The in-memory non-LLM pair cache is separate from `LLMTranslateCache`. The module header and `translate` contract in
   `src/ts/translator/translator.ts` own its composer/render consumers and shared producers; direct TTS/playground
   `runTranslator` calls bypass it.
-- Chat translation settings: the chat fields `translatorPresetId`, `autoTranslate`, `translateBotOnly`,
-  `bilingualDisplay`, `bilingualEmphasis`, `bilingualSentences`, stored as sent and carried by the chat summary (list
-  fields, `CHAT_TRANSLATION_FIELD_TYPES`), read through `shared/translation/chatSettings.ts`
-  (`readChatTranslationSettings`: missing or malformed is off/unset). The global `autoTranslate` is a dropped field, not
-  copied anywhere.
-  - `resolveTranslatorPreset(chat, presets, selectedId)`: the chat's preset when it names one that exists, else the
-    global selection (`selectedTranslatorPreset`), reporting `missing` for a deleted one; nothing is rewritten when a
-    preset is deleted. The server runner resolves the translated chat's; the tab
-    (`src/ts/translator/chatTranslation.svelte.ts`) the selected chat's.
-  - A new chat copies the character's selected chat's six fields under `newChatBinding: "inherit"`
-    (`initialChatTranslation`, a deleted preset id kept) and none under `"empty"`; copies and branches keep them;
-    `importChat` keeps them but drops a `translatorPresetId` that names no preset here (`importedChatTranslation`).
-  - `src/lib/SideBars/ChatTranslationPanel.svelte` edits these fields through the chat summary while a target language
-    is set. `translateBotOnly` limits the automatic hand-off; row display still follows `storedTranslationChoice` and
-    `chatAutoTranslate`. The suggestions' translate toggle starts from the chat's flag.
-- Translator DB fields: `translatorType`, `translator`, `translatorInputLanguage`, `translatorPresets`,
-  `translatorPresetId` (an id; both travel in the `translatorPresets` record as `{ items, selectedId }`),
-  `llmTranslationTarget`, `translatorHistoryMaxTokens` (2048 by default; the normalizer turns a value at or below 0 into
-  it), `combineTranslation`, ...
+- Chat metadata owns the fields in `CHAT_TRANSLATION_FIELD_TYPES`. Both runtimes project them with
+  `chatTranslationSummary`; the tab can read and edit them before the transcript loads. See
+  `readChatTranslationSettings` for defaults. Legacy global `autoTranslate` and `htmlTranslation` are dropped flat
+  fields in `shared/sections.ts`.
+- The server resolves the translated chat's preset. The tab resolves the selected chat's unless its caller requests the
+  global preset (`globalPreset` in the playground). Both use `resolveTranslatorPreset` for missing-preset fallback.
+- See `initialChatTranslation` and `importedChatTranslation` for new and imported chat policy. Copies and branches keep
+  the chat's fields.
+- Provider, language and LLM target options are part of `memoryTranslateMedia`. The preset list and global selection are
+  the `translatorPresets` record (`{ items, selectedId }`), projected as `db.translatorPresets` and
+  `db.translatorPresetId`.
 
 ## Coupling
 
 - The translator depends on the parser (`ParseMarkdown`, `applyMarkdownToNode`, `postTranslationParse`,
   `risuChatParser`), `requestChatData`, the script transform (`serverProcessScript`), platform flags, and localforage.
 - Plugin API v3 cache lookups (`getLLMCache`, `searchLLMCache`) take source text in the current translation context.
-- The Translation settings page and its items are registered by [settings-i18n](settings-i18n.md); the chat's
-  translation fields travel with the chat summary ([chat-store](chat-store.md)), and the composer's input translation is
-  [chat-pipeline](chat-pipeline.md)'s.
+- Both runtimes execute `shared/translation/pipeline.ts`. Inherited steps use the
+  [translate model slot](llm-requests.md#model-preset-slots); explicit steps pass `profileId` with the run's captured
+  request ids. The server builds history for its translator. The tab translator leaves history slots empty.
+- `runInputHook` also calls `buildTranslatorHistory` with `translatorHistoryMaxTokens`, scoped tab token counts and no
+  Chain-of-Thought exclusion. The history control only shows on the stored path. See
+  [input hooks](chat-pipeline.md#input-hooks).
+- Translator step prompts use `popupMode="literal"`. The [popup](ui-theming.md#gui-primitives) counts the literal
+  prompt. `buildTranslatorStepMessages` fills translator slots for the request.
+- `Suggestion.svelte` starts its translation toggle from the chat's `chatAutoTranslate`.
 
 ## Invariants
 
 - Server translation preserves a failed WebLLM request's `localModelRefusal` status: 429 for a full local model queue,
   503 for an expired queue wait. Other failed provider requests remain 502 with their redacted failure text.
 - Keep the `.risutl` format constants stable.
-- A translator preset always has 1 to 5 steps: the server normalizer (`normalizeTranslatorSteps` through
-  `createTranslatorPreset`) turns the old `{ prompt, maxResponse }` shape into one inherited step. The tab creates and
-  imports presets with `createTranslatorPreset`, so what it writes is what the server stores.
-- The step editor finds each step by the preset's id and the step's id at every read and write (nested steps have no
-  by-id identity in the records) and writes only what the normalizer keeps as is.
-  `src/lib/Setting/Pages/Translation/TranslatorStepEditor.svelte`'s component contract owns local draft invalidation and
-  commit behavior.
-- Both `translateHTML` paths apply `edittrans` last (`applyEdittransRegex`: the one regex the tab still runs, a plain
-  `RegExp` replacement with no Lua or trigger); the DOM skip rules are the `translateHTML` comment.
+- Preset writes and imports must round-trip through `createTranslatorPreset`. See `normalizeTranslatorSteps` for the
+  one-to-five-step contract and legacy shape. Nested steps have no record-level identity. Preserve the editor's
+  `liveStep` lookup by preset id and step id and the write rules in its `Props` comment.
+- `translateHTML` applies `edittrans` after translation. In the tab, `applyEdittransRegex` collects preset, module, then
+  character scripts before applying explicit script priorities. It handles input CBS and move actions without Lua or
+  triggers. See [script stages](scripts-triggers.md#script-stages) for the server transform boundary.
+- Keep CBS evaluation out of translator prompts. See the `shared/translation/pipeline.ts` header.
+- The stored display path requires `messageId` and a displayed chat. Greetings and bookmark previews take the rendered
+  path and still use its options when those options are hidden. Partial edit is off while the row shows a bilingual
+  pair.
 
 ## Recipes
 
-`translateMain`, `runTranslator`, or `translateHTML`, plus DB defaults. Verify `ChatBody`, input translation, the LLM
-cache, and `translateVox`. A stored-path change: `storedTranslation.svelte.ts` and the `storedPath` branches of
-`Chat.svelte`, `ChatBody.svelte`, and `PartialEditController.svelte`; verify the rendered path is unchanged.
+- For a provider change, start at `translateMain` and `runTranslator`. Update persisted defaults in
+  `normalizeMemoryTranslateMedia` when needed. Check the rendered, composer, cache and `translateVox` callers.
+- For a stored-path change, start at `requestStoredTranslation` and the `storedPath` branches of `Chat.svelte` and
+  `ChatBody.svelte`. Check the rendering and `saveTranslation` dispatch on both paths.
 
 ## Tests
 
 Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). This area has no `slow` tests.
 
-- `e2e`: `e2e/welcomeAndChatSettings.spec.ts` drives the auto-translate input.
+- `e2e`: `e2e/welcomeAndChatSettings.spec.ts` checks the auto-translate input toggle and its saved setting. See
+  [settings tests](settings-i18n.md#tests) for page navigation and spacing.
 - Translation in the tab and shared code:
-  `pnpm --silent test:agent src/ts/translator shared/tests/translat*.test.ts shared/tests/chatTranslationSettings.test.ts`.
+  `pnpm --silent test:agent src/ts/translator shared/tests/translat*.test.ts shared/tests/chatTranslationSettings.test.ts shared/tests/messageTranslation.test.ts`.
 - Server translation: `pnpm --silent test:agent server/src/tests/translate.test.ts`.
 - Chat row:
   `pnpm --silent test:agent src/lib/ChatScreens/Chat.test.ts src/lib/ChatScreens/PartialEditController.test.ts src/lib/SideBars/ChatTranslationPanel.test.ts`.
 - Rendered-row lifetime: `pnpm --silent test:agent src/lib/ChatScreens/ChatBody.svelte.test.ts`. Preset/step UI
   (`TranslatorPresetSettings.test.ts`): [settings tests](settings-i18n.md#tests); sentence grouping and style pruning:
   [rendering tests](cbs-rendering.md#tests).
-- Server translation uses `Echo`, a temporary store, and fake LLM requests and token counts.
-- `translateHtmlLifetime.test.ts` and `translateHtmlWorkers.test.ts` answer the direct Google adapter's `globalFetch`
-  from a `fetch`-shaped stub (`globalFetchFromResponse` in `src/ts/tests/globalApiMock.ts`); the workers test holds each
-  answer, reading the open-request count at its peak, and runs the 60 s provider deadline under fake timers.
+- `server/src/tests/translate.test.ts` documents its real-app `Echo` harness and its runner harness with fake LLM
+  requests and token counts.
+- `translateHtmlLifetime.test.ts` and `translateHtmlWorkers.test.ts` use `globalFetchFromResponse` in
+  `src/ts/tests/globalApiMock.ts` to hold provider answers. The workers test controls deadlines with fake timers.
 - Not tested: mounted bilingual rendering.
 
 ## Known Hazards
@@ -311,13 +295,14 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
   it. Re-hashing after the trigger would mark a record fresh that does not match the text. Decision: Input Hooks D2,
   D13.
 - Two clients' saves of one message's translation: the later one is taken with no conflict, since
-  `saveStoredTranslationEdit` does not compare the editor's captured `base` (reproduced 2026-11-17, cross-check F4). An
-  open editor shows a notice when the translation changes under it (`Chat.svelte`). Decision: owner, 2026-11-17: the
-  rule of message text, where a base check makes slow edits conflict.
+  `saveStoredTranslationEdit` does not compare the editor's captured `base`. An open editor shows a notice when the
+  translation changes under it (`Chat.svelte`). Decision: owner, 2026-11-17: the rule of message text, where a base
+  check makes slow edits conflict.
 - A translation deadline aborts a dispatched provider fetch, but the Google history count before it
   (`server/src/translation/runner.ts`, `tokens.count`) gets no signal: queued or in flight, it keeps the run counted
   against server capacity until it settles (Google's own 30 s timer once dispatched). Decision: owner, 2026-11-24
   (known-issues review): the signal would also end a running local encode.
-- An experimental Google request that times out falls back to regular Google with a fresh 60 s bound, so a rendered
-  producer can hold its permit for up to 120 s. A rendered LLM translation has no tab-side bound; it holds no permit,
-  and leaving the chat cancels it. Decision: Bounded Client Waits D8, [archive](../archived-plan/README.md).
+- See `fetchTranslationProvider` and `translateHTML` for the per-fetch bound and Google's fallback with a fresh
+  deadline. A producer can hold its permit across multiple chunks. A rendered LLM translation uses no permit and has no
+  `translateHTML` deadline. Leaving the chat aborts the row's wait. Decision: Bounded Client Waits D8,
+  [archive](../archived-plan/README.md).

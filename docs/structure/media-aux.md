@@ -2,49 +2,32 @@
 
 ## Scope
 
-- Owns:
-  - text-to-speech providers and plugin TTS hooks,
-  - AI image generation backends,
-  - image type detection and compression,
-  - the aux-model selector UI,
-  - the playground tool screens,
-  - legacy 3D and voice files.
-- Paths:
-  - `src/ts/process/{tts,ttsHooks,stableDiff}.ts`
-  - `src/ts/media/*`
-  - `src/ts/voice.ts` (unused)
-  - `src/ts/3d/*` (unused)
-  - `src/lib/UI/3DLoader.svelte` (unused)
-  - `src/lib/Playground/*`, except `PlaygroundMenu` (→ `ui-theming.md`), `PlaygroundEmbedding` (→ `memory.md`),
-    `PlaygroundMCP` (→ `mcp.md`), and `PlaygroundRegex`/`Syntax`/`Parser` (→ `scripts-triggers.md`)
-  - `src/lib/Setting/Pages/Model/AuxModelSelectors.svelte`
-- Not here:
-  - Translation, its presets and settings, the stored translation, and bilingual display →
-    [translation](translation.md).
-  - Aux-model request routing → [model preset slots](llm-requests.md#model-preset-slots).
-  - Inlay storage → [chat pipeline](chat-pipeline.md) (`files/inlays.ts`).
+Use this guide for speech synthesis and its plugin hooks, image generation, image detection and compression, the
+aux-model selector, playground tools, and the legacy 3D and voice files.
+
+- Playground shell and routing belong to [UI](ui-theming.md#scope) and [app shell](app-shell.md#entry-and-screens).
+  Follow [tokenizers](tokenizers.md#tab-token-counting) for `PlaygroundTokenizer`, [memory](memory.md) for
+  `PlaygroundEmbedding`, [MCP](mcp.md) for `PlaygroundMCP`, and [scripts and triggers](scripts-triggers.md) for
+  `PlaygroundRegex`, `PlaygroundSyntax`, and `PlaygroundParser`.
+- Follow [translation](translation.md) for translator settings, presets, stored translations and bilingual display,
+  [model preset slots](llm-requests.md#model-preset-slots) for request routing, and [inlays](chat-pipeline.md#inlays)
+  for inlay storage.
 
 ## Files
 
 ### TTS
 
-- `src/ts/process/tts.ts`: character speech; its module header holds the cancellation model and the hook order.
-  `sayTTS(character|null, text)` (provider switch on `character.ttsMode`), `stopTTS`, the voice lists for
-  `src/lib/SideBars/CharConfig.svelte` (`getWebSpeechTTSVoices`, `getElevenTTSVoices`, `getVOICEVOXVoices`,
-  `getNovelAIVoices`, `oaiVoices`), `FixNAITTS` (no callers); internal `playAudio`, `playProcessedAudio`,
-  `runPostprocessorPipeline`, `retryDelay`, `activeSpeech`, `activeSpeechControllers`, `pendingContexts`.
-- `src/ts/process/ttsHooks.ts`: the plugin TTS hook registry (`src/ts/plugins/apiV3/v3.svelte.ts` registers):
-  `BeforeTTSContext`/`AfterTTSContext`, `registerTTSPreprocessor`/`registerTTSPostprocessor`, their `unregister*` and
-  `get*` snapshots, `runHookPipeline`.
+- `src/ts/process/tts.ts`: character speech (`sayTTS`, `stopTTS`) and voice lists for
+  `src/lib/SideBars/CharConfig.svelte`. Its module header owns cancellation and hook order. `sayTTS` owns the provider
+  switch and `playAudio` the buffered hook entry point.
+- `src/ts/process/ttsHooks.ts`: plugin hook registry. Start with `BeforeTTSContext`, `AfterTTSContext`, and
+  `runHookPipeline`.
 
 ### Image generation
 
-- `src/ts/process/stableDiff.ts`: image generation; its module header holds the provider list and the cancellation rule,
-  and each provider's request rules sit at its branch of `generateAIImageForProvider` (ComfyUI's history polling,
-  Stability's content type, NovelAI's character reference). `stableDiff(currentChar, prompt, target)` (the emotion
-  entry: `chatRef`, `pluginContext`, `check`, `signal`),
-  `generateAIImage(genPrompt, currentChar, neg, returnSdData, { signal, orientation })`, `deliverGeneratedImage`,
-  `pollingDelay`, `applyImageOrientation`.
+- `src/ts/process/stableDiff.ts`: `stableDiff` builds the emotion prompt, `generateAIImage` handles image delivery, and
+  `generateAIImageForProvider` holds backend requests. See the module header for the provider list and cancellation
+  rules, and `applyImageOrientation` for the NovelAI size adjustment.
 
 ### Media
 
@@ -54,15 +37,13 @@
 
 ### Playground
 
-`src/lib/Playground/PlaygroundMenu.svelte` ([ui-theming](ui-theming.md)) mounts each tool by a `PlaygroundStore` id
-(each component's contract names its id) and creates the `§playground` character the playground chat uses. The tools
-here, under `src/lib/Playground/`:
+`src/lib/Playground/PlaygroundMenu.svelte` mounts each tool by `PlaygroundStore` id and creates or reuses the
+`§playground` character for playground chat. Each component under `src/lib/Playground/` documents its mount id.
 
 | Component                 | Purpose                                                         |
 | ------------------------- | --------------------------------------------------------------- |
-| `PlaygroundTokenizer`     | `encodeWithTokenizer`                                           |
 | `PlaygroundJinja`         | Jinja renderer                                                  |
-| `PlaygroundImageGen`      | `generateAIImage(...,'inlay')` preview; stores nothing          |
+| `PlaygroundImageGen`      | Image generation preview                                        |
 | `PlaygroundSubtitle`      | LLM, OpenAI Whisper, or local Transformers Whisper → WebVTT/SRT |
 | `PlaygroundImageTrans`    | multimodal image-text translation                               |
 | `PlaygroundTranslation`   | translation tool                                                |
@@ -73,69 +54,72 @@ here, under `src/lib/Playground/`:
 ### Settings
 
 - `src/lib/Setting/Pages/Model/AuxModelSelectors.svelte`: the model preset's `seperateModelsForAxModels` toggle and the
-  four `auxSlots` (`ProfileSlotSelect` each). Edits target `editedModelPreset`; see
-  [model preset slots](llm-requests.md#model-preset-slots) for resolution at request time.
+  `auxSlots` picker (`ProfileSlotSelect`). Edits target `editedModelPreset`.
 
 ## Flows
 
-- TTS entry points: the `src/lib/ChatScreens/Chat.svelte` button reads the original message or the raw streaming text,
-  even while a translation is shown. The `speak` command in `src/ts/process/command.ts` passes its argument to `sayTTS`.
-  With `db.ttsAutoSpeech`, the server send (`server/src/prompt/runner.ts`) posts a `tts` job notice, and
-  `src/ts/network/jobChannel.ts` calls `sayTTS(character, text)` for a non-group character in the tab's list. Stop is
-  `stopTTS`, in the `src/lib/ChatScreens/DefaultChatScreen.svelte` menu whenever the character has a `ttsMode`.
-- Emotion images: the server send's `imggen` view asks the tab's `imggen` callback (`jobChannel.ts`), which runs
-  `stableDiff` with the job's chat ref, plugin context, `check`, and abort signal; `generateAIImage(..., "")` updates
-  `CharEmotion`, and the callback answers `shown !== false`.
+- The `src/lib/ChatScreens/Chat.svelte` speech button reads the original message or raw streaming text even while a
+  translation is shown. The `speak` command in `src/ts/process/command.ts` sends its argument to `sayTTS` for a
+  character. A truthy `ttsMode` exposes `stopTTS` in the `src/lib/ChatScreens/DefaultChatScreen.svelte` menu.
+- With `ttsAutoSpeech` enabled, `server/src/prompt/runner.ts` posts a `tts` job notice containing the character id and
+  text. `src/ts/network/jobChannel.ts` ignores the notice in host mode. Otherwise it looks up the non-group character in
+  the receiving tab and calls `sayTTS` with the notice text.
+- Emotion images: a server send with `viewScreen === "imggen"` and `inlayViewScreen` off asks the tab's `imggen`
+  callback in `jobChannel.ts`. `stableDiff` requests a prompt on the job's chat and plugin context, then uses the tab's
+  image settings to update `CharEmotion`. The callback carries the job's cancellation and answers `shown !== false`.
 - Inlay images: the server's inlay screen (`runInlayScreen` in `server/src/prompt/postProcess.ts`, from `runner.ts`),
   the `v2ImgGen` trigger effect (`server/src/prompt/triggers.ts`), and Lua `generateImage` all call `generateImageInlay`
   (`server/src/lua/bindings.ts`), the `generateImage` callback. The tab (`jobChannel.ts`) answers with
-  `generateAIImage(..., "inlay")` under the job's signal, then `writeInlayImage`, and returns the inlay id.
+  `generateAIImage(..., "inlay")` under the job's signal, then calls `writeInlayImage` with the still-wanted check and
+  returns the stored id. The server accepts the id only if both the image inlay record and its media file exist.
+- For an image command in the reply, the runner writes `[Generating...]` before asking the tab for images one at a time.
+  It writes the completed reply after the callbacks return.
 - The server turns that id into `{{inlay::id}}`: the inlay screen puts it in the reply text, `v2ImgGen` in its output
-  variable, and Lua returns it to the script. The Lua binding answers an `orientation` other than `landscape` or
-  `portrait` with an error string without asking the tab, and the tab forwards only those two.
-- A Lua `name` that is a non-empty string becomes the inlay's name (otherwise its id); an empty or non-string name means
-  none. A name longer than `MAX_LUA_INLAY_NAME_LENGTH` (200 characters, `shared/jobs.ts`) is an error string without
-  asking the tab once the call passes the checks before it: without the low-level grant `generateImage` returns `nil`,
-  arguments over the host argument cap raise an error, and a bad `orientation` is reported first. The tab drops such a
-  name.
+  variable, and Lua returns it to the script. On ordinary failure the screen drops the command, `v2ImgGen` writes
+  `"null"`, and Lua returns an error string.
+- Oversized Lua host arguments raise an error. Without low-level access the binding returns `nil`. Both checks precede
+  option validation. The binding rejects invalid `orientation` before invalid `name`, without dispatching either. See
+  [Lua callbacks](scripts-triggers.md#lua-callbacks-to-the-tab) for name validation and `shared/jobs.ts` for
+  `MAX_LUA_INLAY_NAME_LENGTH`. The tab forwards only `landscape` or `portrait` and a valid nonempty name.
+  `writeInlayImage` defaults the name to the id.
 
 ## State
 
-- Per-character TTS config: `ttsMode`, `ttsSpeech`, `voicevoxConfig`, `naittsConfig`, `gptSoVitsConfig`,
-  `fishSpeechConfig`, `oaiVoice`, `hfTTS`, `vits`.
-- DB keys and URLs: `elevenLabKey`, `voicevoxUrl`, `NAIApiKey`, `huggingfaceKey`, `fishSpeechKey`, ... The Voice &
-  Emotion page shows the OpenAI key (Model › API Keys) and `NAIApiKey` (Image Generation's NovelAI block) as status and
-  a link, not as inputs; DALL-E and Imagen show the OpenAI and Google keys the same way
-  ([settings-i18n](settings-i18n.md)).
-- Image generation: `db.sdProvider` plus per-backend settings.
-- `CharEmotion`: `{[chaId]: [img, img, ts][]}` (not persisted).
+- The `character` type in `shared/database.ts` owns `ttsMode` and per-character speech options. Global speech and image
+  settings, including `ttsAutoSpeech` and `sdProvider`, use `settings.memoryTranslateMedia`. Separate credential fields
+  follow `shared/sections.ts` and [credential links](settings-i18n.md#renderers-and-credential-links).
+  `CredentialStatusLink.svelte` names the voice and image pages that link to the owning key input.
+- `CharEmotion` is tab-local state keyed by character. See `deliverGeneratedImage` for the generated emotion entry.
+- The model preset stores `auxSlots` and `seperateModelsForAxModels`. `seperateModels.<mode>` is a derived legacy root
+  from `modelPresetRootValue` and `modelIdOfSlot` in `shared/sections.ts`. A disabled or unset auxiliary route can use
+  the sub slot at request time while its legacy root still reflects its own stored slot.
 
 ## Coupling
 
-- TTS depends on `database.svelte.ts`, `globalFetch`, `runTranslator` (Hugging Face non-English),
-  `transformers.ts:runVITS` (synthesis only; it never opens an `AudioContext`), and plugin v3 (hook registration).
+- The v3 host in `src/ts/plugins/apiV3/v3.svelte.ts` registers TTS hooks and removes them on plugin unload. TTS reads
+  registry snapshots through `ttsHooks.ts`.
+- `runVITS` in `src/ts/process/transformers.ts` returns WAV bytes to `tts.ts`, which owns playback and Stop.
 - OpenAI TTS's per-character `oaiTTSConfig` and stored-key path, DALL-E/Imagen, and Whisper follow
   [network jobs: Auxiliary credentials](network-jobs.md#auxiliary-credentials), including the custom TTS URL/key rule.
-- ElevenLabs and Hugging Face speech use `globalFetch` for audio bytes. Stability sends multipart bytes and their
-  boundary together through `fetchNative`. The [network wrappers](network-jobs.md) control routing for these calls.
-- The character's VITS/ONNX model import runs `registerOnnxModel` in `src/ts/process/transformers.ts`, using
-  `src/ts/process/zipFile.ts` and `shared/charxImport.ts` to read the central directory and `saveAssets` to store
-  selected members. `MAX_ONNX_MEMBER_BYTES` leaves room for the server's batch framing.
-- `stableDiff` depends on `requestChatData`, `CharEmotion`, `processZip`, and `readAsset` (character images).
-- The media utilities are used by card import/export, modules, and inlays.
+- ElevenLabs and Hugging Face speech use `globalFetch` for audio bytes. Before the retry loop, Hugging Face translates
+  non-English speech once through `runTranslator`. See `sayTTS` for the abortable estimate wait and the HTTP alert with
+  the provider's response body when a 503 gives no usable estimate.
+- For Stability multipart, see the `fetchNative` call in `generateAIImageForProvider` and the
+  [network wrappers](network-jobs.md).
+- VITS model import uses `registerOnnxModel` in `src/ts/process/transformers.ts` and the
+  [asset queue](assets.md#asset-queues). See `MAX_ONNX_MEMBER_BYTES` for the batch framing allowance.
 
 ## Invariants
 
-- Provider discriminators are literal and case-sensitive: `VOICEVOX`, `Imagen`, `openai-compat`, `comfy` vs `comfyui`.
+- Provider discriminators are literal and case-sensitive. See `sayTTS` and `generateAIImageForProvider` for the values.
   Character creation/import maps `ttsMode: 'none'` to `''`; normalization of an existing character preserves the
   supplied value.
-- TTS postprocessors run through `playAudio`; the GPT-SoVITS non-default-gain path calls `runPostprocessorPipeline`
-  before `playProcessedAudio`. Web Speech and VITS bypass postprocessors.
-- `generateAIImage(..., 'inlay')` does not persist its result. The caller must persist it.
-- Aux-model keys use the persisted misspelling `seperate*`. `submodel` is not an auxiliary slot: it uses the sub slot
-  under normal slot routing. `seperateModels.<mode>` is derived by `shared/sections.ts` `modelIdOfSlot`: a bare slot's
-  `modelId`, a profile slot's resolved model id, or `""` for an unset/dangling slot. The root is never stored; request
-  routing follows [LLM requests](llm-requests.md#invariants).
+- Keep `sayTTS`'s hook and cancellation contract for both buffered playback paths. `stopTTS` has tab-wide scope across
+  [concurrent chats](chat-pipeline.md#limitations).
+- `generateAIImage(..., "inlay")` returns a URI. Persist it through `writeInlayImage` only when an inlay reference is
+  needed. `PlaygroundImageGen.svelte` displays the preview URI directly.
+- Preserve the persisted `seperateModelsForAxModels` spelling. For `submodel` and auxiliary request routing see
+  [LLM requests](llm-requests.md#model-preset-slots) and `resolveSlotProfile`.
 
 ## Recipes
 
@@ -150,13 +134,13 @@ here, under `src/lib/Playground/`:
 
 - Add a branch in `generateAIImageForProvider` in `src/ts/process/stableDiff.ts`, preserving `generateAIImage`'s
   cancellation boundary and `deliverGeneratedImage` for inlay/emotion delivery. Add controls in
-  `src/lib/Setting/Pages/ImageGenerationSettings.svelte` (menu 19, `/settings/image-generation`); persisted fields
-  follow [persistence](persistence.md#recipes). Verify `runInlayScreen`, triggers, and the playground.
+  `src/lib/Setting/Pages/ImageGenerationSettings.svelte` (`/settings/image-generation`). Persisted fields follow
+  [persistence](persistence.md#recipes). Verify `runInlayScreen`, triggers, and the playground.
 
 ### Change aux routing
 
-`shared/llm/modelSlots.ts` `resolveSlotProfile` (the one routing rule), `AuxModelSelectors.svelte`, `ModelModeExtended`,
-and the model preset's slot normalization (`shared/presets.ts`) together.
+Check `resolveSlotProfile` in `shared/llm/modelSlots.ts`, `ModelModeExtended` in `shared/llm/request.ts`, the model
+preset's slot normalization in `shared/presets.ts`, and `AuxModelSelectors.svelte` together.
 
 ### Change media compression
 
@@ -167,17 +151,19 @@ and the model preset's slot normalization (`shared/presets.ts`) together.
 
 Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). This area has no `slow` tests.
 
-- `e2e`: `e2e/welcomeAndChatSettings.spec.ts` mounts the playground pages.
+- Browser specs: `e2e/welcomeAndChatSettings.spec.ts` mounts the playground pages and `e2e/recordsCharacters.spec.ts`
+  creates and reopens playground chat.
 - TTS: `pnpm --silent test:agent src/ts/process/tts*.test.ts`.
 - Image generation: `pnpm --silent test:agent src/ts/process/imageDelivery.test.ts`.
+- Job notices and image callbacks: `pnpm --silent test:agent src/ts/network/jobChannel.test.ts` and
+  `pnpm --silent test:agent server/src/tests/{promptTail,luaBindings}.test.ts`.
 - Media: `pnpm --silent test:agent src/ts/media`.
-- `ttsPlayback.test.ts` and `imageDelivery.test.ts` replace network boundaries with `fetch`/`globalFetch`/aux-fetch
-  fakes; TTS also stubs `AudioContext`.
+- `ttsPlayback.test.ts` substitutes provider requests and browser audio so tests can control playback and Stop.
+- `imageDelivery.test.ts` replaces provider requests and prompt generation and controls image loading.
 - `auxFetchJson` abort: [network tests](network-jobs.md#tests).
-- Playground preview/retry and deletion: `src/ts/process/imageDelivery.test.ts` and
-  `src/lib/Playground/PlaygroundInlayExplorer.test.ts`.
-- Not tested: full provider request-body coverage, real audio decoding, Stop-menu visibility, and interactive playground
-  flows beyond image-preview retry and inlay-preview/deletion. The
+- Playground inlay explorer: `pnpm --silent test:agent src/lib/Playground/PlaygroundInlayExplorer.test.ts`.
+- Not tested: full provider request-body coverage, real audio decoding, Stop-menu visibility, and interactions in this
+  guide's playground tools beyond image-preview retry and inlay-preview/deletion. The
   [real-provider checks](../backlog/manual-checks.md#real-providers-and-external-services) cover pending speech and
   image requests through the server and plain-fetch routes.
 
@@ -187,3 +173,5 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
 
 - `src/lib/UI/3DLoader.svelte`, `src/ts/3d/threeload.ts`, and `src/ts/voice.ts` have no importers; confirm intent before
   wiring them into a feature.
+- `FixNAITTS` in `src/ts/process/tts.ts` has no callers. Voice configuration defaults are in
+  `src/lib/SideBars/CharConfig.svelte` and `shared/characters.ts`.

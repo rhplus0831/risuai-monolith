@@ -9,9 +9,8 @@
 - Paths: `src/ts/process/mcp/*` (including `risuaccess/`), `shared/mcp/*`, `server/src/mcp/*`,
   `src/ts/process/dynamicutils/pdf.ts` (PDF rendering used by the filesystem MCP tool), and
   `src/lib/Playground/PlaygroundMCP.svelte`.
-- Not here:
-  - The plugin sandbox, the host API, hook contexts, and the plugin reload → [plugins](plugin-sandbox.md). A plugin's
-    MCP callbacks run under its hook context ([Hook entry points](plugin-sandbox.md#hook-entry-points)).
+- Related guides:
+  - The plugin sandbox, the host API, hook contexts, and the plugin reload → [plugins](plugin-sandbox.md).
   - The provider request loop that calls tools, and the adapters' tool formats → [LLM requests](llm-requests.md).
   - A server job's channel, its callbacks, and owner presence →
     [server generation](server-generation.md#generation-channels).
@@ -23,9 +22,7 @@
 - `src/ts/process/mcp/mcp.ts`: the tab's client registry and tool dispatch, and the remembered calls. Look up
   `initializeMCPs` (identifier rules), `getTools`/`callTool` (over `getMCPTools`/`callMCPTool`), `readyTabClient`,
   `importMCPModule`, `encodeToolCall`/`decodeToolCall`, `MCPs`, `callOnlyMCPs`.
-- `src/lib/Playground/PlaygroundMCP.svelte` owns manual listing and invocation. Look up `refresh` and `callMCPTool`. For
-  overlapping requests see `syncMCPs` and `releaseLeases` in `mcp.ts`. Each listing or call holds its own client set
-  through completion so a concurrent chat's registry refresh cannot destroy a client it is using.
+- `src/lib/Playground/PlaygroundMCP.svelte` owns manual listing and invocation. Look up `refresh` and `callMCPTool`.
 
 ### Remote MCP client
 
@@ -46,18 +43,15 @@
   `src/ts/process/dynamicutils/pdf.ts`), `src/ts/process/mcp/googlesearchclient.ts` `GoogleSearchClient`
   (`internal:googlesearch`, `initializeCredentials`), `src/ts/process/mcp/dice.ts` `DiceClient`.
 - `src/ts/process/mcp/pluginmcp.ts`: `CustomPluginMCPClient`, `registerMCPModule`, `unregisterMCPModule`,
-  `registeredCustomPluginMCPs`. The plugin API's `registerMCP` (`src/ts/plugins/apiV3/v3.svelte.ts`) wraps the callbacks
-  per instance with `withContext` and installs the unload cleanup.
+  `registeredCustomPluginMCPs`. The plugin API's `registerMCP` (`src/ts/plugins/apiV3/v3.svelte.ts`) accepts
+  main-instance registrations. See `withContext` and the unload callback there.
 
 ### RisuAccess
 
-- `shared/mcp/risuaccess/`: the tools (`CharacterHandler`, `ChatHandler`, `ModuleHandler`, `createRisuAccess`) over a
-  `RisuAccessHost` (`shared/mcp/risuaccess/host.ts`), so a server job runs the same tools on its store. Every write goes
-  through `writeConfirmed`: consent (`promptAccess`), then the [re-resolve](#invariants) and a type recheck.
+- `shared/mcp/risuaccess/` holds the shared `CharacterHandler`, `ChatHandler`, `ModuleHandler`, and `createRisuAccess`.
+  See `RisuAccessHost` in `shared/mcp/risuaccess/host.ts` and the handlers' `writeConfirmed` for the write contract.
 - `src/ts/process/mcp/risuaccess/`: the tab's side. `tabRisuAccessHostFor(chatRef)` (which character and history a
   request's call names), `tabRisuAccessHost` (no request: the Playground), `RisuAccessClient`.
-- Both hosts' `risu-list-characters` filter [archived groups](characters-modules.md#archived-groups) before pagination.
-  By-id character and chat tools refuse group ids.
 
 ### Server job tools
 
@@ -79,78 +73,76 @@ A server job does not use the tab's registry (`createJobTools` has the rules; ch
 - `internal:fs`, `internal:googlesearch`, and a `plugin:` MCP registered when the job was created run in the job's tab
   through the `mcpList` and `mcpTool` callbacks (`src/ts/network/jobChannel.ts`).
 - `internal:aiaccess`, `internal:risuai`, and `internal:graphmem` run on the server over the job's data (`shared/mcp/`).
+- See `createJobTools` for which servers are skipped. A failed listing after a remote handshake or a failed tab listing
+  propagates to `server/src/lua/bindings.ts`, which fails the request without retrying.
 
-The tab's own requests (`/api/llm/request`) run their tool loops on the server too (`server/src/llm`):
+Standalone tab requests sent to `/api/llm/request` run their tool loops on the server:
 
-- A tool call becomes an `mcpTool` callback, which the tab answers with `callTool` for the request's chat (its explicit
-  chat, else the chat selected when it began; `src/ts/process/request/transport.ts`). That chat picks the module MCP
-  servers, and `internal:graphmem` and `internal:risuai` act on it whatever is selected when the callback arrives.
+- `requestPinnedChatData` in `src/ts/process/request/request.ts` lists tools for the explicit chat or plugin context's
+  chat, defaulting to the selection at discovery. For `mcpTool` callbacks, `requestServer` captures the request chat or
+  the selection at transport entry and passes that target to `callTool` even if the selection changes before the reply.
 - A remembered call (`rememberToolUsage`) is stored in the tab by `encodeToolCall` from the request's `toolRecord`
   event; the tab sends the records a prompt's markers name with the request (`collectToolRecords`).
+- A job stores remembered calls on the server through `runInJob` in `server/src/llm/requests.ts`. Both paths resolve
+  markers from the chat's own record; see `encodeToolCall` and `decodeToolCall` in `mcp.ts` for the tab's rules.
 
 ### Callbacks in the tab
 
-- A server job's `mcpList` and `mcpTool` callbacks (`src/ts/network/jobChannel.ts`) take `internal:fs` and
-  `internal:googlesearch` from `readyTabClient` and a `plugin:` client from its current `registeredCustomPluginMCPs`
-  registration, and call them directly; a tab request's tool calls go through `transport.ts` and `callTool`. The plugin
-  host passes the hook context with them ([Hook entry points](plugin-sandbox.md#hook-entry-points)), and a plugin client
-  invokes its wrapped callback with it.
-- The owner-presence contract a tab-side tool answers inside (pings, the silent socket, the absence bound) is
-  [generation channels](server-generation.md#generation-channels)'; what a hook may assume about its tab is
-  [Job owner presence](plugin-sandbox.md#job-owner-presence).
+- A server job's `mcpList` and `mcpTool` callbacks take their clients directly from `readyTabClient` or the current
+  `registeredCustomPluginMCPs` registration. `readyTabClient` shares `internal:fs` and `internal:googlesearch` instances
+  with the tab registry. See `runHook` in `src/ts/network/jobChannel.ts` and the plugin's
+  [hook context](plugin-sandbox.md#hook-entry-points).
+- See [generation channels](server-generation.md#generation-channels) and
+  [job owner presence](plugin-sandbox.md#job-owner-presence) for which tab can answer a tool callback and its deadline.
 
 ## State
 
 - The tab's registries `MCPs` and `callOnlyMCPs`, built by `initializeMCPs`; `syncMCPs` resolves each `plugin:` client
   from the current registration on every call.
-- Remembered tool calls live in `chat.toolCalls` of the request's chat, written with `mergeChatMeta`
-  ([MCP registry](#mcp-registry)).
+- A tab listing or call leases its client set through completion. See `syncMCPs` and `releaseLeases` for retirement
+  after a concurrent registry refresh.
+- Remembered tool calls live in `chat.toolCalls` of the request's chat. The tab writes with `mergeChatMeta`.
+- `createJobTools` keeps the discovered descriptors and routes in `JobToolState`, keyed by the ordered module MCP
+  identifiers. The first request starts the build under the job signal; its own cancellation only stops its wait. See
+  `list` for failed-build recovery and `createMcpRegistry` for the separate process cache of remote sessions.
 - Remote servers' refresh tokens are the `authRefreshes` collection, which the tab and a server job both write (a kept
   [limitation](#limitations)); the Google search key and engine id are `googleSearchCredentials`.
-- A server OAuth refresh may finish after its caller ends: `McpClient` preserves a rotated grant through
-  `McpIo.writeRotatedRefresh`. `jobTools.ts` and `registry.ts` allow that write only for the original epoch and previous
-  stored grant; access-token publication still observes cancellation.
+- See `server/src/mcp/client.ts` `McpIo.writeRotatedRefresh` for the rotated grant that can outlive a job caller. The
+  tab's `oauthLogin` instead fences both tokens on cancellation or retirement.
 
 ## Coupling
 
 - MCP consumers: `request.ts` and the provider adapters, `PlaygroundMCP.svelte`, `IrisModal.svelte`/`iris.ts`.
-- The plugin host: its `registerMCP` (`src/ts/plugins/apiV3/v3.svelte.ts`) wraps a plugin's callbacks per instance with
-  `withContext`, and a plugin's unload unregisters its clients ([Load and reset](plugin-sandbox.md#load-and-reset)).
-- `server/src/mcp/` runs a job's tools on the server; the job's channel and callbacks are
-  [server generation](server-generation.md)'s. `shared/mcp/` holds the tools both sides run, and `shared/mcp/sse.ts`
-  frames events for both clients.
-- MCP discovery consumes enabled modules' `mcp.url` (`getModuleMcps`). The dedicated `importMCPModule` saves that field
-  through `addModule`; ordinary module imports strip it. Preserve
-  [the module import rule](characters-modules.md#card-formats) when changing MCP import or discovery.
+- Changes to plugin MCP registration or callbacks reach the plugin host's
+  [load and reset](plugin-sandbox.md#load-and-reset) and [hook entry points](plugin-sandbox.md#hook-entry-points).
+- MCP discovery reads the enabled modules' `mcp.url` through `getModuleMcps` in the tab and `jobModules` on the server.
+  Follow [the module import rule](characters-modules.md#card-formats) when changing import or discovery.
 
 ## Invariants
 
-- Separate discovery from invocation. A provider can dispatch only a tool name in that request's offered descriptors
-  (`offeredNames` in `server/src/llm/request.ts`). The registry can still resolve call-only `internal:risuai` tools for
-  direct calls, even when no module offered them. The first matching client wins a name collision. See
-  [provider responses and tools](llm-requests.md#provider-responses-and-tools).
+- Keep the request's [offered-tool check](llm-requests.md#provider-responses-and-tools) separate from registry lookup.
+  See `mcp.ts` and `createJobTools` for call-only `internal:risuai` and the first-match routing rule.
 - Both remote clients allow at most four outstanding ping replies per client, dropping excess pings without closing the
   session; success or failure releases a slot, and each admitted reply keeps its deadline.
 - Every `tools/list` page must have a successful HTTP status, no RPC error, and a `tools` array, which may be empty. A
   failed page rejects the listing without caching a partial list; recovery fetches every page again.
-- Tab-side tool and prompt discovery (`mcplib.ts`) rejects a repeated cursor and a list over 32 pages, 512 entries, or 1
-  MiB of JSON-encoded entries, the server client's bounds (`MAX_TOOL_LIST_*`); a rejected list is not cached.
-- A RisuAccess write tool goes through a mutation module, as [a plugin's write](plugin-data-access.md#invariants) does;
-  a refused value answers an `Error:` text and changes nothing.
-- A RisuAccess write tool re-resolves its record by the id captured before the consent prompt, and builds its patch
-  synchronously after that lookup.
-- A request's tool call reaches the chat clients with the request's chat: the graph, the implicit character's history,
-  and nested LLM requests use that chat. AI access also passes the request's captured prompt and model preset scope;
-  null stays chatless. Only implicit targeting without a chat argument (the Playground) uses the current selection, and
-  a tab request without a chat sends its tool calls with the chat selected when it began (`requestServer` in
-  `src/ts/process/request/transport.ts`); module discovery keeps its own fallback.
-- Each remote OAuth exchange in the tab (discovery, registration, the code helper, token exchange, refresh) gets 30 s
-  after app sign-in, its response body included. The authorization page and the code prompt are outside the clock, and
-  only the live login attempt installs tokens (`mcplib.ts`).
-- Preserve optional trailing caller signals: tab requests pass them through `getTools`/`callTool` in `mcp.ts`; job
-  callbacks pass them to `readyTabClient` for tab clients and directly to the named client's listings/calls. Remote MCP
-  and Google Search forward signals to network work and throw on abort. `request.ts` converts aborted discovery to an
-  `Aborted` failure; `transport.ts` converts callback errors to failed outcomes.
+- Keep the discovery limits aligned across clients: 32 pages, 512 entries, 1 MiB of JSON-encoded entries, and no
+  repeated cursor. `mcplib.ts` `listEntries` measures raw tool and prompt entries. The server's `getToolList` measures
+  normalized tool descriptors after dropping invalid entries. Rejected listings leave no partial cache.
+- Tab RisuAccess writes use the mutation modules shared with [plugin writes](plugin-data-access.md#invariants). Job
+  writes use the shared validation and a revision-checked resource batch in `createInternalMcps`. Both hosts return
+  `Error:` for a refused value and leave the record untouched.
+- On both hosts, `risu-list-characters` filters [archived groups](characters-modules.md#archived-groups) before
+  pagination. Character and chat tools refuse a lookup that resolves to a group, including by id.
+- Preserve the chat target through `callMCPTool` for graph memory, the implicit character's history, and nested LLM
+  requests. AI access gets the captured prompt and model preset ids when the context names that same chat. For `null`
+  and omitted targets see `MCPClientLike` and the entrypoint comments in `mcp.ts`.
+- Each tab OAuth exchange (discovery, registration, code helper, token exchange, refresh) gets 30 s after app sign-in,
+  including its response body. The authorization page and code prompt are outside that clock. A deadline fails the
+  handshake. Follow `oauthLogin` and `destroy` in `mcplib.ts` for the attempt fence around credential writes.
+- Pass caller signals from `getTools`/`callTool` and from job callbacks to tab-client readiness, listings and calls.
+  Remote MCP and Google Search forward them to network work and throw on abort. `request.ts` converts aborted discovery
+  to an `Aborted` failure. `transport.ts` and `jobChannel.ts` report callback errors to the server.
 
 ## Recipes
 
@@ -168,12 +160,15 @@ The tab's own requests (`/api/llm/request`) run their tool loops on the server t
 
 ## Tests
 
-- Focused: `pnpm --silent test:agent src/ts/process/mcp src/ts/process/request/tests/transport.test.ts` for the tab;
-  `pnpm --silent test:agent server/src/tests/{mcp,mcpInternal,mcpSse}.test.ts` for the server. Provider adapter tool
-  loops: [LLM requests](llm-requests.md).
+- Focused:
+  `pnpm --silent test:agent src/ts/process/mcp src/ts/process/request/tests/transport.test.ts src/ts/network/jobChannel.test.ts`
+  for the tab; `pnpm --silent test:agent server/src/tests/{mcp,mcpInternal,mcpSse}.test.ts` for the server. Provider
+  adapter tool loops: [LLM requests](llm-requests.md).
 - `slow`: none. `e2e`: `e2e/lazyChats.spec.ts` (RisuAccess history).
 - `mcplib.test.ts`: a fake `fetchNative`. `mcpLeases.test.ts`: a fake `MCPClient` with gated calls.
 - `server/src/tests/mcp.test.ts`: injected `fetch`. `mcpInternal.test.ts`: the job tool set over a real store.
+- `util/playwright/checkMcpFixes.mjs`: a manual browser check with a local MCP server that can refuse a token and rotate
+  the refresh grant.
 - `filesystemclient.test.ts` covers filesystem tool advertisement and dispatch without a selected directory. Not tested:
   filesystem I/O and PDF rendering; cancellation while the job channel's dynamic MCP registry import is pending.
 
@@ -191,16 +186,13 @@ The tab's own requests (`/api/llm/request`) run their tool loops on the server t
   work in [`jobTools.ts`](../../server/src/mcp/jobTools.ts).
 - A rotated refresh token is a whole-collection `authRefreshes` edit from the tab (and the server job's write to the
   same collection is not hydrated into the tab): another writer of the collection can make the tab's write conflict and
-  be discarded, and the next refresh then sends a token the server may have spent (an unsuccessful refresh answer goes
-  on to a full login; a rejected refresh fetch rejects the login). Decision: owner, 2026-11-10 (known-issues review):
-  the failed refresh falls back to a full login.
+  be discarded, and the next refresh then sends a token the server may have spent. See `runOAuthLogin` for when the tab
+  falls back. Decision: owner, 2026-11-10 (known-issues review): the failed refresh falls back to a full login.
 
 ### Gotchas
 
-- Streamable HTTP, both remote MCP clients: a 404 with a session or a 401 with a token resets the session and retries
-  that request once without the old session or token. If refused, that call gets an error; the next call handshakes. The
-  tab may retry again if concurrent work restored a session or token. In `util/playwright/checkMcpFixes.mjs`, the mock
-  refuses the unauthenticated retry. The check logs that reply and asserts the next call succeeds after refresh.
+- A streamable HTTP session or token refusal can fail the current call and leave the next one to handshake. See the
+  reset and retry contract in `server/src/mcp/client.ts`.
 - Legacy SSE: a POST answered above 299 settles its pending answer with that status as the RPC error code.
 - A server MCP OAuth code question is tied to the MCP client's closing signal, while the caller's abort only rejects
   that caller. It can stay open until the client closes, the job channel ends, or it times out; a queued question has no

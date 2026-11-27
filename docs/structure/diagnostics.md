@@ -2,16 +2,17 @@
 
 ## Scope
 
-Owns durable LLM request history, checked job failures, content-free server/browser diagnostics, combined reports, and
-user-selected support copies.
+Owns durable LLM request history and generation job timing, checked job failures, content-free server/browser
+diagnostics, combined reports, and user-selected support copies.
 
 Paths: `shared/{requestHistory,diagnostics,diagnosticsReport}.ts`, `server/src/data/requestHistory.ts`,
 `server/src/diagnostics/`, `server/src/routes/{requestHistory,diagnostics}.ts`, `src/ts/diagnostics/`,
 `src/ts/network/requestHistory.ts`, `src/lib/Others/RequestLogs/`,
 `src/lib/Setting/Pages/Advanced/DiagnosticsPanel.svelte`.
 
-The tab's `fetchLog` belongs to [network-jobs](network-jobs.md); capture/credential redaction to
-[llm-requests](llm-requests.md); startup/auth/disposal to [self-host-server](self-host-server.md).
+The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
+[LLM requests](llm-requests.md#server-request-layer) for capture and credential redaction and
+[self-host server](self-host-server.md#boot) for startup and disposal.
 
 ## Files
 
@@ -20,21 +21,18 @@ The tab's `fetchLog` belongs to [network-jobs](network-jobs.md); capture/credent
 - `server/src/data/requestHistory.ts` `createRequestHistory`, `RequestHistory`: the SQLite/WAL store. Its module header
   and member comments own row lifecycle, limits, pruning, and failure behavior. Wire shapes: `shared/requestHistory.ts`
   (`RequestHistoryRecord`, `RequestHistorySummary`, `RequestHistoryShareResult`).
-- `server/src/llm/historyObserver.ts` `createHistoryObserver`: the per-attempt writer the request layer calls
-  ([llm-requests](llm-requests.md)).
-- `server/src/diagnostics/log.ts` `logEvent`, `formatLogEvent`, `recordSafely`, `errorFields`: checked failure fields;
-  `server/src/jobs/generationJobs.ts` marks the nearest error site, and `server/src/prompt/runner.ts` supplies a stage
-  when none was marked.
+- `server/src/llm/historyObserver.ts` `createHistoryObserver`: the request layer's per-attempt history and journal
+  observer.
+- `server/src/diagnostics/log.ts` `logEvent`, `formatLogEvent`, `recordSafely`, `errorFields`: checked console and
+  runtime journal events. For job failure attribution, see `markFailure` in `server/src/jobs/generationJobs.ts` and
+  `runPromptJob` in `server/src/prompt/runner.ts`.
 - `server/src/routes/requestHistory.ts` `registerRequestHistoryRoutes`: list, read, delete, share, and shares list. Its
   comment owns query shapes, status codes, and write order. Client entrypoints in `src/ts/network/requestHistory.ts`:
   `listRequestHistory`, `readRequestHistory`, `deleteRequestHistory`, `shareRequestHistory`, `listRequestHistoryShares`,
-  `RequestHistoryError`. The older-copies 500 carries `code` (`REQUEST_HISTORY_SHARE_OLDER_COPIES_REMAIN`); the viewer
-  maps by it.
-- Job rows: `server/src/jobs/jobTiming.ts` `createJobTiming` (a job's stage spans and meters) and `meteredDeps` (the
-  job's script worker and token counter calls); the registry's `timings` option in `server/src/jobs/generationJobs.ts`
-  begins and finishes the row. Shapes and bounds: `shared/requestHistory.ts` (`RequestHistoryJob`,
-  `RequestHistoryJobTiming`, `parseJobTiming`, `REQUEST_HISTORY_JOB_METERS`). The same routes file serves
-  `GET /api/request-history/jobs` and `/jobs/:id`; clients `listRequestHistoryJobs`, `readRequestHistoryJob`.
+  `RequestHistoryError`, `listRequestHistoryJobs`, `readRequestHistoryJob`.
+- Job timings: `server/src/jobs/jobTiming.ts` `createJobTiming` and `meteredDeps`. See `timings` in
+  `server/src/jobs/generationJobs.ts` for registry integration and `shared/requestHistory.ts` for `RequestHistoryJob`,
+  `RequestHistoryJobTiming`, `parseJobTiming`, and `REQUEST_HISTORY_JOB_METERS`.
 
 ### Journal, reports, and support copies
 
@@ -47,9 +45,8 @@ The tab's `fetchLog` belongs to [network-jobs](network-jobs.md); capture/credent
   HTTP/lifecycle in `server/src/app.ts` and `server/src/routes/backupsUpstream.ts`, runtime in
   `server/src/diagnostics/log.ts` and `server/src/main.ts`, push in `server/src/push/pushService.ts`, and command relay
   transitions in `server/src/remoteCommands.ts`.
-- For a remote send or reload, `server/src/remoteCommands.ts` records the command ID, command type, relay state and body
-  byte count. `projectServerEvent` checks the fields. Command and result text stay out of the journal. For HTTP
-  diagnostics, update `ROUTE_TEMPLATES` when a relay endpoint changes.
+- For remote sends and reloads, see `record` in `server/src/remoteCommands.ts` and `SCHEMAS.remoteCommand` in
+  `shared/diagnostics.ts` for the relay data the journal accepts.
 - `server/src/diagnostics/share.ts` `createRequestShares`: support-copy content, redaction, ordering, and synchronous
   lifetime.
 - `server/src/routes/diagnostics.ts` `registerDiagnosticsRoutes`: `GET /api/diagnostics` reads memory;
@@ -57,210 +54,204 @@ The tab's `fetchLog` belongs to [network-jobs](network-jobs.md); capture/credent
 
 ### Browser
 
-- `src/ts/diagnostics/collector.ts` `startDiagnosticsCollector` (first in `src/boot.ts`), `recordClientEvent`,
-  `flushClientDiagnostics`, `clientDiagnosticEvents`: this tab's ring, session mirror, fetch wrapper, and window
-  listeners. Plugin iframes are another realm and are not covered.
-- Browser emitters record through `recordClientEvent` (`bootCache` uses its injected `report`; event meanings are on
-  `shared/diagnostics.ts` constants):
+- `src/ts/diagnostics/collector.ts` `startDiagnosticsCollector`, `recordClientEvent`, `flushClientDiagnostics`,
+  `clientDiagnosticEvents`: this tab's ring, session mirror, fetch wrapper, and window listeners.
+- Browser emitters record through `recordClientEvent`. See the phase constants in `shared/diagnostics.ts` for meanings:
   - `jobLink`: `src/ts/network/generationJobs.ts` and `src/ts/process/serverCommands.ts`; `feed`:
     `src/ts/network/eventFeed.ts`; the stale and connect deadlines are in `src/ts/network/socketLiveness.ts`.
-  - `sync`: `src/ts/storage/resourceSync.svelte.ts` (conflict, restore reload, `saveWait`), `src/ts/bootstrap.ts`
-    (service-worker reload), `src/ts/storage/draftJournal.ts`, and `src/ts/storage/journalRecovery.ts`.
-  - `serviceWorker`: `src/ts/bootstrap.ts`; `bootCache`: `src/ts/storage/bootCache.ts`, whose owner is
-    [resource-sync](resource-sync.md).
-  - `notice`: beside its alert in `serverCommands.ts` `reportEnd` and `recoverJobChat` and `resourceSync.svelte.ts`
-    `showReloadedNotice`; per failed call in `src/ts/parser/transformClient.ts` `serverProcessScript`, beside a batch's
-    one toast.
-  - `push`: `src/ts/network/pushNotifications.ts` (`dismissedByPage`), `serverCommands.ts` `refreshChatAfterPush`
-    (`chatRefresh`), and the service worker's records of its display decision (`public/sw.js` `showPushNow`), which only
-    the report reads.
+  - `sync`: `src/ts/storage/resourceSync.svelte.ts` and `src/ts/bootstrap.ts` for the save loop and reloads. See
+    `SYNC_PHASES` for draft journal and recovery emitters.
+  - `serviceWorker`: `src/ts/bootstrap.ts`. For `bootCache`, see `BOOT_CACHE_PHASES` and the
+    [boot cache](resource-sync.md#boot-cache).
+  - `notice`: see `NOTICES` for the job, reload, and transform sites.
+  - `push`: `src/ts/network/pushNotifications.ts` records `dismissedByPage`. See `BROWSER_PUSH_PHASES` for the window
+    and worker record meanings and `public/sw.js` `showPushNow` for display decisions.
 - `src/ts/diagnostics/report.ts` `createDiagnosticReport`, `readServerDiagnostics`, `saveDiagnosticReport`;
   `src/ts/diagnostics/workerRecords.ts` `readWorkerRecords`; `shared/diagnosticsReport.ts` `buildDiagnosticReport`,
   `canonicalDiagnosticReport`, `projectDiagnosticsState` own the report format and projections;
   `src/lib/Setting/Pages/Advanced/DiagnosticsPanel.svelte` is Settings → Advanced → Developer & diagnostics.
 - `src/ts/diagnostics/jobDebugInfo.ts` `jobDebugInfo`: the "Copy debug info" text of a failure alert.
-- `src/lib/Others/RequestLogs/RequestLogsPopup.svelte` (`alertRequestLogs`): Server history, Jobs and This tab tabs and
-  the retained job filter. `src/lib/Others/RequestLogs/ServerRequestHistory.svelte`: the durable viewer and sharing.
+- `src/lib/Others/RequestLogs/RequestLogsPopup.svelte` (`alertRequestLogs`): the tabs and their job filter. See
+  `src/lib/Others/RequestLogs/ServerRequestHistory.svelte` for the durable viewer and sharing.
   `src/lib/Others/RequestLogs/TabRequestLogs.svelte`, `src/lib/Others/RequestLogs/LogField.svelte`,
   `src/lib/Others/RequestLogs/requestLogView.ts`: this tab's `getFetchLogs` view.
 - `src/lib/Others/RequestLogs/ServerJobHistory.svelte`: the Jobs tab. `src/lib/Others/RequestLogs/JobTimeline.svelte`:
-  one job's spans, in the Jobs tab and above the viewer's rows under a job filter.
-  `src/lib/Others/RequestLogs/chatLabel.ts` `historyChatLabel`: a row's chat name.
+  the shared job timing view. `src/lib/Others/RequestLogs/chatLabel.ts` `historyChatLabel`: a row's chat name.
 
 ## Flows
 
-- Each admitted `start`/`runInJob` attempt starts a history row through `createHistoryObserver`; retries have separate
-  request ids under the same job. Exchanges and the outcome complete it. Tab requests also retain their separate `log`
-  events; plugins' `getFetchLogs` still sees only that tab's in-memory list.
-- Every admitted generation job begins a `running` job row; its end finishes the row with the outcome and the timing, so
-  a preview, a failure before its request, and an abort are kept. The timing is a span per presentation stage
-  (`GENERATION_STAGES`) in order, the first without a stage, and inside each span the time the job waited on the script
-  workers and on the token counter. Translation runs and detached memory tasks are not registry jobs and have no job
-  row.
-- The timing also leaves the history content-free: the journal's `job` end carries its totals (`jobTimingTotals`:
-  `preparingMs`, `memoryMs`, `generatingMs`, `finishingMs`, `scriptsMs`, `tokensMs`, each only when the job reported
-  that stage or used that meter), so reports and a share's `events` show them, and a support share copies the job row
-  with its spans as `job` (null when the history holds none).
-- A checked failure shown on the tab reaches `alertJobError` (`src/ts/alert.ts`). For ordinary non-abort failures,
+- `createHistoryObserver` gives each admitted `start`/`runInJob` attempt its own history row, including retries under
+  the same job ID. Its `finish` updates history before recording the content-free `request` event. Tab requests also
+  emit their separate `log` events. See [tab log state](network-jobs.md#state) for the popup and plugin views.
+- The registry writes a `running` history row before it starts the runner. `createGenerationRunner` in
+  `server/src/jobs/commandRunner.ts` wraps the runner's script and token services with `meteredDeps`. The registry
+  records stage changes and finalizes timing before writing the job row and journaling the terminal event.
+- Job timings cover admitted previews, early failures, and aborts even without a request. Translation runs and detached
+  memory tasks can group request rows, but have no registry job row. See `SHARE_JOB_ID` for accepted group IDs.
+- The journal's terminal `job` event carries `jobTimingTotals` from the same timing the registry writes to SQLite.
+  Reports and support `events` can retain those totals even if the job row is pruned. A support copy's `job` holds the
+  retained timing and outcome projection, or null when that row is absent. See `shareChunks` in
+  `server/src/diagnostics/share.ts`.
+- A checked failure shown on the tab reaches `alertJobError` in `src/ts/alert.ts`. For ordinary non-abort failures,
   `reportEnd` in `src/ts/process/serverCommands.ts` collects `jobErrorText` for the Remote Host sender when reporting is
-  enabled. Maintenance and caller-handled refusals have their own paths. Copy debug info (`jobDebugInfo`, from
-  `src/lib/Others/AlertComp.svelte`) holds checked ids, time, version, build id, status, reason, stage, and provider
-  code, never the message; Open in request history filters the viewer to its job ([chat-pipeline](chat-pipeline.md)).
-- Server events enter the journal; browser events stay local until the user saves a combined report. Copy and Download
-  remain local. Save writes the shown report.
-- A Web Push completion crosses three records: the server's `push` event per subscription in the journal, the service
-  worker's records in IndexedDB, and the page's `dismissedByPage` or `chatRefresh`; only a combined report puts them
-  side by side.
-- Share for support on any request of a job copies its retained rows at the time of sharing. Rows captured with content
-  off contribute only their summaries. A request without a job is copied alone. A job is a generation, a translation
-  run, or a detached memory task (`SHARE_JOB_ID` in `shared/requestHistory.ts`). Update refreshes the snapshot; Withdraw
-  removes it. Support deployment must restrict the sftp operator to the diagnostics folder.
+  enabled. Maintenance and caller-handled refusals have their own paths.
+- `src/lib/Others/AlertComp.svelte` calls `jobDebugInfo` for Copy debug info. Open in request history passes the job ID
+  through `alertRequestLogs` to the popup's Server history filter. Jobs passes the same filter through Show its
+  requests. Both tabs use `JobTimeline`, and Server history fetches the timing separately from the request list.
+- `createDiagnosticReport` combines checked server events and state, this tab's ring, and the worker's push records.
+  When the server read fails, the panel still shows the browser report. Only Save submits the shown report to
+  `registerDiagnosticsRoutes` for canonical validation and persistence.
+- A combined report puts the delivery outcomes in the server's journal beside the worker's IndexedDB records and the
+  page's events. `SERVER_PUSH_PHASES` and `BROWSER_PUSH_PHASES` explain what each side observes.
+- `ServerRequestHistory.svelte` sends a share or withdrawal by job ID when the row belongs to a group, and by request ID
+  otherwise. `registerRequestHistoryRoutes` waits for earlier journal appends before a share, then checks shutdown and
+  store availability before the synchronous snapshot. See `createRequestShares` for what the copy retains and
+  `REQUEST_HISTORY_SHARE_OLDER_COPIES_REMAIN` for the older-copy failure the viewer localizes.
+- The Shared copies list reads the diagnostics folder independently of SQLite, so copies remain withdrawable through
+  that list after their request rows are pruned. Withdrawal still requires an available history store.
 
 ## State
 
-- `save/data/request-history.sqlite` is separate from resources and survives restore/import/maintenance. Content capture
-  is on by default; a missing `providers.requestHistoryContent` field reads as on, while `false` applies to new rows.
-  The row/count/byte bounds and pruning behavior are documented by `server/src/data/requestHistory.ts`;
-  `server/src/app.ts` wires `RISU_REQUEST_HISTORY_MAX_BYTES` and the provider settings.
-- Job rows are the `jobs` table of the same file: no content, outside the byte cap, the newest `requestHistoryLimit`
-  rows kept whatever became of their requests, removed by "Delete all". The table was added under schema version `"1"`.
-- `createRequestHistory` adds columns under schema version `"1"` so older servers can still open the file. The
-  `interceptions` count from `requestChatDataMain` is summary metadata. It survives disabled content capture and goes
-  into support shares and the viewer's expanded row ("Inserted prompts") when positive.
-- The diagnostics root defaults to `save/diagnostics/`; `RISU_DIAGNOSTICS_DIR` is resolved against `rootDir`, so an
-  absolute path or `..` can place it elsewhere. `RISU_DIAGNOSTICS_MAX_BYTES` caps `events/` at 64 MiB by default; ring
-  size, state schedule, and the `state.json`, `reports/`, and `shared/` file rules are in
-  `server/src/diagnostics/journal.ts`; share schema and ordering are in `server/src/diagnostics/share.ts`.
-- A restart keeps the server's view: creation refills the ring and the recent job failures from the ends of the newest
-  day files (at most 4 MiB, `RESTORE_BYTES`) and moves the previous process's `state.json` to `state.prev.json`, so
-  `GET /api/diagnostics` and reports show the previous process's last events before this process's `boot`.
+- Request history lives at `data/request-history.sqlite` under the configured save directory, separate from resources.
+  It survives restore, import, and maintenance. A missing `providers.requestHistoryContent` field reads as on.
+  `server/src/app.ts` wires `RISU_REQUEST_HISTORY_MAX_BYTES` and the provider settings. See `createRequestHistory` for
+  the store's row and byte limits.
+- `createRequestHistory` owns the independent `jobs` table and the schema compatibility rules for `jobs` and
+  `interceptions`. Entries with `running` status at reopen become `interrupted` with no timing.
+- The `interceptions` count from `requestChatDataMain` is summary metadata. It survives disabled content capture and
+  goes into support shares. The viewer's expanded row shows a positive count as "Inserted prompts".
+- The diagnostics root defaults to `diagnostics/` under the configured save directory. `RISU_DIAGNOSTICS_DIR` resolves
+  against `rootDir`, so an absolute path or `..` can place it elsewhere. `RISU_DIAGNOSTICS_MAX_BYTES` sets the day-file
+  cap. See `DIAGNOSTICS_MAX_BYTES` and `createDiagnosticsJournal` in `server/src/diagnostics/journal.ts` for the default
+  and the file and ring rules.
+- `GET /api/diagnostics` builds state on demand and reads the ring even when the folder cannot be written. The ring can
+  hold events restored from the last process ahead of the new `boot` marker. The previous state is a separate file on
+  disk. See `restore` and `keepPreviousState` in `server/src/diagnostics/journal.ts`.
+- The files in `shared/` are authoritative for existing support copies. `sharedAt` on a request row is a viewer mark.
 - Browser storage contracts are in `src/ts/diagnostics/collector.ts` and `src/ts/diagnostics/workerRecords.ts`;
   `public/sw.js` writes the push records that reports read.
 
 ## Coupling
 
-- [LLM requests](llm-requests.md): observer lifecycle, stream capture, source labels, provider codes, and redaction
-  before history writes.
-- [Self-host server](self-host-server.md): journal lifetime, fatal-fault recording, graceful shutdown, auth, limiter,
-  and stores.
-- [App shell](app-shell.md): collector startup; [network-jobs](network-jobs.md): tab logs and job/feed hooks;
-  [test-harness](test-harness.md): crash-process tests.
+- [LLM requests](llm-requests.md#server-request-layer) covers observer lifecycle and redaction before history writes.
+  Follow [response checks](llm-requests.md#limitations) when a successful request row belongs to a failed job.
+- [Self-host server](self-host-server.md#request-history-and-diagnostics-routes) owns admission, and its
+  [boot flow](self-host-server.md#boot) orders the journal's final publication before store closure.
+- Follow [app boot](app-shell.md#boot) for collector startup, [job recovery](network-jobs.md#job-recovery) for job
+  follows, and [push delivery](network-jobs.md#push-delivery) for subscription and delivery behavior.
 - [Memory](memory.md#background-memory-task) owns detached tasks. `createMemoryTaskHost` in
   `server/src/prompt/memory/memoryTaskHost.ts` documents their separate request-history grouping and task failures.
 
 ## Invariants
 
-- Content-free events/reports exclude messages, prompts, bodies, headers, credentials, names, query URLs, free-form
-  error messages, Lua values, and plugin values. Exact-key projection keeps only checked ids, enums, numbers/booleans,
-  bounded provider codes, and application frames. Canonical reports must round-trip.
-- History is distinct from that journal: it can contain full content and bounded redacted error messages even with
-  capture off. Changing capture does not erase earlier rows. Plugin consent for the tab log does not grant durable
-  history.
-- Diagnostics routes use app JWT, the shared limiter, `no-store`, and shutdown admission; they are not resources and
-  have no epoch/maintenance gate. History availability checks and write rechecks are in
-  `server/src/routes/requestHistory.ts`.
-- Preserve the journal's checked filenames, regular-file and symlink rules, modes, and no-follow opens. The configured
-  diagnostics root may itself be a symlink or mount; the child folders are guarded by `createDiagnosticsJournal`.
-- The final state is behind a terminal fence: `recordFatal` and `finish` order queued writes before publication, with
-  fatal recording synchronous. See the journal contract before changing shutdown or write ordering.
+- Keep journal events and reports content-free through `projectBrowserEvent`, `projectServerEvent`, and
+  `canonicalDiagnosticReport`. Preserve report v1 compatibility as documented in `shared/diagnosticsReport.ts`.
+- Content capture is sampled per request. Turning it off preserves earlier rows and still keeps bounded redacted errors
+  in history. Support copies of those new rows carry summaries only. Plugin consent for the tab log grants access only
+  to that log.
+- Preserve JWT, the shared limiter, `no-store`, and shutdown admission for history and diagnostics, which remain outside
+  the resource epoch and maintenance gates. See `registerDiagnosticsRoutes` and `registerRequestHistoryRoutes` for the
+  write rechecks.
+- Preserve the trust rules and terminal fence documented by `createDiagnosticsJournal`, including the synchronous fatal
+  path in `recordFatal`. The server boot and disposal order is in [self-host server](self-host-server.md#boot).
 - A diagnostics-only sftp account is the support-access boundary: restrict it to this folder and prevent access to
   `save/data/` or the wider `save/`. The app creates no sftp account/chroot. Support copies require explicit user action
   and retain `createRequestShares`' redaction/write/mark/remove ordering.
 
 ## Recipes
 
-- Investigate a failure through the server history's job filter and checked debug metadata. Configure capture and row
-  count in Advanced settings.
-- Collect a report through Settings → Advanced → Developer & diagnostics → Refresh, then Copy, Download, or Save to
-  server. A timeout after dispatch may have saved it already.
-- Use Share for support, Update, and Withdraw in the viewer for request content. Sharing a job includes its other
-  requests, including memory and auxiliary LLM calls.
+- Investigate a failure through the job filter and Copy debug info. Use Advanced → Requests & tools for capture and row
+  count. The settings entries are in `src/ts/setting/advancedSettingsData.ts`.
+- Collect a report through Settings → Advanced → Developer & diagnostics. Follow `DiagnosticsPanel.svelte` and
+  `saveDiagnosticReport` for report actions and save outcomes.
+- Use Share for support, Update, and Withdraw in the expanded request. See the [sharing flow](#flows) for grouping and
+  the Shared copies list.
 - Configure sftp for only the resolved diagnostics directory, with group read access compatible with the file modes. In
   Docker, map the actual diagnostics directory and verify the restriction from that account. See the
   [deployment checks](../backlog/manual-checks.md).
 - Add a diagnostic kind/field in shared projection/validation, the emitting source, report canonicalization if
-  applicable, and focused tests. Keep raw provider/error content out of event fields.
+  applicable, and focused tests. For a new or changed route, update `ROUTE_TEMPLATES` with the registered template and
+  check matching order in `apiRouteTemplate`.
 
 ## Tests
 
 - Server Vitest:
-  `pnpm --silent test:agent shared/tests/diagnostics{,Report}.test.ts server/src/tests/{requestHistory,requestHistoryRoutes,requestHistoryJobs,jobTiming,requestShare,diagnostics,logEvent,orderedWriter,push}.test.ts`.
-  A real send's spans and meters are asserted in `server/src/tests/promptRunner.test.ts`. Request history uses real
-  SQLite; journal tests use temporary directories and injected filesystem/writer behavior to control I/O failures and
+  `pnpm --silent test:agent shared/tests/diagnostics{,Report}.test.ts server/src/tests/{requestCapture,requestHistory,requestHistoryRoutes,requestHistoryJobs,jobTiming,requestShare,diagnostics,logEvent,push}.test.ts`.
+  See [ordered writer tests](self-host-server.md#tests) for the shared scheduler.
+- Request history tests use real SQLite.
+- Journal tests use temporary directories and injected filesystem and writer behavior to control I/O failures and
   ordering.
+- `server/src/tests/promptRunner.test.ts` checks timing through the real send runner.
 - Browser Vitest:
   `pnpm --silent test:agent src/ts/diagnostics src/ts/network/{pushNotifications,generationJobs}.test.ts src/ts/process/serverCommands.test.ts src/ts/storage/tests/resourceSyncDiagnostics.test.ts`.
-  Worker reads use fake IndexedDB; `src/ts/diagnostics/tests/collectorMock.ts` is the typed collector double.
-  `src/ts/sw.share.test.ts` exercises service-worker push records with fake IndexedDB
-  ([build-test](build-test-platforms.md)).
+- Worker reads and the push records in `src/ts/sw.share.test.ts` use fake IndexedDB.
+- `src/ts/diagnostics/tests/collectorMock.ts` is the typed collector double used by browser emitters' tests.
 - UI Vitest:
   `pnpm --silent test:agent src/lib/Setting/Pages/Advanced/DiagnosticsPanel.test.ts src/lib/Others/RequestLogs/Server{RequestHistory,JobHistory}.test.ts`.
-  The panels mount with mocked report/history clients.
-- Run `pnpm --silent test:agent src/ts/network/requestHistory.test.ts src/lib/Others/RequestLogs/LogField.test.ts` for
-  share-error parsing and request-log copy feedback. The transport test stubs `authFetch`. The component tests stub
-  `copyText`.
+  The panels mount with mocked report and history clients.
+- Run `pnpm --silent test:agent src/ts/network/requestHistory.test.ts src/lib/Others/RequestLogs/LogField.test.ts`. The
+  transport test stubs `authFetch`.
+- `LogField.test.ts` stubs `copyText` to control clipboard feedback.
 - Slow: `server/src/tests/diagnosticsCrash.test.ts` starts fresh Node processes; select it through
   [test-harness](test-harness.md).
-- E2E coverage includes `e2e/settingsPages.spec.ts`, which opens Advanced settings and its accordions with page-error
-  checks. The Diagnostics panel has mount smoke coverage. Report actions and the history/alert workflow have no
-  dedicated browser assertions.
-- Not tested end to end: the viewer's job filter, failure alert buttons, and copy-failure feedback. Production
-  Docker+sftp isolation, pulling and withdrawing a shared job, and saving a phone browser report are in
-  [manual checks](../backlog/manual-checks.md). No focused test covers an early middleware return or an `http` event for
-  an answer slower than 5 s.
+- E2E: `e2e/settingsPages.spec.ts` opens Advanced settings and its accordions with page-error checks.
+  `e2e/settingsSpacing.spec.ts` checks the history settings and Diagnostics panel item layout.
+- Not tested end to end: report actions, the viewer's job filter, failure alert buttons, and copy-failure feedback.
+  Production Docker+sftp isolation, pulling and withdrawing a shared job, and saving a phone browser report are in
+  [manual checks](../backlog/manual-checks.md).
+- No focused test asserts an `http` event for a successful response above `HTTP_SLOW_MS`.
 
 ## Known Hazards
 
 ### Limitations
 
-- Sharing can redact only credentials still stored then; deleted credentials are unavailable. Encoding limits belong to
-  [llm-requests](llm-requests.md). Decision: the Request History and Diagnostics plan (`ab11ea9d0`,
-  [archive](../archived-plan/README.md)).
+- See `createRequestShares` for which credentials and encodings the second redaction can catch. Decision: the Request
+  History and Diagnostics plan (`ab11ea9d0`, [archive](../archived-plan/README.md)).
 - Auxiliary `/proxy2` operations are outside durable LLM history; failures can appear as checked HTTP diagnostics.
   Decision: Out of scope of the Request History and Diagnostics plan (`ab11ea9d0`,
   [archive](../archived-plan/README.md)).
 - A plugin iframe's runtime faults are outside the window collector. Decision: Out of scope of the Request History and
   Diagnostics plan (`ab11ea9d0`, [archive](../archived-plan/README.md)).
-- Reports, shares, and `eventsFor`'s day-file reads are synchronous: a 32 MiB share's writes and fsync run on the
-  serving thread. Folder write failures leave in-memory diagnostics available. A client timeout after report dispatch
-  can leave a successfully saved file. Decision: a share stays one synchronous step, since an await inside it lets a
-  withdrawal be undone; asynchronous copies would need a queue across a whole share
-  (`server/src/diagnostics/journal.ts`).
+- `writeAtomic` and `eventsFor` run on the serving thread. `SHARE_MAX_BYTES` bounds stored row bytes, while the share
+  also reads events and writes and syncs the copy. See `saveDiagnosticReport` for a dispatched save whose outcome is
+  uncertain. Decision: a share stays one synchronous step, since an await inside it lets a withdrawal be undone;
+  asynchronous copies would need a queue across a whole share (`server/src/diagnostics/journal.ts`).
 - Request history keeps these trade-offs (decided with the Request History and Diagnostics plan, `ab11ea9d0`,
   [archive](../archived-plan/README.md); recorded by Found Issues Clearance, owner, 2026-11-09):
   - Store: an invalid `firstByte` or `completedAt` time falls back to `now()`; `setShared` returns the matched count,
     not the changed count; a missing JWT answers 400, not 401 (server-wide). The viewer (`src/lib/Others/RequestLogs/`)
     keeps a list row's old summary after re-expanding it loads a fresh detail, until the list reloads.
-  - Structured failures: a memory request's failure is `assembly` with no `requestId`; an OpenAI Responses stream error
-    is answer text ([LLM requests](llm-requests.md)), so it has no failure code; `APP_PATH`
+  - Structured failures: a memory request failure surfaced by prompt assembly is `assembly` with no `requestId`. An
+    [OpenAI Responses stream error](llm-requests.md#limitations) is answer text, so it has no failure code. `APP_PATH`
     (`server/src/diagnostics/log.ts`) would accept a `node_modules/*/shared/*.ts` frame.
-  - Journal: `script` events are deferred, so a swallowed Lua or trigger failure records nothing; the symlink checks
-    guard stray entries, not a writer racing in the folder; a failure `startServer`'s own catch takes is not recorded;
-    one failed state write can count two failures.
-  - Browser collector: frames are not checked against the build (a script rewriting `error.stack` can name an app-shaped
-    file); V8 `at async <url>` frames are dropped (`FRAME` in `shared/diagnostics.ts`); WebKit `[native code]` lines
-    give no frames; folding collapses alternating `hidden` and `visible` within 16 events or 10 minutes and keeps the
-    first `at`.
-  - Reports: the server checks a report's shape, not its provenance; one naming a model that later left
-    `BASE_LLM_MODELS` is refused; a prune failure after a save is counted but not shown.
-  - Shares: boot does not reconcile `sharedAt` marks with the `shared/` files (the files are authoritative, withdrawal
-    is idempotent); marks stay if `deleteAll` fails after the copies were removed; `eventsFor` does not detect pruned
-    day files; the second redaction cannot catch a retired key or an expired Vertex token and leaves out the auxiliary
-    `secrets` section.
-- A job's meters are `scripts` and `tokens` only, as wall time the job waited (a free worker's queue and a Lua run's
-  host calls included), not CPU time: embeddings, vector cache reads and CBS on the main thread are in no meter, and the
-  formatting between the memory step and the request is part of the second `preparing` span. Decision: owner,
-  2026-11-26: the four stages first, with only the meters that are cheap to take.
+  - Journal: the journal has no `script` event for a swallowed Lua or trigger failure. See `createDiagnosticsJournal`
+    for the stray-entry trust rules and `startServer` in `server/src/main.ts` for the caught startup fault boundary. One
+    failed state write can count two failures.
+  - Browser collector: see `browserStack` for frame trust and parsing. V8 `at async <url>` frames are dropped (`FRAME`
+    in `shared/diagnostics.ts`). `foldTarget` can independently fold alternating `hidden` and `visible` phases within
+    its event and time bounds. A folded event keeps its first `at`.
+  - Reports: see `canonicalDiagnosticReport` and the module header in `shared/diagnosticsReport.ts` for shape and
+    catalog checks. `saveReport` succeeds after a landed write even if pruning fails. The journal counts the failure.
+  - Shares: boot leaves `sharedAt` marks as stored. Withdrawal is idempotent. Marks stay if `deleteAll` fails after the
+    copies were removed. `eventsFor` does not detect pruned day files. See `createRequestShares` for retired keys and
+    expired tokens. `loadStoredSecrets` in `server/src/llm/settings.ts` omits the auxiliary `secrets` section.
+- See `REQUEST_HISTORY_JOB_METERS` for what the wall-time meters include. Embeddings, vector cache reads and CBS on the
+  main thread have no meter. Formatting between the memory step and the request is part of the second `preparing` span.
+  Decision: owner, 2026-11-26: the four stages first, with only the meters that are cheap to take.
 - Both sockets' protocol number reaches only the server console (`[Live-update socket] proto=…`,
   `[Generation socket] proto=…`): the Diagnostics events (`DIAGNOSTIC_EVENT_KINDS`, `shared/diagnostics.ts`) and
   `logEvent` carry none, so a protocol floor decision would read console logs. Decision: Found Issues Clearance Q8
   (owner, 2026-11-09): no floor is planned.
-- Daily event appends are unsynced, so a power loss can lose recent events; whole-file state, report, and share writes
-  flush their staged files before rename. Decision: owner, 2026-11-10 (known-issues review): events are diagnostics, not
-  user data.
+- Daily event appends are unsynced, so a power loss can lose recent events. See `publishState` and `writeAtomic` in
+  `server/src/diagnostics/journal.ts` for staged-file durability. Decision: owner, 2026-11-10 (known-issues review):
+  events are diagnostics, not user data.
 
 ### Gotchas
 
-- The configured diagnostics root may be outside the server root; point the support account at the resolved folder, not
-  an assumed `save/diagnostics/` path.
 - A process that ends during an atomic state publication can leave a `.state-*.tmp`; creation does not remove it.
+- `GET /api/generations/current` answers 200 `null` for an idle slot to keep polling out of browser failure diagnostics.
+  The [job client](network-jobs.md#job-recovery) also accepts a legacy 404, which the collector can still record.
+- The browser's `observeFetch` records fetch failures before the caller reads the body. The
+  [Web Push deadline](network-jobs.md#push-delivery) can expire during the VAPID key body read. A pending push fetch
+  aborted by `readWithDeadline` also uses a plain `Error` signal reason, so the collector does not label that abort
+  `timeout`.

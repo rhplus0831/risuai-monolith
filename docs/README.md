@@ -2,16 +2,16 @@
 
 What each folder holds, and where a new document goes. Start a code task from [STRUCTURE.md](../STRUCTURE.md), not from here.
 
-| Folder                                    | Holds                                                              | Changes                                                |
-| ----------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------ |
-| [structure/](structure/README.md)         | The architecture guides: how the shipped code behaves and why      | With the code; gated by `pnpm check:docs`              |
-| [plugin-api/](plugin-api/README.md)       | The plugin author guide, for people writing API 3.0 plugins        | With the plugin API; owned by the plugin-sandbox guide |
-| [plan/](plan/README.md)                   | Plans being worked on                                              | Until the plan is done, then the file is removed       |
-| [archived-plan/](archived-plan/README.md) | The index of finished plans: last commit and path, owning guides   | One row per finished plan                              |
-| [backlog/](#backlog)                      | Lists of things still to do, check, or decide                      | Entries are deleted as they are settled                |
-| [reports/](#reports)                      | Dated records of something that was measured, audited, or surveyed | Written once, then left as they are                    |
+| Folder                                    | Holds                                                              | Changes                                                  |
+| ----------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------- |
+| [structure/](structure/README.md)         | The architecture guides: how the shipped code behaves and why      | With the code; gated by `pnpm check:docs`                |
+| [plugin-api/](plugin-api/README.md)       | The plugin author guide, for people writing API 3.0 plugins        | With the plugin API; owned by the plugin-sandbox guide   |
+| [plan/](plan/README.md)                   | Plans being worked on                                              | Until the plan is done, then the file is removed         |
+| [archived-plan/](archived-plan/README.md) | The index of finished plans: last commit and path, owning guides   | One row per finished plan                                |
+| [backlog/](#backlog)                      | Lists of things still to do, check, or decide                      | Open work is deleted as it is settled; ledgers keep rows |
+| [reports/](#reports)                      | Dated records of something that was measured, audited, or surveyed | Written once, then left as they are                      |
 
-The split is by lifetime. A backlog file is expected to shrink; a report is a snapshot and is not kept current, so a path or line number in one may no longer exist. Guides link to reports as evidence and never rely on a report being up to date.
+The split is by lifetime. A backlog file other than the two ledgers is expected to shrink; a report is a snapshot and is not kept current, so a path or line number in one may no longer exist. Guides link to reports as evidence and never rely on a report being up to date.
 
 ## Backlog
 

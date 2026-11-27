@@ -12,7 +12,7 @@
   - The `structuredMemory` algorithm → [structured-memory](structured-memory/README.md).
   - The job around the memory step (`server/src/prompt/runner.ts`) →
     [server generation](server-generation.md#prompt-job-execution).
-  - Settings UI placement → [settings](settings-i18n.md#pages) (`MemorySettings.svelte`, menu 2, `/settings/memory`).
+  - Settings UI placement → [settings](settings-i18n.md#pages).
 
 ## Files
 
@@ -20,18 +20,15 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 
 ### Algorithms
 
-- SupaMemory, HypaV2, and Hanurai run only in the server job (`server/src/prompt/memory/`):
-  `server/src/prompt/memory/{supaMemory,hypav2,hanurai}.ts` (`supaMemory`, `hypaMemoryV2`, `hanuraiMemory`), each on a
-  `MemoryHost` ([Server](#server)). `supaMemory`'s JSDoc holds the `Chat.supaMemoryData` format (`asHyper`); a blank
-  summarizer answer is a failed summarization, and the stored summary and cursor stay.
-- `shared/memory.ts`: the shapes both copies share (`HypaV2Data`, `SerializableHypaV2Data`, `HypaV3Data`,
-  `SerializableHypaV3Data`, `Summary`, `summaryKey`), the Voyage model tables, and the merge helpers
-  (`mergeHypaV2Write`, `mergeHypaV3Write`, `mergeHypaV3SelectionWrite`). The converters are private to each algorithm
-  module (`convertOldToNewHypaV2Data` in `server/src/prompt/memory/hypav2.ts`).
+- `server/src/prompt/memory/{supaMemory,hypav2,hanurai}.ts`: `supaMemory` (including `asHyper` and the stored format),
+  `hypaMemoryV2` (including `convertOldToNewHypaV2Data`), and `hanuraiMemory`.
+- `shared/memory.ts`: shared HypaV2 and HypaV3 data shapes, `summaryKey` and the job and task merge helpers
+  (`mergeHypaV2Write`, `mergeHypaV3Write`, `mergeHypaV3SelectionWrite`).
 - `src/ts/process/memory/hypav3.ts`: the V3 implementation the tab keeps for the modal (resummarize, reroll) and the
   oracle; a send's V3 step is the server's port, split into parts ([HypaV3 parts](#hypav3-parts)). Its header holds the
   standard flow. Entry `hypaMemoryV3` (`hypaMemoryV3Main`, `hypaMemoryV3MainExp`), `summarize` (`SummarizeContext`),
   `getCurrentHypaV3Preset`, `HypaV3Settings`, `SerializableSummary`, the private `HypaProcesserEx`.
+- The tab's HypaV3 local summarizer calls `chatCompletion` in `src/ts/process/webllm.ts` directly.
 - `shared/hypaV3Presets.ts`: `createHypaV3Preset` (re-exported by the tab's `hypav3.ts`), `selectedHypaV3Preset`,
   `resolveHypaV3Budget` ([State](#state)).
 
@@ -61,36 +58,24 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
   `OpenChatPanel.svelte` and `ChatBindingDialog.svelte` mount it. Its preset and connection pickers keep deleted ids
   visible until changed. `src/ts/storage/chatMemory.svelte.ts` supplies `chatMemorySettings`, `setChatMemoryEnabled`,
   `setChatMemoryMode`, `setChatMemoryPreset`, `setChatMemoryProfile`, and `initialChatMemory`.
-- `MemorySettings.svelte` selects the algorithm for Legacy chats. Preset, budget, Structured Memory and HypaV3 controls
-  apply to chats that select those modes directly. The page edits the open chat's existing preset or the default. See
-  [settings UI](settings-i18n.md#pages) for import targeting. The Plugin-model warning uses the open chat's resolved
-  memory connection.
+- `src/lib/Setting/Pages/MemorySettings.svelte`: the Legacy algorithm selector and HypaV3 and Structured Memory
+  controls, including the open chat's Plugin-model warning. See [settings](settings-i18n.md#state) for preset targeting.
 - The HypaV2 chunk dialog (`src/lib/Others/AlertComp.svelte`) and the SupaMemory text areas
   (`src/lib/SideBars/CharConfig.svelte`) write the whole field with `setChatMeta`. They are read-only while
   `memoryEditorWriteFence` holds: a local send, a followed job, a message lock, a job the live feed lists (a preview
   too), or a chat update not yet read. Both dialog openers skip initializing an absent `hypaV2Data` then. A tab that has
   not heard of another device's job is not fenced.
-- The server refuses such a whole-field HypaV2 or SupaMemory write when its base precedes a job's write of the same
-  field (`chatMemoryWrites`, stamped in the job's transaction), and the tab rereads the chat with a notice. An edit that
-  lands before the job's write stays: HypaV2 merges chunks by identity, and SupaMemory takes the job's summary.
-- `src/lib/Others/HypaV3Modal.svelte` and `src/lib/Others/HypaV3Modal/` children edit the current chat's synced
-  `hypaV3Data` copy; its contract owns save, refresh, and discard. Jobs and tasks write send memory.
-  `getCurrentHypaV3Preset(chat)` reads its chat's preset; `summarize` captures preset and connection from its context's
-  chat-list entry (else current chat) before awaiting. Legacy composition keeps its room's settings and connection
-  across waits.
-- In the modal, `memoryWriteFence` protects the edited copy ([memory writes](#memory-writes)). `resummarizeBulkSelected`
-  and `resolveBulkTargets` fence bulk results against replacement. The component contract owns copy refresh and discard.
-- While the fence holds, the modal's edit controls are read-only and keep pending input; the copy-save guard still
-  restores a change that races the fence. The Structured Memory section draft and a memory receipt's Revert follow the
-  same rule.
+- The server skips a HypaV2 or SupaMemory metadata field whose base predates a job write of that field
+  (`chatMemoryWrites`, stamped in the job's transaction). See [chat store](chat-store.md#server-memory-writes) for the
+  notice and readback.
+- `src/lib/Others/HypaV3Modal.svelte` and its `src/lib/Others/HypaV3Modal/` children edit a synced `hypaV3Data` copy.
+  See [memory writes](#memory-writes) and the comments on `memoryWriteFence` and `resolveBulkTargets`.
 - `src/lib/Others/HypaV3Modal/taskStatusLine.ts` formats task status. The modal calls `startMemoryTask` and
   `cancelMemoryTask` in `src/ts/process/memoryTasks.svelte.ts`; `showMemoryTaskResult` handles their answers.
-- `src/lib/Others/HypaV3Modal/utils.ts` `processRegexScript`: a summary's message through `risuChatParser` and the
-  server transform's `editprocess` (`serverProcessScript`; `scripts-triggers.md`).
-- `src/lib/Others/HypaV3Progress.svelte`: the progress overlay for the `entry` `src/App.svelte` picks
-  (`memoryProgressFor` over `memoryProgressStore` and the current chat, else the legacy `hypaV3ProgressStore`;
-  [ui theming](ui-theming.md)).
-- `src/lib/Playground/PlaygroundEmbedding.svelte`: the embedding playground ([State](#state)).
+- `src/lib/Others/HypaV3Modal/utils.ts`: `processRegexScript` adapts summary messages to the server transform.
+- `src/lib/Others/HypaV3Progress.svelte`: the progress overlay mounted by `src/App.svelte`.
+- `src/lib/Playground/PlaygroundEmbedding.svelte`: ranks the playground draft with the tab's `HypaProcesser`. Its
+  component contract covers credential navigation and draft retention.
 
 ## Flows
 
@@ -99,40 +84,42 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 `shared/chatMemory.ts` supplies the same rules to assembly, task admission, exports and the tab (including unloaded list
 entries). Resolve the chat at the point the algorithm or switch is needed.
 
-- `chatMemoryAlgorithm` honors stored `memoryMode` values `structuredMemory` and `hypaV3`. Missing or malformed modes
-  use `legacyMemoryAlgorithm`, in this order: explicit Structured Memory, Hanurai, HypaV2, HypaV3, SupaMemory when
-  `supaModelType` differs from `none`, then none. The settings selector follows the same order.
-- `chatMemoryEnabled` uses an explicit chat boolean first. Without one, `alwaysToggleOn: true` in the applied preset
-  enables HypaV3 or Structured Memory. Otherwise the owner's `supaMemory` decides. A send needs both a configured
-  algorithm and an enabled switch. See
-  [Structured Memory selection and hand-off](structured-memory/read.md#the-read-path).
+- `chatMemoryAlgorithm` honors explicit `structuredMemory` and `hypaV3` chat modes. Missing or malformed modes follow
+  the settings selector's `legacyMemoryAlgorithm`: explicit Structured Memory, Hanurai, HypaV2, HypaV3, SupaMemory when
+  `supaModelType` differs from `none`, then none.
+- `chatMemoryEnabled` gives an explicit chat switch priority. The selected preset's `alwaysToggleOn` can default HypaV3
+  or Structured Memory on. The owner's switch is the final fallback. Assembly needs a configured algorithm and an
+  enabled switch. See [Structured Memory selection and hand-off](structured-memory/read.md#the-read-path).
 
 ### Server
 
-A send's memory step runs in the job (`server/src/prompt/assemble.ts`); the browser code serves the HypaV3 modal and the
-playground. Server algorithms use `MemoryHost` (`server/src/prompt/memory/host.ts`), which binds their requests,
-embeddings, and token counts to the job or task.
+A send's memory step runs in `server/src/prompt/assemble.ts`. The runner and detached task adapt requests, embeddings,
+and token counts through `MemoryHost` (`server/src/prompt/memory/host.ts`).
+
+The HypaV3 modal passes the captured chat to `summarize`. Its comment owns preset and connection resolution and the
+fallback for callers without a context.
 
 `loadJobScope` captures `chatMemoryProfileId` once, alongside the chat's preset, in `JobScope.memoryProfileId`.
-`resolveScopeMemoryModel` resolves that named connection for the fingerprint, blocking reason, task start checks, and
-writer's `openRun`; both hosts pass the same `profileId` on every request. Live chat refreshes cannot switch a run's
-connection. This covers HypaV3, the Structured Memory writer (record now, gap runs, rebuilds, and test runs), and the
-`subModel` paths of SupaMemory/HypaV2. Fixed completion models, local summarization, embeddings, and Lua's own
-`memory`-mode requests keep their existing routing; the rebuild cost preview resolves no model.
+`resolveScopeMemoryModel` resolves it for the fingerprint, blocking reason, task start checks, and writer admission.
+Both hosts pass the captured `profileId` to memory-model requests even after a chat refresh. This covers HypaV3, the
+Structured Memory writer and its model-backed tools, and the `subModel` paths of SupaMemory and HypaV2. Fixed
+completions, local summarization, embeddings and Lua's own `memory` requests resolve independently. The rebuild cost
+preview resolves no model.
 
-A deleted named connection refuses with `missingNamedProfile`. A send that needs a new HypaV3 summary fails. A
-background task admitted with the deleted connection fails on its call; one queued before deletion goes stale at the
-fingerprint check. A Structured Memory gap run leaves the gap and lets the send continue.
+A request to a deleted named connection refuses with `missingNamedProfile`. This fails a HypaV3 send or task that calls
+it. Work queued before deletion goes stale at the fingerprint check. A Structured Memory gap run leaves the gap and lets
+the send continue.
 
 ### Server persistence
 
-`assemblePrompt` writes returned memory as chat metadata against the chat stored at write time. SupaMemory and HypaV2
-write at most once per step; Hanurai writes no memory field. HypaV3 checkpoints summaries, then writes its selection.
-The merge helpers in `shared/memory.ts` own stale-write behavior. Ordinary previews can write memory before the reply
-request. An [OOC preview](server-generation.md#prompt-job-execution) writes to its detached chat and refuses with
-`oocMemoryAhead` when `supaMemory` (including its legacy `asHyper` variant) finds no cursor in the anchored history.
-Algorithm error results use the job's `throwError`; Hanurai's alert result raises `SendError` without an inlay error
-message.
+SupaMemory and HypaV2 write chat metadata at most once per step. Hanurai writes no memory field. HypaV3 checkpoints
+summaries before writing selection. Ordinary previews can persist memory. An
+[OOC preview](server-generation.md#prompt-job-execution) writes only to its detached chat and refuses with
+`oocMemoryAhead` when `supaMemory`, including `asHyper`, finds no cursor in the anchored history.
+
+An exhausted HypaV2 retry, or a blank SupaMemory answer, returns an error before assembly persists memory. See
+`hypaMemoryV2` for same-window retries after errors and blank answers and `supaMemory` for cursor handling. Algorithm
+errors go through the job's `throwError`. Hanurai's alert raises `SendError` without an inlay error message.
 
 ### HypaV3 parts
 
@@ -144,13 +131,13 @@ production calls the parts. Source validation before a summary save is described
 
 ### HypaV3 job modes
 
-`hypaV3Step` dispatches the send-time step; `confirmMemoryGap` asks the owner tab. In production, previews select only,
-ordinary input jobs select and hand due work to the detached task service, and a job summarizes synchronously only when
-the required summary request needs the tab (a Plugin `memory` model or an applicable `request` trigger). `generate` runs
-an initial summary pass. Without the task service, input V3 work stays in the job instead of handing off. A server
-summary attempt using a local WebLLM model throws `LOCAL_SUMMARIZATION_UNSUPPORTED`; sends needing no new summary still
-work. A detached task instead skips with `localSummarization`. The source comments own the conditions and selection
-details.
+`hypaV3Step` in `server/src/prompt/assemble.ts` owns dispatch. With the task service, previews select only. Input jobs
+either summarize in the job for a tab-bound request or select and hand off due work. `confirmMemoryGap` asks the owner
+tab. Its `generate` answer runs an initial pass in the job. With the service disabled, even previews use the blocking
+step.
+
+A server WebLLM summary attempt throws `LOCAL_SUMMARIZATION_UNSUPPORTED`. A send needing no new summary can still select
+stored ones. A detached task skips with `localSummarization`.
 
 ### Summary writers
 
@@ -160,45 +147,51 @@ write-skipped and retry outcomes. Decision: HypaV3 Background Memory D15 and D16
 
 ### Background memory task
 
-`server/src/prompt/memory/memoryTasks.ts` `createMemoryTasks` runs detached on `memoryTaskHost.ts`. Before `done`, the
-runner hands it due V3 work or a pending manual start; the task persists through the
-[chat store](chat-store.md#server-memory-writes) and warms saved vectors. The module comments own the queue, freshness,
-start checks, caps, and terminal reasons. Task routes and feed frames are in [server generation](server-generation.md)
-and [live-update feed](live-update-feed.md); the other task kind is the
+`server/src/prompt/memory/memoryTasks.ts` `createMemoryTasks` runs detached on `memoryTaskHost.ts`. After the send's
+final writes and before `done`, `handOffMemory` submits fresh input for due work or a pending manual start. The task
+persists through the [chat store](chat-store.md#server-memory-writes) and warms saved vectors. See
+[task routes](server-generation.md#transform-translation-and-memory-routes) and the
+[live-update feed](live-update-feed.md). The other task kind is the
 [Structured Memory writer](structured-memory/writer.md#the-writer-task), which also runs
 [chat rebuilds](structured-memory/rebuild.md#a-run).
 
-A manual start on an archived group's chat returns 409 `groupArchived`. The tab releases that attempt's fence and shows
-the refusal. See [server route limits](server-generation.md#limitations) for work queued before the upgrade.
+A manual Start on an archived group's chat returns 409 `groupArchived`. The tab restores the previous fence and shows
+the refusal. A trashed chat refuses Start with 409 `chatTrashed`.
 
-The tab's Start and Cancel (`memoryTasks.svelte.ts` `startMemoryTask`, `cancelMemoryTask`) share one request slot per
-chat and wait at most 30 s for the answer and body, counted after sign-in. A timeout is the `failed` result: the slot
-frees, and a failed Start leaves its `uncertain` fence until the feed reports the chat. Either may be pressed again: the
-server answers `running` for a live task, and cancelling nothing is a no-op.
+Trashing advances the chat's source generation. The trash change reaches the feed before the task's `sourceChanged`
+terminal at the trashed revision. `invalidate` cancels older tasks and vector warming and drops their retained input and
+waiting manual starts. Restoring the chat needs fresh task input.
 
-A task's kind must match the chat's algorithm at its start (`notHypaV3`, `notStructuredMemory`), and again before each
-further window and each commit, read from the chat and the settings as stored rather than the task's scope. A mismatch
-ends the task skipped with the same reasons and accepts no further result; a HypaV3 task first lets its in-flight
-requests return and saves none of them. A summary save counts only when the stored value kept it, so one the
-[projection](structured-memory/projection.md#the-tabs-mirror) guard dropped is not reported as saved. A mode change that
-resolves to the same algorithm leaves a queued task valid: the settings fingerprint holds the resolved algorithm's
-fields, never the stored mode.
+The tab's Start and Cancel share a request slot per chat. Start fences before flushing pending resource writes, with a
+separate 30 s limit on the flush wait and a 30 s request and body limit after sign-in. A flush timeout restores the
+previous fence while the shared save continues. A request timeout frees the slot and leaves Start `uncertain` until feed
+reconciliation or a live retry answer. The server answers `running` for a live task. Cancelling nothing is a no-op.
+
+A task checks its kind against the stored algorithm at start and again at window and commit boundaries. A mismatch skips
+with `notHypaV3` or `notStructuredMemory`. HypaV3 drains in-flight calls and discards their results. A mode change that
+resolves to the same algorithm leaves queued work valid because the fingerprint uses resolved settings.
 
 ### Progress and the stop control
 
-Job memory work reports through `MemoryProgress` (`shared/jobs.ts`); detached tasks use `memoryTask` frames. The owner
-tab's stop control finishes and saves the active window, then stops starting new windows. The modal overlay combines job
-and legacy progress notices and clears them when [the job channel](network-jobs.md#job-channel) ends.
+Job memory work reports `MemoryProgress` (`shared/jobs.ts`) over the [job channel](network-jobs.md#job-channel);
+detached tasks report `memoryTask` frames. The owner tab can stop an initial HypaV3 pass after the active window
+finishes and saves. `memoryProgressFor` and `legacyProgressShown` in `src/ts/stores.svelte.ts` govern which notice
+`src/App.svelte` shows. Ending the job channel clears that job's notices.
 
 ### Protection at the final re-check
 
-The history entries a select-only, initial, or `writeSkipped` selection kept (its protected tail) are never removable in
-the final re-check. A merged system message containing one is protected too. An `editRequest` result is removable only
-when it matches a removable entry. The re-check reserves the reply and chat-reply interception messages. Sends and
-`previewPrompt` also reserve offered tool schemas; a messages-only `preview` skips tool listing. With or without a
-memory method and a prompt template, the re-check never clears the newest user turn or the last history entry
-(`keptHistory` in `assemble.ts`), by identity or source provenance. A protected tail or kept history that still exceeds
-the remaining budget fails the job. See [request accounting](llm-requests.md#limitations).
+`assemblePrompt` protects the memory step's tail, including a system message it merges into. This covers HypaV3's
+select-only, initial and recovery selections, plus blocking selections that trim uncovered history. HypaV2 protects the
+last two entries except the memory card. Structured Memory protects its raw window.
+
+With protected entries, `editRequest` results keep removability only when they unambiguously match a previously
+removable entry. Across algorithms, `keptHistory` protects the newest nonblank user turn left after the memory step or
+trim, by identity or provenance. It also protects the last history entry with a template. Without a template the last
+entry goes to `lastChat` before marking history removable.
+
+The final re-check reserves the reply and chat-reply interception messages. Sends and `previewPrompt` also reserve
+offered tools. A messages-only `preview` skips tool listing. The job fails if protected history still exceeds the
+budget. See [request accounting](llm-requests.md#limitations).
 
 ### The no-memory trim question
 
@@ -206,63 +199,46 @@ For input jobs, when a memory method is configured but the chat's resolved switc
 dropping chat history unless `memoryTrimAck` still applies; a trim that drops only blank history entries (no text, no
 multimodals: the final re-check's rule) asks nothing. `preview` and `previewPrompt` trim without asking. The owner sees
 `alertSelect` in [the job channel](network-jobs.md#job-channel): enable memory, trim once, or ignore future prompts by
-recording `memoryTrimAck`. Enabling writes `memoryEnabled: true` and removes this chat's acknowledgement in one metadata
-operation, leaving the owner and its count alone. The runner rechecks the chat's resolved switch before the
-acknowledgement comparison. An unanswered or invalid answer ends the job. The late removable-message cleanup after
-formatting still applies.
+recording `memoryTrimAck`. The runner rechecks the chat's switch before comparing the acknowledgement. An unanswered or
+invalid answer ends the job. See [the memory toggle count](#the-memory-toggle-count) and [Limitations](#limitations).
 
 ## State
 
-- DB settings:
-  - Algorithm flags: `hypaMemory`, `hypav2`, `hypaV3`, `hanuraiEnable`, `hanuraiSplit`, `hanuraiTokens`,
-    `memoryAlgorithmType` (`structuredMemory` stays explicit; the settings view derives legacy values from the flags in
-    server priority order on read, without saving).
-  - Models and keys: `hypaModel`, `supaModelType`, `supaMemoryKey`, `voyageApiKey`. `supaMemoryKey` is edited only on
-    the Memory page, one input for summarization and embeddings; the Playground embedding tool shows its status, links
-    there ([settings-i18n](settings-i18n.md)), and keeps its draft (model, query, data, results) in module state across
-    that round trip.
-  - Sizing: `hypaChunkSize`, `hypaAllocatedTokens`, `hypaCustomSettings`.
-  - Presets: `hypaV3Presets`, `hypaV3PresetId` (the selected preset's id; `selectedHypaV3Preset` in
-    `shared/hypaV3Presets.ts` resolves it). Both travel in the `hypaV3Presets` record as `{ items, selectedId }`.
-    - Each preset uses ratio or token amounts for its budget, headroom, and extra summarization; the shared
-      `resolveHypaV3Budget` comment owns the arithmetic. The server normalizer seeds an empty list with a token-mode
-      preset, while imported presets without `budgetMode` stay in ratio mode. Upstream export converts token amounts to
-      ratios ([upstream export](backup-sync-hub.md#upstream-database-export)).
+- `shared/sections.ts` maps algorithm, size, model and credential fields to records. The settings view derives Legacy's
+  `memoryAlgorithmType` from the flags without saving it. Structured Memory is an explicit selector value.
+- `hypaV3Presets` and `hypaV3PresetId` travel in the `hypaV3Presets` record as `{ items, selectedId }`.
+  `server/src/data/normalize/collections.ts` owns the empty-list seed and legacy budget mode. See
+  [upstream export](backup-sync-hub.md#upstream-database-export) for ratio conversion.
 - Per-chat fields: `supaMemoryData`, `hypaV2Data`, `hypaV3Data`, `lastMemory`, `memoryTrimAck` (the owner's
   `supaMemoryOnCount` when the user answered "don't ask again" to the trim question).
-- Chat preferences: `memoryEnabled`, `memoryMode`, `memoryPresetId`, `memoryProfileId` affect server and tab execution.
-  `chatHypaV3Preset` returns the preset named by `memoryPresetId` when it exists, else `selectedHypaV3Preset`'s default.
-  Absent, malformed, and deleted preset ids fall back without rewriting a chat. `chatMemoryProfileId` in
-  `shared/chatMemory.ts` returns a non-empty string unchanged (no trimming or membership check); absent, non-string, and
-  empty values mean the model preset's memory slot. Deleted connection ids remain named and refuse ([Server](#server)).
-- `loadJobScope` applies the chat's existing preset to its own `db.hypaV3PresetId`, leaving the stored selection alone:
-  budget, summarization, writer, cadence, screening, test runs, warm work, notices, and the settings fingerprint all
-  follow that scope. Editing another preset does not stale this chat's queued task. The fingerprint already hashes the
-  resolved memory profile, so changing the chat's connection stales queued work without a separate id field in the
-  digest.
-- Per-owner fields (character or archived group): `supaMemory` (the default for a chat that never chose),
-  `supaMemoryOnCount` (legacy off→on count, still incremented by plugin character writes; read through
-  `supaMemoryOnCount` in `shared/characters.ts`). The upstream exporter derives `supaMemory` from whether any stored
-  chat resolves on. Without exported chat rows, it resolves an empty chat against the owner and settings for the
-  synthetic first chat.
-- New chats inherit their source chat's resolved switch and valid stored mode, preset, and connection, regardless of
-  `newChatBinding`; they never inherit `memoryTrimAck`. A first chat stores no memory preferences. Copy, branch, import,
-  plugin creation, and recovery carry supplied metadata. Chat-file import drops memory preset and connection ids that
-  name no corresponding record here; recovery and backup restore keep ids as stored.
+- Chat preferences: `memoryEnabled`, `memoryMode`, `memoryPresetId`, `memoryProfileId`. Readers in
+  `shared/chatMemory.ts` resolve defaults without rewriting metadata. A missing preset falls back. A connection id is a
+  nonempty string used verbatim, including deleted ids ([Server](#server)).
+- `loadJobScope` applies the chat's preset to the job's `db.hypaV3PresetId` without changing the stored selection.
+  Memory work uses that scoped preset. Editing another preset leaves queued work current. A connection change that
+  changes the resolved model fingerprint stales queued work.
+- Owner metadata holds the legacy switch `supaMemory` and `supaMemoryOnCount`. See
+  [upstream export](backup-sync-hub.md#upstream-database-export) for switch aggregation. Without exported chats,
+  `upstreamCharacters` resolves the switch for an empty chat.
+- Fresh chats take their active source chat's preferences through `initialChatMemory`, independent of `newChatBinding`.
+  They inherit the resolved switch and stored mode, preset and connection from the list entry, with no `memoryTrimAck`.
+  A first chat stores no preferences. Copy, branch, import, plugin creation and recovery carry supplied metadata.
+  Chat-file import drops preset and connection ids missing here. Recovery and backup restore keep stored ids.
 - Stores: `hypaV3ModalOpen`, `hypaV3ProgressStore`, and `memoryProgressStore` (per job). The tab's task status and fence
-  mirror is module state in `src/ts/process/memoryTasks.svelte.ts`. Server task state and source generations are
-  volatile; a restart drops queued work for the next send to find again.
+  mirror is module state in `src/ts/process/memoryTasks.svelte.ts`.
+- The process-local `createMemoryTasks` registry keeps each chat's running task, queued input, latest retained input,
+  waiting manual start, last terminal status (for 10 minutes), and held summary writer leases. A server restart clears
+  the registry and source generations. The next send finds work left open by the stored coverage.
 
 ## Coupling
 
-- The tab's HypaV3 depends on `requestChatData`, `webllm`, `ChatTokenizer`, `parseChatML`, `risuChatParser`,
-  `inlayTokenRegex`, localforage, and Transformers.js. The server ports depend on `MemoryHost` only.
-- Users of the tab's `HypaProcesser`: `files/multisend.ts`, `mcp/graphmem.ts` (the tab's graph memory host), HypaV3, and
-  the playground. The rest use the server's (`server/src/prompt/embeddings.ts`).
-- Other users of the server embeddings: `additionalInformations` in `assemblePrompt`, the dynamic-asset step of
-  `server/src/prompt/scripts.ts` (`editoutput` and the display transform's `editdisplay` with
-  `dynamicAssetsEditDisplay`, with or without regex scripts; embeddings start only for an uncached unknown marker), Lua
-  `similarity` and `v2CheckSimilarity` (`LuaBindingServices.similarity`), and the similarity effects.
+- Tab HypaV3 summarization uses the request layer or local WebLLM. See `summarizeWithSettings` and
+  [request interception](llm-requests.md#limitations) for which memory calls share the request layer.
+- The tab's `HypaProcesser` also serves file retrieval in `src/ts/process/files/multisend.ts` and graph memory in
+  `src/ts/process/mcp/graphmem.ts`. Internal MCP uses server embeddings.
+- Server embeddings also reach `additionalInformations` in `assemblePrompt`, dynamic assets in
+  `server/src/prompt/scripts.ts`, Lua similarity and similarity effects. An uncached unknown asset marker can start
+  embeddings even without regex scripts. `applyDynamicAssets` owns its output and display stage gates.
 
 ## Invariants
 
@@ -277,16 +253,19 @@ formatting still applies.
 
 - Memory reads the selected reroll candidate and leaves the in-place carrier out
   ([server generation](server-generation.md#reroll-in-place)).
-- Job and task writes merge against the chat as stored when each write occurs. `shared/memory.ts` owns V2/V3 identities;
-  the [chat store](chat-store.md#server-memory-writes) owns the persistence boundary. Jobs remove orphaned V3 summaries;
-  tasks prepare without cleanup.
-- V3 has one summary writer per chat. After source-window validation, job and task checkpoints return `committed` only
-  if raw stored `hypaV3Data` keeps the merged value; otherwise `skipped` triggers recovery.
-- A local send or `generatingChatKeys()` membership (a followed job or known server lock) fences that chat's writes; the
-  modal also respects `memoryTaskFenced(ref)` until its mirror reaches the task's terminal revision, while local lore
-  has no task fence. Refused modal edits revert their copy and never queue for later.
-- HypaV3 reset captures its chat before both confirmations and writes only if it remains selected when they return,
-  subject to the same fences.
+- Job and task writes merge against the stored chat. The HypaV2 merge uses chunk identity. SupaMemory gives priority to
+  the job's returned summary and cursor, falling back to stored fields. Jobs remove orphaned V3 summaries. Tasks prepare
+  without cleanup.
+- A checkpoint counts as `committed` only if raw stored `hypaV3Data` keeps the merge. A
+  [projection](structured-memory/projection.md#the-tabs-mirror) refusal returns `skipped`. The job reselects from stored
+  memory. A task stops saving and reports `writeSkipped`.
+- The modal's `memoryWriteFence` covers a local send, a followed job, a known lock, and the task mirror. Keep edit
+  controls read-only and preserve pending input during this fence. The copy-save guard undoes a racing edit. See
+  [chat store](chat-store.md#server-memory-writes) for terminal revision and hydration rules.
+- Local lore uses `loreWriteFenced` in `src/ts/storage/chatFieldDraft.svelte.ts`. Its job fence includes feed-listed
+  previews and has no task fence. See [Structured Memory panel edits](structured-memory/read.md#panel-edits) and
+  [receipts](structured-memory/read.md#receipts) for their separate edit guards.
+- HypaV3 reset captures the chat before confirmation and rechecks selection and fences before writing.
 
 ### Deferred stored summaries
 
@@ -296,10 +275,9 @@ lookahead starts at stored coverage and does not defer summaries.
 
 ### Token accounting
 
-- Production V3 and its task plan, select, and trim within `maxContext − maxResponse`; the context meter uses the same
-  response-corrected budget. HypaV2 and the legacy V3 composition keep their older count, so the job's final recheck
-  preserves the response budget and never removes HypaV2's protected tail. SupaMemory and Hanurai count from the main
-  prompt total. A prompt still over context after removable entries are gone ends with the too-many-tokens error.
+- Assembly starts with the reply budget in its running count. HypaV3 with a task service and the detached task keep that
+  reservation, as does the context meter. HypaV2 and the legacy V3 composition subtract it. SupaMemory and Hanurai use
+  the assembly count. The [final re-check](#protection-at-the-final-re-check) reserves the reply in all modes.
 
 ### Server and tab copies
 
@@ -319,8 +297,8 @@ lookahead starts at stored coverage and does not defer summaries.
 - Turning a chat's memory on through `setChatMemoryEnabled` or the trim answer removes its `memoryTrimAck` in the same
   metadata operation. Turning it off stores `false`; it never returns the switch to the owner's default. The ack is a
   summary field, so an unloaded chat can invalidate it too.
-- `memoryTrimAck` remains effective only while it matches the owner's `supaMemoryOnCount`. Core paths no longer
-  increment that count, and character selection never writes memory state.
+- `memoryTrimAck` remains effective only while it matches the owner's `supaMemoryOnCount`. Chat toggles and character
+  selection leave that count unchanged.
 - `applyPluginCharacter` preserves the stored count and adds one only for an off→on change to the same `chaId`; new or
   differently identified records are not counted.
 
@@ -343,43 +321,37 @@ lookahead starts at stored coverage and does not defer summaries.
   - A memory-relevant setting the task reads also joins `memorySettingsFingerprint` (`server/src/jobs/jobScope.ts`).
   - `createHypaV3Preset` owns validation and defaults, including for imports through server normalization.
     `resolveHypaV3Budget` owns the arithmetic. The tab's legacy composition keeps its own ratio expressions.
-  - Extend `MemoryHost`, the runner adapter and the fixture's `hostOf` together. `MemoryHost.separatorLimits` bounds
-    server regex splitting per operation and across the run. Invalid separators use double newlines and worker errors
-    return before embeddings. The tab uses a synchronous separator.
+  - Extend `MemoryHost`, the runner and task adapters, and the fixture's `hostOf` together. Check
+    `MemoryHost.separatorLimits` and `splitBySeparator` for server regex limits. Invalid separators use double newlines.
+    A worker error ends selection before embeddings. The tab splits synchronously.
 - Add summary metadata: the serializable types in `shared/memory.ts` (with `HypaV3Data`, `Summary`, and `DISPLAY_MODE`),
   `HypaV3Modal/types.ts`, the modal, and its child components. Keep the modal's `$derived`/`$effect.pre` patterns.
 
 ## Tests
 
-- `shared/tests/chatMemory.test.ts` checks fallback order. `src/lib/SideBars/ChatMemoryPanel.test.ts` exercises the
-  per-chat controls against loaded and unloaded entries. Metadata and persistence checks span
-  `server/src/tests/{memoryJobs,memoryTasks,assemble,chatSummaries,upstreamExport}.test.ts`,
-  `src/ts/storage/tests/{chatStore,bootCache,settingsViews,chatBindingNewChat}.test.ts`, and
-  `src/ts/plugins/apiV3/hostApiChats.test.ts`. UI checks include `src/ts/process/chatStatus.test.ts` and
-  `src/lib/Others/StructuredMemory/StructuredMemoryPanel.test.ts`.
-- Not tested: the chat memory panel at phone width, two-tab switch synchronization, the three trim answers on a real
-  send, and an exported backup opened in upstream with each character's derived switch.
 - Focused:
-  `pnpm --silent test:agent src/ts/process/memory src/ts/process/memoryTasks.test.ts src/lib/Others/HypaV3*.test.ts src/lib/Setting/Pages/MemorySettings.*.test.ts`
-  for the tab; `pnpm --silent test:agent server/src/tests/{memory*,hypaV3*,embeddings,vectorCache,transformers}.test.ts`
-  for the server.
+  - `pnpm --silent test:agent shared/tests/{chatMemory,supaMemoryOnCount}.test.ts src/lib/SideBars/ChatMemoryPanel.test.ts`
+    for shared resolution and the per-chat controls.
+  - `pnpm --silent test:agent src/ts/process/memory src/ts/process/memoryTasks.test.ts src/lib/Others/HypaV3*.test.ts src/lib/Setting/Pages/MemorySettings.*.test.ts`
+    for the tab.
+  - `pnpm --silent test:agent server/src/tests/{memory*,hypaV3*,embeddings,vectorCache,transformers}.test.ts` for the
+    server.
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/{hypaV3Limits,transformers}.test.ts`
-  ([test-harness](test-harness.md) `Slow-test table`).
+  ([slow-test table](test-harness.md#slow-test-table)).
 - `e2e`: `e2e/perChatSends.spec.ts` (held SupaMemory step), `e2e/lazyChats.spec.ts` (modal cold-switch smoke),
   `e2e/welcomeAndChatSettings.spec.ts` (custom embedding controls).
 - Oracle fixture: `server/src/tests/fixtures/memory/algorithms.json`, never regenerated (its `README.md`).
   `src/ts/process/memory/memoryOracle.test.ts` runs the client against it, `server/src/tests/memoryAlgorithms.test.ts`
   the server ports over a fake host (`hostOf`).
-- `createServerContext` overrides: `generationHypaV3SeparatorLimits` lengthens the separator limits;
-  `memoryTasks: "disabled"` removes the task service.
+- `createServerContext` overrides: `generationHypaV3SeparatorLimits` replaces the separator limits for jobs and tasks.
+  `memoryTasks: "disabled"` removes the runner's task integration and disables manual task requests.
 - `createFakeMemoryTasks` (`server/src/tests/memoryJobs.test.ts`) stands in for the service: hand-offs and leases
   recorded, status and `pendingManual` set by the test.
-- Fences: `src/lib/Others/HypaV3Modal.fence.test.ts`; `src/ts/storage/tests/localLoreDraft.fence.test.ts`, over the real
-  chat module.
-- Rate limiter: `server/src/tests/embeddings.test.ts` covers standalone cancellation, retry scheduling, and fail-fast
-  behavior with fake timers.
-- Not tested: Voyage models in the Playground; modal search and category editing; browser Transformers wrappers;
-  real-browser overlay gating, stop control, sidebar badge, and reconnect fence.
+- Fences: `src/lib/Others/HypaV3Modal.fence.test.ts` and `src/ts/storage/tests/localLoreDraft.fence.test.ts`. Legacy
+  editors use `src/lib/Others/AlertComp.test.ts` and `src/lib/SideBars/CharConfig.popupEditor.test.ts`.
+- Not tested in a real browser: phone-width chat memory controls, two-tab switch sync, the trim questions, local
+  Transformers.js inference, overlay gating, the stop control, the sidebar badge, and the reconnect fence.
+- Not tested in upstream: opening an export with the derived character switches.
 - Not tested end to end: the runner's completion-key check or its `captionImage` and local-generation wiring.
 
 ## Known Hazards
@@ -388,9 +360,9 @@ lookahead starts at stored coverage and does not defer summaries.
 
 - Unconfirmed: `gpt2-large-conversational` is listed in `shared/llm/models.ts`, but its model files were not checked on
   the browser mirror or the server's default Transformers host. If absent, selecting it fails during model loading.
-- Unconfirmed: `HypaProcesser` keeps the original comparator `a.similarity > b.similarity ? -1 : 0` (not a total order);
-  whether a pathological input orders wrongly is not established. A run on 2026-11-14 found none: the comparator matched
-  a stable descending sort on 10,000 generated inputs (Node 24), and three sends retrieved the right top three.
+- Unconfirmed: both `HypaProcesser` copies use a comparator that returns only `-1` or `0`. The 2026-11-14 measurement
+  matched a stable descending sort for 10,000 generated inputs on Node 24, and three sends retrieved the expected top
+  three.
 
 ### Limitations
 
@@ -398,13 +370,12 @@ lookahead starts at stored coverage and does not defer summaries.
   off writer or vector warming work. Its request id keeps the normal
   [replay rules](server-generation.md#generation-admission). Decision: owner, 2026-11-23
   ([archive boundary](../../STRUCTURE.md#data-and-persistence)).
-- A tab loaded before chat memory preferences were introduced keeps showing the character's switch and writes
-  `supaMemory`, now only the default of a chat that never chose; a tab loaded before chat modes reached the tab shows
-  the global algorithm for a chat with a stored mode. A plugin whole-chat write from such a tab can still remove a field
-  its copy never held. Reloading ends these limitations. Decision: owner, 2026-11-12.
-- A mode change converts nothing and asks nothing new: a chat entering Structured Memory with stored summaries shows the
-  existing adopt-or-decline question, and its summaries and records stay for a later change back. Decision: Per-Chat
-  Memory plan, D10.
+- An old tab that supports only owner switches shows and writes the `supaMemory` default. An old tab without chat modes
+  shows the global algorithm for a chat with a stored mode. Either can erase an unknown field via a plugin whole-chat
+  write. Reloading brings the tab onto the chat's settings. Decision: owner, 2026-11-12.
+- A mode change keeps stored summaries and records for a later change back. A chat entering Structured Memory shows the
+  [adopt-or-decline choice](structured-memory/lifecycle.md#the-adoption-choice) when eligible. Decision: Per-Chat Memory
+  plan, D10.
 - Writers inside a job (record now or the gap run when the tab must serve the model, and a send's own HypaV3 summaries)
   check the chat's algorithm only when admitted; a mode change during that job does not stop them. Detached tasks
   recheck at every window and commit ([Background memory task](#background-memory-task)). Decision: Per-Chat Memory
@@ -434,10 +405,9 @@ lookahead starts at stored coverage and does not defer summaries.
   window early; a stored summary reaching into a grown `queryChatCount` tail is taken where the planner would summarize
   again; past lengths use the current rest-of-prompt size, so a lore swing can move summaries. Prepared summaries can so
   replace messages earlier than vanilla Hypa would. Decision: owner, 2026-10-27 (document, do not change).
-- The modal and lore-draft fence knows only this tab's sends and the jobs it follows or sees locked: another tab's modal
-  (no job ownership on the change feed) and a plugin's whole-chat result (`applyChatResult`) still write a whole memory
-  value, and one that lands after the job's write replaces the job's summaries (`meta set` replaces the field).
-  Decision: owner, 2026-11-10 (known-issues review).
+- The HypaV3 modal fences local sends, followed jobs and known locks. A different tab can miss that job fence, and a
+  plugin's whole-chat result (`applyChatResult`) can bypass it. A whole-field edit that lands after the job can replace
+  its summaries. Decision: owner, 2026-11-10 (known-issues review).
 - The job's own write keeps a change saved before it. A memory task's writes fence the modal of every connected tab (its
   `memoryTask` frames), but a plugin's whole-chat result that lands after a task's write still replaces its summaries.
   Decision: owner, 2026-11-10 (known-issues review).
@@ -464,10 +434,7 @@ lookahead starts at stored coverage and does not defer summaries.
   `inflateSync` on the tab's main thread; a large deflated ONNX member can block settings interaction during inflation.
 - In `server/src/prompt/memory/memoryTasks.ts`, `endRunning` can publish a pending task's `queued` status after an abort
   callback already publishes it; status consumers must tolerate duplicate `queued` events for one task id.
-- The vector cache's 256 MiB default bounds vector bytes, not the SQLite file, its index, or WAL. Eviction runs
-  synchronously on the server thread, at most 256 rows per `set` (`trimRowsPerSet`) in the insert's transaction,
-  continuing toward 90% on later inserts; a vector that still cannot fit is skipped. Startup trims an over-bound cache
-  to 90% before serving.
-- On the server, HypaV3's dot products and sorts still run on the main thread, outside the CBS limits. Summary separator
-  matching runs on script workers under deadlines; a task's deadline starts when a worker takes it, so queue wait can
-  extend the chunking step beyond its budget.
+- Vector eviction runs on the server thread. See the `server/src/data/vectorCache.ts` header for the byte and
+  transaction bounds.
+- HypaV3's dot products and sorts run on the server thread outside CBS limits. Summary separators use script workers.
+  The worker deadline starts at dispatch, so queueing can extend the chunking step beyond its budget.

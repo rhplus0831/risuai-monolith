@@ -16,15 +16,11 @@
 
 ## Files
 
-Each entry is the path, its role, and the identifiers to look up; the rules are the doc comments on those identifiers
-and the module headers.
-
 ### Shared shapes
 
 `shared/` is consumed by the client and strict server; its runtime restrictions are in
-[STRUCTURE T2](../../STRUCTURE.md#repository-wide-invariants). The shared modules are the contracts to read with their
-callers. Pure shared runtimes such as lore activation (`shared/lore/activation.ts`) and template rendering
-(`shared/prompt/chatTemplate.ts`) take their application context from their caller.
+[STRUCTURE T2](../../STRUCTURE.md#repository-wide-invariants). For lore activation and template rendering, see the
+[lore](chat-pipeline.md#lore) and [prompt templates](chat-pipeline.md#prompt-and-templates).
 
 - `shared/sections.ts`: `SECTION_FIELDS`, `COLLECTION_FIELDS`, `FORWARDED_ROOT_KEYS`, `DROPPED_FIELDS`.
 - `shared/resources.ts` and `shared/chats.ts`: resource and chat wire types and revision helpers.
@@ -44,7 +40,8 @@ Client entry modules re-export `shared/` modules: `src/ts/storage/database.svelt
 ### Settings records
 
 - `src/ts/storage/selection.svelte.ts`: client selection (`selection`, `loadSelection`, `persistSelection`); character
-  and chat selection are per tab.
+  and chat selection are per tab. `canSelectCharacter` gates the tab's access to
+  [archived groups](characters-modules.md#archived-groups).
 - `src/ts/storage/settingsViews.svelte.ts`: record views and lookup/write helpers (`settings`, `activePreset`,
   `activeModelPreset`, `activePersona`, `profileForSlot`, `PresetScope`, `writeModelRoot`). The open-chat binding and
   fallback rules are in [Chat binding](#chat-binding).
@@ -52,29 +49,28 @@ Client entry modules re-export `shared/` modules: `src/ts/storage/database.svelt
   `downloadPreset`, `applyPresetTemplate`, `copyModelPreset`, `removeModelPreset`).
 - `src/ts/storage/llmSecrets.svelte.ts`: masked state and credential write queue (`setSecret`, `clearSecret`,
   `deleteEntrySecret`, `setMaskedSecrets`, `mirrorFields`).
-- `src/ts/storage/snapshots.svelte.ts`: legacy shape builders and reports. `src/ts/storage/serverAuth.ts`: `authFetch`.
-  `src/ts/storage/exportAsDataset.ts`: `dataset.json` export.
+- `src/ts/storage/snapshots.svelte.ts`: legacy shape builders and `buildSettingsReport`. `src/ts/storage/serverAuth.ts`:
+  `ensureAuth`, `authFetch`, and `getNodeServerProxyAuth`. `src/ts/storage/exportAsDataset.ts`: `dataset.json` export.
 
 ### Mutation modules
 
 In the tab, external contracts (plugins, MCP, imports) write these records through the modules below and the chat
 module. Server RisuAccess uses `server/src/mcp/internal.ts` and shared validation; see
-[server job tools](mcp.md#server-job-tools). A thrown `MutationValidationError` leaves that mutation unchanged
-(`shared/mutationValidation.ts`). Legacy model-root refusals in `writeModelRoot` warn and skip the refused field or
-auxiliary mode while other changes can apply. An object value must be plain (`isPlainObject` in `shared/valueKinds.ts`:
-prototype `Object.prototype` or `null`), so a `Map`, a `Date`, or a class instance is refused.
+[server job tools](mcp.md#server-job-tools). For validation and write ordering, read the mutation modules' headers and
+`isPlainObject` in `shared/valueKinds.ts`. For the warning and partial-application rules of `writeModelRoot`, see
+[Compatibility Model-Root Writes](llm-requests.md#compatibility-model-root-writes).
 
 - `src/ts/storage/characterStore.svelte.ts`: characters (`characterList`, `characterSnapshot`, `selectedCharacter`,
   `addCharacter`, `updateCharacter`, `CHARACTER_FIXED_FIELDS`, `replaceCharacterAt`, `removeCharacter`,
   `removeCharacters`, `selectCharacter`).
 - `src/ts/storage/collectionStore.svelte.ts`: settings and collection writes (`updateSettings`, `addAuthRefresh`,
-  `addCredential`, `deleteCredential`, `copyModelProfile`, `deleteModelProfile`, `incrementStatic`). A deleted
-  credential or profile leaves the bindings naming it, which refuse their requests
-  ([LLM requests](llm-requests.md#invariants)).
-  - `addItemFolder`, `renameItemFolder`, `removeItemFolder`, and `moveItemToFolder` replace the canonical folder
-    collection. Moving an item writes only its folder membership. `removePersona` clears membership in the deletion
-    batch. `removeModule` clears it in the deletion batch for the last row with that id. The bulk setters leave folders
-    alone.
+  `addCredential`, `deleteCredential`, `copyModelProfile`, `deleteModelProfile`, `incrementStatic`). See
+  [LLM request invariants](llm-requests.md#invariants) for dangling credential and profile references.
+  - Folder writes: `addItemFolder`, `renameItemFolder`, `removeItemFolder`, `moveItemToFolder`. For deletion coupling,
+    see [Effective modules](characters-modules.md#effective-modules) and [Personas](characters-modules.md#personas). The
+    bulk setters `setModules` and `setPersonas` leave folder memberships alone.
+  - Plugin installs and arguments: `upsertPlugin` and `setPluginArgument`. The `upsertPlugin` comment defines which host
+    options carry over on replacement. See [plugin state](plugin-sandbox.md#state).
 - `src/ts/storage/pluginStorageStore.svelte.ts`: `pluginCustomStorage` ([plugins](plugin-sandbox.md)).
 
 ### Record wrappers
@@ -85,11 +81,10 @@ contract; use these identifiers to trace installation, writes, and save-loop cou
 - Installation and writes: `initializeRecords`, `applyRaw`, `replaceRecord`, `batchRecordWrites`,
   `setRecordWriteListener`, `setCharacterWriteListener`.
 - Wrapper identity and list operations: `trackedRecord`, `BY_ID_FIELDS`, `moveRecordListItem`, `replaceRecordList`,
-  `DetachedWrapperError`, `DuplicateIdError`, `recordValueIdentity` (a wrapper keeps its identity when a raw replacement
-  puts another object at its path; this token does not).
+  `DetachedWrapperError`, `DuplicateIdError`, `recordValueIdentity`.
 - Save projections and adoption: `characterFieldStamp`, `moduleItemFieldStamp`, `adoptCharacterValue`,
   `adoptModuleValue`, `adoptPluginStorageValue`, `applyRawCharacter`, `patchRawCharacter`.
-- Credential routing: `CredentialRefusedError`; the external mutation boundary is described above.
+- Credential routing: `CredentialRefusedError`.
 
 ## Flows
 
@@ -99,42 +94,38 @@ Kinds (`shared/resources.ts`):
 
 - Singletons, id `main`: `presets` (`botPresets`), `modules`, `plugins`, `pluginStorage` (`pluginCustomStorage`),
   `pluginPermissions` (not in `Database`).
-- Settings singletons, id `main`, created and normalized by the server (`server/src/data/normalize/`): the five sections
-  (`SECTION_FIELDS`) and the collections of `COLLECTION_FIELDS`, served under the same flat names. `translatorPresets`
-  and `hypaV3Presets` hold `{ items, selectedId }` (served as `translatorPresetId`, `hypaV3PresetId`); `togglePresets`
-  is a plain list, default `[]`.
-- `moduleFolders` and `personaFolders` are separate lists of folders, defaulting to `[]`. Each folder lists its member
-  ids in `data`. Conflicts merge [by folder](resource-sync.md#record-merge).
-- `inputHooks` is a whole-list conflict unit. A missing record gets `defaultInputHooks()`, a saved empty list stays
-  empty, and an older tab that does not know the kind leaves it alone.
+- The server creates and normalizes the settings singletons (`server/src/data/normalize/`). `SECTION_FIELDS` and
+  `COLLECTION_FIELDS` map their payloads to the flat view. See `COLLECTION_SELECTION_FIELDS` for the selectable
+  collections and `normalizeTogglePresets` in `server/src/data/normalize/collections.ts` for the plain list.
+- `moduleFolders` and `personaFolders` are separate resources. See `normalizeModuleFolders` and
+  `normalizePersonaFolders` in `server/src/data/normalize/collections.ts` and the
+  [folder merge rules](resource-sync.md#record-merge).
+- A tab that does not know the `inputHooks` kind leaves it alone. It is one conflict unit. See `normalizeInputHooks` in
+  `server/src/data/normalize/collections.ts` for missing versus saved lists.
 - `providers.requestInterceptions` is a single field and conflict unit. `normalizeRequestInterceptions` in
   `shared/llm/interception.ts` defines admission and defaults. Native backups retain the rules. Settings reports and the
   plugin database projection omit them. See [LLM requests](llm-requests.md).
-- `llmSecrets` is write-only and read masked; it also holds the entry map `credentials` (`SECRET_ENTRY_MAPS`), each
-  named API key's `key` by id ([credential binding](llm-requests.md)), and normalization drops older `modelPresets` and
-  `customModels` maps.
-- `ui.blockedRealmCreators`: unique `{ id, name }` entries (`normalizeUi`). `ui.completionWaitMaxSeconds` (a remote
-  host's longest hold of a completion notification for its plugins) is clamped to `COMPLETION_WAIT_MAX_SECONDS`.
+- `llmSecrets` reads are masked. The named credential metadata lives in `credentials`, and each value is stored by id in
+  `llmSecrets.credentials` (`SECRET_ENTRY_MAPS`). See [credential writes](resource-sync.md#credential-writes) and
+  `normalizeLlmSecrets` in `server/src/data/normalize/llmSecrets.ts`.
+- Read `normalizeUi` in `server/src/data/normalize/ui.ts` for `blockedRealmCreators` and `COMPLETION_WAIT_MAX_SECONDS`.
+  See the settings guide for [Chat Trash retention](settings-i18n.md#pages) and [memo display](settings-i18n.md#state).
 - Per record: `characters` (id = `chaId`, without `chats`, `chatPage`, `reloadKeys`), `inlays`
   ([chat pipeline](chat-pipeline.md)).
-- Chats (their own tables, not a kind; [server](server-resources.md)): messages as rows by message id, one revision per
-  chat, one order per character. They travel as `chats` groups of ops and `chatOrders`, read with `?chats=1` or
-  `refs`/`chats`/`chatCollections`.
+- Chats use their own tables and wire ops. See [server chat summaries](server-resources.md#chat-summaries) and
+  [Chat Trash](chat-store.md#chat-trash) for the separate `trashedAt` mark.
 
 ### Browser-local import
 
-`importBrowserLocalData` (`src/ts/storage/browserLocalImport.ts`), awaited by every boot before plugins load, moves the
-data older versions kept only in the browser to the server: LocalForage `inlay`, `plugin`, `plugin_permissions`,
-`iris_dialogues`, and `google-search-credentials`. Its module header holds the per-entry order (the server's copy wins;
-write, read back, then delete only a local entry still holding the imported value, which another tab may have changed).
+`src/ts/bootstrap.ts` starts saving and awaits `importBrowserLocalData` in `src/ts/storage/browserLocalImport.ts` before
+starting the feed and loading plugins. Read the importer's header and entrypoint for legacy stores, verification before
+local deletion, permission revocations, and restore handling.
 
-- A restore meanwhile (412) stops the import; any other failed step leaves its entries for the next boot.
-- Plugin storage and settings wait for their save through `waitForResourceFlush` (30 s each), so a server that keeps
-  refusing saves delays boot by at most that; the background save keeps trying and the next boot verifies.
-- Permission grants merge once per browser (a `localStorage` marker), so a revoked grant stays revoked.
-- An inlay whose server metadata lacks its file is repaired from the browser's bytes only when they are the file the
-  metadata names (`repairInlayMedia`, `src/ts/process/files/inlays.ts`); otherwise the browser copy stays.
-- Deleting `firefox-translations-models` is not awaited: another tab can block it, and a later boot retries.
+- Plugin storage and settings bound each flush wait and verification read separately. On a flush timeout the save
+  continues in the background, and the importer leaves the local entry for the next boot. See `waitForResourceFlush` in
+  `src/ts/storage/resourceFlushWait.ts` and `VERIFICATION_READ_DEADLINE_MS` in the importer.
+- An inlay with metadata but missing media goes through `repairInlayMedia` in `src/ts/process/files/inlays.ts`. The
+  importer still requires a successful `verifyInlay` before deleting the browser copy.
 
 ### Access
 
@@ -143,60 +134,38 @@ write, read back, then delete only a local entry still holding the imported valu
   `chatEdits.ts`.
 - Code that serializes, exports, syncs, or hands data to plugins takes a snapshot builder, `$state.snapshot`, or
   `safeStructuredClone`.
-- A plugin never reaches a named API key: it holds no wrapper, and `applyPluginKey` (`v3.svelte.ts`) stores a key
-  outside `allowedDbKeys`, `credentials` included, as plain `pluginCustomStorage` data, with no credential refusal.
-  `updateSettings` refuses the `llmSecrets` fields itself; `CredentialRefusedError` (`records.svelte.ts`) decides only
-  for writes through the views and [wrappers](#record-wrappers).
+- Named credential values never reach a plugin projection. `applyPluginKey` in `src/ts/plugins/apiV3/v3.svelte.ts`
+  routes a root `credentials` key to plain `pluginCustomStorage` data. `updateSettings` refuses `llmSecrets` fields.
+  Direct view and wrapper writes follow the [credential boundary](#record-wrappers).
+- `exportAsDataset` snapshots character fields before awaiting `readChatsDetached`, which flushes pending saves and
+  refuses a stale read on a relevant discard or save refusal. The export skips archived groups and trashed chats.
+- Requests share the first sign-in check in `serverAuth.ts`. A caller's signal can end its wait independently of sign-in
+  and signing. Read `authCheckStep` for the check's deadlines and `authFetch` for the pre-dispatch fence.
 
 ### Backend
 
-- The block save format (`risuSave.ts`, `database/database.bin`, `dbbackup-*.bin`, `remotes/*`) and remote saving are
-  unused: `save/database` and `save/remotes` stay on disk, never read. That data comes back only through a `.bin`
-  backup, by the [compatibility rule](#invariants).
-- Cold-stored data (browser OPFS `coldstorage_<uuid>.json`, Node `coldstorage/<uuid>`) stays there, never read; cold
-  records in a `.bin` backup are read on [import](backup-sync-hub.md#upstream-library-import) only. Skeleton characters
-  with a stale `coldstorage` field and chats whose only message is a `COLDSTORAGE<uuid>` pointer load as ordinary ones.
-
-### Device caches
-
-The browser keeps both rebuildable caches and original device data. In particular, composer rows and eligible unsaved
-changes live in the [draft journal](draft-recovery.md). Server snapshots and file backups omit them.
-
-- `hypaVector` (LocalForage): embeddings of the browser's `HypaProcesser`, by text and model, for file attachments,
-  graph memory, the embedding playground, and the HypaV3 modal.
-- `tfCache` (Cache API): downloaded Transformers.js model files (`runTransformers`, `runEmbedding`, `runVITS`). ONNX
-  registration in `CharConfig.svelte` saves server assets through `registerOnnxModel` and `saveAssets`; `character.vits`
-  holds the asset map that `runVITS` reads.
-- `LLMTranslateCache` (LocalForage): translations keyed `llm:<hash>:<source>`, hashing the pipeline signature, the
-  languages, and the translator note. The Translation page clears the cache with `clearLLMCache`. Legacy bare-source
-  entries are ignored. See [translation](translation.md).
-- `localStorage`: `risu-selection`, `risu-selected-chats`, the plugin `SafeLocalStorage` (`safe_plugin_*`, documented to
-  plugins as device-specific), and the device link preferences. Remote Host saves its unfinished command identities in
-  `sessionStorage` for recovery after reload ([network jobs](network-jobs.md#remote-send)).
-- `sessionStorage`: `risu-selection`, `risu-generation-client` and `risu-generation-jobs` (a reloaded tab reattaches:
-  `resumeServerJobs`), `risu-generation-client-claim` (a copied session gets a new id).
-- `DPoPDB` (IndexedDB): this browser's non-extractable auth key pair, written and read by `src/ts/storage/serverAuth.ts`
-  through the `src/ts/util.ts` keypair store ([global-api](global-api.md#utilts)) and read by `public/sw.js`.
+- `server/src/routes/storage.ts` serves current storage. The block save decoder at
+  `server/src/data/upstream/risuSave.ts` belongs to [.bin backup import](backup-sync-hub.md#upstream-library-import).
+- Live records treat a leftover `coldstorage` field or a cold-chat marker as ordinary data. Only upstream archive import
+  resolves cold payloads. See `server/src/data/upstream/importCharacters.ts`.
 
 ### Character order repair
 
-`src/ts/storage/characterOrder.ts` uses three repair paths. Local changes run `checkCharOrder`. Boot runs
-`checkCharOrderAtBoot` with a complete inventory, so it can remove unknown ids. Another writer's order reaches
-`watchRemoteRecords` in boot through `onRemoteRecordApplied`, which queues `queueRemoteCharOrderRepair`.
-
-The remote repair reads missing candidates with `readRefs` and appends at the root only when the server confirms a live
-character or the tab has an unsaved create. It preserves unknown entries and their folders. The source comment on
-`queueRemoteCharOrderRepair` defines the restart fence when the order changes during the read.
+`src/ts/storage/characterOrder.ts` documents the local and boot entrypoints `checkCharOrder` and `checkCharOrderAtBoot`.
+A conflict reload or live update calls `onRemoteRecordApplied`. The boot registration `watchRemoteRecords` queues
+`queueRemoteCharOrderRepair` for another writer's order. That function's comment defines `readRefs` admission and the
+restart fence. See [archived groups](characters-modules.md#archived-groups) for eligibility.
 
 ### Selection and deletion
 
-- Deleting the selected prompt preset locally selects the first remaining active one, else the first
-  (`botpreset.svelte`). If another device deletes the selected prompt preset, `resolveTabPreset` selects the first
-  remaining preset in collection order, even if archived. Deleting the selected model preset or persona selects the
-  first remaining (`removeModelPreset`, `PersonaSettings.svelte`, `removePersona`). Deleting another record or
-  reordering keeps the selected id. The last persona is never deleted.
-- A deletion moves only the tab's selection, never a chat's binding: chats bound to the record show it as deleted and
-  are not sent until another one is picked; the confirmation names how many (`chatsBoundTo`).
+- Local deletion of the selected prompt preset prefers an active replacement (`removeListed` in
+  `src/lib/Setting/botpreset.svelte`). After a remote deletion, `resolveTabPreset` takes the first remaining preset,
+  even if archived. Local model preset and persona fallback rules are on `removeModelPreset` and `removePersona`.
+  Reordering keeps the selected id.
+- A deletion leaves chat bindings unchanged. The binding display shows the missing record and sending requires a
+  replacement. Preset and persona deletion confirmations use `chatsBoundTo`.
+- A catalog delete captures `recordValueIdentity` before confirmation and passes it to `removeModule`. The same wrapper
+  can point to a replacement by the time the dialog resolves, so an id or wrapper alone cannot identify the row.
 
 ## State
 
@@ -210,64 +179,70 @@ character or the tab has an unsaved create. It preserves unknown entries and the
 - `pluginCustomStorage` (custom `setDatabase` keys, reserved plugin storage dictionaries): the
   `src/ts/storage/pluginStorageStore.svelte.ts` module header, [plugins State](plugin-sandbox.md#state).
 
+### Device caches
+
+The browser keeps both rebuildable caches and original device data. In particular, composer rows and eligible unsaved
+changes live in the [draft journal](draft-recovery.md). Server snapshots and file backups omit them.
+
+- `hypaVector` (LocalForage): embeddings of the browser's `HypaProcesser`, by text and model, for file attachments,
+  graph memory, the embedding playground, and the HypaV3 modal.
+- `tfCache` (Cache API): downloaded Transformers.js model files (`runTransformers`, `runEmbedding`, `runVITS`). ONNX
+  registration in `CharConfig.svelte` saves server assets through `registerOnnxModel` and `saveAssets`; `character.vits`
+  holds the asset map that `runVITS` reads.
+- `LLMTranslateCache` (LocalForage): translation cache. See [translation state](translation.md#state) and
+  `clearLLMCache` in `src/ts/translator/translator.ts`.
+- `localStorage`: `risu-selection`, `risu-selected-chats`, the plugin `SafeLocalStorage` (`safe_plugin_*`, documented to
+  plugins as device-specific), and the device link preferences. Remote Host saves its unfinished command identities in
+  `sessionStorage` for recovery after reload ([network jobs](network-jobs.md#remote-send)).
+- `sessionStorage`: `risu-selection`, `risu-generation-client` and `risu-generation-jobs` (a reloaded tab reattaches:
+  `resumeServerJobs`), `risu-generation-client-claim` (a copied session gets a new id).
+- `DPoPDB` (IndexedDB): this browser's non-extractable auth key pair, written and read by `src/ts/storage/serverAuth.ts`
+  through the `src/ts/util.ts` keypair store ([global-api](global-api.md#utilts)) and read by `public/sw.js`.
+
 ### Chat fields
 
-- `ChatMeta` is defined in `shared/chats.ts`; fields are stored largely as sent, with defaults at their readers. The
-  translation lists are owned by [translation](translation.md). Non-obvious field rules:
-- `memoryEnabled`, `memoryMode`, `memoryPresetId`, and `memoryProfileId` control the memory switch, algorithm, HypaV3
-  preset, and connection. They and `memoryTrimAck` appear in summaries. New-chat buttons copy the source's effective
-  switch and valid choices independently of `newChatBinding`, leaving out its trim acknowledgement. Checkpoint loads
-  retain the current preferences. Upstream export strips them and derives the owner's switch. See
-  [memory resolution and fallbacks](memory.md#state) and `initialChatMemory` in `src/ts/storage/chatMemory.svelte.ts`.
-- `loreOverrides?` (`shared/lore/overrides.ts`) is not defaulted on write: readers use `?? []`. `normalizeChatMeta`
-  refuses a present value that is not an array of `{ entry: { id: non-empty string, … }, off: boolean }`
-  (`assertLoreOverrides`) and keeps only the first override per `entry.id`, the one the merge applies. The upstream
-  import drops a refused value and keeps the chat. Checkpoints capture it, the transform cache key includes it, the
-  upstream export strips it.
-- `draftHookId?: string` names the chat's Draft hook (`shared/inputHooks.ts`). Nothing validates it against the hook
-  list: a missing, stale, or BTW id reads as no hook (`draftHookOf`), so deleting a hook sweeps no chat. A new chat has
-  none. Checkpoints keep the current value, copies, branches, and imports keep it, the upstream export strips it.
-- `loreBudgetWarnOff?: true` silences the context meter's left-out lore warning ([UI theming](ui-theming.md)) and turns
-  off the screen's lore budget send stop ([chat pipeline](chat-pipeline.md#send)); present only while set, not a summary
-  field. Copies and chat imports keep it, checkpoints keep the current value, the upstream export strips it.
-- OOC exchanges merge by id in `oocLog`. `oocSegment` anchors a segment and `oocToggles` overrides the preset map.
-  `oocPrune` targets `MAX_OOC_EXCHANGES`; `oocLogError` permits `OOC_LOG_CONCURRENCY_SLACK` additional entries after
-  concurrent writes. Chat imports and server writes share the validators. Summaries omit all three fields, checkpoint
-  loads keep their current values, and a branch drops the log and segment. Upstream export strips all three.
-- `Chat.memos` (`shared/database.ts`) is an optional map of memo ids to `ChatMemo` records. It holds the person's own
-  notes outside prompts and summaries. A full copy or branch carries the map. `CHECKPOINT_CHAT_FIELDS`
-  (`shared/chatCheckpoints.ts`) marks it `keep`, and `SETTINGS_COPY_CHAT_FIELDS` marks it `drop`. See
-  [memo writes](chat-store.md#map-merges).
-- `chatMemosError` (`shared/chatMemos.ts`) checks memo ids (1–64 ASCII letters, digits, or hyphens),
-  `MAX_CHAT_MEMO_TEXT` (10,000 UTF-16 code units), and `MAX_CHAT_MEMO_SOURCES` (8 distinct valid message ids), along
-  with the entry shape. The client caps new entries at `MAX_CHAT_MEMOS` (200). The validator accepts larger maps so
-  concurrent additions and imports can keep every entry.
+- `ChatMeta` in `shared/chats.ts` derives from `Chat` in `shared/database.ts`. Read `normalizeChatMeta` in
+  `server/src/data/chats.ts` for write defaults. See [translation state](translation.md#state) for translation fields.
+- Memory preferences and `memoryTrimAck` appear in [chat summaries](chat-store.md#summaries-and-refresh).
+  [Memory state](memory.md#state) covers inheritance and upstream export. Checkpoint loads keep the current values
+  (`CHECKPOINT_CHAT_FIELDS`).
+- Readers default absent `loreOverrides` to an empty list. `normalizeChatMeta` validates with `assertLoreOverrides` and
+  keeps the first override per entry id, matching the merge. Upstream import drops a refused value and keeps the chat.
+  Checkpoints capture the list, the transform cache key includes it, and upstream export strips it.
+- `draftHookId` uses `draftHookOf` in `shared/inputHooks.ts`, so deleting a hook sweeps no chat. A fresh chat has no
+  hook. Copies, branches, and chat imports carry the id, checkpoint loads keep the current id, and upstream export
+  strips it.
+- `Chat.loreBudgetWarnOff` is an optional boolean. The meter and send stop honor `true`, and the UI unsets it to restore
+  warnings. Copies and chat imports carry it, checkpoint loads keep the current value, upstream export strips it, and
+  summaries omit it.
+- For `oocLog` merge and first-answer rules see [Map merges](chat-store.md#map-merges). `shared/ooc.ts` defines the
+  limits and validators shared by imports and server writes. Summaries omit `oocLog`, `oocSegment`, and `oocToggles`.
+  Checkpoint loads keep their current values, a branch drops the log and segment, and upstream export strips all three.
+- `Chat.memos` is an optional map of `ChatMemo` records kept outside summaries. A full copy or branch carries the map.
+  See [memo writes](chat-store.md#map-merges), [checkpoints](chat-store.md#chat-checkpoints), and
+  [chat exports](characters-modules.md#chat-exports).
+- `chatMemosError` in `shared/chatMemos.ts` owns entry validation. The panel and add action cap new cards at
+  `MAX_CHAT_MEMOS`. The shared validator has no map-size cap, so concurrent additions and imports can retain more.
 - `isStreaming`/`activeStreamingDisplayOptimizationMode` remain in the type for old data, never stored; a chat's
   streaming message is its `streamingEntry`.
-- A settings-only copy (the chat row's options) is a new chat without its source's conversation. Every `ChatMeta` field
-  has an entry in `SETTINGS_COPY_CHAT_FIELDS` (`src/ts/storage/chatSettingsCopy.ts`). It copies the note, chat lore and
-  overrides, modules, binding, memory, translation, and toggle choices. It leaves out messages, `scriptstate`, memory
-  data, bookmarks, memos, tool calls, the OOC log, `pinned`, and `memoryTrimAck`. `GLGlobalVariables` keeps only its
-  `toggle_` entries. It is made with `createChat`, so no memory records are inherited.
+- For the chat row's settings-only copy, `SETTINGS_COPY_CHAT_FIELDS` in `src/ts/storage/chatSettingsCopy.ts` classifies
+  every metadata field. `SideChatList.svelte` supplies the owner's opening messages and uses `createChat`, so the copy
+  inherits no memory records.
 
 ### Chat binding
 
-- List fields `bindedPersona`, `promptPresetId`, `modelPresetId`, `bindingReview`, resolved by `resolveChatBinding`
-  (`shared/chatBinding.ts`): strict, no fallback.
-- `chatBinding.svelte.ts`: `chatBinding` for a send; `chatDisplayIds` for a render (per field the bound id when its
-  record exists, else the tab's); `chatBindingPatch` through `setChatMeta`.
-- `pickBinding(field, id, target)` (`chatBindingPick.ts`): the target is required; a `ChatRef` binds that chat, `null`
-  selects for the tab, also with a chat open. Among first-party pickers, only the binding panel's pickers
-  (`ChatBindingPanel.svelte`, the store's `{ chatRef }`) name a chat; the settings, their lists, and Ctrl+1..9 pass
-  `null`.
-- `settingsViews.svelte.ts` serves two families. The active one (`active*`, `current*Record`, `readSettingsRoot`) reads
-  the selected chat's bound record first, else the tab's selection, for every chat-side reader. The edited one
-  (`edited*`, `readEditedRoot`/`writeEditedRoot`, `editedScope()`) resolves the tab's selection only, for the settings
-  screen; its writes have no first-record fallback and are dropped when the selection names no record.
-- The `ui` field `newChatBinding`: `inherit`, the default, copies the selected chat's ids that exist, never
-  `bindingReview` (`initialChatBinding`); `empty` leaves a new chat unbound. A character's first chat starts unbound, a
-  copy or branch keeps its source's binding, and `importChat` keeps only ids that exist and sets `bindingReview`
-  (`importedChatBinding`).
+- `bindedPersona`, `promptPresetId`, `modelPresetId`, and `bindingReview` travel in chat summaries. Use `chatBinding`
+  for sends, `chatDisplayIds` for rendering, and `chatBindingPatch` for writes. The first calls `resolveChatBinding` in
+  `shared/chatBinding.ts`. The others document display fallback and metadata patching.
+- The binding panel's pickers name a chat. Settings, their lists, and Ctrl+1..9 select for the tab. Use the explicit
+  `target` in `pickBinding` (`src/ts/storage/chatBindingPick.ts`), which refuses a stale picker when the chat is in the
+  [Trash](chat-store.md#chat-trash) or gone.
+- Chat-side readers use the active family of `settingsViews.svelte.ts`. The chat store registers the binding source with
+  `setOpenChatBindingSource`, using summary fields while the chat loads. The settings screen uses the edited family over
+  the tab's selection. Its writes have no first-record fallback.
+- Read `initialChatBinding` and `importedChatBinding` in `src/ts/storage/chatBinding.svelte.ts` for fresh and imported
+  chats. A full copy or branch keeps its source's binding. Plugin writes preserve the four fields through
+  `pluginPreservedChatKeys` ([plugin write rules](plugin-data-access.md#gotchas)).
 
 ### Chat toggles
 
@@ -277,12 +252,10 @@ character or the tab has an unsaved create. It preserves unknown entries and the
 - `initialChatToggles` copies the selected loaded chat's map and `togglePresetId` unless `newChatBinding` is `empty`; a
   chat without a loaded source starts without them and reads legacy/default values. Opening a chat or mounting the panel
   writes no defaults.
-- Checkpoint loads split the map by the case-sensitive `toggle_` prefix alone (`isToggleKey`): they keep the current
-  toggle entries and restore every other entry.
-- `togglePresetId?: string`, stored as sent; a deleted preset leaves it dangling. Unset with `setChatMeta`'s `unset`,
-  never null. Neither a summary field nor a merge key, and absent from the transform key's metadata digest, though a
-  saved change moves the chat revision and so the key. `importedChatTogglePreset` removes a non-string or locally
-  missing id; imported toggle values stay as sent.
+- Checkpoint loads use the `GLGlobalVariables` split defined in `shared/chatCheckpoints.ts`.
+- `Chat.togglePresetId` is outside the summary, metadata merge keys, and the transform key's metadata digest. A saved
+  change still moves the chat revision and thus the transform key. See `importedChatTogglePreset` for link validation on
+  import. Imported toggle values stay as sent.
 - `togglePresets.svelte.ts`: chat operations require `findChat(ref)`; overwrite replaces both maps to drop stale keys.
   Apply projects only defined keys (`toggleValuesForChat`), defaults missing or incompatible values, merges only entries
   whose raw values differ, then links; the two unsent writes coalesce. Never replace the whole map.
@@ -290,8 +263,8 @@ character or the tab has an unsaved create. It preserves unknown entries and the
 ### Messages
 
 - `Message` is defined in `shared/database.ts`; `chatId` is its stable per-chat id, assigned by the module.
-- `generationInfo.context` (`ContextReport`) is stored as the server wrote it: it travels in checkpoints, exports,
-  backups, and every generation patch of its message, and a text edit keeps it.
+- `generationInfo.context` (`ContextReport`) travels with the stored message in checkpoints, exports, and backups. A
+  full generation write can set it. A `setText` write, including a text-only generation patch, keeps the stored report.
 - `parseContextReport` defines which stored reports a reader accepts. For report fields and budgeting see the
   [chat pipeline](chat-pipeline.md#context-report) and [Structured Memory](structured-memory/README.md).
 - `candidates`, `selected`, `candidatesRevision`, `scriptstateCheckpoint` (`shared/rerollCandidates.ts`): a reply's
@@ -300,55 +273,53 @@ character or the tab has an unsaved create. It preserves unknown entries and the
 
 ## Coupling
 
-- The chain to the server: [resource sync](resource-sync.md#coupling). Snapshots: `characterCards.ts`. Contracts:
-  `plugins/apiV3/v3.svelte.ts`, `process/mcp/*`, the import functions.
+- [Resource sync](resource-sync.md#coupling) owns save and mirror application.
+  [Plugin data access](plugin-data-access.md) owns plugin projections and writes. [MCP](mcp.md#state) owns refresh
+  tokens and tool call records.
+- For detached character and chat exports see `src/ts/characterCards.ts` and
+  [chat exports](characters-modules.md#chat-exports).
 
 ## Invariants
 
-- The boot installs the records as the server sent them (`installBootRecords`), with no client normalization or
-  legacy-field cleanup: a leftover `pluginCustomStorage._coldplugin` key is kept as data. Initialize nested parents
-  before assigning children (`??=`).
-- Every `Database` field belongs to exactly one resource (`shared/sections.ts`: a section, a settings collection, or
-  another kind), is forwarded (`FORWARDED_ROOT_KEYS`: served from the selected preset or persona, or this client's
-  selection), or is dropped (`DROPPED_FIELDS`). The boot, the records, the views, the projections, and `applyToMirror`
-  iterate those lists, so a new field needs only its place there and its `SectionSpec` entry.
-- A new kind also needs `server/src/data/kinds.ts` and its `RESOURCE_KIND` and `BOOT_CACHE_ELIGIBILITY` entries. A
-  settings collection then needs only `COLLECTION_KIND`, `COLLECTION_FIELDS`, and a `recordMerge.ts` policy: the boot
-  and `resourceSync.svelte.ts` iterate those maps. Any other kind needs its own branches there.
+- `installBootRecords` installs server-normalized settings without client defaults or legacy-key cleanup. A leftover
+  `pluginCustomStorage._coldplugin` key is kept as data. Initialize nested parents before assigning children (`??=`).
+- Each `Database` field has one owner in the partition in `shared/sections.ts`: stored, forwarded, or dropped. Boot,
+  record views, projections, and `applyToMirror` use the maps. Use the [setting recipe](#recipes) to update a field and
+  its owning normalizer together.
+- Register a new kind in `server/src/data/kinds.ts` and `shared/resources.ts` (`RESOURCE_KIND`,
+  `BOOT_CACHE_ELIGIBILITY`). A singleton settings collection uses `COLLECTION_KIND`, `COLLECTION_FIELDS`, and a policy
+  in `src/ts/storage/recordMerge.ts`. Add a `COLLECTION_SELECTION_FIELDS` entry if it carries a selected id. Kinds
+  outside these generic settings maps need explicit boot and sync handling.
 - A section or settings collection's projection must equal the server's normalized text for an unchanged record
   (`normalize(project(assemble(normalized))) === normalized`); otherwise every boot writes it. So the client applies no
   default to those fields, and boot code must not rewrite them.
-- Character defaults live in `normalizeCharacter` (`shared/characters.ts`). The server applies it on every write and in
-  its normalization pass; the client when a character enters (`prepareNewCharacter`, with the creation steps), to a
-  whole replacement (`replaceCharacterFields`), and raw before a save whose projection lacks a default
-  (`canonicalCharacter`, no mark), so the text sent is the server's normalized text.
+- The tab and server share `normalizeCharacter` in `shared/characters.ts`. The tab uses it at admission
+  (`prepareNewCharacter`), whole replacement (`replaceCharacterFields`), and save projection (`canonicalCharacter`). The
+  server uses it on writes and in its normalization pass. Changes to fields read by value must also update
+  `CHARACTER_SHAPE_FIELDS` for the save projection.
 - No default is applied at boot or on selection. Neither selection nor an ordinary send writes `lastInteraction` or
   moves the character revision. The trim question's memory answer writes only the chat.
-- Every write of a character's own fields is saved, whichever character is selected. Membership changes only through
-  `addCharacter`, `addPreparedCharacters` (a batch: one id set, one membership change, one order repair),
-  `replaceCharacterAt`, `removeCharacter`, and `removeCharacters`: a `push`, `splice`, or index assignment through
-  `characterList()` throws, and a `chaId` never changes.
-- The settings and character records transport their own writes: a write through a view or wrapper, from the UI or a
-  `bind:`, is saved without any watcher, and a bulk writer runs in one `batchRecordWrites` scope. External contracts go
-  through a mutation module or the chat module.
-- Keep the logical asset keys (`assets/<name>`): they are on-disk names.
-- A preset field goes in `botPreset` and `PRESET_DEFAULTS`, which `normalizePreset` and the `shared/sections.ts`
-  partition follow. Without a default, or with a `null` one, it also needs its kind in `kindsWithoutDefault`, or
-  `shared/presets.ts` throws on load. A `null` readers handle goes in `PRESET_NULLABLE_FIELDS` (`normalizePreset`
-  replaces any other).
+- Every write of a character's own fields is saved, whichever character is selected. Change membership through
+  `characterStore.svelte.ts`, including `addPreparedCharacters` for a batch. A `chaId` never changes.
+- Settings and character writes through views and wrappers queue their own saves. Read the
+  [wrapper contract](#record-wrappers) for `batchRecordWrites` and the distinction between local writes and
+  installation.
+- Preserve [logical asset keys](assets.md#invariants).
+- Add a prompt preset field to `botPreset` and `PRESET_DEFAULTS`. The shared partition and `normalizePreset` follow the
+  defaults table. Read `kindsWithoutDefault` and `PRESET_NULLABLE_FIELDS` in `shared/presets.ts` for optional and
+  nullable values.
 - Every preset of each kind and every persona carries an `id`, assigned synchronously at creation (`normalizePreset`,
   `newPersonaId`, `createTranslatorPreset`, `createHypaV3Preset`, `createTogglePreset`). Copies and imports get fresh
   ids; the `.risup`, `.risutl`, and HypaV3 JSON exports carry none.
 - Keep credentials out of preset/profile records and exports. Provider default credentials and named key values live in
   `llmSecrets`, while profiles refer to a named key by id. The server normalizers remove legacy credential fields.
   `downloadPreset` exports the preset's field lists. See [credential binding](llm-requests.md).
-- `exportAsDataset` does no redaction. `buildSettingsReport` in `src/ts/storage/snapshots.svelte.ts` omits both secret
-  sections, private and bulky fields in `REPORT_REMOVED_KEYS`, and credential-like root names. Review that list when a
-  new setting holds free text or identifies a person or service.
+- `exportAsDataset` does no redaction. When a new setting holds free text or identifies a person or service, review
+  `buildSettingsReport` and `REPORT_REMOVED_KEYS` in `src/ts/storage/snapshots.svelte.ts`.
 - Compatibility rule: data in an upstream RisuAI format is owed a one-way migration into the current store: an upstream
   `.bin` backup (`database.risudat`, its cold-storage records and assets) and an older metatron backup holding
   `database.risudat`. That file is upstream's legacy MessagePack save or the block save; both import, and a live block
-  save whose data lies outside the file is refused ([server](server-resources.md) `risuSave.ts`).
+  save whose data lies outside the file is refused (`server/src/data/upstream/risuSave.ts`).
 - Formats metatron created during its own implementation phases are owed none: the version-1 and version-2 resource
   stores, fields and records marked "alpha, no migration", the removed browser stores. Those are refused or ignored,
   with a message where the user sees one, and changing them needs no converter.
@@ -363,34 +334,39 @@ character or the tab has an unsaved create. It preserves unknown entries and the
   4. Verify: a fresh server shows the default, the value survives a reload, and an idle reload writes nothing.
 - Add a collection with its own resource: see [Invariants](#invariants). Verify a save, a reload, a two-tab conflict,
   and a backup round trip.
-- Move more browser-local user data to the server: add a step to `importBrowserLocalData` that writes, reads back, and
-  only then deletes the local entry.
-- Change the asset backend: `assetClient.ts` (and the auth in `serverAuth.ts`). Asset keys are logical: the server maps
-  `assets/<name>` to `save/assets/<encoded name>` and accepts no other namespace ([server](self-host-server.md)).
+- Add chat metadata: start with `Chat` and `ChatMeta`. Classify the field in `CHECKPOINT_CHAT_FIELDS` and
+  `SETTINGS_COPY_CHAT_FIELDS`. Check server summary projection, plugin writes, and
+  [upstream interchange](backup-sync-hub.md#recipes).
+- Move more browser-local user data to the server: add a step to `importBrowserLocalData` and follow the
+  [verification order](#browser-local-import).
+- Change the asset backend: see the [asset client](assets.md#asset-client) and
+  [server file layout](self-host-server.md#user-files).
 
 ## Tests
 
 - Focused: `pnpm --silent test:agent records settingsViews presetViews characterStore collectionStore bootSnapshot`.
-- Chat bindings and toggles: `pnpm --silent test:agent chatBinding chatToggles togglePresets togglePresetValues`; these
-  check binding resolution and writes, toggle inheritance, and preset application through chat metadata operations.
+- Chat bindings and toggles: `pnpm --silent test:agent chatBinding chatToggles togglePresets togglePresetValues`.
+- Browser-local import, sign-in, and copied chat settings:
+  `pnpm --silent test:agent browserLocalImport serverAuth chatSettingsCopy`.
 - `src/ts/storage/tests/mutationStoresHarness.ts` boots mutation tests through `installBootRecords` against
-  [`StoreBackedServer`](resource-sync.md#tests), with two of each preset kind, a plugin, and a two-chat character.
-- `src/ts/storage/tests/installFlatDatabase.ts` and its `installFlatDatabaseWithChats` helper move root preset fields
-  into a preset, reconcile selection, and optionally assemble legacy chats.
-- `src/ts/storage/tests/reactiveProbe.svelte.ts` checks tracked reads and untracked writes with runes but no component;
-  `derivedProbe.svelte.ts` runs a callback as a `$derived` body.
-- `src/ts/storage/tests/bootSnapshot.test.ts` pins server-normalized defaults; intentional default changes update the
-  normalizer (or `PRESET_DEFAULTS`) and `fixtures/boot/boot-snapshot.json` together, including omitted `llmSecrets`
-  fields held as `""` ([fixture rule](../../src/ts/storage/tests/fixtures/boot/README.md)).
+  [`StoreBackedServer`](resource-sync.md#tests).
+- `src/ts/storage/tests/installFlatDatabase.ts` installs flat fixtures into the records. `installFlatDatabaseWithChats`
+  also assembles legacy chats.
+- `src/ts/storage/tests/reactiveProbe.svelte.ts` checks tracked reads and untracked writes with runes.
+- `src/ts/storage/tests/derivedProbe.svelte.ts` runs a callback as a `$derived` body.
+- `src/ts/storage/tests/bootSnapshot.test.ts` pins server-normalized defaults. For an intentional change, update the
+  normalizer or `PRESET_DEFAULTS` together with the [boot fixture](../../src/ts/storage/tests/fixtures/boot/README.md).
 - `src/ts/storage/tests/presetIds.test.ts` checks preset interchange against a pre-normalization reader.
   `src/ts/storage/tests/settingsViews.test.ts` checks projections against the shared partition.
-- `slow`: two real-time comparisons in `src/ts/storage/tests/projectionBindings.test.ts`. `e2e`:
-  `e2e/0-idleReload.spec.ts`, `settingsPages`, `recordsCharacters`, `presetSelection`, `personaBinding`, `chatBinding`.
+- `slow`: two timed comparisons in `src/ts/storage/tests/projectionBindings.test.ts`.
+- `e2e`: `e2e/0-idleReload.spec.ts`, `e2e/settingsPages.spec.ts`, `e2e/recordsCharacters.spec.ts`,
+  `e2e/presetSelection.spec.ts`, `e2e/personaBinding.spec.ts`, and `e2e/chatBinding.spec.ts`.
 - For order repair across boots and delayed reads, run
   `pnpm --silent test:agent bootstrap.journalRecovery characterOrderRepair`. For report redaction, run
   `pnpm --silent test:agent snapshots`.
-- Not tested: the records' cost beyond a loose bound: the benchmark asserts nested-write ratios under 10× and nothing
-  about the lorebook drag or preset reorder; `measureRecords.mjs` and `measureCharacters.mjs` are manual.
+- Not tested: a timing bound for a lorebook drag or preset reorder in the automated suite. The slow prototype comparison
+  times both. Real UI measurements use `util/playwright/measureRecords.mjs` and `util/playwright/measureCharacters.mjs`
+  manually.
 
 ## Known Hazards
 
@@ -401,18 +377,16 @@ character or the tab has an unsaved create. It preserves unknown entries and the
 - The section normalizers apply fresh-boot defaults with no cross-section migration: a root `formatversion` is dropped,
   and `providers.loreBookToken` takes its default (8000), not a value derived from older data. Decision: owed no
   migration ([compatibility rule](#invariants)).
-- The mutation modules check kind and shape but do not normalize, so a non-canonical value stays in the mirror after the
-  server normalized its copy, until a reload or a later server copy. Decision: an accepted limit
-  (`collectionStore.svelte.ts` header).
+- A value that passes the tab's checks can still be normalized on the server. The tab then holds its own value until a
+  reload or later server copy. Decision: an accepted limit (`collectionStore.svelte.ts` header).
 - Two tabs counting at once in `incrementStatic` take the ordinary conflict path,
   [merged](resource-sync.md#record-merge) as a best-effort count. Decision: a whole-record write, not an atomic counter
   (`incrementStatic`).
-- An id no repair has observed (a remote character deleted here before any walk, or an id put back after it was
-  forgotten) stays in the order, hidden, until the next boot. Decision: unknown ids keep their place, since another
-  tab's order can arrive before its characters (`checkCharOrder`).
-- The remote repair appends at the root: a folder this tab chose for its new character is lost with the discarded order
-  write. A failed read ends the repair (logged) unless another order was announced meanwhile; the next remote order or
-  `checkCharOrder` repairs again. Decision: the repair only adds (`queueRemoteCharOrderRepair`).
+- A dangling id that no repair remembers stays hidden in the order until the next boot. Decision: unknown ids keep their
+  place, since another tab's order can arrive before its characters (`checkCharOrder`).
+- A folder this tab chose for its new character is lost with a discarded order write. The remote repair appends at the
+  root. For failed reads and retries, see the entrypoint's comment. Decision: the repair only adds
+  (`queueRemoteCharOrderRepair`).
 - A character another client trashes or deletes between the remote repair's read and its order write, with no order
   change, can be appended at the root as a hidden id. The sidebar and pins skip it; the next local add, remove, restore
   or reorder (`checkCharOrder`) or the next boot repair removes it. Decision: owner, 2026-11-22: kept, since a cleanup
@@ -422,17 +396,14 @@ character or the tab has an unsaved create. It preserves unknown entries and the
 
 ### Gotchas
 
-- `setCharacterOrder` refuses a folder without a `data` list, while `checkCharOrder` reads one as empty. The repairs
-  remove empty folders before filtering members, so a folder their filtering empties survives one call and goes on the
-  next.
-- A server job's MCP login writes the `authRefreshes` collection (`refreshChanges` in `server/src/mcp/registry.ts`)
-  without a `resource` event, so live updates carry it; a tab that saved its own list meanwhile conflicts, reloads the
-  server's list, and loses its own addition, so the server that addition named asks for a login again
-  (`addAuthRefresh`).
+- `setCharacterOrder` refuses a folder without a `data` list. `checkCharOrder` documents how repair handles a missing
+  list or a folder emptied by filtering.
+- A server job's MCP login writes `authRefreshes` through `refreshChanges` in `server/src/mcp/registry.ts`. The feed
+  announces the revision for a read. Job hydration omits this kind. A concurrent tab save of the list can lose its
+  addition on conflict and require another login. See [MCP limitations](mcp.md#limitations).
 - The sidebar hides a held deletion or trash at once, resolving only own ids; its drag targets use persisted order
   positions, hidden slots included.
-- Records have no resolve cache (one halved the cost, but its invalidation rule was never proven). Their cost shows in
-  list re-renders reading every row through its wrapper, so a bulk writer changes a list in one write
-  ([measurements](../reports/measurements/client/projection-bindings-2026-10-04.md)).
+- Reads resolve through the wrappers on each access. In large lists a bulk writer changes the list in one write to limit
+  re-renders ([measurements](../reports/measurements/client/projection-bindings-2026-10-04.md)).
 - With large plugin data a warm boot's answer is mostly `plugins` and `pluginStorage`, which stay out of the boot cache
   ([measurements](../reports/measurements/client/boot-measurements-2026-10-29.md)).

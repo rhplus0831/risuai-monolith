@@ -6,12 +6,6 @@
   expects, the seal a tab's read carries, how the tab's mirror holds the value for plugins, the routes a plugin read
   refreshes it through, the upstream export's unsealed copy, and the reset that hands an adopted chat's field back to
   the records.
-- Paths: the projection and seal rules of `shared/structuredMemory.ts`, `projectChatMemory` in
-  `server/src/data/memoryStore.ts`, `sealedMemoryProjection` and the projection reads of
-  `server/src/data/resourceStore.ts`, the `revisions`, `projection`, and `reset-summaries` routes of
-  `server/src/routes/structuredMemory.ts`, `keepsHeldHypaV3Data` and `installChatProjection` in
-  `src/ts/storage/chatStore.svelte.ts`, `refreshChatProjections` in `src/ts/plugins/apiV3/v3.svelte.ts`, and
-  `projectUpstreamMemory` in `server/src/data/upstream/exportDatabase.ts`.
 - Not here:
   - The records, their tables and store, and the other routes → [records](records.md).
   - What the field holds under HypaV3, and its write rules → [memory](../memory.md), `shared/memory.ts`.
@@ -50,52 +44,47 @@
 ### The HypaV3 projection
 
 Records become `hypaV3Data` through `projectChatMemory` and `projectHypaV3Data`. A tab's `/api/resources` whole read
-seals and overlays it through `overlayMemoryProjection`, charging the chats' `memory_events` bytes in a budgeted read.
-The mirror holds it for plugins. Writes built from the mirror leave it out; the server strips one a stale tab or
-recovered resend carries, so no stored chat holds one. A tab can hold one after its chat leaves Structured Memory. A
-chat file export recognizes the projection by its seal and drops it; an unsealed one would be exported as real
-summaries. Plugin reads refresh through the revision and projection routes.
+seals and overlays the value for the mirror. A plugin read can refresh that held value.
+[Chat-file export](lifecycle.md#chat-files) uses the seal to strip the projection, and
+[upstream export](#the-upstream-export) makes an unsealed copy.
 
-The upstream export writes it unsealed (`memory-projected`) for each chat whose own algorithm, resolved from its stored
-metadata before the memory fields are stripped, is Structured Memory; a failed memory walk or event projection leaves
-chats as stored (`memory-unreadable`) and never stops the export. `pinned` or a grade at least `importantEventGrade`
-becomes `isImportant`. An event that cites the greeting gets a `null` memo first in its `chatMemos`, which HypaV3 reads
-as the greeting entry's, and sorts before every message position. See `projectHypaV3Data` for metric rules and
-`projectChatMemory` for reconciliation and order.
+Use `projectChatMemory` for reconciliation and order and `projectHypaV3Data` for summary, importance and metric rules.
+`orderMemoryEvents` sorts a greeting citation ahead of message positions. HypaV3 decodes its leading `null` memo as a
+greeting citation. Projection skips non-object members of a stored event's source list. Native snapshot validation
+admits them through `checkMemoryRow`, so projection cannot rely on the strict chat-file restore shape.
 
 ### A tab's read
 
-`server/src/routes/resources.ts` opts its GET and POST whole reads into `memoryProjection`; `overlayMemoryProjection`
-projects only a chat whose algorithm is Structured Memory (`chatMemoryAlgorithm`: its stored mode, else the global
-selection, read once per read operation), and a budgeted read charges `memory_events` bytes for those chats alone.
-`readProjection`, `readProjectionRevisions` (per ref), and the rebuild lock decide per chat the same way.
-`sealedMemoryProjection` projects chats with events and no stored summaries; real summaries retain HypaV3 ownership. A
-failed overlay returns the stored chat and warns once. The non-cryptographic seal identifies an unchanged projection and
-authorizes nothing. Other reads take stored data ([Invariants](#invariants)).
+`server/src/routes/resources.ts` opts its GET and POST whole reads into `memoryProjection`. A budgeted read charges
+stored `memory_events` bytes by the chat's algorithm, including when the chat has real summaries. Whole reads, the
+revision and projection routes, and the rebuild lock resolve each chat's mode with the global Legacy fallback. See
+`sealedMemoryProjection` for eligibility and `overlayMemoryProjection` for the stored-chat fallback on failure.
 
 ### The tab's mirror
 
-`keepsHeldHypaV3Data` drops only the refused field, so the rest of the write applies; a plugin's chat write reaches it
-through `setChatToIndex`, `applyChatResult`, and `settleHypaV3Data`. Like the server it judges by the mode the write
-leaves, with ownership from the held value: `setChatMeta` by the op it emits (an equal-valued mode set drops out, so an
-unset beside it wins), a plugin diff by the delta applied to the current chat (the result's mode only where it differs
-from the baseline's), and a whole replacement or create by the incoming chat's mode. A recovery draft's Apply passes
-`setChatMeta` a recovery source: no plugin notice, and the refused value is filed as a draft
-([Apply](../draft-recovery.md#apply)). `sendChat` omits projections from mirror-built writes and journal snapshots.
-`server/src/data/chatStore.ts`'s `withoutProjection` strips sealed values a stale tab or recovered resend carries, in
-`prepareWholeChat` and `prepareOp`, and `refusesHypaV3Data` drops an unsealed one at apply time from a chat the
-projection answers for, except under a checkpoint load (`restoredFields`). It judges the algorithm by the mode the write
-leaves (a `meta` op's own set or unset of `memoryMode`, a replacement's incoming mode; malformed reads as Legacy) and
-summary ownership by the value stored before the write; [Chat recovery](../draft-recovery.md#chat-recovery) drafts a
-replayed one. A job's copy and a patch's `meta` leave a held projection in place unless they bring summaries
-(`keepsProjection`). A whole read (`applyRemoteChat`, `installRead`) takes the field as answered; without it, the held
-projection goes. `installChatProjection` is the field's one change outside a write.
+`keepsHeldHypaV3Data` drops the refused field and the rest of the tab's write applies. Its comment defines seal, notice
+and ownership behavior. Its plugin path includes `setChatToIndex`, `applyChatResult`, and `settleHypaV3Data`. On both
+client and server the resulting algorithm comes from the operation that applies, while summary ownership comes from the
+held or stored value before the write. In `setChatMeta` an equal mode set can drop out and leave an unset. In
+`applyChatResult` an unchanged plugin baseline mode leaves the current mode in place.
+
+`sendChat` omits seals from mirror-built writes and journal snapshots. The server's `withoutProjection` also strips them
+from stale writes and exact recovered resends through `prepareWholeChat` and `prepareOp`. For unsealed writes see
+`refusesHypaV3Data` and [Invariants](#invariants). [Chat recovery](../draft-recovery.md#chat-recovery) drafts eligible
+replayed values; [Apply](../draft-recovery.md#apply) passes the recovery source to `setChatMeta` and preserves refused
+unsealed intent without a plugin notice.
+
+`keepsProjection` defines how a stored job copy or feed patch can retain a held projection while a whole read replaces
+the field as answered.
 
 ### A plugin's read
 
 Full chat reads through `getChar`, `getCharacter`, `getCharacterFromIndex`, `getChatFromIndex`, paged `getChats`, and
 `getDatabase` with `characters` refresh the chats they return. Loaded targets go through `refreshChatProjections`.
-Summary-only reads use list metadata. Writes and reads excluding characters skip the refresh.
+Summary-only reads use list metadata. Writes and reads excluding characters skip the refresh. Plugin reads exclude
+[archived groups](../characters-modules.md#archived-groups). Under the refresh caps, `chatsOfRead` prioritizes the hook
+or chat instance's target when present and otherwise the selected chat. See
+[chat instances](../plugin-chat-instances.md#what-a-chat-instance-sees) for fixed targets.
 
 1. `refreshChatProjections` calls the tab client's `readStructuredMemoryRevisions`, then the revisions route calls
    `store.memory.readProjectionRevisions`. One request checks due chats within `MEMORY_REVISION_CHATS_MAX`, without
@@ -106,95 +95,87 @@ Summary-only reads use list metadata. Writes and reads excluding characters skip
 3. The tab passes answers and the captured `chatProjectionState` to `installChatProjection`. Its comment defines the
    fence, token ordering, and null-answer handling.
 
-Each ref is classed by its own chat's algorithm: a read may mix chats of both kinds, and a held projection of a chat
-that is not Structured goes with no request. `detachedPluginChat` drops a sealed value from a detached body by that
-body's mode.
-
 `refreshChatProjections` defines eligibility, joined checks and the recheck window; `rotatingWindow` shares turns across
-caps. `MEMORY_REFRESH_DEADLINE_MS` bounds it (`readWithDeadline`) because a hook's read holds a send. Failure, refusal,
-or deadline returns the held value. For unloaded chats, `cachedDetachedChatsForRead` keeps the projection apart from the
-body. Each reuse of a Structured Memory chat without real stored summaries checks revisions, with no recheck window; a
-failed check reads the chat whole. Other cached bodies need no projection read. A cached body, an in-flight claim, and a
-returned read each carry their chat's classification, and `withDetachedDatabaseChats` fences assembly on the Legacy
-fallback captured at its flush: a chat whose classification moved drops and rereads only its own copy, a body whose mode
-disagrees with its list entry is loaded for that ref alone, and a change of the global fallback drops every copy and
-retries once.
+caps. `MEMORY_REFRESH_DEADLINE_MS` bounds it (`readWithDeadline`) because a hook's read holds a send. Loaded chats keep
+the held value on failure, refusal or deadline. Another algorithm drops a held seal locally before any request.
+
+For unloaded chats, `cachedDetachedChatsForRead` keeps the projection apart from the body. Its comment describes
+per-reuse revision checks and falling back to whole reads. `withDetachedDatabaseChats` defines the assembly fence
+against mode changes and the Legacy fallback captured at flush. `detachedPluginChat` applies the detached body's mode
+before returning any sealed value.
 
 ### The upstream export
 
 `readSnapshotFile` in `server/src/data/resourceStore.ts` walks the memory tables and keeps event rows for
-`projectUpstreamMemory` in `server/src/data/upstream/exportDatabase.ts`; a failed walk sets `memoryEvents` to null. Each
-chat's stored mode selects the algorithm, with the snapshot's settings supplying the Legacy fallback. A chat with stored
-summaries keeps them. The export writes the value unsealed so an upstream restore and a re-import here take it as plain
-HypaV3 data.
+`projectUpstreamMemory` in `server/src/data/upstream/exportDatabase.ts`. Export resolves the algorithm from the chat's
+stored mode before stripping metadata and uses snapshot settings for the Legacy fallback. Conversion uses intact stored
+messages so source hashes and the last manifest can still be read. Chats with stored summaries bypass projection and its
+failure report. For a Structured Memory chat without stored summaries, a failed memory walk or projection leaves the
+stored field in place and reports `memory-unreadable`. A successful projection is unsealed (`memory-projected`) for
+upstream restore and re-import as plain HypaV3 data.
 
 ### The reset
 
 An adopted chat's stored summaries stay through adoption and [a rebuild](rebuild.md#what-a-rebuild-keeps); this separate
-step hands the field to the projection. The reset route rechecks `resettable`'s eligibility and the fence in one step;
-contents uses the same eligibility rule. `POST .../reset-summaries` writes a `meta` `unset` through `applyChanges`, so
-the feed publishes it to other tabs.
+step hands the field to the projection. Contents and `POST .../reset-summaries` share `resettable`. The route checks the
+fence, including the chat's trash mark, and eligibility in the synchronous write step. Its `meta` `unset` goes through
+`applyChanges` so the feed publishes it to other tabs.
 
-The tab calls `resetStructuredMemorySummaries` and writes nothing back: echoing `unset` would move the revision and
-could delete a newer value because `meta` applies on a stale revision. `markChatStale` and `refreshStaleChat` bring a
-whole read with the projection: `hypaV3Owned` becomes false, and the next plugin read past `MEMORY_RECHECK_WINDOW_MS`
-refreshes from records. Local work delays the whole read without losing the mark. Any `ok` answer reads, since a repeat
-of a committed reset whose answer was lost says `reset: false`.
+The tab calls `resetStructuredMemorySummaries` and marks the chat stale through `readResetChat` in
+`StructuredMemoryPanel.svelte`. Its comment defines readback on every `ok` answer and when a read waits for local work.
+A whole read that sees the summaries cleared removes the HypaV3 ownership block on plugin refresh. Echoing the `unset`
+would move the revision and could delete a newer value because a `meta` op can apply on a stale revision.
 
 ## State
 
-- A tab holds a projection only in its mirror, sealed, with the memory revision it was read at inside the digest. The
-  stored `hypaV3Data` never holds one: the server projects on each `/api/resources` read from
-  [the records](records.md#state).
-- `hypaV3Owned` is the tab's reading of the field: stored summaries mean HypaV3 owns it; an empty or a sealed value
-  means the records do.
+- The [records](records.md#state) are authoritative for the projection. A sealed projection is derived for a whole or
+  dedicated read and can live in the tab's mirror or detached plugin cache. `sealHypaV3Data` binds the memory revision
+  inside the digest.
+- `hypaV3Owned` describes the held field. A nonempty, unsealed summaries array owns it for HypaV3.
 
 ## Coupling
 
-- The projection's return type and metric names come from `shared/memory.ts`. `HypaV3Modal.svelte` and
-  `remapHypaV3Metrics` read each metric array independently, so an index may sit in two arrays.
-- `readSnapshotFile` of [server resources](../server-backups.md#validation) walks the memory tables for the upstream
-  export's projection, and alone among the walk's readers it does not stop on a problem in them (`memoryFailed`).
-- The field's writes go through [the chat store](../chat-store.md), where `keepsHeldHypaV3Data` lives; the plugin reads
-  that wait on the refresh are [plugins](../plugin-sandbox.md)'s.
+- The projection returns the `SerializableHypaV3Data` shape in `shared/memory.ts`. `remapHypaV3Metrics` handles each
+  metric array independently, so one summary index can appear in more than one array.
+- [Snapshot validation](../server-backups.md#validation) shares the walk with upstream export. The upstream
+  `readSnapshotFile` can tolerate a memory-walk failure, while native restore refuses it.
+- The field's writes go through [the chat store](../chat-store.md). See
+  [plugin data access](../plugin-data-access.md#invariants) for the read and setter boundaries.
 
 ## Invariants
 
-- The stored `hypaV3Data` never holds a projection: the seal exists only in a tab's read and its mirror.
-- `MemoryManifest.items` holds included items only; excluded candidates never reach the projection.
 - Whole-chat reads overlay projections only through `/api/resources`. `readChatSource`, a plain `readRefs`, a job's
   scope, a memory task, the HypaV3 baseline, `chatBaseline`, and a checkpoint's capture read stored data.
-- A write never takes a sealed value, and a sealed value authorizes nothing. `installChatProjection` is the one change
-  of the held field outside a write, and only for a chat as it found it before its first await.
-- The server refuses unsealed writes to a Structured Memory chat with events and no stored summaries, except during a
-  checkpoint load. An existing chat with no event rows can still receive summaries on the server. The tab guard has no
-  event count: an existing held Structured Memory chat with no real summaries retains its held field.
+- A chat write strips sealed values. A seal identifies the projection and authorizes nothing. Plugin refresh installs
+  only through `installChatProjection`, fenced on pre-await state and without queuing a write.
+- The server refuses an unsealed `hypaV3Data` set on a Structured Memory chat with events and no stored summaries,
+  except during a checkpoint load. An existing chat with no event rows can still receive summaries on the server. The
+  tab guard has no event count: an existing held Structured Memory chat with no real summaries retains its held field.
 - Metric indices are positions in the projected `summaries`, never in `events`.
 
 ## Recipes
 
 - A new write path of a chat's `hypaV3Data` goes through `keepsHeldHypaV3Data`, so a held projection survives it and a
-  sealed value from outside is refused. A new server reader of a chat stays on stored data unless it answers a tab's
-  whole read.
-- A new field in the projected value is inside the digest already: `sealHypaV3Data` hashes the whole value with sorted
-  keys. Check that `projectUpstreamMemory` writes it unsealed and that `HypaV3Modal` still reads the stored shape.
+  sealed value from outside is refused. Follow [Invariants](#invariants) for server readers.
+- When changing a projected field, check `sealHypaV3Data`, `projectUpstreamMemory`'s unsealed output and the
+  `HypaV3Modal` reader.
 
 ## Tests
 
 - `shared/structuredMemory.test.ts` drives `projectHypaV3Data` and the seal with plain records; it needs no fakes.
-- `server/src/tests/structuredMemoryRoutes.test.ts` drives the revision and projection reads and the reset route with
-  the feed on a real app; `memoryStore.test.ts` the write path and the budget charge; `upstreamExport.test.ts` the
-  export. The route and export tests take `projectionHistory` from `server/src/tests/memoryFixtures.ts`;
-  `memoryStore.test.ts` uses local records.
+- `server/src/tests/structuredMemoryRoutes.test.ts` uses a real app and feed for projection reads and reset.
+- `server/src/tests/memoryStore.test.ts` covers writes and the resource-read budget.
+- `server/src/tests/upstreamExport.test.ts` covers the unsealed export.
+- `projectionHistory` in `server/src/tests/memoryFixtures.ts` supplies stored evidence and expected chronological
+  projection to route and export tests.
 - The tab: `src/ts/storage/tests/chatStore.test.ts`, `hostApi.test.ts`, `chatMemoryInherit.test.ts`, and
   `HypaV3Modal.fence.test.ts`; `hostApiMemory.test.ts` for a plugin read's refresh, on a scripted `authFetch`, and for a
   read after the reset; `getDatabaseDetached.test.ts` for full, summary-only, paged and cached reads across mode
   changes; `StructuredMemoryPanel.test.ts` for the reset control.
 - Focused command:
-  `pnpm --silent test:agent structuredMemory hostApiMemory getDatabaseDetached upstreamExport chatStore`. No `slow` or
-  `e2e` membership of its own.
-- Not tested: the resource whole-read overlay returning the stored chat and warning once when projection throws. The
-  dedicated projection route passes store failures to `storeErrorResponse`.
+  `pnpm --silent test:agent structuredMemory hostApiMemory getDatabaseDetached upstreamExport.test.ts src/ts/storage/tests/chatStore.test.ts hostApi.test.ts chatMemoryInherit HypaV3Modal.fence`.
+  No named projection cases run under `slow` or `e2e`. The chat-store file also holds a `slow` chat-create benchmark.
+- Not tested: the resource whole-read overlay returning the stored chat and warning once when projection throws.
 
 ## Known Hazards
 
@@ -205,17 +186,16 @@ of a committed reset whose answer was lost says `reset: false`.
   the revision. Decision: Structured Memory slice 5g, archive.
 - A `chatOutput` listener's payload copies the mirror with no refresh, so its `hypaV3Data` is what the tab holds. A
   listener that needs the newest calls `getChatFromIndex`.
-- A chat past `MEMORY_REVISION_CHATS_MAX` waits its turn across reads, and one over the projection's byte cap keeps its
-  last whole read's value.
-- A change shows at the first read past a chat's `MEMORY_RECHECK_WINDOW_MS`, not the very next read. The refresh shares
-  `authenticatedRouteLimiter`, and its cost is bounded per chat per tab: one `getChar` loop is one request a window, and
-  a plugin walking chats through `getChatFromIndex` costs one request per chat per window.
-- A plugin walking 67 or more loaded chats through `getChatFromIndex` spends the shared per-IP authenticated bucket
-  (2,000 a minute): in the loopback measurement a neighbour route was refused until the reset. Coalescing adjacent
-  refreshes into one revisions batch would lower the cost. Decision: Found Issues Decisions (owner, 2026-11-08),
+- A sustained `getChatFromIndex` loop can exhaust the default per-IP bucket of 2,000 requests per minute. The loopback
+  measurement hit it with 70 chats. The calculated threshold is 67 checks every two seconds. Other routes sharing the
+  bucket can be refused until it resets. Coalescing adjacent refreshes into one revisions batch would lower the cost.
+  Decision: Found Issues Decisions (owner, 2026-11-08),
   [audit](../../reports/measurements/server/structured-memory-2026-11-03.md#getchatfromindex-and-the-rate-limit).
 
 ### Gotchas
 
+- `refreshChatProjections` shares `authenticatedRouteLimiter`. Within a tab it batches due `getChar` targets, while a
+  walk through `getChatFromIndex` checks one target at a time. An over-budget dedicated projection read leaves a loaded
+  chat's held field in place.
 - `HypaV3Modal` takes a sealed value as no data: the Structured Memory chat normally opens its own panel. After a mode
   change the HypaV3 modal can still encounter a held seal and displays an empty editor.

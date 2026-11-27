@@ -9,8 +9,9 @@
   prompt insertion follow [request interception](#request-interception), for the banned-script and minimum-length checks
   of an answer [response checks](#response-checks). For tab plugin callbacks see
   [hook entry points](plugin-sandbox.md#hook-entry-points).
-- For token counts and playgrounds start at [tokenizers](tokenizers.md). The tab's WebLLM adapter uses
-  `src/ts/process/webllm.ts`. Horde model discovery uses `src/ts/horde/getModels.ts`.
+- For token counts and playgrounds start at [tokenizers](tokenizers.md). Tab requests of format `WebLLM` use
+  `requestWebLLM` and `src/ts/process/transformers.ts` `runTransformers`. Horde model discovery uses
+  `src/ts/horde/getModels.ts`.
 - Neighboring owners cover [prompt assembly](chat-pipeline.md), [MCP tool definitions](mcp.md),
   [network transport](network-jobs.md), [credential storage](persistence.md) and
   [credential writes](resource-sync.md#credential-writes).
@@ -29,9 +30,10 @@ and what to look up.
   `dynamicModelOf`, and `isUnresolvedModelId` (true when resolution reaches the final as-is OpenAI-compatible fallback;
   `ModelProfileEditor.svelte` then shows `modelProfiles.unresolvedModelNotice` beside the model field).
 - `shared/llm/thinkingResolver.ts` `resolveClaudeThinkingType`: stored versus displayed Claude thinking mode.
-- `shared/llm/interception.ts`: the request interception rules (`RequestInterception`, `MAX_REQUEST_INTERCEPTIONS`,
-  `normalizeRequestInterceptions`) and their insertion (`interceptionMessages`, `applyRequestInterceptions`), stored as
-  `providers.requestInterceptions` ([request interception](#request-interception)).
+- `shared/llm/interception.ts`: rule shape and admission (`RequestInterception`, `MAX_REQUEST_INTERCEPTIONS`,
+  `normalizeRequestInterceptions`) and insertion (`interceptionMessages`, `applyRequestInterceptions`).
+- `shared/llm/responseChecks.ts`: `responseRejection`, the per-kind `MIN_RESPONSE_LENGTH_FIELDS`, and the contracts for
+  `normalizeMinResponseLength` and `measureResponseLength`.
 - `src/ts/model/modellist.ts`: the tab's registry and lookups: `LLMModels`, `isDynamicModel`, `registerModelDynamic`
   (with a `profileId`, as the profile editor's `ModelList.svelte` passes on open, it discovers that profile's provider
   with the profile's credential), `getModelInfo`, `getModelInfoForMode`, `getModelList`. The server's lookup is
@@ -56,22 +58,18 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
   `credentialsUsing` (the delete confirmation), and `credentialStatusFor` (the discovery key gate `keySet` and the
   refresh identity `keyVersion`).
 - `src/ts/model/openrouter.ts`, `src/ts/model/nanogpt.ts`, `src/ts/model/ollama.ts`: discovery and account fetches with
-  the edited profile, through `auxFetch` ([network jobs](network-jobs.md)) to the server's `/proxy2` rows (NanoGPT's
-  keyless public list and a local Ollama host go through `globalFetch` instead; the module headers say how). Their
-  callers, the pickers and panels `src/lib/Setting/Pages/Model/ModelProfileEditor.svelte` mounts
-  (`NanoGPTDashboard.svelte` among them), refetch on `keyVersion`.
+  the edited profile through [auxiliary credentials](network-jobs.md#auxiliary-credentials). See the module headers for
+  the keyless NanoGPT and local Ollama paths.
 - `server/src/llm/credentials.ts` `resolveCredential`, `defaultCredentialKey`: the server's resolver over the plaintext
   keys; refusal messages are `server/src/llm/messages.ts` `errors.credential*`.
-- `server/src/llm/auxOps.ts` `AUX_OPS`, `planAuxOp`: the `/proxy2` auxiliary operations ([server](self-host-server.md)):
-  the media, memory, model discovery, account, and count calls the tab makes with a stored key, and which rows accept a
-  profile (the rows with a `slot`: NanoGPT, OpenRouter, Ollama, and the Google, Anthropic, and OpenAI model discovery).
+- `server/src/llm/auxOps.ts` `AUX_OPS`, `planAuxOp`: the `/proxy2` auxiliary operation and credential-slot table.
   `server/src/routes/proxy.ts` reads the `risu-aux-profile` header, and `server/src/app.ts` `auxCredential` resolves
   that profile with `resolveCredential` over the merged records (`server/src/llm/settings.ts` `mergeCredentials`).
 
 ### Tab request layer
 
 - `src/ts/process/request/request.ts`: `requestChatData`, `requestChatDataMain`, `reformater`, and
-  `RequestDataArgumentExtended.requestIds`; their comments define the tab loop, chat pinning, and dispatch boundary.
+  `requestDataArgument.requestIds`; their comments define the tab loop, chat pinning, and dispatch boundary.
 - `src/ts/process/request/transport.ts` `requestServer`: the tab half of `POST /api/llm/request`; the server half is
   `server/src/routes/llm.ts`. A plugin callback's `channelCall` parentage: [plugins](plugin-sandbox.md).
 - `src/ts/process/request/shared.ts` `applyParameters`, `applyAdditionalParameters`: the tab's copy of
@@ -86,13 +84,9 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
   `resolveJobRequestModel`, and the per-format functions; the other adapters are `server/src/llm/anthropic.ts`,
   `server/src/llm/google.ts`, and `server/src/llm/openAI/` (helpers `server/src/llm/nai.ts`,
   `server/src/llm/openrouter.ts`). `server/src/llm/outer.ts` `requestChatDataOuter` is a job's outer loop.
-- The streaming decision (`requestChatDataMain`): a request streams when it sets `forceStreaming`, else when both
-  `providers.useStreaming` and its own `useStreaming` are on; an adapter may still answer buffered (`Invariants`). A
-  job's reply request sets `forceStreaming` only under Half Streaming
-  ([server generation](server-generation.md#prompt-job-execution)).
-- `server/src/llm/providerFetch.ts` `providerFetch`, `PROVIDER_RESPONSE_TIMEOUT_MS`: the fetch of provider requests (the
-  transport's default and the local Ollama client). Its undici `Agent` waits 30 minutes for the headers and between body
-  chunks; Node's own 300 s bound failed, and re-sent, a long non-streaming generation.
+- `server/src/llm/transport.ts` `createTransport`: provider HTTP, body interception, and exchange capture.
+  `server/src/llm/providerFetch.ts` `providerFetch` is the default fetch and the local Ollama client's fetch. See
+  `PROVIDER_RESPONSE_TIMEOUT_MS` for header and body idle deadlines on long generations.
 - `server/src/llm/openAI/shared.ts`: `getOpenAIRequestKey` and `getLocalNetworkRequestOptions`.
 - `server/src/llm/shared.ts` `applyParameters`, `applyAdditionalParameters`: server parameter application and the
   trusted custom-parameter syntax, mirrored in `src/ts/process/request/shared.ts`.
@@ -105,10 +99,9 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
 - `server/src/llm/toolSchemas.ts` `serializeToolSchemas`: a job send's MCP descriptors in its resolved adapter's tools
   form (none for a format that sends no tools), counted for assembly's recheck. It mirrors each adapter's tools
   assignment, so a change to that form changes both.
-- `server/src/llm/requests.ts` `createLlmRequests`: admission, `runInJob`, and the `strongBan` cache. A quiet tab stream
-  sends an SSE comment on each `IDLE_COMMENT_MS` tick after a tick that queued nothing (the first 15 to 30 seconds after
-  the last event), so a proxy in front of the server keeps it open; the tab's reader skips frames without `data:`.
-  Request history and observer details are in [diagnostics](diagnostics.md) and [server](self-host-server.md).
+- `server/src/llm/requests.ts` `createLlmRequests`: admission, `runInJob`, the `strongBan` cache, and the tab SSE
+  lifecycle. See `IDLE_COMMENT_MS` for the keepalive shared with the tab's SSE reader. Request history and observer
+  details are in [diagnostics](diagnostics.md) and [server](self-host-server.md).
 
 ### Settings pages
 
@@ -116,23 +109,18 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 
 - `src/lib/Setting/Pages/Advanced/CustomModelsSettings.svelte`: the `db.customModels` definitions (`CustomModel`), which
   hold no key.
-- `src/lib/Setting/Pages/ModelProfilesSettings.svelte` (`MODEL_PROFILES_SETTINGS_MENU`; the Model menu's "Connections" /
-  "연결" tab): the profile list, a delete confirmed with `presetsUsingModelProfile` and
-  `translatorPresetsUsingModelProfile` (the last profile is kept), and `Model/ModelProfileEditor.svelte`, which edits
-  the selected profile by id.
-- `src/lib/Setting/Pages/ApiKeysSettings.svelte` (`API_KEYS_SETTINGS_MENU`; the Model menu's API Keys tab): the named
-  keys and the bindings. It hosts `Model/ProviderDefaultKeys.svelte`, each provider's flat default key for the models
-  the selected model preset's slots use; that is the only place that edits the OpenAI and Google keys, listed there also
-  while the image provider is DALL-E or Imagen, or when a status link asked for them; see [settings](settings-i18n.md).
-- `src/lib/Setting/Pages/ModelSettings.svelte` and `Model/ModelProfileEditor.svelte` bind the global Response Streaming
-  (`providers.useStreaming`) and, under it while it is off, Half Streaming (`providers.halfStreaming`), which only a
-  server job's reply request reads.
+- `src/lib/Setting/Pages/ModelProfilesSettings.svelte` (`MODEL_PROFILES_SETTINGS_MENU`, Connections): profile selection
+  and deletion. `src/lib/Setting/Pages/Model/ModelProfileEditor.svelte` edits the selected profile by id.
+- `src/lib/Setting/Pages/ApiKeysSettings.svelte` (`API_KEYS_SETTINGS_MENU`): named keys and bindings. It hosts
+  `src/lib/Setting/Pages/Model/ProviderDefaultKeys.svelte`, the editor for default keys shared with media and TTS. See
+  its header for when those rows appear.
+- `src/lib/Setting/Pages/ModelSettings.svelte` and `Model/ModelProfileEditor.svelte`: Response Streaming and Half
+  Streaming controls for the shared provider settings.
 - `src/lib/UI/GUI/CredentialSelect.svelte`: the per-profile key select.
 - `src/lib/UI/ModelList.svelte`, `src/lib/UI/ModelGrid.svelte`, `src/lib/UI/OpenrouterProviderList.svelte`,
   `src/lib/UI/NanoGPTProviderPicker.svelte`: pickers that write only their bindable `value`; slot writes are
   `src/lib/Setting/Pages/Model/ProfileSlotSelect.svelte`'s (see `Coupling`).
-- `src/lib/UI/NanoGPTDashboard.svelte`: the edited profile's account panel, which writes global
-  `settings.providers.nanogptSubscriptionState`; its header defines the stale-answer guard.
+- `src/lib/UI/NanoGPTDashboard.svelte`: the edited profile's account panel. See its header for the stale-answer guard.
 
 ## Flows
 
@@ -146,32 +134,36 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 - A plugin's `runLLMModel` calls `requestChatDataMain` directly. It skips the outer retry and replacer loop, still
   checks the chat binding and requires `allowPlugins` for any descriptor resolving to the Plugin format.
 - A chat request uses the chat's binding or its active job callback's captured IDs. See `chatRequestRefusal` in
-  `src/ts/process/request/request.ts` for the binding recheck across hook awaits. A named `profileId` takes precedence
-  over a `staticModel` or preset slot. `resolveSlotProfile` defines the remaining order and refusals on both runtimes
-  ([slot resolver](#model-preset-slots)).
+  `src/ts/process/request/request.ts` for the binding recheck across hook awaits. A server binding mismatch makes
+  `requestServer` refuse the attempt without retry and reload the chat for the next request.
+- `requestServer` captures the request IDs and arguments, then waits for pending saves with `waitForResourceFlush`
+  before it rechecks chat ownership and collects tool records. Abort, a rejected flush, or the 30-second flush deadline
+  prevents that attempt's POST. The shared save continues independently of the caller's wait.
+- The OpenRouter model grid reads discoveries through `getOpenRouterModels`. Its save timeout reaches
+  `ModelProfileEditor.svelte` and displays through `ModelGrid.loadError`. Other model-list errors return an empty list,
+  as do failures of the separate `getOpenRouterProviders` picker.
 - Memory-host requests pass the chat's captured `memoryProfileId` as the named `profileId`; without one they use the
   model preset's `memory` slot. `resolveScopeMemoryModel` in `server/src/jobs/jobScope.ts` supplies the same resolution
   to fingerprints, task checks, and writer runs. The tab's HypaV3 `summarize` also passes the chat's named profile.
   Deleted named profiles refuse with `missingNamedProfile`, never fall back. Lua's own `memory`-mode request in
   `server/src/lua/bindings.ts` keeps the slot. Tokenization still follows the main model
   ([tokenizer invariants](tokenizers.md#invariants)).
-- An input hook (`src/ts/process/inputHooks.ts` `runInputHook`, [chat pipeline](chat-pipeline.md#input-hooks)) is a tab
-  request in `otherAx` mode with the chat's `chatRef` and owner, so it runs on the chat's bound model preset; a hook
-  whose model is a profile passes it as `profileId`. It passes `tools: []` (no tool-call record in the chat), but the
-  plugins' replacers still run. Server-dispatched attempts are recorded in request history. It asks for a buffered,
-  single reply and treats a stream or a `multiline` result as a failure.
-- The server builds a detached request context with profile roots, resolves the named credential, reforms the prompt
-  from model flags, and dispatches by `LLMFormat`. A bound Vertex account populates `vertexCredential`; other bound keys
-  replace `arg.key`. See [credential binding](#credentials).
+- Input hooks use `runInputHook` and the [chat pipeline](chat-pipeline.md#input-hooks). The hook passes the chat's
+  `chatRef` and owner, and server-dispatched attempts reach request history.
+- The server dispatches through `resolveRequestModel` and `requestChatDataMain`. A named `profileId` takes precedence
+  over `staticModel` and preset slots on both runtimes. The server applies the prompt-preset context override only in
+  `model` mode with no `profileId` and with the main-slot profile resolved.
+- Both dispatchers request streaming when `forceStreaming` is set or when both `providers.useStreaming` and
+  `useStreaming` are on. Adapters can still answer buffered. Half Streaming forces only the job's reply, with Response
+  Streaming off. `previewPrompt` and OobaLegacy are excluded. See
+  [streamed and buffered replies](server-generation.md#streamed-and-buffered-replies).
 
 ### Request interception
 
-- The Request Rules [page](settings-i18n.md#pages) (Prompt insertion) edits `providers.requestInterceptions`. The
-  runtime dispatching a format calls `applyRequestInterceptions` exactly once on a cloned prompt, after any outer
-  before-request replacers and job request trigger, before `reformater`. It applies only enabled rules listing this mode
-  with nonblank text. Rule text is literal. The label stays out of the provider message.
-- Start and end groups each keep list order. End entries precede a trailing assistant prefill. The next request attempt
-  starts with a fresh clone. For later provider-body rewrites see [plugin hooks](plugin-sandbox.md#hook-entry-points).
+- The runtime dispatching a format calls `applyRequestInterceptions` once on a fresh clone per attempt, after any
+  before-request replacers and job request trigger, before `reformater`. The shared insertion helpers define filtering,
+  list order, and assistant prefill placement. Rule text is literal. For later body rewrites see
+  [plugin hooks](plugin-sandbox.md#hook-entry-points).
 - Chat-reply assembly uses `interceptionMessages` to estimate tokens for its final recheck, including preview. This
   estimate is `interceptions` in the context report, omitted when zero. The server dispatcher reports a positive count
   of inserted messages through `describe`. [Request history](diagnostics.md) list and detail JSON carry
@@ -179,23 +171,10 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 
 ### Response checks
 
-- `shared/llm/responseChecks.ts` `responseRejection` checks a completed answer that the provider returned as a success:
-  first the banned scripts (`providers.banCharacterset`, on the whole text), then the minimum length of the request's
-  kind. Each kind has its own top-level field (`MIN_RESPONSE_LENGTH_FIELDS`: `minResponseLengthModel` to
-  `minResponseLengthTranslate`, 0 for off), so two devices that set different kinds merge. The Request Rules page sets
-  them.
-- `normalizeMinResponseLength` is the one value rule (not a finite number or below 1 is 0, the fraction is cut, at most
-  100,000), applied by `normalizeProviders` and again when the check reads a value.
-- `measureResponseLength` counts Unicode code points of a trimmed copy without `<Thoughts>` blocks (paired as the tab
-  renderer pairs them, so text between two blocks stays), `<tool_call>` records, and inlay markers in their literal or
-  `risuEscape` spelling. An answer that is only an image measures 0.
-- The buffered path: both outer loops (`requestChatDataOuter`, the tab's `requestChatData`) call it on a `success` after
-  escaping and the after-request replacers. A rejection becomes an ordinary failure with the rejection as its text, so
-  it uses one retry of `requestRetrys` and is the request's failure once they run out. A `previewBody` request skips
-  both checks (its success is a request body or a diagnostic); a continue request skips the minimum, since its answer is
-  only the added text.
-- The outer loops return a stream as it is, unchecked (a stream a provider returns despite output escaping is buffered
-  first and checked like any buffered answer), and never check a `multiline` answer.
+- Both outer loops call `responseRejection` on buffered successes after escaping and the after-request replacers. See
+  `requestChatDataOuter` and `requestChatData` for their retry budget, preview exclusions, and how `escape` can turn a
+  provider stream into a buffered answer. A rejection changes the response to a failure with the same attempt's
+  metadata. A job's terminal request error can then name the last attempt's history row.
 - The chat reply's stream: `runSpeaker` checks a reply stream after a read that ended without an error or an abort, on
   the last snapshot's first value as it arrived (before `removeIncompleteResponse` trimming, without a continue's
   prefix). A full stream (its text was shown) that is rejected fails like a read failure: its text is stored, an
@@ -205,9 +184,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   most `requestRetrys`; each request runs a new outer loop with its own budget. The re-sent call carries the binding's
   `resent` mark, so the outer loop reports a retry at its first dispatch, and the job's output estimate is cleared
   (`outputReset`). Nothing of a rejected read is written.
-- The next answer is read quietly when it streams, or takes the buffered path. A new reply's row is appended only for
-  the answer that ends the read; a continue's or a reroll's is written in place, with output scripts given that row's
-  index. When the count runs out, the last rejected text is stored and the job fails as for a full stream. See
+- The next answer is read quietly when it streams, or takes the buffered path. A quiet new reply has no row while it
+  streams. A continue or reroll keeps its row and output-script index. When the budget runs out, the last rejected text
+  is stored if a row exists or there is text to append, and the job fails as for a full stream. See
   [server generation](server-generation.md#streamed-and-buffered-replies).
 
 ### Provider responses and tools
@@ -220,14 +199,11 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 - `requestChatDataMain` dispatches only a tool name the request offered and answers any other as an unknown tool. An
   explicit `tools: []` also leaves out the configured Responses web search; an omitted or automatically listed empty set
   keeps it (`allowConfiguredTools`).
-- Gemini thought signatures (`providers.saveSignatures`, the Model page's toggle for a `geminiThinking` model): only a
-  `model`-mode request saves them (`requestChatDataMain` sets `saveSignatures`; translation, memory, and the other
-  auxiliary modes never do, since their hosts' `saveSignature` throws). The marker renders as nothing
-  ([rendering](cbs-rendering.md#inlays)).
-- `server/src/llm/google.ts` stores each part's `thoughtSignature` token as a signature inlay (raw JSON text) and
-  appends its `{{inlayeddata::<id>}}` marker to the reply, after JSON extraction on the buffered path; a streaming tool
-  follow-up's text drops the markers. Assembly passes the inlay back as a `signature` multimodal, and while the setting
-  is on the adapter replays the token as `thoughtSignature` (an unparsable value is skipped).
+- The server's `requestChatDataMain` sets `saveSignatures` only in `model` mode when the provider setting is on. The
+  Gemini adapter stores signatures in inlays and marks them in reply text. The marker renders as nothing
+  ([rendering](cbs-rendering.md#inlays)). Assembly passes the raw JSON inlay back as a `signature` multimodal.
+  `requestGoogleCloudVertex` replays it only for a matching model with the provider setting on. See `wrapToolStream` for
+  tool follow-up handling.
 
 ## State
 
@@ -238,14 +214,17 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   - Profiles (`modelProfiles`): the model id, `credentialId?`, and the connection, routing, compatibility, and capacity
     fields, including the NanoGPT and Ollama model fields, `customTokenizer`, `localNetworkMode`, and
     `localNetworkTimeoutSec`; at root, the main profile's values.
-  - Custom models and parameters: `customModels` (definitions), `additionalParams`.
+  - Custom model definitions live in `customModels`. Additional parameters live in `providers.additionalParams` or the
+    custom model's `params`. See `getAdditionalParameters` for which source an adapter reads.
   - Keys per provider: the flat defaults (`llmSecrets` flat fields, `OaiCompAPIKeys`); a custom model and the reverse
     proxy have none.
   - Named API keys: `credentials` (records), `llmSecrets.credentials.<id>.key` (values), and the profiles'
     `credentialId`.
-  - Provider behavior toggles (OpenRouter middle-out and fallback, caching, `autofillRequestUrl`, ...) stay in
-    `providers`.
-  - `dynamicModelRegistry`.
+  - Provider settings include the `dynamicModelRegistry` toggle. `registerModelDynamic` adds discovered descriptors to
+    the tab's in-memory `LLMModels` list.
+  - Prompt insertion and response thresholds are global `providers` fields edited on the
+    [Request Rules page](settings-i18n.md#pages). The server's `normalizeProviders` normalizes the
+    `requestInterceptions` list and each minimum on write. The minimum fields merge independently across tabs.
 - `requestDataResponse` is `{type: 'success'|'fail'|'streaming'|'multiline', result, ...}`.
 
 ## Coupling
@@ -256,6 +235,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 - The settings pages (`Model/ProfileSlotSelect.svelte`, `Model/ModelProfileEditor.svelte`) write the slots through the
   store actions (`setMainModelSlot`, `setSubModelSlot`, `setAuxModelSlot`) and edit profiles through
   `profileForSlot`/`updateModelProfile` (`settingsViews.svelte.ts`, `collectionStore.svelte.ts`).
+- Connections confirms profile deletion with the model and translator presets that use it. See
+  `presetsUsingModelProfile`, `translatorPresetsUsingModelProfile`, and `deleteModelProfile` for dangling references and
+  last-profile protection.
 
 ## Invariants
 
@@ -265,48 +247,45 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   descriptor comment explains the prompt-shape failure.
 - Both runtimes use `dynamicModelOf` for discovery ids. Its source comment owns provider-specific inheritance and
   fallback behavior.
-- Profile custom flags replace catalogue flags. Model profile and custom model editors expose flags by `LLMFlags` name.
-- Claude thinking payloads follow model flags. `resolveClaudeThinkingType` displays stored `budget` as `adaptive` only
-  on adaptive-only models and never rewrites the stored value; `claudeThinkingOnByDefault` sends an explicit disabled
-  thinking mode when off, while models without it omit the field.
+- Profile custom flags replace eligible catalogue flags. Plugin descriptors keep their registered flags. See
+  `resolveModelInfo` for lookup order and flag precedence. Model profile and custom model editors expose flags by
+  `LLMFlags` name.
+- The settings controls and the Claude adapter both use `resolveClaudeThinkingType`. With thinking off, the adapter
+  sends an explicit disabled mode for `claudeThinkingOnByDefault` models and omits the field for other models.
 - Streaming consumers expect cumulative text, not deltas. Tool metadata must survive to the final chunk.
-- `escape` disables streaming, `forceStreaming` included; an attempt that streams anyway (a plugin provider) is read to
-  its last snapshot and escaped as a buffered success. Audio and image output modalities disable streaming.
-- Mode `submodel` is not a `seperateModels` key.
-- `applyAdditionalParameters` accepts trusted configuration that can override or delete body fields and headers; its
-  comment defines the syntax and notes that an adapter may still set fields afterward. `setObjectValue` (both copies)
-  skips, with a warning, a dotted key with a `__proto__`, `constructor` or `prototype` segment, and walks own properties
-  only, so no key reaches a prototype.
+- The Gemini adapter disables streaming for audio and image output requests.
+- Keep `applyAdditionalParameters` and `setObjectValue` aligned in the tab and server copies of `shared.ts`. Their
+  comments define the trusted configuration syntax, override order, and rejection of prototype paths.
 - Configured provider URLs are fetched from the server, so `localhost` is the server's (in Docker, the container's: use
   `host.docker.internal` or the host's address).
-- A provider change belongs in the server adapters; they read only `arg.ctx` and their arguments
+- A provider change belongs in the server adapters; they read request settings from `arg.ctx` and their arguments
   (`server/src/llm/request.ts`).
-- Slot routing and named-key binding use the shared `resolveSlotProfile` and `resolveCredentialBinding` decisions.
-  Refusals fail closed: there is no alternate profile or default-key fallback.
+- Keep slot and named-key refusals identical across runtimes. See `resolveSlotProfile` and `resolveCredentialBinding`
+  for their fail-closed decisions.
 - Auxiliary profile roots are detached into request-local `ctx.db`; adapters cannot mutate a job's frozen settings.
 - Adapters use the resolved key. `getOpenAIRequestKey` owns the OpenAI key precedence and never crosses provider
   defaults.
 - `redact.ts` owns the secret projection of logs, errors, notices, callbacks, and tool records. New credential fields
   join `collectSecrets`; model answer text remains unredacted.
-- On the server an unhandled promise rejection ends the process: a fire-and-forget promise in a ported adapter (a
-  `pipeTo`, a `fetch`) must catch.
+- For fire-and-forget adapter work, follow the rejection handling in the `server/src/llm/transport.ts` header.
 - Tool-call and overload retries stay bounded and abortable; the adapter and `outer.ts` comments own the retry limits. A
   job's own request reports each re-send right before it (`reportRetry` on `OuterRequestDeps` and `RequestContext`,
-  supplied by `server/src/lua/bindings.ts`); the [job registry](server-generation.md) counts the reports.
+  supplied by `server/src/lua/bindings.ts`); the [job registry](server-generation.md#generation-channels) counts them.
 
 ### Compatibility Model-Root Writes
 
 `src/ts/storage/settingsViews.svelte.ts` `writeModelRoot` is the client compatibility boundary for flat model roots used
-by plugins and settings views. A supplied `scope.modelPresetId` fixes the target; otherwise the model preset selected
-when the write runs is used. `modelId` and `credentialId` are not forwarded profile roots.
+by plugins and settings views. A supplied `scope.modelPresetId` fixes the target. The active view targets the open
+chat's bound model preset when it exists, then the tab selection. The edited view targets the tab selection. `modelId`
+and `credentialId` stay on the profile record.
 
 - An equal read-back value is a no-op; it never re-matches or repairs a slot. A changed `aiModel`/`subModel` must name
   exactly one profile, then writes that profile id into the corresponding main/sub slot. Missing or ambiguous matches
   refuse.
 - An auxiliary `seperateModels.<mode>` value of `""` clears that slot. One matching profile binds it; zero matches
   produces a bare `{ modelId }` only when `definitionNeedsProfile` is false; several matches refuse.
-- A whole `seperateModels` object applies only its supplied modes, independently. A refused mode does not roll back
-  another mode. The auxiliary toggle accepts a boolean.
+- A whole `seperateModels` object applies only its supplied auxiliary modes. A refused mode leaves other writes in
+  place. `submodel` is excluded. The auxiliary toggle accepts a boolean.
 - Profile-root writes, including `maxContext`, update the existing main profile after `isJsonData` validation and a
   detached clone; they do not create a profile. Shared profiles therefore affect every preset that names them.
 - Refusals warn, retain the old value, and return false without throwing so later plugin keys can still apply. New UI
@@ -345,35 +324,31 @@ when the write runs is used. `modelId` and `credentialId` are not forwarded prof
 
 - Focused: `pnpm --silent test:agent shared/llm src/ts/model src/ts/process/request src/lib/UI/NanoGPTDashboard.test.ts`
   for the tab and shared code;
-  `pnpm --silent test:agent server/src/tests/{llm*,toolSchemas,sseLines,auxOps,providerModels}.test.ts` for the server.
-- Interception coverage crosses `shared/llm/tests/interception.test.ts` (rule order and normalization),
-  `requestPresetScope.test.ts` (plugin provider), `llmRequests.test.ts` (server payload, retries and history), and
-  `server/src/tests/promptRunner.test.ts` (preview and send token budget).
-- Response-check coverage crosses `shared/llm/tests/responseChecks.test.ts` (the measure, the value rule, the messages),
-  `llmCharsetRetries.test.ts` (the server loop's retries and skips, the re-sent mark),
-  `src/ts/process/request/tests/responseRetries.test.ts` (the tab loop), `promptRunner.test.ts` (reply streams), and
-  `generationJobs.test.ts` (the cleared estimate).
+  `pnpm --silent test:agent server/src/tests/{llm*,toolSchemas,sseLines,auxOps,providerFetch,providerModels}.test.ts`
+  for the server.
+- Interception coverage crosses `shared/llm/tests/interception.test.ts`, `requestPresetScope.test.ts`,
+  `llmRequests.test.ts`, and `server/src/tests/promptRunner.test.ts`.
+- Response-check coverage crosses `shared/llm/tests/responseChecks.test.ts`, `llmCharsetRetries.test.ts`,
+  `src/ts/process/request/tests/responseRetries.test.ts`, `promptRunner.test.ts`, and `generationJobs.test.ts`.
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/llmCharsetRetries.test.ts`
   ([test-harness](test-harness.md) `Slow-test table`).
 - `e2e`: `e2e/apiKeys.spec.ts` (key editing and profile binding through the real server); `e2e/chatBinding.spec.ts` (two
   bound chats reach a mock provider with their own model and `max_tokens`).
-- Adapter oracle: `server/src/tests/llmProviderAdapters.test.ts` runs `requestChatDataMain` over one `loadRequestDb`
-  read, frozen time and ids, and one recording upstream. Its expected values are recorded browser output, not server
-  output (the file's header). Fake timers drive the tool-call retry waits.
-- `server/src/tests/llmStreamParsing.test.ts` runs the adapters over the real transport and explicit upstream reads; its
-  oracles are the SSE and delta contract, not captures.
+- Adapter oracle: `server/src/tests/llmProviderAdapters.test.ts` freezes time and ids and records upstream calls. Its
+  reference values come from recorded browser output. Fake timers drive the tool-call retry waits.
+- `server/src/tests/llmStreamParsing.test.ts` runs the adapters over the real transport with explicit upstream reads and
+  checks the SSE and delta contract.
 - `server/src/tests/llmRequests.test.ts` `fakeStore` stands in for the `ResourceStore` under `createLlmRequests`, over
   records the test sets (`makeRecords`).
 - `src/ts/process/request/tests/transport.test.ts` `controlledResponse` stands in for the `POST /api/llm/request` body:
   the test pushes its frames and closes it. The file runs in happy-dom, since the record views need client `$state`.
 - `createRequestMock` (`src/ts/process/request/tests/requestMock.ts`) stands in for the request module, for callers that
   test routing into requests rather than providers.
-- `server/src/tests/llmCharsetRetries.test.ts` drives `requestChatDataOuter` with finite attempt scripts, where an extra
-  attempt throws; its `slow` cases run a real group send in a child process the test kills.
+- `server/src/tests/llmCharsetRetries.test.ts` drives `requestChatDataOuter` with finite attempt scripts. Its `slow`
+  cases run a single-character Echo send in a child process with a kill deadline.
 - Browser checks outside the gate: `util/playwright/checkCredentialTraffic.mjs` (coverage and exclusions in the file)
   and `checkLlmTransport.mjs`.
-- For transport routing coverage and gaps see [network jobs](network-jobs.md#tests). The `checkCredentialTraffic.mjs`
-  browser probe omits non-OpenAI sends, several discovery/account calls, previews, and Whisper through its component.
+- For transport routing coverage and gaps see [network jobs](network-jobs.md#tests).
 
 ## Known Hazards
 
@@ -387,40 +362,36 @@ when the write runs is used. `modelId` and `credentialId` are not forwarded prof
   error event becomes the answer too; an OpenAI Chat `error` event fails the stream). There is no in-stream retry;
   `outer.ts` `requestChatDataOuter` owns the retry policy and honors `antiServerOverloads`. Decision:
   `server/src/llm/anthropic.ts`, the stream error comment.
-- Claude tool calls are not streamed or batched: `requestClaude` sends a request that offers tools buffered and
-  directly, with `stream: false` on it and every tool follow-up, even with `useStreaming` or `claudeBatching` on. The
-  SSE and batch result parsers read text and thinking only. Upstream has the same gap. Decision: owner, 2026-11-08.
+- `requestClaude` sends Claude Messages requests that offer tools buffered and bypasses batching. See the
+  `server/src/llm/anthropic.ts` header for the parser constraint and the request's `httpArg` for the follow-ups. The
+  upstream RisuAI version reviewed for this decision shares the limitation. Decision: owner, 2026-11-08.
 - MCP tool schemas and the chat reply's request interception messages are charged only in assembly's final recheck, as
   an estimate (other modes get no reservation): memory budgets and the no-memory trim plan without them, so the recheck
   can drop removable entries they kept. Decision: Found Issues Clearance Q2, 2026-11-09; the interceptions, Request
   Interception plan, 2026-11-17.
-- Request capture: a stream capture flushed by an abort, a cancel, or a read error is not trimmed for a trailing
-  credential prefix (`trimPartial` runs only when the 4 MiB + 16 KiB `STREAM_CAPTURE_BYTES` bound cuts it,
-  `server/src/llm/requests.ts`) and can end in U+FFFD; an adapter's `addLog` (the Anthropic batch) counts logged text,
-  not wire bytes; exchanges are stored in completion order, not start order. Decision: Request History and Diagnostics
-  trade-offs (`ab11ea9d0`, [archive](../archived-plan/README.md)), recorded by Found Issues Clearance (owner,
-  2026-11-09).
+- A stream capture flushed by abort, cancellation, or a read error can keep a trailing credential prefix or end in
+  U+FFFD. The capture bound is `STREAM_CAPTURE_BYTES` in `server/src/llm/transport.ts`. Only bound cuts get
+  `trimPartial` in `server/src/llm/requests.ts`. An adapter's `addLog` counts logged text, as in Anthropic batching.
+  Exchanges are stored in completion order. Decision: Request History and Diagnostics trade-offs (`ab11ea9d0`,
+  [archive](../archived-plan/README.md)), recorded by Found Issues Clearance (owner, 2026-11-09).
 - Request interception reaches only requests made through the request layer in one of its modes: the HypaV3 modal's
   `summarize` with a summarization model other than `subModel` (`chatCompletion` in `src/ts/process/webllm.ts`),
   SupaMemory and HypaV2 with a fixed model (`host.completions`), the local summarizer, token counting, embeddings,
   images, and TTS are not intercepted. What rewrites the provider body afterwards (additional parameters, a plugin's
   body interceptor, a plugin provider) can still change or drop the inserted text. Decision: Request Interception plan,
   owner, 2026-11-17.
-- Response checks measure what they receive: a reply that is only an image is rejected when its kind has a minimum,
-  since its marker is not counted; a thought outside the `<Thoughts>` wrapper and an in-stream provider error count as
-  answer text; later trimming (`removeIncompleteResponse`) can still store a shorter or an empty reply; a long refusal
-  passes. A fully streamed reply is not retried, since its text was shown. Decision: Response Checks plan, owner,
-  2026-11-20.
+- An image-only answer measures zero against a minimum. A thought outside the `<Thoughts>` wrapper or an in-stream
+  provider error sent as text counts towards it. Later trimming (`removeIncompleteResponse`) can store a shorter or
+  empty reply, and a long refusal can pass. Decision: Response Checks plan, owner, 2026-11-20.
 - Response checks do not reach a plugin's `runLLMModel`, a tab request that streams, a stream a Lua script or a native
   trigger reads itself, or any `multiline` answer. Decision: Response Checks plan, owner, 2026-11-20.
 - The Structured Memory writer is response-checked like every other `memory` request, so a Memory minimum can reject
   valid writer JSON: when the retries of an analysis or a required page patch run out, that recording attempt fails and
   its window stays unrecorded until a later recording; a rejected compaction adds a warning. Decision: Response Checks
   plan, owner, 2026-11-20.
-- A rejected answer's provider call stays a `success` row in request history (the provider did answer). When the
-  rejection ends the job with an error, its request id names the last attempt's row; with Inlay Error Response on, a
-  buffered rejection is stored in the chat and the job ends without one. Decision: Response Checks plan, owner,
-  2026-11-20.
-- NanoGPT's `providers.nanogptSubscriptionState` and `nanogptUseSubscriptionEndpoint` remain global: two profiles on
-  different accounts share subscription state and endpoint selection. A model-profile follow-up
+- A rejected answer keeps its `success` row in request history because the provider answered. With Inlay Error Response
+  on, a buffered rejection takes the in-chat error path and stops the job without a request-stage error. Decision:
+  Response Checks plan, owner, 2026-11-20.
+- NanoGPT profiles on different accounts share `providers.nanogptSubscriptionState` and
+  `nanogptUseSubscriptionEndpoint`. A model-profile follow-up
   ([deferred work](../backlog/deferred-work.md#model-profiles)). Decision: owner, 2026-11-10 (known-issues review).

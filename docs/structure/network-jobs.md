@@ -8,16 +8,13 @@ browser to start the send and provide those callbacks.
 
 - [Server generation](server-generation.md#generation-channels) owns job admission and server-side channel dispatch.
   [Live updates](live-updates.md) owns the tab's feed socket, including the progress snapshot an observing tab sees
-  before a reply. [Chat store](chat-store.md) owns hydration inside `src/ts/network/jobChannel.ts`.
+  before a reply. [Chat store](chat-store.md#callback-hydration) owns hydration inside `src/ts/network/jobChannel.ts`.
 - [Plugins](plugin-sandbox.md) owns hook registration, consent and guest execution. [MCP](mcp.md) owns the clients
   reached by tool callbacks. Provider requests and prompt interception belong to [LLM requests](llm-requests.md).
 - [Self-host server](self-host-server.md) owns the proxy and remote-command HTTP routes, [diagnostics](diagnostics.md)
   the durable request history, [assets](assets.md) the asset transport, and [global API](global-api.md) the notice UI.
 
 ## Files
-
-The request-log viewer, browser collector, reports, and support sharing are documented in [diagnostics](diagnostics.md).
-The transport below retains this tab's in-memory log.
 
 ### Network clients
 
@@ -31,7 +28,7 @@ The transport below retains this tab's in-memory log.
 - `src/ts/network/eventFeed.ts`: `/api/events/ws` client, owned by [live-updates](live-updates.md#feed-connection);
   `startEventFeed`.
 - `src/ts/network/socketLiveness.ts`: shared liveness for job follows and the feed, owned by
-  [live-updates](live-updates.md); `watchSocket`, `watchResume` and the module header.
+  [live-updates](live-updates.md#feed-connection); `watchSocket`, `watchResume` and the module header.
 
 ### Generation job client
 
@@ -39,20 +36,21 @@ The transport below retains this tab's in-memory log.
   `generationClientId`, `savedGenerationJobs`, `rememberGenerationJob`, `forgetGenerationJob`.
 - Admission/control: `createGenerationJob`, `GenerationCreateError`, `GenerationBusyError`, `GenerationStaleError`,
   `ChatBindingRefusedError`, `ChatLoreOverrideOrphanedError`, `readGenerationJob`, `abortGenerationJob`,
-  `takeoverGenerationJob`, `requestGenerationHandoff`, `releaseCompletionHold` (at most three tries, a retry only when
-  no answer came; never throws).
+  `readChatGeneration`, `stopChatGeneration`, `takeoverGenerationJob`, `requestGenerationHandoff`,
+  `releaseCompletionHold`.
 - Socket/events: `GenerationFollow`, `followGenerationJob`, `applyGenerationEvent`, `releaseGenerationJob`,
   `detachGenerationJob`, `resyncAfterLocalWork`, `requestResync`, `dispatcher`.
+- `src/ts/process/serverCommands.ts`: `prepareServerJob` is the shared local-job and remote-send preflight.
+  `followJobToEnd` and `resumeServerJobs` own follow and recovery lifetimes.
 - `src/ts/network/handoff.ts`: local preferences, offers, acceptance, presence and manual requests; module contract,
   `replaceHandoffOffers`, `receiveHandoffOffer`, `setHandoffWork`, `connectedClients`, `handoffTargets`, `handOffJob`.
   `src/lib/Others/HandoffStatus.svelte` renders worker progress.
-- `src/ts/network/remoteHost.ts` receives command frames and runs or reloads the selected host. `hostMode` is
-  device-local. `receiveHostCommand`, `recoverHostCommands` and `requestHostReload` handle a command, its saved attempt
-  and a requester's reload, respectively. See [remote host commands](#remote-host-commands).
+- `src/ts/network/remoteHost.ts` receives command frames and runs or reloads the selected host. `receiveHostCommand`,
+  `recoverHostCommands` and `requestHostReload` handle a command, its saved attempt and a requester's reload,
+  respectively. See [remote host commands](#remote-host-commands).
 - `src/ts/network/remoteSend.ts` owns the sender's `remoteSendEligible`, `sendChatRemotely` and
-  `receiveRemoteCommandState`. Device-local preferences choose a host by name and allow local fallback.
-  `RemoteHostControls.svelte` in Settings → Device Link edits those preferences; `RemoteSendMarker.svelte` shows the
-  selected host's connection in the composer ([remote send](#remote-send)).
+  `receiveRemoteCommandState`. `src/lib/Setting/Pages/Device/RemoteHostControls.svelte` edits the preferences.
+  `src/lib/ChatScreens/RemoteSendMarker.svelte` shows the selected host's connection in the composer.
 - `util/headlessHost.mjs` runs an unattended host on loopback. For its dialog handling, configuration and standing
   plugin grants, see [headless host](build-test-platforms.md#headless-host).
 
@@ -71,6 +69,8 @@ The transport below retains this tab's in-memory log.
 - `shared/notifications.ts`: completion text, tags and worker payload shared with the server; `completionNotification`,
   `completionNotificationTag`, `parseChatRoutePath`, `COMPLETION_NOTIFICATION_TITLE`, `NOTIFICATION_ICON`,
   `PUSH_REGISTRATION_REFRESH_MS`.
+- `src/lib/Setting/Pages/Display/NotificationToggle.svelte` and `src/lib/Others/PushPrompt.svelte`: settings and
+  one-time banner for enabling push on this browser.
 
 ## Flows
 
@@ -80,57 +80,47 @@ The transport below retains this tab's in-memory log.
   classification on an explicit local route. The buffered path otherwise selects direct, userscript, or proxy fetch; the
   streaming path selects userscript or direct fetch. Their function comments specify headers, error and abort behavior.
 - The plugin `nativeFetch` adapter in `src/ts/plugins/apiV3/v3.svelte.ts` defaults to GET and passes only method,
-  headers, body, and signal to `fetchNative`. It normalizes record/pair headers before the sensitive-header scan,
-  accepts string, ArrayBuffer, ArrayBufferView, and Blob bodies, supplies absent string/Blob content types, and refuses
-  GET/HEAD bodies. Both plugin fetch adapters check the URL. Plugin body interceptors are opt-in transport hooks;
-  configured request interception inserts prompt messages in the
+  headers, body, and signal to `fetchNative`. It uses the host-call signal unless the caller supplies one. Both plugin
+  fetch adapters check the URL. See the adapter for header and body normalization.
+- Plugin body interceptors are opt-in transport hooks. Configured request interception inserts prompt messages in the
   [LLM request layer](llm-requests.md#request-interception).
 
 ### Auxiliary credentials
 
-- `auxFetch` waits for queued credential ops through `awaitSecretWrites`. A failed or expired save rejects that wait
-  while the save loop can retry the queued op. Calls through a stored profile first wait for its resource flush. See
-  [Credential writes](resource-sync.md#credential-writes) and the shared [auth check](resource-sync.md#transport), which
-  bounds noninteractive steps and can start fresh after timeout.
-- Model discovery (`src/ts/model/modellist.ts` `registerModelDynamic`, `src/ts/model/openrouter.ts`,
-  `src/ts/model/ollama.ts` cloud tags) and NanoGPT (`src/ts/model/nanogpt.ts`) use `auxFetch` to reach the server's
-  credentialed operations in `server/src/llm/auxOps.ts`. The tab makes no `openai-completions` call; that server
-  operation remains available.
-- OpenAI TTS (`src/ts/process/tts.ts`), DALL-E/Imagen (`src/ts/process/stableDiff.ts`), Whisper
-  (`src/lib/Playground/PlaygroundSubtitle.svelte`), and embeddings (`src/ts/process/memory/hypamemory.ts`,
-  `src/ts/process/memory/hypamemoryv2.ts`, unless the processor has its own key) also use that transport. TTS with a
-  custom URL, a stored key, and no own key alerts `ttsCustomUrlNeedsKey`.
+- `auxFetch` waits for the stored profile's resource flush first, bounded by `waitForResourceFlush`, then calls
+  `awaitSecretWrites` for [queued credential writes](resource-sync.md#credential-writes) before dispatch. See its
+  contract for profile routing and cancellation, and [transport](resource-sync.md#transport) for the shared auth check.
+- `AuxOpName` in `server/src/llm/auxOps.ts` names the credentialed operations. The `openai-completions` row has no
+  production tab caller.
+- OpenAI TTS with a custom URL, a stored key, and no key of its own alerts `ttsCustomUrlNeedsKey` in
+  `src/ts/process/tts.ts`.
 
 ### Job recovery
 
 - Boot resumes saved jobs through `resumeServerJobs` / `followJobToEnd` (`src/ts/process/serverCommands.ts`). Their
   contracts cover recovery, roles, warnings and late listeners. Control-response 412s reach the resource client's
   `epochMismatch` and resource sync's restore halt.
-- A job follow's `resyncAfterLocalWork` retries a rejected [resource flush](resource-sync.md#flushresources) while
-  following the job. New-chat memory [inheritance](structured-memory/lifecycle.md#copies-and-branches) and
-  [restore](structured-memory/lifecycle.md#chat-files) wait for the create to settle, then bound their own requests.
+- See `resyncAfterLocalWork` in `generationJobs.ts` for recovery after local work blocks job hydration.
+- `readChatGeneration` treats a 200 `null` or a legacy 404 as an idle slot. Handoff uses the current slot's `owned` bit
+  if an offer beats the create acknowledgement. Stop of another tab's generation uses `stopChatGeneration` to fence
+  cancellation by the confirmed job id.
 - `handoff.ts` holds plugin work through `pluginsStarted` and takeover; the follow holds it through attach and, when
   needed, terminal application and late listeners.
-- `remoteHost.ts` saves `{ commandId, epoch, attempt, kind?, clientId }` in `sessionStorage` `risu-remote-host-commands`
-  before sending or reloading (`kind` is a reload's mode, `clientId` the id the command was read under). Every report of
-  the attempt carries that id, not the page's own: the relay answers a report from another id `unknownCommand`, and the
-  page after a reload can hold a new one. Final acceptance or a permanently closed/lost attempt removes the entry.
 - The feed's first matching hello calls `recoverHostCommands` even with host mode off: a saved send or `plugins` reload
   reports `uncertain` before the same id can be read again, a saved `page` reload reports `done` after the boot's plugin
-  load (not after resumed jobs or idle); other epochs are discarded.
+  load, independently of resumed jobs and plugin idleness. Other epochs are discarded.
 
 ### Remote host commands
 
 - The host advertises `hostMode` on the live-update feed. `receiveHostCommand` reads the body through the
   [authenticated relay](self-host-server.md#remote-command-routes). A send pins and selects the target chat and holds
-  plugin work through startup and the send. It passes the sender's ids, original draft, lore-stop flag and action fields
-  to `sendChat` under `localOnly`. The versioned read prevents older hosts from turning Continue or reroll into an
-  ordinary send.
-- `receiveHostCommand` checks `canSelectCharacter` before and after plugin startup and returns `chatMissing` for an
-  archived group before pinning or selecting its chat.
-- The host serializes state reports for one read attempt. `hostCommandLog` holds the ten latest command states for the
-  lock screen. The host suppresses its job's TTS and page notification notices. When notifications and an opted-in
-  running v3 plugin are enabled, the send takes a mutation mark and requests a
+  plugin work through startup and the send. `runHostCommand` passes the sender's ids, original draft, lore-stop flag and
+  action fields to `sendChat` with `localOnly` and `noHandoffPreference`.
+- `runHostCommand` checks `canSelectCharacter` and chat availability before and after plugin startup, before pinning or
+  selecting. Missing owners, archived groups, and missing, trashed or known-absent chats give `chatMissing` on the first
+  attempt. A read marked `attempted` reports `uncertain` on a pre-send refusal.
+- `jobChannel.ts` suppresses TTS and page notification notices while the tab is in host mode. When notifications and an
+  opted-in running v3 plugin are enabled, the send takes a mutation mark and passes `context.completionHoldMs` for a
   [server push hold](server-generation.md#completion-holds).
 - A settled failure can release the hold immediately. On success the host queues its terminal report and waits for the
   opted-in plugins to go quiet, then flushes the marked work. Activity during the flush requires another quiet period; a
@@ -138,34 +128,35 @@ The transport below retains this tab's in-memory log.
   epoch change leaves release to the server deadline.
 - `requestHostReload` polls HTTP status for one outcome. A plugins-only reload waits for
   [deferred reload](plugin-sandbox.md#deferred-reload). A confirmed page reload saves its attempt before navigating and
-  reports the next boot's plugin load outcome. Without a saved attempt it reports `notReloaded`.
+  reports the next boot's plugin load outcome. If it cannot save the attempt, it reports `notReloaded`.
   [Job recovery](#job-recovery) covers replay after reload.
 
 ### Remote send
 
-- `runSend` (`src/ts/process/index.svelte.ts`) routes an eligible send to `sendChatRemotely` after `beginLocalSend`: a
-  caller-owned `requestId` (with `userMessageId` when there is input), not in host mode, not `localOnly`, with no
-  preview or plugin context. The screen's Send, Send Draft, Continue and in-place reroll carry one (`sendChatMain` mints
-  a fresh id per press for a Continue without input and an in-place reroll); auto mode, an empty Send, the removal
-  reroll and the other `sendChat` callers carry none and stay local. The reservation covers the remote wait and a
-  fallback.
+- `runSend` (`src/ts/process/index.svelte.ts`) checks `remoteSendEligible` after `beginLocalSend`. That reservation
+  covers the remote wait and any fallback. In `src/lib/ChatScreens/DefaultChatScreen.svelte`, `sendChatMain` passes the
+  draft's ids for a Send with input and creates a fresh request id for an anchored Continue without input or an in-place
+  reroll. Auto mode, empty Send and removal rerolls stay local.
 - The adapter pins the chat, runs `prepareServerJob` (the job preflight of `serverCommands.ts`), and posts the command
   with the request id as its id (`uncertain` when the send is marked `requestUncertain`); a retry goes to the host it
   went to while that host stays connected.
-- A send's wait for the resource flush in that preflight ends on Stop or after 30 seconds (`waitForSendFlush`,
-  `SEND_FLUSH_DEADLINE_MS`): before a local job, before the relay post, and on the receiving host. It answers the
-  pre-dispatch refusal with any earlier request uncertainty and leaves the shared write running.
-- Command jobs and the callers a user waits on end their wait the same way (`waitForResourceFlush` in
-  `src/ts/storage/resourceFlushWait.ts`), each through its own failure path; an import that timed out says its entry is
-  already listed. When the server stays silent, the caller reaches its save-pending timeout while the shared
-  [flush](resource-sync.md#flushresources) continues through backoff after bounded save attempts.
+- `prepareServerJob` checks the chat's binding before saving or dispatching. The sender's relay preflight starts no
+  [plugin chat instances](plugin-chat-instances.md#creation-and-binding). The host runs the local job preflight.
+- Each preflight flush wait ends on Stop or after 30 seconds (`waitForSendFlush` in `serverCommands.ts`, using
+  `waitForResourceFlush`): before a local job, before the relay post, and on the receiving host. A stale chat refresh
+  can require another flush. A pre-dispatch refusal preserves earlier request uncertainty and leaves the shared write
+  running.
+- Command jobs use the same preflight and show their own save-timeout message. See `waitForResourceFlush` in
+  `src/ts/storage/resourceFlushWait.ts` and [flushResources](resource-sync.md#flushresources) for the caller wait and
+  the save loop's retry.
 - A Continue without input names the message it continues (`continueMessageId`, the chat's last message when pressed),
   so a message that lands before the host runs is not continued instead. A Continue with input names nothing: its job
   appends the user message and continues it. A Continue or reroll is never retried under its request id (each press is a
   new command, as locally); the adapter forgets such a command at its end.
-- The relay's route (`parsePost` in `server/src/routes/remoteCommands.ts`) answers 400 to a send whose fields have no
-  effect, so they cannot change the command's retry identity: `continueMessageId` on a plain send, `userMessageId` on a
-  Continue without input, `input` or `userMessageId` on a reroll.
+- The relay rejects send fields that would have no effect, so they cannot alter retry identity. See `parsePost` in
+  `server/src/routes/remoteCommands.ts` and [remote-command routes](self-host-server.md#remote-command-routes).
+- The composer waits for a connecting feed's hello before choosing an in-place reroll (`awaitServerRerollsInPlace`). See
+  [reroll](chat-pipeline.md#reroll) for the capability check and target revalidation.
 - The removal reroll stays local: its bundle history cannot be kept through a host. An uncertain end leaves the host's
   later replies unrecorded, so Undo loses the removed bundle; Undo (`rerollHistory.back`) has no settlement guard while
   the host's job may still write; and a host `busy` refusal is settled without `blockedChats`, so restoration could
@@ -175,87 +166,94 @@ The transport below retains this tab's in-memory log.
   `REMOTE_COMMAND_PICKUP_MS` and after each hello. The post's own open answer is never an outcome, and a re-posted
   `uncertain` without a frame ends uncertain after `REMOTE_COMMAND_PICKUP_MS`. An `uncertain` ends the send; a later
   result is ignored.
-- Definite (no connected host of the name, `targetUnavailable`, `targetFull`, 413, `expired`, `refused`, including the
-  relay's `unsupported` for a host on an older contract): the fallback (`sendChatOnServer` with the same ids, after a
-  `fallback` toast with the reason) when it is on and the send is not marked, else a toast; a marked send stays
-  uncertain. `commandChanged` keeps it uncertain. A `done` result's notices are one toast; the chat is read
-  (`readRecoveringChat`); a failed result's `loreStop` goes to the caller, else its errors or the "shown on the host"
-  line, each once per command id.
+- A definite relay refusal can fall back to `sendChatOnServer` with the same ids when fallback is on and the request has
+  no earlier uncertainty. Otherwise it shows the reason. A marked send or `commandChanged` keeps its uncertainty. See
+  `waitForHost` for relay status classification.
+- With a host result, the sender groups fresh notices in one toast and refreshes the chat through `readRecoveringChat`.
+  On failure it returns `loreStop` to the caller or shows fresh errors. It uses the "shown on the host" line only when
+  the host flags it and sends no errors. Reports are deduplicated within the command. A failed result and failed read
+  keep the request uncertain.
 - Uncertain: an `uncertain` state, `forgotten`, a status of `unknownCommand`, a post or status read without an answer,
   `cancelled` without a Stop, or the host absent from presence for 60 s.
 - Stop after the post: the relay cancel (its answer is not read) and, at once, `sendChatOnServer` with the aborted
   signal, `requestUncertain` and a discarded `reports` sink, which cancels the generation by request id
   (`cancelGenerationRequest`) and creates nothing. A settled answer ends the send; otherwise it waits for the host's
   closed state. A stopped send never falls back and shows no host report.
+- Stop also cancels an earlier uncertain attempt during preflight, before the retry posts a command.
 
 ### Job callbacks
 
 - The send guard in `src/ts/process/request/request.ts` reads `channelCallTargets` using the captured
-  `PluginCallContext.channelCall`. The callback registry is read when `runHook` runs, not when the job is created
-  ([plugins](plugin-sandbox.md)); cancellation and the live lookup govern whether a captured context still applies.
-- The replacer and script-handler cases of `runHook` and `runChatOutputListeners` walk `jobHooks(kind, jobId)`. For a
-  job this page created, `runPinnedServerJob` records a binding when the create answers, so an opted-in plugin's hooks
-  run in that chat's [chat instance](plugin-chat-instances.md#creation-and-binding); the follow's `finally` drops it
-  after the late replay. A job this page took over or resumed has no binding and uses main instances.
-- After a disconnect only undelivered `chatOutput` listeners run late. `replaySkippedListeners` uses the current
-  listeners, the follow's job id for the binding, and the captured chat after the terminal revision is held. The
-  late-replay recipient sees the skipped text-hook warning; only the creator sees the warning for delivered listeners
-  whose outcome was missed ([generation channels](server-generation.md#generation-channels)).
+  `PluginCallContext.channelCall`. Cancellation and the live lookup govern whether a captured context still applies.
+- `runHook` and `runChatOutputListeners` read live hooks. Replacers, edit hooks and listeners use
+  `jobHooks(kind, jobId)`; jobs without a binding use main instances. See
+  [creation and binding](plugin-chat-instances.md#creation-and-binding) for startup, which creates qualify, and how long
+  the binding lasts.
+- `barrier` waits for the resource flush before checking hydration receipts. `runCallback` starts the scoped flush even
+  when the hook throws. Both waits use `waitForResourceFlush` with the callback's abort signal. A timeout fails the
+  barrier and leaves the write running. See [callback hydration](chat-store.md#callback-hydration) for receipt recovery.
+- `followLifecycle` calls `replaySkippedListeners` only once it holds the terminal revision, reading the chat first when
+  necessary. The late-replay recipient sees the skipped text-hook warning. Only the creator sees a warning for a
+  delivered listener whose outcome was missed. See [generation channels](server-generation.md#generation-channels).
+- `runChatOutputListeners` builds the plugin's indices from visible characters and active chats, omitting archived
+  groups and trashed chats. It treats a missing chat or speaker as a hook failure.
 
 ### Push delivery
 
-- `src/ts/bootstrap.ts` calls `startPushNotifications` after `startRouter`. The server's completion payload reaches
-  `public/sw.js`, which shows it and sends `risu-push-completion` to pages. The client checks the chat route with
-  `parseChatRoutePath`; boot wires `onCompletionPush` to `refreshChatAfterPush` in `src/ts/process/serverCommands.ts`
-  ([chat pipeline](chat-pipeline.md)).
-- `server/src/push/pushService.ts` sends the `completionNotificationTag` hash as the push `topic`, so a service replaces
-  only that chat's undelivered completion. Shown notices use the per-chat tag in `shared/notifications.ts`.
-- A job created with `context.completionHoldMs` has its push held on the server until
-  `POST /api/generations/completion-release` names its request id, or until that long after the job ends
-  ([completion holds](server-generation.md#completion-holds)); the tab's `notification` notice is not held.
+- `src/ts/bootstrap.ts` calls `startPushNotifications` after `startRouter`. For a checked chat route the worker sends
+  `risu-push-completion` to pages before attempting display. The client checks the route with `parseChatRoutePath`; boot
+  wires `onCompletionPush` to `refreshChatAfterPush`, which reads the chat when a local follow does not cover it.
+- `completionNotificationTag` in `shared/notifications.ts` keys shown notices by chat. `completionTopic` in
+  `server/src/push/pushService.ts` uses the same chat hash to replace that chat's undelivered push.
+- For a [completion hold](server-generation.md#completion-holds), the host's `releaseCompletionHold` sends the request
+  id to `POST /api/generations/completion-release`. The server's hold deadline covers a release that does not arrive.
 - The client cannot inspect the server's subscription list. An identical subscription removed after delivery 404/410 or
   the 50-entry cap returns at the first eligible sync after the `risu-push-registered` stamp is 24 h old, or by turning
   this browser off and on.
-- `pushBrowserState` feeds `src/lib/Setting/Pages/Display/NotificationToggle.svelte` and
-  `src/lib/Others/PushPrompt.svelte`, the one-time banner mounted by `src/App.svelte` after loading. A failed enable
-  from either alerts `pushNotifications.failed`.
-- A failed disable (`error`, which the settings' off button alerts) retries at the next sync:
-  `disablePushOnThisBrowser`, `flushPendingUnsubscribe`, `flushPendingRemoval` comments.
-- The key read, the registration PUT and the removal DELETE each wait at most 30 s after sign-in (`requestPush`), so a
-  queued unit, and the `risu-push` lock, ends within the sum of its requests' bounds. A timed-out PUT clears the
-  `risu-push-registered` stamp, so the next sync registers again; a timed-out DELETE stays a pending removal for the
-  next sync; a timed-out key read falls back to the cached key.
-- Without Web Locks the push queue is per tab, so another tab can opt this browser out while `ensureSubscribed` waits on
-  `subscribe`: it reads the opt-out flag again after `subscribe` and undoes a subscription it just made, unregistered.
+- `NotificationToggle.svelte` and the one-time `PushPrompt.svelte` banner call `enablePushOnThisBrowser` directly from
+  the click, so permission is requested before any queue or lock wait. They show `pushNotifications.failed` if enable
+  returns an error through `pushBrowserState`.
+- A browser unsubscribe failure is shown in settings and retried on the next eligible sync. A failed server DELETE is
+  recorded separately for retry. See `disablePushOnThisBrowser`, `flushPendingUnsubscribe` and `flushPendingRemoval`.
+- `requestPush` bounds each HTTP operation after sign-in. The `risu-push` lock also spans browser calls, whose waits
+  have their own rules. See `loadServerKey`, `removeOnServer` and `ensureSubscribed` for the 30 s request bounds and
+  recovery. A failed key read never replaces a subscription made for a different key.
+- Enable, disable and sync serialize across tabs with Web Locks. On browsers with only a per-tab queue,
+  `ensureSubscribed` rechecks opt-out after `subscribe`. If another tab opted out during the wait, it tries to
+  unsubscribe and skips server registration.
 
 ## State
 
-- `handoff.ts` state is in its module contract and `setHandoffWork`; `eventFeed.ts` feeds offers and presence, and
-  `serverCommands.ts` owns roles and lifetime.
-- `fetchLog[]` is private, this tab's list only (the durable history is the server's). `getFetchLogs` exposes the live
-  array (the popup's "This tab" and plugins' `getFetchLogs`); its identity stays fixed.
-- Every writer uses `writeFetchLog`, which redacts copied credential headers and OAuth secret fields in form/JSON
-  request and response bodies with `shared/logRedaction.ts` before retaining them, leaving transport data unchanged. Its
-  comment and `FETCH_LOG_MAX_*` constants own in-place trimming; the server's request history shares the header
-  redactor.
-- `getFetchData` finds an entry by `chatId`, and `addFetchLog` returns 0. `appendFetchLog(entry)` adds an entry the
-  server built (the `log` events of `/api/llm/request`, credentials redacted): the provider calls the server makes
-  appear in the tab's request log.
+- `eventFeed.ts` supplies the server's offers and presence to `handoff.ts`. The default device name is browser and OS
+  (`clientName`), and the same name is used for worker and host discovery. Device-local preferences hold `hostMode`, the
+  sender's host name and local fallback choice. `serverCommands.ts` owns follow roles and lifetime.
+- The relay holds command state. `remoteHost.ts` saves the read attempt in `sessionStorage` under
+  `risu-remote-host-commands` before a send or reload. Reports use the client id of that read so a page that gets a new
+  id on reload can still report the attempt. See `SavedCommand`, `prepareReport` and `pumpReports` for storage and
+  cleanup.
+- `hostCommandLog` is the lock screen's view of host command states. See `noteHostCommand` for its retention.
+- `pushBrowserState` is the tab's view, backed by the browser subscription and local opt-out. The synced notification
+  setting gates sending and automatic registration. `risu-push-registered` records evidence of a recent PUT.
+- `applyGenerationEvent` mirrors the server's presentation stage in `src/ts/process/jobStages.ts` for the composer.
+- `getFetchLogs` exposes the live `fetchLog` array to the popup's "This tab" view. The v3 API's `getFetchLogs` returns a
+  permission-gated projection. All writes go through `writeFetchLog`, whose comment and `FETCH_LOG_MAX_*` constants
+  define redaction and in-place retention. The server's request history shares the header redactor.
+- The `log` events of `/api/llm/request` supply redacted provider entries to the tab list via `appendFetchLog`.
 
 ## Coupling
 
 - Job client and channel: `shared/jobs.ts` is the message contract. The server job, the channel, and call dispatch
   (`server/src/jobs/channel.ts`) are in [server generation](server-generation.md#generation-channels); plugin hooks and
   the API a plugin sees are in [plugins](plugin-sandbox.md).
+- [Diagnostics](diagnostics.md) owns the durable request history, viewer, browser collector, reports and support
+  sharing, including job timing.
 
 ## Invariants
 
-- Use `globalFetch`/`fetchNative` for every remote call so that proxy, Node routing, and logs apply; a call that needs a
-  stored LLM credential uses `auxFetch` with a `server/src/llm/auxOps.ts` row instead (the tab never reads a
-  credential).
-- Do not bypass the proxy auth headers. `/proxy` and `/proxy2` accept any target after JWT authentication, with no
-  address or local-network restriction; see [Proxying](self-host-server.md#proxying) and the
-  `server/src/routes/proxy.ts` contract.
+- Route outbound tab requests through `globalFetch` or `fetchNative` so their routing and logs apply. Use `auxFetch`
+  with a `server/src/llm/auxOps.ts` row for a stored LLM credential, which stays on the server.
+- Preserve proxy authentication. See [Proxying](self-host-server.md#proxying) and the `server/src/routes/proxy.ts`
+  contract for the relay's target rules.
 - The job channel's rules (UI order, the barrier, one root callback) are in the `jobChannel.ts` header; its failure
   classes are under [Job channel](#job-channel).
 
@@ -277,27 +275,32 @@ The transport below retains this tab's in-memory log.
 
 ## Tests
 
-- Vitest: `pnpm --silent test:agent src/ts/network src/ts/globalApiNativeFetch.test.ts`.
+- Vitest:
+  `pnpm --silent test:agent src/ts/network src/ts/globalApiNativeFetch.test.ts src/ts/process/serverCommands.test.ts shared/tests/notifications.test.ts`.
+  Slow: none in this selection.
 - Tab request-log retention: run `src/ts/globalApiRetention.test.ts`, included in the
   [assets test command](assets.md#tests).
-- Client test fakes: job-follow tests use `FakeSocket` and fake timers; push tests use
-  `fakeSubscription`/`FakeNotification`. Typed shared double: `src/ts/network/tests/generationJobsMock.ts`.
-- Browser probe: `util/playwright/checkJobProtocol.mjs` (a real v3 plugin provider answers job callbacks,
-  [test-harness](test-harness.md)). `slow`: none.
-- Not tested: the full `globalFetch` route-precedence matrix, including combinations of explicit routing, user
-  preference and userscript availability. `src/ts/globalApiNativeFetch.test.ts` covers buffered GET/POST headers on all
-  three routes and streaming transport, method/body and abort behavior.
+- `generationJobsPluginWork.test.ts` uses `FakeSocket` to deliver job events and fake timers to advance retries.
+- `src/ts/network/tests/generationJobsMock.ts` provides a typed transport double and a controllable follow
+  (`createFollowStub`).
+- `pushNotifications.test.ts` uses `fakeSubscription` to control subscription and endpoint behavior and
+  `FakeNotification` to control permission and page notices.
+- Browser checks: [job protocol, handoff and headless host probes](playwright-harness.md#check-and-measurement-scripts)
+  exercise real v3 callbacks and Remote Host outside the Playwright suite. `e2e/multiClientGeneration.spec.ts` covers
+  reply hydration and write locks across clients.
+- Not tested: the full `globalFetch` route-precedence matrix across explicit routing, user preference and userscript
+  availability. See `src/ts/globalApiNativeFetch.test.ts` for existing coverage.
+- Not tested: which worker `navigator.serviceWorker.ready` supplies during an upgrade in a real browser.
 
 ## Known Hazards
 
 ### Limitations
 
-- Pre-upgrade work can still name an archived group chat at boot resumption, handoff, completion push refresh or Retry
-  of a held write. The refused-data banner offers Export and Discard for that write in place of Open. Decision: owner,
-  2026-11-23.
-- A plugin hook already inside `invokeHook` cannot be aborted: a cancellation skips the later hooks, but the running one
-  finishes, its writes flush, and it holds the callback lane until it settles. Decision: RisuNest Small Wins D4 and
-  Per-Chat Send D1, [archive](../archived-plan/README.md).
+- Saved work can name an archived group chat at boot resumption, handoff, completion push refresh or Retry of a held
+  write. The refused-data banner offers Export and Discard for that write in place of Open. Decision: owner, 2026-11-23.
+- A plugin hook already inside `invokeHook` can outlast cancellation. The tab skips later hooks and holds its callback
+  lane until the running hook settles. The scoped flush starts even after cancellation, which ends the wait for its
+  acknowledgement. Decision: RisuNest Small Wins D4 and Per-Chat Send D1, [archive](../archived-plan/README.md).
 - A `provider` callback (a plugin provider model of a server job) is the tab's outstanding callback for as long as its
   stream is read. The server sends no other root callback of this tab meanwhile, and one that arrives anyway is refused
   ("A callback may run only inside the outstanding one"). Decision: Per-Chat Send D1,
@@ -305,20 +308,17 @@ The transport below retains this tab's in-memory log.
 - A cancelled hook that never settles keeps refusing roots (and plugin `sendChat`) until the page reloads. The server
   stops holding its lane `CANCELLED_CALLBACK_DRAIN_MS` after the cancel, so a later job's root callback is then refused
   rather than queued forever. Decision: Per-Chat Send D1, [archive](../archived-plan/README.md).
-- The job owner identity's claim marker is copied with `sessionStorage`, so it reflects the source page when copied, not
-  now: a tab duplicated after its page released the id on `pagehide` and before the next page claimed it shares the id
-  with that page, and a tab killed without `pagehide` (and not reported as `wasDiscarded`) mints a new id on return and
-  loses reload recovery of its jobs. Decision: U1, [audit](../reports/audits/finished-plans/job-protocol-2026-10-29.md).
+- A tab duplicated between `pagehide` and the next page's claim can share the released job owner id. A killed tab
+  without `pagehide` or `wasDiscarded` mints a new id on return and loses saved job recovery. Decision: U1,
+  [audit](../reports/audits/finished-plans/job-protocol-2026-10-29.md).
 - A remote send ends uncertain whenever its state cannot be established (a status read that races the post, the sender's
   own feed down for 60 s, a host result after the end). The draft keeps its ids and the next Send re-posts the command.
   A Stop whose chat has left the list sends no generation cancel. Decision: Remote Host plan (slice 4).
 - A host whose command read reached the relay but whose answer was lost runs nothing and reports nothing: the command
   stays `delivered` until the host's next registration notifies it again. Decision: Remote Host plan (slice 3).
 - A notification click whose route is `/` (a payload without a chat route, `safeRoute` in `public/sw.js`) focuses an
-  existing window or opens `/` if none exists. Whether the enable button keeps its user activation when it waits behind
-  a reconcile, and whether `navigator.serviceWorker.ready` names the old worker during an upgrade, are browser behaviors
-  the tests cannot show (left to a real-browser check). Decision: Web Push (`e148f7276`,
-  [archive](../archived-plan/README.md)); Found Issues Clearance (owner, 2026-11-09).
+  existing window or opens `/` if none exists. Decision: Web Push (`e148f7276`, [archive](../archived-plan/README.md));
+  Found Issues Clearance (owner, 2026-11-09).
 - A remote command's attempt is kept in the host tab's `sessionStorage` (`remoteHost.ts`). The headless host's own
   restarts (a crashed or closed page, a failed load, a dialog it cannot dismiss, the plugins-off reload) open a new tab
   (`util/headlessHost.mjs` `openPage`) with no record and a new client id: the requesting device shows "no answer" after

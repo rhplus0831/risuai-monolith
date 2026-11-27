@@ -34,7 +34,7 @@ headers and method comments.
   `server/src/data/checkpointService.ts` (`createCheckpointService`: `save`, `load`, `autoSave`): checkpoints.
 - `server/src/data/chatTrashPurge.ts` (`createChatTrashPurge`), the [purge](#chat-trash-retention).
 - `server/src/data/databaseProjection.ts` (the flat `Database` projection of a job's scope and the upstream export) and
-  `server/src/data/recordPatchText.ts`.
+  `server/src/data/recordPatchText.ts` (`diffRecordText`, the stored-text diff for record patches).
 - The store publishes on the [feed](live-update-feed.md#coalescing-and-publish-order).
 
 ### Resource routes
@@ -64,13 +64,13 @@ Proxies must preserve encoded ids ([Gotchas](self-host-server.md#gotchas)). Shap
 
 ### Message search route
 
-`server/src/routes/messageSearch.ts` `registerMessageSearchRoutes` validates and admits `POST /api/chats/search`
-(`MessageSearchQuery`, `MessageSearchPage` in `shared/messageSearch.ts`). `resourceStore.ts` `searchMessages` owns the
-budget and cursor. Its newest-first walk in `chatStore.ts` uses literal matching with SQLite's ASCII-only case folding.
-Follow the [chat search client](chat-pipeline.md#slash-commands-groups-and-search) when changing snippet offsets or
-continuation.
+`server/src/routes/messageSearch.ts` `registerMessageSearchRoutes` validates `POST /api/chats/search` and encodes its
+cursor (`MessageSearchQuery`, `MessageSearchPage` in `shared/messageSearch.ts`). `resourceStore.ts` `searchMessages`
+owns the scan budget and scope. `chatStore.ts` `searchBatch` uses SQLite's ASCII-only case folding and literal matching.
+Follow the [chat search client](chat-pipeline.md#slash-commands-groups-and-search) for snippet offsets or continuation.
 
-All scopes and continuations skip trash. A trashed chat's own scope returns an empty page. A missing chat gives 404.
+- Every search scope skips archived groups. Naming one returns an empty page, as does naming a trashed chat.
+- A missing character or chat in an eligible scope gives 404. See `searchMessages` for scope and continuation.
 
 ### Chat checkpoint routes
 
@@ -84,13 +84,12 @@ limiter, `no-store`; writes also need the epoch. `GET /api/chat-checkpoints` and
 
 - "+ epoch" means the `x-resource-epoch` header must name the current database epoch (412
   `{ error: "EpochMismatch", epoch }` otherwise).
-- Mutations answer 503 with `Retry-After` while the maintenance gate is closed (a restore's or an import's install;
-  their validation and the staged file's hash run outside it). During shutdown, new resource requests (including reads),
-  backup requests, and module, CharX and Realm imports also answer 503 with `Retry-After`; a typed store-closed error
-  maps to the same retryable response.
-- `/api/resources` responses are `Cache-Control: no-store` (the routes' `noStore` middleware), and `/api/llm-secrets`
-  sets it on a success. Every read route and the PUT response answer a kind with `project` in its projected form:
-  `llmSecrets` is masked.
+- Resource mutations answer 503 with `Retry-After` while [maintenance](server-backups.md#maintenance) closes writes. The
+  shutdown admission in `app.ts` also covers reads. A typed store-closed error maps to the same retryable response in
+  `storeErrorResponse`.
+- `registerResourceRoutes` sets `Cache-Control: no-store` on responses that reach its middleware. An earlier body
+  refusal can bypass it. `/api/llm-secrets` sets it on success. Resource data returned by reads and PUT uses the kind's
+  `project`, including masked `llmSecrets`.
 - Every whole chat a read returns (`/api/resources/read` `chats` and `chatCollections`, `/api/resources?chats=1`)
   carries `streaming`, the chat's generation locks taken from `generationJobs.streamingSnapshot()` in the same
   synchronous step as the store read (`ChatReadRecord`), so the list matches the chat's revision; a missing chat and a
@@ -100,35 +99,29 @@ limiter, `no-store`; writes also need the epoch. `GET /api/chat-checkpoints` and
 
 ### Read budget
 
-`POST /api/resources/read` deduplicates its entries, always. With `continue: true` one answer is bounded by its charged
-bytes (`readResponseBytes`, default `MAX_READ_RESPONSE_BYTES` in `shared/resources.ts`, 16 MiB) and names what it left
-out in `unanswered`; without it the answer is whole, so an older tab that takes an absent entry for a deleted one never
-meets `unanswered`. The budget is soft: an answer's first group is served whatever its size, so an entry that outgrew it
-stays readable, and a chat or a collection is never split. The groups, their order, and the charge (a
-[projection](structured-memory/projection.md#the-hypav3-projection) read, asked by the routes and done under structured
-memory, charges stored `memory_events` only for eligible chats) are `readRefsWithinBudget`'s comment. A `chatRows` entry
-is one budget group, charged its named rows and, when metadata fields are requested, the whole stored metadata. A served
-entry answers stored rows and fields (no projection) at the requested revision, or `moved` with the current revision
-(null: gone). Unserved entries appear in `unanswered.chatRows`; a moved entry costs zero but remains subject to the
-group-order cutoff.
+`registerResourceRoutes` deduplicates `POST /api/resources/read` and calls `readRefsWithinBudget` only for
+`continue: true`. The soft default is `MAX_READ_RESPONSE_BYTES` in `shared/resources.ts`. A tab that treats absent
+entries as deletions gets the whole answer by omitting `continue`. Continuation rounds share no store snapshot.
+
+`readRefsWithinBudget` defines grouping, order and charges, including stored `memory_events` for eligible
+[projections](structured-memory/projection.md#the-hypav3-projection). A served `chatRows` entry returns stored rows and
+fields at the requested revision or `moved` with the current revision, which is null for a missing chat.
+`unanswered.chatRows` holds deferred entries. A moved entry costs zero and still follows the group-order cutoff.
 
 ### Chat summaries
 
-- `chatSummary` (`chatStore.ts`), over the stored `chatSummaries.text`, answers the full summary listing, collection
-  summary reads, and single-chat binding reads; a feed chat entry's `summary` has the same fields (`summaryWithTime`); a
-  fresh projection is read without `meta` ([Summary projection](#summary-projection)).
+- `chatStore.ts` `chatSummary` defines the listing, collection and binding read paths. Keep the feed's `summaryWithTime`
+  compatible with those reads.
 - List reads include per-chat translation and memory settings projected by `chatTranslationSummary` and
-  `chatMemorySummary`. `lastMessageAt` comes from the final row by position when it has a finite numeric time.
-  `lastMessageTimes` in `createChatTables` defines invalidation and transaction rules.
+  `chatMemorySummary`. `lastMessageAt` comes from the final row by position when it has a finite numeric time. See
+  `lastMessageAt` and `lastMessageTimes` in `createChatTables` for memoization and transaction rules.
 
 ### Chat activity
 
-Ordinary send, continue, reroll, and group jobs write chat activity without changing the character or group resource
-revision; explicit character effects (memory enable, triggers, Lua setters) still write it. Continue sets the continued
-message's time in its final write (the existing one when streamed); preview and previewPrompt change neither activity
-nor character revision. The stored `lastInteraction` remains a frozen legacy fallback; the client derives last-chatted
-ordering from chats ([chat store](chat-store.md#last-chatted)). Upstream export keeps its own cold-storage rule: raise a
-numeric legacy value to the newest chat `lastDate`, but leave absence as absence (upstream reads it as now).
+Ordinary send, continue and reroll jobs write chat activity without changing the character resource revision. Explicit
+character effects such as memory enable, triggers and Lua setters still write it. A streamed continue refreshes the
+existing row's time in its final write. `preview` and `previewPrompt` leave activity and character revision unchanged.
+The tab derives [last-chatted ordering](chat-store.md#last-chatted) from chats with a frozen `lastInteraction` fallback.
 
 ### Chat writes and checkpoints
 
@@ -137,18 +130,21 @@ numeric legacy value to the newest chat `lastDate`, but leave absence as absence
 - A chat group's ops follow the `ChatOp` contract (`shared/chats.ts`), enforced in `chatStore.ts` `applyGroup`: a group
   id its chat incarnation remembers returns its earlier result without applying again or publishing a chat feed ref, and
   a group with a non-null base below the chat's restore floor conflicts (`selectRestoreFloor`).
+- Conditional OOC answer merges keep the first answer. A stale metadata op skips each `hypaV2Data` or `supaMemoryData`
+  set or unset a job superseded after the group's base revision. Other eligible ops and fields still apply.
+  `rememberGroup` stores the `refusedMeta` op indices and any refused memory fields so replay lets
+  [Recovery Apply](draft-recovery.md#apply) retry only outstanding intent.
 - A new or changed `memos` is checked with `chatMemosError` from `shared/chatMemos.ts`: on a chat create, on a
   whole-chat write whose `memos` differs from the stored value, and after a metadata op that names `memos`. A stored
   value a write leaves as it is stays as stored, malformed or not. A malformed map raises `ResourceValidationError` and
   holds the chat's queued writes behind the [refusal banner](resource-sync.md#refusals-and-quarantine).
 - [Own chat changes](live-update-feed.md#own-chat-changes) and [feed entries](live-update-feed.md#feed-chat-entries)
   stay out of the HTTP results.
-- A checkpoint load (`checkpointService.ts` `load`) checks the current chat and generation locks, then in one
-  transaction takes a safety checkpoint, applies the replacement and
-  [the memory records](structured-memory/lifecycle.md#a-checkpoint), and sets the restore floor; the commit invalidates
-  retained memory-task input (`onChatInvalidated`).
-- Automatic checkpoints (`autoSave`) run only after a job ends with a final `done`, when the chat policy's user-turn
-  threshold is met (`countUserTurns`, no message row read).
+- Checkpoint load (`checkpointService.ts` `load`) holds the summary-writer lease across the replacement and
+  [memory restore](structured-memory/lifecycle.md#a-checkpoint). Follow its comment for the safety checkpoint, restore
+  floor and commit-time invalidation.
+- `generationJobs.ts` calls `onChatJobDone` after terminal `done` for chat generation. `checkpointService.ts` `autoSave`
+  defines the user-turn threshold, first capture without a baseline and reset when the count falls.
 - By-id writes read touched rows by id (`TOUCHED_ROWS_SQL`); `messageCount` uses the `messageCounts` memo when available
   and falls back to `COUNT(*)` on a miss.
 - Reroll snapshots (`scriptstateCheckpoint`, candidates' `scriptstateAfter`) follow position: after an `append` only the
@@ -180,14 +176,12 @@ timer and disposal drains the purge before store close. Each run scans `expiredT
 
 ## State
 
-Paths are under `save/` ([Disk layout](self-host-server.md#disk-layout)). `backups/` holds the resource snapshots
-(`resources-*.sqlite`, single files, newest 20 unpinned plus pinned ones, `pins.json`); assets are not in snapshots, and
-the [asset ledger](self-host-server.md#asset-mark) indexes each one's references once.
+The store lives under `save/` ([Disk layout](self-host-server.md#disk-layout)). See
+[snapshot state](server-backups.md#state) for the files backed by it.
 
 ### Store tables
 
-`data/resources.sqlite` holds the resource and chat records. It uses WAL and schema version 3. Versions 1 and 2 use a
-root settings record and cannot be opened or restored here.
+`data/resources.sqlite` holds the resource and chat records at schema version 3.
 
 - `server/src/data/resourceStore.ts` `STORE_TABLES_SQL` defines resources and metadata, including the epoch,
   normalization stamp and summary projection version. `server/src/data/chatStore.ts` defines chats, ordered messages,
@@ -201,26 +195,23 @@ root settings record and cannot be opened or restored here.
   also belongs to that incarnation. Both survive restart and are cleared by whole-store replacement. The
   [checkpoint](#checkpoint-tables) and [memory](structured-memory/records.md#memory-tables) groups are optional snapshot
   data.
+- `chatMemoryWrites` keeps per-incarnation, per-field job write revisions for stale whole-field memory edits. It
+  survives restart and starts empty after whole-store replacement.
 
 ### Summary projection
 
-- `chatSummaries` (`chatSeq` primary key referencing `chats.seq` with `ON DELETE CASCADE`, `revision`, `text`) is each
-  chat's summary projection (`summaryText`: the listed metadata fields as JSON, without `lastMessageAt`, `trashedAt`, or
-  the revision), created the same way and outside the layout check: `backupTo` copies it into every snapshot, validation
-  ignores it, and a restore writes its own rows.
+- `chatSummaries` is derived from `chats.meta`. See `chatStore.ts` `CHAT_SUMMARY_TABLE_SQL` and `summaryText` for its
+  layout, freshness and snapshot rules. `summaryWithTime` adds the separate time and trash projections.
 - Reads add `ChatSummary.trashedAt` from the column when marked. `ChatRecord.trashedAt` carries the nullable mark.
-- `writeChatMeta` is the only live writer of `chats.meta` and stores the projection in the same transaction (a
-  [restore's writers](#invariants) write both tables together); every other chat write moves the row's `revision` with a
-  compare-and-set, so a row an older server left behind never turns fresh. A row is fresh when its `revision` equals the
-  chat's.
+- `advanceSummary` moves the projection's revision only when it matches the chat's previous revision, so a chat write
+  cannot make stale projection text fresh. See [Invariants](#invariants) for metadata writers.
 - `openChatSchema` runs in its own transaction after the normalization pass and before any chat statement is prepared:
   it rebuilds missing and stale rows, and every row when `summaryProjectionVersion` differs from
   `SUMMARY_PROJECTION_VERSION` (bump it when the shape changes). A `meta` that cannot be projected rolls that
   transaction back and closes the store, stopping the open.
 - For summary-shape changes, follow [Boot cache](resource-sync.md#boot-cache) and the `CHAT_SUMMARY_FORMAT` contract in
   `shared/chats.ts` as well as the stored projection version.
-- A reader that finds a stale or missing row computes it from `meta` and rewrites it outside a transaction, best-effort,
-  as neither a store write nor a feed event; inside a transaction it answers the computed text and writes nothing.
+- See `chatStore.ts` `freshSummaryText` for the read fallback and its transaction guard.
 
 ### Checkpoint tables
 
@@ -238,20 +229,21 @@ pages only.
 
 - `resourceStore.ts` `createResourceStore`, `normalizeStoredRecords`, `normalizationStamp`: normalization and stamp
   contracts. Rewrites retain `seq` and epoch. An [install](server-backups.md#install) runs no pass.
-- A version-1 or version-2 file (settings in a `root` record) is refused at startup with a message naming it, and a
-  snapshot or archive of another version is refused on restore; this server does not migrate those database versions.
+- See `resourceStore.ts` `initialize` for startup refusals of old layouts and `assertSnapshotHeader` for the restore
+  version check.
 
 ### Store connection
 
 The connection runs with `journal_mode=WAL`, explicit `synchronous=FULL`, `busy_timeout=5000`, and `foreign_keys=ON`, so
 acknowledged resource writes do not depend on the SQLite build default. `RISU_SQLITE_SYNCHRONOUS=normal` (`full` is the
-default) replaces `FULL` on this connection only, for SD cards and slow local volumes, not network filesystems
-([Limitations](#limitations)). Request history, job receipts, and the vector cache keep `synchronous=NORMAL` regardless.
+default) replaces `FULL` on this connection only to reduce commit time on SD cards and other slow local volumes
+([Limitations](#limitations)). Request history, job receipts, the vector cache and the
+[token count cache](tokenizers.md#state) keep `synchronous=NORMAL` regardless.
 
 ### Process memory
 
 - The resource store's epoch and committed-write counter.
-- The source-generation map tracks chats deleted or replaced whole since open or restore. The store also owns listener
+- See `resourceStore.ts` `chatSourceGeneration` for the process-local invalidation token. The store also owns listener
   sets for `onChatInvalidated` and `onMessagesChanged`.
 
 ## Coupling
@@ -268,6 +260,8 @@ default) replaces `FULL` on this connection only, for SD cards and slow local vo
   [memory reconciliation](structured-memory/lifecycle.md#retraction-and-edits) via `onMessagesChanged`; speaker changes
   are identified even when a legacy content hash would miss them.
 - [Resource sync](resource-sync.md) and [backup-sync-hub](backup-sync-hub.md) hold the client side.
+- Search, generation and manual memory admission filter [archived groups](characters-modules.md#archived-groups) without
+  removing their records. Generation checks the owner with `readCharacter` after request replay and the trash check.
 
 ## Invariants
 
@@ -275,8 +269,8 @@ default) replaces `FULL` on this connection only, for SD cards and slow local vo
   restore floors, generation write fences, and optimistic recovery are detailed in
   [chat store](chat-store.md#restore-floor). The resource store publishes a change only after commit
   ([Publication budget](live-update-feed.md#publication-budget)).
-- A restore's staged writer and the install's copy are the only writers of `chats.meta` and `chatSummaries` past
-  `writeChatMeta`.
+- Write live chat metadata and its matching projection through `chatStore.ts` `writeChatMeta`. Its comment identifies
+  the restore writers.
 - `llmSecrets` is write-only: reads return the masked projection, never credential values. Provider requests resolve
   them [server-side](server-generation.md#invariants).
 
@@ -295,9 +289,13 @@ default) replaces `FULL` on this connection only, for SD cards and slow local vo
 [slow-test table](test-harness.md#slow-test-table).
 
 - Store, chats, and checkpoints:
-  `pnpm --silent test:agent server/src/tests/{resourceStore,chats,chatStore,chatSummaries,chatCheckpoints,chatCheckpointRoutes,sqliteSynchronous}.test.ts`.
+  `pnpm --silent test:agent server/src/tests/{resourceStore,normalizationPass,chats,chatStore,chatSummaries,chatCheckpoint,sqliteSynchronous}`.
 - Routes:
-  `pnpm --silent test:agent server/src/tests/resources server/src/tests/{resourceCompression,messageSearch}.test.ts`.
+  `pnpm --silent test:agent server/src/tests/resources server/src/tests/{resourceCompression,resourcePatchParts,messageSearch}.test.ts`.
+- Chat trash routes and timed purge with injected clock and intervals:
+  `pnpm --silent test:agent server/src/tests/{chatTrash,chatTrashPurge}.test.ts`.
+- Browser coverage for lazy chat reads and two-client resource sync lives in `e2e/lazyChats.spec.ts` and
+  `e2e/multiClient.spec.ts`.
 
 ## Known Hazards
 
@@ -324,27 +322,24 @@ default) replaces `FULL` on this connection only, for SD cards and slow local vo
   `readRefs` and `JSON.stringify` still run on the serving thread. Decision: Server Byte Budgets D2, D3, and Q3,
   archive.
 - The change log is bounded by rows ([Store tables](#store-tables)): ids may be 512 UTF-16 units, so 20,000 rows made an
-  82 MB database in a 2026-11-05 probe (a few MB with UUID ids), and the `DELETE` prune never shrinks the file. Every
-  kept snapshot (20, plus up to 20 pinned) and backup carries it, so size snapshot storage as rows × id length.
-  Decision: Found Issues Clearance Q4 (owner, 2026-11-09): a byte bound costs a `SUM(length(id))` per prune, and a
-  VACUUM would stall every commit.
-- `normalizeCharacterOrder` validates only a folder's `data` members (non-strings are dropped) and keeps a folder whose
-  `id`, `name`, or `color` is missing or malformed, since older saves hold such folders; the boot repair tolerates them.
-  Decision: owner, 2026-11-10 (known-issues review): a normalizer does not drop legacy data.
+  82 MB database in a 2026-11-05 probe (a few MB with UUID ids), and pruning with `DELETE` leaves the file allocated.
+  Size [retained snapshots](server-backups.md#state) and native archives for the log as well. Decision: Found Issues
+  Clearance Q4 (owner, 2026-11-09): a byte bound costs a `SUM(length(id))` per prune, and a VACUUM would stall every
+  commit.
+- Keep the legacy folder handling in `server/src/data/normalize/collections.ts` `normalizeCharacterOrder` compatible
+  with the client boot repair. Decision: owner, 2026-11-10 (known-issues review): a normalizer does not drop legacy
+  data.
 
 ### Gotchas
 
 - `server/src/data/chatStore.ts` `chatFeedChange` captures changed metadata field names at write time for its row
   manifest; `readRows` has only current metadata and cannot reconstruct that diff from stored history, so preserve those
   names when changing the feed format.
-- Resource depth validation runs on parsed JSON after serialization; the HTTP body cap bounds uploads, but in-process
-  callers can spend more work before rejection.
-- A matching `meta.normalizationStamp` skips the record scan: it names the running-server commit,
-  `NORMALIZATION_VERSION` (`data/resourceStore.ts`), and each registered kind's name and schema version. Its identity is
-  `resolveNormalizationIdentity` ([build info](build-test-platforms.md)), not the served client's build id. Unknown or
-  dirty identity and injected kinds disable the skip and remove the old stamp. Every open still removes retired kinds,
-  creates missing materialized singletons, and runs `openChatSchema`.
-- A record its normalizer would now refuse stops startup, with its kind and id, only on a run of the pass.
+- The HTTP body cap bounds input before `resourceStore.ts` `serialize`. In-process callers can spend more work before
+  depth validation refuses their data.
+- `resourceStore.ts` `normalizationStamp` and `createResourceStore` document the scan-skipping contract. The
+  running-server identity comes from `resolveNormalizationIdentity` ([build info](build-test-platforms.md)). Injected
+  kinds disable the skip in `app.ts`. Every open still runs `openChatSchema`.
 - Normalizers depend only on code and the registry, not configuration or the environment; bump `NORMALIZATION_VERSION`
   for an output change git cannot see (every commit changes the stamp).
 - A server from before the stamp ignores it, so running one and then returning to the very commit that wrote the stamp

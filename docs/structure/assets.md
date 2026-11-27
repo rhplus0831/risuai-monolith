@@ -5,7 +5,9 @@
 Use this guide for the tab's logical asset keys, display URLs, thumbnails, preview lifetimes, signed fetches, bulk save
 and read queues, Storage cleanup client and shared batch framing. The [server](self-host-server.md#storage-routes) owns
 storage routes and caching. The [service worker](build-test-platforms.md#direct-assets) signs subresources. For the
-contents of an import, see [cards and modules](characters-modules.md) or [inlays](chat-pipeline.md).
+contents of an import, see [cards and modules](characters-modules.md). Their
+[limitations](characters-modules.md#limitations) cover card asset replay and character asset name filtering. See
+[chat pipeline](chat-pipeline.md#limitations) for fallback inlay URL retention.
 
 ## Files
 
@@ -14,38 +16,31 @@ contents of an import, see [cards and modules](characters-modules.md) or [inlays
 - `src/ts/globalApi.svelte.ts` exposes `getFileSrc` for display, `holdFileSrc` for releasable previews, `getThumbSrc`
   for thumbnail variants and `getDirectAssetSrc` for inlay media. `getFileSrc` and `loadFileSrc` document direct and
   fallback errors, chat render retries (`rejectFailedReads`), worker timeouts and source lifetime.
-- `fetchFileSrc` (rich copy) and `withFileSrcFetch` (screenshots) sign programmatic asset fetches of displayed URLs. The
-  worker signs eligible element loads. For full-resolution capture, follow `SCREENSHOT_CAPTURE_OPTIONS` in
-  `src/lib/ChatScreens/screenshotCapture.ts`.
+- `fetchFileSrc` (rich copy) and `withFileSrcFetch` (screenshots) sign programmatic asset fetches of displayed URLs.
+  Keep `SCREENSHOT_CAPTURE_OPTIONS` in `src/lib/ChatScreens/screenshotCapture.ts` when embedding assets so
+  `html-to-image` caches each thumbnail size and the original separately.
 
 ### Asset client
 
 - `src/ts/storage/assetClient.ts` owns authenticated reads and writes (`readAsset`, `writeAsset`, `readAssets`,
-  `writeAssets`). In `src/ts/globalApi.svelte.ts`, `saveAsset` derives its key with `assetKey`. For a canonical key
-  without a custom id it first asks `missingAssets`. Verified presence establishes a one-hour lease. `AssetReadError`
-  preserves HTTP status for callers that retry rendering. `AssetWriteError` preserves a failed write's status (its
-  message stays `setItem Error`, never the server's text); the chat attachment alert names a 413
-  (`src/ts/process/files/multisend.ts`).
-- For batch transfers, follow globalApi's `saveAssetBatch`/`loadAssets` into `writeAssets`/`readAssets`.
-  `AssetWriteItem.sha256` controls when a verified upload may be skipped. Batch limits and `MISSING_CHECK_DEADLINE_MS`
-  live beside these calls.
-- `src/ts/storage/assetLifecycleClient.ts` serves the Storage page. `readStorageStatus` polls without fetching the
-  candidate list. `loadAssetPreview` returns a releasable, lease-free preview; four run at once, each bounded at 60 s
-  after sign-in. `sweepAssets` sends selected keys and inlay ids to the
-  [cleanup routes](self-host-server.md#storage-routes).
+  `writeAssets`) and defines `AssetReadError` and `AssetWriteError`.
+- `src/ts/globalApi.svelte.ts` provides `saveAsset`/`assetKey`, `saveAssetBatch`, and `loadAssets`. See `missingAssets`,
+  `MISSING_CHECK_DEADLINE_MS`, and `writeAssets` in the client for verification, `AssetWriteItem.sha256`, and batch
+  caps.
+- `src/ts/storage/assetLifecycleClient.ts` serves the Storage page. See `readStorageStatus`, `loadAssetPreview`, and
+  `sweepAssets` for the tab contract and the [cleanup routes](self-host-server.md#storage-routes).
 
 ### Asset queues
 
 `src/ts/storage/assetQueue.ts`: the bounded save queues for bulk imports and the batched export reads. Its comments
 state admission, batching, settlement, and failure.
 
-- `saveAssets` (`AssetSaveItem`, `AssetSaveError`; asks again before returning), `savePickedFiles`, `AssetSaveQueue`
-  (the in-tab `CharXImporter`, `src/ts/process/processzip.ts`), and `loadAssetsInBatches`.
+- `saveAssets` (`AssetSaveItem`, `AssetSaveError`), `savePickedFiles`, `AssetSaveQueue` (the in-tab `CharXImporter`,
+  `src/ts/process/processzip.ts`), and `loadAssetsInBatches`.
 
 ### Batch codec
 
-`shared/assetBatch.ts`: the batch routes' record framing, shared with the backup archive (`server/src/data/archive.ts`);
-it runs on both sides.
+`shared/assetBatch.ts`: the asset routes' batch framing and its client and server codec.
 
 - `encodeAssetRecordHeader`, `AssetRecordParser` (`push`, `events`), `AssetBatchFormatError`, `MAX_ASSET_BATCH_RECORDS`,
   `MAX_ASSET_BATCH_NAME_BYTES`, `ASSET_BATCH_WRITE_PATH`, and `ASSET_BATCH_READ_PATH`.
@@ -56,23 +51,30 @@ it runs on both sides.
    flag (`setUsingSw`), a positive capability (`setDirectAssets`) and a controller. Otherwise display calls use
    `loadFileSrc` for a worker cache URL or an object URL.
 2. A controller change clears the capability. Loss of the controller also invalidates resolved `/sw/img` sources
-   (`invalidateWorkerFileSources`) and the parser's `fileSrcCache`.
+   (`invalidateWorkerFileSources`) and the parser's `fileSrcCache`. A replacement controller is probed again.
 3. If an existing direct image, audio, video or source element fails after capability loss, `recoverDirectAssetElement`
    retries it once through the fallback. See [worker signing](build-test-platforms.md#direct-assets) and
    [server caching](self-host-server.md#storage-routes).
 
+- Before an upload skips an existing canonical asset, a verified `missingAssets` answer renews its one-hour sweep lease
+  under the server's key lock. `saveAssets` checks the canonical keys again before the caller hands off the references.
+  Keep item loaders replayable through that check and any later import hand-off.
+- The Storage controller polls `readStorageStatus` and reads the report when the scan ends or the version changes.
+- At the `loadAssetPreview` deadline, the next queued preview can start. `StorageAssetPreview.svelte` shows the fallback
+  icon and can retry the same key on a newer report.
+- Fallback render reads use `AssetReadError.status` to decide whether to retry.
+- Chat attachments use `AssetWriteError.status` for `attachmentTooLarge` on a 413 (`src/ts/process/files/multisend.ts`).
+
 ## State
 
 The server stores asset bytes by logical `assets/` key. Direct display uses the browser's private HTTP cache. In the
-fallback, `fileSources` in `src/ts/globalApi.svelte.ts` tracks pinned page reads and releasable preview holds. Its
-`FILE_SOURCE_RELEASE_GRACE_MS` allows another preview to reuse an unpinned object URL before revocation.
+fallback, `fileSources` in `src/ts/globalApi.svelte.ts` tracks pins and holds. See `holdFileSrc` for the release grace.
 
 ## Coupling
 
 - Card and module importers use `saveAssets` or `AssetSaveQueue` for incoming items. Their exporters consume
   `loadAssetsInBatches`. Each crosses the [asset client](#asset-client) and [batch codec](#batch-codec) to reach the
-  [server storage routes](self-host-server.md#storage-routes). Inlay metadata belongs to
-  [the chat pipeline](chat-pipeline.md).
+  [server storage routes](self-host-server.md#storage-routes).
 - An archive shares the batch record framing. A codec change also reaches `server/src/data/archive.ts` and the
   [backup importer and exporter](server-backups.md#archive-export-and-import).
 
@@ -82,17 +84,18 @@ fallback, `fileSources` in `src/ts/globalApi.svelte.ts` tracks pinned page reads
 - Bulk asset writes use `saveAssets`, or `AssetSaveQueue` for arriving items, never a `saveAsset` loop: each fresh
   canonical asset makes a missing check and a write in the storage rate bucket (`server/src/app.ts`), which
   `AssetSaveQueue` bounds but still makes per item. Keep loads lazy and producers under queue admission.
-- An import or export path over a whole file or many assets reuses `serveFileImport` (`server/src/http/fileImport.ts`),
-  `loadAssetsInBatches`, and `saveAssetBatch`, never a loop of its own: the local loops they replaced copied whole files
-  in memory and sent one request per asset.
+- Server file imports reuse `serveFileImport` (`server/src/http/fileImport.ts`) for admission and spooling. Tab exports
+  use `loadAssetsInBatches`. Bulk tab imports throttle admission and batch writes through `saveAssets`. A record over
+  the batch byte cap goes alone. In-flight loads and writes can push retained bytes past that cap.
 
 ## Recipes
 
 - For a new stored asset kind, start with `saveAsset` and `assetKey`, add the logical reference to its owning resource,
   and check the [server mark](self-host-server.md#asset-mark) retains it. Verify the appropriate MIME classification in
   `shared/assetMime.ts` and display with and without a direct-capable worker.
-- For candidate cleanup previews use `loadAssetPreview` and release it on unmount. A normal asset read would renew the
-  candidate's lease.
+- For candidate cleanup previews use `loadAssetPreview` and release it on unmount. The direct display route
+  (`/api/asset/<hex>`) renews the lease when the request reaches the server. The cleanup route leaves the lease
+  untouched and checks that the candidate is still eligible.
 
 ## Tests
 
@@ -105,32 +108,20 @@ fallback, `fileSources` in `src/ts/globalApi.svelte.ts` tracks pinned page reads
   `pnpm --silent test:agent src/ts/bootstrap.serviceWorker.test.ts src/lib/ChatScreens/ChatBody.assetReads.svelte.test.ts`.
 - Browser specs: `pnpm --silent test:agent --e2e e2e/storedFileSrc.spec.ts` ([test-harness](test-harness.md)). Probes:
   `util/playwright/measureFileSources.mjs` and `probeDirectAssets.mjs`.
-- Slow: the server asset batch cap in `server/src/tests/assets.test.ts` is `slow` ([test-harness](test-harness.md)).
+- Slow asset batch cap: `pnpm --silent test:agent --tags-filter=slow server/src/tests/assets.test.ts`
+  ([slow-test table](test-harness.md#slow-test-table)).
 
 ## Known Hazards
 
 ### Limitations
 
-- A PNG card read from a one-shot stream (a Chub download) keeps each asset's base64 text in its `saveAssets` item for
-  the final presence pass; a `File` or `Blob` rereads its byte range. Decision: Implementation Audit Fixes Q1.
-- Likewise a JSON card's embedded assets (`saveEmbeddedAssets`) and a V3 card's `data:` URI assets
-  (`src/ts/characterCards.ts`) keep their base64 text, about 4/3 of the decoded bytes, reachable until the import's
-  hand-off ends: `saveAssets` and the hand-off replay an item's `load`, and a JSON string has no byte range to reread.
-  Decision: Found Issues Clearance AUD-5 (owner, 2026-11-09).
-- In the fallback every plain `getFileSrc` read (parser HTML, chat rows, icons) pins its source for the page; only
-  `holdFileSrc` previews release theirs, so pinned `blob:` URLs grow with the distinct assets rendered until a reload. A
-  fallback `blob:` URL is typed `image/png`; video and audio rely on the `<source type>` the parser writes. Decision:
-  asset-scale D2b left open (2026-10-23), Audit Findings and Performance Leftovers,
+- Plain fallback `getFileSrc` reads can grow the page's pinned `blob:` URLs with every distinct asset rendered. See
+  `getFileSrc` and `holdFileSrc` for lifetime and `loadFileSrc` for the fallback MIME type. Audio and video tags get
+  their `<source type>` from `parseAdditionalAssets` and `parseInlayAssets` in `src/ts/parser/parser.svelte.ts`.
+  Decision: asset-scale D2b left open (2026-10-23), Audit Findings and Performance Leftovers,
   [archive](../archived-plan/README.md).
-- The asset UIs' first name filter after an edit of a character's asset field copies the live list once
-  (`characterAssetNames`, `src/ts/assetList.ts`; about 0.3 to 0.6 s at 100,000 assets); later queries reuse the names
-  until the field changes. Decision: Heap Memory Reduction, [archive](../archived-plan/README.md); Found Issues
-  Clearance (owner, 2026-11-09).
-- Without a capable controlling service worker, the fallback's audio and video object URLs (`getInlayObjectUrl`,
-  `mediaObjectUrls` in `src/ts/process/files/inlays.ts`) live for the page: they grow with the distinct media played,
-  past the 64 MiB `blobCache` budget, until a reload. Decision: Found Issues Decisions (owner, 2026-11-08).
-- The in-tab `CharXImporter`'s save queue (`AssetSaveQueue`, ten slots) still waits on an unanswered write: ten hold its
-  next item. It is built only for a CharX given as bytes or a stream, which no product path passes (a picked CharX takes
-  the server import). Decision: Bounded Client Waits Limitations, [archive](../archived-plan/README.md).
+- Unanswered writes can fill all of the in-tab `CharXImporter`'s `AssetSaveQueue` slots and stop ZIP input. See
+  `CharXImporter` for its admission rule and its tests-only input path. Decision: Bounded Client Waits Limitations,
+  [archive](../archived-plan/README.md).
 - A thumbnail the server takes longer than 60 s to prepare shows as failed in the storage report. Decision: Bounded
   Client Waits D7, [archive](../archived-plan/README.md).
