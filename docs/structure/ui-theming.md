@@ -20,6 +20,7 @@
   - `src/styles.css`
   - `src/ts/gui/*`, except `highlight.ts` and `codearea/`
 - Not here:
+  - Transcript rows, scrolling, the message row and its editors → `chat-transcript.md`.
   - Screen selection in `App.svelte` → `app-shell.md`.
   - Settings pages → `settings-i18n.md`.
   - Markdown/HTML rendering internals → `cbs-rendering.md`.
@@ -76,60 +77,6 @@ comments on its exports. An entry names the path, its role, and the identifiers 
   chat. Keep busy, Stop, and retry behavior aligned with [input hooks](chat-pipeline.md#input-hooks).
 - `src/lib/ChatScreens/HandoffControls.svelte` renders handoff and take-back beside Stop from the screen's followed job
   ids; presence, target selection, and requests belong to [network jobs](network-jobs.md#generation-job-client).
-
-### Transcript rows and the mount hold
-
-- `src/lib/ChatScreens/Chats.svelte`: hand-mounted keyed rows, the mount hold for rows added above the view, the reader
-  lock, reveal, containment, trimming, and `whenRendered`. Its header owns the structural-effect and hold rules.
-- The reader lock (`lockRowsAboveView`): at a scroll's first wheel, touch move or scroll key, rows whose top is above
-  the view (the straddling row included) keep their last `ResizeObserver` height. `chat-row-locked` (`src/styles.css`)
-  aligns their content to the row's bottom and clips it at the top, so late images, re-renders and far-row estimates
-  grow upward, as at rest in this reversed scroller. The rows are released with the held rows after the scroll.
-- A locked size is never recorded (`rowHeights`, the containment estimate). An anchor, a capture, an editor on the row,
-  or a remount correction unlocks the row first. Measured in headed Chrome with native wheel input (2026-11-22): a late
-  600 px image above the view moved the reader 600 px before, 0 px after.
-
-### Transcript scrolling
-
-- A jump caused by rows mounting above the view is the hold in
-  [Transcript rows and the mount hold](#transcript-rows-and-the-mount-hold), not this section.
-- `Chats.svelte` owns scroll anchors and reply-stream following. `DefaultChatScreen` follows a swiped reroll, while
-  `openRoute` asks the screen to reveal the newest message even when its chat was already open
-  ([app shell](app-shell.md)).
-- Scroll input releases the anchor (`release`), except while an opening still hides its newest row; a sideways wheel is
-  not input. An anchor whose row left the DOM falls to `latestAnchor()`.
-- A row whose `Chat` is mounted again keeps its height until the new instance has rendered, then its top is put back
-  (`keepRowHeight`, `settleRowHeight`). The height comes from a per-row `ResizeObserver` and the offset from scroll
-  events: a layout read at the remount sees a row already collapsed and sets off the browser's scroll anchoring. The
-  browser's anchoring stays on (no `overflow-anchor` rule) and holds a reader through other growth. Measurements and the
-  cases left: [fork chat scroll](../reports/surveys/fork-chat-scroll.md).
-- Opening an inline editor remembers the row's top, or that the reader was at the bottom, and reveals the text area when
-  it fits; closing restores that place through the row-height hold unless the reader scrolled meanwhile. The editor
-  opened last owns the place, and a restore that would clip another open text area is skipped.
-
-### Message row
-
-- `src/lib/ChatScreens/Chat.svelte`: one message row, its theme branches, controls, and display/streaming props. Its
-  memo button opens a draft linked to the message.
-- `messageSelection.ts` keeps a selection inside one `data-memo-source` span for 10 s as popup or touch can collapse it.
-- `src/lib/ChatScreens/ChatBody.svelte`: sanitized body rendering and parse lifecycle; its component contract owns
-  abort, retry, and pending-body behavior. Permanent HTTP asset refusals skip its retries.
-- `src/lib/ChatScreens/TransitionImage.svelte`: an image that drops an older `src` resolving late.
-
-### Message editors
-
-- `src/lib/ChatScreens/Chat.svelte` owns original and translation editing, auto-popup eligibility, and `clickToEdit`.
-  `src/ts/storage/messageEditorDrafts.svelte.ts` retains original-message and stored-translation drafts across screen or
-  row unmounts. It keys text by chat ref, message id, and editor kind, and drops it on owner replacement or deletion.
-- An original reply's draft is also keyed by its selected candidate and generation, so it reopens only on that
-  candidate. When a standalone reply gains its first candidate id, its draft follows it into that slot.
-- The same store keeps the drafts of the rendered-translation editor (by captured cache key and reply) and of the
-  partial-edit popover (by its source range: both neighbor hashes match, or the text is unique then and now). A reply is
-  its candidate id and generation id; an id that appears or disappears on one generation keeps its drafts. At most 8
-  such drafts per message stay without an open editor, least recently written dropped first.
-- A bookmark preview passes the message id and shares the message's draft. Save and the user's cancel end a draft; the
-  rendered-translation Save cannot overlap itself, and its overwrite notice needs a fresh click.
-- `src/lib/ChatScreens/messageEditPopup.ts`: the pure eligibility and stable-height rules.
 
 ### Context meter
 
@@ -320,12 +267,6 @@ comments on its exports. An entry names the path, its role, and the identifiers 
 - A title never differs from the text under it by weight alone: `--risu-font-family` can be the user's `customFont`,
   which may render no visible bold. Pair `font-semibold` with a size step or a muted color on the secondary text, as the
   Read view of `TimelineTab.svelte` does.
-- Message identity: `Chats` keys a row by the chat and `chatId` (a message without one by its index); see
-  `updateChatBody` and the per-row effect for remount conditions. Never read every row's text in the structural effect;
-  per-chunk transcript JavaScript work must not grow with mounted row count.
-- `Chat.updateRow` changes only supplied position/streaming fields, `isComment`, `messageGenerationInfo`,
-  `candidateCount`, `candidateIndex`, `candidateCarrier`, `rerollIcon`, or display-only `name` and `img` props;
-  name/image updates never reset the `ChatBody` key.
 - Chat structure operations go through the [chat module](chat-store.md#chat-writes) (`createChat`, `confirmTrashChat` in
   `src/ts/checkpoints/chatTrash.ts`, `reorderActiveChats`, `setChatMeta` for `folderId`) and
   [select](chat-store.md#selection) with `changeChatTo`/`selectChat`; `chatPage` is derived from the per-tab selected
@@ -341,8 +282,6 @@ comments on its exports. An entry names the path, its role, and the identifiers 
 - While the chat is busy, the reroll arrows of every row, the side menu's Continue and Reroll, and checkpoint Save and
   Load are disabled, and Enter in the draft box does what its disabled Send Draft button does. The handlers keep their
   checks. Ctrl+M and the move-to-trash action show `chatGenerating` when blocked.
-- `Chat.svelte` `isInteractiveBodyTarget` excludes an entire `form[risu-form]` from click-to-edit, but plain form text
-  still opens message editing when `clickToEdit` is enabled; preserve that distinction when changing the selector.
 - HTML boundaries:
   - `ChatBody` sanitizes body HTML through `shownBody` and renders the fixed `LOADING_HTML` literal while translation
     loads; `BackgroundDom` and suggestions render sanitized parser output. Plugin panels render HTML sanitized with
@@ -365,8 +304,6 @@ comments on its exports. An entry names the path, its role, and the identifiers 
 
 ## Recipes
 
-- Change message rendering: `DefaultChatScreen` props → `Chats.updateChatBody` (row key, mount key, and `Chat.updateRow`
-  fields) → `Chat`/`ChatBody`. Verify streaming, reroll, the first greeting, and custom HTML manually.
 - Add a sidebar chat operation: `SideChatList.svelte`, plus `Chat` in `shared/database.ts` if the shape changes. Write
   through the chat module, open a chat with `changeChatTo` (or only select it with `selectChat`), and bump
   `ReloadGUIPointer` where the operation needs a structural refresh. Cross-character pins use `openPinnedChat`,
@@ -382,22 +319,17 @@ comments on its exports. An entry names the path, its role, and the identifiers 
   plus `src/ts/{tokenCountField,messageSearch,chatLoadPages,screenshotCaptureCache,stores.popupEditorSession}.test.ts`
   for the logic outside those folders.
 - `slow`: none in this guide's paths.
-- `e2e` for the chat screen: `e2e/serverTransform.spec.ts` (row render lifecycle: final render once, existing rows
-  untouched, an open details stays open), `e2e/chatBinding.spec.ts` (incomplete-binding mark, composer placeholder and
-  readonly state, setup dialog), `e2e/openChat.spec.ts` (closed chat), `e2e/perChatSends.spec.ts` (per-chat Stop, auto
-  mode), `e2e/refusedData.spec.ts` (refused chat badge and banner export).
+- `e2e` for the chat screen: `e2e/chatBinding.spec.ts` (incomplete-binding mark, composer placeholder and readonly
+  state, setup dialog), `e2e/openChat.spec.ts` (closed chat), `e2e/perChatSends.spec.ts` (per-chat Stop, auto mode),
+  `e2e/refusedData.spec.ts` (refused chat badge and banner export).
 - `e2e` for the sidebar and settings: `e2e/personaBinding.spec.ts` (binding panel and Chat Settings dialog),
   `e2e/readersCharacters.spec.ts` (sidebar folder menu stays addressed while the order changes),
   `e2e/welcomeAndChatSettings.spec.ts` (catalog and home icons, chat screen settings).
 - `installFlatDatabase.ts` ([persistence](persistence.md#tests)) gives most component tests their records.
-- `Chats.rows.svelte.test.ts` stands in for `IntersectionObserver` with its own `Observer` class and fakes
-  `requestAnimationFrame`; its anchor cases stand in for `ResizeObserver` and report the rows' sizes (`sizes`), and end
-  an opening's reveal (`endReveal`) before the reader's input.
 - `ContextMeter.svelte.test.ts` stubs the chip's rectangle (happy-dom has no layout) and the count route: each count is
   one request the test answers when it chooses, so fake timers and deferred answers drive the debounce and the races.
 - `OocPanel.test.ts` mocks the OOC module and stands in for `ChatBody` with `tests/OocChatBodyStub.svelte`; the panel's
   wide and narrow layout and a real streamed answer's display scripts need a browser check.
-- `ChatBody.svelte.test.ts` mocks `ParseMarkdown` as deferred parses (`hoisted.parses`) the test settles by text.
 - `DefaultChatScreen.drafts.test.ts` mounts the screen with its children mocked; `tests/ChatsStub.svelte` stands in for
   `Chats` (`followsLatest`, `scrollToLatestMessage`, bindable `holding`, the props it got) for the notification reveal,
   swiped-reroll alignment, and the held load-more skip. `DefaultChatScreen.foreignProgress.test.ts` mounts it the same
@@ -411,54 +343,23 @@ comments on its exports. An entry names the path, its role, and the identifiers 
 - `src/lib/UI/tests/`: `reactiveProps.svelte.ts` changes a mounted component's props from a `.test.ts` file;
   `LazyCharImageFixture.svelte` awaits the image as real consumers do. `ChatStyleProviderFixture.svelte`
   (`src/lib/ChatScreens/tests/`) provides the `ChatStyleRegistry` the chat screen would.
-- Browser scripts: `util/playwright/measureChats.mjs` checks production row counts, memory, and streaming cost;
-  `util/playwright/checkSidebarChatStatus.mjs` covers the status badges;
-  `docs/reports/surveys/fork-chat-scroll/probeChatScroll.mjs` prints the reader's position through openings, chat writes
-  and streams (no assertions; happy-dom has no layout, so this is the check for a scroll change); `probeEditorOpen.mjs`
-  beside it asserts the inline editor's open, cancel, save and two-editor cases.
+- Browser script: `util/playwright/checkSidebarChatStatus.mjs` covers the status badges.
 - Not tested: the search-to-transcript claim and scroll wiring, sidebar composition, mobile interactions, and a failed
   screenshot's restore, a canceled screenshot's notice and restore, and selection mode's marks, touch taps and
   custom-CSS rows need a browser check. The mounted `DefaultChatScreen.svelte` bookmark path through `scrollToMessageId`
   is also untested; `messageJump.test.ts` drives only the pure helper.
 - Not tested automatically: lost-follow recovery. Switch away from a running chat, stop the server until reattach
   attempts fail, confirm its recovery badges, then restart the server and reopen the chat.
-- Not tested: selecting message text for a memo on a phone browser.
-- `Chat.draft.test.ts` and `Chat.test.ts` cover an open editor's text across a row remount and an outside change of the
-  stored value. Not tested: the round trip through `App.svelte`'s Settings branch, which destroys the chat screen.
 
 ## Known Hazards
 
 ### Limitations
 
-- The reader lock covers rows above the view at a scroll's first input only: a row that passes above the view later in
-  the same scroll (toward newer messages) can still grow mid-animation and move the reader. A scrollbar drag takes no
-  lock. Growth inside a row already in view moves what is below its growth point, as at rest: an image without a
-  reserved size (`{{raw::...}}` with `height:auto`, `checkImg`'s `.root-loaded-image`) still pushes the text under it.
-- A locked row can stay locked until the next touch when two fingers start on one node that a re-render detaches. A
-  visible locked row whose remount settles in the quiet window after the last scroll event grows from its bottom at
-  release instead of keeping its top. Decision: owner accepted both as edge cases (2026-11-22).
-- Browsers without `align-content` on block boxes clip a locked row at the bottom and shift its content at release.
-  Decision: the reader lock replaced the deferred `scrollend` anchor restoration (`0aad24ce5`); a height-sum correction
-  overcorrected incremental input in Chrome (2026-11-22).
-- A reader's place can still move in these cases: a chat write that returns every message without its id is taken for an
-  opening (the reader goes to the newest message's start); a row that changes size in the same window as another row's
-  remount gets a partial correction; a scroll written by other code in the task of a remount skips its correction.
-  Decision: left by the scroll fixes of 2026-11-18, [report](../reports/surveys/fork-chat-scroll.md#10-fixes).
-- A far row's fixed-position or overflowing custom content is contained while it is far. Near rows are deliberately
-  uncontained; do not apply `content-visibility` to every row or to the transcript ancestor. Decision: `src/styles.css`,
-  `.chat-message-container.far`.
 - `src/lib/Others/PopupEditor.svelte` keeps only the text across its Monaco toggle: the textarea or the Monaco model is
   recreated, so selection and undo history are lost. One model across the switch is a larger editor-lifetime change.
   Observed by the
   [cross-plan review](../reports/audits/finished-plans/cross-plan-2026-10-29.md#noted-not-recommended-to-fix). Decision:
   text-only toggle contract kept, commit `634bc14c7`.
-- Pixel anchoring across far and near row toggles was checked only by a manual Chrome script, with no kept test, and the
-  chat list was never driven in Firefox or Safari (far-row containment, anchoring, the newest-first reveal). A client
-  JSON chat import remounts the list once, and the `checkIfAtBottom` layout read (`Chats.svelte`) remains. Decision:
-  chat rendering perf series and slice 3f (2026-10-14, 2026-10-16), Audit Findings and Performance Leftovers,
-  [archive](../archived-plan/README.md); Found Issues Clearance (owner, 2026-11-09).
-- Older rows do not rerender merely because the chat length changes. Length-dependent CBS updates when that row next
-  renders (edit, reload, remount, etc.). Decision: `docs/reports/surveys/risunest-ideas.md`.
 - Screenshot export's renderer peak grows with row count despite bounded pages: html-to-image creates per-row clone,
   SVG, and decoded-image garbage that the browser reclaims lazily. Per-page releases do not bound this peak; reducing
   copied custom properties needs pixel comparisons. Decision: measured miss recorded 2026-11-09
@@ -474,4 +375,3 @@ comments on its exports. An entry names the path, its role, and the identifiers 
 - `src/lib/ChatScreens/Message.svelte` is an unused TODO rewrite; `src/lib/UI/GUI/SyntaxHighlightedTextarea.svelte` is
   empty. Confirm intent before extending either.
 - `LazyPortal` has no active callers found.
-- A transcript scroll-animation jump reproduces with real wheel input; CDP-dispatched wheel events do not animate.

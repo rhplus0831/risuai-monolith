@@ -7,9 +7,9 @@ transforms, rendered assets and inlays, ChatML, partial edits and editor highlig
 and editors are listed under **Files**. The static author docs are in `src/etc/airisu.cbs` and
 `src/etc/docs/{cbs_docs,cbs_intro,docs_text}.cbs` (search-ignored).
 
-Follow [scripts and triggers](scripts-triggers.md) for script execution, [UI](ui-theming.md#message-row) for row
-lifetimes, [translation](translation.md) for bilingual sentence grouping and translated HTML, and
-[persistence](persistence.md) for saved toggle values and presets.
+Follow [scripts and triggers](scripts-triggers.md) for script execution,
+[chat transcript](chat-transcript.md#message-row) for row lifetimes, [translation](translation.md) for bilingual
+sentence grouping and translated HTML, and [persistence](persistence.md) for saved toggle values and presets.
 
 ## Files
 
@@ -129,7 +129,7 @@ inlay, whose tag stays as text. Images use `getFileSrc` ([assets](assets.md)). A
    the `editdisplay` step leaves the browser: [Display transform](#display-transform). The run's abort signal goes on to
    `ParseMarkdown`, `serverProcessScript`, `translateHTML`, and `postTranslationParse`. `src/ts/parser/renderErrors.ts`
    marks retryable reads (network, HTTP 408, 429, 5xx); the `ChatBody` contract defines retries
-   ([ui-theming](ui-theming.md#message-row)).
+   ([row](chat-transcript.md#message-row)).
 3. `ChatBody`'s `shownBody` sanitizes the result (`pruneEmptyBilingualPairs(trimMarkdown(...))`). Under the chat screen
    (`DefaultChatScreen` provides a `ChatStyleRegistry`), a body that holds a `<style>` or `<risu-style>` goes through
    `trimMarkdownSharingStyles` instead: [Shared styles](#shared-styles).

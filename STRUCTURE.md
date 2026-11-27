@@ -139,7 +139,8 @@ server.
 | Task                                                                                          | Guide                                                            |
 | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
 | Boot, safe boot, navigation, URL/history, screen stores, flags and hotkeys                    | [app-shell](docs/structure/app-shell.md)                         |
-| Chat/sidebar UI, message editors, progress window, GUI primitives, portals and theme          | [ui-theming](docs/structure/ui-theming.md)                       |
+| Chat/sidebar UI, progress window, GUI primitives, portals and theme                           | [ui-theming](docs/structure/ui-theming.md)                       |
+| Transcript rows, mount hold, reader lock, scroll anchors, message row and message editors     | [chat-transcript](docs/structure/chat-transcript.md)             |
 | Settings navigation, preset pickers, prompt editor, input hook and interception editors, i18n | [settings-i18n](docs/structure/settings-i18n.md)                 |
 | Character cards, archived groups, module and persona catalogs, folders and lore editor        | [characters-modules](docs/structure/characters-modules.md)       |
 | Asset URLs, thumbnails, asset client, queues and batch codec                                  | [assets](docs/structure/assets.md)                               |

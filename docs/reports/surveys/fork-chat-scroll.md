@@ -150,7 +150,7 @@ loading, and less for a reader who has scrolled:
   calls `unmount` and `mount`.
 
 The guide already records the missing reader anchor as a limitation with a deferred decision
-([UI and theming](../../structure/ui-theming.md#limitations), commit `0aad24ce5`).
+([chat transcript](../../structure/chat-transcript.md#limitations), commit `0aad24ce5`).
 
 ## 5. Reproduction
 
@@ -408,11 +408,11 @@ It confirmed in the browser: a reload of every row, the UI's re-render, an edit 
 
 - M4, by the owner's choice.
 - The two "left" and "reduced" rows above, recorded as a limitation in the
-  [UI guide](../../structure/ui-theming.md#limitations).
+  [chat transcript guide](../../structure/chat-transcript.md#limitations).
 - Opening the inline editor moved the view before any save, and closing it did not give the place back. Fixed on
   2026-11-22: the body is replaced by a shorter text area, so the row shrinks and the browser's anchoring answers; the
   transcript now remembers the row's place at the open and restores it at the close
-  ([UI guide](../../structure/ui-theming.md#transcript-scrolling)). [`probeEditorOpen.mjs`](fork-chat-scroll/probeEditorOpen.mjs)
+  ([chat transcript guide](../../structure/chat-transcript.md#transcript-scrolling)). [`probeEditorOpen.mjs`](fork-chat-scroll/probeEditorOpen.mjs)
   checks it.
 - A render that takes seconds (a slow display transform) followed by the reader's own scrolling gets no correction, as
   before the fixes.

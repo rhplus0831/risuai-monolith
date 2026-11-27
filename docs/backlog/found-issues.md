@@ -33,7 +33,7 @@ Sources the entries name (drop a line when no entry names it any more):
 
 ## Contents
 
-- [Docs](#docs): 3
+- [Docs](#docs): 2
 - [Rendering](#rendering): 1
 
 ## Docs
@@ -62,17 +62,6 @@ commit first.
 
 **Suggested handling:** trim or split it in its own commit. Candidates: the long Limitations and Gotchas lists, or the
 host API and database setter facts.
-
-### The UI and theming guide is 11 bytes under its hard limit
-
-Measured on 2026-11-27 at `6115f4600`: `docs/structure/ui-theming.md` is 39,989 bytes (target 36,000, limit 40,000).
-It was 39,633 before the chat memo panel, its message button and the selection tracker were added; the panel's other
-facts went to the app shell and chat store guides for lack of room.
-
-**Why it matters:** any further UI fact fails `pnpm check:docs`, and `docs/structure/README.md` (Size limits) asks
-for the split to land first in its own commit.
-
-**Suggested handling:** trim or split it toward the 36,000-byte target in its own commit.
 
 ## Rendering
 
