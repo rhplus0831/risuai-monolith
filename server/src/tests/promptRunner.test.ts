@@ -16,7 +16,12 @@ import {
     vi,
     type MockInstance,
 } from "vitest";
-import { type GenerationEvent, type GenerationTerminalEvent, NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
+import {
+    type GenerationContext,
+    type GenerationEvent,
+    type GenerationTerminalEvent,
+    NO_GENERATION_HOOKS,
+} from "../../../shared/jobs.ts";
 import type { Chat } from "../../../shared/database.ts";
 import type { RequestInterception } from "../../../shared/llm/interception.ts";
 import type { ChangeFeed, ChangeFeedEvent } from "../data/changeFeed.ts";
@@ -173,8 +178,12 @@ let modelPresetId = "";
 let profileId = "";
 let personaId = "";
 
-async function api(url: string, init: RequestInit = {}) {
-    const res = await fetch(`${base}${url}`, {
+async function api(
+    url: string,
+    init: RequestInit = {},
+    request: (url: string, init: RequestInit) => Response | Promise<Response> = fetch,
+) {
+    const res = await request(`${base}${url}`, {
         ...init,
         headers: {
             "risu-auth": await signer.jwt(),
@@ -191,6 +200,10 @@ async function api(url: string, init: RequestInit = {}) {
 }
 const single = async (kind: string) => (await api(`/api/resources/${kind}/main`)).body;
 const batch = (body: unknown) => api("/api/resources/batch", { method: "POST", body: JSON.stringify(body) });
+const inProcessBatch: typeof batch = (body) =>
+    api("/api/resources/batch", { method: "POST", body: JSON.stringify(body) }, (url, init) =>
+        server.app.request(url, init),
+    );
 /** Patches a settings section (`providers`: streaming, `inlayErrorResponse`, `presetChain`; `memoryTranslateMedia`). */
 async function patchSection(kind: string, patch: Record<string, unknown>) {
     const current = await single(kind);
@@ -300,20 +313,23 @@ async function prepareLoreBudgetJob() {
 }
 
 /** A character (or a group of `members`) with one chat `k` holding `messages`. */
-async function seedCharacter(options: {
-    name: string;
-    type?: "character" | "group";
-    members?: string[];
-    messages?: Record<string, unknown>[];
-    triggerscript?: unknown[];
-    customscript?: unknown[];
-    /** More fields of the chat (its translation settings). */
-    chat?: Record<string, unknown>;
-    /** More fields of the character or group (`customNotificationMessage`). */
-    extra?: Record<string, unknown>;
-}) {
+async function seedCharacter(
+    options: {
+        name: string;
+        type?: "character" | "group";
+        members?: string[];
+        messages?: Record<string, unknown>[];
+        triggerscript?: unknown[];
+        customscript?: unknown[];
+        /** More fields of the chat (its translation settings). */
+        chat?: Record<string, unknown>;
+        /** More fields of the character or group (`customNotificationMessage`). */
+        extra?: Record<string, unknown>;
+    },
+    write = batch,
+) {
     const chaId = `send-${++seeded}`;
-    const res = await batch({
+    const res = await write({
         ops: [
             {
                 kind: "characters",
@@ -561,6 +577,37 @@ const historyOf = async (jobId: string) =>
     }[];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+async function runPromptJob(kind: "continue" | "preview", characterId: string, extra: Partial<GenerationContext> = {}) {
+    const jobs = server.context.generationJobs;
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+        const admission = jobs.create(
+            {
+                kind,
+                clientId: "tab",
+                context: {
+                    characterId,
+                    chatId: "k",
+                    presetId,
+                    modelPresetId,
+                    personaId,
+                    mode: "normal",
+                    input: "",
+                    chatRevision: runnerStore.chatRevision(characterId, "k")!,
+                    ...extra,
+                },
+            },
+            runnerStore.epoch(),
+        );
+        if (!admission.ok) throw new Error(JSON.stringify(admission));
+        await vi.advanceTimersByTimeAsync(1);
+        await jobs.drain();
+        return jobs.status(admission.jobId, "tab")?.terminal;
+    } finally {
+        vi.useRealTimers();
+    }
+}
+
 beforeAll(async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -684,6 +731,37 @@ afterAll(async () => {
     provider.close();
     rmSync(rootDir, { recursive: true, force: true });
     vi.restoreAllMocks();
+});
+
+it.each([
+    { target: "an imported reply", role: "char", id: "reply", context: { continueMessageId: "reply" } },
+    { target: "composer input", role: "user", id: "typed", context: { input: "Before.", userMessageId: "typed" } },
+])("stores the current context report when streaming Continue extends $target", async ({ role, id, context }) => {
+    const chaId = await seedCharacter(
+        {
+            name: "Ann",
+            messages: [
+                { role: "user", chatId: "question", data: "Question." },
+                { role: "char", chatId: "reply", data: "Before." },
+            ],
+        },
+        inProcessBatch,
+    );
+    const upstream = vi.spyOn(server.context.llmRequests, "runInJob").mockResolvedValueOnce({
+        type: "streaming",
+        result: new ReadableStream({
+            start(controller) {
+                controller.enqueue({ "0": " More." });
+                controller.close();
+            },
+        }),
+    });
+    onTestFinished(() => upstream.mockRestore());
+
+    expect(await runPromptJob("continue", chaId, context)).toMatchObject({ type: "done", messageId: id });
+    const reply = runnerStore.readRefs([], { chats: [{ characterId: chaId, id: "k" }] }).chats[0].data!.message.at(-1)!;
+    expect(reply).toMatchObject({ chatId: id, role, data: "Before. More." });
+    expect(parseContextReport(reply.generationInfo?.context)).toMatchObject({ maxContext: 4000, maxResponse: 100 });
 });
 
 describe("trigger stage chat copies", () => {

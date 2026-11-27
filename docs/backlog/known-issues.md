@@ -27,7 +27,7 @@ Sources the entries name (drop a line when no entry names it any more):
 - [backup-sync-hub](#backup-sync-hub) (1)
 - [chat-store](#chat-store) (1)
 - [chat-transcript](#chat-transcript) (1)
-- [server-generation](#server-generation) (3)
+- [server-generation](#server-generation) (2)
 - [server-resources](#server-resources) (1)
 - [structured-memory](#structured-memory) (3)
 - [test-harness](#test-harness) (2)
@@ -97,14 +97,6 @@ Guide: [Server generation: jobs, channels, transforms, LLM and token routes](../
   [History loop](../../server/src/prompt/assemble.ts#L1816) ·
   [Measurement](../reports/measurements/server/send-preparation-2026-11-26.md#real-chat)
 
-- A streaming Continue of a message without `generationInfo` stores no context report: `writeReplyGenerationInfo`
-  writes only when the stored reply already has `generationInfo`, so a Continue of an imported reply, or of the
-  composer text Continue appends as a message, saves the text and no report (the buffered path stores it). The context
-  meter, the "used in the last send" badges and the memory thread reminder chip then read an older report, or none.
-  Reproduced on 2026-11-27 at `561f3adbc` by the reproduction round's probe
-  `server/src/tests/continueContext.probe.test.ts` (both streaming cases end `done` with `generationInfo` undefined;
-  controls: a reply with generation info, and a buffered Continue). [Guard](../../server/src/prompt/runner.ts#L2312) ·
-  [Buffered write](../../server/src/prompt/runner.ts#L2407)
 - The `GenerationCommand` doc comment ends "The memory commands are the only ones a group chat runs.", but group chats
   are archived (STRUCTURE.md D6) and job admission refuses the memory commands for them with `groupArchived`. Confirmed
   by reading on 2026-11-27 at `561f3adbc` against the refusal cases of `server/src/tests/generations.test.ts`.

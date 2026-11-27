@@ -2309,7 +2309,7 @@ async function runSpeaker(arg: {
         /** Writes the final generation info (timings) onto the reply, as a checkpoint of its generation. */
         const writeReplyGenerationInfo = () => {
             const reply = storedReply();
-            if (reply?.generationInfo && generationInfo && generation && !generation.final) {
+            if (reply && generationInfo && generation && !generation.final) {
                 writeOwn(
                     [
                         {
