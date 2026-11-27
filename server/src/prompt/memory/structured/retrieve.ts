@@ -977,7 +977,8 @@ async function relatedPages(
 
 /**
  * Embedding-free placement and page reading, including the required offer and the input's resolved lane targets.
- * Required pages never also enter the pages lane, so a page has only one item and tag.
+ * Required pages never also enter the pages lane, so a page has only one item and tag. An event's
+ * `sources` entry that is not an object is skipped, and its other entries still place the event.
  *
  * - Both page lanes filter a character's relationship lines against the same cast: visible pages on
  *   stage, found by name or one link, and `always` pages. A line naming another cast page or no visible

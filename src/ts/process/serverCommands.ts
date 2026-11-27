@@ -1348,8 +1348,9 @@ async function runPinnedServerJob(
               );
         if (created.outcome === "cancelled") return refused;
         jobId = created.jobId;
-        // A new job, or the owned running job found again when this create's own first answer was
-        // lost: with a request that was not uncertain before, nothing else replays as that. An
+        // A new job, or a replay of an owned, running, uncancelled job for a request that was not
+        // uncertain before (so no earlier cancel ran): nothing but this create's own job whose first
+        // answer was lost replays as that. An
         // earlier job, another tab's, a cancelled one and a busy job that is followed are not this
         // call's creation. Neither, by this test, is a job found again after an earlier uncertain
         // attempt that never reached the server: it keeps its main instances.

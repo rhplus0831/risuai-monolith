@@ -1004,9 +1004,10 @@ const contentsReads = new Map<
 >();
 
 /**
- * The chat's table of contents, read without any record's body. Concurrent callers in the same resource
- * epoch share an in-flight answer unless a non-GET answer has settled since it started. The entry is
- * dropped on settlement so later calls read fresh. Callers must treat the shared answer as immutable.
+ * The chat's table of contents, read without any record's body except the newest recorded run's, which
+ * gives `recordedLanguage`. Concurrent callers in the same resource epoch share an in-flight answer unless
+ * a non-GET answer has settled since it started. The entry is dropped on settlement so later calls read
+ * fresh. Callers must treat the shared answer as immutable.
  */
 export function readStructuredMemoryContents(
     ref: ChatRef,
@@ -1242,8 +1243,9 @@ export function inheritStructuredMemory(
 
 /**
  * Gives `ref`, a chat just imported, the records its file held. The server takes them only for a chat with
- * no rows, so a 404 `chatGone` says the chat has not reached it, and a chat a send reached first answers
- * `restored: false`. The caller shows the notice for a refusal.
+ * no rows, so a 404 `chatGone` says the chat has not reached it, a chat that holds a row (one a send
+ * recorded included) or a request with no record answers `restored: false`, and a send still running is
+ * refused `fenced`. The caller shows the notice for a refusal.
  */
 export function restoreStructuredMemory(
     ref: ChatRef,
@@ -1312,10 +1314,11 @@ export function readStructuredMemoryCost(
 }
 
 /**
- * Starts over a chat that has no turn left to record: removes every record it holds, the trash and the
- * chapters included, with no model call, named against the memory read at `revision`. A chat with no
- * record answers `cleared: false`; one a fresh rebuild would record is refused `changed`, since its start
- * over is the `memoryRebuild` command. The caller asks first and shows the notice for a refusal.
+ * Starts over a chat that has no turn left to record: removes its pages, events, and threads, the trash
+ * and the chapters included, with no model call, named against the memory read at `revision`. The runs,
+ * which are the Log, stay. A chat with no record answers `cleared: false`; one a fresh rebuild would
+ * record is refused `changed`, since its start over is the `memoryRebuild` command. The caller asks first
+ * and shows the notice for a refusal.
  */
 export function clearStructuredMemory(
     ref: ChatRef,
@@ -1905,7 +1908,8 @@ function firstSourceIndex(event: MemoryEvent): number {
  * fence with every field except `summary` plus `summaryLines`, its verbatim summary, and one quote
  * line per key line. Metadata is authoritative; line counts delimit text that can contain Markdown.
  * Order uses the smallest anchored source `index` at recording, not current message positions; an
- * event without an anchored source goes last and ties retain the given order (contents order in a package).
+ * event with a valid greeting citation goes first, even with no other source, an event without an
+ * anchored source or greeting goes last, and ties retain the given order (contents order in a package).
  */
 export function renderMemoryTimeline(events: readonly MemoryEvent[], revision: string): string {
     const ordered = events

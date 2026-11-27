@@ -679,8 +679,9 @@ export async function showCompletionNotification(payload: {
 /**
  * Starts this browser's push (once, after the router started): availability, the server key, the
  * worker's "open this chat" messages, its completion messages (`onCompletionPush` gets the chat of
- * every completion push the worker showed, from the payload's same-origin chat route; a push for no
- * chat is not reported), the foreground cleanup, and the first sync.
+ * every completion push the worker goes to show, announced before the display and so also when it
+ * fails, from the payload's same-origin chat route; a push for no chat is not reported), the
+ * foreground cleanup, and the first sync.
  */
 export function startPushNotifications(
     options: { onCompletionPush?: (ref: { chaId: string; chatId: string }) => void } = {},
@@ -708,7 +709,8 @@ export function startPushNotifications(
                 const opened = openRoute(data.url);
                 event.ports[0]?.postMessage({ opened });
             } else if (data.type === "risu-push-completion") {
-                // A completion the worker showed: the chat may have a reply this tab does not follow.
+                // A completion the worker goes to show (sent before the display, whether or not it
+                // works): the chat may have a reply this tab does not follow.
                 const ref = parseChatRoutePath(data.url);
                 if (ref) {
                     options.onCompletionPush?.(ref);

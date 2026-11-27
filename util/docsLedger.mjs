@@ -85,7 +85,8 @@ export const GENERIC_WORDS = new Set([
 
 /**
  * Whether `span` names a repository path, by the `missing-path` rule: one token of path characters with a `/`, not
- * starting with one, without `...`, whose first segment is in `rootDirs` (the root's directories) and is tracked.
+ * starting with one, without `...`, whose first segment is in `rootDirs` (the root's directories) and not in
+ * `UNCHECKED_ROOTS`.
  */
 export function isPathSpan(span, rootDirs) {
     if (!PATH_SPAN.test(span) || !span.includes("/") || span.includes("...") || span.startsWith("/")) return false;

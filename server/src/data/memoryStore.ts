@@ -354,7 +354,8 @@ export function memoryRowClaims(): MemoryRowClaims {
 /**
  * Checks a record's stored text as a row of `kind` and returns the row as `insert` binds it, with `text`
  * verbatim as `data` and every other column taken from the record. A snapshot's rows, a checkpoint's
- * chunks, and `replace` all come through here, so a row one of them accepts the others accept. A refusal
+ * chunks, and `replace` all come through here, so a row one of them accepts the others accept, and each
+ * keeps an element of an event's `sources` array that is not an object, since `text` is stored verbatim. A refusal
  * is a `ResourceValidationError` that opens with `where`. An event's `createdRevision` must lie within
  * `maxCreatedRevision`.
  */

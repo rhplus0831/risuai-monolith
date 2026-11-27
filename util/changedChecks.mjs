@@ -18,8 +18,8 @@
 //     `util/docsOwner.mjs` reads), the guides sharing a file included, then the changed paths under the owned
 //     roots (`src/`, `server/`, `shared/`, `util/`, `e2e/`, `public/`) that no rule owns. A changed path
 //     outside those roots with no rule (docs, root Markdown, the lockfile) is left out of the line.
-//   - `types --all` (`pnpm check`): all three programs, whatever changed, with no git lookup and no
-//     owner line. No program is skipped.
+//   - `types --all` (`pnpm check`): all three programs, whatever changed, with no changed-path lookup and
+//     no owner line (the result cache still reads the git tree for its keys). No program is skipped.
 // Either `types` form starts its programs together: each prints one block when it ends (its name, its
 // duration, its exit code, then its whole output), so blocks never interleave and come in the order
 // the programs finish, not a fixed one. The last line is the verdict (`typeCheckVerdict`): it names

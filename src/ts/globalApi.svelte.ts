@@ -1566,7 +1566,10 @@ export function openPinnedChat(ref: ChatRef, reseter?: () => void) {
     ReloadGUIPointer.set(Math.random());
 }
 
-/** A name for a copy, branch, or settings-only copy of a chat, unique among the chats of `chaId` (default: the selected character). */
+/**
+ * A name for a copy, branch, or settings-only copy of a chat, unique among the active chats of `chaId`
+ * (default: the selected character); a trashed chat's name may repeat.
+ */
 export function createChatCopyName(
     originalName: string,
     type: "Copy" | "Branch" | "Settings",

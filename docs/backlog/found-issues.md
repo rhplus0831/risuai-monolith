@@ -167,22 +167,18 @@ table cannot be divided under two headings as it stands.
 **Suggested handling:** let `readSlowTable` read every table with that header, then divide the rows by test directory
 under two headings; or shorten the widest `Run after changing` cells.
 
-### Source comments contradict the code in 45 places
+### Two comments in `server/src/app.ts` leave the chat trash routes out
 
-The sessions of the guide audit compared source comments with the code they describe, and a second reader re-read each
-one on 2026-11-27. Forty-five comments say something the code contradicts, and 32 more are true but omit a case the
-guides had to state. The list, by owning guide with path, identifier and the contradicting line, is in
-[stale comments](../reports/audits/guides/structure-audit-2026-11-27/stale-comments.md). Examples:
-`src/ts/drive/backuplocal.ts` says a full backup includes every server asset (the route skips unresolved and oversized
-files and records them as missing), `server/src/jobs/generationJobs.ts` says a patch needs an owner socket (the
-predicate is about unnegotiated sockets), and `src/lib/ChatScreens/ClosedChatScreen.svelte` says a chat opens only from
-its button or the sidebar (pins, progress rows and chat URLs open it too). Read, not run; no comment was edited.
+Read on 2026-11-27, not run. The comment above `ownLimit` lists the routes that cap their own request body, with the
+caps in the same order, and does not name the chat trash POSTs, which `ownLimit` exempts
+(`route.startsWith(CHAT_TRASH_PATH)`) and `server/src/routes/chatTrash.ts` caps at 16 KiB. The shutdown comment above
+`if (shuttingDown)` lists the route families whose every answer is `no-store` and names neither chat trash nor the
+remote commands, which the module header lists.
 
-**Why it matters:** Doc Maintenance leaves a module's contract at its source, and this audit replaced guide text with
-pointers to those comments. A reader sent to a stale comment is misled the same way a stale guide misleads.
+**Why it matters:** the two lists are positional (routes, then caps), so a reader adding a route copies a list that is
+already one short.
 
-**Suggested handling:** fix the comments in one comment-only change per area, re-checking each line against the code
-first (identifiers and line numbers are as of `b87c3f84d`), then delete this entry.
+**Suggested handling:** add the missing routes and the cap to both comments in a comment-only change.
 
 ### The plugin author guide states chat-instance and data behavior more broadly than the code
 

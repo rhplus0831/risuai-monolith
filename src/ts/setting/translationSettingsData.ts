@@ -141,9 +141,9 @@ export const translationSettingsItems: SettingItem[] = [
         },
     },
 
-    // The history slots' budget: only the server runner builds them, so it is shown for the stored
-    // path. Only a value the normalizer keeps is written (a finite number above 0); a cleared field
-    // writes nothing.
+    // The history slots' budget: the server runner and the input hook runner (`inputHooks.ts`) build
+    // them, while the tab's translator fills them in empty; it is shown for the stored path. Only a
+    // value the normalizer keeps is written (a finite number above 0); a cleared field writes nothing.
     {
         id: "lang.translatorHistoryMaxTokens",
         type: "number",

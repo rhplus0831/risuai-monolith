@@ -280,7 +280,8 @@
         className="mt-2"
         onclick={async () => {
             // Each line is appended to the chat selected at the start and sent as a server job (a
-            // group's speakers are chosen by the server); the run stops at a send that did not go,
+            // group chat never runs: an archived group cannot be selected, and the server refuses a
+            // group owner); the run stops at a send that did not go,
             // and before a line when the binding is incomplete or lore overrides are orphaned.
             const ref = currentChatRef();
             if (!ref) {

@@ -192,7 +192,8 @@ async function playAudio(audio: ArrayBuffer, mimeType: string, ctx: TTSPlaybackC
  * `src/ts/translator/translator.ts`, suppressing translator alerts after cancellation.
  * When `character.hfTTS.language !== "en"`, Hugging Face calls `runTranslator` once
  * before the retry loop and reuses its result. A JSON 503 with a usable `estimated_time`
- * waits with `retryDelay` on the same signal before retrying.
+ * waits with `retryDelay` on the same signal before retrying; any other 503, like any other
+ * status of 400 or above, alerts the HTTP error with the response body.
  * GPT-SoVITS with non-default gain runs `runPostprocessorPipeline` explicitly before
  * `playProcessedAudio`, preserving audio hooks while adding its GainNode.
  */

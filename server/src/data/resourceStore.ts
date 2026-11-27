@@ -768,10 +768,11 @@ export function readSnapshotFile(
  * revisions stay as stored, chats and checkpoints keep their source `seq`, the other rows take the
  * staged tables' seqs in source order, and no singleton is materialized: `replaceAll` does that once.
  * Memory rows keep the source's `chatSeq`, a record its `data` text, and a source without the memory
- * or checkpoint tables leaves them empty. `chatGroups` and `chatRestoreFloors` stay empty (receipts
- * belong to an incarnation, floors to an epoch), and the source's `meta` rows and stamp are not
- * copied. One transaction, with a rollback journal in memory and no fsync: a crash loses only this
- * file, and once closed it is one self-contained file, without a sidecar.
+ * or checkpoint tables leaves them empty. `chatGroups`, `chatRestoreFloors`, and `chatMemoryWrites`
+ * stay empty (receipts belong to an incarnation, floors to an epoch, and only jobs write memory-write
+ * rows), and the source's `meta` rows and stamp are not copied. One transaction, with a rollback
+ * journal in memory and no fsync: a crash loses only this file, and once closed it is one
+ * self-contained file, without a sidecar.
  * `data/chatStore.ts` walkChatSnapshot compacts message positions to 0..n-1 while retaining fence
  * columns; its staging sink derives summaries from normalized metadata, ignoring source projections.
  * Checkpoint page text, manifests and memory record text keep their checked bytes; refs are rebuilt

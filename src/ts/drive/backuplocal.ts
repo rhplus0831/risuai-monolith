@@ -31,7 +31,8 @@ type AssetInfo = { charName: string; assetName: string };
 /**
  * Full-backup missing warnings cover this tab's character/group images and emotions, character
  * additional/VITS/card assets, selected user icon, and background. Other resource references are
- * outside this inventory; the server's full export still includes every existing asset file.
+ * outside this inventory; the server's full export includes every asset that resolves to a regular
+ * file within the archive's size limit and lists the rest as missing.
  */
 function referencedAssets(db: BackupInventory): Map<string, AssetInfo> {
     const assetMap = new Map<string, AssetInfo>();
@@ -289,7 +290,8 @@ export async function readFirstRecordName(file: Blob): Promise<string | null> {
 }
 
 /**
- * A full archive of the server's resource snapshot and every server asset, inlays included
+ * A full archive of the server's resource snapshot and every server asset that is a regular file
+ * within the size limit (the rest are listed as missing), inlays included
  * (`server/src/routes/backups.ts`). The tab's missing-asset inventory is captured before the flush
  * in `downloadArchive` and compared with the returned manifest, rather than rebuilt from the archived
  * resource snapshot. Inventoried references absent from the manifest's assets are reported with
@@ -494,7 +496,8 @@ function restoreErrorText(error: unknown): string {
 
 /**
  * Restores a local backup archive through the server: it replaces every resource, adds the archive's
- * assets that are missing (existing files are kept), then the app reloads. An archive whose first
+ * assets that are missing (existing files are kept, except that a damaged content-named file is
+ * repaired when the archive's copy has its expected bytes), then the app reloads. An archive whose first
  * record is not `manifest.json` goes to the upstream RisuAI import, which shows its report first.
  */
 export function LoadLocalBackup() {

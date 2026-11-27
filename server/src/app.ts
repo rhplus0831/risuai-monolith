@@ -141,12 +141,13 @@ import type { AppEnv } from "./types.ts";
  * listener, then begins shutdown before draining HTTP and disposing this context.
  *
  * Middleware runs before route authentication: HTTP diagnostics, preview asset headers, shutdown
- * admission/tracking, then body limits. Resource, checkpoint, memory-task, structured-memory, auth
- * state-write, push state-write, remote-command, and lifecycle handlers are tracked through their
+ * admission/tracking, then body limits. Resource, checkpoint, chat-trash, memory-task, structured-memory,
+ * auth state-write, push state-write, remote-command, and lifecycle handlers are tracked through their
  * responses before the store closes. Backups/imports manage their own operation admission. Shutdown refuses those
  * families plus history, diagnostics, and token routes with 503, Retry-After: 5, and no-store; all
  * responses then close their connections. History, diagnostics, push, memory-task, structured-memory,
- * checkpoint, remote-command, token, and lifecycle responses are no-store even on limiter/body-limit failures.
+ * checkpoint, chat-trash, remote-command, token, and lifecycle responses are no-store even on
+ * limiter/body-limit failures.
  *
  * Four independent client-IP limiter buckets use server/src/http/clientIp.ts and
  * server/src/http/rateLimit.ts: authenticated, storage, and auth each allow 2000/minute by default;
@@ -157,10 +158,11 @@ import type { AppEnv } from "./types.ts";
  *
  * The default body limit is 100 MiB, checked before route handlers. Backup, module, and CharX imports
  * instead stream under maxImportBytes. Route-local caps replace the app cap for Realm POSTs,
- * diagnostic reports, history shares, translation, memory tasks, structured memory, checkpoints,
- * tokens, remote-command POSTs (1 MiB), missing-asset checks, resource reads/boot, login/crypto/setup,
- * transforms, and subscription PUT/DELETE. Their modules own the caps and authentication order; storage batch bodies use the
- * app cap. History and diagnostics routes require JWT; shares cap at 4 KiB and reports at 1 MiB,
+ * diagnostic reports, history shares, translation, message search, memory tasks, structured memory,
+ * checkpoints, chat trash, tokens, remote-command POSTs (1 MiB), missing-asset checks, resource
+ * reads/boot, login/crypto/setup, transforms, and subscription PUT/DELETE. Their modules own the caps
+ * and authentication order; storage batch bodies use the app cap. History and diagnostics routes
+ * require JWT; shares cap at 4 KiB and reports at 1 MiB,
  * both after auth in server/src/routes/requestHistory.ts and server/src/routes/diagnostics.ts.
  * server/src/http/staticCache.ts handles validators and encoded siblings before static
  * serving; /, /index.html, and shared/routes.ts client paths get the flagged index first. Index and
@@ -1296,9 +1298,9 @@ export function createServerContext(options: {
         },
         /**
          * Begins shutdown (every generation job is aborted), waits for the jobs to end (bounded by
-         * their abort deadline), disposes the script workers, waits for admitted resource handlers
-         * and backup operations, drains the chat trash purge and the asset scan, closes the asset
-         * ledger, then closes the resource store.
+         * their abort deadline), waits for admitted resource handlers and backup operations, drains
+         * the chat trash purge and the asset scan, disposes the script workers after the diagnostics
+         * finish, closes the asset ledger, then closes the resource store.
          * Once the jobs and the admitted operations ended, the subscription writes they left are
          * waited for, the diagnostics' timers stop, what it has queued is written (`finish`, bounded
          * by its own deadline), and its final `state.json`

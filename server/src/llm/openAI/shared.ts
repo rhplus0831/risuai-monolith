@@ -35,9 +35,10 @@ export interface LocalNetworkRequestOptions {
 }
 
 /**
- * When the resolved profile's `localNetworkMode` is on and `url` is a local-network address, the request takes the
- * `local_network` route; a streaming call also gets the profile's positive `localNetworkTimeoutSec` (default 600
- * seconds) as its timeout. The OpenAI Chat and Responses adapters call it for their request and replacement URLs.
+ * When the resolved profile's `localNetworkMode` is on and `url` is a local-network address, the options name the
+ * `local_network` route, which the server transport ignores (it fetches directly); a streaming call also gets the
+ * profile's positive `localNetworkTimeoutSec` (default 600 seconds) as `requestTimeoutMs`, the deadline it applies.
+ * The OpenAI Chat and Responses adapters call it for their request and replacement URLs.
  */
 export function getLocalNetworkRequestOptions(
     url: string,

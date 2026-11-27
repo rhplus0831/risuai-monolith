@@ -35,7 +35,8 @@
 
     /**
      * Prompt/model preset picker. A supplied `chatRef` binds that chat and closes the list if that
-     * chat disappears (`src/ts/storage/chatStore.svelte.ts`); without it, picks select for the tab.
+     * chat disappears or moves to the Trash (`isActiveChat`), and `pickBinding` refuses a pick for such
+     * a chat; without it, picks select for the tab.
      * Both lists pick, reorder, copy, add,
      * rename, and delete, preserving the last preset; prompt presets also import/export, diff, archive,
      * and show Ctrl+1..9 numbering handled by `src/ts/hotkey.ts`.

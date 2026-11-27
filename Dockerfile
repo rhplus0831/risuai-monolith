@@ -48,7 +48,8 @@ ENV NODE_ENV=production
 EXPOSE 6001
 
 # Node runs as PID 1 (not through pnpm) so SIGTERM reaches its graceful shutdown, which lets a
-# running snapshot, restore, or import finish before the resource database closes.
+# running snapshot or archive import, and a restore or upstream import past its install check, finish
+# before the resource database closes (a restore or upstream import before its install is aborted).
 CMD ["node", "server/src/main.ts"]
 
 # ------------------------------------------------------------------------------------------

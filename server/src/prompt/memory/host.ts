@@ -33,11 +33,11 @@ export type MemoryHost = {
      */
     request(formated: OpenAIChat[]): Promise<requestDataResponse>;
     /**
-     * The client's `auxFetchJson("openai-completions", ...)`: OpenAI's `/v1/completions` with the
-     * stored memory key, as `{ ok, data }`. An answer whose body is not JSON is a failure (`ok: false`
-     * with the text), and a successful answer that carries the stored key in any form is refused
-     * (`ok: false`), as the browser path's proxy refuses it; the job's host (`server/src/prompt/runner.ts`)
-     * does both. A detached task's host has none.
+     * Stands in for the client's `auxFetchJson("openai-completions", ...)`: a direct POST to OpenAI's
+     * `/v1/completions` with the stored memory key, as `{ ok, data }`. An answer whose body is not JSON
+     * is a failure (`ok: false` with the text), and a successful answer that carries the stored key in
+     * any form is refused (`ok: false`), as the browser path's proxy refuses it; the job's host
+     * (`server/src/prompt/runner.ts`) does both. A detached task's host refuses the call.
      */
     completions(body: {
         model: string;

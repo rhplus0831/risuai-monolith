@@ -20,12 +20,13 @@ import { chatOwnerToken, type ChatRef } from "../../storage/chatStore.svelte";
  * the hook settles, so the selection-dependent host functions that plugin calls meanwhile act on the
  * hook's chat and preset instead of the tab's selection (`currentContext`).
  *
- * Attribution is per loaded plugin instance (the stack's owner is the instance's API object, not the
- * plugin's name): another plugin's call during a hook's await never sees the hook's context, and
- * neither does a reloaded instance of the same plugin. Recorded limits: two hooks of one plugin in flight resolve to the innermost; a hook that
- * never settles keeps its context; a plugin's own timers and UI callbacks, and its hooks without a
- * chat, see an ambient context while one of its hooks is in flight. Exact attribution would need a
- * correlation id in the sandbox RPC (a transport change).
+ * Attribution is per loaded plugin instance (the stack's owner is the instance's opaque `contextOwner`
+ * from `createPluginInstanceRecord`, not the plugin's name): another plugin's call during a hook's await
+ * never sees the hook's context, and neither does a reloaded instance of the same plugin. Recorded
+ * limits: two hooks of one plugin in flight resolve to the innermost; a hook that never settles
+ * keeps its context; a plugin's own timers and UI callbacks, and its hooks without a chat, see an
+ * ambient context while one of its hooks is in flight. Exact attribution would need a correlation id
+ * in the sandbox RPC (a transport change).
  */
 export interface PluginCallContext {
     /** Tab-side transform continuations cannot write durable data through the host API. */

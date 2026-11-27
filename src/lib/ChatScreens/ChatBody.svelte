@@ -232,7 +232,8 @@
         const stored = retryStored ? retryStored.stored : storedPath;
         const shownStored = retryStored ? retryStored.shownStored : storedTranslationShown;
         const pairing = retryStored ? retryStored.pairing : bilingual;
-        // The server transform's context, captured once for every stage and retry of this render (flag on).
+        // The server transform's context, captured once for every stage and retry of this render (null
+        // when the server path does not apply).
         const transform = retryTransform !== undefined ? retryTransform : captureTransform(chatID);
         if (tries === undefined && pendingTransformOutcome) {
             if (transform && pendingTransformOutcome.run === run - 1) {

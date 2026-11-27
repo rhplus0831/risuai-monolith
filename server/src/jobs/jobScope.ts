@@ -437,7 +437,8 @@ export function resolveScopeMemoryModel(scope: JobScope) {
  * definition, and the request's temperature and response size, or the refusal), and the embedding
  * model with its custom endpoint and model (never its key). When this chat selects Structured Memory
  * alone it also covers the writer: the preset's `structured` settings, the owner's and the chat's
- * language overrides, and `db.language`, which an empty language follows. The key is absent otherwise,
+ * language overrides, `db.language`, which an empty language follows, and the owner's writer-instruction
+ * override, present only while set so an owner without one keeps its digest. The key is absent otherwise,
  * so no other algorithm's digest depends on them. Equal for two scopes read from the same settings.
  */
 export function memorySettingsFingerprint(scope: JobScope): string {

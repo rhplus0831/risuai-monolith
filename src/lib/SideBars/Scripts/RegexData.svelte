@@ -19,7 +19,7 @@
      * `edittrans`, and `disabled`. Flags are native `g/i/m/u/s` plus `<move_top>`, `<move_bottom>`,
      * `<repeat_back>`, `<cbs>`, and `<no_end_nl>`; the order input writes `<order n>`.
      * Execution gates custom flags on `ableFlag` in `shared/scripts/regex.ts`; its cache key
-     * still expands a literal `<cbs>` input regardless of `ableFlag`.
+     * also expands a `<cbs>` input only when `ableFlag` is on.
      */
 
     interface Props {

@@ -217,10 +217,10 @@ export async function loadData() {
 /**
  * Installs the server resources into the records (`initializeRecords`, nothing queued): the five
  * sections (their `SECTION_FIELDS`), the collections (`translatorPresets` and `hypaV3Presets` as
- * `{ items, selectedId }`), `presets`, `modules` and `plugins` (`[]` when the server has none yet,
- * which the first save then creates), `pluginStorage` when present, and the characters in creation
- * order, without chats: the chat module holds every chat in its server order (`assembleChats`; the
- * boot read gives summaries, held as unloaded chats). The server creates and normalizes every
+ * `{ items, selectedId }`), `presets` (required), `modules` and `plugins` (each `[]` when the server
+ * has none yet, which the first save then creates), `pluginStorage` when present, and the characters
+ * in creation order, without chats: the chat module holds every chat in its server order
+ * (`assembleChats`; the boot read gives summaries, held as unloaded chats). The server creates and normalizes every
  * section, collection, and the presets, so a missing one is an error, not a default. The
  * `llmSecrets` record is masked: its status goes to `llmSecretState`, and the record's credential
  * fields are `""`. Then this client's selection is resolved against the records and the interface
@@ -438,6 +438,8 @@ async function registerSw(): Promise<"ready" | "unavailable" | "reloading"> {
 
 /**
  * Updates the error handling by adding custom handlers for errors and unhandled promise rejections.
+ * An error alerts only when it is a non-null object whose `target` is not a Worker; a rejection always
+ * alerts with its reason. Both are logged.
  */
 function updateErrorHandling() {
     const errorHandler = (event: ErrorEvent) => {

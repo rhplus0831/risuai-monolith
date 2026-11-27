@@ -427,10 +427,10 @@ function failedRun(run: MemoryRun, reason: string, error: string): MemoryRun {
  * A writer's one write for `window`, read under `ceiling`, once its caller's fence has passed
  * (synchronous). `writeReceipt` applies a chat group on the caller's own write path.
  *
- * The source generation moves only on a whole-chat replace or a delete, so an edit, a removal, a
- * disabled flag, or a continue since the window was read shows only in the chat as stored now, which is
- * checked here under the ceiling the window was computed with. A greeting is checked against the
- * owner read synchronously from storage too. A continue takes its message's lock
+ * The source generation moves only on a whole-chat replace, a trash, a delete, or the owner's delete,
+ * so an edit, a removal, a disabled flag, or a continue since the window was read shows only in the
+ * chat as stored now, which is checked here under the ceiling the window was computed with. A greeting
+ * is checked against the owner read synchronously from storage too. A continue takes its message's lock
  * before it changes the text, so a window holding a message a generation job owns is refused too: its
  * hash still matches, and its receipt could not land. A chat that waits for its adoption choice is
  * refused here as well: `openRun` looked before it awaited, and a metadata write can land after that. So

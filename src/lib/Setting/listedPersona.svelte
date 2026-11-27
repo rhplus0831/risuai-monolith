@@ -10,7 +10,8 @@
     /**
      * The persona picker. A pick goes through `changeUserPersona` and closes the list when the pick is accepted (also
      * for the persona already picked; not when the persona or the chat is gone);
-     * opened for `chatRef`, it binds that chat and closes once the chat is gone; without it, picks select for the tab.
+     * opened for `chatRef`, it binds that chat and closes once the chat is gone or in the Trash; without it,
+     * picks select for the tab.
      */
 
     interface Props {

@@ -186,7 +186,8 @@ function progressText({ phase, done, total }: UpstreamImportProgress): string {
 }
 
 /**
- * A commit answer that may hide a commit: no answer at all, or a gateway status without the server's
+ * A commit answer that may hide a commit: no answer at all, a successful status whose JSON body cannot
+ * be read (the `TypeError` of `commitUpstreamImport`), or a gateway status without the server's
  * JSON text (a proxy's or tunnel's timeout while the server still restores). The server's own
  * plain-text 500 is its answer.
  */

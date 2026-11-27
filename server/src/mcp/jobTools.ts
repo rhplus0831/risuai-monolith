@@ -315,7 +315,8 @@ export function createJobTools(deps: {
                 offer({ kind: "remote", identifier, url: remote }, tools);
             }
         }
-        // Call-only: routes for an adapter that dispatches a name it did not offer (Anthropic, as in the tab).
+        // Call-only: routes for a name that is not offered, as in the tab; a model request's guard
+        // (`llm/request.ts`) refuses a name outside the request's tools first, Anthropic's included.
         if (!ids.includes(CALL_ONLY_IDENTIFIER)) {
             const callOnly = internal[CALL_ONLY_IDENTIFIER];
             for (const tool of callOnly.tools) {

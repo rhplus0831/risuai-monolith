@@ -5,8 +5,9 @@
 // are left out, except the ones that read the changed side. Tests outside both (`shared/`, `util/`,
 // the root) always run.
 //
-// The change is what `pnpm check:changed` counts: every path that differs between the merge base with
-// `dev` and the working tree, plus untracked files. Paths under NEUTRAL are not counted. The whole suite
+// The change is what `pnpm check:changed` counts, found here with this module's own base (`changeBase`)
+// and filter: every path that differs between the merge base with `dev` (else `origin/dev`) and the
+// working tree, plus untracked files. Paths under NEUTRAL are not counted. The whole suite
 // runs when the change has a counted path outside both sides (`shared/`, `public/`, `util/`, a root
 // file), touches both sides, or is empty; on `dev` itself, where a commit moves the base and so drops
 // out of the change; with no `dev` to compare with; and under `CI`.

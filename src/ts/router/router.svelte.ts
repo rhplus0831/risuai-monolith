@@ -38,9 +38,10 @@ import {
  * next change of the shown route overwrites it). Every path the router writes has no query or hash; the link
  * parameters (`?realm=`, `?charahub=`, `#import=` and the other hashes) are read by `characterURLImport`
  * (`src/ts/characterCards.ts`), which `loadData` starts before `startRouter` and which reads them before its first
- * `await`. A URL that names no record is corrected by the boot or `popstate` replace: an unknown character or slug
- * shows home, and an unknown chat id keeps the character's selected chat (`selectChat` in
- * `src/ts/storage/chatStore.svelte.ts` ignores an id that is not a member).
+ * `await`. A URL that names no record is corrected by the boot or `popstate` replace: an unknown or archived
+ * character or slug shows home, an unknown chat id keeps the character's selected chat (`selectChat` in
+ * `src/ts/storage/chatStore.svelte.ts` ignores an id that is not an active member), and a trashed chat shows the
+ * character with its chat closed, or the playground (`applyBase`).
  */
 
 /** The window history as the router uses it; the tests pass a fake. */

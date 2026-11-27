@@ -3,7 +3,7 @@
 // `line kind name` with the doc comment directly above it, then the exports without one, then `documented N of M`;
 // several files end with a total. A directory expands recursively to its `.ts`, `.mts`, `.js`, `.mjs`, and `.svelte`
 // files, leaving out `*.test.*`, `*.spec.*`, `*.d.ts`, files under a `tests/` directory, and `node_modules`; a file
-// named directly is read whatever its name.
+// named directly is read whatever its name, provided it has one of those extensions.
 //   - A doc comment is a `/** */` block with only whitespace between it and the declaration; a `//` comment after
 //     the block, or alone, leaves the declaration undocumented.
 //   - Declarations: functions (overloads once, with the first overload's comment that has one), classes,

@@ -625,7 +625,8 @@ const SCHEMAS: Record<DiagnosticEventKind, Record<string, Check>> = {
         /**
          * An end's timing (`jobTimingTotals`, `shared/requestHistory.ts`): the job's time in each
          * presentation stage it reported, and the time it waited on the script workers and on the
-         * token counter. The time in no stage is `durationMs` less the stages.
+         * token counter. The time in no stage is about `durationMs` less the stages: the stages add up
+         * rounded spans of a monotonic clock, and `durationMs` is measured on the wall clock.
          */
         preparingMs: count,
         memoryMs: count,

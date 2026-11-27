@@ -17,8 +17,9 @@ export type AuxCredential = { slot: CredentialSlotName | null; credential: Resol
  * The auxiliary operations of `/proxy2`: a `risu-aux-op` header names one row, and the server
  * sends the request with its stored credential instead of one the browser holds. Each row fixes
  * the HTTPS origin, the method, the path, the secret, and how it is injected. The callers: OpenAI
- * TTS, DALL-E, Whisper, the memory embeddings and completions, Imagen, and the model discovery,
- * account, and count calls (`src/ts/network/auxFetch.ts`).
+ * TTS, DALL-E, Whisper, the memory embeddings, Imagen, and the model discovery, account, and count
+ * calls (`src/ts/network/auxFetch.ts`). The `openai-completions` row has no tab caller: a job's memory
+ * completion posts to OpenAI directly with the stored key (`server/src/prompt/runner.ts`).
  */
 export type AuxOpName =
     | "openai-tts"

@@ -267,7 +267,7 @@ export type RunSetup = {
     check(): void;
 };
 
-/** The character's Lua triggers (with its `lowLevelAccess`) and its modules' (each with its module's). */
+/** The job's modules' triggers, each with its module's `lowLevelAccess`; callers add the character's own. */
 export function moduleTriggers(scope: JobScope): triggerscript[] {
     return jobModules(scope).flatMap((module) =>
         (module?.trigger ?? []).map((trigger) => ({ ...trigger, lowLevelAccess: module.lowLevelAccess })),

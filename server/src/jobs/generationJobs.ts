@@ -1706,10 +1706,10 @@ export function createGenerationJobs(options: {
      * When every attached socket advertised `hydration=patch` and a socket took a copy (`sentChat`), the
      * chat goes only as it changed since that copy: nothing while the stored revision is still its
      * revision (the receipt names it), else a `chatPatch` from it, or the chat whole when no patch can
-     * express the change. Such a tab reads the chat itself when it does not hold the receipt. Without
-     * an owner socket, or for a socket that did not advertise it (an older tab, which can only apply
-     * a remembered whole copy again once its local work settled: a patch cannot be applied that
-     * late), the chat goes whole.
+     * express the change. Such a tab reads the chat itself when it does not hold the receipt. With no
+     * attached socket (owner or viewer), or when any attached socket did not advertise it (an older tab,
+     * which can only apply a remembered whole copy again once its local work settled: a patch cannot be
+     * applied that late), the chat goes whole.
      * The revision is read once and reused for the patch event. Skipping relies on streaming locks
      * and watermarks staying fixed at that revision. Checkpoint watermarks move only when applied.
      */

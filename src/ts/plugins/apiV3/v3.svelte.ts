@@ -225,10 +225,12 @@ import {
  * Values must be serializable data, remote instances marked `__classType = 'REMOTE_REQUIRED'`, or
  * callback parameters; nested classes and callbacks inside arrays/objects are unsupported.
  *
- * Each loaded API object owns its hook context stack (`src/ts/plugins/apiV3/pluginContext.ts`).
- * Selection-dependent APIs capture `currentContext` synchronously before awaiting, after any
- * synchronous write refusal: hook calls keep their captured targets; calls without context use
- * the current selection/settings views. Missing required targets are refused, never redirected.
+ * Each loaded plugin instance owns its hook context stack, keyed by its `contextOwner`
+ * (`src/ts/plugins/apiV3/pluginContext.ts`).
+ * Selection-dependent APIs capture `targetContext` synchronously before awaiting, after any
+ * synchronous write refusal: the hook's `currentContext`, else a chat instance's fixed target;
+ * hook calls keep their captured targets; calls without either use the current selection/settings
+ * views. Missing required targets are refused, never redirected.
  * Host APIs that mutate shared application data check every active context before awaiting and
  * refuse without throwing while a transform context is active. Plugin storage and the plugin's own
  * arguments stay writable. New UI and hooks need `addPluginUnloadCallback` cleanup, and external
@@ -2311,8 +2313,9 @@ function applyPluginCharacter(
             replaceCharacterAt(index, withoutPluginPreservedChatKeys(fields));
             return;
         }
-        // Turning memory on counts, as the sidebar toggle's (`supaMemoryOnCount`): it voids every
-        // chat's "don't ask again" answer to the no-memory trim question. The stored count is kept
+        // Turning the character's memory on counts (`supaMemoryOnCount`): it voids every chat's
+        // "don't ask again" answer to the no-memory trim question (the sidebar's per-chat toggle,
+        // `setChatMemoryEnabled`, clears only its own chat's answer). The stored count is kept
         // otherwise: the plugin's copy (stale, missing, or changed) never replaces it.
         const { supaMemoryOnCount: _theirs, lastInteraction: _derived, chatSummaries: _summaries, ...fields } = char;
         // Snapshots expose derived chat activity. A same-character round trip keeps the frozen

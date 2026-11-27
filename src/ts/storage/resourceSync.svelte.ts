@@ -5150,7 +5150,8 @@ function runOwner(kind: string, run: (owner: RemoteResourceOwner) => void) {
  * `delta`, else `patch`: applied at its exact base while loaded and idle, otherwise the ordinary idle
  * refresh)
  * and its summary knowledge (`summary` or `summaryBase`: settles a chat held only as its summary
- * without its character's chat list when it fits); a new chat or a changed chat order reads the
+ * without its character's chat list when it fits), its trash mark (`trashedAt`), and an optional row
+ * manifest (`rows`) the idle read uses to request named rows; a new chat or a changed chat order reads the
  * character's chat list (also for a character still waiting to be inserted). Never an outgoing
  * write, a discard, or a notice.
  */
@@ -5256,9 +5257,10 @@ export function noteRemoteChanges(changes: ChangeSet) {
 
 /**
  * Reconciles with server revisions after every live-update `hello`, from the advertised map when
- * its digest matches or a fetched listing otherwise: every listed record, chat, and order goes
- * through `noteRemoteChanges`, every one this client holds that the server no longer lists is a
- * deletion, and each owner outside the mirror reconciles its own records.
+ * its digest matches, else from the advertised map with the changes since the held cursor replayed
+ * when that matches the digest, or a fetched listing otherwise (`reconcile` in `eventFeed.ts`): every
+ * listed record, chat, and order goes through `noteRemoteChanges`, every one this client holds that
+ * the server no longer lists is a deletion, and each owner outside the mirror reconciles its own records.
  */
 export function reconcileRemote(listing: ResourceRevisionListing) {
     const changes: ChangeSet = {

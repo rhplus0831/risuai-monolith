@@ -1500,8 +1500,8 @@ export function chatRef(character: { chaId: string }, chat: DeepReadonly<Chat>):
 }
 
 /**
- * The selected chat id of a character (this tab): its chosen chat while that is a member, else its
- * first chat; null when it holds none. Reactive; a read never writes the selection.
+ * The selected chat id of a character (this tab): its chosen chat while that is an active member, else
+ * its first active chat; null when it holds none. Reactive; a read never writes the selection.
  */
 export function selectedChatId(chaId: string): string | null {
     const holding = holdingAt(chaId);
@@ -1618,7 +1618,10 @@ export function chatCount(chaId: string): number {
     return holdingAt(chaId)?.ids.length ?? 0;
 }
 
-/** A detached page of member ids in current order, sliced before building the id-only entries. */
+/**
+ * A detached page of active member ids (trashed chats left out) in current order, sliced before building
+ * the id-only entries.
+ */
 export function chatMemberPage(chaId: string, offset: number, end?: number): { id: string }[] {
     return untrack(() =>
         activeIds(chaId)
@@ -1633,7 +1636,7 @@ export function chatMembershipVersion(chaId: string): number {
 }
 
 /**
- * The newest last-message time among a character's chats (reactive). Loaded chats use their own
+ * The newest last-message time among a character's active chats (reactive). Loaded chats use their own
  * final message, including an undated one; summaries serve unloaded chats only. The frozen legacy
  * value is a fallback only when no chat supplies a finite time, never part of the maximum, and the
  * stored `lastInteraction` is never written or migrated from it (`withChatsCopy` fills a derived copy
@@ -3807,11 +3810,12 @@ export function loadSelectionPreference() {
 }
 
 /**
- * Selects a chat of a character by id or by its index in the list (nothing when it names none). The
- * selection is immediate, loaded or not: a selected chat that is not loaded yet is loaded now
- * (`selectedChat()` is null meanwhile and `selectedChatLoad` reports it), so a slow load never
- * selects anything and the latest selection is always the selection. An optional character index
- * hint avoids a character-list search when the id at that index still matches; otherwise it is found by id.
+ * Selects a chat of a character by id or by its index in the list (nothing when it names none or a
+ * chat that is not an active member). The selection is immediate, loaded or not: a selected chat that
+ * is not loaded yet is loaded now (`selectedChat()` is null meanwhile and `selectedChatLoad` reports
+ * it), so a slow load never selects anything and the latest selection is always the selection. An
+ * optional character index hint avoids a character-list search when the id at that index still
+ * matches; otherwise it is found by id.
  */
 export function selectChat(chaId: string, idOrIndex: string | number, characterIndexHint?: number): boolean {
     if (!findCharacter(chaId, characterIndexHint)) {
@@ -3829,7 +3833,7 @@ export function selectChat(chaId: string, idOrIndex: string | number, characterI
 
 /**
  * Keeps a character's selected chat a member after its membership changed: a chosen chat that left
- * falls back to the first chat (the stored preference is kept). A reorder keeps the chosen id. The
+ * falls back to the first active chat (the stored preference is kept). A reorder keeps the chosen id. The
  * selected character's new selected chat is loaded when it is not.
  */
 function syncSelection(chaId: string) {
@@ -5073,6 +5077,8 @@ export function reconcileCharacterChats(
  * resends with their original id/base and retry identity. src/ts/storage/journalRecovery.ts drafts
  * dependent pending work first. Creates install their original snapshot/id; deletes remove the
  * mirror only after the caller's whole read checked generation locks, and still require another chat.
+ * Such a delete is a legacy batch hard delete: the server answers it from a remembered result and
+ * otherwise refuses it `useTrash`, since user trash goes through `/api/chat-trash` (`chatTrash.ts`).
  */
 export function installRecoveredChat(
     ref: ChatRef,

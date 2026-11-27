@@ -420,7 +420,7 @@ function pathProblem(root, span) {
 /**
  * Checks the repository paths that code spans name, once each: null for a span that is not a path or whose
  * path exists, else why it is missing. A path is one token of path characters holding a `/`, not starting with
- * one, without `...`, whose first segment is a tracked directory of the root.
+ * one, without `...`, whose first segment is a directory of the root outside `UNCHECKED_ROOTS`.
  */
 function pathChecker(root) {
     const cache = new Map();

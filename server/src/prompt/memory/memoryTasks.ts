@@ -368,16 +368,18 @@ const statusKind = (input: Pick<AnyMemoryTaskInput, "kind">) =>
  *   no receipt: a rebuild writes no chat, so `lastCommittedRevision` stays. A
  *   closing commit moves the cursor with what it stands for. A window that does not record ends the
  *   task, and the run stops there with no retry and no more spending; a resume replays that window
- *   through the writer's replay rule. After `maxWriterWindows` windows or half of `taskDeadlineMs` the task
- *   queues its input again and ends, so each stays under the deadline; a refused queue stops the run. At
+ *   through the writer's replay rule. After `maxWriterWindows` writer runs (a window moved past with no
+ *   call does not count) or half of `taskDeadlineMs` the task queues its input again and ends, so each
+ *   stays under the deadline; a refused queue stops the run. At
  *   the cursor's end, in one synchronous step behind the same fence and the hold, `rebuildChanges` and the
  *   store's `swap` end the run. A backfill reads the chat preset's omission switch and screening as stored
  *   at the swap, not the task's snapshot, and with omission on attaches uncited user messages to live
  *   events covering their replies (`backfillFolds`). A run with neither a staged event nor a surviving
  *   fold refuses the swap and stops (`nothingRecorded`); folds alone end `done rebuilt` with no model call.
  * - A stopped run: every end of a run's task but a person's pause and a chain leaves its reason and error
- *   on the row (`noteRebuildStop`), which outlives the terminal, except that maintenance and an epoch
- *   change write nothing. The run waits for a person: nothing resumes it, also after a restart.
+ *   on the row (`noteRebuildStop`), which outlives the terminal, except that maintenance, an epoch
+ *   change, and a trashed chat write nothing. The run waits for a person: nothing resumes it, also
+ *   after a restart.
  * - Ends: `done` (`windowsLeft`: the cap stopped a task with windows left; `warmingFailed`: a warming
  *   failure kept what was written; `rebuildContinues`: a chain queued the next task; `rebuilt`: a run
  *   swapped); `failed` (a provider failure, a writer's failure, a host failure, the deadline: errors
@@ -1393,8 +1395,9 @@ export function createMemoryTasks(deps: {
 
     /**
      * A rebuild's work on its checked scope: the chat's run from its cursor, a window at a time, then its
-     * swap. A task takes at most `maxWriterWindows` windows and half of its deadline, and queues its input
-     * again for the rest, so a long chat's run stays under the deadline however many windows it holds.
+     * swap. A task runs the writer on at most `maxWriterWindows` windows (one moved past with no call does
+     * not count) and half of its deadline, and queues its input again for the rest, so a long chat's run
+     * stays under the deadline however many windows it holds.
      */
     async function rebuildWork(
         task: Task,

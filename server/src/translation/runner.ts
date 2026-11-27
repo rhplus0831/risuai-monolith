@@ -132,8 +132,10 @@ export type TranslationRunner = ReturnType<typeof createTranslationRunner>;
  * commit reaches the tabs as their `chats` resource event.
  *
  * - One run per message: a request for a message in flight joins its run (after its own ids pass the
- *   chat's display binding) and gets the same result, whatever its `force`. A request that finds a
- *   fresh stored translation and is not forced returns it without a run.
+ *   chat's display binding) and gets the same result, whatever its `force`, when the run translates the
+ *   current source text; for a changed text it waits for the run, then enters admission again, Trash
+ *   check included. A request that finds a fresh stored translation and is not forced returns it
+ *   without a run.
  * - A run is not tied to the HTTP request: it runs to its end when the tab goes away, bounded by
  *   `TRANSLATION_DEADLINE_MS`. Maintenance (`pause`) and shutdown (`beginShutdown`) end every run at
  *   once (503) and refuse new ones. An ended run settles its callers at once and never writes: the

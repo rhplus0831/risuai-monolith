@@ -1899,6 +1899,7 @@ export function memoryEventHasReadableFields(event: unknown): boolean {
 /**
  * Messages and the greeting may leave the prompt when a readable, active, unsuppressed event cites
  * them. A greeting citation covers even after the chat changes its greeting; matching only gates excerpts.
+ * A source entry that is not an object is skipped; the event's other sources still cover their messages.
  */
 export function coveredMessages(events: readonly MemoryEvent[]): MemoryCoverage {
     const covered = new Set<string>();

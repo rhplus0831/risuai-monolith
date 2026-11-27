@@ -495,6 +495,8 @@ export function decideChatOpsRecovery(
  * Pending whole-chat and generation ops require the unchanged boot revision. By-id replay also
  * requires it after checking for satisfied work. The caller also loads
  * deletes to check generation locks, and refuses deletion of the last chat. Other uncertain work is drafted.
+ * A replayed delete is a legacy batch hard delete: the server answers it from a remembered result and
+ * otherwise refuses it `useTrash`, since user trash goes through `/api/chat-trash` (`chatTrash.ts`).
  */
 export function decideChatRecovery(
     layers: StoredLayers<"chat">,

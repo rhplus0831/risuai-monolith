@@ -587,7 +587,9 @@ type RoundRead = {
  *   reads one by id. `unsupportedPages` lists live flagged pages in contents order, computed in SQLite
  *   without parsing records, or an empty list when health is unavailable.
  * - `GET /api/memory/structured/:characterId/:chatId/records/:kind/:id`: one record as stored, answered
- *   `StructuredMemoryRecordAnswer`; 400 for an unknown kind, 404 `chatGone` or `recordGone`.
+ *   `StructuredMemoryRecordAnswer`; 400 for an unknown kind, 404 `chatGone` or `recordGone`. With
+ *   `sceneBudget=1` a scene page also carries `sceneBudget`, its required-lane line counted by the chat's
+ *   bound tokenizer (`savedSceneBudget`), and is answered without it when no count can be made.
  * - `GET /api/memory/structured/:characterId/:chatId/package?cursor=N&revision=R`: one round of the
  *   list of the chat's pages followed by its events, in contents order from position `cursor` (default
  *   0), answered `StructuredMemoryPackageRound`. Records are sent whole. Each is charged its stored
@@ -600,7 +602,8 @@ type RoundRead = {
  *   list of the chat's events followed by its runs that are not `recorded`, in contents order, answered
  *   `StructuredMemoryCoverageRound`: message and greeting citations, with no error or source text. An
  *   event includes its normalized `greeting` and `greetingKept`; a run says whether it read the greeting.
- *   Events also carry message sources, `keptState`, and `rerecord` as stored: the tab reconciles
+ *   Events also carry message sources as `storedMemorySources` reads them (malformed entries dropped, a
+ *   partial anchor unanchored), and `keptState` and `rerecord` as stored: the tab reconciles
  *   them with the messages it holds, so this reads no chat. The list comes from the contents, so a
  *   recorded run's body is never read. Bytes, `cursor`, `revision`, and the refusals work as in the
  *   package round.
@@ -780,12 +783,12 @@ type RoundRead = {
  *   answers too); any other answers `reset: false` and writes nothing. A chat write at the chat's stored revision, unlike every
  *   other route here, so the change feed publishes it and other tabs let their held summaries go; the
  *   memory revision stays. 404 `chatGone`, and 409 `{ error, reason: "fenced" }` while `fenced` holds.
- * - `GET /api/memory/structured/:characterId/:chatId/cost?mode=rebuild|backfill|record&turns=1|2&through=ID`:
- *   what a rebuild, a backfill, or a press of record now through `through` would cost, reading only,
- *   answered `StructuredMemoryCostAnswer`: an estimate, because a route has no job scope to reach a real
- *   tokenizer. A backfill with `omitUserMessages` on also answers `folds`, an upper bound on uncited user
- *   messages it may attach to live events, counted by stored status without hashing or reconciliation.
- *   400 for another `mode` or `turns` or a `through` that is no id, 404 `chatGone`.
+ * - `GET /api/memory/structured/:characterId/:chatId/cost?mode=rebuild|fresh|backfill|record&turns=1|2&through=ID`:
+ *   what a rebuild, a fresh rebuild, a backfill, or a press of record now through `through` would
+ *   cost, reading only, answered `StructuredMemoryCostAnswer`: an estimate, because a route has no job
+ *   scope to reach a real tokenizer. A backfill with `omitUserMessages` on also answers `folds`, an
+ *   upper bound on uncited user messages it may attach to live events, counted by stored status
+ *   without hashing or reconciliation. 400 for another `mode` or `turns` or a `through` that is no id, 404 `chatGone`.
  * - `GET /api/memory/structured/default-prompts`: the writer's default analysis and patch frames as stored
  *   text, with their slots in place and no preset text, and the texts of each call's `format` and `rules`
  *   slots, answered `StructuredMemoryDefaultPromptsAnswer` (`structured/prompts.ts`). It names no chat and

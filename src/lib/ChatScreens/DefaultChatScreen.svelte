@@ -289,11 +289,12 @@
     // While the selected chat loads (null when it is loaded or nothing is selected).
     let selectedLoad = $derived(selectedChatLoad());
     /**
-     * The selected chat cannot be sent until its binding is complete: the send button sets it up, and both
-     * composers are `readonly`, not `disabled`, so they keep their text, focus, and the focus hotkey, and Enter
-     * still opens the setup. Nothing can be typed meanwhile, and a pasted image is ignored. Text other controls
-     * add (a suggestion, an additional asset) still lands in the draft, which a send keeps until the setup is
-     * done; a `/` command line still runs first and is consumed.
+     * The selected chat cannot be sent until its binding is complete: the send button sets it up, and the
+     * main, Draft, and translation composers are `readonly`, not `disabled`, so they keep their text, focus,
+     * and the focus hotkey, and Enter still opens the setup (in Draft only when `draftSendDisabled` is false).
+     * Nothing can be typed meanwhile, and a pasted image is ignored. Text other controls add (a suggestion, an
+     * additional asset) still lands in the draft, which a send keeps until the setup is done; a `/` command
+     * line still runs first and is consumed.
      */
     let bindingIncomplete = $derived.by(() => {
         const ref = currentChatRef();

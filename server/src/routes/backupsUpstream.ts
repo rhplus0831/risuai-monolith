@@ -190,9 +190,11 @@ export function createUpstreamImportStaging(options: { ttlMs?: number } = {}) {
  * count, `409 { error: "changedSinceReview", writes }` (the import kept). Otherwise the commit takes
  * the import, so it cannot expire, and reads no row of it: `verifyStagedFile` checks the staged store
  * against its prepare's report (400 when it differs), a pass in yielding chunks with writes still
- * open, so the epoch and the write count are checked again right before maintenance (412 and 409, the
- * import handed back). Then, under maintenance: the epoch, then `restoreValidated` (the safety
- * snapshot, the extracted assets linked where no file exists, the epoch, `replaceAll`). Answers
+ * open; a disk preflight follows (507, the import handed back with a fresh TTL), so the epoch and the
+ * write count are checked again right before maintenance (412 and 409, the import handed back). Then,
+ * under maintenance: the epoch, then `restoreValidated` (the safety snapshot, the extracted assets
+ * linked where no file exists and a damaged content-named file repaired from a verified copy, the
+ * epoch, `replaceAll`). Answers
  * `{ epoch, assetsWritten, assetsSkipped, selection }`; the folder is removed whatever happened, unless
  * the import was handed back. Shutdown (`staging.signal`) stops a commit before its install with a 503.
  *

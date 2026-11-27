@@ -13,8 +13,8 @@ import { batchRecordWrites, pluginStorageRevision } from "./records.svelte";
  * storage call because their owner prefix would be ambiguous. Administrative deletion removes the
  * owner's values and marker; it never claims or deletes legacy keys.
  * Owned writes (`setOwnedPluginStorageItem`) are refused unless the owner is in `settings.plugins`,
- * so a removed plugin still running in another tab cannot restore its deleted data; removal and
- * clear calls stay allowed.
+ * so a removed plugin still running in another tab cannot restore its deleted data once that tab's
+ * `settings.plugins` mirror has received the updated plugin list; removal and clear calls stay allowed.
  * Replacing `pluginCustomStorage` through either database setter removes omitted custom keys but
  * keeps reserved names absent as own keys of the input, retaining their stored values unchanged.
  * Supplied reserved names are applied normally, including `undefined` removing the field.

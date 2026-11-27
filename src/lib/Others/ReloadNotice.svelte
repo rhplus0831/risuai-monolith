@@ -8,8 +8,9 @@
     /**
      * Shows the save-conflict notice opened by src/ts/storage/resourceSync.svelte.ts through
      * src/ts/alert.ts, plus a recovery-draft reminder from src/ts/storage/recoveryDrafts.svelte.ts.
-     * Dismiss clears the conflict store; the draft reminder's own dismissal lasts for this component
-     * lifetime and leaves drafts intact. Review opens RecoveryDrafts and hides its reminder while open.
+     * Dismiss shows the next queued conflict reason, and clears the conflict store when none is queued;
+     * the draft reminder's own dismissal lasts for this component lifetime and leaves drafts intact.
+     * Review opens RecoveryDrafts and hides its reminder while open.
      * The status panel sits above the alert layer and therefore above a plugin's full-screen container
      * without making the page inert or trapping focus. Its controls stop keydown, keyup and keypress
      * propagation so they cannot answer an underlying alert through src/ts/hotkey.ts; earlier capture

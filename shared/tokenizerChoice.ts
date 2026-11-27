@@ -38,7 +38,10 @@ export type TokenizerFamily =
 /** A local tokenizer family or a remote/plugin counting path whose fallback is handled by the counter. */
 export type TokenizerChoice =
     | { kind: "family"; family: TokenizerFamily }
-    /** Google's `countTokens` endpoint (`googleClaudeTokenizing`); `gemmaSentencePiece` when it fails. */
+    /**
+     * Google's `countTokens` endpoint (`googleClaudeTokenizing`); `gemmaSentencePiece` on a non-200 answer,
+     * while a network or body-read error throws.
+     */
     | { kind: "googleCloud" }
     /** A legacy provider's `custom` tokenizer: `tokenizerFunc` is never called; counts use `cl100k_base`. */
     | { kind: "pluginFunction" };

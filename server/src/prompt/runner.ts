@@ -801,9 +801,9 @@ type MemoryTaskHandOff = { input: AnyMemoryTaskInput; due: boolean };
  * or round's memory input goes to the memory task service when work is due (HypaV3's summaries, a
  * Structured Memory window) or a manual start waits for it (`pendingManual`). Nothing without a
  * service, for an aborted or non-input job, or when the input's epoch or source generation is no
- * longer the chat's (a whole-chat replace or a delete since the history was read): the next send's
- * input is used. Deferred record vectors use a separate, optional cache-only request under those same
- * freshness checks, even when no writer window is due. Never fails the send.
+ * longer the chat's (a whole-chat replace, a trash, or a delete of the chat or its owner since the
+ * history was read): the next send's input is used. Deferred record vectors use a separate, optional
+ * cache-only request under those same freshness checks, even when no writer window is due. Never fails the send.
  */
 function handOffMemory(
     job: RunningJob,

@@ -24,8 +24,8 @@ import { decodeKeyHeader, resolveStorageKey } from "./storage.ts";
  * every route answer, and server/src/app.ts tracks this family and covers shutdown refusals. POST
  * bodies use the app's default 100 MiB cap, with sweep JSON read after authentication.
  * Preview admission is rechecked under the asset key lock through file opening and thumbnail
- * generation. Unlike ordinary asset reads, previews neither renew leases nor verify content names;
- * only current image candidates may be shown. The app supplies assetHeaders before admission.
+ * generation. Unlike direct `/api/asset/<hex>` display, previews neither renew leases nor verify content
+ * names; only current image candidates may be shown. The app supplies assetHeaders before admission.
  */
 
 /**
