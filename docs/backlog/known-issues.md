@@ -27,7 +27,7 @@ Sources the entries name (drop a line when no entry names it any more):
 - [backup-sync-hub](#backup-sync-hub) (1)
 - [chat-store](#chat-store) (1)
 - [chat-transcript](#chat-transcript) (1)
-- [server-generation](#server-generation) (2)
+- [server-generation](#server-generation) (1)
 - [server-resources](#server-resources) (1)
 - [structured-memory](#structured-memory) (3)
 - [test-harness](#test-harness) (2)
@@ -96,11 +96,6 @@ Guide: [Server generation: jobs, channels, transforms, LLM and token routes](../
   384-message, 7.0 MB chat, warm median of four runs).
   [History loop](../../server/src/prompt/assemble.ts#L1816) ·
   [Measurement](../reports/measurements/server/send-preparation-2026-11-26.md#real-chat)
-
-- The `GenerationCommand` doc comment ends "The memory commands are the only ones a group chat runs.", but group chats
-  are archived (STRUCTURE.md D6) and job admission refuses the memory commands for them with `groupArchived`. Confirmed
-  by reading on 2026-11-27 at `561f3adbc` against the refusal cases of `server/src/tests/generations.test.ts`.
-  [Comment](../../shared/jobs.ts#L124) · [Refusal cases](../../server/src/tests/generations.test.ts#L633)
 
 ## server-resources
 

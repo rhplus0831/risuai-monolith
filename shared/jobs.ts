@@ -121,7 +121,8 @@ export const MAX_TRIGGER_NAME_BYTES = 4096;
  * remake of one chapter by id, returning `StructuredMemoryChaptersResult`), a read-only review of
  * selected unresolved threads (returning `StructuredMemoryThreadReviewResult`), or a rebuild of the
  * chat's records from its transcript: a start in windows of `turns` turns, or a resume of the run
- * the chat holds. The memory commands are the only ones a group chat runs.
+ * the chat holds. Group chats are archived; job admission refuses their memory commands with
+ * `groupArchived`.
  */
 export type GenerationCommand =
     | { type: "button"; data: string }
