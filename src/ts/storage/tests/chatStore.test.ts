@@ -836,6 +836,91 @@ describe("mirror and queue", () => {
     });
 });
 
+describe("taking chat work", () => {
+    const emptyChat = (id: string) => ({ id, name: id, message: [], note: "", localLore: [] });
+
+    it("takes creates in character and member order with server insertion indexes and order writes", async () => {
+        const server = await StoreBackedServer.create();
+        for (const [characterId, ids] of [
+            ["c", ["saved-first", "saved-last"]],
+            ["b", ["saved-b"]],
+        ] as const) {
+            server.set("characters", characterId, { chaId: characterId, name: characterId });
+            server.chatBatch(
+                ids.map((chatId) => ({
+                    characterId,
+                    chatId,
+                    baseRevision: null,
+                    ops: [{ op: "create" as const, chat: { ...emptyChat(chatId), fmIndex: -1 } }],
+                })),
+            );
+        }
+        const { chat, take } = await boot(server);
+
+        // This create is still in flight when the next batch is taken.
+        chat.createChat("c", emptyChat("waiting"));
+        take();
+        chat.createChat("c", emptyChat("retry"));
+        const sent = take();
+        chat.requeueChatWork(sent);
+
+        chat.createChat("c", emptyChat("tail"));
+        chat.createChat("c", emptyChat("middle"));
+        chat.createChat("c", emptyChat("head"));
+        chat.createChat("b", emptyChat("fresh-b"));
+        chat.reorderChats("c", ["head", "saved-last", "retry", "waiting", "middle", "saved-first", "tail"]);
+        chat.reorderChats("b", ["fresh-b", "saved-b"]);
+
+        const work = take();
+        expect(work.groups.map(({ characterId, chatId, ops: [op] }) => [characterId, chatId, op.op])).toEqual([
+            ["b", "fresh-b", "create"],
+            ["c", "head", "create"],
+            ["c", "retry", "create"],
+            ["c", "middle", "create"],
+            ["c", "tail", "create"],
+        ]);
+        expect(work.groups.map(({ ops: [op] }) => (op.op === "create" ? op.index : undefined))).toEqual([
+            0, 0, 2, 3, 5,
+        ]);
+        expect(work.groups[2]).toEqual({ ...sent.groups[0], resent: true });
+        expect(work.orders.map(({ characterId, baseRevision, ids }) => ({ characterId, baseRevision, ids }))).toEqual([
+            {
+                characterId: "c",
+                baseRevision: server.order("c")!.revision,
+                ids: ["head", "saved-last", "retry", "middle", "saved-first", "tail"],
+            },
+            { characterId: "b", baseRevision: server.order("b")!.revision, ids: ["fresh-b", "saved-b"] },
+        ]);
+    });
+
+    it(
+        "keeps chat-create work below five times the cost when the queue triples",
+        { tags: ["slow"], timeout: 120_000 },
+        async () => {
+            const { chat, characterStore } = await boot();
+
+            function timeCreates(count: number) {
+                const chaId = `bulk-${count}`;
+                const chats = Array.from({ length: count }, (_, index) => emptyChat(`chat-${index}`));
+                characterStore.addCharacter({ chaId, type: "character", name: chaId, chats });
+                const creating = new Set([chaId]);
+                const start = performance.now();
+                const work = chat.takeChatWork(creating);
+                const elapsed = performance.now() - start;
+                expect(work.groups.map(({ chatId }) => chatId)).toEqual(chats.map(({ id }) => id));
+                chat.forgetCharacterChats(chaId);
+                return elapsed;
+            }
+
+            timeCreates(30);
+            timeCreates(300);
+            const small = timeCreates(1_000);
+            const large = timeCreates(3_000);
+            expect(large / small).toBeLessThan(5);
+        },
+    );
+});
+
 describe("membership and selection", () => {
     it("validates message data without mutating a valid chat input", async () => {
         const { chat } = await boot();

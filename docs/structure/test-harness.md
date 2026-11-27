@@ -407,6 +407,7 @@ case stays in `triggerRuntime.test.ts` ("ends an endless loop with the limit").
 | `resourcePatchParts.test.ts` "charges four...text: evicts..."         | production budget  | `server/src/data/resourceStore.ts`                                   |
 | `assetLifecycle.test.ts` "rejects 20,000 unterminated..."             | elapsed bound      | `server/src/data/assetLifecycle.ts` (`recognize`)                    |
 | `src/ts/storage/tests/resourceSyncHydration.test.ts` "applies the..." | 150,000 messages   | `src/ts/storage/chatStore.svelte.ts`                                 |
+| `src/ts/storage/tests/chatStore.test.ts` "keeps chat-create work..."  | timed comparison   | `src/ts/storage/chatStore.svelte.ts`                                 |
 
 ## Known Hazards
 

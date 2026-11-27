@@ -24,7 +24,6 @@ Sources the entries name (drop a line when no entry names it any more):
 ## Contents
 
 - [app-shell](#app-shell) (1)
-- [chat-store](#chat-store) (1)
 - [chat-transcript](#chat-transcript) (1)
 - [server-generation](#server-generation) (1)
 - [server-resources](#server-resources) (1)
@@ -43,19 +42,6 @@ Guide: [App Shell](../structure/app-shell.md#known-hazards).
   2026-11-27 at `561f3adbc` by the reproduction round's probe `src/ts/WindowErrorHandling.probe.test.ts` (a happy-dom
   `ErrorEvent` with `error: null` after `loadData`; an event carrying an `Error` alerts as designed).
   [Handler](../../src/ts/bootstrap.ts#L445)
-
-## chat-store
-
-Guide: [Chat Store: Chat Module, Write Protocol, Checkpoints](../structure/chat-store.md#known-hazards).
-
-- Taking a save cycle's chat creates costs time quadratic in the queued creates of one character, on the main thread:
-  `takeChatWork` sorts them with a comparator that calls `memberIndex` (an `indexOf` over the member list through
-  Svelte proxies), and each create scans the list again for its server insertion index. One call took 0.22 s for 300
-  creates, 2.1 s for 1,000 and 18.7 s for 3,000 under Vitest with empty chat bodies. The chat list's JSON import of
-  many chats and a plugin handing back a character with many new chats reach it; edits to saved chats and a single New
-  Chat do not sort, and restores install chats without a tab save cycle. Reproduced on 2026-11-27 at `561f3adbc` by
-  the reproduction round's probe `src/ts/storage/tests/chatCreateOrdering.probe.test.ts` (tagged slow).
-  [Sort](../../src/ts/storage/chatStore.svelte.ts#L6003) · [Placement](../../src/ts/storage/chatStore.svelte.ts#L6049)
 
 ## chat-transcript
 

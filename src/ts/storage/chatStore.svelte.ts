@@ -5955,10 +5955,6 @@ function isCharacterKnown(chaId: string, creating: ReadonlySet<string>): boolean
     return orderRevisions.has(chaId) || creating.has(chaId);
 }
 
-function memberIndex(entry: Pending): number {
-    return holdingAt(entry.characterId)?.ids.indexOf(entry.chatId) ?? -1;
-}
-
 /**
  * Takes the chat work for one batch and marks it in flight: first creates (never-sent chats as they
  * are in the mirror, per character in mirror order; sent-but-unacknowledged creates exactly as
@@ -5997,6 +5993,22 @@ export function takeChatWork(
             !isJobBlocked(key) &&
             !waitsForLostOrderRead(entry),
     );
+    // Membership stays fixed during this synchronous take; read each proxied list only once.
+    const members = new Map<string, { ids: string[]; positions: Map<string, number>; cursor: number; index: number }>();
+    function memberOrder(chaId: string) {
+        let order = members.get(chaId);
+        if (!order) {
+            const ids = memberIds(chaId);
+            const positions = new Map<string, number>();
+            ids.forEach((id, index) => {
+                if (!positions.has(id)) positions.set(id, index);
+            });
+            order = { ids, positions, cursor: 0, index: 0 };
+            members.set(chaId, order);
+        }
+        return order;
+    }
+    const memberIndex = (entry: Pending) => memberOrder(entry.characterId).positions.get(entry.chatId) ?? -1;
     const creates = eligible
         .filter(([, entry]) => entry.create || entry.resend)
         .sort(([, a], [, b]) =>
@@ -6046,11 +6058,14 @@ export function takeChatWork(
             settleKey(key, entry.seq);
             continue;
         }
-        const ids = memberIds(entry.characterId);
-        const index = ids.slice(0, ids.indexOf(entry.chatId)).filter((otherId) => {
-            const otherKey = keyOf(entry.characterId, otherId);
-            return serverHolds(otherKey) || createdHere.has(otherKey);
-        }).length;
+        const order = memberOrder(entry.characterId);
+        const position = order.positions.get(entry.chatId)!;
+        // Creates follow member order, so each preceding member only needs counting once.
+        while (order.cursor < position) {
+            const otherKey = keyOf(entry.characterId, order.ids[order.cursor++]);
+            if (serverHolds(otherKey) || createdHere.has(otherKey)) order.index++;
+        }
+        const index = order.index;
         // The mirror copy already holds every queued change.
         const group = sentGroup(key, entry, null, [{ op: "create", chat: sendChat(chat), index }], entry.groupId);
         inflight.set(key, group);
@@ -6125,7 +6140,7 @@ export function takeChatWork(
         ) {
             continue;
         }
-        const visible = new Set(memberIds(chaId));
+        const visible = new Set(memberOrder(chaId).ids);
         const prefix = `${chaId}\u0000`;
         const serverAfter = [...new Set([...chatRevisions.keys(), ...createdHere])].filter(
             (key) => key.startsWith(prefix) && !deletedHere.has(key) && (serverHolds(key) || createdHere.has(key)),
@@ -6135,7 +6150,7 @@ export function takeChatWork(
             // this batch): the reorder waits until the list can be a permutation of the server's.
             continue;
         }
-        const ids = memberIds(chaId).filter((id) => {
+        const ids = memberOrder(chaId).ids.filter((id) => {
             const key = keyOf(chaId, id);
             return (serverHolds(key) || createdHere.has(key)) && !deletedHere.has(key);
         });
