@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from "vitest";
+import type { ChatGroup, ChatOrderChange } from "../../../../shared/chats";
 import type { Chat } from "../../../../shared/database";
+import type { ResourceBatchOp } from "../../../../shared/resources";
 
 // The character records hold no chats, so the v3 host builds the legacy shape at the boundary and
 // the setters load first.
@@ -31,8 +33,28 @@ const { captured, reads } = vi.hoisted(() => ({
     },
 }));
 
+vi.mock("src/ts/storage/serverAuth", async () =>
+    (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock(),
+);
 vi.mock("src/ts/storage/resourceClient", async () =>
     (await import("src/ts/storage/tests/resourceClientMock")).createResourceClientMock({
+        applyBatchText: vi.fn<typeof import("src/ts/storage/resourceClient").applyBatchText>(async (body) => {
+            const {
+                ops,
+                chats,
+                chatOrders,
+            }: { ops: ResourceBatchOp[]; chats: ChatGroup[]; chatOrders: ChatOrderChange[] } = JSON.parse(body);
+            return {
+                epoch: "test",
+                results: ops.map((op) => ({ kind: op.kind, id: op.id, revision: "delete" in op ? null : REVISION })),
+                chats: chats.map(({ characterId, chatId, ops }) => ({
+                    characterId,
+                    id: chatId,
+                    revision: ops.some((op) => op.op === "delete") ? null : REVISION,
+                })),
+                chatOrders: chatOrders.map(({ characterId, ids }) => ({ characterId, ids, revision: REVISION })),
+            };
+        }),
         readRefs: async (_refs: unknown, options: { chats?: readonly { characterId: string; id: string }[] } = {}) => {
             reads.count += 1;
             reads.onRead?.();
@@ -90,6 +112,8 @@ import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDa
 import * as permissionStore from "./permissionStore";
 import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
 import { advanceUntil, settleFlush } from "src/ts/storage/tests/flushRetry";
+import { applyBatchText } from "src/ts/storage/resourceClient";
+import * as sync from "src/ts/storage/resourceSync.svelte";
 
 const refK = { chaId: "c", chatId: "k" };
 /** The fixture's chat revision: a parsable token (a load compares the read's token with the held one). */
@@ -145,11 +169,12 @@ function installDatabase(fields: Record<string, unknown>, unloaded: readonly str
     );
     const orders = characters.map((char) => ({
         characterId: char.chaId,
-        revision: "o1",
+        revision: REVISION,
         ids: (char.chats ?? []).map((entry) => entry.id),
     }));
     initializeRecords(takeRecordFields(raw));
     reconcileSelection();
+    chatStore.seedChats(chats, orders);
     chatStore.assembleChats(characters, chats, orders);
 }
 
@@ -193,9 +218,7 @@ const warnings = () => vi.mocked(console.warn).mock.calls.map((call) => String(c
 const fakeSaveClock = () => vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
 /**
  * Awaits a getter that reads chats from the server. Such a getter first waits for the pending
- * saves, and here the fixture's records are unsent work that no server answers: the save retries on
- * its backoff until the getter's own save deadline ends the wait, and the getter then answers from
- * the chats it loads. The fake clock runs through that wait.
+ * saves, whose writes the batch mock acknowledges. The fake clock drives the save wait.
  */
 async function pastSaveWait(call: () => Promise<any>): Promise<any> {
     fakeSaveClock();
@@ -206,7 +229,13 @@ async function pastSaveWait(call: () => Promise<any>): Promise<any> {
     }
 }
 
+let flush: MockInstance<typeof sync.flushResources>;
+
 beforeEach(() => {
+    flush = vi.spyOn(sync, "flushResources");
+    vi.mocked(applyBatchText).mockClear();
+    // Give each getter flush its own unsaved character records to write.
+    sync.seedResources({ epoch: "test", kinds: {} });
     installDatabase({ characters: liveCharacters(), pluginCustomStorage: undefined });
     // As boot does after the assembly: the remembered selections (none: the preference `selectChat`
     // wrote to localStorage in the last test is cleared) replace the last test's.
@@ -216,10 +245,22 @@ beforeEach(() => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 
-afterEach(() => {
-    selectCharacter(null);
-    vi.useRealTimers();
-    vi.restoreAllMocks();
+afterEach(async () => {
+    try {
+        // A getter can still return data after a failed save by using its held-state fallback.
+        for (const result of flush.mock.results) {
+            expect(applyBatchText).toHaveBeenCalled();
+            await expect(result.value).resolves.toEqual({ discarded: [], refused: [] });
+        }
+    } finally {
+        selectCharacter(null);
+        // The next fixture reuses these IDs and must start without this case's queued chat edits.
+        for (const { chaId } of characterList()) {
+            chatStore.forgetCharacter(chaId, { discard: true });
+        }
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+    }
 });
 
 describe("the getters", () => {
@@ -243,8 +284,6 @@ describe("the getters", () => {
     });
 
     it.each(["cold", "warm"])("getChats builds only the requested page entries with %s chats", async (state) => {
-        // Each save cycle of the cold case's wait (`pastSaveWait`) orders the queued chat work by a
-        // scan of the members, so the cost of this case grows with the square of the list.
         const chats = Array.from({ length: 300 }, (_, i) => chat(`page-${i}`, `Chat ${i}`));
         installDatabase({ characters: [{ ...liveCharacters()[0], chats }] }, state === "cold" ? ["c"] : []);
         selectCharacter(null);
@@ -883,10 +922,10 @@ describe("lazy loading", () => {
             "j",
             ...Array.from({ length: 10 }, (_, i) => `x${i}`),
         ]);
-        // Thirteen loaded (`kd` too), `k` selected: the trim keeps eight idle chats and evicts the
-        // least recently used (which ones, and how many, depends on the recency stamps and the unsent
-        // work earlier cases left in the shared module: at least two of the `x` chats go).
+        // Keep the fixture's two base chats while trimming the extra `x` chats.
+        const releaseJ = chatStore.pinChat({ chaId: "c", chatId: "j" });
         chatStore.trimLoadedChats();
+        releaseJ();
         const evicted = chatIds("c").filter((id) => !chatStore.findChat({ chaId: "c", chatId: id }));
         expect(evicted.length).toBeGreaterThanOrEqual(2);
         expect(evicted.every((id) => id.startsWith("x"))).toBe(true);

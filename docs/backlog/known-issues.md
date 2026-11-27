@@ -25,7 +25,7 @@ Sources the entries name (drop a line when no entry names it any more):
 
 - [server-generation](#server-generation) (1)
 - [server-resources](#server-resources) (1)
-- [test-harness](#test-harness) (2)
+- [test-harness](#test-harness) (1)
 - [ui-theming](#ui-theming) (1)
 
 ## server-generation
@@ -59,16 +59,6 @@ Guide: [Server resources](../structure/server-resources.md#known-hazards).
 
 Guide: [Test Harness](../structure/test-harness.md#known-hazards).
 
-- `createResourceClientMock` does not reach the sync module in three test files: its async factory loads the real
-  client, which comes back into the save graph through `serverAuth` before the mock is in place. In
-  `src/ts/plugins/apiV3/hostApiChats.test.ts` every save fails with `indexedDB is not defined`, so the eleven cases
-  whose getter waits on a flush (cold `getChats` pages, full `getDatabase` reads) pass only through the `loaded()`
-  fallback of `withDetachedDatabaseChats`; `StorageSettings.test.ts` and `UserSettings.test.ts` bind the real client
-  too, with no failing save in their assertions. Mocking `serverAuth` puts the mock in place; the other users of the
-  factory mock `serverAuth` or the whole adapter. Reproduced on 2026-11-27 at `561f3adbc` by the reproduction round's
-  probe `src/ts/plugins/apiV3/pluginGetterFlush.probe.test.ts`.
-  [Factory](../../src/ts/storage/tests/resourceClientMock.ts#L41) ·
-  [Fallback](../../src/ts/plugins/apiV3/v3.svelte.ts#L1904)
 - The browser spec case "a locked message that is not the last row renders raw while locked and transformed once when
   the lock ends" fails at its raw-text assertion: since `69fe979e7` a locked message with no stream chunk keeps its
   last body or a spinner until the lock ends, and the spec's `seq: 0` lock plus forced remount now shows the speaker

@@ -29,6 +29,9 @@ vi.mock(
             loadAssetPreview: deps.loadAssetPreview,
         }) satisfies typeof import("src/ts/storage/assetLifecycleClient"),
 );
+vi.mock("src/ts/storage/serverAuth", async () =>
+    (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock(),
+);
 vi.mock("src/ts/storage/resourceClient", async () =>
     (await import("src/ts/storage/tests/resourceClientMock")).createResourceClientMock({
         listBackups: deps.listBackups,
