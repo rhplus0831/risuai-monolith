@@ -36,12 +36,13 @@ Sources the entries name (drop a line when no entry names it any more):
 - [App startup](#app-startup): 1
 - [Backup sync](#backup-sync): 1
 - [Chat screen](#chat-screen): 2
-- [Chat store](#chat-store): 1
+- [Chat store](#chat-store): 2
 - [Docs](#docs): 4
 - [Plugins](#plugins): 1
 - [Rendering](#rendering): 1
+- [Server generation](#server-generation): 1
 - [Structured Memory](#structured-memory): 4
-- [Tests](#tests): 4
+- [Tests](#tests): 5
 
 ## App startup
 
@@ -126,6 +127,22 @@ included, wrote a `memos` field before the validator, so it takes a plugin that 
 
 **Suggested handling:** drop a malformed stored `memos` when the server reads the chat, or let the refusal banner
 unset it.
+
+### Ordering a save cycle's chat creates scans the member list per comparison
+
+Measured on 2026-11-25 by a CPU profile under Vitest (happy-dom), not in a browser; read again at `9b8254403`.
+`takeChatWork` (`src/ts/storage/chatStore.svelte.ts:5975`, called from `collectOperations` in every save cycle of
+`resourceSync.svelte.ts`) sorts the queued creates with a comparator that calls `memberIndex` (`:5958`) twice per
+comparison, and each call is an `indexOf` over the character's member list through Svelte proxies. In the
+`hostApiChats.test.ts` case "getChats builds only the requested page entries with cold chats", a 1,000-chat character
+with its chats queued spent 1.8 s of self time in `memberIndex` and about 2.7 s in the proxy getters under it across
+the roughly six cycles of one flush wait, about 0.7 s per cycle; with 300 chats the whole case takes 0.5 s.
+
+**Why it matters:** a save cycle blocks the main thread; a character with many queued chats pays this on every cycle
+with chat work, and a failing save repeats it on each retry.
+
+**Suggested handling:** build an id-to-index map once per character before the sort instead of calling `memberIndex`
+in the comparator; measure in the app with a large character before and after.
 
 ## Docs
 
@@ -215,6 +232,23 @@ stops cards that load web fonts this way; allowing only known font hosts (whose 
 most of those; loading and scoping the imported sheet is a larger change.
 
 **Decision:** owner, 2026-11-15: left as it is; the owner will deal with it separately. Do not fix it in passing.
+
+## Server generation
+
+### A streaming Continue of a message with no generation info stores no context report
+
+Read on 2026-11-25 by an audit and again at `9b8254403`, not reproduced. `writeReplyGenerationInfo`
+(`server/src/prompt/runner.ts:2310`) writes the final generation info only when the stored reply already has
+`generationInfo` (`reply?.generationInfo && generationInfo && ...`). A streaming Continue whose target is a typed input
+message or an imported reply has none, so the report the send assembled is not stored; the audit says the buffered
+path does supply it. The client keeps reading the previous reply's report.
+
+**Why it matters:** the context meter, the "used in the last send" badges, and the memory thread reminder chip's list
+stay as of the earlier reply.
+
+**Suggested handling:** reproduce with a streaming Continue on a message without generation info and check the stored
+`generationInfo.context`; if confirmed, attach the report through the generation-owned write and test the kept message
+id and its stored `context`.
 
 ## Structured Memory
 
@@ -319,3 +353,25 @@ which later specs that share the store rely on.
 
 **Suggested handling:** read the run's trace for the step that stalled, and check whether an earlier spec in the same
 run leaves state that slows this one.
+
+### The plugin chat getter tests reach the getters only through the failed-save fallback
+
+Reproduced on 2026-11-25; read again at `9b8254403`. `src/ts/plugins/apiV3/hostApiChats.test.ts:34` mocks
+`src/ts/storage/resourceClient` with `createResourceClientMock` but does not mock `serverAuth`, and in that file
+`resourceSync.svelte.ts` holds the real client: the mock's `applyBatchText` has 0 calls while a flush fails with
+`ResourceRequestError: indexedDB is not defined` from `resourceClient.ts` `send`, and adding a `serverAuth` mock makes
+the sync module call the mock. So every save in the file fails as a network error, and the nine cases whose getter
+waits on `flushResources` (`getChats` on cold chats, `getDatabase(["characters"])`, `getCharacterFromIndex` on an
+unloaded character) pass through the `loaded()` fallback in the catch of `withDetachedDatabaseChats`
+(`src/ts/plugins/apiV3/v3.svelte.ts:1798`), never through the detached read after a successful save. Not checked:
+whether the other files that use `createResourceClientMock` without a `serverAuth` mock hold the real client too
+(`StorageSettings.test.ts`, `UserSettings.test.ts`, `inlayAssets.test.ts`, the `stores.*.test.ts` files,
+`hostApiMemory.test.ts`, `characterOrderRepair.test.ts`, the `process/request/tests` files).
+
+**Why it matters:** the file's header says the getters answer "detached", but the success path of those nine cases is
+covered only where `getDatabaseDetached.test.ts` covers it, and a mock that is silently not used hides more.
+
+**Suggested handling:** mock `serverAuth` in the file and answer batch writes and reads from one consistent fake
+(`StoreBackedServer`), then keep one explicit failed-save case; a stateless acknowledging mock is not enough (it
+failed three cases with "the server kept answering an older copy"). Consider making the factory fail loudly when the
+sync module was evaluated before the mock.
