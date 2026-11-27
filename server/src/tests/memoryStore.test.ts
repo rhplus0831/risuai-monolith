@@ -26,6 +26,7 @@ import {
     ResourceEpochError,
     type ResourceStore,
     ResourceValidationError,
+    walkSnapshotFile,
 } from "../data/resourceStore.ts";
 import { chapterUnits } from "../prompt/memory/structured/chapters.ts";
 import { readRecordSet, rebuildChanges } from "../prompt/memory/structured/rebuild.ts";
@@ -467,6 +468,26 @@ it("replaces event citations when loading a checkpoint", () => {
     expect(store.memory.readContents("c", "k", { citing: ["m"] })!.events.map(({ id }) => id)).toEqual(["saved"]);
     expect(store.memory.readContents("c", "k", { citing: ["changed", "later-message"] })!.events).toEqual([]);
     expect(store.memory.readRecord("c", "k", "events", "saved")!.data).toEqual({ ...saved, createdRevision: 1 });
+});
+
+it("refuses a snapshot event with a null source before handing the row to the sink", () => {
+    const { store, file } = fileStore();
+    seed(store);
+    const saved: MemoryEvent = eventCiting("saved", ["m"]);
+    saved.sources = [null, ...saved.sources] as unknown as MemoryEvent["sources"];
+    write(store, contents(store).revision, { events: [saved] });
+    const record = vi.fn();
+
+    expect(() =>
+        walkSnapshotFile(file, kinds, {
+            resource() {},
+            chat() {},
+            message() {},
+            chatOrder() {},
+            memory: { state() {}, record },
+        }),
+    ).toThrow(new ResourceValidationError("memory_events row 1: The body must hold whole pages, events, and threads"));
+    expect(record).not.toHaveBeenCalled();
 });
 
 it("derives event citations while staging and installing a backup snapshot", async () => {

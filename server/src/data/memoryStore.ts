@@ -378,6 +378,13 @@ export function checkMemoryRow(
         const { stored } = serialize(parsed);
         const record = isPlainObject(stored) ? stored : {};
         const row = recordRow(kind, record, (id) => claims.id(id));
+        if (
+            kind === "events" &&
+            Array.isArray(record.sources) &&
+            record.sources.some((source) => !isPlainObject(source))
+        ) {
+            throw new ResourceValidationError("The body must hold whole pages, events, and threads");
+        }
         if (kind === "pages" && record.type === "scene") {
             claims.scene();
         }
