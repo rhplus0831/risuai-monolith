@@ -25,7 +25,6 @@ Sources the entries name (drop a line when no entry names it any more):
 
 - [server-generation](#server-generation) (1)
 - [server-resources](#server-resources) (1)
-- [ui-theming](#ui-theming) (1)
 
 ## server-generation
 
@@ -53,16 +52,3 @@ Guide: [Server resources](../structure/server-resources.md#known-hazards).
   run; the reproduction round's probe covered the metadata and whole-chat writes with a stored `memos: []`.
   [Validator](../../server/src/data/chats.ts#L75) · [Candidate switch](../../server/src/data/chatStore.ts#L2897) ·
   [Reroll rollback](../../server/src/data/chatStore.ts#L2981)
-
-## ui-theming
-
-Guide: [UI Components and Theming](../structure/ui-theming.md#known-hazards).
-
-- The side chat list's test "choosing Copy keeps the chat's memos and requests memory inheritance from its source"
-  fails under load when its whole file runs: it asserts on every `authFetch` call, and the background save of an
-  earlier Copy test, whose inheritance task nothing awaits before teardown, can land inside it as a resource batch
-  request (the shared mocked `Response` then logs "Body has already been used"). It failed 3 of 20 whole-file overload
-  runs and none of 20 runs of the case alone; no second inheritance request from one Copy was seen. Reproduced on
-  2026-11-27 at `561f3adbc` with `pnpm --silent test:overload --runs 20 --cpu 5 src/lib/SideBars/SideChatList.test.ts`.
-  [Assertion](../../src/lib/SideBars/SideChatList.test.ts#L756) ·
-  [Unawaited inheritance](../../src/ts/process/chatMemoryInherit.svelte.ts#L106)

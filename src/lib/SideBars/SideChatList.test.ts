@@ -2,7 +2,7 @@
 
 import { flushSync, mount, unmount } from "svelte";
 import { fromStore, get, writable } from "svelte/store";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 // The two new-chat buttons (`SideChatList.svelte`'s and the chat list modal's,
 // `src/lib/Others/ChatList.svelte`) start the chat from `initialChatBinding`: with `newChatBinding`
@@ -78,6 +78,7 @@ import { language } from "src/lang";
 import { alertChatOptions, alertConfirm, alertError, alertSelect } from "src/ts/alert";
 import * as chatTrash from "src/ts/checkpoints/chatTrash";
 import { changeChatTo } from "src/ts/globalApi.svelte";
+import * as structuredMemory from "src/ts/process/structuredMemory.svelte";
 import { chatBinding } from "src/ts/storage/chatBinding.svelte";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import { applyRawCharacter } from "src/ts/storage/records.svelte";
@@ -218,6 +219,39 @@ function renderModal() {
 }
 
 const ids = (chaId: string) => chatList(chaId).map((entry) => entry.id);
+
+function mockCopyWork(chaId: string) {
+    vi.useFakeTimers();
+    const save = vi.spyOn(resourceSync, "flushResources").mockResolvedValue({ discarded: [], refused: [] });
+    const signIn = vi.spyOn(serverAuth, "ensureAuth").mockResolvedValue();
+    const request = vi
+        .spyOn(serverAuth, "authFetch")
+        .mockImplementation(async () => Response.json({ revision: "memory-r1", inherited: true }));
+    const inherit = vi.spyOn(structuredMemory, "inheritStructuredMemory");
+
+    async function settle() {
+        // Start the click's async work, then wait through the save and the parsed inheritance response.
+        await vi.advanceTimersByTimeAsync(0);
+        await Promise.all(save.mock.results.map(({ value }) => value));
+        await Promise.all(inherit.mock.results.map(({ value }) => value));
+    }
+
+    onTestFinished(async () => {
+        try {
+            await settle();
+        } finally {
+            // This fixture acknowledged the save at the mock boundary, so drop its queued chat writes.
+            chatStore.forgetCharacter(chaId, { discard: true });
+            inherit.mockRestore();
+            request.mockRestore();
+            signIn.mockRestore();
+            save.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    return { request, settle };
+}
 const first = (chaId: string) => chatEntry({ chaId, chatId: ids(chaId)[0] })!;
 const strip = (entry: Record<string, unknown>) => {
     const { id, name, fmIndex, ...rest } = entry;
@@ -260,12 +294,14 @@ describe("chat pins in the sidebar", () => {
     });
 
     it("copying a pinned row clears the copy's pin and keeps the source pinned", async () => {
+        const work = mockCopyWork("c");
         alerts.chatOption = 0;
         const source = { chaId: "c", chatId: "j" };
         setChatMeta(source, { pinned: true });
         const side = renderSide("c");
         side.options("Chat J").click();
-        await vi.waitFor(() => expect(ids("c")).toHaveLength(4));
+        await work.settle();
+        expect(ids("c")).toHaveLength(4);
         const copy = chatList("c").find((entry) => entry.name === "Chat J (Copy)")!;
         expect(copy.id).not.toBe(source.chatId);
         expect(copy).not.toHaveProperty("pinned");
@@ -701,10 +737,12 @@ describe("the sidebar's new chat button", () => {
     });
 
     it("a copy from the row's options keeps all four fields of its source: a gone id, a padded id, and the pending review", async () => {
+        const work = mockCopyWork("c");
         alerts.chatOption = 0;
         const side = renderSide("c");
         side.options("Chat J").click();
-        await vi.waitFor(() => expect(ids("c")).toHaveLength(4));
+        await work.settle();
+        expect(ids("c")).toHaveLength(4);
         flushSync();
         const copy = chatList("c").find((entry) => entry.name === "Chat J (Copy)")!;
         expect(copy).toMatchObject({
@@ -717,61 +755,49 @@ describe("the sidebar's new chat button", () => {
     });
 
     it("choosing Copy keeps the chat's memos and requests memory inheritance from its source", async () => {
-        vi.useFakeTimers();
-        const save = vi.spyOn(resourceSync, "flushResources").mockResolvedValue({ discarded: [], refused: [] });
-        const signIn = vi.spyOn(serverAuth, "ensureAuth").mockResolvedValue();
-        const request = vi
-            .spyOn(serverAuth, "authFetch")
-            .mockResolvedValue(Response.json({ revision: "memory-r1", inherited: true }));
-        try {
-            const memos = {
-                "private-note": {
-                    text: "A private note about the reply",
-                    messageIds: ["m-j"],
-                    createdAt: 10,
-                    updatedAt: 20,
-                    pinned: true,
-                },
-            };
-            setChatMeta({ chaId: "c", chatId: "j" }, { memos });
-            alerts.chatOption = 0;
-            selectChat("c", "k");
-            const side = renderSide("c");
-            side.options("Chat J").click();
-            await vi.advanceTimersByTimeAsync(0);
-            flushSync();
+        const { request, settle } = mockCopyWork("c");
+        const memos = {
+            "private-note": {
+                text: "A private note about the reply",
+                messageIds: ["m-j"],
+                createdAt: 10,
+                updatedAt: 20,
+                pinned: true,
+            },
+        };
+        setChatMeta({ chaId: "c", chatId: "j" }, { memos });
+        alerts.chatOption = 0;
+        selectChat("c", "k");
+        const side = renderSide("c");
+        side.options("Chat J").click();
+        await settle();
+        flushSync();
 
-            expect(ids("c")).toHaveLength(4);
-            const copy = chatList("c").find((entry) => entry.name === "Chat J (Copy)")!;
-            expect(copy.id).not.toBe("j");
-            const copiedChat = findChat({ chaId: "c", chatId: copy.id });
-            expect(copiedChat?.message).toEqual([{ role: "char", data: "hi from j", chatId: "m-j" }]);
-            expect(copiedChat?.memos).toEqual(memos);
-            expect(
-                request.mock.calls.map(([path, init]) => ({
-                    path,
-                    method: init?.method,
-                    body: JSON.parse(init!.body as string),
-                })),
-            ).toEqual([
-                {
-                    path: `/api/memory/structured/c/${encodeURIComponent(copy.id)}/inherit`,
-                    method: "POST",
-                    body: { sourceChatId: "j" },
-                },
-            ]);
-        } finally {
-            request.mockRestore();
-            signIn.mockRestore();
-            save.mockRestore();
-            vi.useRealTimers();
-        }
+        expect(ids("c")).toHaveLength(4);
+        const copy = chatList("c").find((entry) => entry.name === "Chat J (Copy)")!;
+        expect(copy.id).not.toBe("j");
+        const copiedChat = findChat({ chaId: "c", chatId: copy.id });
+        expect(copiedChat?.message).toEqual([{ role: "char", data: "hi from j", chatId: "m-j" }]);
+        expect(copiedChat?.memos).toEqual(memos);
+        expect(
+            request.mock.calls.map(([path, init]) => ({
+                path,
+                method: init?.method,
+                body: JSON.parse(init!.body as string),
+            })),
+        ).toEqual([
+            {
+                path: `/api/memory/structured/c/${encodeURIComponent(copy.id)}/inherit`,
+                method: "POST",
+                body: { sourceChatId: "j" },
+            },
+        ]);
     });
 
     it.each(["as the dialog is answered", "while its source loads"])(
         "blocks a chat copy when generation starts %s and copies the finished reply after release",
         async (when) => {
-            vi.useFakeTimers();
+            const work = mockCopyWork("c");
             const source = { chaId: "c", chatId: "j" };
             const update = { jobId: "job-j", messageId: "m-j", generationId: `reply-${when}` };
             const final = "The door opened and the courier stepped in.";
@@ -786,8 +812,6 @@ describe("the sidebar's new chat button", () => {
                     return findChat(source);
                 });
             }
-            const save = vi.spyOn(resourceSync, "flushResources").mockResolvedValue({ discarded: [], refused: [] });
-            const request = vi.spyOn(serverAuth, "authFetch").mockResolvedValue(Response.json({}));
             try {
                 alerts.chatOption = 0;
                 const side = renderSide("c");
@@ -807,7 +831,7 @@ describe("the sidebar's new chat button", () => {
                 chatStore.applyServerGeneration(source, { ...update, text: final, seq: 2 });
                 chatStore.endServerJob(update.jobId);
                 side.options("Chat J").click();
-                await vi.advanceTimersByTimeAsync(0);
+                await work.settle();
 
                 expect(ids("c")).toHaveLength(original.length + 1);
                 const copy = chatList("c").find(({ name }) => name === "Chat J (Copy)")!;
@@ -816,9 +840,6 @@ describe("the sidebar's new chat button", () => {
                 resumeLoad();
                 chatStore.endServerJob(update.jobId);
                 load.mockRestore();
-                request.mockRestore();
-                save.mockRestore();
-                vi.useRealTimers();
             }
         },
     );
