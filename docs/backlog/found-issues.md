@@ -44,11 +44,11 @@ Sources the entries name (drop a line when no entry names it any more):
 - [Plugins](#plugins): 2
 - [Rendering](#rendering): 2
 - [Scripts and triggers](#scripts-and-triggers): 1
-- [Server](#server): 3
+- [Server](#server): 5
 - [Settings](#settings): 1
 - [Structured Memory](#structured-memory): 7
 - [Sync and recovery](#sync-and-recovery): 1
-- [Tests and tooling](#tests-and-tooling): 3
+- [Tests and tooling](#tests-and-tooling): 4
 - [Translation and media](#translation-and-media): 2
 - [UI](#ui): 5
 
@@ -449,6 +449,36 @@ and the write a capture precedes holds the store for that long; every timed pass
 position against the stored page hashes before re-hashing), and decide whether a pass may read a large chat over
 several turns; today one turn per chat keeps every read one committed state with no read transaction left open.
 
+### The chat history's first pass asks for less free space than a memory-heavy capture writes
+
+While a chat has no lineage, the pass in `server/src/data/chatHistoryPass.ts` asks `ensureFreeSpace`
+(`server/src/http/diskSpace.ts`) for the live database's size (`liveDatabaseBytes`). The history file's WAL holds one
+whole capture and keeps that size until the server closes: `server/src/data/chatHistoryStore.ts` sets no
+`journal_size_limit` and runs no `wal_checkpoint(TRUNCATE)`. Measured on 2026-11-29 at `dee4c62b4`
+([measurement](../reports/measurements/server/chat-history-2026-11-29.md)): on a store with one chat of 131.5 MB of
+structured memory, the pass asked for 218.8 MiB, and the history file with its WAL reached 290.1 MiB.
+
+**Why it matters:** a first pass on a nearly full disk can run out of space during a capture although the check passed,
+and the WAL keeps up to the largest capture's size on disk for the whole server run.
+
+**Suggested handling:** count the largest chat's size (or the WAL it will need) into the estimate, and truncate the WAL
+after a large capture or set a `journal_size_limit`.
+
+### A sweep re-mark that finds a candidate referenced keeps its grace stamp
+
+In `server/src/data/assetLifecycle.ts` `sweep`, a full or narrowed re-mark that finds a candidate referenced only skips
+it (`reason = "referenced"`). The ledger's `unreferenced.since` stays: only a complete scan removes it, and
+`insertUnreferenced` keeps `since` on conflict. So an asset already past its grace, given a reference after the scan
+(a chat message, or a chat history capture) that is then removed (the message edited, the capture deleted), is deleted
+by the next scan and sweep with no fresh grace. The same holds for orphan inlay records. Reproduced on 2026-11-29 by a
+challenger with a temporary adapter during the chat history work; not run in the app.
+
+**Why it matters:** the grace period is meant to protect an asset for a while after its last reference goes; here it
+counts only references a scan observed, for live roots and chat history roots alike.
+
+**Suggested handling:** in the sweep's synchronous turn, clear (or restart) the stamp of a candidate a re-mark finds
+referenced.
+
 ## Settings
 
 ### A same-list remote removal can leave a drag source index outside the row array
@@ -625,6 +655,18 @@ naming it cannot recover that coverage.
 
 **Suggested handling:** Make wrapper discovery recursive to match Playwright, or consistently constrain runner
 configuration and inventory to top-level specs.
+
+### The default chat screen's screenshot test failed once in a whole-suite run
+
+`DefaultChatScreen.screenshot.test.ts` failed in one `pnpm --silent test:agent --all` run on 2026-11-29 (at
+`2663e8f8e`, the chat history's export and import work, which does not touch the chat screen) and passed when run
+alone. Seen once; the failure output was not kept and it was not reproduced.
+
+**Why it matters:** a whole-suite run that fails on an unrelated test sends a session looking for a cause in its own
+change.
+
+**Suggested handling:** run the file repeatedly under whole-suite load to see whether it times out or races, then widen
+its wait or isolate it.
 
 ## Translation and media
 
