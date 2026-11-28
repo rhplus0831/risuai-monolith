@@ -72,6 +72,20 @@ import { BUSY_TIMEOUT_MS } from "./resourceStore.ts";
  * that add or remove pages keep the sum in `historyMeta`, and the open recounts it. Capture rows are not
  * counted. Deleting captures removes, in the same transaction, the pages only they named. `writeCount`
  * advances with every commit that adds or removes a capture or a page.
+ *
+ * Retention (`cleanup`) first reads which chats exist; a failed read deletes nothing. Protected captures
+ * are never deleted by it: every pinned capture (at most `MAX_PINNED_CHAT_HISTORY_CAPTURES`), and the
+ * newest capture of every lineage whose chat exists, trashed or not, so a chat left untouched longer
+ * than the retention still has its last state when it is next edited. In one write transaction, the age
+ * rule deletes an unprotected capture older than the retention days; the newest capture of a lineage
+ * whose chat is gone ages from the lineage's `orphanedAt` instead, and stays while that is unset. The
+ * size rule then deletes the oldest unprotected capture, one at a time, while the counted bytes exceed
+ * the cap; when only protected captures are left over it, nothing more goes and the over-cap flag,
+ * kept in `historyMeta` for `status`, is set. Last, lineages with no capture left and an `orphanedAt`
+ * are removed. Only a lineage whose newest capture went has its key cleared, so a lineage that lost
+ * older captures only is not read again. The file opens with incremental auto-vacuum, and
+ * `incrementalVacuum` returns its free pages to the file system in bounded synchronous steps with a
+ * yield between them; no transaction of the history file is open across a yield.
  */
 
 const SCHEMA_VERSION = 1;
@@ -134,6 +148,14 @@ const HISTORY_TABLES_SQL = `
 
 const COUNTED_BYTES_KEY = "countedBytes";
 const LAST_PASS_KEY = "lastPass";
+const OVER_CAP_KEY = "overCap";
+
+const DAY_MS = 86_400_000;
+const MEBIBYTE = 1024 * 1024;
+/** Free pages an incremental vacuum step returns to the file system when the caller names no number. */
+const VACUUM_STEP_PAGES = 256;
+/** Captures the size rule reads per query, oldest first. */
+const TRIM_BATCH = 256;
 
 /** The key a lineage's chat was examined at. */
 export type ChatHistoryKey = { epoch: string; chatSeq: number; revision: number; memoryRevision: number };
@@ -195,7 +217,33 @@ export type ChatHistoryPinResult =
 export type ChatHistoryDeleteResult =
     { outcome: "ok"; captures: number; lineages: number; pagesRemoved: number; bytesFreed: number } | Refusal;
 
-/** `fileBytes` is the history file's size with its WAL. */
+/**
+ * What a cleanup removed: `aged` captures by the age rule, `trimmed` by the size rule, `lineagesRemoved`
+ * empty orphaned lineages, and the pages only those captures named, with their bytes. `overCap`: the
+ * counted bytes still exceed the cap with no unprotected capture left.
+ */
+export type ChatHistoryCleanupResult =
+    | {
+          outcome: "ok";
+          aged: number;
+          trimmed: number;
+          lineagesRemoved: number;
+          pagesRemoved: number;
+          bytesFreed: number;
+          overCap: boolean;
+      }
+    | Refusal;
+
+/**
+ * `pagesFreed`: file pages returned to the file system. `complete`: the file has no free page left;
+ * false when the vacuum stopped early (asked to, the store closed, or a step freed nothing).
+ */
+export type ChatHistoryVacuumResult = { outcome: "ok"; pagesFreed: number; complete: boolean } | Refusal;
+
+/**
+ * `fileBytes` is the history file's size with its WAL. `overCap` is the last cleanup's answer, false
+ * before any cleanup.
+ */
 export type ChatHistoryStatusResult =
     | {
           outcome: "ok";
@@ -204,6 +252,7 @@ export type ChatHistoryStatusResult =
           countedBytes: number;
           fileBytes: number;
           lastPass: ChatHistoryPassResult | null;
+          overCap: boolean;
       }
     | { outcome: "unavailable"; reason: string }
     | ChatHistoryFailed;
@@ -242,6 +291,27 @@ export type ChatHistoryStore = {
     /** Deletes what `scope` names, pinned captures included, with the pages only those captures named. */
     delete(scope: ChatHistoryDeleteScope): ChatHistoryDeleteResult;
     status(): ChatHistoryStatusResult;
+    /**
+     * Applies retention in one write transaction, after reading which chats exist (a failed read
+     * deletes nothing). Protected captures, never deleted here: every pinned capture, and the newest
+     * capture of each lineage whose chat exists, trashed or not. The age rule deletes an unprotected
+     * capture created more than `days` days ago; the newest capture of a lineage whose chat is gone ages
+     * from the lineage's `orphanedAt` instead, and is kept while that is unset. The size rule then
+     * deletes the oldest unprotected captures one at a time while the counted bytes exceed `maxMb` MiB
+     * (0: no cap). Last, lineages with no capture left and an `orphanedAt` are removed. The over-cap
+     * answer is kept for `status`.
+     */
+    cleanup(options: { days: number; maxMb: number }): ChatHistoryCleanupResult;
+    /**
+     * Returns the file's free pages to the file system in steps of `stepPages` (default 256), each in
+     * one synchronous turn, awaiting `yieldTurn` (default: the next `setImmediate`) between steps. It
+     * stops when `shouldStop` answers true, the store closes, or a step frees nothing. Never rejects.
+     */
+    incrementalVacuum(options?: {
+        stepPages?: number;
+        shouldStop?: () => boolean;
+        yieldTurn?: () => Promise<void>;
+    }): Promise<ChatHistoryVacuumResult>;
     /** Keeps a pass's result as the last one. */
     recordPass(result: ChatHistoryPassResult): { outcome: "ok" } | Refusal;
     /** The last pass's result, or null when none was kept or the store is unavailable. */
@@ -518,6 +588,22 @@ function prepareHistory(db: DatabaseSync) {
         ),
         addBytes: db.prepare(
             "UPDATE historyMeta SET value = CAST(CAST(value AS INTEGER) + ? AS TEXT) WHERE key = 'countedBytes'",
+        ),
+        // Each lineage with its newest capture (null when it has none) and that capture's pin.
+        lineageNewest: db.prepare(
+            "SELECT l.seq, l.characterId, l.chatId, l.orphanedAt, c.seq AS newestSeq, c.pinned AS newestPinned " +
+                "FROM historyChats l LEFT JOIN historyCaptures c ON c.seq = " +
+                "(SELECT MAX(n.seq) FROM historyCaptures n WHERE n.lineageSeq = l.seq)",
+        ),
+        unpinnedBefore: db.prepare("SELECT seq FROM historyCaptures WHERE createdAt < ? AND pinned = 0"),
+        // Keyset pages in `(createdAt, seq)` order, so deleting rows between pages skips none.
+        oldestUnpinned: db.prepare(
+            "SELECT seq, lineageSeq, createdAt FROM historyCaptures WHERE pinned = 0 AND (createdAt, seq) > (?, ?) " +
+                "ORDER BY createdAt, seq LIMIT ?",
+        ),
+        emptyOrphans: db.prepare(
+            "SELECT l.seq FROM historyChats l WHERE l.orphanedAt IS NOT NULL AND " +
+                "NOT EXISTS (SELECT 1 FROM historyCaptures c WHERE c.lineageSeq = l.seq)",
         ),
     };
 }
@@ -1275,7 +1361,172 @@ export function createChatHistoryStore(options: {
                     countedBytes: countedBytes(s),
                     fileBytes: fileBytes(),
                     lastPass: readLastPass(s),
+                    overCap: (s.metaValue.get(OVER_CAP_KEY) as { value: string } | undefined)?.value === "1",
                 };
+            } catch (error) {
+                return failed(error);
+            }
+        },
+
+        cleanup(cleanupOptions) {
+            return guard((s): ChatHistoryCleanupResult => {
+                const days = cleanupOptions?.days;
+                const maxMb = cleanupOptions?.maxMb;
+                if (typeof days !== "number" || !Number.isFinite(days) || days < 0) {
+                    throw new Error("Invalid chat history retention days");
+                }
+                if (typeof maxMb !== "number" || !Number.isFinite(maxMb) || maxMb < 0) {
+                    throw new Error("Invalid chat history size cap");
+                }
+                // Which chats exist, first: a failed read deletes nothing.
+                const present = readSource(
+                    (src) =>
+                        new Set(
+                            (src.chatIds.all() as { characterId: string; id: string }[]).map((row) =>
+                                JSON.stringify([row.characterId, row.id]),
+                            ),
+                        ),
+                );
+                const threshold = now() - days * DAY_MS;
+                const cap = maxMb > 0 ? maxMb * MEBIBYTE : null;
+                const result = write(() => {
+                    let pagesRemoved = 0;
+                    let bytesFreed = 0;
+                    const removeCaptures = (seqs: readonly number[]) => {
+                        const removed = remove(s, seqs, [], []);
+                        pagesRemoved += removed.pagesRemoved;
+                        bytesFreed += removed.bytesFreed;
+                        return removed.captures;
+                    };
+
+                    // Captures only leave a lineage, so the newest capture named here stays the newest
+                    // unless it is deleted, and the protected set holds for both rules.
+                    const newestOf = new Map<number, number>();
+                    const protectedSeqs = new Set<number>();
+                    const agedNewest: number[] = [];
+                    for (const row of s.lineageNewest.all() as {
+                        seq: number;
+                        characterId: string;
+                        chatId: string;
+                        orphanedAt: number | null;
+                        newestSeq: number | null;
+                        newestPinned: number | null;
+                    }[]) {
+                        if (row.newestSeq === null) {
+                            continue;
+                        }
+                        newestOf.set(row.seq, row.newestSeq);
+                        if (present.has(JSON.stringify([row.characterId, row.chatId]))) {
+                            protectedSeqs.add(row.newestSeq);
+                        } else if (row.newestPinned !== 1 && row.orphanedAt !== null && row.orphanedAt < threshold) {
+                            agedNewest.push(row.newestSeq);
+                        }
+                    }
+                    const newestSeqs = new Set(newestOf.values());
+
+                    // The age rule. A lineage's newest capture ages by its own rule above, never by `createdAt`.
+                    const agedSeqs = (s.unpinnedBefore.all(threshold) as { seq: number }[])
+                        .map((row) => row.seq)
+                        .filter((seq) => !newestSeqs.has(seq));
+                    agedSeqs.push(...agedNewest);
+                    const aged = agedSeqs.length > 0 ? removeCaptures(agedSeqs) : 0;
+                    const deletedNewest = new Set<number>(agedNewest);
+
+                    // The size rule: a deleted capture may free no page, so the count is read again after each.
+                    let trimmed = 0;
+                    let overCap = false;
+                    if (cap !== null && countedBytes(s) > cap) {
+                        let after: [number, number] = [Number.MIN_SAFE_INTEGER, 0];
+                        trim: for (;;) {
+                            const batch = s.oldestUnpinned.all(after[0], after[1], TRIM_BATCH) as {
+                                seq: number;
+                                lineageSeq: number;
+                                createdAt: number;
+                            }[];
+                            if (batch.length === 0) {
+                                overCap = true;
+                                break;
+                            }
+                            for (const row of batch) {
+                                after = [row.createdAt, row.seq];
+                                if (protectedSeqs.has(row.seq)) {
+                                    continue;
+                                }
+                                trimmed += removeCaptures([row.seq]);
+                                if (newestSeqs.has(row.seq)) {
+                                    deletedNewest.add(row.seq);
+                                }
+                                if (countedBytes(s) <= cap) {
+                                    break trim;
+                                }
+                            }
+                        }
+                    }
+
+                    // Lineages left without a capture whose chat a pass found gone, whatever emptied them.
+                    const emptied = (s.emptyOrphans.all() as { seq: number }[]).map((row) => row.seq);
+                    const removedLineages = new Set(emptied);
+                    // Only a lineage whose newest capture went has a key naming content no capture holds.
+                    const touched = [...newestOf]
+                        .filter(([lineage, newest]) => deletedNewest.has(newest) && !removedLineages.has(lineage))
+                        .map(([lineage]) => lineage);
+                    let lineagesRemoved = 0;
+                    if (emptied.length > 0 || touched.length > 0) {
+                        const removed = remove(s, [], emptied, touched);
+                        lineagesRemoved = removed.lineages;
+                        pagesRemoved += removed.pagesRemoved;
+                        bytesFreed += removed.bytesFreed;
+                    }
+                    s.setMeta.run(OVER_CAP_KEY, overCap ? "1" : "0");
+                    return { aged, trimmed, lineagesRemoved, pagesRemoved, bytesFreed, overCap };
+                });
+                if (result.aged + result.trimmed + result.lineagesRemoved + result.pagesRemoved > 0) {
+                    writes += 1;
+                }
+                return { outcome: "ok", ...result };
+            });
+        },
+
+        async incrementalVacuum(vacuumOptions = {}) {
+            const stepPages =
+                typeof vacuumOptions?.stepPages === "number" &&
+                Number.isSafeInteger(vacuumOptions.stepPages) &&
+                vacuumOptions.stepPages >= 1
+                    ? vacuumOptions.stepPages
+                    : VACUUM_STEP_PAGES;
+            const shouldStop = vacuumOptions?.shouldStop ?? (() => false);
+            const yieldTurn =
+                vacuumOptions?.yieldTurn ??
+                (() =>
+                    new Promise<void>((resolve) => {
+                        setImmediate(resolve);
+                    }));
+            if (!db) {
+                return UNAVAILABLE;
+            }
+            let pagesFreed = 0;
+            const freePages = (open: DatabaseSync) =>
+                Number((open.prepare("PRAGMA freelist_count").get() as { freelist_count: number }).freelist_count);
+            try {
+                for (;;) {
+                    // Read again each step: the store may have closed during the yield.
+                    const open = db as DatabaseSync | null;
+                    if (!open || shouldStop()) {
+                        return { outcome: "ok", pagesFreed, complete: false };
+                    }
+                    const before = freePages(open);
+                    if (before === 0) {
+                        return { outcome: "ok", pagesFreed, complete: true };
+                    }
+                    open.exec(`PRAGMA incremental_vacuum(${stepPages})`);
+                    const after = freePages(open);
+                    // A file without incremental auto-vacuum frees nothing; stopping keeps the loop finite.
+                    if (after >= before) {
+                        return { outcome: "ok", pagesFreed, complete: false };
+                    }
+                    pagesFreed += before - after;
+                    await yieldTurn();
+                }
             } catch (error) {
                 return failed(error);
             }

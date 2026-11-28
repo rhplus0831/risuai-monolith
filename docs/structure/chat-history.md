@@ -43,6 +43,17 @@
   `markOrphans()` stamps `orphanedAt` once when a lineage's chat is gone and clears it when the chat exists again.
   `recordPass` and `lastPass` keep a pass's result in `historyMeta`. Nothing calls these on a timer yet, and nothing
   constructs the store in `server/src/app.ts`.
+- `cleanup({ days, maxMb })` first reads which chats exist; a failed read answers `failed` and deletes nothing.
+  Protected captures are every pinned one and the newest capture of every lineage whose chat exists, trashed or not.
+- In one write transaction, the cleanup's age rule deletes unprotected captures older than `days`; the newest capture of
+  a lineage whose chat is gone ages from `orphanedAt` instead, and is kept while that is unset. The size rule then
+  deletes the oldest unprotected captures (`createdAt`, then `seq`) one at a time while the counted bytes exceed `maxMb`
+  MiB (0: no cap), and sets the over-cap flag when only protected captures are left over it.
+- Last, the cleanup removes lineages with no capture and an `orphanedAt`. Only a lineage whose newest capture went has
+  its key cleared, so a lineage that lost older captures only is not read again.
+- `incrementalVacuum({ stepPages, shouldStop, yieldTurn })` runs `PRAGMA incremental_vacuum` in steps of one synchronous
+  turn each, yielding between them, until the free-page count is 0, `shouldStop` answers true, the store closes, or a
+  step frees nothing (a file without incremental auto-vacuum).
 
 ## State
 
@@ -52,6 +63,8 @@
 - Derived: the counted bytes in `historyMeta`, the sum of `historyPages.bytes`, kept by every transaction that adds or
   removes pages and recounted at open. A lineage's state (`active`, `trashed`, `chatGone`, `characterGone`) is read from
   the resource store when a list or a "not connected" delete asks.
+- Kept in `historyMeta`: the last cleanup's over-cap answer (`overCap`), which `status()` reports, false before any
+  cleanup; a delete does not reset it.
 - Process memory: `writeCount()`, from 0 at each open, advanced by each commit that adds or removes a capture or page.
 
 ## Coupling
@@ -76,6 +89,8 @@
   not connected on a failed read.
 - Deleting captures removes, in the same transaction, the pages only they named, lowers the counted bytes by those
   pages' bytes, and clears the lineage's key, so a stored key always names content its newest capture holds.
+- The cleanup never deletes a pinned capture or the newest capture of a lineage whose chat exists, whatever its age or
+  the cap: without the second rule a chat untouched past the retention would have no earlier state left when edited.
 
 ## Recipes
 
@@ -86,6 +101,8 @@
 
 - Store: `pnpm --silent test:agent server/src/tests/chatHistoryStore.test.ts`, on a real resource store and history file
   in the Node environment with a fixed clock.
+- Retention, the pin cap and the vacuum: `pnpm --silent test:agent server/src/tests/chatHistoryRetention.test.ts`, with
+  a clock passed in.
 - The page-cutting rule: the checkpoint tests in [server resources](server-resources.md#tests) guard that checkpoint
   pages did not change.
 
@@ -96,5 +113,7 @@
 - A capture holds memory pages, events and threads, trashed pages included, which a chat export leaves out; runs,
   chapters, staged rebuild rows and `memory_state` are not captured.
 - Reading a chat for a capture takes one synchronous turn that grows with the chat's size.
+- The size cap is a target, not a bound: protected captures are outside it, capture rows are not counted, and the file
+  shrinks only as the incremental vacuum proceeds.
 - A chat created again under the id of a deleted one continues the old lineage. The names a lineage shows are those of
   its last capture.
