@@ -37,6 +37,7 @@ import { currentChatRef } from "./storage/chatStore.svelte";
 import { RISU_SIDEBAR_DRAG_TYPE } from "./dragTypes";
 import { createDialogKeyGate } from "./alertQueue";
 import { chatCheckpointsDialog, checkpointLoadBusy } from "./checkpoints/chatCheckpoints.svelte";
+import { chatHistoryBusy, chatHistoryDialog } from "./checkpoints/chatHistory.svelte";
 import { topBindingLayer, type BindingLayer } from "./gui/dialogLayers";
 import { isImeComposing } from "./ime";
 import { hostMode } from "./network/remoteHost";
@@ -593,6 +594,9 @@ function closeBindingLayer(layer: BindingLayer) {
             break;
         case "checkpointsDialog":
             if (!get(checkpointLoadBusy)) chatCheckpointsDialog.set(null);
+            break;
+        case "historyDialog":
+            if (!get(chatHistoryBusy)) chatHistoryDialog.set(null);
             break;
     }
 }

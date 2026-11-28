@@ -1,0 +1,317 @@
+<script lang="ts">
+    import { PinIcon, XIcon } from "@lucide/svelte";
+    import { onMount } from "svelte";
+    import { language } from "src/lang";
+    import { alertConfirm, alertError, alertNormal } from "src/ts/alert";
+    import { findCharacter } from "src/ts/storage/characterStore.svelte";
+    import {
+        chatHistoryBusy,
+        chatHistoryFailureText,
+        deleteChatHistory,
+        listChatHistoryCaptures,
+        newChatFromCapture,
+        pinChatHistoryCapture,
+        runChatHistoryAction,
+        saveCaptureFile,
+        type ChatHistoryDialogTarget,
+        type ChatHistoryFailure,
+    } from "src/ts/checkpoints/chatHistory.svelte";
+    import type { ChatHistoryCaptureSummary } from "../../../shared/chatHistory.ts";
+
+    /**
+     * The capture dialog of one lineage (`chatHistoryDialog`, `src/ts/checkpoints/chatHistory.svelte.ts`): its
+     * captures newest first, grouped by local day, one page at a time with "Load more" following the page's
+     * `next`. An action takes the selected row when pressed and holds `chatHistoryBusy` until the list is read
+     * again, as far as it was shown; one runs at a time. "New chat" shows only while the lineage's character
+     * exists, and the client checks it again after its read; "Save as file", pin and delete stay available when
+     * the character or chat is gone, and the dialog stays open when the chat goes. A capture whose read answers
+     * `corrupt` stays listed, marked damaged.
+     */
+
+    interface Props {
+        target: ChatHistoryDialogTarget;
+        close: () => void;
+    }
+
+    let { target, close }: Props = $props();
+    const strings = language.storagePage.chatHistory.dialog;
+    let captures: ChatHistoryCaptureSummary[] = $state([]);
+    let next: number | null = $state(null);
+    let selectedId: string | null = $state(null);
+    const selected = $derived(captures.find((row) => row.id === selectedId));
+    let damaged: string[] = $state([]);
+    let pending = $state(true);
+    const disabled = $derived(pending || $chatHistoryBusy);
+    const characterThere = $derived(findCharacter(target.characterId) !== undefined);
+    const days = $derived(groupByDay(captures));
+    let closeButton: HTMLButtonElement | undefined = $state();
+    let active = true;
+
+    onMount(() => {
+        closeButton?.focus();
+        void reload().finally(() => (pending = false));
+        return () => {
+            active = false;
+        };
+    });
+
+    /** The rows by local day, in list order; a day the clock returned to joins its first group. */
+    function groupByDay(rows: ChatHistoryCaptureSummary[]) {
+        const groups = new Map<string, ChatHistoryCaptureSummary[]>();
+        for (const row of rows) {
+            const day = new Date(row.createdAt).toLocaleDateString();
+            const group = groups.get(day);
+            if (group) {
+                group.push(row);
+            } else {
+                groups.set(day, [row]);
+            }
+        }
+        return [...groups].map(([day, rows]) => ({ day, rows }));
+    }
+
+    function report(failure: ChatHistoryFailure) {
+        alertError(chatHistoryFailureText(failure));
+    }
+
+    /**
+     * Reads the list again from the newest capture, as many pages as cover the rows shown before. A lineage
+     * the store does not have lists nothing; any other failure keeps the rows shown.
+     */
+    async function reload() {
+        const shown = captures.length;
+        const rows: ChatHistoryCaptureSummary[] = [];
+        let cursor: number | undefined;
+        let following: number | null = null;
+        do {
+            const page = await listChatHistoryCaptures(target, cursor);
+            if (!active) return;
+            if (page.outcome !== "ok") {
+                if (page.outcome === "refused" && page.reason === "missing") {
+                    captures = [];
+                    next = null;
+                    selectedId = null;
+                } else {
+                    report(page);
+                }
+                return;
+            }
+            rows.push(...page.value.captures);
+            following = page.value.next;
+            cursor = following ?? undefined;
+        } while (cursor !== undefined && rows.length < shown);
+        captures = unique(rows);
+        next = following;
+        if (!captures.some((row) => row.id === selectedId)) selectedId = null;
+    }
+
+    function unique(rows: ChatHistoryCaptureSummary[]) {
+        const seen = new Set<string>();
+        return rows.filter((row) => !seen.has(row.id) && !!seen.add(row.id));
+    }
+
+    async function loadMore() {
+        if (disabled || next === null) return;
+        pending = true;
+        try {
+            const page = await listChatHistoryCaptures(target, next);
+            if (!active) return;
+            if (page.outcome === "ok") {
+                captures = unique([...captures, ...page.value.captures]);
+                next = page.value.next;
+            } else {
+                report(page);
+            }
+        } finally {
+            pending = false;
+        }
+    }
+
+    /** One action on `row`, then the list read again; an unexpected error (a refused chat) is shown as it is. */
+    function act(
+        row: ChatHistoryCaptureSummary | undefined,
+        action: (row: ChatHistoryCaptureSummary) => Promise<void>,
+    ) {
+        if (disabled || !row) return;
+        pending = true;
+        void runChatHistoryAction(async () => {
+            try {
+                await action(row);
+            } catch (error) {
+                alertError(error instanceof Error ? error : String(error));
+            }
+            if (active) await reload();
+        }).finally(() => (pending = false));
+    }
+
+    function failed(row: ChatHistoryCaptureSummary, failure: ChatHistoryFailure) {
+        if (failure.outcome === "refused" && failure.reason === "corrupt" && !damaged.includes(row.id)) {
+            damaged = [...damaged, row.id];
+        }
+        report(failure);
+    }
+
+    function newChat() {
+        act(selected, async (row) => {
+            const result = await newChatFromCapture(target, row.id);
+            switch (result.outcome) {
+                case "ok":
+                    alertNormal(strings.created(result.name));
+                    return;
+                case "characterGone":
+                    alertError(strings.errors.characterGone);
+                    return;
+                default:
+                    failed(row, result);
+            }
+        });
+    }
+
+    function saveFile() {
+        act(selected, async (row) => {
+            const result = await saveCaptureFile(target, row.id);
+            if (result.outcome !== "ok") failed(row, result);
+        });
+    }
+
+    function togglePin() {
+        act(selected, async (row) => {
+            const result = await pinChatHistoryCapture(row.id, !row.pinned);
+            if (result.outcome !== "ok") failed(row, result);
+        });
+    }
+
+    function remove() {
+        act(selected, async (row) => {
+            if (!(await alertConfirm(strings.deleteConfirm(new Date(row.createdAt).toLocaleString())))) return;
+            const result = await deleteChatHistory({ scope: "captures", ids: [row.id] });
+            if (result.outcome !== "ok") failed(row, result);
+        });
+    }
+</script>
+
+<div class="absolute inset-0 z-40 bg-bgcolor/70 flex justify-center items-center p-3">
+    <div
+        class="bg-darkbg text-textcolor p-4 rounded-md flex flex-col gap-3 max-w-3xl w-full max-h-full overflow-y-auto break-words"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="chat-history-title"
+        aria-busy={disabled}
+    >
+        <div class="flex items-start gap-3">
+            <div class="min-w-0 grow">
+                <h2 id="chat-history-title" class="font-bold text-lg">{language.storagePage.chatHistory.title}</h2>
+                <p class="text-textcolor2 truncate">{target.chatName}</p>
+                <p class="text-textcolor2 text-sm truncate">{target.characterName}</p>
+            </div>
+            <button
+                bind:this={closeButton}
+                class="text-textcolor2 hover:text-textcolor disabled:opacity-50"
+                aria-label={strings.close}
+                disabled={$chatHistoryBusy}
+                onclick={() => {
+                    if (!$chatHistoryBusy) close();
+                }}><XIcon size={24} /></button
+            >
+        </div>
+        <div class="flex flex-wrap gap-2">
+            {#if characterThere}
+                <button
+                    class="bg-darkbutton hover:bg-selected rounded px-3 py-2 disabled:opacity-50"
+                    disabled={disabled || !selected}
+                    onclick={newChat}>{strings.newChat}</button
+                >
+            {/if}
+            <button
+                class="bg-darkbutton hover:bg-selected rounded px-3 py-2 disabled:opacity-50"
+                disabled={disabled || !selected}
+                onclick={saveFile}>{strings.saveFile}</button
+            >
+            <button
+                class="bg-darkbutton hover:bg-selected rounded px-3 py-2 disabled:opacity-50"
+                disabled={disabled || !selected}
+                onclick={togglePin}>{selected?.pinned ? strings.unpin : strings.pin}</button
+            >
+            <button
+                class="bg-darkbutton hover:bg-selected text-draculared rounded px-3 py-2 disabled:opacity-50"
+                disabled={disabled || !selected}
+                onclick={remove}>{strings.delete}</button
+            >
+        </div>
+        {#if !characterThere}<p class="text-textcolor2">{strings.characterGone}</p>{/if}
+        {#if pending}<p role="status" class="text-textcolor2">{strings.working}</p>{/if}
+        {#if captures.length === 0 && !pending}<p class="text-textcolor2">{strings.empty}</p>{/if}
+        <div class="grid md:grid-cols-2 gap-4">
+            <div class="flex flex-col gap-3">
+                {#each days as group (group.day)}
+                    <section aria-label={group.day}>
+                        <h3 class="font-bold mb-2">{group.day}</h3>
+                        <ul class="flex flex-col gap-2">
+                            {#each group.rows as row (row.id)}
+                                <li>
+                                    <button
+                                        class="w-full text-left border border-borderc rounded p-3 hover:bg-selected disabled:opacity-50"
+                                        class:bg-selected={row.id === selectedId}
+                                        class:bg-darkbutton={row.id !== selectedId}
+                                        aria-pressed={row.id === selectedId}
+                                        {disabled}
+                                        onclick={() => (selectedId = row.id)}
+                                    >
+                                        <span class="flex items-center gap-2">
+                                            <time class="font-semibold" datetime={new Date(row.createdAt).toISOString()}
+                                                >{new Date(row.createdAt).toLocaleTimeString()}</time
+                                            >
+                                            {#if row.pinned}
+                                                <span class="text-textcolor2" title={strings.pinned}>
+                                                    <PinIcon size={14} aria-hidden="true" />
+                                                    <span class="sr-only">{strings.pinned}</span>
+                                                </span>
+                                            {/if}
+                                            {#if damaged.includes(row.id)}
+                                                <span class="text-sm text-draculared">{strings.damaged}</span>
+                                            {/if}
+                                        </span>
+                                        <span class="block text-sm text-textcolor2">{strings.reasons[row.reason]}</span>
+                                        <span class="block text-sm text-textcolor2"
+                                            >{strings.messageCount(row.messageCount)}</span
+                                        >
+                                    </button>
+                                </li>
+                            {/each}
+                        </ul>
+                    </section>
+                {/each}
+                {#if next !== null}
+                    <button
+                        class="bg-darkbutton hover:bg-selected rounded px-3 py-2 self-start disabled:opacity-50"
+                        {disabled}
+                        onclick={loadMore}>{strings.loadMore}</button
+                    >
+                {/if}
+            </div>
+            <section aria-label={strings.preview} class="bg-bgcolor rounded p-3 min-w-0">
+                <h3 class="font-bold mb-2">{strings.preview}</h3>
+                {#if selected}
+                    {#if damaged.includes(selected.id)}
+                        <p class="text-draculared text-sm mb-3">{strings.errors.corrupt}</p>
+                    {/if}
+                    <p class="text-textcolor2 text-sm mb-3">
+                        {strings.previewCounts(
+                            selected.preview.summaries,
+                            selected.preview.loreEntries,
+                            selected.preview.variables,
+                        )}
+                    </p>
+                    {#each selected.preview.messages as message}
+                        <div class="mb-3">
+                            <p class="font-semibold">{strings.roles[message.role]}</p>
+                            <p class="whitespace-pre-wrap break-words">{message.text}</p>
+                        </div>
+                    {/each}
+                {:else}
+                    <p class="text-textcolor2">{strings.selectPreview}</p>
+                {/if}
+            </section>
+        </div>
+    </div>
+</div>

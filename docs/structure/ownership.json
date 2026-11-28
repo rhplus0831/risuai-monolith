@@ -349,6 +349,7 @@
       "part": "alert prompts and branch dialogs"
     },
     { "match": "src/lib/Others/ChatCheckpointsDialog.{svelte,test.ts}", "guide": "chat-store" },
+    { "match": "src/lib/Others/ChatHistoryDialog.{svelte,test.ts}", "guide": "chat-history" },
     { "match": "src/lib/Setting/Pages/MemorySettings.*.test.ts", "guide": "memory" },
     {
       "match": "src/lib/Setting/Pages/Advanced/{DiagnosticsPanel,BrowserLogPanel,TrafficPanel}.test.ts",
@@ -530,6 +531,7 @@
       "match": "src/ts/storage/{chatEdits,chatFieldDraft.svelte,localLoreDraft.svelte,loreOverridesDraft.svelte,messageEditorDrafts.svelte}.ts",
       "guide": "chat-store"
     },
+    { "match": "src/ts/checkpoints/chatHistory.{svelte.ts,test.ts}", "guide": "chat-history" },
     { "match": "src/ts/checkpoints/**", "guide": "chat-store" },
     { "match": "src/ts/chatMemos.{ts,test.ts}", "guide": "chat-store" },
     {

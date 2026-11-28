@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, tick, unmount } from "svelte";
 import { fromStore, get, writable } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -77,6 +77,7 @@ import { normalizeModelPreset, normalizeModelProfile } from "../../../shared/pre
 import { language } from "src/lang";
 import { alertChatOptions, alertConfirm, alertError, alertSelect } from "src/ts/alert";
 import * as chatTrash from "src/ts/checkpoints/chatTrash";
+import { chatHistoryDialog } from "src/ts/checkpoints/chatHistory.svelte";
 import { changeChatTo } from "src/ts/globalApi.svelte";
 import * as structuredMemory from "src/ts/process/structuredMemory.svelte";
 import { chatBinding } from "src/ts/storage/chatBinding.svelte";
@@ -326,6 +327,27 @@ describe("a chat row's own buttons", () => {
     beforeEach(() => {
         vi.mocked(changeChatTo).mockClear();
         vi.mocked(alertChatOptions).mockClear();
+    });
+
+    it("opens history for the options row even when a different chat is selected", async () => {
+        chatHistoryDialog.set(null);
+        onTestFinished(() => chatHistoryDialog.set(null));
+        selectCharacter("c");
+        selectChat("c", "k");
+        alerts.chatOption = 4;
+        const side = renderRows("root");
+        side.options("Chat J").click();
+        await tick();
+        flushSync();
+        expect(alertChatOptions).toHaveBeenCalledExactlyOnceWith({ chaId: "c", chatId: "j" });
+        expect(get(chatHistoryDialog)).toEqual({
+            characterId: "c",
+            chatId: "j",
+            chatName: "Chat J",
+            characterName: "C",
+        });
+        expect(selectedChatId("c")).toBe("k");
+        expect(changeChatTo).not.toHaveBeenCalled();
     });
 
     it.each(["root", "folder"])("the options button of a %s row does not open the row's chat", async (placement) => {

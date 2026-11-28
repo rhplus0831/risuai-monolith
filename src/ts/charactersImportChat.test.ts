@@ -213,6 +213,24 @@ afterEach(() => {
 });
 
 describe("importChat writes the character selected when the dialog opened", () => {
+    it("imports a v2 chat file without folders without rewriting the character record", async () => {
+        const { run, beta, select, chatsOf, sync, fake } = await boot();
+        select(beta);
+        const before = plain(fake.record("characters", beta));
+        expect(before.data).not.toHaveProperty("chatFolders");
+        await run({
+            name: "without-folders.json",
+            data: encode({ type: "risuChat", ver: 2, folders: [], data: chatV2("No folders", null, "Imported reply") }),
+        });
+        await sync.flushResources();
+        const imported = chatsOf(beta)[0];
+        expect(imported).toMatchObject({ name: "No folders", message: [{ role: "user", data: "Imported reply" }] });
+        expect(fake.chat(beta, imported.id)?.data.name).toBe("No folders");
+        expect(fake.record("characters", beta)).toEqual(before);
+        expect(alerts.normal).toHaveBeenCalledWith(language.successImport);
+        expect(alerts.error).not.toHaveBeenCalled();
+    });
+
     it("refuses a JSON chat with numeric message data through the error alert and adds no chat", async () => {
         const { run, alpha, chatsOf, sync, serverText } = await boot();
         const before = chatsOf(alpha);

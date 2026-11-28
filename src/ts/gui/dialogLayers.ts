@@ -1,5 +1,6 @@
 import { get } from "svelte/store";
 import { chatCheckpointsDialog } from "src/ts/checkpoints/chatCheckpoints.svelte";
+import { chatHistoryDialog } from "src/ts/checkpoints/chatHistory.svelte";
 import {
     chatBindingDialog,
     loreBudgetStopDialog,
@@ -9,7 +10,13 @@ import {
 } from "src/ts/stores.svelte";
 
 export type BindingLayer =
-    "loreBudgetStopDialog" | "personaList" | "modelPresetList" | "presetList" | "checkpointsDialog" | "bindingDialog";
+    | "loreBudgetStopDialog"
+    | "personaList"
+    | "modelPresetList"
+    | "presetList"
+    | "historyDialog"
+    | "checkpointsDialog"
+    | "bindingDialog";
 
 /**
  * The topmost open chat dialog or picker list, following their mount order in `App.svelte`: the last
@@ -27,6 +34,9 @@ export function topBindingLayer(): BindingLayer | null {
     }
     if (get(openPresetList)) {
         return "presetList";
+    }
+    if (get(chatHistoryDialog)) {
+        return "historyDialog";
     }
     if (get(chatCheckpointsDialog)) {
         return "checkpointsDialog";

@@ -2,7 +2,7 @@ import { selectCharacter } from "./storage/selection.svelte";
 import { isArchivedGroup } from "./storage/archivedGroup";
 import { settings } from "./storage/settingsViews.svelte";
 import { writable } from "svelte/store";
-import { saveImage, type character, type Chat, defaultSdDataFunc } from "./storage/database.svelte";
+import { saveImage, type character, type Chat, type ChatFolder, defaultSdDataFunc } from "./storage/database.svelte";
 import { chatMemosError } from "../../shared/chatMemos.ts";
 import type { StructuredMemoryFileEntry, StructuredMemoryFileRecords } from "../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../shared/valueKinds.ts";
@@ -73,8 +73,8 @@ import { PngChunk } from "./pngChunk";
 /**
  * Characters in the tab: creation (`createNewCharacter` and the add dialog
  * `addCharacter`), selection (`changeChar`), deletion (`removeChar`, `restoreChar`), a character's chats as files
- * (`importChat`, `exportChat`, `exportAllChats`), its images (`selectCharImg`, `changeCharImage`, `makeGroupImage`),
- * and its emotion images (`addCharEmotion`, `rmCharEmotion`).
+ * (`importChat` and its v2 importer `importChatEnvelope`, `exportChat`, `exportAllChats`), its images
+ * (`selectCharImg`, `changeCharImage`, `makeGroupImage`), and its emotion images (`addCharEmotion`, `rmCharEmotion`).
  *
  * An importer or a creator adds a character only through `addCharacter` of `src/ts/storage/characterStore.svelte.ts`
  * (imported here as `addCharacterRecord`); this module's own `addCharacter` is the add dialog. An action that awaits a
@@ -504,6 +504,104 @@ function dropInvalidImportedChatMemos(chat: unknown) {
 }
 
 /**
+ * Adds imported chats at the top of `chaId`'s list, in their order (new chat and message ids where
+ * needed), and answers the ids `createChat` gave them. Every format passes here: each chat keeps only the
+ * bound ids that exist here and waits for the user's confirmation before its first send
+ * (`importedChatBinding`), and keeps its translator and toggle presets only when they exist here
+ * (`importedChatTranslation`, `importedChatTogglePreset`). Its memory preset and connection ids are kept only
+ * when they exist here. `records` holds what the file held of each chat's memory, by the chat's place in
+ * `chats`; the restores run behind the action. Every chat is validated before the first write, so a refused
+ * chat leaves the import unapplied.
+ */
+function addChats(chaId: string, chats: Chat[], records: (StructuredMemoryFileRecords | undefined)[] = []): string[] {
+    chats.forEach(dropInvalidImportedChatMemos);
+    chats.forEach(validateChatInput);
+    const scope = beginMutationScope();
+    const restores: ChatMemoryRestore[] = [];
+    const created: string[] = [];
+    try {
+        chats.forEach((chat, index) => {
+            delete chat.pinned;
+            importedChatBinding(chat);
+            importedChatTranslation(chat);
+            importedChatTogglePreset(chat);
+            if (!settings.hypaV3Presets.items.some((preset) => preset.id === chat.memoryPresetId)) {
+                delete chat.memoryPresetId;
+            }
+            if (!settings.modelProfiles.some((profile) => profile.id === chat.memoryProfileId)) {
+                delete chat.memoryProfileId;
+            }
+            const { id, name } = createChat(chaId, chat, { index });
+            created.push(id);
+            if (records[index]) {
+                restores.push({ chatId: id, name, records: records[index] });
+            }
+        });
+    } finally {
+        restoreChatMemory(chaId, restores, scope);
+    }
+    return created;
+}
+
+/**
+ * A chat file's v2 envelope: one chat (`risuChat`) or a list (`risuAllChats`), the folders its chats name,
+ * and its structured memory by the file's chat ids. It is the parsed file, unchecked.
+ */
+export type ChatFileEnvelope = {
+    type: "risuChat" | "risuAllChats";
+    ver: 2;
+    data: Chat | Chat[];
+    folders?: ChatFolder[];
+    structuredMemory?: unknown;
+};
+
+/** How `importChatEnvelope` ended: the ids of the chats it created, or nothing written for a gone character. */
+export type ChatFileEnvelopeImport = { outcome: "imported"; chatIds: string[] } | { outcome: "characterGone" };
+
+/**
+ * Imports a v2 chat file `envelope` into the character `chaId`, synchronously, changing the envelope in
+ * place. Every chat is validated first (a refused one throws before any write); the character is then found
+ * again (`characterGone`, writing nothing, when it is gone). A folder whose id the character has gets a new id
+ * and its chats follow it; the folders are added to the character's, which a file without folders leaves
+ * unwritten. Each chat's memory is found by the file's chat id, and then every chat gets a fresh id, also one
+ * that is free here (`createChat` keeps a free id), before `addChats`.
+ */
+export function importChatEnvelope(chaId: string, envelope: ChatFileEnvelope): ChatFileEnvelopeImport {
+    const folders = envelope.folders || [];
+    const chats = Array.isArray(envelope.data) ? envelope.data : [envelope.data];
+    chats.forEach(dropInvalidImportedChatMemos);
+    chats.forEach(validateChatInput);
+    const target = findCharacter(chaId);
+    if (!target) {
+        return { outcome: "characterGone" };
+    }
+    const folderIdMap: Record<string, string> = {};
+    folders.forEach((folder) => {
+        if (target.chatFolders?.some((f) => f.id === folder.id)) {
+            const newId = uuidv4();
+            folderIdMap[folder.id] = newId;
+            folder.id = newId;
+        } else {
+            folderIdMap[folder.id] = folder.id;
+        }
+    });
+    // A file without folders leaves the character untouched: a chat import changes no character field, and
+    // writing the list back unchanged would still replace the character's record.
+    if (folders.length > 0) {
+        updateCharacter(chaId, { chatFolders: [...(target.chatFolders ?? []), ...folders] });
+    }
+    const fileMemory = chatFileMemory(envelope.structuredMemory);
+    const records = chats.map((chat) => fileMemory.get(chat.id));
+    chats.forEach((chat) => {
+        if (chat.folderId && folderIdMap[chat.folderId]) {
+            chat.folderId = folderIdMap[chat.folderId];
+        }
+        chat.id = v4();
+    });
+    return { outcome: "imported", chatIds: addChats(chaId, chats, records) };
+}
+
+/**
  * Imports chats from a file into the character selected when it starts: its id is captured before the file dialog
  * and resolved again afterwards (a deleted one stops with `importTargetGone`). Only the Tavern `.jsonl` import
  * switches to the new chat, and only while that character is still selected; the JSON and HTML imports leave the open
@@ -525,42 +623,6 @@ export async function importChat() {
             alertError(language.errors.importTargetGone);
             return;
         }
-        /**
-         * Adds imported chats at the top of the list, in their order (new chat and message ids where
-         * needed). Every format passes here: each chat keeps only the bound ids that exist here and
-         * waits for the user's confirmation before its first send (`importedChatBinding`), and keeps its
-         * translator and toggle presets only when they exist here (`importedChatTranslation`,
-         * `importedChatTogglePreset`). Its memory preset and connection ids are kept only when they exist here. `records`
-         * holds what the file held of each chat's memory, by the chat's place in `chats`; the restores run behind
-         * the action. Every chat is validated before the first write, so a refused chat leaves the import unapplied.
-         */
-        const addChats = (chats: Chat[], records: (StructuredMemoryFileRecords | undefined)[] = []) => {
-            chats.forEach(dropInvalidImportedChatMemos);
-            chats.forEach(validateChatInput);
-            const scope = beginMutationScope();
-            const restores: ChatMemoryRestore[] = [];
-            try {
-                chats.forEach((chat, index) => {
-                    delete chat.pinned;
-                    importedChatBinding(chat);
-                    importedChatTranslation(chat);
-                    importedChatTogglePreset(chat);
-                    if (!settings.hypaV3Presets.items.some((preset) => preset.id === chat.memoryPresetId)) {
-                        delete chat.memoryPresetId;
-                    }
-                    if (!settings.modelProfiles.some((profile) => profile.id === chat.memoryProfileId)) {
-                        delete chat.memoryProfileId;
-                    }
-                    const { id, name } = createChat(chaId, chat, { index });
-                    if (records[index]) {
-                        restores.push({ chatId: id, name, records: records[index] });
-                    }
-                });
-            } finally {
-                restoreChatMemory(chaId, restores, scope);
-            }
-        };
-
         if (dat.name.endsWith("jsonl")) {
             const lines = Buffer.from(dat.data).toString("utf-8").split("\n");
             let newChat: Chat = {
@@ -596,7 +658,7 @@ export async function importChat() {
                 newChat.folderId = null;
             }
 
-            addChats([newChat]);
+            addChats(chaId, [newChat]);
             // Only while the importing character is still the one on screen.
             if (selectedCharacter()?.chaId === chaId) {
                 changeChatTo(0);
@@ -605,30 +667,10 @@ export async function importChat() {
         } else if (dat.name.endsWith("json")) {
             const json = JSON.parse(Buffer.from(dat.data).toString("utf-8"));
             if ((json.type === "risuAllChats" || json.type === "risuChat") && json.ver === 2) {
-                const folders = json.folders || [];
-                const chats = Array.isArray(json.data) ? json.data : [json.data];
-                chats.forEach(dropInvalidImportedChatMemos);
-                chats.forEach(validateChatInput);
-                let folderIdMap = {};
-                folders.forEach((folder) => {
-                    if (target.chatFolders?.some((f) => f.id === folder.id)) {
-                        const newId = uuidv4();
-                        folderIdMap[folder.id] = newId;
-                        folder.id = newId;
-                    } else {
-                        folderIdMap[folder.id] = folder.id;
-                    }
-                });
-                updateCharacter(chaId, { chatFolders: [...(target.chatFolders ?? []), ...folders] });
-                const fileMemory = chatFileMemory(json.structuredMemory);
-                const records = chats.map((chat) => fileMemory.get(chat.id));
-                chats.forEach((chat) => {
-                    if (chat.folderId && folderIdMap[chat.folderId]) {
-                        chat.folderId = folderIdMap[chat.folderId];
-                    }
-                    chat.id = v4();
-                });
-                addChats(chats, records);
+                if (importChatEnvelope(chaId, json).outcome === "characterGone") {
+                    alertError(language.errors.importTargetGone);
+                    return;
+                }
                 alertNormal(language.successImport);
                 return;
             }
@@ -636,6 +678,7 @@ export async function importChat() {
                 const chats = json.data;
                 if (Array.isArray(chats) && chats.length > 0) {
                     addChats(
+                        chaId,
                         chats.map((v) => {
                             if (!v.id) {
                                 v.id = uuidv4();
@@ -664,7 +707,7 @@ export async function importChat() {
                 )) {
                     das.fmIndex ??= -1;
                     das.id = v4();
-                    addChats([das]);
+                    addChats(chaId, [das]);
                     alertNormal(language.successImport);
                     return;
                 } else {
@@ -680,7 +723,7 @@ export async function importChat() {
             const chat = doc.querySelector(".idat").textContent;
             const json = JSON.parse(chat);
             if (json.message && (json.note || json.note === "") && json.name && json.localLore) {
-                addChats([json]);
+                addChats(chaId, [json]);
                 alertNormal(language.successImport);
             } else {
                 alertError(language.errors.noData);

@@ -52,6 +52,8 @@
     import LoreBudgetStopDialog from "./lib/Others/LoreBudgetStopDialog.svelte";
     import ChatCheckpointsDialog from "./lib/Others/ChatCheckpointsDialog.svelte";
     import { chatCheckpointsDialog } from "./ts/checkpoints/chatCheckpoints.svelte";
+    import ChatHistoryDialog from "./lib/Others/ChatHistoryDialog.svelte";
+    import { chatHistoryDialog } from "./ts/checkpoints/chatHistory.svelte";
     import { ArrowUpIcon, GlobeIcon, PlusIcon } from "@lucide/svelte";
     import {
         hypaV3ModalOpen,
@@ -330,6 +332,16 @@
                     chatRef={$chatCheckpointsDialog}
                     close={() => {
                         $chatCheckpointsDialog = null;
+                    }}
+                />
+            {/key}
+        {/if}
+        {#if $chatHistoryDialog}
+            {#key `${$chatHistoryDialog.characterId}\u0000${$chatHistoryDialog.chatId}`}
+                <ChatHistoryDialog
+                    target={$chatHistoryDialog}
+                    close={() => {
+                        $chatHistoryDialog = null;
                     }}
                 />
             {/key}

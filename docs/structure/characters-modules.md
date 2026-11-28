@@ -139,7 +139,9 @@ Follow [Realm download](backup-sync-hub.md#realm-download) for staging, the card
 - A chat's JSON file carries its structured memory beside `data`, which `importChat` restores behind the action:
   [Chat files](structured-memory/lifecycle.md#chat-files).
 - `importChat` silently drops malformed `memos` using `chatMemosError` and validates every chat before adding folders or
-  chats. Valid memo maps are kept.
+  chats. Valid memo maps are kept. Its v2 branch is `importChatEnvelope`, exported for the chat history's "new chat from
+  this capture": synchronous, it finds the character again before writing and answers `characterGone` without a write,
+  and an envelope with no folders leaves the character unwritten.
 - HTML export escapes the JSON in `.idat` with `escapeHtml`. `importChat` reads `textContent` and accepts an empty
   `note`, preserving literal entity text and angle brackets in the embedded chat.
 

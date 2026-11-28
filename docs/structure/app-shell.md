@@ -156,7 +156,7 @@ back to the stores. Follow [Add a screen or modal](#add-a-screen-or-modal) to ad
 - The settings search field consumes Escape to clear a nonempty query. The document hotkey handles the remaining cases.
   See `initHotkey` for the text-entry and IME guards, binding layers, repeats, and settings-before-grid order.
   `topBindingLayer` follows the mounts in `App.svelte`. A checkpoint load blocks shortcuts until its save, request, and
-  refresh finish.
+  refresh finish. Escape leaves the chat history dialog open while `chatHistoryBusy` holds an action.
 - Remote Host Mode keeps alert Enter and Escape in `initHotkey`. It suppresses dispatch, Ctrl+1..9, layer closes, and
   the triple-touch quick menu. See [Alert dialog keys](#alert-dialog-keys) for the alert handoff.
 

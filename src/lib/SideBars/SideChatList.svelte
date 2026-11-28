@@ -59,6 +59,7 @@
     import { matchesAny, prepareQuery } from "src/ts/util/koreanSearch";
     import { openMessageSearch } from "src/ts/messageSearch.svelte";
     import { chatCheckpointsDialog } from "src/ts/checkpoints/chatCheckpoints.svelte";
+    import { chatHistoryDialog } from "src/ts/checkpoints/chatHistory.svelte";
     import { createInheritingChat } from "src/ts/process/chatMemoryInherit.svelte";
 
     /**
@@ -193,12 +194,13 @@
 
     /**
      * A chat row's options: copy the chat, copy only its settings into a chat without the conversation
-     * (`chatSettingsCopy`), open its binding (chat settings), or its checkpoints. The chat (and its character) are
-     * captured before the dialogs, so a selection change or a reorder meanwhile cannot redirect them. A copy is
-     * selected in the list, never opened.
+     * (`chatSettingsCopy`), open its binding (chat settings), its checkpoints, or its chat history. The chat (and
+     * its character, with its name for the history) are captured before the dialogs, so a selection change or a
+     * reorder meanwhile cannot redirect them. A copy is selected in the list, never opened.
      */
     async function chatOptions(entry: ChatListEntry) {
         const ref = { chaId: chara.chaId, chatId: entry.id };
+        const characterName = chara.name;
         const option = await alertChatOptions(ref);
         switch (option) {
             case 0: {
@@ -242,6 +244,17 @@
             case 3: {
                 if (isActiveChat(ref)) {
                     chatCheckpointsDialog.set(ref);
+                }
+                break;
+            }
+            case 4: {
+                if (isActiveChat(ref)) {
+                    chatHistoryDialog.set({
+                        characterId: ref.chaId,
+                        chatId: ref.chatId,
+                        chatName: entry.name,
+                        characterName,
+                    });
                 }
                 break;
             }

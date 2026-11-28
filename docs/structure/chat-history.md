@@ -6,8 +6,9 @@
   its own beside the resource store, the store that writes, lists, reads back, pins, and deletes them, the timed pass
   that captures changed chats and runs the cleanup, the capture the resource store asks for before a loss, and the
   `/api/chat-history` routes over them.
-- A capture comes back only as a chat file envelope; nothing here writes the resource store, and no route creates or
-  replaces a chat from a capture.
+- A capture comes back only as a chat file envelope; nothing on the server writes the resource store, and no route
+  creates or replaces a chat from a capture. The client's capture dialog brings one back as a new chat through the chat
+  file import, or saves it as a chat file.
 - Neighbors: [server resources](server-resources.md) owns the resource store, the chat tables, and the checkpoint pages
   whose cutting rule captures share. [Structured memory](structured-memory/README.md) owns the record tables a capture
   reads. Whole-store snapshots and archives belong to [server backups](server-backups.md); the history is in neither.
@@ -44,6 +45,15 @@
   pass; registers the routes with the authenticated limiter and the same setting read; classifies `/api/chat-history`
   with the request history for shutdown and `no-store`; starts the pass in `startBackgroundTasks`, and closes the
   history file after the pass drained and before the resource store in `dispose`.
+- `src/ts/checkpoints/chatHistory.svelte.ts`: the client. Its header states the request rule (sign-in, one 30 s deadline
+  over the fetch and the body, `no-store`, no epoch header or save admission), how a refusal keeps its
+  `ChatHistoryErrorCode`, and what `newChatFromCapture` and `saveCaptureFile` do. `chatHistoryDialog` holds the open
+  dialog's lineage with its chat and character names; `chatHistoryBusy` is held by one dialog action at a time.
+- `src/lib/Others/ChatHistoryDialog.svelte`: the capture dialog, mounted from `src/App.svelte` and opened from the chat
+  row options (`SideChatList.svelte`, the `chatOptions` dialog in `AlertComp.svelte`). Its header states the list,
+  paging, and action rules. `src/ts/gui/dialogLayers.ts` names it `historyDialog`, and `src/ts/hotkey.ts` closes it on
+  Escape unless `chatHistoryBusy` holds.
+- `src/ts/characters.ts` `importChatEnvelope`: the v2 chat file import, which `importChat` and the client share.
 - `shared/database.ts`: `CHAT_HISTORY_MINUTES`, `CHAT_HISTORY_DAYS`, `CHAT_HISTORY_MAX_MB` and their normalizers, which
   `normalizeUi`, the pass, and the Storage page's leaves in `src/ts/setting/storageSettingsData.ts` share.
 
@@ -98,6 +108,15 @@
   `status()` with the `chatHistoryEnabled` setting, and an unavailable store as a 200 with its reason; `GET chats` is
   `listLineages` (`characterId`, `notConnected=1`), `GET captures` is `listCaptures`, and `POST read`, `pin` and
   `delete` are `read`, `pin` and `delete`. A list's `limit` over `MAX_CHAT_HISTORY_LIST_LIMIT` is clamped to it.
+- The client reads a capture again for each action, since an import changes the envelope it gets. Both actions apply
+  `exportChatMemory` to the read chat as a successful memory read whose `rows` is `memoryRows`: a sealed `hypaV3Data`
+  always goes, and the `generationInfo.memory` receipts of messages and candidates go only when the chat held memory
+  rows, so a `notAutomatic` receipt written without a run stays otherwise.
+- "New chat from this capture" then, without an await, finds the lineage's character (`characterGone`: nothing written),
+  names the chat `<name> (<capture's local date and time>)`, drops a `folderId` the character has no folder for, and
+  calls `importChatEnvelope`: a fresh chat id also when the captured id is free, no pin, bindings to review, and the
+  envelope's memory restored through `restoreChatMemory`.
+- "Save as file" downloads the read chat as a `risuChat` v2 file under a chat export's name; it needs no character.
 - `POST run` awaits `pass.run()` and answers when the pass ends: 409 for `running` and `maintenance`, 503 for `closed`
   (with `Retry-After: 5`) and `unavailable`. On every route but `status`, an unavailable store is 503 and a failed one
   500; a refusal names a `ChatHistoryErrorCode`.
@@ -130,7 +149,8 @@
 - [Structured memory](structured-memory/records.md): a new record kind, or a renamed table, reaches the capture reader
   through `MEMORY_RECORD_TABLES`; a kind a chat file does not carry stays out of captures but counts toward
   `memoryRows`.
-- [Chat store](chat-store.md): the envelope must stay one the chat file import accepts.
+- [Chat store](chat-store.md): the envelope must stay one the chat file import accepts; the client writes the new chat
+  through `importChatEnvelope` ([characters](characters-modules.md)), so every write goes through `chatStore.svelte.ts`.
 - [Server backups](server-backups.md): the maintenance gate and the resource store's epoch stop a run; a restore gives
   every chat another key, so the next pass examines every chat.
 - [Settings](settings-i18n.md#invariants): the Storage page commits each number through its shared normalizer, so the
@@ -191,6 +211,10 @@
 - The settings: their normalizers in `server/src/tests/normalizeSections.test.ts`, the cap field's commit in
   `src/ts/storage/tests/settingWrappers.test.ts`, and the upstream export's omission in
   `server/src/tests/upstreamExport.test.ts`.
+- The client: `pnpm --silent test:agent src/ts/checkpoints/chatHistory.test.ts` (a new chat or a file from a capture, on
+  the real chat store with `authFetch` mocked), `src/lib/Others/ChatHistoryDialog.test.ts` (the dialog over a mocked
+  client), the history row option in `src/lib/SideBars/SideChatList.test.ts`, and the folder-less v2 import in
+  `src/ts/charactersImportChat.test.ts`.
 - The page-cutting rule: the checkpoint tests in [server resources](server-resources.md#tests) guard that checkpoint
   pages did not change.
 

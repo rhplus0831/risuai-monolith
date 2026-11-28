@@ -40,7 +40,8 @@
   `restoreChatMemory`.
 - `src/ts/storage/chatStore.svelte.ts`: delete confirmation and marks; `removeMessages`, `removeAfterAsking`,
   `removeMessagesUnasked`. Owner: [chat store](../chat-store.md).
-- `src/ts/characters.ts`: chat-file orchestration; `exportChat`, `exportAllChats`, `importChat`, `addChats`.
+- `src/ts/characters.ts`: chat-file orchestration; `exportChat`, `exportAllChats`, `importChat`, its v2 importer
+  `importChatEnvelope`, `addChats`.
 - `server/src/prompt/memory/structured/writer.ts`: adoption hold shared with the routes; `adoptionHold`,
   `chatAdoptionHold`. Owner: [writer](writer.md).
 
@@ -153,8 +154,10 @@ and shows no memory notice. See [Limitations](#limitations) for formats without 
 
 Import crosses the file adapter, chat creation, save loop and restore route:
 
-1. Only `importChat`'s `ver: 2` JSON branch supplies records. `chatFileMemory` indexes the envelope; its comment owns
-   malformed-list and duplicate-id handling. Lookup uses the file id before `chat.id = v4()`. No entry means no request.
+1. Only a `ver: 2` envelope supplies records, through `importChatEnvelope`: `importChat`'s JSON branch and a chat
+   history capture brought back as a new chat ([chat history](../chat-history.md)). `chatFileMemory` indexes the
+   envelope; its comment owns malformed-list and duplicate-id handling. Lookup uses the file id before `chat.id = v4()`.
+   No entry means no request.
 2. `addChats` starts a mutation scope before the first `createChat` and calls `restoreChatMemory` in `finally`, so
    already-created chats get their restore even if a later create throws. `restoreChatMemory` attempts each chat in
    order, using `createSettled` and `restoreStructuredMemory` with the id returned by `createChat`.
