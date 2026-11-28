@@ -21,6 +21,7 @@ import { type Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { routePath } from "hono/route";
 import { createAssetLifecycle, type AssetLifecycleOptions } from "./data/assetLifecycle.ts";
+import { createChatLossCapture, type ChatLossCapture } from "./data/chatHistoryLoss.ts";
 import { createChatHistoryPass, type ChatHistoryPassTestOptions } from "./data/chatHistoryPass.ts";
 import { createChatHistoryStore } from "./data/chatHistoryStore.ts";
 import { createChatTrashPurge } from "./data/chatTrashPurge.ts";
@@ -366,6 +367,8 @@ export function createServerContext(options: {
     const generationLock = createGenerationLock();
     // Every committed change goes to the live-update sockets.
     const changeFeed = createChangeFeed();
+    // Bound to the chat history store right after it is built below; until then a loss captures nothing.
+    let chatLossCapture: ChatLossCapture | undefined;
     // `save/data/` is not a storage namespace, so the `/api/*` storage routes cannot reach the file.
     const resources = createResourceStore({
         file: path.join(savePath, "data", "resources.sqlite"),
@@ -373,6 +376,7 @@ export function createServerContext(options: {
         guard: generationLock,
         feed: changeFeed,
         synchronous: parseSqliteSynchronous(process.env.RISU_SQLITE_SYNCHRONOUS),
+        beforeChatLoss: (characterId, chatId) => chatLossCapture?.beforeChatLoss(characterId, chatId),
         // An injected registry's normalizers are not the commit's, so no identity vouches for them.
         ...(options.resourceKinds
             ? {}
@@ -384,6 +388,18 @@ export function createServerContext(options: {
     const chatHistory = createChatHistoryStore({
         file: path.join(savePath, "data", "chat-history.sqlite"),
         databaseFile: path.join(savePath, "data", "resources.sqlite"),
+    });
+    // The setting is read on the resource store's connection, inside the write it precedes, so its
+    // failure fails that write; a missing `ui` kind means every setting is its default.
+    chatLossCapture = createChatLossCapture({
+        history: chatHistory,
+        enabled: () => {
+            const uiKind = resourceKinds.get(RESOURCE_KIND.ui);
+            const ui = uiKind
+                ? (resources.get(uiKind, SINGLETON_RESOURCE_ID)?.data as Record<string, unknown> | undefined)
+                : undefined;
+            return ui?.chatHistoryEnabled !== false;
+        },
     });
     const eventSockets = createEventSockets({
         feed: changeFeed,
@@ -1034,6 +1050,7 @@ export function createServerContext(options: {
         uiKind: resourceKinds.get(RESOURCE_KIND.ui),
         chatHeld,
         savePath,
+        hookErrors: () => chatLossCapture?.errors() ?? 0,
     });
     registerStructuredMemoryRoutes(app, {
         tokens: tokenCounter,

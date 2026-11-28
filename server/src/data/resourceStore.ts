@@ -895,6 +895,14 @@ export function createResourceStore(options: {
     /** This connection's `PRAGMA synchronous` (default `full`; with `normal` a power failure can lose the last commits). */
     synchronous?: "full" | "normal";
     /**
+     * Called inside the write transaction, before the first write of a `replace` chat op, of a `remove`
+     * op naming two or more messages, of a permanent chat delete (`changeChatTrash("delete")`), and of
+     * each chat of a character's delete (`applyChanges` and `delete`), with that chat's ids. It must not
+     * write this store, and must not throw except for a failure of this store's own connection, which
+     * then fails the write as any of the write's own reads would.
+     */
+    beforeChatLoss?: (characterId: string, chatId: string) => void;
+    /**
      * Tests: called once with a reader of a record's stored JSON text, as the database holds it (an
      * in-memory store has no file another connection could read).
      */
@@ -1463,6 +1471,7 @@ export function createResourceStore(options: {
     const chatTables = createChatTables(db, { token, parse: parseToken }, guard, {
         projectsChat: (chatSeq, modeAfter) =>
             projectsMode(modeAfter, legacyStructuredMemorySelected()) && memoryTables.hasEvents(chatSeq),
+        beforeChatLoss: options.beforeChatLoss,
     });
     if (checkpointTables.sweep() > 0) {
         countWrite();

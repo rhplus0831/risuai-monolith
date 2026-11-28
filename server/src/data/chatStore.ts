@@ -1489,13 +1489,22 @@ export function createChatTables(
     db: DatabaseSync,
     tokens: TokenFunctions,
     guard?: MessageGuard,
-    /** Whether the memory projection answers for the chat with this `seq`: the resulting mode selects the algorithm and it has event rows. */
-    memory?: { projectsChat(chatSeq: number, modeAfter: unknown): boolean },
+    hooks?: {
+        /** Whether the memory projection answers for the chat with this `seq`: the resulting mode selects the algorithm and it has event rows. */
+        projectsChat(chatSeq: number, modeAfter: unknown): boolean;
+        /**
+         * Called inside the caller's write transaction, before the first write that loses a chat's
+         * content: a `replace` op, a `remove` op naming two or more messages, a chat's permanent
+         * delete (`deleteChat`), and each chat of a character's delete (`deleteCharacter`). It must
+         * not write this database; a throw fails the write.
+         */
+        beforeChatLoss?(characterId: string, chatId: string): void;
+    },
 ) {
     let attempts = new Map<string, RerollAttempt>();
     /**
      * Whether a write's unsealed `hypaV3Data` is refused because the projection owns the chat's field:
-     * the projection answers for the resulting mode (`memory.projectsChat`) and the value stored before
+     * the projection answers for the resulting mode (`hooks.projectsChat`) and the value stored before
      * the write holds no summaries, the one thing that means HypaV3 owns it (`hypaV3DataHoldsSummaries`). A boot replay,
      * a quarantine retry, or a tab from before the switch sends its ops as they were, so the field goes
      * here and the rest of the write applies, as a stale tab's sealed value does in `withoutProjection`;
@@ -1506,7 +1515,7 @@ export function createChatTables(
      * no write of a tab's and keeps the field.
      */
     const refusesHypaV3Data = (chatSeq: number, meta: Record<string, unknown>, modeAfter: unknown, restored: boolean) =>
-        !restored && memory?.projectsChat(chatSeq, modeAfter) === true && !hypaV3DataHoldsSummaries(meta.hypaV3Data);
+        !restored && hooks?.projectsChat(chatSeq, modeAfter) === true && !hypaV3DataHoldsSummaries(meta.hypaV3Data);
     let stagedAttempts: Map<string, RerollAttempt> | null = null;
     const attemptKey = (characterId: string, chatId: string) => `${characterId}\u0000${chatId}`;
     const liveAttempt = (characterId: string, chatId: string) => {
@@ -2445,6 +2454,8 @@ export function createChatTables(
                     break;
                 }
                 case "replace": {
+                    // Before anything of this op is written: a capture is of the chat as last committed.
+                    hooks?.beforeChatLoss?.(characterId, chatId);
                     // Messages that survive the replacement keep their fences, closed (a whole-chat
                     // write is a manual write), so no earlier generation can reopen them.
                     const fences = selectFences.all(chatSeq) as {
@@ -2797,6 +2808,10 @@ export function createChatTables(
                     break;
                 }
                 case "remove": {
+                    if (op.ids.length > 1) {
+                        // Before any id is deleted: a capture is of the chat as last committed.
+                        hooks?.beforeChatLoss?.(characterId, chatId);
+                    }
                     // A single missing id is a replay or a message another tab removed: a no-op.
                     // Several are removed only under the current revision, where a missing id is a
                     // stale client view.
@@ -3291,6 +3306,7 @@ export function createChatTables(
         },
         /** Deletes the chat and returns its changed order's revision. */
         deleteChat(characterId: string, id: string, seq: number): string | null {
+            hooks?.beforeChatLoss?.(characterId, id);
             (stagedAttempts ?? attempts).delete(attemptKey(characterId, id));
             lastMessageTimes.delete(seq);
             deleteChat.run(seq);
@@ -3453,6 +3469,7 @@ export function createChatTables(
             const rows = selectCharacterChats.all(characterId) as { seq: number; id: string }[];
             const chatIds = rows.map((row) => row.id);
             for (const row of rows) {
+                hooks?.beforeChatLoss?.(characterId, row.id);
                 lastMessageTimes.delete(row.seq);
                 setMessageCount(row.seq, undefined);
             }

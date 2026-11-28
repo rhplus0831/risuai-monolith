@@ -147,6 +147,9 @@ The tab derives [last-chatted ordering](chat-store.md#last-chatted) from chats w
   defines the user-turn threshold, first capture without a baseline and reset when the count falls.
 - By-id writes read touched rows by id (`TOUCHED_ROWS_SQL`); `messageCount` uses the `messageCounts` memo when available
   and falls back to `COUNT(*)` on a miss.
+- `createResourceStore`'s `beforeChatLoss` hook runs inside the write transaction before a `replace`, a `remove` of two
+  or more ids, a permanent chat delete, and each chat of a character's delete (`chatStore.ts` `applyGroup`,
+  `deleteChat`, `deleteCharacter`); [chat history](chat-history.md#flows) binds it.
 - Reroll snapshots (`scriptstateCheckpoint`, candidates' `scriptstateAfter`) follow position: after an `append` only the
   newest non-comment message or a live job's row keeps them; `setMessage`/`patchMessage` cannot restore them on a row
   holding none unless an admitted generation or the lock owner writes (`candidateRows` reports `cleared`).

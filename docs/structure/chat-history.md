@@ -3,8 +3,8 @@
 ## Scope
 
 - Owns the chat history: dated, content-addressed captures of single chats in `save/data/chat-history.sqlite`, a file of
-  its own beside the resource store, the store that writes, lists, reads back, pins, and deletes them, and the timed
-  pass that captures changed chats and runs the cleanup.
+  its own beside the resource store, the store that writes, lists, reads back, pins, and deletes them, the timed pass
+  that captures changed chats and runs the cleanup, and the capture the resource store asks for before a loss.
 - A capture comes back only as a chat file envelope; nothing here writes the resource store.
 - Neighbors: [server resources](server-resources.md) owns the resource store, the chat tables, and the checkpoint pages
   whose cutting rule captures share. [Structured memory](structured-memory/README.md) owns the record tables a capture
@@ -27,8 +27,15 @@
 - `server/src/data/chatHistoryPass.ts`: `createChatHistoryPass`. Its header states the timer, what a run does with the
   setting on and off, the free-space check, when a run stops, and how failures are kept and logged. `run` answers a
   `ChatHistoryRunAnswer`.
-- `server/src/app.ts`: builds the store and the pass, starts the pass in `startBackgroundTasks`, and closes the history
-  file after the pass drained and before the resource store in `dispose`.
+- `server/src/data/chatHistoryLoss.ts`: `createChatLossCapture`, the binding behind the resource store's
+  `beforeChatLoss` hook. Its header states when it examines, what it never does, and why `enabled` is not caught.
+  `errors()` is what each pass reports as `hookErrors`.
+- `server/src/data/resourceStore.ts` `createResourceStore` option `beforeChatLoss`, which it hands to
+  `createChatTables`; `chatStore.ts` calls it in `applyGroup`'s `replace` and `remove` cases, `deleteChat` and
+  `deleteCharacter`.
+- `server/src/app.ts`: builds the store, the loss capture over it and the `ui` record's `chatHistoryEnabled`, and the
+  pass; starts the pass in `startBackgroundTasks`, and closes the history file after the pass drained and before the
+  resource store in `dispose`.
 - `shared/database.ts`: `CHAT_HISTORY_MINUTES`, `CHAT_HISTORY_DAYS`, `CHAT_HISTORY_MAX_MB` and their normalizers, which
   `normalizeUi`, the pass, and the Storage page's leaves in `src/ts/setting/storageSettingsData.ts` share.
 
@@ -71,6 +78,14 @@
   another goes through `examine(characterId, chatId, "timed")`. Only `captured` counts as a capture.
 - On or off, the run then calls `markOrphans()`, `cleanup()` with the normalized `chatHistoryDays` and
   `chatHistoryMaxMb`, and `incrementalVacuum()`, which stops when the run would.
+- The resource store calls `beforeChatLoss(characterId, chatId)` inside its write transaction before the first write of
+  a `replace` op, of a `remove` op naming two or more ids, of a permanent delete (`changeChatTrash("delete")`, which the
+  trash purge calls too), and of each chat of a character's delete (`applyChanges` and `delete`). A one-id `remove`, the
+  other by-id and `meta` ops, the structured memory routes and `replaceAll` do not call it; the pass covers them.
+- With the store available and `chatHistoryEnabled` on, the hook calls `examine(characterId, chatId, "beforeLoss")`: the
+  capture is the chat as last committed, without the batch's earlier ops, and stays when the batch rolls back. A second
+  call for the chat in one batch answers `upToDate`. An examine that throws or answers `failed` adds one to `errors()`,
+  and only the first is logged; `unavailable` counts nothing.
 
 ## State
 
@@ -86,8 +101,8 @@
   export): `chatHistoryEnabled` (default on), `chatHistoryMinutes` (10 to 1440, default 60), `chatHistoryDays` (1 to
   3650, default 30), and `chatHistoryMaxMb` (0 for no cap, or 64 to 1048576; default 2048).
 - Process memory: `writeCount()`, from 0 at each open, advanced by each commit that adds or removes a capture or page;
-  the pass's timer, its running run, and the failure kinds it has logged. A shortage is logged again only after a check
-  that found space.
+  the pass's timer, its running run, and the failure kinds it has logged; the loss capture's error count and whether it
+  logged one. A shortage is logged again only after a check that found space.
 
 ## Coupling
 
@@ -123,6 +138,10 @@
 - A run stops before its next chat, and makes no orphan mark or cleanup, once the pass closes, maintenance is active, or
   `store.epoch()` differs from the run's start: a whole maintenance window can begin and end during one await.
 - A settings read that fails runs nothing: the defaults could delete captures a longer retention keeps.
+- A history store failure never fails or alters the write a capture before a loss precedes: it is caught, counted and
+  logged once per server run. The `chatHistoryEnabled` read is on the resource store's connection inside that write and
+  is not caught: SQLite can roll the transaction back on a read error, and a caught error would let the write's later
+  statements commit on their own.
 
 ## Recipes
 
@@ -138,6 +157,8 @@
 - The pass: `pnpm --silent test:agent server/src/tests/chatHistoryPass.test.ts`, with fake timers, an injected disk
   check and yield, and a held yield for maintenance, epoch and drain cases; its last two tests run the whole server
   context through `createResourceTestClient` (`chatHistoryPass` options).
+- Captures before a loss: `pnpm --silent test:agent server/src/tests/chatHistoryLoss.test.ts`, on a real resource store
+  and history file.
 - The settings: their normalizers in `server/src/tests/normalizeSections.test.ts`, the cap field's commit in
   `src/ts/storage/tests/settingWrappers.test.ts`, and the upstream export's omission in
   `server/src/tests/upstreamExport.test.ts`.
@@ -150,7 +171,8 @@
 
 - A capture holds memory pages, events and threads, trashed pages included, which a chat export leaves out; runs,
   chapters, staged rebuild rows and `memory_state` are not captured.
-- Reading a chat for a capture takes one synchronous turn that grows with the chat's size.
+- Reading a chat for a capture takes one synchronous turn that grows with the chat's size. Before a loss that turn is
+  inside the resource store's write transaction, once per chat of a character's delete.
 - The size cap is a target, not a bound: protected captures are outside it, capture rows are not counted, and the file
   shrinks only as the incremental vacuum proceeds.
 - A chat created again under the id of a deleted one continues the old lineage. The names a lineage shows are those of
