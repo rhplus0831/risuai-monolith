@@ -269,3 +269,16 @@ Not planned (the plan's Outside this plan list). Plan: `git show 6115f4600:docs/
 - Keep memos from plugins.
 - Show a memo count on the chat list or the button that opens the panel.
 - Keep an unsaved card across a reload.
+
+## Chat History
+
+Not planned (the plan's Outside this plan list). Plan: `git show d94043203:docs/plan/chat-history.md`.
+
+- Thinned retention: every capture for two days, one a day for a month, one a week after.
+- Show what differs between a capture and the chat as it is now.
+- A history entry in the trash view, a phone layout of its own, and history for plugins.
+- Carry the history in a version-2 backup archive.
+- Capture memory runs, with a server route that creates the new chat with them and with event revisions.
+- Merge an imported history file into an existing history instead of replacing it.
+- Read one large chat for a capture over several turns (see the capture turn in [found issues](found-issues.md)).
+- A chat history line in the storage usage report.
