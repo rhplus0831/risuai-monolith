@@ -1,0 +1,401 @@
+import type { Context, Hono, MiddlewareHandler } from "hono";
+import {
+    CHAT_HISTORY_CAPTURES_PATH,
+    CHAT_HISTORY_CHATS_PATH,
+    CHAT_HISTORY_DELETE_PATH,
+    CHAT_HISTORY_PATH,
+    CHAT_HISTORY_PIN_PATH,
+    CHAT_HISTORY_READ_PATH,
+    CHAT_HISTORY_RUN_PATH,
+    CHAT_HISTORY_STATUS_PATH,
+    MAX_CHAT_HISTORY_CAPTURE_ID_LENGTH,
+    MAX_CHAT_HISTORY_DELETE_IDS,
+    MAX_CHAT_HISTORY_LIST_LIMIT,
+} from "../../../shared/chatHistory.ts";
+import type {
+    ChatHistoryCapturePage,
+    ChatHistoryDeleteAnswer,
+    ChatHistoryDeleteScope,
+    ChatHistoryErrorAnswer,
+    ChatHistoryErrorCode,
+    ChatHistoryLineagePage,
+    ChatHistoryPinAnswer,
+    ChatHistoryRanAnswer,
+    ChatHistoryReadAnswer,
+    ChatHistoryStatusAnswer,
+} from "../../../shared/chatHistory.ts";
+import { isValidResourceId } from "../../../shared/resources.ts";
+import { isPlainObject } from "../../../shared/valueKinds.ts";
+import type { ChatHistoryPass } from "../data/chatHistoryPass.ts";
+import type { ChatHistoryFailed, ChatHistoryStore, ChatHistoryUnavailable } from "../data/chatHistoryStore.ts";
+import { readJsonBody } from "../http/body.ts";
+import type { AppEnv } from "../types.ts";
+import type { AuthStore } from "./auth.ts";
+import { limitedBody } from "./limitedBody.ts";
+
+export { CHAT_HISTORY_PATH };
+
+/** The POST routes' body cap (their own, after the auth; the app's 100 MiB limit skips these paths). */
+export const CHAT_HISTORY_BODY_BYTES = 64 * 1024;
+
+/** The routes that read a body under `CHAT_HISTORY_BODY_BYTES`, for the app's body-limit middleware. */
+export const CHAT_HISTORY_POST_PATHS: readonly string[] = [
+    CHAT_HISTORY_READ_PATH,
+    CHAT_HISTORY_PIN_PATH,
+    CHAT_HISTORY_DELETE_PATH,
+    CHAT_HISTORY_RUN_PATH,
+];
+
+/** A list cursor or page size: a positive decimal integer. */
+const POSITIVE_INTEGER = /^[1-9][0-9]{0,15}$/;
+
+type Refused = { refused: Response };
+
+/** Whether `body` has exactly the keys `keys`. */
+function hasExactKeys(body: Record<string, unknown>, keys: readonly string[]): boolean {
+    const own = Object.keys(body);
+    return own.length === keys.length && keys.every((key) => Object.hasOwn(body, key));
+}
+
+/** A capture id a request may name: a non-empty string of at most `MAX_CHAT_HISTORY_CAPTURE_ID_LENGTH`. */
+function isCaptureId(id: unknown): id is string {
+    return typeof id === "string" && id.length >= 1 && id.length <= MAX_CHAT_HISTORY_CAPTURE_ID_LENGTH;
+}
+
+/** A delete body: exactly one `ChatHistoryDeleteScope`, or null. */
+function parseDeleteScope(body: Record<string, unknown>): ChatHistoryDeleteScope | null {
+    switch (body.scope) {
+        case "captures": {
+            const ids = body.ids;
+            return hasExactKeys(body, ["scope", "ids"]) &&
+                Array.isArray(ids) &&
+                ids.length >= 1 &&
+                ids.length <= MAX_CHAT_HISTORY_DELETE_IDS &&
+                ids.every(isCaptureId)
+                ? { scope: "captures", ids }
+                : null;
+        }
+        case "lineage":
+            return hasExactKeys(body, ["scope", "characterId", "chatId"]) &&
+                isValidResourceId(body.characterId) &&
+                isValidResourceId(body.chatId)
+                ? { scope: "lineage", characterId: body.characterId, chatId: body.chatId }
+                : null;
+        case "notConnected":
+        case "all":
+            return hasExactKeys(body, ["scope"]) ? { scope: body.scope } : null;
+        default:
+            return null;
+    }
+}
+
+/**
+ * The chat history (`server/src/data/chatHistoryStore.ts`) for the Storage page: JWT, the shared
+ * limiter. The history is not part of the resource store's epoch, so no route carries or checks the
+ * epoch header, and none is behind the maintenance gate: each answers during a whole-store restore.
+ * The app's admission middleware refuses these routes during shutdown (the history file closes at
+ * dispose) and makes every answer `no-store`, the limiter's 429 and the body limit's 413 included.
+ * Every refusal is a `ChatHistoryErrorAnswer` whose `error` is a stable `ChatHistoryErrorCode`.
+ *
+ * - `GET /status`: `ChatHistoryStatusAnswer`, the store's status and `chatHistoryEnabled`. An
+ *   unavailable store is a 200 that says so with its reason; a failed status read is 500 `failed`,
+ *   a failed setting read 500 `settingsReadFailed`.
+ * - `GET /chats?cursor&limit&characterId&notConnected=1`: `ChatHistoryLineagePage`, lineages in
+ *   creation order with their state, optionally of one character and only those not connected.
+ * - `GET /captures?characterId&chatId&cursor&limit`: `ChatHistoryCapturePage`, one lineage's
+ *   captures newest first; 404 `missing` when the store has no lineage of that chat.
+ * - `POST /read` `{ id }`: `ChatHistoryReadAnswer`; 404 `missing`, 422 `corrupt`.
+ * - `POST /pin` `{ id, pinned }`: `ChatHistoryPinAnswer`; 404 `missing`, 409 `pinLimit`.
+ * - `POST /delete` with a `ChatHistoryDeleteScope`: `ChatHistoryDeleteAnswer`; pinned captures go
+ *   too. Ids the store does not have delete nothing.
+ * - `POST /run` with an empty or `{}` body: a pass now, answered when it ends with
+ *   `ChatHistoryRanAnswer`; 409 `running` or `maintenance`, 503 `closed` (with `Retry-After: 5`) or
+ *   `unavailable`.
+ *
+ * Query parameters: an empty value is absent; an unknown or repeated one, an invalid `characterId` or
+ * `chatId` (`isValidResourceId`), or a `notConnected` other than `1` is 400 `invalidQuery`. A cursor or
+ * page size that is not a positive integer is 400 `invalidCursor` or `invalidLimit`; a page size over
+ * `MAX_CHAT_HISTORY_LIST_LIMIT` is clamped to it, and an absent one is `CHAT_HISTORY_LIST_LIMIT`.
+ *
+ * Bodies: at most `CHAT_HISTORY_BODY_BYTES`, read after the auth (413 past it). A body that does not
+ * parse is 400 `invalidJson`; a non-object, an unknown or missing key, a value of the wrong kind, an
+ * invalid resource id, or capture ids that are empty, over `MAX_CHAT_HISTORY_DELETE_IDS`, or not
+ * strings of 1 to `MAX_CHAT_HISTORY_CAPTURE_ID_LENGTH` characters is 400 `invalidRequest`. A body
+ * whose content type is not JSON reads as `{}`.
+ *
+ * On any route but `/status`, an unavailable store is 503 `unavailable` with its reason and a store
+ * failure is 500 `failed` with its error. The routes only call the store and the pass: what a delete,
+ * a pin, a lineage's state, or a read-back envelope is, is theirs.
+ */
+export function registerChatHistoryRoutes(
+    app: Hono<AppEnv>,
+    {
+        history,
+        pass,
+        auth,
+        limiter,
+        enabled,
+    }: {
+        history: ChatHistoryStore;
+        pass: Pick<ChatHistoryPass, "run">;
+        auth: AuthStore;
+        limiter: MiddlewareHandler<AppEnv>;
+        /** The `ui` record's `chatHistoryEnabled`; it may throw, which `/status` answers as a 500. */
+        enabled: () => boolean;
+    },
+) {
+    const authenticated: MiddlewareHandler<AppEnv> = async (c, next) => {
+        const denied = await auth.checkAuth(c);
+        if (denied) {
+            return denied;
+        }
+        await next();
+    };
+    // A failed body read under the cap answers the same code as a body that does not parse.
+    const limitBody = limitedBody(CHAT_HISTORY_BODY_BYTES, "invalidJson" satisfies ChatHistoryErrorCode);
+
+    const refuse = (
+        c: Context<AppEnv>,
+        status: 400 | 404 | 409 | 422 | 500 | 503,
+        error: ChatHistoryErrorCode,
+        reason?: string,
+    ) => c.json((reason === undefined ? { error } : { error, reason }) satisfies ChatHistoryErrorAnswer, status);
+    const unavailable = (c: Context<AppEnv>) =>
+        refuse(c, 503, "unavailable", history.unavailableReason() ?? "The chat history is unavailable");
+    const storeRefusal = (c: Context<AppEnv>, result: ChatHistoryUnavailable | ChatHistoryFailed) =>
+        result.outcome === "unavailable" ? unavailable(c) : refuse(c, 500, "failed", result.error);
+
+    /** The query's parameters named in `allowed`, an empty value as absent, or the 400 for any other. */
+    const readQuery = (
+        c: Context<AppEnv>,
+        allowed: readonly string[],
+    ): Refused | { refused: null; values: Map<string, string> } => {
+        const values = new Map<string, string>();
+        const seen = new Set<string>();
+        for (const [name, value] of new URL(c.req.url).searchParams) {
+            if (!allowed.includes(name) || seen.has(name)) {
+                return { refused: refuse(c, 400, "invalidQuery") };
+            }
+            seen.add(name);
+            if (value !== "") {
+                values.set(name, value);
+            }
+        }
+        return { refused: null, values };
+    };
+
+    /** A list's page parameters, or the 400 for a malformed one. */
+    const readPage = (
+        c: Context<AppEnv>,
+        values: Map<string, string>,
+    ): Refused | { refused: null; cursor: number | undefined; limit: number | undefined } => {
+        const cursor = values.get("cursor");
+        if (cursor !== undefined && (!POSITIVE_INTEGER.test(cursor) || !Number.isSafeInteger(Number(cursor)))) {
+            return { refused: refuse(c, 400, "invalidCursor") };
+        }
+        const limit = values.get("limit");
+        if (limit !== undefined && (!POSITIVE_INTEGER.test(limit) || !Number.isSafeInteger(Number(limit)))) {
+            return { refused: refuse(c, 400, "invalidLimit") };
+        }
+        return {
+            refused: null,
+            cursor: cursor === undefined ? undefined : Number(cursor),
+            limit: limit === undefined ? undefined : Math.min(Number(limit), MAX_CHAT_HISTORY_LIST_LIMIT),
+        };
+    };
+
+    /** The body as a plain object, or the 400 for anything else. */
+    const readBody = async (
+        c: Context<AppEnv>,
+    ): Promise<Refused | { refused: null; body: Record<string, unknown> }> => {
+        const parsed = await readJsonBody(c);
+        if (!parsed.ok) {
+            return { refused: refuse(c, 400, "invalidJson") };
+        }
+        if (!isPlainObject(parsed.body)) {
+            return { refused: refuse(c, 400, "invalidRequest") };
+        }
+        return { refused: null, body: parsed.body };
+    };
+
+    app.get(CHAT_HISTORY_STATUS_PATH, limiter, authenticated, (c) => {
+        const query = readQuery(c, []);
+        if (query.refused) {
+            return query.refused;
+        }
+        let on: boolean;
+        try {
+            on = enabled();
+        } catch (error) {
+            return refuse(c, 500, "settingsReadFailed", error instanceof Error ? error.message : String(error));
+        }
+        const status = history.status();
+        switch (status.outcome) {
+            case "ok":
+                return c.json({
+                    available: true,
+                    enabled: on,
+                    captures: status.captures,
+                    lineages: status.lineages,
+                    countedBytes: status.countedBytes,
+                    fileBytes: status.fileBytes,
+                    lastPass: status.lastPass,
+                    overCap: status.overCap,
+                } satisfies ChatHistoryStatusAnswer);
+            case "unavailable":
+                return c.json({
+                    available: false,
+                    enabled: on,
+                    reason: status.reason,
+                } satisfies ChatHistoryStatusAnswer);
+            case "failed":
+                return refuse(c, 500, "failed", status.error);
+        }
+    });
+
+    app.get(CHAT_HISTORY_CHATS_PATH, limiter, authenticated, (c) => {
+        const query = readQuery(c, ["cursor", "limit", "characterId", "notConnected"]);
+        if (query.refused) {
+            return query.refused;
+        }
+        const page = readPage(c, query.values);
+        if (page.refused) {
+            return page.refused;
+        }
+        const characterId = query.values.get("characterId");
+        const notConnected = query.values.get("notConnected");
+        if (
+            (characterId !== undefined && !isValidResourceId(characterId)) ||
+            (notConnected !== undefined && notConnected !== "1")
+        ) {
+            return refuse(c, 400, "invalidQuery");
+        }
+        const result = history.listLineages({
+            cursor: page.cursor,
+            limit: page.limit,
+            characterId,
+            notConnected: notConnected === "1",
+        });
+        if (result.outcome !== "ok") {
+            return storeRefusal(c, result);
+        }
+        return c.json({ lineages: result.lineages, next: result.next } satisfies ChatHistoryLineagePage);
+    });
+
+    app.get(CHAT_HISTORY_CAPTURES_PATH, limiter, authenticated, (c) => {
+        const query = readQuery(c, ["characterId", "chatId", "cursor", "limit"]);
+        if (query.refused) {
+            return query.refused;
+        }
+        const page = readPage(c, query.values);
+        if (page.refused) {
+            return page.refused;
+        }
+        const characterId = query.values.get("characterId");
+        const chatId = query.values.get("chatId");
+        if (!isValidResourceId(characterId) || !isValidResourceId(chatId)) {
+            return refuse(c, 400, "invalidQuery");
+        }
+        const result = history.listCaptures(characterId, chatId, { cursor: page.cursor, limit: page.limit });
+        switch (result.outcome) {
+            case "ok":
+                return c.json({ captures: result.captures, next: result.next } satisfies ChatHistoryCapturePage);
+            case "missing":
+                return refuse(c, 404, "missing");
+            default:
+                return storeRefusal(c, result);
+        }
+    });
+
+    app.post(CHAT_HISTORY_READ_PATH, limiter, authenticated, limitBody, async (c) => {
+        const read = await readBody(c);
+        if (read.refused) {
+            return read.refused;
+        }
+        const { body } = read;
+        if (!hasExactKeys(body, ["id"]) || !isCaptureId(body.id)) {
+            return refuse(c, 400, "invalidRequest");
+        }
+        const result = history.read(body.id);
+        switch (result.outcome) {
+            case "ok":
+                return c.json({
+                    capture: result.capture,
+                    envelope: result.envelope,
+                    memoryRows: result.memoryRows,
+                } satisfies ChatHistoryReadAnswer);
+            case "missing":
+                return refuse(c, 404, "missing");
+            case "corrupt":
+                return refuse(c, 422, "corrupt");
+            default:
+                return storeRefusal(c, result);
+        }
+    });
+
+    app.post(CHAT_HISTORY_PIN_PATH, limiter, authenticated, limitBody, async (c) => {
+        const read = await readBody(c);
+        if (read.refused) {
+            return read.refused;
+        }
+        const { body } = read;
+        if (!hasExactKeys(body, ["id", "pinned"]) || !isCaptureId(body.id) || typeof body.pinned !== "boolean") {
+            return refuse(c, 400, "invalidRequest");
+        }
+        const result = history.pin(body.id, body.pinned);
+        switch (result.outcome) {
+            case "ok":
+                return c.json({ capture: result.capture } satisfies ChatHistoryPinAnswer);
+            case "missing":
+                return refuse(c, 404, "missing");
+            case "pinLimit":
+                return refuse(c, 409, "pinLimit");
+            default:
+                return storeRefusal(c, result);
+        }
+    });
+
+    app.post(CHAT_HISTORY_DELETE_PATH, limiter, authenticated, limitBody, async (c) => {
+        const read = await readBody(c);
+        if (read.refused) {
+            return read.refused;
+        }
+        const scope = parseDeleteScope(read.body);
+        if (!scope) {
+            return refuse(c, 400, "invalidRequest");
+        }
+        const result = history.delete(scope);
+        if (result.outcome !== "ok") {
+            return storeRefusal(c, result);
+        }
+        return c.json({
+            captures: result.captures,
+            lineages: result.lineages,
+            pagesRemoved: result.pagesRemoved,
+            bytesFreed: result.bytesFreed,
+        } satisfies ChatHistoryDeleteAnswer);
+    });
+
+    app.post(CHAT_HISTORY_RUN_PATH, limiter, authenticated, limitBody, async (c) => {
+        const read = await readBody(c);
+        if (read.refused) {
+            return read.refused;
+        }
+        if (Object.keys(read.body).length > 0) {
+            return refuse(c, 400, "invalidRequest");
+        }
+        const answer = await pass.run();
+        switch (answer.outcome) {
+            case "ran":
+                return c.json({ outcome: "ran", result: answer.result } satisfies ChatHistoryRanAnswer);
+            case "running":
+            case "maintenance":
+                return refuse(c, 409, answer.outcome);
+            case "closed":
+                c.header("Retry-After", "5");
+                return refuse(c, 503, "closed");
+            case "unavailable":
+                return unavailable(c);
+        }
+    });
+}

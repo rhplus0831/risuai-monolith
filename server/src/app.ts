@@ -73,6 +73,7 @@ import { registerAssetLifecycleRoutes } from "./routes/assetLifecycle.ts";
 import { createAuthStore, CRYPTO_PATH, LOGIN_PATH, SET_PASSWORD_PATH } from "./routes/auth.ts";
 import { CHAT_CHECKPOINTS_PATH, registerChatCheckpointRoutes } from "./routes/chatCheckpoints.ts";
 import { CHAT_TRASH_PATH, registerChatTrashRoutes } from "./routes/chatTrash.ts";
+import { CHAT_HISTORY_PATH, CHAT_HISTORY_POST_PATHS, registerChatHistoryRoutes } from "./routes/chatHistory.ts";
 import { BACKUP_IMPORT_PATH, DEFAULT_MAX_IMPORT_BYTES, registerBackupRoutes } from "./routes/backups.ts";
 import { createUpstreamImportStaging, registerUpstreamImportRoutes } from "./routes/backupsUpstream.ts";
 import { createUpstreamExportStaging, registerUpstreamExportRoutes } from "./routes/backupsUpstreamExport.ts";
@@ -147,25 +148,26 @@ import type { AppEnv } from "./types.ts";
  * admission/tracking, then body limits. Resource, checkpoint, chat-trash, memory-task, structured-memory,
  * auth state-write, push state-write, remote-command, and lifecycle handlers are tracked through their
  * responses before the store closes. Backups/imports manage their own operation admission. Shutdown refuses those
- * families plus history, diagnostics, and token routes with 503, Retry-After: 5, and no-store; all
- * responses then close their connections. History, diagnostics, push, memory-task, structured-memory,
- * checkpoint, chat-trash, remote-command, token, and lifecycle responses are no-store even on
- * limiter/body-limit failures.
+ * families plus request-history, chat-history, diagnostics, and token routes with 503, Retry-After: 5, and
+ * no-store; all responses then close their connections. Request-history, chat-history, diagnostics, push,
+ * memory-task, structured-memory, checkpoint, chat-trash, remote-command, token, and lifecycle responses are
+ * no-store even on limiter/body-limit failures. The chat-history routes are behind neither the maintenance
+ * gate nor the epoch check: the history is not part of the store's epoch.
  *
  * Four independent client-IP limiter buckets use server/src/http/clientIp.ts and
  * server/src/http/rateLimit.ts: authenticated, storage, and auth each allow 2000/minute by default;
  * login and initial password setup share 10/30 seconds. Proxy routes (including the unauthenticated
- * hub proxy), push, history, diagnostics, and resource/job services use the authenticated bucket;
+ * hub proxy), push, both histories, diagnostics, and resource/job services use the authenticated bucket;
  * server/src/routes/storage.ts and server/src/routes/assetLifecycle.ts share storage's bucket.
  * server/src/routes/auth.ts uses the auth bucket for test_auth and crypto.
  *
  * The default body limit is 100 MiB, checked before route handlers. Backup, module, and CharX imports
  * instead stream under maxImportBytes. Route-local caps replace the app cap for Realm POSTs,
  * diagnostic reports, history shares, translation, message search, memory tasks, structured memory,
- * checkpoints, chat trash, tokens, remote-command POSTs (1 MiB), missing-asset checks, resource
- * reads/boot, login/crypto/setup, transforms, and subscription PUT/DELETE. Their modules own the caps
- * and authentication order; storage batch bodies use the app cap. History and diagnostics routes
- * require JWT; shares cap at 4 KiB and reports at 1 MiB,
+ * checkpoints, chat trash, chat-history read/pin/delete/run (64 KiB), tokens, remote-command POSTs
+ * (1 MiB), missing-asset checks, resource reads/boot, login/crypto/setup, transforms, and subscription
+ * PUT/DELETE. Their modules own the caps and authentication order; storage batch bodies use the app
+ * cap. History and diagnostics routes require JWT; shares cap at 4 KiB and reports at 1 MiB,
  * both after auth in server/src/routes/requestHistory.ts and server/src/routes/diagnostics.ts.
  * server/src/http/staticCache.ts handles validators and encoded siblings before static
  * serving; /, /index.html, and shared/routes.ts client paths get the flagged index first. Index and
@@ -389,18 +391,17 @@ export function createServerContext(options: {
         file: path.join(savePath, "data", "chat-history.sqlite"),
         databaseFile: path.join(savePath, "data", "resources.sqlite"),
     });
-    // The setting is read on the resource store's connection, inside the write it precedes, so its
-    // failure fails that write; a missing `ui` kind means every setting is its default.
-    chatLossCapture = createChatLossCapture({
-        history: chatHistory,
-        enabled: () => {
-            const uiKind = resourceKinds.get(RESOURCE_KIND.ui);
-            const ui = uiKind
-                ? (resources.get(uiKind, SINGLETON_RESOURCE_ID)?.data as Record<string, unknown> | undefined)
-                : undefined;
-            return ui?.chatHistoryEnabled !== false;
-        },
-    });
+    // The `ui` record's `chatHistoryEnabled`, read on the resource store's connection; a missing `ui`
+    // kind means every setting is its default. It throws when the read fails.
+    const chatHistoryEnabled = () => {
+        const uiKind = resourceKinds.get(RESOURCE_KIND.ui);
+        const ui = uiKind
+            ? (resources.get(uiKind, SINGLETON_RESOURCE_ID)?.data as Record<string, unknown> | undefined)
+            : undefined;
+        return ui?.chatHistoryEnabled !== false;
+    };
+    // The setting is read inside the write it precedes, so its failure fails that write.
+    chatLossCapture = createChatLossCapture({ history: chatHistory, enabled: chatHistoryEnabled });
     const eventSockets = createEventSockets({
         feed: changeFeed,
         epoch: () => resources.epoch(),
@@ -834,11 +835,14 @@ export function createServerContext(options: {
             fileImportRoute === REALM_IMPORT_PATH ||
             fileImportRoute === REALM_COMMIT_PATH ||
             fileImportRoute === REALM_CANCEL_PATH;
-        // The request history and the diagnostics: refused during shutdown (the history's store closes at
-        // dispose), and every answer is `no-store`, the limiter's 429 and the body limit's 413 included.
+        // The request history, the chat history, and the diagnostics: refused during shutdown (both
+        // histories' files close at dispose), and every answer is `no-store`, the limiter's 429 and the
+        // body limit's 413 included.
         const history =
             c.req.path === REQUEST_HISTORY_PATH ||
             c.req.path.startsWith(`${REQUEST_HISTORY_PATH}/`) ||
+            c.req.path === CHAT_HISTORY_PATH ||
+            c.req.path.startsWith(`${CHAT_HISTORY_PATH}/`) ||
             c.req.path.replace(/\/+$/, "") === DIAGNOSTICS_PATH ||
             c.req.path.startsWith(`${DIAGNOSTICS_PATH}/`);
         const assetLifecycleRoute =
@@ -855,8 +859,8 @@ export function createServerContext(options: {
             ((c.req.method === "PUT" || c.req.method === "DELETE") && fileImportRoute === PUSH_SUBSCRIPTION_PATH);
         // During shutdown every answer closes its connection (`Connection: close`), and a request of the
         // families above or a token route is refused with 503 `Retry-After: 5`, `no-store`. Every answer
-        // of the history, diagnostics, memory task, structured memory, token, and checkpoint routes is
-        // `no-store`, a 429 or 413 included.
+        // of the request history, chat history, diagnostics, memory task, structured memory, token, and
+        // checkpoint routes is `no-store`, a 429 or 413 included.
         if (shuttingDown) {
             c.header("Connection", "close");
         }
@@ -900,9 +904,10 @@ export function createServerContext(options: {
     // request history share's, the Realm import's routes (prepare, commit, cancel), the boot read's, the
     // resource read's, the login, crypto, and set-password routes', the message search's, the memory
     // task start's, the structured memory POSTs', the checkpoint POSTs' and policy PUT's, the token
-    // routes', and the missing asset check's bodies are capped by those routes (8 MiB, 16 KiB, 16 KiB,
-    // 1 MiB, 4 KiB, 4 KiB, 2 MiB, 32 MiB, 16 KiB, 4 KiB, 4 KiB, 64 KiB (256 KiB for revisions and health)
-    // and a restore's 32 MiB, 16 KiB, 2 MiB, 64 KiB).
+    // routes', the missing asset check's, and the chat history's read, pin, delete, and run bodies are
+    // capped by those routes (8 MiB, 16 KiB, 16 KiB, 1 MiB, 4 KiB, 4 KiB, 2 MiB, 32 MiB, 16 KiB, 4 KiB,
+    // 4 KiB, 64 KiB (256 KiB for revisions and health) and a restore's 32 MiB, 16 KiB, 2 MiB, 64 KiB,
+    // 64 KiB). Only those four chat history paths: the rest of its prefix keeps the app cap.
     // Every remote-command POST also caps its own body at 1 MiB after authentication.
     app.use((c, next) => {
         const route = c.req.path.replace(/\/+$/, "");
@@ -924,6 +929,7 @@ export function createServerContext(options: {
                     route.startsWith(`${STRUCTURED_MEMORY_PATH}/`) ||
                     route.startsWith(`${CHAT_CHECKPOINTS_PATH}/`) ||
                     route.startsWith(`${CHAT_TRASH_PATH}/`) ||
+                    CHAT_HISTORY_POST_PATHS.includes(route) ||
                     route === TOKEN_COUNT_PATH ||
                     route === TOKEN_ENCODE_PATH ||
                     route === ASSET_MISSING_PATH ||
@@ -1161,6 +1167,14 @@ export function createServerContext(options: {
         limiter: authenticatedRouteLimiter.middleware,
         maintenance: snapshots.gate,
         chatHeld,
+    });
+    // Not behind the maintenance gate and without the epoch: the history is not part of the store's epoch.
+    registerChatHistoryRoutes(app, {
+        history: chatHistory,
+        pass: chatHistoryPass,
+        auth,
+        limiter: authenticatedRouteLimiter.middleware,
+        enabled: chatHistoryEnabled,
     });
     registerLlmSecretRoutes(app, {
         store: resources,

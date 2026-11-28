@@ -102,3 +102,110 @@ export const CHAT_HISTORY_LIST_LIMIT = 50;
 export const MAX_CHAT_HISTORY_LIST_LIMIT = 200;
 /** At most this many captures are pinned at once; pinning another is refused. */
 export const MAX_PINNED_CHAT_HISTORY_CAPTURES = 200;
+
+/** The chat history routes' prefix (`server/src/routes/chatHistory.ts`). */
+export const CHAT_HISTORY_PATH = "/api/chat-history";
+export const CHAT_HISTORY_STATUS_PATH = `${CHAT_HISTORY_PATH}/status`;
+export const CHAT_HISTORY_CHATS_PATH = `${CHAT_HISTORY_PATH}/chats`;
+export const CHAT_HISTORY_CAPTURES_PATH = `${CHAT_HISTORY_PATH}/captures`;
+export const CHAT_HISTORY_READ_PATH = `${CHAT_HISTORY_PATH}/read`;
+export const CHAT_HISTORY_PIN_PATH = `${CHAT_HISTORY_PATH}/pin`;
+export const CHAT_HISTORY_DELETE_PATH = `${CHAT_HISTORY_PATH}/delete`;
+export const CHAT_HISTORY_RUN_PATH = `${CHAT_HISTORY_PATH}/run`;
+
+/** The most capture ids one `captures` delete names. */
+export const MAX_CHAT_HISTORY_DELETE_IDS = 1000;
+/** The longest capture id a request may name; the store's own ids are UUIDs. */
+export const MAX_CHAT_HISTORY_CAPTURE_ID_LENGTH = 128;
+
+/**
+ * `GET /api/chat-history/status`: the history's state and the `chatHistoryEnabled` setting. An
+ * unavailable store is this answer too, with the reason, so a panel can show it.
+ */
+export type ChatHistoryStatusAnswer =
+    | {
+          available: true;
+          enabled: boolean;
+          captures: number;
+          lineages: number;
+          /** The sum of the stored pages' UTF-8 lengths. */
+          countedBytes: number;
+          /** The history file's size with its WAL. */
+          fileBytes: number;
+          lastPass: ChatHistoryPassResult | null;
+          /** The last cleanup left the counted bytes over the cap with only protected captures. */
+          overCap: boolean;
+      }
+    | { available: false; enabled: boolean; reason: string };
+
+/**
+ * `GET /api/chat-history/chats?cursor&limit&characterId&notConnected=1`: lineages in creation order.
+ * `next` is the cursor of the following page, or null after the last one.
+ */
+export type ChatHistoryLineagePage = { lineages: ChatHistoryLineageSummary[]; next: number | null };
+
+/** `GET /api/chat-history/captures?characterId&chatId&cursor&limit`: one lineage's captures, newest first. */
+export type ChatHistoryCapturePage = { captures: ChatHistoryCaptureSummary[]; next: number | null };
+
+/** `POST /api/chat-history/read`: one capture by id. */
+export type ChatHistoryReadRequest = { id: string };
+
+/**
+ * `POST /api/chat-history/read`: the capture as a chat file. `memoryRows`: the chat held a memory row
+ * of any kind, so a chat written from it drops its messages' memory receipts.
+ */
+export type ChatHistoryReadAnswer = {
+    capture: ChatHistoryCaptureSummary;
+    envelope: ChatHistoryEnvelope;
+    memoryRows: boolean;
+};
+
+/** `POST /api/chat-history/pin`: sets (`true`) or clears a capture's pin. */
+export type ChatHistoryPinRequest = { id: string; pinned: boolean };
+export type ChatHistoryPinAnswer = { capture: ChatHistoryCaptureSummary };
+
+/** `POST /api/chat-history/delete`'s body is a `ChatHistoryDeleteScope`; pinned captures go too. */
+export type ChatHistoryDeleteRequest = ChatHistoryDeleteScope;
+
+/** What a delete removed: captures, lineages, and the pages only those captures named, with their bytes. */
+export type ChatHistoryDeleteAnswer = { captures: number; lineages: number; pagesRemoved: number; bytesFreed: number };
+
+/** `POST /api/chat-history/run` (an empty or `{}` body): a pass now, answered when it ends. */
+export type ChatHistoryRanAnswer = { outcome: "ran"; result: ChatHistoryPassResult };
+
+/**
+ * The stable codes of a refused chat history request, in `ChatHistoryErrorAnswer.error`:
+ * - `invalidJson` 400: the body is not a JSON object or array.
+ * - `invalidRequest` 400: an unknown key, a value of the wrong kind, or an invalid id in the body.
+ * - `invalidQuery` 400: an unknown or repeated query parameter, or an invalid id or flag in it.
+ * - `invalidCursor`, `invalidLimit` 400: not a positive integer.
+ * - `missing` 404: no such capture, or no lineage of that chat.
+ * - `corrupt` 422: a page the capture names is missing or does not match its hash.
+ * - `pinLimit` 409: `MAX_PINNED_CHAT_HISTORY_CAPTURES` captures are pinned already.
+ * - `running` 409, `maintenance` 409: a pass is running, or a whole-store maintenance is active.
+ * - `closed` 503: the server is shutting down.
+ * - `unavailable` 503: the history file could not be used, with the store's `reason`.
+ * - `failed` 500: the store failed, with its error as `reason`.
+ * - `settingsReadFailed` 500: the `chatHistoryEnabled` setting could not be read.
+ */
+export type ChatHistoryErrorCode =
+    | "invalidJson"
+    | "invalidRequest"
+    | "invalidQuery"
+    | "invalidCursor"
+    | "invalidLimit"
+    | "missing"
+    | "corrupt"
+    | "pinLimit"
+    | "running"
+    | "maintenance"
+    | "closed"
+    | "unavailable"
+    | "failed"
+    | "settingsReadFailed";
+
+/**
+ * A refused chat history request. A body over the routes' cap answers 413 with the shared body
+ * limiter's `{ error: "Request body too large" }` instead.
+ */
+export type ChatHistoryErrorAnswer = { error: ChatHistoryErrorCode; reason?: string };

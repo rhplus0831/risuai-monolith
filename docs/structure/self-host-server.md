@@ -74,8 +74,8 @@ precede the API routes:
 2. Other `dist/*` GET/HEAD: `server/src/http/staticCache.ts` `createStaticCache`, then `serveStatic` in `app.ts`.
 3. Route families and their owners:
    - This guide: [proxy](#proxy-routes), [push](#push-routes), [remote commands](#remote-command-routes),
-     [request history and diagnostics](#request-history-and-diagnostics-routes), [auth](#auth-routes), and
-     [storage](#storage-routes).
+     [request history and diagnostics](#request-history-and-diagnostics-routes), [chat history](#chat-history-routes),
+     [auth](#auth-routes), and [storage](#storage-routes).
    - [Server resources](server-resources.md#files), [server backups](server-backups.md#files),
      [server generation](server-generation.md#files), [live-update feed](live-update-feed.md#files), and
      [structured memory](structured-memory/README.md#files).
@@ -122,6 +122,12 @@ header owns target, auth, and response policy. `hubHeaders` and `assetHeaders` s
 `/api/request-history*` and `/api/diagnostics*` use the admission and cap wiring in `server/src/app.ts`. See
 [history routes](diagnostics.md#history-and-checked-failures) and
 [report routes](diagnostics.md#journal-reports-and-support-copies).
+
+### Chat history routes
+
+`/api/chat-history*` (`server/src/routes/chatHistory.ts` `registerChatHistoryRoutes`) shares the request history's
+admission: refused during shutdown and `no-store`, with no epoch check and no maintenance gate. Its four POST paths
+(`CHAT_HISTORY_POST_PATHS`) cap their own bodies. See [chat history](chat-history.md#flows).
 
 ### Auth routes
 

@@ -4,8 +4,10 @@
 
 - Owns the chat history: dated, content-addressed captures of single chats in `save/data/chat-history.sqlite`, a file of
   its own beside the resource store, the store that writes, lists, reads back, pins, and deletes them, the timed pass
-  that captures changed chats and runs the cleanup, and the capture the resource store asks for before a loss.
-- A capture comes back only as a chat file envelope; nothing here writes the resource store.
+  that captures changed chats and runs the cleanup, the capture the resource store asks for before a loss, and the
+  `/api/chat-history` routes over them.
+- A capture comes back only as a chat file envelope; nothing here writes the resource store, and no route creates or
+  replaces a chat from a capture.
 - Neighbors: [server resources](server-resources.md) owns the resource store, the chat tables, and the checkpoint pages
   whose cutting rule captures share. [Structured memory](structured-memory/README.md) owns the record tables a capture
   reads. Whole-store snapshots and archives belong to [server backups](server-backups.md); the history is in neither.
@@ -20,7 +22,11 @@
 - `server/src/data/contentPages.ts`: `cutRowPages`, `contentPageHash`, `MAX_PAGE_ROWS` and `MAX_PAGE_BYTES`, the
   page-cutting rule `checkpointStore.ts` and the history store both call.
 - `shared/chatHistory.ts`: the reasons (`CHAT_HISTORY_REASONS`), lineage states, capture and lineage summaries,
-  `ChatHistoryEnvelope`, `ChatHistoryPassResult`, `ChatHistoryDeleteScope`, and the list and pin limits.
+  `ChatHistoryEnvelope`, `ChatHistoryPassResult`, `ChatHistoryDeleteScope`, the list, pin and delete limits, and the
+  routes' paths (`CHAT_HISTORY_PATH` and one per route), request and answer types, and `ChatHistoryErrorCode`.
+- `server/src/routes/chatHistory.ts`: `registerChatHistoryRoutes`. Its header states each route's answer and status
+  codes, the query and body rules, and why no route checks the epoch or the maintenance gate. `CHAT_HISTORY_POST_PATHS`
+  are the four POST paths whose 64 KiB cap (`CHAT_HISTORY_BODY_BYTES`) replaces the app's body limit.
 - `server/src/data/memoryStore.ts` `MEMORY_RECORD_TABLES`: each memory record kind's live table name, which the history
   store's reader uses on its own connection.
 - `server/src/data/resourceStore.ts` `BUSY_TIMEOUT_MS`: the busy timeout the read connection shares with the main one.
@@ -34,8 +40,9 @@
   `createChatTables`; `chatStore.ts` calls it in `applyGroup`'s `replace` and `remove` cases, `deleteChat` and
   `deleteCharacter`.
 - `server/src/app.ts`: builds the store, the loss capture over it and the `ui` record's `chatHistoryEnabled`, and the
-  pass; starts the pass in `startBackgroundTasks`, and closes the history file after the pass drained and before the
-  resource store in `dispose`.
+  pass; registers the routes with the authenticated limiter and the same setting read; classifies `/api/chat-history`
+  with the request history for shutdown and `no-store`; starts the pass in `startBackgroundTasks`, and closes the
+  history file after the pass drained and before the resource store in `dispose`.
 - `shared/database.ts`: `CHAT_HISTORY_MINUTES`, `CHAT_HISTORY_DAYS`, `CHAT_HISTORY_MAX_MB` and their normalizers, which
   `normalizeUi`, the pass, and the Storage page's leaves in `src/ts/setting/storageSettingsData.ts` share.
 
@@ -86,6 +93,13 @@
   capture is the chat as last committed, without the batch's earlier ops, and stays when the batch rolls back. A second
   call for the chat in one batch answers `upToDate`. An examine that throws or answers `failed` adds one to `errors()`,
   and only the first is logged; `unavailable` counts nothing.
+- The routes (JWT, the authenticated limiter) call the store and the pass and nothing else: `GET status` answers
+  `status()` with the `chatHistoryEnabled` setting, and an unavailable store as a 200 with its reason; `GET chats` is
+  `listLineages` (`characterId`, `notConnected=1`), `GET captures` is `listCaptures`, and `POST read`, `pin` and
+  `delete` are `read`, `pin` and `delete`. A list's `limit` over `MAX_CHAT_HISTORY_LIST_LIMIT` is clamped to it.
+- `POST run` awaits `pass.run()` and answers when the pass ends: 409 for `running` and `maintenance`, 503 for `closed`
+  (with `Retry-After: 5`) and `unavailable`. On every route but `status`, an unavailable store is 503 and a failed one
+  500; a refusal names a `ChatHistoryErrorCode`.
 
 ## State
 
@@ -138,6 +152,9 @@
 - A run stops before its next chat, and makes no orphan mark or cleanup, once the pass closes, maintenance is active, or
   `store.epoch()` differs from the run's start: a whole maintenance window can begin and end during one await.
 - A settings read that fails runs nothing: the defaults could delete captures a longer retention keeps.
+- The routes carry no epoch header and are not behind the maintenance gate, since the history is not part of the store's
+  epoch: they answer during a whole-store restore. The admission middleware refuses them during shutdown (the history
+  file closes at dispose) and makes every answer `no-store`, a 429 or 413 included.
 - A history store failure never fails or alters the write a capture before a loss precedes: it is caught, counted and
   logged once per server run. The `chatHistoryEnabled` read is on the resource store's connection inside that write and
   is not caught: SQLite can roll the transaction back on a read error, and a caught error would let the write's later
@@ -147,6 +164,9 @@
 
 - Capture another chat field or record kind: extend the reader in `examineChat` and the composer in `compose` together,
   keep `contentHash` over everything a restore depends on, and raise `SCHEMA_VERSION` if stored rows change meaning.
+- Add a route: register it in `registerChatHistoryRoutes`, add its path to `shared/chatHistory.ts` and its template to
+  `ROUTE_TEMPLATES` in `shared/diagnostics.ts`; a POST that reads a body under the routes' cap joins
+  `CHAT_HISTORY_POST_PATHS`, and one with a cap of its own needs its own body-limit exemption in `server/src/app.ts`.
 
 ## Tests
 
@@ -159,6 +179,8 @@
   context through `createResourceTestClient` (`chatHistoryPass` options).
 - Captures before a loss: `pnpm --silent test:agent server/src/tests/chatHistoryLoss.test.ts`, on a real resource store
   and history file.
+- The routes: `pnpm --silent test:agent server/src/tests/chatHistoryRoutes.test.ts`, through `createResourceTestClient`
+  with the pass's injected disk check and yield.
 - The settings: their normalizers in `server/src/tests/normalizeSections.test.ts`, the cap field's commit in
   `src/ts/storage/tests/settingWrappers.test.ts`, and the upstream export's omission in
   `server/src/tests/upstreamExport.test.ts`.

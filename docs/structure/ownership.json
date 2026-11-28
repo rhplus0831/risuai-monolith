@@ -723,7 +723,10 @@
     { "match": "src/ts/gui/**", "guide": "ui-theming" },
     { "match": "shared/greetings.ts", "guide": "ui-theming" },
     { "match": "src/etc/bg.jpg", "guide": "ui-theming" },
-    { "match": "{server/src/data/chatHistory{Store,Pass,Loss}.ts,shared/chatHistory.ts}", "guide": "chat-history" },
+    {
+      "match": "{server/src/data/chatHistory{Store,Pass,Loss}.ts,server/src/routes/chatHistory.ts,shared/chatHistory.ts}",
+      "guide": "chat-history"
+    },
     {
       "match": "server/src/data/{chats,kinds,checkpointStore,checkpointService,contentPages}.ts",
       "guide": "server-resources"
