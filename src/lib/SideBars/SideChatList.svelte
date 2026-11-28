@@ -137,10 +137,18 @@
         return restoreChat(ref, revision);
     }
 
+    /**
+     * A delete-forever question followed by the note that earlier copies may remain in the chat history,
+     * whatever its setting says: copies made before it was turned off stay too.
+     */
+    function withHistoryNote(question: string): string {
+        return `${question}\n\n${language.storagePage.chatHistory.copiesMayRemain}`;
+    }
+
     async function permanentlyDeleteChat(chat: ChatListEntry) {
         const ref = { chaId: characterId, chatId: chat.id };
         const revision = chatTrashRevision(ref);
-        if (await alertConfirm(language.chatTrash.confirmDeleteForever(chat.name))) {
+        if (await alertConfirm(withHistoryNote(language.chatTrash.confirmDeleteForever(chat.name)))) {
             await deleteChatForever(ref, revision);
         }
     }
@@ -151,7 +159,11 @@
             const ref = { chaId, chatId: chat.id };
             return { ref, name: chat.name, revision: chatTrashRevision(ref) };
         });
-        if (targets.length === 0 || !(await alertConfirm(language.chatTrash.confirmEmptyTrash(targets.length)))) return;
+        if (
+            targets.length === 0 ||
+            !(await alertConfirm(withHistoryNote(language.chatTrash.confirmEmptyTrash(targets.length))))
+        )
+            return;
 
         const failed: string[] = [];
         for (const { ref, name, revision } of targets) {

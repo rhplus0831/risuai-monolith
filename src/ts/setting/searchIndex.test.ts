@@ -189,6 +189,24 @@ describe("searchSettings", () => {
         expect(hits.filter((entry) => entry.target.menu === 6)).toEqual([]);
     });
 
+    it("finds the chat history panel in Storage's Chat history section in English and Korean", () => {
+        for (const [locale, query] of [
+            ["en", "chat history"],
+            ["ko", "사본"],
+        ] as const) {
+            changeLanguage(locale);
+            expect(hit(query, "storage.chatHistoryPanel")).toMatchObject({
+                kind: "item",
+                available: true,
+                target: { menu: 23, sectionId: "storage.chatHistory" },
+            });
+        }
+        expect(getFullSettingsData().find((item) => item.id === "storage.chatHistoryPanel")).toMatchObject({
+            type: "custom",
+            componentId: "StorageChatHistory",
+        });
+    });
+
     it("resolves dotted section titles in Korean and matches their English titles too", () => {
         changeLanguage("ko");
         for (const query of ["소유자별 사용량", "Usage by owner"]) {

@@ -299,6 +299,66 @@ describe("chat history", () => {
         }
     });
 
+    it("posts an empty run body and waits beyond 30 seconds for its result, preserving an already-running refusal", async () => {
+        const response = deferred<Response>();
+        mocks.fetch.mockReset().mockReturnValueOnce(response.promise);
+        const settled = vi.fn();
+        const pending = client.runChatHistoryPass().then((result) => {
+            settled(result);
+            return result;
+        });
+        await vi.advanceTimersByTimeAsync(30_001);
+        expect(mocks.fetch).toHaveBeenCalledTimes(1);
+        const [path, init] = mocks.fetch.mock.calls[0];
+        expect(path).toBe("/api/chat-history/run");
+        expect(init?.method).toBe("POST");
+        expect(JSON.parse(init!.body as string)).toEqual({});
+        expect(settled).not.toHaveBeenCalled();
+        const result = { at: Date.now(), captured: 7, skipped: 2, shortage: false, hookErrors: 1, error: null };
+        response.resolve(Response.json({ outcome: "ran", result }));
+        expect(await pending).toEqual({ outcome: "ok", value: { outcome: "ran", result } });
+        mocks.fetch.mockResolvedValueOnce(Response.json({ error: "running" }, { status: 409 }));
+        const busy = await client.runChatHistoryPass();
+        expect(busy).toEqual({ outcome: "refused", reason: "running" });
+        if (busy.outcome !== "refused") throw new Error("Expected an already-running refusal");
+        const { language } = await import("src/lang");
+        expect(client.chatHistoryFailureText(busy)).toBe(language.storagePage.chatHistory.dialog.errors.busy);
+    });
+
+    it("sends notConnected=1 only when requested on lineage pages", async () => {
+        mocks.fetch.mockReset().mockImplementation(async () => Response.json({ lineages: [], next: null }));
+        for (const notConnected of [undefined, false, true]) {
+            await client.listChatHistoryLineages({ cursor: 73, limit: 50, notConnected });
+            const [path, init] = mocks.fetch.mock.calls.at(-1)!;
+            const url = new URL(path, "http://test");
+            expect(url.pathname).toBe("/api/chat-history/chats");
+            expect(init?.method ?? "GET").toBe("GET");
+            expect(Object.fromEntries(url.searchParams)).toEqual({
+                cursor: "73",
+                limit: "50",
+                ...(notConnected ? { notConnected: "1" } : {}),
+            });
+        }
+        expect(mocks.fetch).toHaveBeenCalledTimes(3);
+    });
+
+    it("rejects a status answer with the wrong shape", async () => {
+        mocks.fetch.mockReset().mockResolvedValueOnce(
+            Response.json({
+                available: true,
+                enabled: true,
+                captures: "12",
+                lineages: 3,
+                countedBytes: 2048,
+                fileBytes: 8192,
+                lastPass: null,
+                overCap: false,
+            }),
+        );
+        expect(await client.readChatHistoryStatus()).toMatchObject({ outcome: "failed", reason: "answer" });
+        expect(mocks.fetch.mock.calls[0][0]).toBe("/api/chat-history/status");
+    });
+
     it("keeps the corrupt read error for both actions and neither creates a chat nor downloads a file", async () => {
         const before = b.serverText();
         mocks.fetch.mockImplementation(async () => Response.json({ error: "corrupt" }, { status: 422 }));

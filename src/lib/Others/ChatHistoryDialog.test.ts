@@ -19,11 +19,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock("src/ts/checkpoints/chatHistory.svelte", async () => {
     const { writable } = await import("svelte/store");
     mocks.stores.busy = writable(false);
-    return {
-        chatHistoryDialog: writable(null),
+    return (await import("src/ts/checkpoints/tests/chatHistoryMock")).createChatHistoryMock({
         chatHistoryBusy: mocks.stores.busy,
         listChatHistoryCaptures: mocks.list,
-        readChatHistoryCapture: vi.fn(),
         newChatFromCapture: mocks.create,
         saveCaptureFile: mocks.save,
         pinChatHistoryCapture: mocks.pin,
@@ -38,7 +36,7 @@ vi.mock("src/ts/checkpoints/chatHistory.svelte", async () => {
                 mocks.stores.busy!.set(false);
             }
         },
-    } satisfies History;
+    });
 });
 vi.mock("src/ts/alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({ alertConfirm: mocks.confirm, alertError: mocks.error }),

@@ -8,7 +8,8 @@
   `/api/chat-history` routes over them.
 - A capture comes back only as a chat file envelope; nothing on the server writes the resource store, and no route
   creates or replaces a chat from a capture. The client's capture dialog brings one back as a new chat through the chat
-  file import, or saves it as a chat file.
+  file import, or saves it as a chat file. The Storage page's panel shows the history's status and lineages, runs a
+  pass, and deletes captures.
 - Neighbors: [server resources](server-resources.md) owns the resource store, the chat tables, and the checkpoint pages
   whose cutting rule captures share. [Structured memory](structured-memory/README.md) owns the record tables a capture
   reads. Whole-store snapshots and archives belong to [server backups](server-backups.md); the history is in neither.
@@ -46,13 +47,21 @@
   with the request history for shutdown and `no-store`; starts the pass in `startBackgroundTasks`, and closes the
   history file after the pass drained and before the resource store in `dispose`.
 - `src/ts/checkpoints/chatHistory.svelte.ts`: the client. Its header states the request rule (sign-in, one 30 s deadline
-  over the fetch and the body, `no-store`, no epoch header or save admission), how a refusal keeps its
-  `ChatHistoryErrorCode`, and what `newChatFromCapture` and `saveCaptureFile` do. `chatHistoryDialog` holds the open
-  dialog's lineage with its chat and character names; `chatHistoryBusy` is held by one dialog action at a time.
+  over the fetch and the body, `no-store`, no epoch header or save admission), why `runChatHistoryPass` has none, how a
+  refusal keeps its `ChatHistoryErrorCode`, and what `newChatFromCapture` and `saveCaptureFile` do. `chatHistoryDialog`
+  holds the open dialog's lineage with its chat and character names; `chatHistoryBusy` is held by one dialog action at a
+  time.
 - `src/lib/Others/ChatHistoryDialog.svelte`: the capture dialog, mounted from `src/App.svelte` and opened from the chat
   row options (`SideChatList.svelte`, the `chatOptions` dialog in `AlertComp.svelte`). Its header states the list,
   paging, and action rules. `src/ts/gui/dialogLayers.ts` names it `historyDialog`, and `src/ts/hotkey.ts` closes it on
   Escape unless `chatHistoryBusy` holds.
+- `src/lib/Setting/Pages/Storage/StorageChatHistory.svelte`: the Storage page's panel, registered as
+  `StorageChatHistory` in `src/ts/setting/customComponents.ts` and placed by the custom item `storage.chatHistoryPanel`
+  after the four settings in `src/ts/setting/storageSettingsData.ts`. Its header states the read, paging, and action
+  rules; it calls `readChatHistoryStatus`, `listChatHistoryLineages`, `runChatHistoryPass` and `deleteChatHistory`, and
+  formats through the page's controller (`src/lib/Setting/Pages/Storage/storageContext.ts`).
+- `src/lib/SideBars/SideChatList.svelte` `withHistoryNote`: the sentence the chat trash's two delete-forever questions
+  end with (`storagePage.chatHistory.copiesMayRemain`).
 - `src/ts/characters.ts` `importChatEnvelope`: the v2 chat file import, which `importChat` and the client share.
 - `shared/database.ts`: `CHAT_HISTORY_MINUTES`, `CHAT_HISTORY_DAYS`, `CHAT_HISTORY_MAX_MB` and their normalizers, which
   `normalizeUi`, the pass, and the Storage page's leaves in `src/ts/setting/storageSettingsData.ts` share.
@@ -120,6 +129,17 @@
 - `POST run` awaits `pass.run()` and answers when the pass ends: 409 for `running` and `maintenance`, 503 for `closed`
   (with `Retry-After: 5`) and `unavailable`. On every route but `status`, an unavailable store is 503 and a failed one
   500; a refusal names a `ChatHistoryErrorCode`.
+- The Storage panel reads `status`, then, for an available store only, the first page of `chats`: on mount, from
+  Refresh, when "Not connected only" (`notConnected=1`) changes, after its actions, and when a capture dialog it opened
+  closes. "Load more" follows `next`; a newer read drops an older one's answer.
+- It shows the setting, the counts, both byte totals, the last pass or none, and notices for `shortage` and `overCap`;
+  an unavailable store or a failed status read leaves only Refresh. A row shows a lineage's names, state, capture count
+  and newest capture's time, and opens its capture dialog through `chatHistoryDialog`.
+- Its actions run one at a time: "Run now", a lineage's delete, and the `notConnected` and `all` deletes, each delete
+  after one `alertConfirm`. The run request has no deadline, so "Run now" stays disabled until the pass ends; a pass
+  running already, timed or from another tab, is refused `running`.
+- The chat trash's two delete-forever questions always end with the sentence that earlier copies may remain in the
+  history, removed in Settings › Storage; it reads no setting, as copies made before it was turned off stay.
 
 ## State
 
@@ -213,8 +233,10 @@
   `server/src/tests/upstreamExport.test.ts`.
 - The client: `pnpm --silent test:agent src/ts/checkpoints/chatHistory.test.ts` (a new chat or a file from a capture, on
   the real chat store with `authFetch` mocked), `src/lib/Others/ChatHistoryDialog.test.ts` (the dialog over a mocked
-  client), the history row option in `src/lib/SideBars/SideChatList.test.ts`, and the folder-less v2 import in
-  `src/ts/charactersImportChat.test.ts`.
+  client), the history row option and the trash questions' sentence in `src/lib/SideBars/SideChatList.test.ts`, and the
+  folder-less v2 import in `src/ts/charactersImportChat.test.ts`.
+- The Storage panel: `pnpm --silent test:agent src/lib/Setting/Pages/Storage/StorageChatHistory.test.ts`, over the
+  client mock `createChatHistoryMock` (`src/ts/checkpoints/tests/chatHistoryMock.ts`), which the dialog's test shares.
 - The page-cutting rule: the checkpoint tests in [server resources](server-resources.md#tests) guard that checkpoint
   pages did not change.
 

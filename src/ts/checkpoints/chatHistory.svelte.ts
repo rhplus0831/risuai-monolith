@@ -3,17 +3,26 @@ import { language } from "src/lang";
 import type { CheckpointPreview } from "../../../shared/chatCheckpoints.ts";
 import {
     CHAT_HISTORY_CAPTURES_PATH,
+    CHAT_HISTORY_CHATS_PATH,
     CHAT_HISTORY_DELETE_PATH,
     CHAT_HISTORY_PIN_PATH,
     CHAT_HISTORY_READ_PATH,
     CHAT_HISTORY_REASONS,
+    CHAT_HISTORY_RUN_PATH,
+    CHAT_HISTORY_STATUS_PATH,
     MAX_PINNED_CHAT_HISTORY_CAPTURES,
     type ChatHistoryCapturePage,
     type ChatHistoryCaptureSummary,
     type ChatHistoryDeleteAnswer,
     type ChatHistoryDeleteScope,
     type ChatHistoryErrorCode,
+    type ChatHistoryLineagePage,
+    type ChatHistoryLineageState,
+    type ChatHistoryLineageSummary,
+    type ChatHistoryPassResult,
+    type ChatHistoryRanAnswer,
     type ChatHistoryReadAnswer,
+    type ChatHistoryStatusAnswer,
 } from "../../../shared/chatHistory.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { importChatEnvelope } from "../characters";
@@ -26,10 +35,12 @@ import { authFetch, ensureAuth } from "../storage/serverAuth";
 /**
  * The chat history client (`/api/chat-history`, `server/src/routes/chatHistory.ts`). A request signs in
  * first (`ensureAuth`) and then runs `authFetch` and the JSON body under one 30 s deadline, always
- * `no-store`. The routes carry no resource epoch and are outside the maintenance gate, so no request sends
- * the epoch header or checks the save admission. Every answer is checked before use: a refusal keeps the
- * server's `ChatHistoryErrorCode` (`refused`), told apart from no answer at all and from an answer that is
- * neither the route's nor a coded refusal (`failed`).
+ * `no-store`. `runChatHistoryPass` alone has no deadline: its route answers when the pass ends, which can
+ * be later than any fixed bound, and a request that timed out would report a pass as ended while it still
+ * runs; it ends when the answer comes or the connection fails. The routes carry no resource epoch and are
+ * outside the maintenance gate, so no request sends the epoch header or checks the save admission. Every
+ * answer is checked before use: a refusal keeps the server's `ChatHistoryErrorCode` (`refused`), told apart
+ * from no answer at all and from an answer that is neither the route's nor a coded refusal (`failed`).
  *
  * A capture comes back only as a chat written through the chat module or as a file, never through a
  * server route, and each action reads the capture again, since the import changes the envelope it gets:
@@ -106,8 +117,15 @@ function errorText(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
 
-/** One request: a GET without `body`, else a JSON POST. A body that does not parse answers null. */
-async function send(path: string, body?: Record<string, unknown>): Promise<Answer> {
+/**
+ * One request: a GET without `body`, else a JSON POST. A body that does not parse answers null.
+ * `deadlineMs` bounds the fetch and the body together; null waits for the answer however long it takes.
+ */
+async function send(
+    path: string,
+    body?: Record<string, unknown>,
+    deadlineMs: number | null = DEADLINE_MS,
+): Promise<Answer> {
     const init: RequestInit =
         body === undefined
             ? { cache: "no-store" }
@@ -117,19 +135,22 @@ async function send(path: string, body?: Record<string, unknown>): Promise<Answe
                   headers: { "content-type": "application/json" },
                   body: JSON.stringify(body),
               };
+    const read = async (signal?: AbortSignal) => {
+        const response = await authFetch(path, signal ? { ...init, signal } : init);
+        signal?.throwIfAborted();
+        let parsed: unknown = null;
+        try {
+            parsed = await response.json();
+        } catch {
+            // Not JSON: no answer of the route and no coded refusal.
+        }
+        return { kind: "response" as const, status: response.status, body: parsed };
+    };
     try {
         await ensureAuth();
-        return await readWithDeadline(DEADLINE_MS, "The chat history request timed out", async (signal) => {
-            const response = await authFetch(path, { ...init, signal });
-            signal.throwIfAborted();
-            let parsed: unknown = null;
-            try {
-                parsed = await response.json();
-            } catch {
-                // Not JSON: no answer of the route and no coded refusal.
-            }
-            return { kind: "response" as const, status: response.status, body: parsed };
-        });
+        return deadlineMs === null
+            ? await read()
+            : await readWithDeadline(deadlineMs, "The chat history request timed out", read);
     } catch (error) {
         return { kind: "failed", error: errorText(error) };
     }
@@ -190,6 +211,57 @@ function isCaptureSummary(value: unknown): value is ChatHistoryCaptureSummary {
 /** A page's `next`: null after the last page, else the positive cursor of the following one. */
 function isNext(value: unknown): value is number | null {
     return value === null || (Number.isSafeInteger(value) && (value as number) > 0);
+}
+
+/** Every `ChatHistoryLineageState`, so a listed lineage's state is one the panel can name. */
+const LINEAGE_STATES: Record<ChatHistoryLineageState, true> = {
+    active: true,
+    trashed: true,
+    chatGone: true,
+    characterGone: true,
+};
+
+function isTime(value: unknown): value is number | null {
+    return value === null || isCount(value);
+}
+
+function isLineageSummary(value: unknown): value is ChatHistoryLineageSummary {
+    return (
+        isPlainObject(value) &&
+        typeof value.characterId === "string" &&
+        typeof value.chatId === "string" &&
+        typeof value.chatName === "string" &&
+        typeof value.characterName === "string" &&
+        isCount(value.captureCount) &&
+        isTime(value.newestAt) &&
+        isTime(value.orphanedAt) &&
+        typeof value.state === "string" &&
+        Object.hasOwn(LINEAGE_STATES, value.state)
+    );
+}
+
+function isPassResult(value: unknown): value is ChatHistoryPassResult {
+    return (
+        isPlainObject(value) &&
+        [value.at, value.captured, value.skipped, value.hookErrors].every(isCount) &&
+        typeof value.shortage === "boolean" &&
+        (value.error === null || typeof value.error === "string")
+    );
+}
+
+function isStatusAnswer(value: unknown): value is ChatHistoryStatusAnswer {
+    if (!isPlainObject(value) || typeof value.enabled !== "boolean") {
+        return false;
+    }
+    if (value.available === false) {
+        return typeof value.reason === "string";
+    }
+    return (
+        value.available === true &&
+        [value.captures, value.lineages, value.countedBytes, value.fileBytes].every(isCount) &&
+        (value.lastPass === null || isPassResult(value.lastPass)) &&
+        typeof value.overCap === "boolean"
+    );
 }
 
 /** Objects where the memory removals and the import reach into the chat: its messages and their candidates. */
@@ -254,6 +326,66 @@ export async function listChatHistoryCaptures(
         }
     }
     return unanswered(answer);
+}
+
+/**
+ * The history's state and the `chatHistoryEnabled` setting. An unavailable store is an answer too
+ * (`available: false` with its reason), not a refusal.
+ */
+export async function readChatHistoryStatus(): Promise<ChatHistoryResult<ChatHistoryStatusAnswer>> {
+    const answer = await send(CHAT_HISTORY_STATUS_PATH);
+    return answer.kind === "response" && answer.status === 200 && isStatusAnswer(answer.body)
+        ? { outcome: "ok", value: answer.body }
+        : unanswered(answer);
+}
+
+/**
+ * One page of lineages in creation order, with their state. The first page sends no cursor; a later one
+ * sends the `next` of the page before it. `characterId` keeps one character's lineages, and `notConnected`
+ * only those whose chat or character is gone (sent as `notConnected=1`, the one value the route takes, and
+ * left out otherwise).
+ */
+export async function listChatHistoryLineages(
+    options: { cursor?: number; limit?: number; characterId?: string; notConnected?: boolean } = {},
+): Promise<ChatHistoryResult<ChatHistoryLineagePage>> {
+    const query = new URLSearchParams();
+    if (options.cursor !== undefined) {
+        query.set("cursor", String(options.cursor));
+    }
+    if (options.limit !== undefined) {
+        query.set("limit", String(options.limit));
+    }
+    if (options.characterId !== undefined) {
+        query.set("characterId", options.characterId);
+    }
+    if (options.notConnected) {
+        query.set("notConnected", "1");
+    }
+    const search = query.toString();
+    const answer = await send(search ? `${CHAT_HISTORY_CHATS_PATH}?${search}` : CHAT_HISTORY_CHATS_PATH);
+    if (answer.kind === "response" && answer.status === 200 && isPlainObject(answer.body)) {
+        const { lineages, next } = answer.body;
+        if (Array.isArray(lineages) && lineages.every(isLineageSummary) && isNext(next)) {
+            return { outcome: "ok", value: { lineages, next } };
+        }
+    }
+    return unanswered(answer);
+}
+
+/**
+ * Runs a pass now and answers its result when it ends, with no deadline (see the module header). A pass
+ * already running, timed or asked for elsewhere, is refused `running`, a whole-store maintenance
+ * `maintenance`; a closing server `closed`, an unavailable store `unavailable`.
+ */
+export async function runChatHistoryPass(): Promise<ChatHistoryResult<ChatHistoryRanAnswer>> {
+    const answer = await send(CHAT_HISTORY_RUN_PATH, {}, null);
+    return answer.kind === "response" &&
+        answer.status === 200 &&
+        isPlainObject(answer.body) &&
+        answer.body.outcome === "ran" &&
+        isPassResult(answer.body.result)
+        ? { outcome: "ok", value: { outcome: "ran", result: answer.body.result } }
+        : unanswered(answer);
 }
 
 /** A capture as a chat file (`corrupt` when a page fails its hash, `missing` when it is gone). */

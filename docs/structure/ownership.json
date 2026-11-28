@@ -350,6 +350,8 @@
     },
     { "match": "src/lib/Others/ChatCheckpointsDialog.{svelte,test.ts}", "guide": "chat-store" },
     { "match": "src/lib/Others/ChatHistoryDialog.{svelte,test.ts}", "guide": "chat-history" },
+    { "match": "src/lib/Setting/Pages/Storage/StorageChatHistory.{svelte,test.ts}", "guide": "chat-history" },
+    { "match": "src/ts/checkpoints/tests/chatHistoryMock.ts", "guide": "chat-history" },
     { "match": "src/lib/Setting/Pages/MemorySettings.*.test.ts", "guide": "memory" },
     {
       "match": "src/lib/Setting/Pages/Advanced/{DiagnosticsPanel,BrowserLogPanel,TrafficPanel}.test.ts",

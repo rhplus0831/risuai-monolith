@@ -1371,12 +1371,35 @@ describe("trash actions in the chat lists", () => {
             expect(alertConfirm).not.toHaveBeenCalled();
         });
 
+        it.each([true, false])(
+            "ends both permanent-deletion questions with the history reminder when chatHistoryEnabled is %s",
+            async (enabled) => {
+                settings.ui.chatHistoryEnabled = enabled;
+                changeTrashRemotely("trash", "target");
+                const { target } = renderSide("c");
+                openTrash(target);
+                for (const control of [
+                    button(rowNamed(target, "Chat TARGET"), "Delete forever")!,
+                    button(target, "Empty trash")!,
+                ]) {
+                    vi.mocked(alertConfirm).mockClear().mockResolvedValueOnce(false);
+                    control.click();
+                    await vi.advanceTimersByTimeAsync(0);
+                    flushSync();
+                    expect(alertConfirm).toHaveBeenCalledTimes(1);
+                    const question = vi.mocked(alertConfirm).mock.calls[0][0];
+                    expect(question.endsWith(language.storagePage.chatHistory.copiesMayRemain)).toBe(true);
+                    expect(deleteRequests()).toEqual([]);
+                }
+            },
+        );
+
         it("sends Delete forever only after Yes with the revision from before the confirmation", async () => {
             const revision = changeTrashRemotely("trash", "target");
             const { target } = renderSide("c");
             openTrash(target);
             const remove = () => button(rowNamed(target, "Chat TARGET"), "Delete forever")!;
-            const question = 'Delete "Chat TARGET" forever? This cannot be undone.';
+            const question = `Delete "Chat TARGET" forever? This cannot be undone.\n\n${language.storagePage.chatHistory.copiesMayRemain}`;
 
             pressWithDeferredConfirmation(remove())(false);
             await vi.advanceTimersByTimeAsync(0);
@@ -1416,7 +1439,7 @@ describe("trash actions in the chat lists", () => {
             openTrash(target);
             filter(target, "target");
             const emptyTrash = button(target, "Empty trash")!;
-            const question = "Delete the 3 chats in the trash forever? This cannot be undone.";
+            const question = `Delete the 3 chats in the trash forever? This cannot be undone.\n\n${language.storagePage.chatHistory.copiesMayRemain}`;
             vi.mocked(alertError).mockClear();
 
             pressWithDeferredConfirmation(emptyTrash)(false);

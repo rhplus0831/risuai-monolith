@@ -199,6 +199,7 @@ file's own handles as `overrides`. A partial mock over `importOriginal` needs no
   `createFollowStub(jobId)` for a controllable follow, and the error classes in the real shape); new tests that mock
   `network/generationJobs` use it.
 - `src/ts/diagnostics/tests/collectorMock.ts` `createCollectorMock(overrides)` covers the diagnostics collector.
+- `src/ts/checkpoints/tests/chatHistoryMock.ts` `createChatHistoryMock(overrides)` covers the chat history client.
 
 ### Network guard
 

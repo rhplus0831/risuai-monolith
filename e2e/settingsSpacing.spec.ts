@@ -140,6 +140,7 @@ const pages: SettingsView[] = [
             "storage.description",
             "adv.storagePanel",
             "storage.cleanupPanel",
+            "storage.chatHistoryPanel",
             "storage.snapshotsPanel",
             "storage.ownersPanel",
             "storage.detailsPanel",

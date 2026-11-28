@@ -25,6 +25,7 @@ import TrafficPanel from "src/lib/Setting/Pages/Advanced/TrafficPanel.svelte";
 import StorageOverview from "src/lib/Setting/Pages/Storage/StorageOverview.svelte";
 import StorageCleanup from "src/lib/Setting/Pages/Storage/StorageCleanup.svelte";
 import StorageSnapshots from "src/lib/Setting/Pages/Storage/StorageSnapshots.svelte";
+import StorageChatHistory from "src/lib/Setting/Pages/Storage/StorageChatHistory.svelte";
 import StorageOwners from "src/lib/Setting/Pages/Storage/StorageOwners.svelte";
 import StorageDetails from "src/lib/Setting/Pages/Storage/StorageDetails.svelte";
 import ColorSchemeSelect from "src/lib/Setting/Pages/Display/ColorSchemeSelect.svelte";
@@ -53,6 +54,7 @@ export const customComponents: Record<string, Component<any>> = {
     StorageOverview,
     StorageCleanup,
     StorageSnapshots,
+    StorageChatHistory,
     StorageOwners,
     StorageDetails,
     ColorSchemeSelect: ColorSchemeSelect,

@@ -106,7 +106,9 @@ Pages live in `src/lib/Setting/Pages/`.
   record. The help warns that lowering the value can delete chats at the
   [next purge](server-resources.md#chat-trash-retention).
 - Storage › Chat history renders the four `ui` settings the [chat history pass](chat-history.md#flows) reads at each
-  run: the switch, the interval, the retention days, and the size cap.
+  run: the switch, the interval, the retention days, and the size cap. The custom item `storage.chatHistoryPanel`
+  follows them: `Storage/StorageChatHistory.svelte` shows the history's status, "Run now", and the chats with captures
+  ([chat history](chat-history.md#files) owns it).
 - The [backup guide](backup-sync-hub.md#upstream-database-export) explains the draft exclusion notice beside Take
   snapshot in `Storage/StorageSnapshots.svelte`.
 - `HotkeySettings` (menu 15): see `activeHotkeys` in `src/ts/hotkey.ts` for the list.

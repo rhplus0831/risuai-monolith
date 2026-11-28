@@ -4246,6 +4246,61 @@ export const languageEnglish = {
             intervalMinutes: "Check for changed chats every (minutes)",
             retentionDays: "Keep copies for (days)",
             maxMb: "Size limit (MB, 0 for none)",
+            // Added to the chat trash's "Delete forever" and "Empty trash" questions, whatever the setting says.
+            copiesMayRemain: "Earlier copies may remain in the chat history. Settings › Storage removes them.",
+            panel: {
+                title: "Manage chat history",
+                status: "Status",
+                refresh: "Refresh",
+                runNow: "Run now",
+                running: "Running…",
+                loading: "Loading…",
+                unavailable: (reason: string) => `The chat history is unavailable on the server: ${reason}`,
+                newCopies: "New copies",
+                on: "On",
+                off: "Off",
+                copies: "Copies",
+                chats: "Chats",
+                countedBytes: "Size of the copies",
+                fileBytes: "File size",
+                lastPass: "Last pass",
+                noPass: "No pass yet",
+                passCounts: (captured: number, skipped: number) =>
+                    `${captured.toLocaleString()} ${captured === 1 ? "copy" : "copies"} written · ${skipped.toLocaleString()} ${skipped === 1 ? "chat" : "chats"} skipped`,
+                hookErrors: (count: number) =>
+                    `${count.toLocaleString()} ${count === 1 ? "copy" : "copies"} before a change failed`,
+                passError: (error: string) => `Stopped: ${error}`,
+                shortage: "Free disk space was short, so the last pass made no copy. Free some space on the server.",
+                overCap:
+                    "The copies that are always kept (each existing chat's newest copy and pinned copies) are over the size limit on their own.",
+                chatsTitle: "Chats with copies",
+                notConnectedHelp: "Not connected: the chat was deleted forever, or its character was deleted.",
+                notConnectedOnly: "Not connected only",
+                loadMore: "Load more",
+                empty: "No chat has copies.",
+                emptyNotConnected: "No copies are left of chats that are not connected.",
+                states: {
+                    active: "In the chat list",
+                    trashed: "In the trash",
+                    chatGone: "Chat deleted",
+                    characterGone: "Character deleted",
+                },
+                copyCount: (count: number) => `${count.toLocaleString()} ${count === 1 ? "copy" : "copies"}`,
+                newest: (when: string) => `Newest ${when}`,
+                noCopies: "No copies",
+                unnamed: "(no name)",
+                deleteChat: (name: string) => `Delete the copies of “${name}”`,
+                deleteChatConfirm: (name: string) =>
+                    `Delete every copy of “${name}” from the chat history, pinned copies included? The chat itself does not change. This cannot be undone.`,
+                deleteNotConnected: "Delete all not connected",
+                deleteNotConnectedConfirm:
+                    "Delete every copy of the chats that are not connected (deleted forever, or of a deleted character), pinned copies included? This cannot be undone.",
+                deleteAll: "Delete all history",
+                deleteAllConfirm:
+                    "Delete every copy in the chat history, pinned copies included? Your chats do not change. This cannot be undone.",
+                deleted: (captures: number, lineages: number) =>
+                    `Deleted ${captures.toLocaleString()} ${captures === 1 ? "copy" : "copies"} of ${lineages.toLocaleString()} ${lineages === 1 ? "chat" : "chats"}.`,
+            },
             dialog: {
                 close: "Close",
                 working: "Working…",
