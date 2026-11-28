@@ -195,6 +195,17 @@ const MEMORY_TABLES: Record<MemoryRecordKind, MemoryTable> = {
     },
 };
 
+/**
+ * Each record kind's live table name, for a reader on a connection of its own (the chat history store's
+ * read of a chat), taken from the descriptions above so the names cannot drift. Read-only.
+ */
+export const MEMORY_RECORD_TABLES: Readonly<Record<MemoryRecordKind, string>> = Object.freeze({
+    pages: MEMORY_TABLES.pages.table,
+    events: MEMORY_TABLES.events.table,
+    threads: MEMORY_TABLES.threads.table,
+    runs: MEMORY_TABLES.runs.table,
+});
+
 /** The tables a rebuild stages its records in, which differ from the live ones in their names alone. */
 const MEMORY_STAGED_TABLES: Record<MemoryRecordKind, MemoryTable> = {
     pages: { ...MEMORY_TABLES.pages, table: "memory_staged_pages" },

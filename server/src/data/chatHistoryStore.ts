@@ -1,0 +1,1333 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, statSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { CHECKPOINT_PREVIEW_TEXT_LENGTH, truncateCheckpointText } from "../../../shared/chatCheckpoints.ts";
+import type { CheckpointPreview } from "../../../shared/chatCheckpoints.ts";
+import {
+    CHAT_HISTORY_LIST_LIMIT,
+    CHAT_HISTORY_NOT_CONNECTED_STATES,
+    CHAT_HISTORY_REASONS,
+    MAX_CHAT_HISTORY_LIST_LIMIT,
+    MAX_PINNED_CHAT_HISTORY_CAPTURES,
+} from "../../../shared/chatHistory.ts";
+import type {
+    ChatHistoryCaptureSummary,
+    ChatHistoryDeleteScope,
+    ChatHistoryEnvelope,
+    ChatHistoryLineageState,
+    ChatHistoryLineageSummary,
+    ChatHistoryPassResult,
+    ChatHistoryReason,
+} from "../../../shared/chatHistory.ts";
+import type { Chat, Message } from "../../../shared/database.ts";
+import { normalizeCandidateFields } from "../../../shared/rerollCandidates.ts";
+import { RESOURCE_KIND } from "../../../shared/resources.ts";
+import type { MemoryEvent, MemoryPage, MemoryThread } from "../../../shared/structuredMemory.ts";
+import { isPlainObject } from "../../../shared/valueKinds.ts";
+import { COUNT_USER_TURNS_SQL } from "./chatStore.ts";
+import { contentPageHash, cutRowPages } from "./contentPages.ts";
+import { MEMORY_RECORD_TABLES } from "./memoryStore.ts";
+import { BUSY_TIMEOUT_MS } from "./resourceStore.ts";
+
+/**
+ * The chat history: dated, content-addressed captures of single chats, in a SQLite file of its own
+ * (`save/data/chat-history.sqlite` in production; the caller passes the path). The file is in no
+ * snapshot, version-2 archive, or upstream export, and a restore or an import of the resource store
+ * leaves it as it is.
+ *
+ * What a capture holds: the chat's message rows as stored, in position order; every top-level field of
+ * its stored metadata (`chats.meta`), each as a page of its own, so a capture stands without its chat;
+ * and its structured memory records of the three kinds a chat file carries, pages (trashed pages
+ * included, which a chat export leaves out), events, and threads, as chunks a manifest page lists. A
+ * chunk is a JSON array of strings, each a row's stored text, as a checkpoint's are. A capture also
+ * records whether the chat held a memory row of any kind, runs included (`memoryRows`): a chat file's
+ * export removes the messages' memory receipts of a chat that did. Memory runs, chapters, a rebuild's
+ * staged rows, `memory_state`, the trash mark, generation fences, checkpoints, and the checkpoint policy
+ * are not captured. Rows are cut into pages by the checkpoint store's rule (`contentPages.ts`), so a
+ * chat that only grew adds only its last pages.
+ *
+ * A lineage is the captures of one `(characterId, chatId)`. It keeps the key its chat was last examined
+ * at, `(epoch, chats.seq, chats.revision, memory_state.revision)`, the last 0 for a chat without that
+ * row. `examine` reads a chat only when its key differs from the lineage's, compares a hash over what a
+ * capture holds (`contentHash`: the message page hashes in order, the field page hashes by name, the
+ * memory manifest's hash, and `memoryRows`) with the lineage's newest capture, and writes a capture only
+ * when they differ; equal content moves only the key. The key stored is the one read together with the
+ * chat. A deleted capture clears its lineage's key, so a stored key always names content the lineage's
+ * newest capture holds.
+ *
+ * Reads of the resource store use one read-only connection of this store's own (`databaseFile`), with
+ * the main connection's busy timeout. Each call reads in one read transaction that begins and ends in
+ * that synchronous call, so a chat is read whole as last committed, also while the main connection holds
+ * an open write transaction, and no read transaction outlives the call. A failure to read the resource
+ * store answers `failed`, never `missing`: no lineage is marked orphaned or deleted as not connected on it.
+ *
+ * A file that is not a database, or holds another `user_version` (or 0 with tables in it), is left byte
+ * for byte as it is: an existing file is checked on a read-only connection before the read-write open.
+ * The store is then unavailable: every method answers `unavailable`, nothing is captured, and one warning
+ * is logged. Past the open, no SQLite failure throws into a caller: a method answers `failed` with the
+ * error's text, and its write rolls back whole.
+ *
+ * The counted bytes are the sum of `historyPages.bytes`, each its page's UTF-8 length: the transactions
+ * that add or remove pages keep the sum in `historyMeta`, and the open recounts it. Capture rows are not
+ * counted. Deleting captures removes, in the same transaction, the pages only they named. `writeCount`
+ * advances with every commit that adds or removes a capture or a page.
+ */
+
+const SCHEMA_VERSION = 1;
+
+/** The memory record kinds a capture holds: those a chat file carries. */
+const CAPTURED_MEMORY_KINDS = ["pages", "events", "threads"] as const;
+type CapturedMemoryKind = (typeof CAPTURED_MEMORY_KINDS)[number];
+
+/** A capture's memory: each captured kind's chunk page hashes, in order. */
+type HistoryMemoryManifest = Record<CapturedMemoryKind, string[]>;
+
+const HISTORY_TABLES_SQL = `
+    CREATE TABLE historyChats (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        characterId TEXT NOT NULL,
+        chatId TEXT NOT NULL,
+        chatName TEXT NOT NULL,
+        characterName TEXT NOT NULL,
+        keyEpoch TEXT,
+        keyChatSeq INTEGER,
+        keyRevision INTEGER,
+        keyMemoryRevision INTEGER,
+        orphanedAt INTEGER,
+        UNIQUE (characterId, chatId)
+    ) STRICT;
+    CREATE TABLE historyCaptures (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        lineageSeq INTEGER NOT NULL REFERENCES historyChats (seq) ON DELETE CASCADE,
+        createdAt INTEGER NOT NULL,
+        reason TEXT NOT NULL,
+        pinned INTEGER NOT NULL,
+        messageCount INTEGER NOT NULL,
+        userTurns INTEGER NOT NULL,
+        preview TEXT NOT NULL,
+        pages TEXT NOT NULL,
+        fields TEXT NOT NULL,
+        memory TEXT NOT NULL,
+        memoryRows INTEGER NOT NULL,
+        contentHash TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX historyCaptures_lineage ON historyCaptures (lineageSeq, seq);
+    CREATE INDEX historyCaptures_createdAt ON historyCaptures (createdAt);
+    CREATE TABLE historyPages (
+        hash TEXT PRIMARY KEY,
+        bytes INTEGER NOT NULL,
+        text TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE historyPageRefs (
+        captureSeq INTEGER NOT NULL REFERENCES historyCaptures (seq) ON DELETE CASCADE,
+        hash TEXT NOT NULL,
+        PRIMARY KEY (captureSeq, hash)
+    ) STRICT;
+    CREATE INDEX historyPageRefs_hash ON historyPageRefs (hash);
+    CREATE TABLE historyMeta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    ) STRICT;
+`;
+
+const COUNTED_BYTES_KEY = "countedBytes";
+const LAST_PASS_KEY = "lastPass";
+
+/** The key a lineage's chat was examined at. */
+export type ChatHistoryKey = { epoch: string; chatSeq: number; revision: number; memoryRevision: number };
+
+/**
+ * One chat of the resource store as `chatKeys` lists it, and how its key stands against its lineage's:
+ * no lineage, the key the lineage was last examined at, or another one.
+ */
+export type ChatHistoryChatKey = {
+    characterId: string;
+    chatId: string;
+    key: ChatHistoryKey;
+    trashedAt: number | null;
+    lineage: "none" | "same" | "changed";
+};
+
+export type ChatHistoryUnavailable = { outcome: "unavailable" };
+export type ChatHistoryFailed = { outcome: "failed"; error: string };
+type Refusal = ChatHistoryUnavailable | ChatHistoryFailed;
+
+/**
+ * `captured`: a capture was written, holding `pagesAdded` pages new to the file (`bytesAdded` bytes).
+ * `unchanged`: the chat was read and equals the lineage's newest capture; only the key moved.
+ * `upToDate`: the key is the one the lineage was last examined at; nothing past it was read.
+ * `missing`: the resource store has no such chat; nothing was written.
+ */
+export type ChatHistoryExamineResult =
+    | { outcome: "captured"; capture: ChatHistoryCaptureSummary; pagesAdded: number; bytesAdded: number }
+    | { outcome: "unchanged" }
+    | { outcome: "upToDate" }
+    | { outcome: "missing" }
+    | Refusal;
+
+export type ChatHistoryChatKeysResult = { outcome: "ok"; chats: ChatHistoryChatKey[] } | Refusal;
+
+/** `orphaned`: lineages newly marked; `restored`: lineages whose chat exists again. */
+export type ChatHistoryOrphansResult = { outcome: "ok"; orphaned: number; restored: number } | Refusal;
+
+/** `next` is the cursor of the following page, or null after the last one. */
+export type ChatHistoryLineagesResult =
+    { outcome: "ok"; lineages: ChatHistoryLineageSummary[]; next: number | null } | Refusal;
+
+/** `missing`: no lineage of that chat. `next` is the cursor of the following page, or null after the last one. */
+export type ChatHistoryCapturesResult =
+    { outcome: "ok"; captures: ChatHistoryCaptureSummary[]; next: number | null } | { outcome: "missing" } | Refusal;
+
+/** `corrupt`: a page the capture names is missing, does not match its hash, or does not hold what it should. */
+export type ChatHistoryReadResult =
+    | { outcome: "ok"; capture: ChatHistoryCaptureSummary; envelope: ChatHistoryEnvelope; memoryRows: boolean }
+    | { outcome: "missing" }
+    | { outcome: "corrupt" }
+    | Refusal;
+
+/** `pinLimit`: `MAX_PINNED_CHAT_HISTORY_CAPTURES` captures are pinned already. */
+export type ChatHistoryPinResult =
+    { outcome: "ok"; capture: ChatHistoryCaptureSummary } | { outcome: "missing" } | { outcome: "pinLimit" } | Refusal;
+
+/** What a delete removed: captures, lineages, and the pages only those captures named, with their bytes. */
+export type ChatHistoryDeleteResult =
+    { outcome: "ok"; captures: number; lineages: number; pagesRemoved: number; bytesFreed: number } | Refusal;
+
+/** `fileBytes` is the history file's size with its WAL. */
+export type ChatHistoryStatusResult =
+    | {
+          outcome: "ok";
+          captures: number;
+          lineages: number;
+          countedBytes: number;
+          fileBytes: number;
+          lastPass: ChatHistoryPassResult | null;
+      }
+    | { outcome: "unavailable"; reason: string }
+    | ChatHistoryFailed;
+
+export type ChatHistoryStore = {
+    /** Whether the file opened and the store is not closed. */
+    available(): boolean;
+    /** Why the store is unavailable, or null while it is available. */
+    unavailableReason(): string | null;
+    /** Every chat of the resource store with its key, read in one read transaction. */
+    chatKeys(): ChatHistoryChatKeysResult;
+    /**
+     * Examines one chat whole in this call. A capture of a chat without a lineage takes the reason
+     * `first` when `reason` is `timed`.
+     */
+    examine(characterId: string, chatId: string, reason: "timed" | "beforeLoss"): ChatHistoryExamineResult;
+    /** Stamps `orphanedAt` on lineages whose chat is gone, keeping an earlier stamp, and clears it on those whose chat exists. */
+    markOrphans(): ChatHistoryOrphansResult;
+    /** Lineages in creation order from `cursor`, with their state read from the resource store. */
+    listLineages(options?: {
+        cursor?: number;
+        limit?: number;
+        characterId?: string;
+        notConnected?: boolean;
+    }): ChatHistoryLineagesResult;
+    /** One lineage's captures, newest first, from `cursor`. */
+    listCaptures(
+        characterId: string,
+        chatId: string,
+        options?: { cursor?: number; limit?: number },
+    ): ChatHistoryCapturesResult;
+    /** A capture as the chat file a chat export writes, every page checked against its hash. */
+    read(captureId: string): ChatHistoryReadResult;
+    /** Sets or clears a capture's pin. */
+    pin(captureId: string, pinned: boolean): ChatHistoryPinResult;
+    /** Deletes what `scope` names, pinned captures included, with the pages only those captures named. */
+    delete(scope: ChatHistoryDeleteScope): ChatHistoryDeleteResult;
+    status(): ChatHistoryStatusResult;
+    /** Keeps a pass's result as the last one. */
+    recordPass(result: ChatHistoryPassResult): { outcome: "ok" } | Refusal;
+    /** The last pass's result, or null when none was kept or the store is unavailable. */
+    lastPass(): ChatHistoryPassResult | null;
+    /** Advances with every commit that adds or removes a capture or a page; starts at 0 with each open. */
+    writeCount(): number;
+    /** Closes both connections; the store is unavailable afterwards. Safe to call twice. */
+    close(): void;
+};
+
+type LineageRow = {
+    seq: number;
+    keyEpoch: string | null;
+    keyChatSeq: number | null;
+    keyRevision: number | null;
+    keyMemoryRevision: number | null;
+};
+
+type CaptureRow = {
+    seq: number;
+    id: string;
+    characterId: string;
+    chatId: string;
+    createdAt: number;
+    reason: string;
+    pinned: number;
+    messageCount: number;
+    userTurns: number;
+    preview: string;
+};
+
+type StoredCaptureRow = CaptureRow & { pages: string; fields: string; memory: string; memoryRows: number };
+
+type LineageListRow = {
+    seq: number;
+    characterId: string;
+    chatId: string;
+    chatName: string;
+    characterName: string;
+    orphanedAt: number | null;
+    captureCount: number;
+    newestAt: number | null;
+};
+
+/** A capture whose stored content cannot be read back as it was written. */
+class CorruptCapture extends Error {}
+
+function errorText(error: unknown): string {
+    try {
+        return error instanceof Error ? String(error.message) : String(error);
+    } catch {
+        return "unknown error";
+    }
+}
+
+function failed(error: unknown): ChatHistoryFailed {
+    return { outcome: "failed", error: errorText(error) };
+}
+
+const UNAVAILABLE: ChatHistoryUnavailable = Object.freeze({ outcome: "unavailable" });
+
+function listLimit(limit: unknown): number {
+    return typeof limit === "number" && Number.isSafeInteger(limit) && limit >= 1
+        ? Math.min(limit, MAX_CHAT_HISTORY_LIST_LIMIT)
+        : CHAT_HISTORY_LIST_LIMIT;
+}
+
+function cursorOf(cursor: unknown, fallback: number): number {
+    return typeof cursor === "number" && Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : fallback;
+}
+
+function sameKey(lineage: LineageRow, key: ChatHistoryKey): boolean {
+    return (
+        lineage.keyEpoch === key.epoch &&
+        lineage.keyChatSeq === key.chatSeq &&
+        lineage.keyRevision === key.revision &&
+        lineage.keyMemoryRevision === key.memoryRevision
+    );
+}
+
+function reasonOf(value: string): ChatHistoryReason {
+    return (CHAT_HISTORY_REASONS as readonly string[]).includes(value) ? (value as ChatHistoryReason) : "timed";
+}
+
+function captureSummary(row: CaptureRow): ChatHistoryCaptureSummary {
+    return {
+        id: row.id,
+        characterId: row.characterId,
+        chatId: row.chatId,
+        createdAt: row.createdAt,
+        reason: reasonOf(row.reason),
+        pinned: row.pinned === 1,
+        messageCount: row.messageCount,
+        userTurns: row.userTurns,
+        preview: JSON.parse(row.preview) as CheckpointPreview,
+    };
+}
+
+/** The checkpoint preview's shape and truncation: the last two messages and three counts of the metadata. */
+function capturePreview(lastRows: readonly string[], meta: Record<string, unknown>): CheckpointPreview {
+    return {
+        messages: lastRows.map((text) => {
+            const message = JSON.parse(text) as Message;
+            return {
+                role: message.role,
+                text:
+                    typeof message.data === "string"
+                        ? truncateCheckpointText(message.data, CHECKPOINT_PREVIEW_TEXT_LENGTH)
+                        : "",
+            };
+        }),
+        summaries:
+            isPlainObject(meta.hypaV3Data) && Array.isArray(meta.hypaV3Data.summaries)
+                ? meta.hypaV3Data.summaries.length
+                : 0,
+        loreEntries: Array.isArray(meta.localLore) ? meta.localLore.length : 0,
+        variables: isPlainObject(meta.scriptstate) ? Object.keys(meta.scriptstate).length : 0,
+    };
+}
+
+function isPassResult(value: unknown): value is ChatHistoryPassResult {
+    const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+    return (
+        isPlainObject(value) &&
+        count(value.at) &&
+        count(value.captured) &&
+        count(value.skipped) &&
+        typeof value.shortage === "boolean" &&
+        count(value.hookErrors) &&
+        (value.error === null || typeof value.error === "string")
+    );
+}
+
+/** The file's `user_version` and whether it holds a table, read without writing anything. */
+function readVersion(db: DatabaseSync): { version: number; hasTables: boolean } {
+    const version = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+    const hasTables = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' LIMIT 1").get() !== undefined;
+    return { version, hasTables };
+}
+
+function supported({ version, hasTables }: { version: number; hasTables: boolean }): boolean {
+    return version === SCHEMA_VERSION || (version === 0 && !hasTables);
+}
+
+/** Every statement on the read-only connection to the resource store. */
+function prepareSource(db: DatabaseSync) {
+    const kinds = Object.entries(MEMORY_RECORD_TABLES);
+    return {
+        epoch: db.prepare("SELECT value FROM meta WHERE key = 'epoch'"),
+        chat: db.prepare("SELECT seq, revision, trashedAt FROM chats WHERE characterId = ? AND id = ?"),
+        chatMeta: db.prepare("SELECT meta FROM chats WHERE seq = ?"),
+        memoryRevision: db.prepare("SELECT revision FROM memory_state WHERE chatSeq = ?"),
+        // The (chatSeq, position) index supplies the order, so no message text is sorted.
+        messages: db.prepare("SELECT id, data FROM messages WHERE chatSeq = ? ORDER BY position"),
+        userTurns: db.prepare(COUNT_USER_TURNS_SQL),
+        // Two statements per kind: `ORDER BY seq` over `data` would have SQLite sort every record's text.
+        memorySeqs: Object.fromEntries(
+            CAPTURED_MEMORY_KINDS.map((kind) => [
+                kind,
+                db.prepare(`SELECT seq FROM ${MEMORY_RECORD_TABLES[kind]} WHERE chatSeq = ? ORDER BY seq`),
+            ]),
+        ) as Record<CapturedMemoryKind, StatementSync>,
+        memoryRow: Object.fromEntries(
+            CAPTURED_MEMORY_KINDS.map((kind) => [
+                kind,
+                db.prepare(`SELECT id, data FROM ${MEMORY_RECORD_TABLES[kind]} WHERE seq = ?`),
+            ]),
+        ) as Record<CapturedMemoryKind, StatementSync>,
+        memoryRows: db.prepare(
+            `SELECT ${kinds.map(([, table]) => `EXISTS (SELECT 1 FROM ${table} WHERE chatSeq = ?)`).join(" OR ")} AS present`,
+        ),
+        memoryRowsKinds: kinds.length,
+        characterName: db.prepare(
+            "SELECT json_extract(data, '$.name') AS name FROM resources WHERE kind = ? AND id = ?",
+        ),
+        characterExists: db.prepare("SELECT 1 AS present FROM resources WHERE kind = ? AND id = ?"),
+        keys: db.prepare(
+            "SELECT c.characterId, c.id, c.seq, c.revision, c.trashedAt, COALESCE(s.revision, 0) AS memoryRevision " +
+                "FROM chats c LEFT JOIN memory_state s ON s.chatSeq = c.seq ORDER BY c.seq",
+        ),
+        chatIds: db.prepare("SELECT characterId, id FROM chats"),
+    };
+}
+
+/** Every statement on the history file. */
+function prepareHistory(db: DatabaseSync) {
+    const captureColumns =
+        "c.seq, c.id, l.characterId, l.chatId, c.createdAt, c.reason, c.pinned, c.messageCount, c.userTurns, c.preview";
+    const lineageColumns =
+        "l.seq, l.characterId, l.chatId, l.chatName, l.characterName, l.orphanedAt, " +
+        "(SELECT COUNT(*) FROM historyCaptures c WHERE c.lineageSeq = l.seq) AS captureCount, " +
+        "(SELECT c.createdAt FROM historyCaptures c WHERE c.lineageSeq = l.seq ORDER BY c.seq DESC LIMIT 1) AS newestAt";
+    // One bound JSON array, so the number of seqs or hashes never meets the bound-parameter limit.
+    const freedPages =
+        "hash IN (SELECT value FROM json_each(?)) AND " +
+        "NOT EXISTS (SELECT 1 FROM historyPageRefs r WHERE r.hash = historyPages.hash)";
+    return {
+        lineage: db.prepare(
+            "SELECT seq, keyEpoch, keyChatSeq, keyRevision, keyMemoryRevision FROM historyChats " +
+                "WHERE characterId = ? AND chatId = ?",
+        ),
+        lineageSeq: db.prepare("SELECT seq FROM historyChats WHERE characterId = ? AND chatId = ?"),
+        lineageKeys: db.prepare(
+            "SELECT l.characterId, l.chatId, l.seq, l.keyEpoch, l.keyChatSeq, l.keyRevision, l.keyMemoryRevision, " +
+                "EXISTS (SELECT 1 FROM historyCaptures c WHERE c.lineageSeq = l.seq) AS hasCapture FROM historyChats l",
+        ),
+        lineageStates: db.prepare("SELECT seq, characterId, chatId, orphanedAt FROM historyChats ORDER BY seq"),
+        newest: db.prepare("SELECT contentHash FROM historyCaptures WHERE lineageSeq = ? ORDER BY seq DESC LIMIT 1"),
+        insertLineage: db.prepare(
+            "INSERT INTO historyChats (characterId, chatId, chatName, characterName, keyEpoch, keyChatSeq, " +
+                "keyRevision, keyMemoryRevision) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        ),
+        captureLineage: db.prepare(
+            "UPDATE historyChats SET chatName = ?, characterName = ?, keyEpoch = ?, keyChatSeq = ?, keyRevision = ?, " +
+                "keyMemoryRevision = ?, orphanedAt = NULL WHERE seq = ?",
+        ),
+        moveKey: db.prepare(
+            "UPDATE historyChats SET keyEpoch = ?, keyChatSeq = ?, keyRevision = ?, keyMemoryRevision = ?, " +
+                "orphanedAt = NULL WHERE seq = ?",
+        ),
+        clearKeys: db.prepare(
+            "UPDATE historyChats SET keyEpoch = NULL, keyChatSeq = NULL, keyRevision = NULL, keyMemoryRevision = NULL " +
+                "WHERE seq IN (SELECT value FROM json_each(?))",
+        ),
+        setOrphaned: db.prepare("UPDATE historyChats SET orphanedAt = ? WHERE seq = ?"),
+        insertPage: db.prepare("INSERT OR IGNORE INTO historyPages (hash, bytes, text) VALUES (?, ?, ?)"),
+        page: db.prepare("SELECT text FROM historyPages WHERE hash = ?"),
+        insertCapture: db.prepare(
+            "INSERT INTO historyCaptures (id, lineageSeq, createdAt, reason, pinned, messageCount, userTurns, " +
+                "preview, pages, fields, memory, memoryRows, contentHash) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ),
+        insertRef: db.prepare("INSERT INTO historyPageRefs (captureSeq, hash) VALUES (?, ?)"),
+        capture: db.prepare(
+            `SELECT ${captureColumns}, c.pages, c.fields, c.memory, c.memoryRows ` +
+                "FROM historyCaptures c JOIN historyChats l ON l.seq = c.lineageSeq WHERE c.id = ?",
+        ),
+        captureSummary: db.prepare(
+            `SELECT ${captureColumns} FROM historyCaptures c JOIN historyChats l ON l.seq = c.lineageSeq WHERE c.id = ?`,
+        ),
+        captures: db.prepare(
+            `SELECT ${captureColumns} FROM historyCaptures c JOIN historyChats l ON l.seq = c.lineageSeq ` +
+                "WHERE c.lineageSeq = ? AND c.seq <= ? ORDER BY c.seq DESC LIMIT ?",
+        ),
+        lineages: db.prepare(`SELECT ${lineageColumns} FROM historyChats l WHERE l.seq >= ? ORDER BY l.seq`),
+        characterLineages: db.prepare(
+            `SELECT ${lineageColumns} FROM historyChats l WHERE l.characterId = ? AND l.seq >= ? ORDER BY l.seq`,
+        ),
+        pinnedCount: db.prepare("SELECT COUNT(*) AS count FROM historyCaptures WHERE pinned = 1"),
+        setPinned: db.prepare("UPDATE historyCaptures SET pinned = ? WHERE seq = ?"),
+        captureSeqsByIds: db.prepare(
+            "SELECT seq, lineageSeq FROM historyCaptures WHERE id IN (SELECT value FROM json_each(?))",
+        ),
+        captureSeqsOfLineages: db.prepare(
+            "SELECT seq FROM historyCaptures WHERE lineageSeq IN (SELECT value FROM json_each(?))",
+        ),
+        refHashes: db.prepare(
+            "SELECT DISTINCT hash FROM historyPageRefs WHERE captureSeq IN (SELECT value FROM json_each(?))",
+        ),
+        deleteCaptures: db.prepare("DELETE FROM historyCaptures WHERE seq IN (SELECT value FROM json_each(?))"),
+        deleteLineages: db.prepare("DELETE FROM historyChats WHERE seq IN (SELECT value FROM json_each(?))"),
+        freedPages: db.prepare(
+            `SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes FROM historyPages WHERE ${freedPages}`,
+        ),
+        deleteFreedPages: db.prepare(`DELETE FROM historyPages WHERE ${freedPages}`),
+        counts: db.prepare(
+            "SELECT (SELECT COUNT(*) FROM historyCaptures) AS captures, (SELECT COUNT(*) FROM historyChats) AS lineages",
+        ),
+        deleteAllLineages: db.prepare("DELETE FROM historyChats"),
+        deleteAllPages: db.prepare("DELETE FROM historyPages"),
+        recount: db.prepare("SELECT COALESCE(SUM(bytes), 0) AS bytes FROM historyPages"),
+        metaValue: db.prepare("SELECT value FROM historyMeta WHERE key = ?"),
+        setMeta: db.prepare(
+            "INSERT INTO historyMeta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        ),
+        addBytes: db.prepare(
+            "UPDATE historyMeta SET value = CAST(CAST(value AS INTEGER) + ? AS TEXT) WHERE key = 'countedBytes'",
+        ),
+    };
+}
+
+type SourceStatements = ReturnType<typeof prepareSource>;
+type HistoryStatements = ReturnType<typeof prepareHistory>;
+
+/**
+ * Opens the chat history in `options.file` and reads the resource store in `options.databaseFile` on a
+ * read-only connection of its own, opened at the first read. `now` is the clock of `createdAt` and
+ * `orphanedAt`; `warn` takes the one warning of an unavailable store (default `console.warn`).
+ */
+export function createChatHistoryStore(options: {
+    file: string;
+    databaseFile: string;
+    now?: () => number;
+    warn?: (message: string) => void;
+}): ChatHistoryStore {
+    const now = options.now ?? Date.now;
+    const warn =
+        options.warn ??
+        ((message: string) => {
+            console.warn(message);
+        });
+    let db: DatabaseSync | null = null;
+    let statements: HistoryStatements | null = null;
+    let source: { db: DatabaseSync; statements: SourceStatements } | null = null;
+    let reason: string | null = null;
+    let writes = 0;
+
+    // Never throws: it runs where the store must not throw.
+    function becomeUnavailable(why: string, error?: unknown): void {
+        const open = db;
+        db = null;
+        statements = null;
+        closeSource();
+        try {
+            open?.close();
+        } catch {}
+        if (reason === null) {
+            reason = error === undefined ? why : `${why}: ${errorText(error)}`;
+            try {
+                warn(`[ChatHistory] The chat history is unavailable; chats are not captured: ${reason}`);
+            } catch {}
+        }
+    }
+
+    function closeSource(): void {
+        const open = source;
+        source = null;
+        try {
+            open?.db.close();
+        } catch {}
+    }
+
+    function openSource(): { db: DatabaseSync; statements: SourceStatements } {
+        if (source) {
+            return source;
+        }
+        const open = new DatabaseSync(options.databaseFile, { readOnly: true });
+        try {
+            open.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+            source = { db: open, statements: prepareSource(open) };
+            return source;
+        } catch (error) {
+            try {
+                open.close();
+            } catch {}
+            throw error;
+        }
+    }
+
+    /**
+     * Runs `work` in one read transaction of the read-only connection, begun and ended in this call: a
+     * deferred `BEGIN` takes its snapshot at the first read and holds it to `COMMIT`. A failure closes the
+     * connection, so the next read opens a fresh one.
+     */
+    function readSource<T>(work: (s: SourceStatements) => T): T {
+        const open = openSource();
+        try {
+            open.db.exec("BEGIN");
+            const result = work(open.statements);
+            open.db.exec("COMMIT");
+            return result;
+        } catch (error) {
+            closeSource();
+            throw error;
+        }
+    }
+
+    /**
+     * Runs `work` in one write transaction of the history file. A rollback that fails leaves the
+     * connection in an unknown state, so the store becomes unavailable.
+     */
+    function write<T>(work: (s: HistoryStatements) => T): T {
+        const open = db!;
+        open.exec("BEGIN IMMEDIATE");
+        try {
+            const result = work(statements!);
+            open.exec("COMMIT");
+            return result;
+        } catch (error) {
+            try {
+                open.exec("ROLLBACK");
+            } catch {}
+            if (open.isTransaction) {
+                becomeUnavailable("A failed write could not be rolled back", error);
+            }
+            throw error;
+        }
+    }
+
+    /** Runs `work` on an open store and answers its failure instead of throwing it. */
+    function guard<T>(work: (s: HistoryStatements) => T): T | Refusal {
+        if (!db || !statements) {
+            return UNAVAILABLE;
+        }
+        try {
+            return work(statements);
+        } catch (error) {
+            return failed(error);
+        }
+    }
+
+    function open(): void {
+        mkdirSync(path.dirname(options.file), { recursive: true });
+        if (existsSync(options.file)) {
+            // A read-write open and close can checkpoint a WAL file into the database, so a file that may
+            // be unsupported is checked on a read-only connection first.
+            const probe = new DatabaseSync(options.file, { readOnly: true });
+            try {
+                if (!supported(readVersion(probe))) {
+                    throw new Error("Unsupported chat history version");
+                }
+            } finally {
+                probe.close();
+            }
+        }
+        db = new DatabaseSync(options.file);
+        const opened = db;
+        // Read again before any pragma that writes, on the connection that writes.
+        const version = readVersion(opened);
+        if (!supported(version)) {
+            throw new Error("Unsupported chat history version");
+        }
+        const fresh = version.version === 0;
+        if (fresh) {
+            // Only before the first page is written: WAL first leaves the file without auto-vacuum.
+            opened.exec("PRAGMA auto_vacuum = INCREMENTAL");
+        }
+        opened.exec(
+            `PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}; PRAGMA foreign_keys = ON;`,
+        );
+        if (fresh) {
+            opened.exec("BEGIN IMMEDIATE");
+            try {
+                opened.exec(HISTORY_TABLES_SQL);
+                opened.prepare("INSERT INTO historyMeta (key, value) VALUES (?, '0')").run(COUNTED_BYTES_KEY);
+                opened.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+                opened.exec("COMMIT");
+            } catch (error) {
+                try {
+                    opened.exec("ROLLBACK");
+                } catch {}
+                throw error;
+            }
+        }
+        statements = prepareHistory(opened);
+        const s = statements;
+        const { bytes } = s.recount.get() as { bytes: number };
+        const stored = s.metaValue.get(COUNTED_BYTES_KEY) as { value: string } | undefined;
+        if (stored?.value !== String(bytes)) {
+            write(() => s.setMeta.run(COUNTED_BYTES_KEY, String(bytes)));
+        }
+    }
+
+    try {
+        open();
+    } catch (error) {
+        becomeUnavailable("The chat history file cannot be used", error);
+    }
+
+    function countedBytes(s: HistoryStatements): number {
+        const row = s.metaValue.get(COUNTED_BYTES_KEY) as { value: string } | undefined;
+        return row ? Number(row.value) : 0;
+    }
+
+    function fileBytes(): number {
+        let total = 0;
+        for (const file of [options.file, `${options.file}-wal`]) {
+            try {
+                total += statSync(file).size;
+            } catch {}
+        }
+        return total;
+    }
+
+    /** The lineage's chat as the resource store has it now, read inside the caller's read transaction. */
+    function stateOf(src: SourceStatements, characterId: string, chatId: string): ChatHistoryLineageState {
+        const chat = src.chat.get(characterId, chatId) as { trashedAt: number | null } | undefined;
+        if (chat) {
+            return chat.trashedAt === null ? "active" : "trashed";
+        }
+        return src.characterExists.get(RESOURCE_KIND.characters, characterId) ? "chatGone" : "characterGone";
+    }
+
+    /**
+     * Removes captures by seq, then lineages by seq (their captures go by cascade), and the pages only
+     * those captures named, inside the caller's write transaction. Lineages that keep captures have their
+     * key cleared: their newest capture may be gone.
+     */
+    function remove(
+        s: HistoryStatements,
+        captureSeqs: readonly number[],
+        lineageSeqs: readonly number[],
+        touchedLineages: readonly number[],
+    ) {
+        const seqs = new Set(captureSeqs);
+        if (lineageSeqs.length > 0) {
+            for (const { seq } of s.captureSeqsOfLineages.all(JSON.stringify(lineageSeqs)) as { seq: number }[]) {
+                seqs.add(seq);
+            }
+        }
+        const seqList = JSON.stringify([...seqs]);
+        const hashes = JSON.stringify((s.refHashes.all(seqList) as { hash: string }[]).map((row) => row.hash));
+        const captures = Number(s.deleteCaptures.run(seqList).changes);
+        const lineages = lineageSeqs.length > 0 ? Number(s.deleteLineages.run(JSON.stringify(lineageSeqs)).changes) : 0;
+        const freed = s.freedPages.get(hashes) as { count: number; bytes: number };
+        const pagesRemoved = Number(s.deleteFreedPages.run(hashes).changes);
+        if (freed.bytes > 0) {
+            s.addBytes.run(-freed.bytes);
+        }
+        if (touchedLineages.length > 0) {
+            s.clearKeys.run(JSON.stringify(touchedLineages));
+        }
+        return { captures, lineages, pagesRemoved, bytesFreed: freed.bytes };
+    }
+
+    function examineChat(
+        src: SourceStatements,
+        characterId: string,
+        chatId: string,
+        requested: "timed" | "beforeLoss",
+    ): ChatHistoryExamineResult {
+        const epochRow = src.epoch.get() as { value: string } | undefined;
+        if (!epochRow) {
+            throw new Error("The resource store has no epoch");
+        }
+        const chat = src.chat.get(characterId, chatId) as
+            { seq: number; revision: number; trashedAt: number | null } | undefined;
+        if (!chat) {
+            return { outcome: "missing" };
+        }
+        const memoryRevision = (src.memoryRevision.get(chat.seq) as { revision: number } | undefined)?.revision ?? 0;
+        const key: ChatHistoryKey = {
+            epoch: epochRow.value,
+            chatSeq: chat.seq,
+            revision: chat.revision,
+            memoryRevision,
+        };
+        const s = statements!;
+        const lineage = s.lineage.get(characterId, chatId) as LineageRow | undefined;
+        if (lineage && sameKey(lineage, key) && s.newest.get(lineage.seq)) {
+            return { outcome: "upToDate" };
+        }
+        let changed = false;
+        const result = write((): ChatHistoryExamineResult => {
+            let pagesAdded = 0;
+            let bytesAdded = 0;
+            const refs = new Set<string>();
+            const putPage = (text: string): string => {
+                const hash = contentPageHash(text);
+                const bytes = Buffer.byteLength(text, "utf8");
+                if (Number(s.insertPage.run(hash, bytes, text).changes) > 0) {
+                    pagesAdded += 1;
+                    bytesAdded += bytes;
+                }
+                refs.add(hash);
+                return hash;
+            };
+
+            // The stored message text verbatim; only the last two rows are parsed, for the preview.
+            let messageCount = 0;
+            const lastRows: string[] = [];
+            const messageRows = function* () {
+                for (const row of src.messages.iterate(chat.seq) as Iterable<{ id: string; data: string }>) {
+                    messageCount += 1;
+                    lastRows.push(row.data);
+                    if (lastRows.length > 2) {
+                        lastRows.shift();
+                    }
+                    yield row;
+                }
+            };
+            const pages = cutRowPages(messageRows(), (data) => data, putPage);
+            const { count: userTurns } = src.userTurns.get(chat.seq) as { count: number };
+
+            const meta = JSON.parse((src.chatMeta.get(chat.seq) as { meta: string }).meta) as Record<string, unknown>;
+            // A Map, then `Object.fromEntries`: every field name, `__proto__` too, stays a plain key.
+            const fields = new Map<string, string>();
+            for (const [field, value] of Object.entries(meta)) {
+                fields.set(field, putPage(JSON.stringify(value)));
+            }
+
+            // A chunk encodes its rows' texts as JSON strings, so its size counts the escaping too.
+            const manifest = {} as HistoryMemoryManifest;
+            for (const kind of CAPTURED_MEMORY_KINDS) {
+                const rows = function* () {
+                    for (const { seq } of src.memorySeqs[kind].iterate(chat.seq) as Iterable<{ seq: number }>) {
+                        yield src.memoryRow[kind].get(seq) as { id: string; data: string };
+                    }
+                };
+                manifest[kind] = cutRowPages(rows(), (data) => JSON.stringify(data), putPage);
+            }
+            const memory = putPage(JSON.stringify(manifest));
+            const memoryRows =
+                (
+                    src.memoryRows.get(...Array<number>(src.memoryRowsKinds).fill(chat.seq)) as {
+                        present: number;
+                    }
+                ).present === 1;
+
+            const contentHash = contentPageHash(
+                JSON.stringify({
+                    pages,
+                    fields: [...fields].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+                    memory,
+                    memoryRows,
+                }),
+            );
+            const newest = lineage && (s.newest.get(lineage.seq) as { contentHash: string } | undefined);
+            if (lineage && newest?.contentHash === contentHash) {
+                // Equal content names only pages the newest capture names; one it lacked is stored again.
+                s.moveKey.run(key.epoch, key.chatSeq, key.revision, key.memoryRevision, lineage.seq);
+                if (bytesAdded > 0) {
+                    s.addBytes.run(bytesAdded);
+                    changed = true;
+                }
+                return { outcome: "unchanged" };
+            }
+
+            const chatName = typeof meta.name === "string" ? meta.name : "";
+            const nameRow = src.characterName.get(RESOURCE_KIND.characters, characterId) as
+                { name: unknown } | undefined;
+            const characterName = typeof nameRow?.name === "string" ? nameRow.name : "";
+            let lineageSeq: number;
+            if (lineage) {
+                lineageSeq = lineage.seq;
+                s.captureLineage.run(
+                    chatName,
+                    characterName,
+                    key.epoch,
+                    key.chatSeq,
+                    key.revision,
+                    key.memoryRevision,
+                    lineageSeq,
+                );
+            } else {
+                lineageSeq = Number(
+                    s.insertLineage.run(
+                        characterId,
+                        chatId,
+                        chatName,
+                        characterName,
+                        key.epoch,
+                        key.chatSeq,
+                        key.revision,
+                        key.memoryRevision,
+                    ).lastInsertRowid,
+                );
+            }
+            const reason: ChatHistoryReason = requested === "timed" && !lineage ? "first" : requested;
+            const preview = capturePreview(lastRows, meta);
+            const id = randomUUID();
+            const createdAt = now();
+            const captureSeq = Number(
+                s.insertCapture.run(
+                    id,
+                    lineageSeq,
+                    createdAt,
+                    reason,
+                    messageCount,
+                    userTurns,
+                    JSON.stringify(preview),
+                    JSON.stringify(pages),
+                    JSON.stringify(Object.fromEntries(fields)),
+                    memory,
+                    memoryRows ? 1 : 0,
+                    contentHash,
+                ).lastInsertRowid,
+            );
+            for (const hash of refs) {
+                s.insertRef.run(captureSeq, hash);
+            }
+            if (bytesAdded > 0) {
+                s.addBytes.run(bytesAdded);
+            }
+            changed = true;
+            return {
+                outcome: "captured",
+                capture: {
+                    id,
+                    characterId,
+                    chatId,
+                    createdAt,
+                    reason,
+                    pinned: false,
+                    messageCount,
+                    userTurns,
+                    preview,
+                },
+                pagesAdded,
+                bytesAdded,
+            };
+        });
+        if (changed) {
+            writes += 1;
+        }
+        return result;
+    }
+
+    /** Composes a capture into a chat file's envelope, every page checked against its hash. */
+    function compose(s: HistoryStatements, row: StoredCaptureRow): ChatHistoryEnvelope {
+        const readPage = (hash: unknown): unknown => {
+            if (typeof hash !== "string") {
+                throw new CorruptCapture();
+            }
+            const page = s.page.get(hash) as { text: string } | undefined;
+            if (!page || contentPageHash(page.text) !== hash) {
+                throw new CorruptCapture();
+            }
+            try {
+                return JSON.parse(page.text);
+            } catch {
+                throw new CorruptCapture();
+            }
+        };
+        const listOf = (value: unknown): unknown[] => {
+            if (!Array.isArray(value)) {
+                throw new CorruptCapture();
+            }
+            return value;
+        };
+        const parse = (text: string): unknown => {
+            try {
+                return JSON.parse(text);
+            } catch {
+                throw new CorruptCapture();
+            }
+        };
+
+        const fields = parse(row.fields);
+        if (!isPlainObject(fields)) {
+            throw new CorruptCapture();
+        }
+        const entries: [string, unknown][] = Object.entries(fields).map(([field, hash]) => [field, readPage(hash)]);
+        const message = listOf(parse(row.pages)).flatMap((hash) =>
+            listOf(readPage(hash)).map((entry) => {
+                if (!isPlainObject(entry)) {
+                    throw new CorruptCapture();
+                }
+                return normalizeCandidateFields(entry) as unknown as Message;
+            }),
+        );
+        const manifest = readPage(row.memory);
+        if (!isPlainObject(manifest)) {
+            throw new CorruptCapture();
+        }
+        const records = Object.fromEntries(
+            CAPTURED_MEMORY_KINDS.map((kind) => [
+                kind,
+                listOf(manifest[kind]).flatMap((hash) =>
+                    listOf(readPage(hash)).map((text) => {
+                        if (typeof text !== "string") {
+                            throw new CorruptCapture();
+                        }
+                        const record = parse(text);
+                        if (!isPlainObject(record)) {
+                            throw new CorruptCapture();
+                        }
+                        return record;
+                    }),
+                ),
+            ]),
+        ) as unknown as { pages: MemoryPage[]; events: MemoryEvent[]; threads: MemoryThread[] };
+
+        const data = Object.fromEntries([...entries, ["message", message]]) as unknown as Chat;
+        const fileChatId = typeof data.id === "string" ? data.id : row.chatId;
+        const held = records.pages.length + records.events.length + records.threads.length > 0;
+        return {
+            type: "risuChat",
+            ver: 2,
+            data,
+            folders: [],
+            ...(held ? { structuredMemory: [{ chatId: fileChatId, ...records }] } : {}),
+        };
+    }
+
+    return {
+        available: () => db !== null,
+
+        unavailableReason: () => (db !== null ? null : (reason ?? "The chat history is closed")),
+
+        chatKeys() {
+            return guard((s): ChatHistoryChatKeysResult => {
+                const listed = readSource((src) => {
+                    const epochRow = src.epoch.get() as { value: string } | undefined;
+                    if (!epochRow) {
+                        throw new Error("The resource store has no epoch");
+                    }
+                    return {
+                        epoch: epochRow.value,
+                        rows: src.keys.all() as {
+                            characterId: string;
+                            id: string;
+                            seq: number;
+                            revision: number;
+                            trashedAt: number | null;
+                            memoryRevision: number;
+                        }[],
+                    };
+                });
+                const lineages = new Map<string, LineageRow & { hasCapture: number }>();
+                for (const row of s.lineageKeys.all() as (LineageRow & {
+                    characterId: string;
+                    chatId: string;
+                    hasCapture: number;
+                })[]) {
+                    lineages.set(JSON.stringify([row.characterId, row.chatId]), row);
+                }
+                return {
+                    outcome: "ok",
+                    chats: listed.rows.map((row): ChatHistoryChatKey => {
+                        const key: ChatHistoryKey = {
+                            epoch: listed.epoch,
+                            chatSeq: row.seq,
+                            revision: row.revision,
+                            memoryRevision: row.memoryRevision,
+                        };
+                        const lineage = lineages.get(JSON.stringify([row.characterId, row.id]));
+                        return {
+                            characterId: row.characterId,
+                            chatId: row.id,
+                            key,
+                            trashedAt: row.trashedAt,
+                            lineage: !lineage
+                                ? "none"
+                                : sameKey(lineage, key) && lineage.hasCapture === 1
+                                  ? "same"
+                                  : "changed",
+                        };
+                    }),
+                };
+            });
+        },
+
+        examine(characterId, chatId, requested) {
+            return guard(() => readSource((src) => examineChat(src, characterId, chatId, requested)));
+        },
+
+        markOrphans() {
+            return guard((s): ChatHistoryOrphansResult => {
+                const present = readSource(
+                    (src) =>
+                        new Set(
+                            (src.chatIds.all() as { characterId: string; id: string }[]).map((row) =>
+                                JSON.stringify([row.characterId, row.id]),
+                            ),
+                        ),
+                );
+                const at = now();
+                return write(() => {
+                    let orphaned = 0;
+                    let restored = 0;
+                    for (const row of s.lineageStates.all() as {
+                        seq: number;
+                        characterId: string;
+                        chatId: string;
+                        orphanedAt: number | null;
+                    }[]) {
+                        const exists = present.has(JSON.stringify([row.characterId, row.chatId]));
+                        if (!exists && row.orphanedAt === null) {
+                            s.setOrphaned.run(at, row.seq);
+                            orphaned += 1;
+                        } else if (exists && row.orphanedAt !== null) {
+                            s.setOrphaned.run(null, row.seq);
+                            restored += 1;
+                        }
+                    }
+                    return { outcome: "ok", orphaned, restored };
+                });
+            });
+        },
+
+        listLineages(listOptions = {}) {
+            return guard((s): ChatHistoryLineagesResult => {
+                const limit = listLimit(listOptions.limit);
+                const cursor = cursorOf(listOptions.cursor, 0);
+                const notConnected = listOptions.notConnected === true;
+                return readSource((src) => {
+                    const lineages: ChatHistoryLineageSummary[] = [];
+                    const rows = (
+                        typeof listOptions.characterId === "string"
+                            ? s.characterLineages.iterate(listOptions.characterId, cursor)
+                            : s.lineages.iterate(cursor)
+                    ) as Iterable<LineageListRow>;
+                    for (const row of rows) {
+                        const state = stateOf(src, row.characterId, row.chatId);
+                        if (notConnected && !(CHAT_HISTORY_NOT_CONNECTED_STATES as readonly string[]).includes(state)) {
+                            continue;
+                        }
+                        if (lineages.length === limit) {
+                            return { outcome: "ok", lineages, next: row.seq };
+                        }
+                        lineages.push({
+                            characterId: row.characterId,
+                            chatId: row.chatId,
+                            chatName: row.chatName,
+                            characterName: row.characterName,
+                            captureCount: row.captureCount,
+                            newestAt: row.newestAt,
+                            orphanedAt: row.orphanedAt,
+                            state,
+                        });
+                    }
+                    return { outcome: "ok", lineages, next: null };
+                });
+            });
+        },
+
+        listCaptures(characterId, chatId, listOptions = {}) {
+            return guard((s): ChatHistoryCapturesResult => {
+                const lineage = s.lineageSeq.get(characterId, chatId) as { seq: number } | undefined;
+                if (!lineage) {
+                    return { outcome: "missing" };
+                }
+                const limit = listLimit(listOptions.limit);
+                const cursor = cursorOf(listOptions.cursor, Number.MAX_SAFE_INTEGER);
+                const rows = s.captures.all(lineage.seq, cursor, limit + 1) as CaptureRow[];
+                const next = rows.length > limit ? rows[limit].seq : null;
+                return { outcome: "ok", captures: rows.slice(0, limit).map(captureSummary), next };
+            });
+        },
+
+        read(captureId) {
+            return guard((s): ChatHistoryReadResult => {
+                const row = s.capture.get(captureId) as StoredCaptureRow | undefined;
+                if (!row) {
+                    return { outcome: "missing" };
+                }
+                try {
+                    const envelope = compose(s, row);
+                    return { outcome: "ok", capture: captureSummary(row), envelope, memoryRows: row.memoryRows === 1 };
+                } catch (error) {
+                    // A `SyntaxError` here is the capture row's own preview JSON, which does not parse.
+                    if (error instanceof CorruptCapture || error instanceof SyntaxError) {
+                        return { outcome: "corrupt" };
+                    }
+                    throw error;
+                }
+            });
+        },
+
+        pin(captureId, pinned) {
+            return guard((s): ChatHistoryPinResult => {
+                return write(() => {
+                    const row = s.captureSummary.get(captureId) as CaptureRow | undefined;
+                    if (!row) {
+                        return { outcome: "missing" };
+                    }
+                    if (pinned && row.pinned !== 1) {
+                        const { count } = s.pinnedCount.get() as { count: number };
+                        if (count >= MAX_PINNED_CHAT_HISTORY_CAPTURES) {
+                            return { outcome: "pinLimit" };
+                        }
+                    }
+                    s.setPinned.run(pinned ? 1 : 0, row.seq);
+                    return { outcome: "ok", capture: captureSummary({ ...row, pinned: pinned ? 1 : 0 }) };
+                });
+            });
+        },
+
+        delete(scope) {
+            return guard((s): ChatHistoryDeleteResult => {
+                let notConnected: number[] = [];
+                if (scope?.scope === "notConnected") {
+                    // The states first, on the resource store: a failed read deletes nothing.
+                    notConnected = readSource((src) =>
+                        (s.lineageStates.all() as { seq: number; characterId: string; chatId: string }[]).flatMap(
+                            (row) =>
+                                (CHAT_HISTORY_NOT_CONNECTED_STATES as readonly string[]).includes(
+                                    stateOf(src, row.characterId, row.chatId),
+                                )
+                                    ? [row.seq]
+                                    : [],
+                        ),
+                    );
+                }
+                const result = write((): ReturnType<typeof remove> => {
+                    switch (scope?.scope) {
+                        case "captures": {
+                            const ids = Array.isArray(scope.ids)
+                                ? scope.ids.filter((id) => typeof id === "string")
+                                : [];
+                            const rows = s.captureSeqsByIds.all(JSON.stringify(ids)) as {
+                                seq: number;
+                                lineageSeq: number;
+                            }[];
+                            return remove(
+                                s,
+                                rows.map((row) => row.seq),
+                                [],
+                                [...new Set(rows.map((row) => row.lineageSeq))],
+                            );
+                        }
+                        case "lineage": {
+                            const lineage = s.lineageSeq.get(scope.characterId, scope.chatId) as
+                                { seq: number } | undefined;
+                            return lineage
+                                ? remove(s, [], [lineage.seq], [])
+                                : { captures: 0, lineages: 0, pagesRemoved: 0, bytesFreed: 0 };
+                        }
+                        case "notConnected":
+                            return remove(s, [], notConnected, []);
+                        case "all": {
+                            const { captures } = s.counts.get() as { captures: number };
+                            const bytesFreed = countedBytes(s);
+                            const lineages = Number(s.deleteAllLineages.run().changes);
+                            const pagesRemoved = Number(s.deleteAllPages.run().changes);
+                            s.setMeta.run(COUNTED_BYTES_KEY, "0");
+                            return { captures, lineages, pagesRemoved, bytesFreed };
+                        }
+                        default:
+                            throw new Error("Unknown chat history delete scope");
+                    }
+                });
+                if (result.captures + result.lineages + result.pagesRemoved > 0) {
+                    writes += 1;
+                }
+                return { outcome: "ok", ...result };
+            });
+        },
+
+        status() {
+            if (!db || !statements) {
+                return { outcome: "unavailable", reason: reason ?? "The chat history is closed" };
+            }
+            const s = statements;
+            try {
+                const counts = s.counts.get() as { captures: number; lineages: number };
+                return {
+                    outcome: "ok",
+                    captures: counts.captures,
+                    lineages: counts.lineages,
+                    countedBytes: countedBytes(s),
+                    fileBytes: fileBytes(),
+                    lastPass: readLastPass(s),
+                };
+            } catch (error) {
+                return failed(error);
+            }
+        },
+
+        recordPass(result) {
+            return guard((s) => {
+                if (!isPassResult(result)) {
+                    throw new Error("Invalid chat history pass result");
+                }
+                const kept: ChatHistoryPassResult = {
+                    at: result.at,
+                    captured: result.captured,
+                    skipped: result.skipped,
+                    shortage: result.shortage,
+                    hookErrors: result.hookErrors,
+                    error: result.error,
+                };
+                write(() => s.setMeta.run(LAST_PASS_KEY, JSON.stringify(kept)));
+                return { outcome: "ok" } as const;
+            });
+        },
+
+        lastPass() {
+            const answer = guard((s) => ({ outcome: "ok", value: readLastPass(s) }) as const);
+            return answer.outcome === "ok" ? answer.value : null;
+        },
+
+        writeCount: () => writes,
+
+        close() {
+            const open = db;
+            db = null;
+            statements = null;
+            reason ??= "The chat history is closed";
+            closeSource();
+            try {
+                open?.close();
+            } catch {}
+        },
+    };
+
+    function readLastPass(s: HistoryStatements): ChatHistoryPassResult | null {
+        const row = s.metaValue.get(LAST_PASS_KEY) as { value: string } | undefined;
+        if (!row) {
+            return null;
+        }
+        try {
+            const value: unknown = JSON.parse(row.value);
+            return isPassResult(value) ? value : null;
+        } catch {
+            return null;
+        }
+    }
+}

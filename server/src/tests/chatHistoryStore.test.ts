@@ -1,0 +1,401 @@
+// @vitest-environment node
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatOp } from "../../../shared/chats.ts";
+import type { Chat, Message } from "../../../shared/database.ts";
+import { createChatHistoryStore, type ChatHistoryStore } from "../data/chatHistoryStore.ts";
+import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
+import { createResourceStore, type ResourceStore } from "../data/resourceStore.ts";
+import { deleteChatThroughTrash } from "./chatDeletion.ts";
+import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
+
+const at = Date.UTC(2026, 0, 1);
+const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+const characters = kinds.get("characters")!;
+const histories: ChatHistoryStore[] = [];
+const resources: ResourceStore[] = [];
+const dirs: string[] = [];
+
+beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(at);
+});
+
+afterEach(() => {
+    for (const history of histories.splice(0)) history.close();
+    for (const store of resources.splice(0)) store.close();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    vi.useRealTimers();
+});
+
+function resourceFile() {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "risu-chat-history-"));
+    dirs.push(dir);
+    const databaseFile = path.join(dir, "resources.sqlite");
+    const file = path.join(dir, "history.sqlite");
+    const store = createResourceStore({ file: databaseFile, kinds });
+    resources.push(store);
+    return { store, databaseFile, file };
+}
+
+function openHistory(file: string, databaseFile: string) {
+    const history = createChatHistoryStore({ file, databaseFile, now: () => at, warn: vi.fn() });
+    histories.push(history);
+    return history;
+}
+
+function fixture() {
+    const source = resourceFile();
+    return { ...source, history: openHistory(source.file, source.databaseFile) };
+}
+
+const message = (chatId: string, data = chatId, role: Message["role"] = "user"): Message => ({ role, data, chatId });
+const chat = (overrides: Partial<Chat> = {}): Chat => ({
+    id: "k",
+    name: "Harbor",
+    note: "The gate is open.",
+    localLore: [],
+    fmIndex: -1,
+    message: [message("question", "Where next?"), message("reply", "To the harbor.", "char")],
+    ...overrides,
+});
+const envelope = (data: Chat) => ({ type: "risuChat", ver: 2, data, folders: [] });
+const group = (baseRevision: string | null, ops: ChatOp[], chatId = "k") => ({
+    characterId: "c",
+    chatId,
+    baseRevision,
+    ops,
+});
+
+function seed(store: ResourceStore, data = chat()) {
+    store.applyChanges({
+        ops: [{ kind: characters, id: "c", baseRevision: null, data: { chaId: "c", name: "Guide" } }],
+        chats: [group(null, [{ op: "create", chat: data }])],
+    });
+}
+
+function edit(store: ResourceStore, ops: ChatOp[], options?: Parameters<ResourceStore["applyChanges"]>[1]) {
+    return store.applyChanges({ chats: [group(store.chatRevision("c", "k"), ops)] }, options);
+}
+
+function capture(history: ChatHistoryStore) {
+    const result = history.examine("c", "k", "timed");
+    expect(result.outcome).toBe("captured");
+    if (result.outcome !== "captured") throw new Error("Expected a capture");
+    return result;
+}
+
+function read(history: ChatHistoryStore, id: string) {
+    const result = history.read(id);
+    expect(result.outcome).toBe("ok");
+    if (result.outcome !== "ok") throw new Error("Expected a readable capture");
+    return result;
+}
+
+function key(history: ChatHistoryStore) {
+    const result = history.chatKeys();
+    expect(result.outcome).toBe("ok");
+    if (result.outcome !== "ok") throw new Error("Expected chat keys");
+    return result.chats.find((entry) => entry.characterId === "c" && entry.chatId === "k")!.key;
+}
+
+function withDatabase<T>(file: string, readOnly: boolean, work: (db: DatabaseSync) => T): T {
+    const db = new DatabaseSync(file, { readOnly });
+    try {
+        return work(db);
+    } finally {
+        db.close();
+    }
+}
+
+function pages(file: string): Record<string, string> {
+    return withDatabase(file, true, (db) =>
+        Object.fromEntries(
+            (db.prepare("SELECT hash, text FROM historyPages").all() as { hash: string; text: string }[]).map(
+                ({ hash, text }) => [hash, text],
+            ),
+        ),
+    );
+}
+
+const hash = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+const bytes = (text: string) => Buffer.byteLength(text, "utf8");
+const pageBytes = (stored: Record<string, string>) =>
+    Object.values(stored).reduce((total, text) => total + bytes(text), 0);
+
+describe("chat history store", () => {
+    it("reads a dated capture as a v2 chat file with all three structured memory lists", () => {
+        const { store, history } = fixture();
+        const data = chat({
+            name: "Harbor 한글 😀",
+            pinned: true,
+            folderId: "travel",
+            scriptstate: { gate: "open", visits: 2 },
+            bookmarks: ["reply"],
+            message: [message("z", 'A quote " and a newline\n한글 😀'), message("a", "Reply", "char")],
+        });
+        seed(store, data);
+        const records = memoryRecords(["z", "a"]);
+        writeMemory(store, "c", "k", records);
+
+        const saved = capture(history);
+        expect(saved.capture).toMatchObject({ createdAt: at, characterId: "c", chatId: "k", messageCount: 2 });
+        expect(read(history, saved.capture.id)).toMatchObject({ memoryRows: true });
+        expect(read(history, saved.capture.id).envelope).toEqual({
+            ...envelope(data),
+            structuredMemory: [
+                {
+                    chatId: "k",
+                    pages: records.pages,
+                    events: records.events.map((event) => ({ ...event, createdRevision: 1 })),
+                    threads: records.threads,
+                },
+            ],
+        });
+        expect(history.listCaptures("c", "k")).toEqual({ outcome: "ok", captures: [saved.capture], next: null });
+    });
+
+    it("captures a run-only memory change and reports memoryRows without adding memory lists", () => {
+        const { store, history } = fixture();
+        const data = chat();
+        seed(store, data);
+        const empty = capture(history);
+        expect(read(history, empty.capture.id)).toMatchObject({ memoryRows: false, envelope: envelope(data) });
+        const revision = store.chatRevision("c", "k");
+        writeMemory(store, "c", "k", { runs: memoryRecords(["run"]).runs });
+        expect(store.chatRevision("c", "k")).toBe(revision);
+
+        const held = capture(history);
+        expect(held.capture.id).not.toBe(empty.capture.id);
+        expect(read(history, held.capture.id).memoryRows).toBe(true);
+        expect(read(history, held.capture.id).envelope).toEqual(envelope(data));
+        expect(read(history, empty.capture.id).memoryRows).toBe(false);
+    });
+
+    it("shares earlier pages and writes only the changed tail when messages are appended", () => {
+        const { store, history, file } = fixture();
+        // message-42 is an id anchor; message-0, message-1 and message-2 are not.
+        const first = message("message-0");
+        const anchor = message("message-42");
+        const tail = message("message-1");
+        const appended = message("message-2");
+        const data = chat({ message: [first, anchor, tail] });
+        seed(store, data);
+        const before = capture(history);
+        const stored = pages(file);
+        const prefixText = JSON.stringify([first, anchor]);
+        const oldTailText = JSON.stringify([tail]);
+        expect(stored[hash(prefixText)]).toBe(prefixText);
+        expect(stored[hash(oldTailText)]).toBe(oldTailText);
+
+        edit(store, [{ op: "append", anchor: { end: true }, messages: [appended] }]);
+        const after = capture(history);
+        const tailText = JSON.stringify([tail, appended]);
+        expect(after).toMatchObject({ pagesAdded: 1, bytesAdded: bytes(tailText) });
+        expect(pages(file)).toEqual({ ...stored, [hash(tailText)]: tailText });
+        expect(read(history, before.capture.id).envelope).toEqual(envelope(data));
+        expect(read(history, after.capture.id).envelope).toEqual(
+            envelope({ ...data, message: [...data.message, appended] }),
+        );
+    });
+
+    it("advances the stored key without a capture when a revision changes but content is equal", () => {
+        const { store, history } = fixture();
+        const data = chat();
+        seed(store, data);
+        const saved = capture(history);
+        const revision = store.chatRevision("c", "k");
+        edit(store, [{ op: "meta", set: { note: data.note } }]);
+        expect(store.chatRevision("c", "k")).not.toBe(revision);
+
+        expect(history.examine("c", "k", "timed")).toEqual({ outcome: "unchanged" });
+        expect(history.examine("c", "k", "timed")).toEqual({ outcome: "upToDate" });
+        expect(history.listCaptures("c", "k")).toEqual({ outcome: "ok", captures: [saved.capture], next: null });
+    });
+
+    it("captures a page edit when only the structured memory revision changes", () => {
+        const { store, history } = fixture();
+        const data = chat();
+        seed(store, data);
+        const original = memoryRecords(["gate"], "Open").pages[0];
+        writeMemory(store, "c", "k", { pages: [original] });
+        const before = capture(history);
+        const oldKey = key(history);
+        const changed = { ...original, sections: [{ ...original.sections[0], body: "Closed" }] };
+        writeMemory(store, "c", "k", { pages: [changed] });
+        const newKey = key(history);
+        expect(newKey).toEqual({ ...oldKey, memoryRevision: oldKey.memoryRevision + 1 });
+
+        const after = capture(history);
+        for (const [saved, page] of [
+            [before, original],
+            [after, changed],
+        ] as const) {
+            expect(read(history, saved.capture.id).envelope).toEqual({
+                ...envelope(data),
+                structuredMemory: [{ chatId: "k", pages: [page], events: [], threads: [] }],
+            });
+        }
+    });
+
+    it("re-examines a new epoch even when the chat sequence and revisions match", () => {
+        const { store, history, file } = fixture();
+        seed(store);
+        const before = capture(history);
+        const oldKey = key(history);
+        history.close();
+        // A replacement database can reuse every counter, while its epoch identifies different content.
+        const replacement = resourceFile();
+        const data = chat({ note: "A different database" });
+        seed(replacement.store, data);
+        const reopened = openHistory(file, replacement.databaseFile);
+        const newKey = key(reopened);
+        expect(newKey.epoch).not.toBe(oldKey.epoch);
+        expect(newKey).toEqual({ ...oldKey, epoch: newKey.epoch });
+
+        const after = capture(reopened);
+        expect(read(reopened, before.capture.id).envelope).toEqual(envelope(chat()));
+        expect(read(reopened, after.capture.id).envelope).toEqual(envelope(data));
+    });
+
+    it("re-examines a recreated chat even when its epoch and revisions match", () => {
+        const { store, history } = fixture();
+        seed(store);
+        const before = capture(history);
+        const oldKey = key(history);
+        store.applyChanges({ chats: [group(null, [{ op: "create", chat: chat({ id: "spare" }) }], "spare")] });
+        deleteChatThroughTrash(store, "c", "k");
+        const data = chat({ note: "A new incarnation" });
+        store.applyChanges({ chats: [group(null, [{ op: "create", chat: data }])] });
+        const newKey = key(history);
+        expect(newKey.chatSeq).not.toBe(oldKey.chatSeq);
+        expect(newKey).toEqual({ ...oldKey, chatSeq: newKey.chatSeq });
+
+        const after = capture(history);
+        expect(read(history, before.capture.id).envelope).toEqual(envelope(chat()));
+        expect(read(history, after.capture.id).envelope).toEqual(envelope(data));
+    });
+
+    it("captures the last committed chat while the main connection holds a write transaction", () => {
+        const { store, history } = fixture();
+        const data = chat();
+        seed(store, data);
+        let during: ReturnType<typeof history.examine> | undefined;
+        edit(store, [{ op: "setText", id: "reply", text: "Uncommitted reply" }], {
+            inTransaction: {
+                after: () => {
+                    during = history.examine("c", "k", "timed");
+                },
+            },
+        });
+        expect(during?.outcome).toBe("captured");
+        if (during?.outcome !== "captured") throw new Error("Expected a capture during the transaction");
+        expect(read(history, during.capture.id).envelope).toEqual(envelope(data));
+
+        const after = capture(history);
+        expect(read(history, after.capture.id).envelope).toEqual(
+            envelope({
+                ...data,
+                message: [data.message[0], { ...data.message[1], data: "Uncommitted reply" }],
+            }),
+        );
+        expect(read(history, during.capture.id).envelope).toEqual(envelope(data));
+    });
+
+    it("refuses a capture as corrupt when a stored page has different valid JSON text", () => {
+        const { store, history, file } = fixture();
+        const data = chat();
+        seed(store, data);
+        const saved = capture(history);
+        expect(read(history, saved.capture.id).envelope).toEqual(envelope(data));
+        withDatabase(file, false, (db) => {
+            const result = db
+                .prepare("UPDATE historyPages SET text = ? WHERE text = ?")
+                .run(JSON.stringify("Tampered note"), JSON.stringify(data.note));
+            expect(Number(result.changes)).toBe(1);
+        });
+        expect(history.read(saved.capture.id)).toEqual({ outcome: "corrupt" });
+    });
+
+    it("deletes only unshared pages and keeps counted bytes equal to a recount after reopening", () => {
+        const { store, history, file, databaseFile } = fixture();
+        expect(withDatabase(file, true, (db) => db.prepare("PRAGMA auto_vacuum").get())).toEqual({ auto_vacuum: 2 });
+        const data = chat({ note: "Old note 한글" });
+        seed(store, data);
+        const before = capture(history);
+        edit(store, [{ op: "meta", set: { note: "New note 😀" } }]);
+        const after = capture(history);
+        const stored = pages(file);
+        const total = pageBytes(stored);
+        expect(history.status()).toMatchObject({ captures: 2, countedBytes: total });
+        const oldText = JSON.stringify(data.note);
+        const remaining = { ...stored };
+        delete remaining[hash(oldText)];
+
+        expect(history.delete({ scope: "captures", ids: [before.capture.id] })).toEqual({
+            outcome: "ok",
+            captures: 1,
+            lineages: 0,
+            pagesRemoved: 1,
+            bytesFreed: bytes(oldText),
+        });
+        expect(pages(file)).toEqual(remaining);
+        expect(history.read(before.capture.id)).toEqual({ outcome: "missing" });
+        expect(read(history, after.capture.id).envelope).toEqual(envelope({ ...data, note: "New note 😀" }));
+        const expectedBytes = total - bytes(oldText);
+        expect(expectedBytes).toBe(pageBytes(remaining));
+        expect(history.status()).toMatchObject({ captures: 1, countedBytes: expectedBytes });
+        history.close();
+        const reopened = openHistory(file, databaseFile);
+        expect(withDatabase(file, true, (db) => db.prepare("PRAGMA auto_vacuum").get())).toEqual({ auto_vacuum: 2 });
+        expect(reopened.status()).toMatchObject({ captures: 1, countedBytes: expectedBytes });
+        expect(pages(file)).toEqual(remaining);
+        expect(read(reopened, after.capture.id).envelope).toEqual(envelope({ ...data, note: "New note 😀" }));
+    });
+
+    it.each(["another user_version with a WAL", "a non-database file"])(
+        "leaves %s byte-identical and the history unavailable",
+        (kind) => {
+            const { file, databaseFile } = resourceFile();
+            if (kind === "another user_version with a WAL") {
+                const donor = path.join(path.dirname(file), "unsupported.sqlite");
+                withDatabase(donor, false, (db) => {
+                    db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; PRAGMA user_version = 987;");
+                    db.exec("CREATE TABLE unrelated (value TEXT); INSERT INTO unrelated VALUES ('Keep me');");
+                    // Copy before the writer closes: the rejected file has a WAL with no other connection to retain it.
+                    copyFileSync(donor, file);
+                    copyFileSync(`${donor}-wal`, `${file}-wal`);
+                });
+            } else {
+                writeFileSync(file, "This is not a SQLite database.\nKeep these bytes.\n");
+            }
+            const snapshot = () =>
+                [file, `${file}-wal`].map((name) => (existsSync(name) ? readFileSync(name).toString("hex") : null));
+            const original = snapshot();
+            if (kind === "another user_version with a WAL") expect(original[1]?.length).toBeGreaterThan(0);
+            const expectUnchanged = () => {
+                snapshot().forEach((value, index) => {
+                    expect(
+                        value === original[index],
+                        index === 0 ? "database bytes unchanged" : "WAL bytes unchanged",
+                    ).toBe(true);
+                });
+            };
+
+            const history = openHistory(file, databaseFile);
+            expect(history.available()).toBe(false);
+            expect(history.status()).toMatchObject({ outcome: "unavailable" });
+            expect(history.examine("c", "k", "timed")).toEqual({ outcome: "unavailable" });
+            expect(history.read("capture")).toEqual({ outcome: "unavailable" });
+            expect(history.listCaptures("c", "k")).toEqual({ outcome: "unavailable" });
+            expect(history.delete({ scope: "all" })).toEqual({ outcome: "unavailable" });
+            expectUnchanged();
+            history.close();
+            expectUnchanged();
+        },
+    );
+});

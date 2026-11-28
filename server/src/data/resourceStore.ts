@@ -143,7 +143,7 @@ const RETIRED_KINDS: ReadonlySet<string> = new Set(["customSidebarItems"]);
  * cannot see; every commit already changes the stamp.
  */
 export const NORMALIZATION_VERSION = 1;
-const BUSY_TIMEOUT_MS = 5000;
+export const BUSY_TIMEOUT_MS = 5000;
 /** Deepest array/object nesting a stored value may have. */
 const MAX_JSON_DEPTH = 256;
 /**

@@ -27,6 +27,7 @@ import { MEMORY_RECORD_KINDS } from "../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { normalizeChatMeta, normalizeMessage } from "./chats.ts";
 import { COUNT_USER_TURNS_SQL, STAGED_CHAT_SEQS } from "./chatStore.ts";
+import { cutRowPages } from "./contentPages.ts";
 import {
     checkMemoryRow,
     type MemoryRecordKind,
@@ -125,9 +126,6 @@ const CHECKPOINT_TABLE_COLUMNS: Record<string, readonly string[]> = {
     checkpointPageRefs: ["checkpointSeq", "hash"],
     chatCheckpointPolicy: ["chatSeq", "autoEvery", "autoKeep", "lastAutoTurns"],
 };
-
-const MAX_PAGE_ROWS = 64;
-const MAX_PAGE_BYTES = 1024 * 1024;
 
 type TokenFunctions = {
     token(seq: number, revision: number): string;
@@ -267,34 +265,9 @@ export function createCheckpointTables(
         return hash;
     }
 
-    /**
-     * Cuts rows, taken one at a time, into content pages and returns the pages' hashes in order. A
-     * page's text is a JSON array of its rows' `rowText`s, and those texts are all it holds in memory
-     * and what its size counts.
-     */
+    /** Cuts rows into content pages by the shared rule (`cutRowPages`) and returns their hashes in order. */
     function putRowPages(rows: Iterable<{ id: string; data: string }>, rowText: (data: string) => string): string[] {
-        const pages: string[] = [];
-        let rowTexts: string[] = [];
-        let pageBytes = 0;
-        for (const row of rows) {
-            const text = rowText(row.data);
-            rowTexts.push(text);
-            pageBytes += Buffer.byteLength(text, "utf8");
-            // Id anchors keep later pages stable when a nearby row changes. Cuts include the row.
-            if (
-                createHash("sha256").update(row.id, "utf8").digest()[0] % 16 === 0 ||
-                rowTexts.length >= MAX_PAGE_ROWS ||
-                pageBytes >= MAX_PAGE_BYTES
-            ) {
-                pages.push(putPage("[" + rowTexts.join(",") + "]"));
-                rowTexts = [];
-                pageBytes = 0;
-            }
-        }
-        if (rowTexts.length) {
-            pages.push(putPage("[" + rowTexts.join(",") + "]"));
-        }
-        return pages;
+        return cutRowPages(rows, rowText, putPage);
     }
 
     function readPage(hash: string): unknown {

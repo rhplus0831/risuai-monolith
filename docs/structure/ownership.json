@@ -289,6 +289,7 @@
       "match": "server/src/tests/{chatBinding,completionHolds,dynamicAssets,generation*,jobChannel,jobMetadataScope,jobModules,jobRequestModelPreflight,jobScope*,outputMeter,promptRunner,thoughts,tokenRoutes,transform,transformService,translate}.test.ts",
       "guide": "server-generation"
     },
+    { "match": "server/src/tests/chatHistory*.test.ts", "guide": "chat-history" },
     {
       "match": "server/src/tests/{chatCheckpoint*,chatPatch,chats,chatSourceGeneration,chatStore,chatSummaries,chatTrash,chatTrashPurge,kinds,messageSearch,normalizationPass,normalizeCharacters,normalizeModules,normalizeSections,recordPatchText,resource*,sqliteSynchronous}.test.ts",
       "guide": "server-resources"
@@ -722,8 +723,9 @@
     { "match": "src/ts/gui/**", "guide": "ui-theming" },
     { "match": "shared/greetings.ts", "guide": "ui-theming" },
     { "match": "src/etc/bg.jpg", "guide": "ui-theming" },
+    { "match": "{server/src/data/chatHistoryStore.ts,shared/chatHistory.ts}", "guide": "chat-history" },
     {
-      "match": "server/src/data/{chats,kinds,checkpointStore,checkpointService}.ts",
+      "match": "server/src/data/{chats,kinds,checkpointStore,checkpointService,contentPages}.ts",
       "guide": "server-resources"
     },
     { "match": "server/src/data/{databaseProjection,recordPatchText,chatTrashPurge}.ts", "guide": "server-resources" },
