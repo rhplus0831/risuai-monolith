@@ -285,6 +285,10 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 - `Chat.svelte` renders rows again on `chatSaveVersion`. `transformClient.ts` uses `chatInstallVersion` and
   `chatHasUnackedWork` for server transform admission, and `settledRender.svelte.ts` uses `chatHasUnackedWork` and
   `isChatGenerating` to wait for a settled render. See [CBS rendering](cbs-rendering.md).
+- [Chat history](chat-history.md#flows): a capture comes back as a new chat through `importChatEnvelope`
+  ([characters](characters-modules.md#import-results)), the v2 chat file import, so it is written as an imported file
+  is: validated first, a fresh id, `addChats`, and `restoreChatMemory`. Nothing replaces an existing chat from a
+  capture.
 
 ## Invariants
 

@@ -141,6 +141,10 @@ the gate.
 - Under `save/`, `backups/` holds single-file `resources-*.sqlite` snapshots and their `pins.json`. See
   `createSnapshotManager` for retention. Asset bytes stay in `assets/`, and the
   [asset ledger](self-host-server.md#asset-mark) indexes each snapshot's references.
+- Not in a snapshot, a version-2 archive, or an upstream export, and left as they are by a restore and an archive
+  import: the side databases under `save/data/`, the [chat history](chat-history.md#state) file among them. A restore
+  gives every chat a new key, so the next chat history pass examines every chat; what changed after its last pass is in
+  the restore's safety snapshot only. The history travels as a [file of its own](chat-history.md#history-file).
 - Process memory: the snapshot lock, the maintenance gate, the restore queue, the backup import slot (the version-2
   import and the upstream prepare and commit), the import slot the module, CharX, and Realm imports share, the staged
   Realm imports (`realmStaging`), and the prepared upstream imports (`upstreamStaging`) and exports
@@ -155,6 +159,9 @@ the gate.
   publication.
 - [Server generation](server-generation.md#process-memory): jobs, transforms, and memory tasks stop for maintenance.
 - [backup-sync-hub](backup-sync-hub.md) holds the client side.
+- [Chat history](chat-history.md#coupling): the maintenance gate and the epoch stop its pass; its routes are outside the
+  gate. Adding its file to the version-2 archive would make a backup unreadable by an earlier build, whose importer
+  rejects a record name it does not know.
 
 ## Invariants
 

@@ -78,6 +78,8 @@
 
 ## Flows
 
+### Capture and read
+
 - `examine(characterId, chatId, reason)` reads the chat's key,
   `(epoch, chats.seq, chats.revision, memory_state.revision)`. A key equal to the lineage's, with a capture present,
   answers `upToDate`. Otherwise, in the same read transaction, it reads the message rows in position order, every
@@ -91,6 +93,9 @@
   each page checked against its hash. Candidates are normalized with `normalizeCandidateFields` as a checkpoint's
   `compose` does. It answers `memoryRows` beside the envelope; removing memory receipts and a sealed `hypaV3Data` is
   left to the client that writes the chat or file.
+
+### Pass and cleanup
+
 - `chatKeys()` answers every chat's key with its lineage standing (`none`, `same`, `changed`) as a plain array, and
   `markOrphans()` stamps `orphanedAt` once when a lineage's chat is gone and clears it when the chat exists again.
   `recordPass` and `lastPass` keep a pass's result in `historyMeta`.
@@ -115,6 +120,9 @@
   another goes through `examine(characterId, chatId, "timed")`. Only `captured` counts as a capture.
 - On or off, the run then calls `markOrphans()`, `cleanup()` with the normalized `chatHistoryDays` and
   `chatHistoryMaxMb`, and `incrementalVacuum()`, which stops when the run would.
+
+### Before a loss
+
 - The resource store calls `beforeChatLoss(characterId, chatId)` inside its write transaction before the first write of
   a `replace` op, of a `remove` op naming two or more ids, of a permanent delete (`changeChatTrash("delete")`, which the
   trash purge calls too), and of each chat of a character's delete (`applyChanges` and `delete`). A one-id `remove`, the
@@ -123,6 +131,9 @@
   capture is the chat as last committed, without the batch's earlier ops, and stays when the batch rolls back. A second
   call for the chat in one batch answers `upToDate`. An examine that throws or answers `failed` adds one to `errors()`,
   and only the first is logged; `unavailable` counts nothing.
+
+### Routes and client
+
 - The routes (JWT, the authenticated limiter) call the store, the pass, and the file worker: `GET status` answers
   `status()` with the `chatHistoryEnabled` setting, and an unavailable store as a 200 with its reason; `GET chats` is
   `listLineages` (`characterId`, `notConnected=1`), `GET captures` is `listCaptures`, and `POST read`, `pin` and
@@ -287,14 +298,34 @@
 
 - A capture holds memory pages, events and threads, trashed pages included, which a chat export leaves out; runs,
   chapters, staged rebuild rows and `memory_state` are not captured.
-- Reading a chat for a capture takes one synchronous turn that grows with the chat's size. Before a loss that turn is
-  inside the resource store's write transaction, once per chat of a character's delete.
+- Only the timed pass covers what the loss hook does not precede: a text edit, a one-id `remove`, a metadata field set
+  or unset, a candidate switch, a translation cleared, and a structured memory clear or rebuild. What such a change
+  destroys comes back only as the chat was when last examined: one interval old at most while passes succeed, older
+  while the chat is held, the store is unavailable, free space is short, or maintenance runs.
+- A whole-store restore or archive import is not preceded by a pass; what changed after the last pass is in the
+  restore's safety snapshot only. A timed run refused during maintenance, or stopped by one, leaves its chats to the
+  next run, a whole interval later.
+- A chat brought back from a capture is an imported chat: no pin, bindings to review, and, when the chat held memory
+  rows, no memory receipts. Its memory has no runs, its events lose `createdRevision` and `rerecord`, and memory over
+  `MEMORY_RESTORE_BODY_BYTES` (32 MiB) or records `parseRestoredRecords` refuses (stored rows are checked less strictly
+  than a file's) are not restored: the chat is created and the import's notice says so.
+- Reading a chat for a capture takes one synchronous turn that grows with the chat's size, once per changed chat in a
+  pass. Before a loss that turn is inside the resource store's write transaction, once per chat of a character's delete.
+  [Measured](../reports/measurements/server/chat-history-2026-11-29.md) on 2026-11-29: 0.6 to 0.9 s for a chat of 20,000
+  messages and 1.9 to 2.7 s for one with 131 MB of memory records, during which the server answers nothing else; a
+  capture after a small change costs about 80% of a first, since the whole chat is read and hashed again.
+- The first pass stores every chat's message and metadata text once more, and its memory records encoded again as JSON
+  strings; it is skipped while free space under `save/data/` is short of the live database's size. On the measured
+  stores it added 57% (transcript-heavy) and 92% (memory-heavy) of the main database in page text, and the WAL keeps the
+  size of the largest capture until the server closes.
 - The size cap is a target, not a bound: protected captures are outside it, capture rows are not counted, and the file
   shrinks only as the incremental vacuum proceeds.
+- "Delete forever" does not remove every copy: captures stay until the retention passes or a person removes them, and a
+  pinned capture until it is unpinned; the trash's questions say so without promising a copy exists.
 - A chat created again under the id of a deleted one continues the old lineage. The names a lineage shows are those of
   its last capture.
-- A timed run refused during maintenance, or stopped by one, leaves its chats to the next run, a whole interval later.
-- An unavailable history file leaves every asset scan incomplete, so no asset sweep runs until a person removes or
-  replaces the file; a captured chat keeps its assets for as long as one of its captures names them.
+- An unavailable history file turns captures off and leaves every asset scan incomplete, so no asset sweep runs until a
+  person removes or replaces the file; a captured chat keeps its assets for as long as one of its captures names them.
 - Importing a history file replaces the history; nothing is merged. Its install takes one synchronous turn that grows
   with both histories' sizes.
+- The history has no copy of its own: losing `save/data/chat-history.sqlite` loses it, unless it was exported.

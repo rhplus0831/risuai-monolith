@@ -44,7 +44,7 @@ Sources the entries name (drop a line when no entry names it any more):
 - [Plugins](#plugins): 2
 - [Rendering](#rendering): 2
 - [Scripts and triggers](#scripts-and-triggers): 1
-- [Server](#server): 2
+- [Server](#server): 3
 - [Settings](#settings): 1
 - [Structured Memory](#structured-memory): 7
 - [Sync and recovery](#sync-and-recovery): 1
@@ -429,6 +429,25 @@ refuses.
 
 **Suggested handling:** Use a create-only list for validation and its error message. Keep `group` in the broader
 variants used for stored statuses and historical records.
+
+### Capturing a large chat for the chat history holds the server for 0.6 to 2.7 s
+
+`examine` in `server/src/data/chatHistoryStore.ts` (`createChatHistoryStore`, line 1291) reads the whole chat, cuts and
+hashes every page, and writes the capture in one synchronous call, also when only the last page changed. Run on
+2026-11-29 at `dee4c62b4` on a real server ([measurement](../reports/measurements/server/chat-history-2026-11-29.md)):
+the turn was 715 to 763 ms for a chat of 20,000 messages (49 MB of rows) and 2,221 to 2,294 ms for a chat with 131.5 MB
+of structured memory records, and a read sent every 50 ms waited up to 878 ms and 2,674 ms during the first pass. A
+second capture after one appended message or one edited thread still took 81 to 82% of a first one. Before a loss the
+turn runs inside the resource store's write transaction (`chatStore.ts` `applyGroup`, `deleteChat`,
+`deleteCharacter`): a two-id `remove` answered in 589 ms and 1,908 ms against 0.3 ms without the capture, and a
+character's delete pays it once per chat (not measured).
+
+**Why it matters:** while one runs the server answers no other request, feed frames and streaming replies included,
+and the write a capture precedes holds the store for that long; every timed pass repeats it for each changed large chat.
+
+**Suggested handling:** reuse the newest capture's pages for the message rows that did not change (compare row texts by
+position against the stored page hashes before re-hashing), and decide whether a pass may read a large chat over
+several turns; today one turn per chat keeps every read one committed state with no read transaction left open.
 
 ## Settings
 

@@ -160,6 +160,15 @@ Two tabs, two browsers, or a dropped connection:
 - [ ] **Memory Thread Reminders**: in a long existing chat with quiet threads, check that the first reply after the update lists them and the chip count matches the Threads tab's “Needs a look” count.
 - [ ] **Memory Thread Reminders**: put a thread on hold and use Preview to check that the next prompt omits it and the exclusions list gives the on-hold reason.
 - [ ] **Chat Memos**: open the same chat on two devices. Check that a memo added on one appears on the other. Add a memo on each device at the same time and check that both remain.
+- [ ] **Chat History**: a desktop browser on a server with existing chats: after the first pass the Storage page's Chat history panel shows one capture per chat; send a message, press "Run now", and see one new capture for that chat only.
+- [ ] **Chat History**: open a chat's history from its row options and make a new chat from a capture of an hour ago: the dated name, the earlier messages, the memory panel's records, and the original chat unchanged.
+- [ ] **Chat History**: delete several messages at once, then find the capture taken before the deletion in the capture dialog and bring it back as a new chat.
+- [ ] **Chat History**: trash a chat and delete it forever: the confirmation says earlier copies may remain in the chat history (also "empty trash"), the panel lists the chat as not connected, its capture saves as a file that the chat import accepts, and "Delete all not connected" asks once and removes it.
+- [ ] **Chat History**: restore a whole-store snapshot from before a chat's last edits: the history still lists the captures made after that snapshot.
+- [ ] **Chat History**: the Storage page's Chat history settings: a size cap of 0 stays 0 and 30 becomes 64. Then set the retention to 1 day and the cap to 64 MB on a store past both: the next pass removes old captures, keeps each chat's newest, and the file shrinks over the following passes.
+- [ ] **Chat History**: the panel's "Run now" (disabled until the pass ends), "Delete all not connected", and "Delete all history", each asking once.
+- [ ] **Chat History**: export the history, import the file (the confirmation names the captures it replaces and that captures past the retention go at the next cleanup), and open a capture. With a large file and a history that holds captures, the first upload (without replace) is refused with 409 before its body is read, which the browser may show as a network error instead of the replace question.
+- [ ] **Chat History**: a chat with images: delete the chat forever, run an asset scan after the grace period, and see its images kept while a capture names them.
 
 ## Real providers and external services
 
