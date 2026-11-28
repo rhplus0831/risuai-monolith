@@ -7,7 +7,7 @@ the owner at the run's start: a history file's import replaces the history inste
 for a capture whole in one turn, with no yield inside it (A2, D6); captures hold no memory runs (A1, D4). Limitation
 added: memory records the restore route's parser refuses are not restored (A5). A16, filed in the confirmation turn,
 is corrected to the chat export's own rule and was not read again. First-pass size and turn length are unmeasured
-(A15, slice 10). Landed: 1 (`4bbe9ac4b`), 2 (`50bc9e42b`), 3 (`b4ca22906`), 4 (`467ff0ff4`), 5 (`b6e5ddac0`), 6 (`2a37f7f03`), 7 (`8f0388a0f`), 8 (`8074d3555`), 9 (`e86dd230d`).
+(A15, slice 10). Landed: 1 (`4bbe9ac4b`), 2 (`50bc9e42b`), 3 (`b4ca22906`), 4 (`467ff0ff4`), 5 (`b6e5ddac0`), 6 (`2a37f7f03`), 7 (`8f0388a0f`), 8 (`8074d3555`), 9 (`e86dd230d`), 10 (`3e8f704bf`).
 
 Sources: `server/src/data/checkpointStore.ts` (`CHECKPOINT_TABLES_SQL`, `putRowPages`, `save`, `prune`,
 `removeFreedPages`), `server/src/data/checkpointService.ts` (`autoSave`, `load`), `shared/chatCheckpoints.ts`,
