@@ -82,8 +82,10 @@ export interface SettingOptions {
     min?: number;
     max?: number;
     // Number inputs with both bounds and a default for an empty commit; `wholeNumber` floors the committed value,
-    // for a setting the server reads in whole units.
-    clampOnCommit?: { defaultValue: number; wholeNumber?: boolean };
+    // for a setting the server reads in whole units. `normalize`, when given, replaces the floor and the clamp
+    // with the server's own normalizer, so the field shows what the server keeps (a value outside `min`..`max`
+    // included, such as 0 for "no limit").
+    clampOnCommit?: { defaultValue: number; wholeNumber?: boolean; normalize?: (value: number) => number };
     step?: number;
     fixed?: number; // Decimal places for slider
     disableable?: boolean; // Allow -1000 to disable

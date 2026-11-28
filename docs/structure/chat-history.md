@@ -3,7 +3,8 @@
 ## Scope
 
 - Owns the chat history: dated, content-addressed captures of single chats in `save/data/chat-history.sqlite`, a file of
-  its own beside the resource store, and the store that writes, lists, reads back, pins, and deletes them.
+  its own beside the resource store, the store that writes, lists, reads back, pins, and deletes them, and the timed
+  pass that captures changed chats and runs the cleanup.
 - A capture comes back only as a chat file envelope; nothing here writes the resource store.
 - Neighbors: [server resources](server-resources.md) owns the resource store, the chat tables, and the checkpoint pages
   whose cutting rule captures share. [Structured memory](structured-memory/README.md) owns the record tables a capture
@@ -23,6 +24,13 @@
 - `server/src/data/memoryStore.ts` `MEMORY_RECORD_TABLES`: each memory record kind's live table name, which the history
   store's reader uses on its own connection.
 - `server/src/data/resourceStore.ts` `BUSY_TIMEOUT_MS`: the busy timeout the read connection shares with the main one.
+- `server/src/data/chatHistoryPass.ts`: `createChatHistoryPass`. Its header states the timer, what a run does with the
+  setting on and off, the free-space check, when a run stops, and how failures are kept and logged. `run` answers a
+  `ChatHistoryRunAnswer`.
+- `server/src/app.ts`: builds the store and the pass, starts the pass in `startBackgroundTasks`, and closes the history
+  file after the pass drained and before the resource store in `dispose`.
+- `shared/database.ts`: `CHAT_HISTORY_MINUTES`, `CHAT_HISTORY_DAYS`, `CHAT_HISTORY_MAX_MB` and their normalizers, which
+  `normalizeUi`, the pass, and the Storage page's leaves in `src/ts/setting/storageSettingsData.ts` share.
 
 ## Flows
 
@@ -41,8 +49,7 @@
   left to the client that writes the chat or file.
 - `chatKeys()` answers every chat's key with its lineage standing (`none`, `same`, `changed`) as a plain array, and
   `markOrphans()` stamps `orphanedAt` once when a lineage's chat is gone and clears it when the chat exists again.
-  `recordPass` and `lastPass` keep a pass's result in `historyMeta`. Nothing calls these on a timer yet, and nothing
-  constructs the store in `server/src/app.ts`.
+  `recordPass` and `lastPass` keep a pass's result in `historyMeta`.
 - `cleanup({ days, maxMb })` first reads which chats exist; a failed read answers `failed` and deletes nothing.
   Protected captures are every pinned one and the newest capture of every lineage whose chat exists, trashed or not.
 - In one write transaction, the cleanup's age rule deletes unprotected captures older than `days`; the newest capture of
@@ -54,6 +61,16 @@
 - `incrementalVacuum({ stepPages, shouldStop, yieldTurn })` runs `PRAGMA incremental_vacuum` in steps of one synchronous
   turn each, yielding between them, until the free-page count is 0, `shouldStop` answers true, the store closes, or a
   step frees nothing (a file without incremental auto-vacuum).
+- The pass runs two minutes after `startBackgroundTasks`, then, after each timed run ends, after the `ui` record's
+  `chatHistoryMinutes` read at that moment. A manual `run` starts no timer. A run answers `running`, `closed`,
+  `maintenance`, or `unavailable` without doing anything, otherwise `ran` with the result it kept through `recordPass`.
+- With `chatHistoryEnabled` on, a run lists `chatKeys()`; the chats whose lineage is not `same` are candidates. Before
+  the first it asks `ensureFreeSpace` under `save/data/` for `liveDatabaseBytes` while a chat has no lineage, otherwise
+  256 MiB. A known shortage skips every candidate and sets `shortage`; a failed size read is the pass's `error`.
+- Then one candidate per turn: a chat `chatHeld` holds is skipped and stays a candidate, since its key did not move;
+  another goes through `examine(characterId, chatId, "timed")`. Only `captured` counts as a capture.
+- On or off, the run then calls `markOrphans()`, `cleanup()` with the normalized `chatHistoryDays` and
+  `chatHistoryMaxMb`, and `incrementalVacuum()`, which stops when the run would.
 
 ## State
 
@@ -65,7 +82,12 @@
   the resource store when a list or a "not connected" delete asks.
 - Kept in `historyMeta`: the last cleanup's over-cap answer (`overCap`), which `status()` reports, false before any
   cleanup; a delete does not reset it.
-- Process memory: `writeCount()`, from 0 at each open, advanced by each commit that adds or removes a capture or page.
+- Settings, in the `ui` record (normalized by `normalizeUi`, read by the pass at each run, Metatron-only in an upstream
+  export): `chatHistoryEnabled` (default on), `chatHistoryMinutes` (10 to 1440, default 60), `chatHistoryDays` (1 to
+  3650, default 30), and `chatHistoryMaxMb` (0 for no cap, or 64 to 1048576; default 2048).
+- Process memory: `writeCount()`, from 0 at each open, advanced by each commit that adds or removes a capture or page;
+  the pass's timer, its running run, and the failure kinds it has logged. A shortage is logged again only after a check
+  that found space.
 
 ## Coupling
 
@@ -75,6 +97,10 @@
   through `MEMORY_RECORD_TABLES`; a kind a chat file does not carry stays out of captures but counts toward
   `memoryRows`.
 - [Chat store](chat-store.md): the envelope must stay one the chat file import accepts.
+- [Server backups](server-backups.md): the maintenance gate and the resource store's epoch stop a run; a restore gives
+  every chat another key, so the next pass examines every chat.
+- [Settings](settings-i18n.md#invariants): the Storage page commits each number through its shared normalizer, so the
+  field shows what the server keeps; a change to a range or normalizer reaches both.
 
 ## Invariants
 
@@ -91,6 +117,12 @@
   pages' bytes, and clears the lineage's key, so a stored key always names content its newest capture holds.
 - The cleanup never deletes a pinned capture or the newest capture of a lineage whose chat exists, whatever its age or
   the cap: without the second rule a chat untouched past the retention would have no earlier state left when edited.
+- The pass never writes the resource store and nothing it does throws out of its timer: a `failed` or `unavailable`
+  outcome is the pass's `error` (an unavailable store stops it), an unexpected error is caught at the run's boundary,
+  and each kind is logged once.
+- A run stops before its next chat, and makes no orphan mark or cleanup, once the pass closes, maintenance is active, or
+  `store.epoch()` differs from the run's start: a whole maintenance window can begin and end during one await.
+- A settings read that fails runs nothing: the defaults could delete captures a longer retention keeps.
 
 ## Recipes
 
@@ -103,6 +135,12 @@
   in the Node environment with a fixed clock.
 - Retention, the pin cap and the vacuum: `pnpm --silent test:agent server/src/tests/chatHistoryRetention.test.ts`, with
   a clock passed in.
+- The pass: `pnpm --silent test:agent server/src/tests/chatHistoryPass.test.ts`, with fake timers, an injected disk
+  check and yield, and a held yield for maintenance, epoch and drain cases; its last two tests run the whole server
+  context through `createResourceTestClient` (`chatHistoryPass` options).
+- The settings: their normalizers in `server/src/tests/normalizeSections.test.ts`, the cap field's commit in
+  `src/ts/storage/tests/settingWrappers.test.ts`, and the upstream export's omission in
+  `server/src/tests/upstreamExport.test.ts`.
 - The page-cutting rule: the checkpoint tests in [server resources](server-resources.md#tests) guard that checkpoint
   pages did not change.
 
@@ -117,3 +155,4 @@
   shrinks only as the incremental vacuum proceeds.
 - A chat created again under the id of a deleted one continues the old lineage. The names a lineage shows are those of
   its last capture.
+- A timed run refused during maintenance, or stopped by one, leaves its chats to the next run, a whole interval later.

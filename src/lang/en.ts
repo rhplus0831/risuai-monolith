@@ -155,6 +155,14 @@ export const languageEnglish = {
             "In Remote Host Mode, this device holds a reply's completion notification until the plugins set to be waited for on the Plugins page have gone quiet. This is the longest it waits after the reply ends; past it, the notification is sent anyway.",
         chatTrashDays:
             "Chats in a character's trash are deleted forever this many days after they were trashed. Lowering it can delete trashed chats at the next purge, which runs every hour.",
+        chatHistoryEnabled:
+            "The server keeps dated copies of each chat, apart from backups: every chat is copied once, then again whenever it changed. Turned off, no new copies are made, but the cleanup still runs and existing copies stay.",
+        chatHistoryMinutes:
+            "How often, in minutes, the server copies the chats that changed into the chat history and runs its cleanup.",
+        chatHistoryDays:
+            "Chat history copies older than this many days are removed at the next cleanup, except each existing chat's newest copy and pinned copies.",
+        chatHistoryMaxMb:
+            "The most space the chat history copies may take, in MB. Past it, the oldest copies are removed first; each existing chat's newest copy and pinned copies stay. 0 means no size limit; any other value is at least 64.",
         charNote: "A note that strongly affects model behavior. Embbedded to current character, also known as UJB.",
         toggleNsfw: "Toggles jailbreak prompt on and off.",
         lorebook:
@@ -4231,6 +4239,13 @@ export const languageEnglish = {
         chatTrash: {
             title: "Chat trash",
             retentionDays: "Delete trashed chats after (days)",
+        },
+        chatHistory: {
+            title: "Chat history",
+            enabled: "Keep chat history",
+            intervalMinutes: "Check for changed chats every (minutes)",
+            retentionDays: "Keep copies for (days)",
+            maxMb: "Size limit (MB, 0 for none)",
         },
         snapshots: {
             title: "Snapshots",

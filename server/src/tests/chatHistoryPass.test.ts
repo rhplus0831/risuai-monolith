@@ -1,0 +1,472 @@
+// @vitest-environment node
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import type { Chat } from "../../../shared/database.ts";
+import { createChatHistoryPass, type ChatHistoryPassOptions } from "../data/chatHistoryPass.ts";
+import { createChatHistoryStore, type ChatHistoryStore } from "../data/chatHistoryStore.ts";
+import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
+import { createResourceStore, type ResourceStore } from "../data/resourceStore.ts";
+import { InsufficientStorageError } from "../http/diskSpace.ts";
+import { deleteChatThroughTrash } from "./chatDeletion.ts";
+import { stageSnapshot } from "./stagedRestore.ts";
+import { createResourceTestClient } from "./testSupport.ts";
+
+const NOW = Date.UTC(2026, 0, 1);
+const DAY = 86_400_000;
+const MINUTE = 60_000;
+const MIB = 1024 * 1024;
+const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+const ui = kinds.get("ui")!;
+const characters = kinds.get("characters")!;
+
+beforeEach(() => vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: NOW }));
+afterEach(() => vi.useRealTimers());
+
+function chat(id: string, note = "Original"): Chat {
+    return { id, name: id, note, localLore: [], fmIndex: -1, message: [] };
+}
+
+function createChat(id: string, note = "Original") {
+    return { characterId: "c", chatId: id, baseRevision: null, ops: [{ op: "create" as const, chat: chat(id, note) }] };
+}
+
+function edit(store: ResourceStore, id: string, note: string) {
+    store.applyChanges({
+        chats: [
+            {
+                characterId: "c",
+                chatId: id,
+                baseRevision: store.chatRevision("c", id),
+                ops: [{ op: "meta", set: { note } }],
+            },
+        ],
+    });
+}
+
+function captures(history: ChatHistoryStore, id: string) {
+    const result = history.listCaptures("c", id);
+    if (result.outcome === "missing") return [];
+    if (result.outcome !== "ok") throw new Error(`listCaptures: ${result.outcome}`);
+    return result.captures;
+}
+
+function lineages(history: ChatHistoryStore) {
+    const result = history.listLineages();
+    if (result.outcome !== "ok") throw new Error(`listLineages: ${result.outcome}`);
+    return result.lineages;
+}
+
+function fixture(options: Partial<ChatHistoryPassOptions> = {}) {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "risu-chat-history-pass-"));
+    mkdirSync(path.join(dir, "data"));
+    const databaseFile = path.join(dir, "data", "resources.sqlite");
+    const store = createResourceStore({ file: databaseFile, kinds });
+    const history = createChatHistoryStore({
+        file: path.join(dir, "data", "chat-history.sqlite"),
+        databaseFile,
+        now: () => Date.now(),
+    });
+    const gate = { active: false };
+    const pass = createChatHistoryPass({
+        store,
+        history,
+        gate,
+        uiKind: ui,
+        savePath: dir,
+        chatHeld: () => false,
+        freeSpace: async () => {},
+        databaseBytes: async () => 4096,
+        yieldTurn: async () => {},
+        now: () => Date.now(),
+        log: vi.fn(),
+        ...options,
+    });
+    onTestFinished(async () => {
+        await pass.close();
+        history.close();
+        store.close();
+        rmSync(dir, { recursive: true, force: true });
+    });
+    store.put(characters, "c", { chaId: "c", name: "Guide" }, null);
+    store.applyChanges({ chats: [createChat("a"), createChat("b")] });
+    return {
+        dir,
+        store,
+        history,
+        gate,
+        pass,
+        setUi(data: Record<string, unknown>) {
+            const current = store.get(ui, "main")!;
+            store.put(ui, "main", { ...(current.data as object), ...data }, current.revision);
+        },
+    };
+}
+
+/** Hold exactly the next yield; neither the test nor the pass races a real deadline. */
+function deferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+        resolve = done;
+    });
+    return { promise, resolve };
+}
+
+function pause() {
+    const entered = deferred();
+    const released = deferred();
+    let armed = false;
+    return {
+        arm() {
+            armed = true;
+        },
+        entered: entered.promise,
+        release: () => released.resolve(),
+        async yieldTurn() {
+            if (!armed) return;
+            armed = false;
+            entered.resolve();
+            await released.promise;
+        },
+    };
+}
+
+it("captures every chat first, writes nothing unchanged, and captures only an edited chat as timed", async () => {
+    const { store, history, pass } = fixture();
+    expect(await pass.run()).toMatchObject({ outcome: "ran", result: { captured: 2, skipped: 0, error: null } });
+    const firstA = captures(history, "a");
+    const firstB = captures(history, "b");
+    expect(firstA.map(({ reason }) => reason)).toEqual(["first"]);
+    expect(firstB.map(({ reason }) => reason)).toEqual(["first"]);
+    const writes = history.writeCount();
+
+    expect(await pass.run()).toMatchObject({ outcome: "ran", result: { captured: 0 } });
+    expect(history.writeCount()).toBe(writes);
+    expect(captures(history, "a")).toEqual(firstA);
+    expect(captures(history, "b")).toEqual(firstB);
+
+    edit(store, "b", "Edited");
+    expect(await pass.run()).toMatchObject({ outcome: "ran", result: { captured: 1 } });
+    expect(captures(history, "a")).toEqual(firstA);
+    expect(captures(history, "b").map(({ reason }) => reason)).toEqual(["timed", "first"]);
+    expect(history.read(captures(history, "b")[0].id)).toMatchObject({
+        outcome: "ok",
+        envelope: { data: { note: "Edited" } },
+    });
+});
+
+it("skips a held chat and captures it after its job releases it", async () => {
+    let held = true;
+    const { history, pass } = fixture({ chatHeld: (characterId, id) => held && characterId === "c" && id === "b" });
+    expect(await pass.run()).toMatchObject({ outcome: "ran", result: { captured: 1, skipped: 1 } });
+    expect(captures(history, "a")).toHaveLength(1);
+    expect(captures(history, "b")).toEqual([]);
+    held = false;
+    expect(await pass.run()).toMatchObject({ outcome: "ran", result: { captured: 1, skipped: 0 } });
+    expect(captures(history, "b").map(({ reason }) => reason)).toEqual(["first"]);
+});
+
+it("marks a deleted chat orphaned and clears the mark when its id returns, even with captures off", async () => {
+    const { store, history, pass, setUi } = fixture();
+    await pass.run();
+    setUi({ chatHistoryEnabled: false });
+    deleteChatThroughTrash(store, "c", "b");
+    await pass.run();
+    expect(lineages(history).find(({ chatId }) => chatId === "b")).toMatchObject({
+        orphanedAt: NOW,
+        state: "chatGone",
+    });
+    store.applyChanges({ chats: [createChat("b")] });
+    await pass.run();
+    expect(lineages(history).find(({ chatId }) => chatId === "b")).toMatchObject({ orphanedAt: null, state: "active" });
+    expect(captures(history, "b")).toHaveLength(1);
+});
+
+it("captures nothing when disabled but applies the current retention days and cap", async () => {
+    const { store, history, pass, setUi } = fixture();
+    // Just over the smallest legal cap; a later small capture makes this page unprotected.
+    edit(store, "a", "A".repeat(64 * MIB));
+    await pass.run();
+    edit(store, "a", "Small");
+    edit(store, "b", "Second");
+    await pass.run();
+    setUi({ chatHistoryEnabled: false, chatHistoryDays: 30, chatHistoryMaxMb: 0 });
+    edit(store, "b", "Must not capture");
+    await pass.run();
+    expect(captures(history, "a")).toHaveLength(2);
+    expect(captures(history, "b")).toHaveLength(2);
+
+    setUi({ chatHistoryMaxMb: 64 });
+    expect(await pass.run()).toMatchObject({ outcome: "ran", result: { captured: 0 } });
+    expect(captures(history, "a")).toHaveLength(1);
+    expect(captures(history, "b")).toHaveLength(2);
+    vi.setSystemTime(NOW + 2 * DAY);
+    setUi({ chatHistoryDays: 1 });
+    expect(await pass.run()).toMatchObject({ outcome: "ran", result: { captured: 0 } });
+    expect(captures(history, "b")).toHaveLength(1);
+    expect(history.read(captures(history, "b")[0].id)).toMatchObject({
+        outcome: "ok",
+        envelope: { data: { note: "Second" } },
+    });
+});
+
+it.each(["maintenance", "epoch"] as const)(
+    "stops before the next chat on %s and leaves orphans and retention untouched",
+    async (interruption) => {
+        const barrier = pause();
+        const { dir, store, history, pass, gate, setUi } = fixture({ yieldTurn: barrier.yieldTurn });
+        store.applyChanges({ chats: [createChat("gone")] });
+        await pass.run();
+        edit(store, "a", "Second");
+        await pass.run();
+        const oldCaptures = [...captures(history, "a"), ...captures(history, "b")];
+        expect(oldCaptures).toHaveLength(3);
+        deleteChatThroughTrash(store, "c", "gone");
+        edit(store, "a", "Third");
+        edit(store, "b", "Second");
+        vi.setSystemTime(NOW + 2 * DAY);
+        setUi({ chatHistoryDays: 1 });
+        const snapshot = path.join(dir, "restore.sqlite");
+        await store.backupTo(snapshot);
+        const staged = await stageSnapshot(snapshot, kinds);
+        barrier.arm();
+        const running = pass.run();
+        try {
+            await barrier.entered;
+            expect([...captures(history, "a"), ...captures(history, "b")]).toHaveLength(4);
+            gate.active = true;
+            if (interruption === "epoch") {
+                const epoch = store.epoch();
+                store.replaceAll(staged.file, staged.report);
+                expect(store.epoch()).not.toBe(epoch);
+                gate.active = false;
+            }
+        } finally {
+            barrier.release();
+        }
+        expect(await running).toMatchObject({ outcome: "ran", result: { captured: 1, skipped: 1, error: null } });
+        const kept = [...captures(history, "a"), ...captures(history, "b")];
+        expect(kept).toHaveLength(4);
+        expect(kept).toEqual(expect.arrayContaining(oldCaptures));
+        expect(lineages(history).find(({ chatId }) => chatId === "gone")).toMatchObject({ orphanedAt: null });
+    },
+);
+
+it("examines every chat after replaceAll but captures only restored content that differs", async () => {
+    const { dir, store, history, pass } = fixture();
+    await pass.run();
+    const originalA = captures(history, "a");
+    const snapshot = path.join(dir, "restore.sqlite");
+    await store.backupTo(snapshot);
+    const staged = await stageSnapshot(snapshot, kinds);
+    edit(store, "b", "Newer than snapshot");
+    await pass.run();
+    const epoch = store.epoch();
+    store.replaceAll(staged.file, staged.report);
+    expect(store.epoch()).not.toBe(epoch);
+    const examined = vi.spyOn(history, "examine");
+    try {
+        expect(await pass.run()).toMatchObject({ outcome: "ran", result: { captured: 1 } });
+        expect(examined.mock.calls.map(([characterId, chatId]) => `${characterId}/${chatId}`).sort()).toEqual([
+            "c/a",
+            "c/b",
+        ]);
+        expect(captures(history, "a")).toEqual(originalA);
+        expect(captures(history, "b").map(({ reason }) => reason)).toEqual(["timed", "timed", "first"]);
+        expect(history.read(captures(history, "b")[0].id)).toMatchObject({
+            outcome: "ok",
+            envelope: { data: { note: "Original" } },
+        });
+    } finally {
+        examined.mockRestore();
+    }
+});
+
+it("skips captures on disk shortage, keeps the result, and switches from database size to 256 MiB", async () => {
+    let short = true;
+    const freeSpace = vi.fn(async (estimate: number) => {
+        if (short) throw new InsufficientStorageError(estimate, 0);
+    });
+    const { store, history, pass } = fixture({ databaseBytes: async () => 12345, freeSpace });
+    const refused = { at: NOW, captured: 0, skipped: 2, shortage: true, hookErrors: 0, error: null };
+    expect(await pass.run()).toEqual({ outcome: "ran", result: refused });
+    expect(freeSpace.mock.calls).toEqual([[12345]]);
+    expect(history.lastPass()).toEqual(refused);
+    expect(history.status()).toMatchObject({ captures: 0, lastPass: refused });
+    short = false;
+    await pass.run();
+    edit(store, "a", "Edited");
+    short = true;
+    expect(await pass.run()).toMatchObject({ outcome: "ran", result: { captured: 0, skipped: 1, shortage: true } });
+    expect(freeSpace.mock.calls).toEqual([[12345], [12345], [256 * MIB]]);
+    expect(captures(history, "a")).toHaveLength(1);
+    expect(history.status()).toMatchObject({ lastPass: { shortage: true, captured: 0 } });
+    store.applyChanges({ chats: [createChat("new")] });
+    expect(await pass.run()).toMatchObject({ outcome: "ran", result: { captured: 0, skipped: 2, shortage: true } });
+    expect(freeSpace.mock.calls).toEqual([[12345], [12345], [256 * MIB], [12345]]);
+    expect(captures(history, "new")).toEqual([]);
+});
+
+it("answers running, maintenance, unavailable, and closed when a pass cannot start", async () => {
+    const barrier = pause();
+    const { history, pass, gate } = fixture({ yieldTurn: barrier.yieldTurn });
+    gate.active = true;
+    expect(await pass.run()).toEqual({ outcome: "maintenance" });
+    expect(history.lastPass()).toBeNull();
+    gate.active = false;
+    barrier.arm();
+    const running = pass.run();
+    try {
+        await barrier.entered;
+        expect(await pass.run()).toEqual({ outcome: "running" });
+    } finally {
+        barrier.release();
+        await running;
+    }
+    history.close();
+    expect(await pass.run()).toEqual({ outcome: "unavailable" });
+    pass.beginShutdown();
+    expect(await pass.run()).toEqual({ outcome: "closed" });
+});
+
+it("close waits for the running pass and stops it before its next chat", async () => {
+    const barrier = pause();
+    const { pass, history } = fixture({ yieldTurn: barrier.yieldTurn });
+    pass.start();
+    barrier.arm();
+    const running = pass.run();
+    try {
+        await barrier.entered;
+        const closing = pass.close();
+        expect(vi.getTimerCount()).toBe(0);
+        expect(await Promise.race([closing, Promise.resolve("pending")])).toBe("pending");
+        barrier.release();
+        await closing;
+        expect(await Promise.race([running, Promise.resolve("still running")])).toMatchObject({
+            outcome: "ran",
+            result: { captured: 1 },
+        });
+        expect(history.status()).toMatchObject({ captures: 1 });
+        expect(history.lastPass()).toMatchObject({ captured: 1, skipped: 1, error: null });
+    } finally {
+        barrier.release();
+        await running;
+    }
+});
+
+async function serverWithChats(options: Parameters<typeof createResourceTestClient>[0] = {}) {
+    const server = await createResourceTestClient({
+        ...options,
+        chatHistoryPass: {
+            freeSpace: async () => {},
+            databaseBytes: async () => 4096,
+            yieldTurn: async () => {},
+            ...options.chatHistoryPass,
+        },
+    });
+    onTestFinished(() => server.close());
+    const created = await server.json("/api/resources/batch", {
+        ops: [{ kind: "characters", id: "c", baseRevision: null, data: { chaId: "c" } }],
+        chats: [createChat("a"), createChat("b")],
+    });
+    expect(created.status).toBe(200);
+    return {
+        ...server,
+        async setUi(data: Record<string, unknown>) {
+            const current = (await (await server.get("ui", "main")).json()) as { revision: string; data: object };
+            expect(
+                (await server.put("ui", "main", { baseRevision: current.revision, data: { ...current.data, ...data } }))
+                    .status,
+            ).toBe(200);
+        },
+    };
+}
+
+it("starts at two minutes, rereads the interval and switch, and stops its timer at server shutdown", async () => {
+    const server = await serverWithChats();
+    const { chatHistory: history, chatHistoryPass: pass } = server.context;
+    await server.setUi({ chatHistoryMinutes: 10, chatHistoryEnabled: false });
+    server.context.startBackgroundTasks();
+    await vi.advanceTimersByTimeAsync(2 * MINUTE - 1);
+    expect(history.lastPass()).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(history.lastPass()).toMatchObject({ at: NOW + 2 * MINUTE, captured: 0 });
+    await server.setUi({ chatHistoryMinutes: 20, chatHistoryEnabled: true });
+    await vi.advanceTimersByTimeAsync(10 * MINUTE - 1);
+    expect(history.lastPass()?.at).toBe(NOW + 2 * MINUTE);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(history.lastPass()).toMatchObject({ at: NOW + 12 * MINUTE, captured: 2 });
+    await server.setUi({ chatHistoryEnabled: false });
+    expect((await server.json("/api/resources/batch", { chats: [createChat("later")] })).status).toBe(200);
+    await vi.advanceTimersByTimeAsync(20 * MINUTE - 1);
+    expect(history.lastPass()?.at).toBe(NOW + 12 * MINUTE);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(history.lastPass()).toMatchObject({ at: NOW + 32 * MINUTE, captured: 0 });
+    expect(captures(history, "later")).toEqual([]);
+    await server.context.snapshots.withMaintenance(async () => {
+        expect(await pass.run()).toEqual({ outcome: "maintenance" });
+    });
+    const last = history.lastPass();
+    server.context.beginShutdown();
+    await vi.advanceTimersByTimeAsync(20 * MINUTE);
+    expect(history.lastPass()).toEqual(last);
+    expect(await pass.run()).toEqual({ outcome: "closed" });
+});
+
+it("server disposal drains the pass and closes history before the resource store", async () => {
+    const barrier = pause();
+    const server = await serverWithChats({ chatHistoryPass: { yieldTurn: barrier.yieldTurn } });
+    const { chatHistory: history, chatHistoryPass: pass } = server.context;
+    barrier.arm();
+    const running = pass.run();
+    await barrier.entered;
+    let finished = false;
+    void running.then(() => {
+        finished = true;
+    });
+    const closeHistory = history.close.bind(history);
+    const observations: { drained: boolean; result: unknown }[] = [];
+    const historyClose = vi.spyOn(history, "close").mockImplementation(() => {
+        observations.push({ drained: finished, result: history.lastPass() });
+        closeHistory();
+    });
+    const closeDatabase = DatabaseSync.prototype.close;
+    const resourceCloseStates: boolean[] = [];
+    const databaseClose = vi.spyOn(DatabaseSync.prototype, "close").mockImplementation(function (this: DatabaseSync) {
+        const files = this.prepare("PRAGMA database_list").all();
+        if (files.some((file) => file.file === path.join(server.savePath, "data", "resources.sqlite"))) {
+            resourceCloseStates.push(history.available());
+        }
+        closeDatabase.call(this);
+    });
+    const closePass = pass.close.bind(pass);
+    const passClose = vi.spyOn(pass, "close").mockImplementation(async () => {
+        const closing = closePass();
+        try {
+            expect(await Promise.race([closing, Promise.resolve("pending")])).toBe("pending");
+        } finally {
+            barrier.release();
+        }
+        await closing;
+    });
+    const disposing = server.context.dispose();
+    try {
+        // The call-through close releases the held turn only once disposal starts draining it.
+        // Omitting that drain lets history close with an unfinished pass and no kept result.
+        await disposing;
+        expect(observations).toEqual([
+            { drained: true, result: expect.objectContaining({ captured: 1, skipped: 1, error: null }) },
+        ]);
+        expect(resourceCloseStates.length).toBeGreaterThan(0);
+        expect(resourceCloseStates.every((available) => !available)).toBe(true);
+        expect(await running).toMatchObject({ outcome: "ran" });
+    } finally {
+        barrier.release();
+        await running;
+        passClose.mockRestore();
+        historyClose.mockRestore();
+        databaseClose.mockRestore();
+    }
+});

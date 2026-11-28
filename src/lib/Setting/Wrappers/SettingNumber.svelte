@@ -16,6 +16,8 @@
         const { min, max, clampOnCommit } = item.options;
         if (!Number.isFinite(value)) {
             updateSettingValue(item, clampOnCommit.defaultValue, ctx);
+        } else if (clampOnCommit.normalize) {
+            updateSettingValue(item, clampOnCommit.normalize(value), ctx);
         } else if (min !== undefined && max !== undefined) {
             const whole = clampOnCommit.wholeNumber ? Math.floor(value) : value;
             updateSettingValue(item, Math.min(max, Math.max(min, whole)), ctx);

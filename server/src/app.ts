@@ -21,6 +21,8 @@ import { type Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { routePath } from "hono/route";
 import { createAssetLifecycle, type AssetLifecycleOptions } from "./data/assetLifecycle.ts";
+import { createChatHistoryPass, type ChatHistoryPassTestOptions } from "./data/chatHistoryPass.ts";
+import { createChatHistoryStore } from "./data/chatHistoryStore.ts";
 import { createChatTrashPurge } from "./data/chatTrashPurge.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS, type ResourceKind } from "./data/kinds.ts";
 import { createChangeFeed } from "./data/changeFeed.ts";
@@ -304,6 +306,8 @@ export function createServerContext(options: {
     assetLifecycle?: AssetLifecycleOptions;
     /** The chat trash purge's clock and timer delays (tests). */
     chatTrashPurge?: { now?: () => number; firstRunDelayMs?: number; intervalMs?: number };
+    /** The chat history pass's clock, first delay, free-space check, database size, yield, and log (tests). */
+    chatHistoryPass?: ChatHistoryPassTestOptions;
 }) {
     const graceDays = options.assetLifecycle?.graceDays ?? parseAssetGraceDays(process.env.RISU_ASSET_GRACE_DAYS);
     const aiDisclosure = parseAiDisclosure(process.env.RISU_AI_DISCLOSURE);
@@ -373,6 +377,13 @@ export function createServerContext(options: {
         ...(options.resourceKinds
             ? {}
             : { normalizationIdentity: resolveNormalizationIdentity(options.rootDir, readCheckoutBuild) }),
+    });
+    // Dated captures of single chats in a file of their own: in no snapshot or archive, and a restore or
+    // an import of the resource store leaves it as it is. It reads the resource store on a read-only
+    // connection of its own, and a file it cannot use leaves it unavailable instead of failing the boot.
+    const chatHistory = createChatHistoryStore({
+        file: path.join(savePath, "data", "chat-history.sqlite"),
+        databaseFile: path.join(savePath, "data", "resources.sqlite"),
     });
     const eventSockets = createEventSockets({
         feed: changeFeed,
@@ -695,6 +706,7 @@ export function createServerContext(options: {
         thumbnailSweepController.abort();
         assetLifecycle.beginShutdown();
         chatTrashPurge.beginShutdown();
+        chatHistoryPass.beginShutdown();
         diagnostics.record({ kind: "lifecycle", phase: "shutdown" });
         // The memory tasks end `cancelled` (`shutdown`) first, before the jobs' aborts release their
         // writer leases and the request layer fails the tasks' requests; their terminals reach the
@@ -1014,6 +1026,15 @@ export function createServerContext(options: {
         uiKind: resourceKinds.get(RESOURCE_KIND.ui),
         chatHeld,
     });
+    const chatHistoryPass = createChatHistoryPass({
+        ...options.chatHistoryPass,
+        history: chatHistory,
+        store: resources,
+        gate: snapshots.gate,
+        uiKind: resourceKinds.get(RESOURCE_KIND.ui),
+        chatHeld,
+        savePath,
+    });
     registerStructuredMemoryRoutes(app, {
         tokens: tokenCounter,
         store: resources,
@@ -1256,6 +1277,9 @@ export function createServerContext(options: {
         upstreamExportStaging,
         assetLifecycle,
         chatTrashPurge,
+        /** The chat history store; unavailable when its file cannot be used. */
+        chatHistory,
+        chatHistoryPass,
         /**
          * Installs the one `upgrade` dispatcher: generation jobs, the live-update socket, else the
          * socket is destroyed.
@@ -1277,8 +1301,10 @@ export function createServerContext(options: {
         },
         /**
          * Starts job garbage collection, the snapshot and diagnostics timers, the thumbnail cache
-         * sweep, the daily read-only asset scan, and the hourly chat trash purge. The sweep, scan,
-         * and purge start once per context and stop at shutdown. `main.ts` calls this after `serve()`.
+         * sweep, the daily read-only asset scan, the hourly chat trash purge, and the chat history
+         * pass (two minutes after this call, then at the interval its setting names after each run).
+         * The sweep, scan, purge, and pass start once per context and stop at shutdown. `main.ts`
+         * calls this after `serve()`.
          */
         startBackgroundTasks: () => {
             generationJobs.startGc();
@@ -1287,6 +1313,7 @@ export function createServerContext(options: {
             if (!shuttingDown) {
                 assetLifecycle.start();
                 chatTrashPurge.start();
+                chatHistoryPass.start();
                 if (!assetOffsetLogged && clockOffsetMs !== 0) {
                     assetOffsetLogged = true;
                     console.log(`[Server] Development asset clock offset: ${clockOffsetMs} ms`);
@@ -1299,8 +1326,9 @@ export function createServerContext(options: {
         /**
          * Begins shutdown (every generation job is aborted), waits for the jobs to end (bounded by
          * their abort deadline), waits for admitted resource handlers and backup operations, drains
-         * the chat trash purge and the asset scan, disposes the script workers after the diagnostics
-         * finish, closes the asset ledger, then closes the resource store.
+         * the chat trash purge, the chat history pass, and the asset scan, disposes the script workers
+         * after the diagnostics finish, closes the asset ledger and the chat history, then closes the
+         * resource store.
          * Once the jobs and the admitted operations ended, the subscription writes they left are
          * waited for, the diagnostics' timers stop, what it has queued is written (`finish`, bounded
          * by its own deadline), and its final `state.json`
@@ -1316,6 +1344,7 @@ export function createServerContext(options: {
                 memoryTasks?.drain(),
                 llmRequests.dispose(),
                 chatTrashPurge.close(),
+                chatHistoryPass.close(),
                 transforms.close(),
                 thumbnailSweep,
             ])
@@ -1338,6 +1367,8 @@ export function createServerContext(options: {
                 .then(() => requestHistory.close())
                 .then(() => generationReceipts.close())
                 .then(() => assetLifecycle.close())
+                // Before the resource store: the history reads it on a connection of its own.
+                .then(() => chatHistory.close())
                 .then(() => resources.close())
                 .catch(async (error: unknown) => {
                     diagnostics.record({ kind: "runtime", origin: "dispose", ...errorFields(error) });

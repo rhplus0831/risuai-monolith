@@ -150,7 +150,8 @@ admission, wire keys, body caps, and response policy.
 
 - `startServer` in `server/src/main.ts` owns listener setup, then upgrade attachment and background task startup.
   Opening the store runs [normalization](server-resources.md#store-open-and-normalization). The context starts the
-  [asset mark](#asset-mark) and [chat trash purge](server-resources.md#chat-trash-retention) after listener setup.
+  [asset mark](#asset-mark), [chat trash purge](server-resources.md#chat-trash-retention), and
+  [chat history pass](chat-history.md#flows) after listener setup.
 - On SIGINT or SIGTERM, `main.ts` calls `beginShutdown` before draining HTTP, then awaits `dispose`. The app tracks
   admitted resource, auth state-write, push state-write, and asset lifecycle handlers before their first await. Chat
   trash is a resource route for this gate and answers with `no-store`, including on refusal. See
@@ -217,9 +218,9 @@ for its independent directory override. `assets/` is the only storage namespace.
 - `data/resources.sqlite`: [the resource store](server-resources.md#store-tables).
 - `backups/`: [resource snapshots](server-backups.md#state).
 - `data/generation-jobs.sqlite`: [the job receipts](server-generation.md#job-receipts).
-- `data/` also holds [request history](diagnostics.md#state), the [vector cache](memory.md#embedding-processors) and the
-  [token count cache](tokenizers.md#state). `data/asset-lifecycle.sqlite` is the ledger for the
-  [asset mark](#asset-mark).
+- `data/` also holds [request history](diagnostics.md#state), the [vector cache](memory.md#embedding-processors), the
+  [token count cache](tokenizers.md#state), and the [chat history](chat-history.md#state) (`data/chat-history.sqlite`).
+  `data/asset-lifecycle.sqlite` is the ledger for the [asset mark](#asset-mark).
 - `models/transformers/`: the server's local model files, used by `createTransformers` in
   `server/src/prompt/transformers.ts`.
 

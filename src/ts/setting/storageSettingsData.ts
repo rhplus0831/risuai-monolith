@@ -1,4 +1,12 @@
-import { CHAT_TRASH_DAYS } from "../../../shared/database.ts";
+import {
+    CHAT_HISTORY_DAYS,
+    CHAT_HISTORY_MAX_MB,
+    CHAT_HISTORY_MINUTES,
+    CHAT_TRASH_DAYS,
+    normalizeChatHistoryDays,
+    normalizeChatHistoryMaxMb,
+    normalizeChatHistoryMinutes,
+} from "../../../shared/database.ts";
 import type { SettingItem, SettingSection } from "./types";
 import { itemsById } from "./sections";
 
@@ -47,6 +55,55 @@ export const storageSettingsItems: SettingItem[] = [
         keywords: ["chat", "trash", "retention", "purge", "채팅", "휴지통", "보관 기간", "삭제"],
     },
     {
+        type: "check",
+        id: "storage.chatHistoryEnabled",
+        labelKey: "storagePage.chatHistory.enabled",
+        helpKey: "chatHistoryEnabled",
+        bindKey: "chatHistoryEnabled",
+        keywords: ["chat", "history", "capture", "copy", "restore", "채팅", "기록", "사본", "복원"],
+    },
+    {
+        type: "number",
+        id: "storage.chatHistoryMinutes",
+        labelKey: "storagePage.chatHistory.intervalMinutes",
+        helpKey: "chatHistoryMinutes",
+        bindKey: "chatHistoryMinutes",
+        options: {
+            min: CHAT_HISTORY_MINUTES.min,
+            max: CHAT_HISTORY_MINUTES.max,
+            // The field shows what the server keeps (`normalizeChatHistoryMinutes`).
+            clampOnCommit: { defaultValue: CHAT_HISTORY_MINUTES.default, normalize: normalizeChatHistoryMinutes },
+        },
+        keywords: ["chat", "history", "interval", "minutes", "채팅", "기록", "간격", "분"],
+    },
+    {
+        type: "number",
+        id: "storage.chatHistoryDays",
+        labelKey: "storagePage.chatHistory.retentionDays",
+        helpKey: "chatHistoryDays",
+        bindKey: "chatHistoryDays",
+        options: {
+            min: CHAT_HISTORY_DAYS.min,
+            max: CHAT_HISTORY_DAYS.max,
+            clampOnCommit: { defaultValue: CHAT_HISTORY_DAYS.default, normalize: normalizeChatHistoryDays },
+        },
+        keywords: ["chat", "history", "retention", "days", "채팅", "기록", "보관 기간", "일"],
+    },
+    {
+        type: "number",
+        id: "storage.chatHistoryMaxMb",
+        labelKey: "storagePage.chatHistory.maxMb",
+        helpKey: "chatHistoryMaxMb",
+        bindKey: "chatHistoryMaxMb",
+        options: {
+            // 0 turns the cap off; any other value is raised to `CHAT_HISTORY_MAX_MB.min`.
+            min: 0,
+            max: CHAT_HISTORY_MAX_MB.max,
+            clampOnCommit: { defaultValue: CHAT_HISTORY_MAX_MB.default, normalize: normalizeChatHistoryMaxMb },
+        },
+        keywords: ["chat", "history", "size", "limit", "cap", "MB", "채팅", "기록", "용량", "제한"],
+    },
+    {
         type: "custom",
         id: "storage.snapshotsPanel",
         labelKey: "storagePage.snapshots.title",
@@ -88,6 +145,16 @@ export const storageSettingsSections: SettingSection[] = [
         id: "storage.chatTrash",
         labelKey: "storagePage.chatTrash.title",
         items: itemsById(storageSettingsItems, ["storage.chatTrashDays"]),
+    },
+    {
+        id: "storage.chatHistory",
+        labelKey: "storagePage.chatHistory.title",
+        items: itemsById(storageSettingsItems, [
+            "storage.chatHistoryEnabled",
+            "storage.chatHistoryMinutes",
+            "storage.chatHistoryDays",
+            "storage.chatHistoryMaxMb",
+        ]),
     },
     {
         id: "storage.snapshots",

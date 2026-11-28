@@ -1,0 +1,365 @@
+import path from "node:path";
+import { setImmediate as yieldImmediate } from "node:timers/promises";
+import type { ChatHistoryPassResult } from "../../../shared/chatHistory.ts";
+import {
+    normalizeChatHistoryDays,
+    normalizeChatHistoryMaxMb,
+    normalizeChatHistoryMinutes,
+} from "../../../shared/database.ts";
+import { SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
+import { ensureFreeSpace, InsufficientStorageError, liveDatabaseBytes } from "../http/diskSpace.ts";
+import type { ChatHistoryStore } from "./chatHistoryStore.ts";
+import type { ResourceKind } from "./kinds.ts";
+import type { ResourceStore } from "./resourceStore.ts";
+import type { MaintenanceGate } from "./snapshots.ts";
+
+/**
+ * The timed chat history pass. It runs `firstRunDelayMs` after `start` and then, after each timed run
+ * ends, again after the `ui` record's `chatHistoryMinutes`, read at that moment. A manual `run` starts
+ * no timer of its own.
+ *
+ * A run does nothing while the pass is closed, another run is going on, maintenance is active, or the
+ * history store is unavailable. With `chatHistoryEnabled` on, it lists every chat's key and examines,
+ * one chat per turn, the chats whose key differs from their lineage's (a chat without a lineage is
+ * captured with the reason `first`); a chat a job holds is skipped and stays a candidate, since its key
+ * did not move. Before the first capture it asks for free space under `save/data/`: the live database's
+ * size while a chat has no lineage, otherwise 256 MiB. A known shortage skips that pass's captures and
+ * is logged once until space is there again. With the setting on or off, it then marks orphans, runs
+ * the retention cleanup with the `ui` record's days and cap, and returns free pages in bounded steps.
+ * The result is kept with `recordPass`.
+ *
+ * The run stops before its next chat, and leaves out the orphan marks and the cleanup, once the pass
+ * closes, maintenance starts, or the resource store's epoch differs from the one the run began with: a
+ * whole maintenance window, a restore included, can begin and end while the run awaits.
+ *
+ * Nothing here throws out of the timer or writes the resource store: every history store method answers
+ * an outcome, an unexpected error is caught at the run's boundary, and each kind of failure is logged
+ * once.
+ */
+
+/** Free space a pass asks for when every chat has a lineage. */
+const CAPTURE_SPACE_BYTES = 256 * 1024 * 1024;
+const MINUTE_MS = 60_000;
+
+/** What `run` did: ran (with the result it kept), or why it did not start. */
+export type ChatHistoryRunAnswer =
+    | { outcome: "ran"; result: ChatHistoryPassResult }
+    | { outcome: "running" }
+    | { outcome: "closed" }
+    | { outcome: "maintenance" }
+    | { outcome: "unavailable" };
+
+export type ChatHistoryPassOptions = {
+    history: ChatHistoryStore;
+    store: ResourceStore;
+    gate: Pick<MaintenanceGate, "active">;
+    /** The `ui` kind whose singleton holds the settings; without one, every setting is its default. */
+    uiKind: ResourceKind | undefined;
+    /** Whether a job holds the chat; a held chat is left for the next pass. */
+    chatHeld: (characterId: string, chatId: string) => boolean;
+    /** The save root: the free-space check is made under its `data/` folder. */
+    savePath: string;
+    /** Resolves when `estimate` bytes fit, throws `InsufficientStorageError` on a known shortage (default `ensureFreeSpace`). */
+    freeSpace?: (estimate: number) => Promise<void>;
+    /** The live database's size with its WAL (default `liveDatabaseBytes(savePath)`). */
+    databaseBytes?: () => Promise<number>;
+    /** Failed captures before a loss, reported with each pass (default none). */
+    hookErrors?: () => number;
+    /** The clock of a pass result's `at`. */
+    now?: () => number;
+    /** Delay of the first timed run after `start` (default two minutes). */
+    firstRunDelayMs?: number;
+    /** Awaited between chats and between vacuum steps (default the next `setImmediate`). */
+    yieldTurn?: () => Promise<void>;
+    /** Takes each kind of failure's one log line (default `console.error`). */
+    log?: (message: string) => void;
+};
+
+/** The pass options a test of the whole server replaces. */
+export type ChatHistoryPassTestOptions = Pick<
+    ChatHistoryPassOptions,
+    "freeSpace" | "databaseBytes" | "now" | "firstRunDelayMs" | "yieldTurn" | "log"
+>;
+
+export type ChatHistoryPass = ReturnType<typeof createChatHistoryPass>;
+
+function errorText(error: unknown): string {
+    try {
+        return error instanceof Error ? String(error.message) : String(error);
+    } catch {
+        return "unknown error";
+    }
+}
+
+export function createChatHistoryPass(options: ChatHistoryPassOptions) {
+    const { history, store, gate, uiKind, chatHeld, savePath } = options;
+    const now = options.now ?? Date.now;
+    const firstRunDelayMs = options.firstRunDelayMs ?? 120_000;
+    const yieldTurn = options.yieldTurn ?? (() => yieldImmediate());
+    const freeSpace =
+        options.freeSpace ?? ((estimate: number) => ensureFreeSpace(path.join(savePath, "data"), estimate));
+    const databaseBytes = options.databaseBytes ?? (() => liveDatabaseBytes(savePath));
+    const hookErrors = options.hookErrors ?? (() => 0);
+    const log =
+        options.log ??
+        ((message: string) => {
+            console.error(message);
+        });
+    let started = false;
+    let closed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let active: Promise<ChatHistoryRunAnswer> | undefined;
+    const logged = new Set<string>();
+
+    // Never throws: it runs where the pass must not throw.
+    function logOnce(kind: string, message: string): void {
+        if (logged.has(kind)) {
+            return;
+        }
+        logged.add(kind);
+        try {
+            log(`[ChatHistory] ${message}`);
+        } catch {}
+    }
+
+    /** The `ui` record's fields, `{}` without a record or kind; throws when the store cannot be read. */
+    function readUi(): Record<string, unknown> {
+        if (!uiKind) {
+            return {};
+        }
+        return (store.get(uiKind, SINGLETON_RESOURCE_ID)?.data as Record<string, unknown> | undefined) ?? {};
+    }
+
+    function intervalMs(): number {
+        try {
+            return normalizeChatHistoryMinutes(readUi().chatHistoryMinutes) * MINUTE_MS;
+        } catch {
+            return normalizeChatHistoryMinutes(undefined) * MINUTE_MS;
+        }
+    }
+
+    function reportedHookErrors(): number {
+        try {
+            const count = hookErrors();
+            return Number.isSafeInteger(count) && count >= 0 ? count : 0;
+        } catch {
+            return 0;
+        }
+    }
+
+    async function pass(startEpoch: string): Promise<ChatHistoryRunAnswer> {
+        const interrupted = () => closed || gate.active || store.epoch() !== startEpoch;
+        let captured = 0;
+        let skipped = 0;
+        let shortage = false;
+        let error: string | null = null;
+        // The first failure is the pass's error; an unavailable store stops the pass.
+        const fail = (step: string, outcome: { outcome: "unavailable" } | { outcome: "failed"; error: string }) => {
+            if (outcome.outcome === "failed") {
+                logOnce(step, `${step} failed: ${outcome.error}`);
+                error ??= `${step} failed: ${outcome.error}`;
+                return false;
+            }
+            error ??= history.unavailableReason() ?? "The chat history is unavailable";
+            return true;
+        };
+
+        try {
+            let ui: Record<string, unknown>;
+            try {
+                ui = readUi();
+            } catch (readError) {
+                // The defaults could delete captures a longer retention keeps, so nothing runs.
+                logOnce("settings", `Reading the settings failed: ${errorText(readError)}`);
+                error = `Reading the settings failed: ${errorText(readError)}`;
+                return finish();
+            }
+
+            if (ui.chatHistoryEnabled !== false) {
+                const keys = history.chatKeys();
+                if (keys.outcome !== "ok") {
+                    if (fail("Listing chats", keys)) {
+                        return finish();
+                    }
+                } else {
+                    const candidates = keys.chats.filter((chat) => chat.lineage !== "same");
+                    let capturing = candidates.length > 0;
+                    if (capturing) {
+                        try {
+                            await freeSpace(
+                                keys.chats.some((chat) => chat.lineage === "none")
+                                    ? await databaseBytes()
+                                    : CAPTURE_SPACE_BYTES,
+                            );
+                            logged.delete("shortage");
+                        } catch (diskError) {
+                            capturing = false;
+                            if (diskError instanceof InsufficientStorageError) {
+                                shortage = true;
+                                logOnce(
+                                    "shortage",
+                                    `Captures skipped: insufficient storage (needed ${diskError.needed}, free ${diskError.free})`,
+                                );
+                            } else {
+                                logOnce("diskCheck", `The free-space check failed: ${errorText(diskError)}`);
+                                error ??= `The free-space check failed: ${errorText(diskError)}`;
+                            }
+                        }
+                    }
+                    if (!capturing) {
+                        skipped += candidates.length;
+                    } else {
+                        for (const [index, { characterId, chatId }] of candidates.entries()) {
+                            if (index > 0) {
+                                await yieldTurn();
+                            }
+                            if (interrupted()) {
+                                skipped += candidates.length - index;
+                                return finish();
+                            }
+                            if (chatHeld(characterId, chatId)) {
+                                skipped += 1;
+                                continue;
+                            }
+                            const examined = history.examine(characterId, chatId, "timed");
+                            if (examined.outcome === "captured") {
+                                captured += 1;
+                            } else if (examined.outcome === "unavailable" || examined.outcome === "failed") {
+                                // Its key did not move: it is a candidate again next pass.
+                                skipped += 1;
+                                if (fail("Capturing a chat", examined)) {
+                                    skipped += candidates.length - index - 1;
+                                    return finish();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            await yieldTurn();
+            if (interrupted()) {
+                return finish();
+            }
+            const orphans = history.markOrphans();
+            if (orphans.outcome !== "ok" && fail("Marking orphans", orphans)) {
+                return finish();
+            }
+            const cleanup = history.cleanup({
+                days: normalizeChatHistoryDays(ui.chatHistoryDays),
+                maxMb: normalizeChatHistoryMaxMb(ui.chatHistoryMaxMb),
+            });
+            if (cleanup.outcome !== "ok" && fail("Cleanup", cleanup)) {
+                return finish();
+            }
+            const vacuum = await history.incrementalVacuum({ shouldStop: interrupted, yieldTurn });
+            if (vacuum.outcome !== "ok") {
+                fail("Vacuum", vacuum);
+            }
+        } catch (unexpected) {
+            logOnce("unexpected", `The pass failed: ${errorText(unexpected)}`);
+            error ??= `The pass failed: ${errorText(unexpected)}`;
+        }
+        return finish();
+
+        function finish(): ChatHistoryRunAnswer {
+            const result: ChatHistoryPassResult = {
+                at: now(),
+                captured,
+                skipped,
+                shortage,
+                hookErrors: reportedHookErrors(),
+                error,
+            };
+            if (history.available()) {
+                const kept = history.recordPass(result);
+                if (kept.outcome === "failed") {
+                    logOnce("recordPass", `Keeping the pass result failed: ${kept.error}`);
+                }
+            }
+            return { outcome: "ran", result };
+        }
+    }
+
+    /** One pass now, unless one is running or the pass cannot start. Never rejects. */
+    function run(): Promise<ChatHistoryRunAnswer> {
+        if (closed) {
+            return Promise.resolve({ outcome: "closed" });
+        }
+        if (active) {
+            return Promise.resolve({ outcome: "running" });
+        }
+        if (gate.active) {
+            return Promise.resolve({ outcome: "maintenance" });
+        }
+        if (!history.available()) {
+            return Promise.resolve({ outcome: "unavailable" });
+        }
+        const running = pass(store.epoch())
+            .catch((unexpected: unknown): ChatHistoryRunAnswer => {
+                logOnce("unexpected", `The pass failed: ${errorText(unexpected)}`);
+                return {
+                    outcome: "ran",
+                    result: {
+                        at: now(),
+                        captured: 0,
+                        skipped: 0,
+                        shortage: false,
+                        hookErrors: 0,
+                        error: `The pass failed: ${errorText(unexpected)}`,
+                    },
+                };
+            })
+            .finally(() => {
+                if (active === running) {
+                    active = undefined;
+                }
+            });
+        active = running;
+        return running;
+    }
+
+    function schedule(delay: number) {
+        if (closed) {
+            return;
+        }
+        timer = setTimeout(() => {
+            timer = undefined;
+            if (closed) {
+                return;
+            }
+            // The next run is timed from this one's end, at the interval set then.
+            void run().finally(() => {
+                if (!closed) {
+                    schedule(intervalMs());
+                }
+            });
+        }, delay);
+        timer.unref();
+    }
+
+    function beginShutdown() {
+        closed = true;
+        clearTimeout(timer);
+        timer = undefined;
+    }
+
+    return {
+        /** Starts the timer once; a closed pass does not start. */
+        start() {
+            if (started || closed) {
+                return;
+            }
+            started = true;
+            schedule(firstRunDelayMs);
+        },
+        /** Stops the timer and refuses new runs; a running pass stops before its next chat. */
+        beginShutdown,
+        /** `beginShutdown`, then waits for a running pass to end. */
+        async close(): Promise<void> {
+            beginShutdown();
+            await active;
+        },
+        run,
+    };
+}

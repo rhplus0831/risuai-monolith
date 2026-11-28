@@ -6,9 +6,15 @@ import {
     normalizeChatLoadPages,
 } from "../../../../shared/chatLoadPages.ts";
 import {
+    CHAT_HISTORY_DAYS,
+    CHAT_HISTORY_MAX_MB,
+    CHAT_HISTORY_MINUTES,
     CHAT_TRASH_DAYS,
     COMPLETION_WAIT_MAX_SECONDS,
     CONTEXT_METER_FIXED_WARN,
+    normalizeChatHistoryDays,
+    normalizeChatHistoryMaxMb,
+    normalizeChatHistoryMinutes,
     normalizeChatTrashDays,
 } from "../../../../shared/database.ts";
 import type { SectionResource } from "../../../../shared/resources.ts";
@@ -141,6 +147,10 @@ const spec: SectionSpec<"ui"> = {
     contextMeterFixedWarn: ["number", CONTEXT_METER_FIXED_WARN.default],
     completionWaitMaxSeconds: ["number", COMPLETION_WAIT_MAX_SECONDS.default],
     chatTrashDays: ["number", CHAT_TRASH_DAYS.default],
+    chatHistoryEnabled: ["boolean", true],
+    chatHistoryMinutes: ["number", CHAT_HISTORY_MINUTES.default],
+    chatHistoryDays: ["number", CHAT_HISTORY_DAYS.default],
+    chatHistoryMaxMb: ["number", CHAT_HISTORY_MAX_MB.default],
     contextMeterLookahead: ["boolean", true],
     loreBudgetStop: ["boolean", true],
     generationProgressWindow: ["boolean", true],
@@ -177,6 +187,9 @@ export function normalizeUi(input: unknown): SectionResource<"ui"> {
         Math.max(COMPLETION_WAIT_MAX_SECONDS.min, record.completionWaitMaxSeconds as number),
     );
     record.chatTrashDays = normalizeChatTrashDays(record.chatTrashDays);
+    record.chatHistoryMinutes = normalizeChatHistoryMinutes(record.chatHistoryMinutes);
+    record.chatHistoryDays = normalizeChatHistoryDays(record.chatHistoryDays);
+    record.chatHistoryMaxMb = normalizeChatHistoryMaxMb(record.chatHistoryMaxMb);
     if (isPlainObject(record.customTextTheme)) {
         record.customTextTheme.FontColorQuote1 ??= "#8BE9FD";
         record.customTextTheme.FontColorQuote2 ??= "#FFB86C";

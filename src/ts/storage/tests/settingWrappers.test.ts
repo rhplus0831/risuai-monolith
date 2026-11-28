@@ -283,6 +283,25 @@ describe("SettingNumber", () => {
         expect({ shown: input.valueAsNumber, stored }).toEqual({ shown: expected, stored: expected });
     });
 
+    it.each([
+        ["0", 0],
+        ["10", 64],
+        ["0.5", 64],
+    ] as const)("commits %s as a displayed and stored chat history cap of %i MiB", (typed, expected) => {
+        const item = storageSettingsItems.find(({ id }) => id === "storage.chatHistoryMaxMb")!;
+        const { query } = render(SettingNumber, { item, ctx: ctx() });
+        const input = query<HTMLInputElement>("input");
+
+        input.focus();
+        typeInto(input, typed);
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        input.blur();
+        flushSync();
+
+        const stored = recordData<Pick<Database, "chatHistoryMaxMb">>("ui")?.chatHistoryMaxMb;
+        expect({ shown: input.valueAsNumber, stored }).toEqual({ shown: expected, stored: expected });
+    });
+
     it("keeps the plugin wait limit while the input is empty and commits the default on change", () => {
         applyRaw("ui", { completionWaitMaxSeconds: 90 });
         const item = displaySettingsItems.find(({ id }) => id === "display.completionWaitMaxSeconds")!;

@@ -128,7 +128,8 @@ describe("every section normalizer", () => {
                 // generated string (`ui.newChatBinding`, `ui.contextMeterTurnUnit`,
                 // `memoryTranslateMedia.llmTranslationTarget`; the invalid strings are covered under
                 // their sections). A clamped number takes a value inside its range
-                // (`ui.contextMeterFixedWarn`, 10–95; `ui.completionWaitMaxSeconds`, 10–600).
+                // (`ui.contextMeterFixedWarn`, 10–95; `ui.completionWaitMaxSeconds`, 10–600;
+                // `ui.chatHistoryMinutes`, 10–1440; `ui.chatHistoryMaxMb`, 0 or 64–1048576).
                 const replacement =
                     valueKindOf(value) === "string"
                         ? field === "newChatBinding"
@@ -143,7 +144,11 @@ describe("every section normalizer", () => {
                               ? 75
                               : field === "completionWaitMaxSeconds"
                                 ? 70
-                                : 7
+                                : field === "chatHistoryMinutes"
+                                  ? 15
+                                  : field === "chatHistoryMaxMb"
+                                    ? 100
+                                    : 7
                           : valueKindOf(value) === "boolean"
                             ? !value
                             : Array.isArray(value)
@@ -597,6 +602,62 @@ describe("ui", () => {
         expect(days(0)).toBe(1);
         expect(days(3651)).toBe(3650);
         expect(days(12.9)).toBe(12);
+    });
+
+    it("defaults chat history to enabled and accepts only boolean switches", () => {
+        expect(normalizeUi({}).chatHistoryEnabled).toBe(true);
+        expect(normalizeUi({ chatHistoryEnabled: false }).chatHistoryEnabled).toBe(false);
+        expect(normalizeUi({ chatHistoryEnabled: true }).chatHistoryEnabled).toBe(true);
+        for (const value of [undefined, null, "false", 0, 1, [], {}]) {
+            expect(normalizeUi({ chatHistoryEnabled: value }).chatHistoryEnabled, String(value)).toBe(true);
+        }
+    });
+
+    it.each([
+        [
+            "chatHistoryMinutes",
+            60,
+            [
+                [-1, 10],
+                [10, 10],
+                [1440, 1440],
+                [1441, 1440],
+                [12.9, 12],
+            ],
+        ],
+        [
+            "chatHistoryDays",
+            30,
+            [
+                [0, 1],
+                [1, 1],
+                [3650, 3650],
+                [3651, 3650],
+                [12.9, 12],
+            ],
+        ],
+        [
+            "chatHistoryMaxMb",
+            2048,
+            [
+                [0, 0],
+                [0.5, 64],
+                [-1, 64],
+                [10, 64],
+                [64, 64],
+                [1048576, 1048576],
+                [1048577, 1048576],
+                [128.9, 128],
+            ],
+        ],
+    ] as const)("normalizes %s defaults, wrong kinds, limits, and fractions", (field, fallback, cases) => {
+        expect(normalizeUi({})[field]).toBe(fallback);
+        for (const value of [undefined, null, "70", true, [], {}, NaN, Infinity, -Infinity]) {
+            expect(normalizeUi({ [field]: value })[field], String(value)).toBe(fallback);
+        }
+        for (const [value, expected] of cases) {
+            expect(normalizeUi({ [field]: value })[field], String(value)).toBe(expected);
+        }
     });
 
     it("clamps the context meter's fixed-share warning to 10–95 and replaces a non-finite or non-number value with 60", () => {

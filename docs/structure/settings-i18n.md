@@ -105,6 +105,8 @@ Pages live in `src/lib/Setting/Pages/`.
 - Storage › Chat trash renders `storage.chatTrashDays` from `src/ts/setting/storageSettingsData.ts` and writes the `ui`
   record. The help warns that lowering the value can delete chats at the
   [next purge](server-resources.md#chat-trash-retention).
+- Storage › Chat history renders the four `ui` settings the [chat history pass](chat-history.md#flows) reads at each
+  run: the switch, the interval, the retention days, and the size cap.
 - The [backup guide](backup-sync-hub.md#upstream-database-export) explains the draft exclusion notice beside Take
   snapshot in `Storage/StorageSnapshots.svelte`.
 - `HotkeySettings` (menu 15): see `activeHotkeys` in `src/ts/hotkey.ts` for the list.
@@ -226,10 +228,12 @@ Pages live in `src/lib/Setting/Pages/`.
 - See `getSettingValue` and `setSettingValue` in `src/ts/setting/utils.ts` for read and write precedence.
 - `SettingCheck` leaves an absent optional field unset on mount, including in collapsed groups. `CheckInput` displays it
   as false until a user edit.
-- `SettingNumber` uses `clampOnCommit` for `display.completionWaitMaxSeconds` and `storage.chatTrashDays`. While typing,
-  non-finite input leaves the record alone. Commit restores the configured default on an empty box and floors finite
-  input before clamping for these whole-unit fields. Bounds and defaults come from `COMPLETION_WAIT_MAX_SECONDS` and
-  `CHAT_TRASH_DAYS` in `shared/database.ts`.
+- `SettingNumber` uses `clampOnCommit` for `display.completionWaitMaxSeconds`, `storage.chatTrashDays`, and the chat
+  history numbers. While typing, non-finite input leaves the record alone. Commit restores the configured default on an
+  empty box and floors finite input before clamping for these whole-unit fields. Bounds and defaults come from
+  `COMPLETION_WAIT_MAX_SECONDS`, `CHAT_TRASH_DAYS`, and the `CHAT_HISTORY_*` ranges in `shared/database.ts`.
+- A `clampOnCommit.normalize` commits through the server's own normalizer instead of the floor and clamp, so the box
+  shows what the server keeps: the chat history size cap keeps 0 (no cap) and raises other values to its minimum.
 - See the `SettingSelect.svelte` and `SettingSegmented.svelte` module headers for option resets. A preset switch with
   the same visible option values preserves the new preset's stored value, even when its option is hidden.
 - Keep secrets out of preset fields. Use `llmSecrets` for profile credentials and `src/lib/UI/GUI/SecretInput.svelte`

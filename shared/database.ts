@@ -57,6 +57,35 @@ export function normalizeChatTrashDays(value: unknown): number {
     return Math.min(CHAT_TRASH_DAYS.max, Math.max(CHAT_TRASH_DAYS.min, Math.floor(value)));
 }
 
+/** A whole number in `range`, or its default for anything but a finite number. */
+function wholeInRange(value: unknown, range: { min: number; max: number; default: number }): number {
+    if (typeof value !== "number" || !Number.isFinite(value)) return range.default;
+    return Math.min(range.max, Math.max(range.min, Math.floor(value)));
+}
+
+/** The range and default of `Database.chatHistoryMinutes`, the whole minutes between chat history passes. */
+export const CHAT_HISTORY_MINUTES = { min: 10, max: 1440, default: 60 } as const;
+
+export function normalizeChatHistoryMinutes(value: unknown): number {
+    return wholeInRange(value, CHAT_HISTORY_MINUTES);
+}
+
+/** The range and default of `Database.chatHistoryDays`, in whole days. */
+export const CHAT_HISTORY_DAYS = { min: 1, max: 3650, default: 30 } as const;
+
+export function normalizeChatHistoryDays(value: unknown): number {
+    return wholeInRange(value, CHAT_HISTORY_DAYS);
+}
+
+/** The range and default of `Database.chatHistoryMaxMb`, in whole MiB; 0, outside the range, means no cap. */
+export const CHAT_HISTORY_MAX_MB = { min: 64, max: 1048576, default: 2048 } as const;
+
+export function normalizeChatHistoryMaxMb(value: unknown): number {
+    // Only an exact 0 turns the cap off: a fraction of a MiB is a small cap, raised to the minimum.
+    if (value === 0) return 0;
+    return wholeInRange(value, CHAT_HISTORY_MAX_MB);
+}
+
 /** A blocked Realm creator persisted in UI settings; `id` is identity and `name` is a display label. */
 export type BlockedRealmCreator = { id: string; name: string };
 
@@ -651,6 +680,17 @@ export interface Database {
     completionWaitMaxSeconds: number;
     /** How many days the server keeps a chat after it is moved to the trash. */
     chatTrashDays: number;
+    /** Whether the server's timed pass writes chat history captures; off, its cleanup still runs. */
+    chatHistoryEnabled: boolean;
+    /** The minutes between the server's chat history passes (`CHAT_HISTORY_MINUTES`). */
+    chatHistoryMinutes: number;
+    /**
+     * The days a chat history capture is kept (`CHAT_HISTORY_DAYS`); each existing chat's newest capture
+     * and pinned captures stay past it.
+     */
+    chatHistoryDays: number;
+    /** The chat history's size cap in MiB, 0 for none (`CHAT_HISTORY_MAX_MB`). */
+    chatHistoryMaxMb: number;
     /** Whether the meter marks where HypaV3 asks for a background summary. */
     contextMeterLookahead: boolean;
     /**

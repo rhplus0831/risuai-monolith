@@ -595,6 +595,7 @@ describe("StorageSettings", () => {
             "storage.overview",
             "storage.cleanup",
             "storage.chatTrash",
+            "storage.chatHistory",
             "storage.snapshots",
             "storage.owners",
             "storage.details",
@@ -685,8 +686,10 @@ describe("StorageSettings", () => {
             .filter((item) => !item.hasAttribute("aria-pressed"))
             // The whole-disk toggle only redraws the overview bar, so it stays enabled during a scan.
             .filter((item) => item.closest("label")?.textContent?.trim() !== language.storagePage.overview.wholeDisk)
-            // The chat trash retention is a setting the asset scan does not read, so it stays enabled during a scan.
+            // The chat trash retention and the chat history settings are settings the asset scan does not read,
+            // so they stay enabled during a scan.
             .filter((item) => !item.closest('[data-settings-section="storage.chatTrash"]'))
+            .filter((item) => !item.closest('[data-settings-section="storage.chatHistory"]'))
             .map((item) => item.getAttribute("aria-label") ?? item.textContent?.trim() ?? item.value)
             // Cancel only closes the open label editor, so it stays enabled during a scan.
             .filter((name) => name !== language.storage.cancel);

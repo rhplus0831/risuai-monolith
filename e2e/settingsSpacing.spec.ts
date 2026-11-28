@@ -144,8 +144,14 @@ const pages: SettingsView[] = [
             "storage.ownersPanel",
             "storage.detailsPanel",
         ],
-        // The page's only governed item: a missing or re-kinded retention field must fail the visit.
-        field: ["storage.chatTrashDays"],
+        // Missing or re-kinded storage settings must fail the visit.
+        field: [
+            "storage.chatTrashDays",
+            "storage.chatHistoryMinutes",
+            "storage.chatHistoryDays",
+            "storage.chatHistoryMaxMb",
+        ],
+        row: ["storage.chatHistoryEnabled"],
     },
     {
         name: "Device link",
