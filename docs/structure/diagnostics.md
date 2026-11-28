@@ -3,12 +3,12 @@
 ## Scope
 
 Owns durable LLM request history and generation job timing, checked job failures, content-free server/browser
-diagnostics, combined reports, and user-selected support copies.
+diagnostics, combined reports, user-selected support copies, and the opt-in browser log.
 
 Paths: `shared/{requestHistory,diagnostics,diagnosticsReport}.ts`, `server/src/data/requestHistory.ts`,
 `server/src/diagnostics/`, `server/src/routes/{requestHistory,diagnostics}.ts`, `src/ts/diagnostics/`,
 `src/ts/network/requestHistory.ts`, `src/lib/Others/RequestLogs/`,
-`src/lib/Setting/Pages/Advanced/DiagnosticsPanel.svelte`.
+`src/lib/Setting/Pages/Advanced/{DiagnosticsPanel,BrowserLogPanel}.svelte`.
 
 The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
 [LLM requests](llm-requests.md#server-request-layer) for capture and credential redaction and
@@ -56,6 +56,10 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
 
 - `src/ts/diagnostics/collector.ts` `startDiagnosticsCollector`, `recordClientEvent`, `flushClientDiagnostics`,
   `clientDiagnosticEvents`: this tab's ring, session mirror, fetch wrapper, and window listeners.
+- `src/ts/diagnostics/browserLog.ts` `startBrowserLog`, `recordBrowserLog`, `setBrowserLogEnabled`: the opt-in browser
+  log of console output, toasts, and error alerts, with their text, in IndexedDB. `src/boot.ts` starts it after the
+  collector; `alertToast` and `errorAlert` in `src/ts/alert.ts` record into it. The module header owns the switch,
+  console wrapping, flush, masking, and limits. `BrowserLogPanel.svelte` is its switch, Download, and Clear.
 - Browser emitters record through `recordClientEvent`. See the phase constants in `shared/diagnostics.ts` for meanings:
   - `jobLink`: `src/ts/network/generationJobs.ts` and `src/ts/process/serverCommands.ts`; `feed`:
     `src/ts/network/eventFeed.ts`; the stale and connect deadlines are in `src/ts/network/socketLiveness.ts`.
@@ -129,7 +133,8 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
   disk. See `restore` and `keepPreviousState` in `server/src/diagnostics/journal.ts`.
 - The files in `shared/` are authoritative for existing support copies. `sharedAt` on a request row is a viewer mark.
 - Browser storage contracts are in `src/ts/diagnostics/collector.ts` and `src/ts/diagnostics/workerRecords.ts`;
-  `public/sw.js` writes the push records that reports read.
+  `public/sw.js` writes the push records that reports read. The browser log keeps its switch in `localStorage` and its
+  entries in its own IndexedDB database (`browserLog.ts`); reports never read it.
 
 ## Coupling
 
@@ -145,7 +150,8 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
 ## Invariants
 
 - Keep journal events and reports content-free through `projectBrowserEvent`, `projectServerEvent`, and
-  `canonicalDiagnosticReport`. Preserve report v1 compatibility as documented in `shared/diagnosticsReport.ts`.
+  `canonicalDiagnosticReport`. The browser log holds text, so keep it out of reports and off unless the user turns it
+  on. Preserve report v1 compatibility as documented in `shared/diagnosticsReport.ts`.
 - Content capture is sampled per request. Turning it off preserves earlier rows and still keeps bounded redacted errors
   in history. Support copies of those new rows carry summaries only. Plugin consent for the tab log grants access only
   to that log.
@@ -184,10 +190,11 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
 - `server/src/tests/promptRunner.test.ts` checks timing through the real send runner.
 - Browser Vitest:
   `pnpm --silent test:agent src/ts/diagnostics src/ts/network/{pushNotifications,generationJobs}.test.ts src/ts/process/serverCommands.test.ts src/ts/storage/tests/resourceSyncDiagnostics.test.ts`.
-- Worker reads and the push records in `src/ts/sw.share.test.ts` use fake IndexedDB.
+- Worker reads and the push records in `src/ts/sw.share.test.ts` use fake IndexedDB, as does
+  `src/ts/diagnostics/browserLog.test.ts`. `src/ts/alertBrowserLog.test.ts` covers the alert helpers' entries.
 - `src/ts/diagnostics/tests/collectorMock.ts` is the typed collector double used by browser emitters' tests.
 - UI Vitest:
-  `pnpm --silent test:agent src/lib/Setting/Pages/Advanced/DiagnosticsPanel.test.ts src/lib/Others/RequestLogs/Server{RequestHistory,JobHistory}.test.ts`.
+  `pnpm --silent test:agent src/lib/Setting/Pages/Advanced/{DiagnosticsPanel,BrowserLogPanel}.test.ts src/lib/Others/RequestLogs/Server{RequestHistory,JobHistory}.test.ts`.
   The panels mount with mocked report and history clients.
 - Run `pnpm --silent test:agent src/ts/network/requestHistory.test.ts src/lib/Others/RequestLogs/LogField.test.ts`. The
   transport test stubs `authFetch`.

@@ -3995,6 +3995,16 @@ export const languageKorean = {
     diagnosticsSaveNetwork: "서버에 연결하지 못했습니다.",
     diagnosticsSaveUnconfirmed: "서버 응답이 없어 보고서 저장 완료 여부를 확인하지 못했습니다.",
     diagnosticsCopyFailed: "보고서를 클립보드에 복사하지 못했습니다.",
+    browserLog: "브라우저 로그",
+    browserLogDesc:
+        "개발자 도구가 없는 기기에서도 무엇이 잘못됐는지 찾을 수 있도록, 이 브라우저의 콘솔 출력, 토스트, 오류 대화상자를 이 브라우저의 저장소에 남깁니다. 진단 보고서와 달리 그 텍스트를 그대로 담으므로 메시지나 프롬프트 내용이 들어갈 수 있습니다. 눈에 띄는 키와 토큰은 가리지만 모든 비밀값을 가릴 수는 없습니다. 기본으로 꺼져 있고, 마지막으로 기록된 3000개 항목만 보관하며, 내려받을 때만 이 기기 밖으로 나갑니다.",
+    browserLogEnable: "브라우저 로그 기록",
+    browserLogDownload: "로그 내려받기",
+    browserLogClear: "로그 지우기",
+    browserLogCount: "{{count}}개 항목이 저장되어 있습니다.",
+    browserLogCountUnavailable: "저장된 로그를 읽지 못했습니다.",
+    browserLogEmpty: "로그가 비어 있습니다.",
+    browserLogFailed: "저장된 로그를 읽거나 지우지 못했습니다.",
     storage: {
         loading: "저장소 정보를 불러오는 중…",
         scanning: "저장소를 스캔하는 중…",

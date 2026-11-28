@@ -252,6 +252,13 @@ export const advancedSettingsItems: SettingItem[] = [
         componentId: "DiagnosticsPanel",
         keywords: ["diagnostics", "report", "debug", "support", "진단", "보고서"],
     },
+    {
+        type: "custom",
+        id: "adv.browserLog",
+        labelKey: "browserLog",
+        componentId: "BrowserLogPanel",
+        keywords: ["browser log", "console", "toast", "debug", "브라우저 로그", "콘솔", "토스트"],
+    },
 ];
 
 /** The page heading, above the sections. */
@@ -310,6 +317,7 @@ export const advancedSettingsSections: SettingSection[] = [
             "acc.inlayErrorResponse",
             "adv.export",
             "adv.diagnosticsPanel",
+            "adv.browserLog",
         ]),
     },
     {

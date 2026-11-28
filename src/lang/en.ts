@@ -4037,6 +4037,16 @@ export const languageEnglish = {
     diagnosticsSaveNetwork: "Could not reach the server.",
     diagnosticsSaveUnconfirmed: "No answer from the server: the report may or may not have been saved.",
     diagnosticsCopyFailed: "Could not copy the report.",
+    browserLog: "Browser log",
+    browserLogDesc:
+        "Keeps this browser's console output, toasts, and error dialogs in this browser's storage, to help find what went wrong on a device without developer tools. Unlike the diagnostic report, it holds their text, which can include message or prompt text; obvious keys and tokens are masked, but not every secret can be. It is off by default, keeps the last 3000 entries written, and leaves this device only when you download it.",
+    browserLogEnable: "Record the browser log",
+    browserLogDownload: "Download log",
+    browserLogClear: "Clear log",
+    browserLogCount: "{{count}} entries stored.",
+    browserLogCountUnavailable: "The stored log could not be read.",
+    browserLogEmpty: "The log is empty.",
+    browserLogFailed: "Could not read or clear the stored log.",
     storage: {
         loading: "Reading storage…",
         scanning: "Scanning storage…",

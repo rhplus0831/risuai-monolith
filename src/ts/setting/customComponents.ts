@@ -20,6 +20,7 @@ import BanCharacterSetSettings from "src/lib/Setting/Pages/Advanced/BanCharacter
 import CustomModelsSettings from "src/lib/Setting/Pages/Advanced/CustomModelsSettings.svelte";
 import SettingsExportButtons from "src/lib/Setting/Pages/Advanced/SettingsExportButtons.svelte";
 import DiagnosticsPanel from "src/lib/Setting/Pages/Advanced/DiagnosticsPanel.svelte";
+import BrowserLogPanel from "src/lib/Setting/Pages/Advanced/BrowserLogPanel.svelte";
 import StorageOverview from "src/lib/Setting/Pages/Storage/StorageOverview.svelte";
 import StorageCleanup from "src/lib/Setting/Pages/Storage/StorageCleanup.svelte";
 import StorageSnapshots from "src/lib/Setting/Pages/Storage/StorageSnapshots.svelte";
@@ -46,6 +47,7 @@ export const customComponents: Record<string, Component<any>> = {
     CustomModelsSettings: CustomModelsSettings,
     SettingsExportButtons: SettingsExportButtons,
     DiagnosticsPanel: DiagnosticsPanel,
+    BrowserLogPanel,
     StorageOverview,
     StorageCleanup,
     StorageSnapshots,

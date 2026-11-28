@@ -8,6 +8,7 @@ import type { DeepReadonly } from "../../shared/readonly.ts";
 import type { GenerationTerminalEvent } from "../../shared/jobs.ts";
 import type { UpstreamImportReport } from "../../shared/upstreamBackup.ts";
 import { currentChatRef, type ChatRef } from "./storage/chatStore.svelte";
+import { recordBrowserLog } from "./diagnostics/browserLog";
 
 /**
  * Helpers over `src/ts/stores.svelte.ts`'s alert slot, a `createAlertQueue` from `src/ts/alertQueue.ts`.
@@ -197,6 +198,7 @@ function errorAlert(msg: string | Error, log = true): alertData | null {
     const text = errorReportText(msg);
     if (text === null) return null;
     msg = text;
+    recordBrowserLog("error", "error", stackTrace ? [`${msg}\n${stackTrace}`] : [msg]);
 
     let submsg = "";
 
@@ -361,6 +363,7 @@ export function alertToast(msg: string, onInstall?: (status: alertData) => void)
         type: "toast",
         msg: msg,
     };
+    recordBrowserLog("toast", "info", [msg]);
     onInstall?.(data);
     alertStoreImported.set(data);
 }
