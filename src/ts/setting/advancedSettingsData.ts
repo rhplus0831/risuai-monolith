@@ -259,6 +259,13 @@ export const advancedSettingsItems: SettingItem[] = [
         componentId: "BrowserLogPanel",
         keywords: ["browser log", "console", "toast", "debug", "브라우저 로그", "콘솔", "토스트"],
     },
+    {
+        type: "custom",
+        id: "adv.traffic",
+        labelKey: "traffic",
+        componentId: "TrafficPanel",
+        keywords: ["traffic", "data usage", "bandwidth", "network", "bytes", "트래픽", "데이터 사용량", "네트워크"],
+    },
 ];
 
 /** The page heading, above the sections. */
@@ -318,6 +325,7 @@ export const advancedSettingsSections: SettingSection[] = [
             "adv.export",
             "adv.diagnosticsPanel",
             "adv.browserLog",
+            "adv.traffic",
         ]),
     },
     {

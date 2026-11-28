@@ -325,6 +325,8 @@ Test commands, rules, and the slow-test table: [test-harness](test-harness.md).
   `fake-indexeddb` factory, `IDBKeyRange`, its own `Date`, and timers under test control.
 - `src/ts/sw.asset.test.ts` (node) runs `public/sw.js` the same way with a `fake-indexeddb` factory holding a real
   WebCrypto key, a recording `fetch`, its own `Date`, and a fake `caches` for the `/sw/img/` route.
+- `src/ts/sw.traffic.test.ts` (node) runs it with a fake `PerformanceObserver` and `clients` for the worker's traffic
+  report, which the [traffic meter](diagnostics.md#browser) counts.
 - `server/src/tests/swAuth.test.ts` is the signer parity check: it signs with the worker's code and checks the token
   against the real auth store through `GET /api/asset/<hex>`.
 - Build identity and the standalone Vite project:

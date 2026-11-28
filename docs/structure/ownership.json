@@ -349,7 +349,10 @@
     },
     { "match": "src/lib/Others/ChatCheckpointsDialog.{svelte,test.ts}", "guide": "chat-store" },
     { "match": "src/lib/Setting/Pages/MemorySettings.*.test.ts", "guide": "memory" },
-    { "match": "src/lib/Setting/Pages/Advanced/{DiagnosticsPanel,BrowserLogPanel}.test.ts", "guide": "diagnostics" },
+    {
+      "match": "src/lib/Setting/Pages/Advanced/{DiagnosticsPanel,BrowserLogPanel,TrafficPanel}.test.ts",
+      "guide": "diagnostics"
+    },
     { "match": "src/lib/SideBars/DevTool.test.ts", "guide": "chat-pipeline" },
     { "match": "src/lib/SideBars/ChatTranslationPanel.{svelte,test.ts}", "guide": "translation" },
     { "match": "src/lib/UI/mainMenuProjection.{ts,test.ts}", "guide": "app-shell" },
@@ -619,7 +622,10 @@
     { "match": "src/ts/diagnostics/**", "guide": "diagnostics" },
     { "match": "src/ts/network/requestHistory.ts", "guide": "diagnostics" },
     { "match": "src/lib/Others/RequestLogs/**", "guide": "diagnostics" },
-    { "match": "src/lib/Setting/Pages/Advanced/{DiagnosticsPanel,BrowserLogPanel}.svelte", "guide": "diagnostics" },
+    {
+      "match": "src/lib/Setting/Pages/Advanced/{DiagnosticsPanel,BrowserLogPanel,TrafficPanel}.svelte",
+      "guide": "diagnostics"
+    },
     { "match": "shared/plugins.{ts,test.ts}", "guide": "plugin-sandbox" },
     { "match": "src/ts/storage/pluginStorageStore.svelte.ts", "guide": "plugin-sandbox" },
     { "match": "src/ts/plugins/**", "guide": "plugin-sandbox" },
