@@ -5,8 +5,8 @@ shipped behavior; [the archive](../archived-plan/README.md) indexes completed pl
 their last commit and path, and the [backlog](../README.md) holds what they left open.
 
 - [Chat History](chat-history.md): dated copies of every chat in a file of their own, brought back only as new
-  chats. Drafted and audited 2026-11-28, no P1 open; three items narrowed by the audit wait for the owner.
-  Landed: none.
+  chats. Drafted and audited 2026-11-28, no P1 open; the owner kept the three items the audit narrowed.
+  Landed: slice 1.
 
 When a plan is completed or retired, remove its file and active link and record it
 in the archive, following the archive's procedure for the plan's open items. Use `None`

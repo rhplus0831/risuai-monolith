@@ -2,12 +2,12 @@
 
 Status: drafted 2026-11-28 at `4908fb363` from the owner's request and answers of 2026-11-28 (Owner decisions). The
 owner confirmed the proposed defaults the same day (Q1 to Q6). Audited at `a021a1505` and revised once
-([report](../reports/audits/plan-runner/chat-history-2026-11-28.md)). No P1 is open. Narrowed by the audit, for the
-owner to confirm: a history file's import replaces the history instead of merging into it (A10, D24); a chat is read
+([report](../reports/audits/plan-runner/chat-history-2026-11-28.md)). No P1 is open. Narrowed by the audit, and kept by
+the owner at the run's start: a history file's import replaces the history instead of merging into it (A10, D24); a chat is read
 for a capture whole in one turn, with no yield inside it (A2, D6); captures hold no memory runs (A1, D4). Limitation
 added: memory records the restore route's parser refuses are not restored (A5). A16, filed in the confirmation turn,
 is corrected to the chat export's own rule and was not read again. First-pass size and turn length are unmeasured
-(A15, slice 10). Landed: none.
+(A15, slice 10). Landed: 1 (`4bbe9ac4b`).
 
 Sources: `server/src/data/checkpointStore.ts` (`CHECKPOINT_TABLES_SQL`, `putRowPages`, `save`, `prune`,
 `removeFreedPages`), `server/src/data/checkpointService.ts` (`autoSave`, `load`), `shared/chatCheckpoints.ts`,
