@@ -22,7 +22,12 @@ const { server, alerts, diagnostics } = vi.hoisted(() => ({
         reloadShown: false,
     },
     /** What the adapter asked of the collector and the page, in order; `onRecord` runs before each event is kept. */
-    diagnostics: { calls: [] as unknown[], onRecord: null as ((input: unknown) => void) | null },
+    diagnostics: {
+        calls: [] as unknown[],
+        onRecord: null as ((input: unknown) => void) | null,
+        /** The batch bodies the adapter noted for the traffic meter, each with where its record operations end. */
+        splits: [] as [body: string, recordChars: number][],
+    },
 }));
 /** `alert.ts`'s `reloadNotice` store over the latch. */
 const reloadNotice = {
@@ -70,6 +75,12 @@ vi.mock("../../diagnostics/collector", async () =>
     }),
 );
 
+vi.mock("../../diagnostics/trafficMeter", async () =>
+    (await import("../../diagnostics/tests/trafficMeterMock")).createTrafficMeterMock({
+        noteBatchSplit: (body: string, recordChars: number) => void diagnostics.splits.push([body, recordChars]),
+    }),
+);
+
 type Sync = typeof import("../resourceSync.svelte");
 type Client = typeof import("../resourceClient");
 type Bootstrap = typeof import("../../bootstrap");
@@ -99,6 +110,7 @@ async function boot() {
     await sync.flushResources();
     fake.requests.length = 0;
     diagnostics.calls.length = 0;
+    diagnostics.splits.length = 0;
     diagnostics.onRecord = null;
     alerts.reloadShown = false;
     return { fake, sync, settings };
@@ -121,6 +133,19 @@ afterEach(() => {
 });
 
 describe("the save adapter's diagnostics", () => {
+    it("notes for the traffic meter where each batch body's record operations end and its chat work begins", async () => {
+        const { fake, sync, settings } = await boot();
+        settings.ui.theme = "local user";
+        await sync.flushResources();
+        expect(diagnostics.splits).toHaveLength(1);
+        const [body, recordChars] = diagnostics.splits[0];
+        expect(JSON.parse(body)).toEqual(fake.batchBodies()[0]);
+        const records = body.slice(0, recordChars);
+        expect(JSON.parse(`${records}}`)).toEqual({ ops: fake.batchBodies()[0].ops });
+        expect(fake.batchBodies()[0].ops).toHaveLength(1);
+        expect(body.slice(recordChars)).toBe(',"chats":[],"chatOrders":[]}');
+    });
+
     it("records one `sync conflict` with the counts by category for a 409 another tab caused, without the record's id, then the reload notice it put on screen", async () => {
         const { fake, sync, settings } = await boot();
         fake.set("ui", "main", { ...fake.data<Record<string, unknown>>("ui", "main")!, theme: "remote user" });

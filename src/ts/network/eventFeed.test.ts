@@ -28,6 +28,9 @@ const mocks = vi.hoisted(() => {
         replaceFeedLocks: vi.fn(),
         /** `recordClientEvent`: the feed's diagnostics. */
         record: vi.fn<(input: unknown) => void>(),
+        /** The traffic meter's taps: every received frame, and the one frame the feed sends. */
+        meterFeedFrame: vi.fn<(frame: unknown, text: string) => void>(),
+        meterSocketFrame: vi.fn<(...args: unknown[]) => void>(),
         /** The chat module's view of chat `c`/`k` for the memory task module's fence predicate. */
         held: { revision: null as string | null, loaded: true },
     };
@@ -62,6 +65,12 @@ vi.mock("../storage/chatStore.svelte", async () =>
 vi.mock("../diagnostics/collector", async () =>
     (await import("../diagnostics/tests/collectorMock")).createCollectorMock({ recordClientEvent: mocks.record }),
 );
+vi.mock("../diagnostics/trafficMeter", async () =>
+    (await import("../diagnostics/tests/trafficMeterMock")).createTrafficMeterMock({
+        meterFeedFrame: mocks.meterFeedFrame,
+        meterSocketFrame: mocks.meterSocketFrame,
+    }),
+);
 
 const listing = { epoch: "E1", resources: [], chats: [], chatOrders: [] };
 const change = { resources: [{ kind: "ui", id: "main", revision: "E1:1:2" }], chats: [], chatOrders: [] };
@@ -77,6 +86,8 @@ beforeEach(async () => {
     mocks.tokens.next = 0;
     mocks.listRevisions.mockReset().mockResolvedValue(listing);
     mocks.listChanges.mockReset();
+    mocks.meterFeedFrame.mockReset();
+    mocks.meterSocketFrame.mockReset();
     vi.stubGlobal("WebSocket", FakeSocket);
     vi.stubGlobal("location", { protocol: "https:", host: "risu.test" });
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -179,6 +190,26 @@ describe("the live-update socket client", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(mocks.reconcileRemote).toHaveBeenCalledWith(listing);
         expect(feed.liveFeedCurrent()).toBe(true);
+    });
+
+    it("passes every frame it receives, and the registration it sends, to the traffic meter", async () => {
+        const ws = await started();
+        ws.open();
+        const hello = { type: "hello", epoch: "E1" };
+        const unknown = { type: "future-frame", epoch: "E1" };
+        ws.frame(hello);
+        ws.frame(unknown);
+        ws.frame("not json");
+        expect(mocks.meterFeedFrame.mock.calls).toEqual([
+            [hello, JSON.stringify(hello)],
+            // Not a frame this client knows, but it was received.
+            [unknown, JSON.stringify(unknown)],
+        ]);
+        expect(mocks.meterSocketFrame.mock.calls).toEqual([
+            ["feed", "up", "register", ws.sent[0]],
+            ["feed", "down", undefined, "not json"],
+        ]);
+        expect(JSON.parse(ws.sent[0])).toMatchObject({ type: "register" });
     });
 
     it("registers after every same-epoch hello and preference change and replaces the connected-client snapshot", async () => {

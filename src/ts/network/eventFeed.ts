@@ -24,6 +24,7 @@ import { getNodeServerProxyAuth } from "../storage/serverAuth";
 import { noteRemoteChanges, reconcileRemote } from "../storage/resourceSync.svelte";
 import { noteRemoteStreaming, replaceFeedLocks } from "../storage/chatStore.svelte";
 import { recordClientEvent } from "../diagnostics/collector";
+import { meterFeedFrame, meterSocketFrame } from "../diagnostics/trafficMeter";
 import {
     livenessClock,
     resumePending,
@@ -116,7 +117,9 @@ export const feedConnected = readonly(connected);
 function registerClient() {
     const ws = socket;
     if (!ws || connectedSocket !== ws || connectedGeneration !== generation || ws.readyState !== 1) return;
-    ws.send(JSON.stringify(registration(generationClientId(), get(hostMode))));
+    const text = JSON.stringify(registration(generationClientId(), get(hostMode)));
+    ws.send(text);
+    meterSocketFrame("feed", "up", "register", text);
 }
 
 // One subscription per preference, shared by every connection; only a current hello permits a send.
@@ -590,12 +593,15 @@ async function connect() {
         }
         watch.frame();
         lastFrame = livenessClock.now();
+        const text = String(event.data);
         let frame: unknown;
         try {
-            frame = JSON.parse(String(event.data));
+            frame = JSON.parse(text);
         } catch {
+            meterSocketFrame("feed", "down", undefined, text);
             return;
         }
+        meterFeedFrame(frame, text);
         if (isFrame(frame)) {
             receive(gen, ws, frame, connectAttempt);
         }

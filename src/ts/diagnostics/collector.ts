@@ -9,6 +9,7 @@ import {
     projectBrowserEvent,
     sanitizeStack,
 } from "../../../shared/diagnostics.ts";
+import { meterFetch } from "./trafficMeter";
 
 /**
  * The browser's diagnostics: a ring of the last 300 content-free events of this tab
@@ -370,7 +371,8 @@ function observeFetch(target: FetchTarget, durationMs: number, outcome: { respon
  * or rejects (excluding an abort unless timed out), is an `http` event (`observeFetch`). The duration
  * ends when the fetch settles, not when a streamed body ends. Observation requires this page's
  * completion handler to run; a keepalive request that completes after the page is gone cannot be
- * recorded here.
+ * recorded here. Every dispatched fetch, whatever its target, is also passed to the traffic meter
+ * (`meterFetch`), which counts its request body while its switch is on.
  */
 function wrapFetch() {
     const original = window.fetch;
@@ -380,6 +382,7 @@ function wrapFetch() {
     window.fetch = function (this: unknown, ...args: Parameters<typeof fetch>) {
         const started = performance.now();
         const result = original.apply(this === undefined || this === null ? window : this, args);
+        meterFetch(args[0], args[1], started);
         let target: FetchTarget | null = null;
         try {
             target = describeFetch(args[0], args[1]);

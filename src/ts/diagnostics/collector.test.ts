@@ -632,6 +632,33 @@ describe("the fetch wrapper", () => {
         expect(original.mock.calls[2][0]).toBe(request);
     });
 
+    it("passes every dispatched fetch to the traffic meter, after the original ran, whatever its target", async () => {
+        const order: string[] = [];
+        const meterFetch = vi.fn(() => void order.push("meter"));
+        vi.doMock("./trafficMeter", async () =>
+            (await import("./tests/trafficMeterMock")).createTrafficMeterMock({ meterFetch }),
+        );
+        vi.resetModules();
+        collector = await import("./collector");
+        vi.doUnmock("./trafficMeter");
+        install(async () => {
+            order.push("original");
+            return new Response("ok");
+        });
+        const init = { method: "POST", body: "x" };
+        const before = performance.now();
+        await window.fetch("https://other.example/v1?key=secret", init);
+        await window.fetch("/assets/index.js");
+        expect(order).toEqual(["original", "meter", "original", "meter"]);
+        expect(meterFetch.mock.calls.map((call) => (call as unknown[]).slice(0, 2))).toEqual([
+            ["https://other.example/v1?key=secret", init],
+            ["/assets/index.js", undefined],
+        ]);
+        const started = (meterFetch.mock.calls[0] as unknown[])[2] as number;
+        expect(started).toBeGreaterThanOrEqual(before);
+        expect(started).toBeLessThanOrEqual(performance.now());
+    });
+
     it("records a same-origin API answer of 400 or more as the method, the route template, the status, and the duration, never the URL", async () => {
         install(async (input) => new Response("no", { status: String(input).includes("characters") ? 404 : 500 }));
         await window.fetch("/api/resources/characters/alice?secret=1");

@@ -42,6 +42,8 @@ const stubs = vi.hoisted(() => ({
     changeToPreset: vi.fn(),
     /** `recordClientEvent`: the job link's diagnostics. */
     record: vi.fn<(input: unknown) => void>(),
+    /** `meterSocketFrame`: the traffic meter's tap on the job socket. */
+    meterFrame: vi.fn<(...args: unknown[]) => void>(),
 }));
 
 vi.mock("../storage/serverAuth", async () =>
@@ -82,6 +84,11 @@ vi.mock("../storage/presets.svelte", () => ({ changeToPreset: stubs.changeToPres
 vi.mock("../diagnostics/collector", async () =>
     (await import("../diagnostics/tests/collectorMock")).createCollectorMock({
         recordClientEvent: (input: unknown) => stubs.record(input),
+    }),
+);
+vi.mock("../diagnostics/trafficMeter", async () =>
+    (await import("../diagnostics/tests/trafficMeterMock")).createTrafficMeterMock({
+        meterSocketFrame: (...args: unknown[]) => stubs.meterFrame(...args),
     }),
 );
 
@@ -893,6 +900,33 @@ describe("following a job", () => {
             { type: "pong", ts: 29 },
         ]);
         expect(seen).not.toHaveBeenCalled();
+        follow.close();
+        await follow.closed;
+    });
+
+    it("passes every frame it receives and sends to the traffic meter, with its kind and text", async () => {
+        const follow = startFollow("j1", vi.fn());
+        stubs.auth[0].resolve("jwt");
+        await microtasks();
+        const [socket] = FakeSocket.instances;
+        socket.open();
+        stubs.meterFrame.mockClear();
+        const ping = { type: "ping", ts: 17 };
+        const stage = { type: "stage", epoch: "another-epoch", stage: "request" };
+        socket.message(ping);
+        socket.message(stage);
+        socket.onmessage?.({ data: "not json" });
+        socket.message(null);
+        expect(follow.send({ type: "answer", id: "q1" })).toBe(true);
+        expect(stubs.meterFrame.mock.calls).toEqual([
+            ["job", "down", "ping", JSON.stringify(ping)],
+            ["job", "up", "pong", JSON.stringify({ type: "pong", ts: 17 })],
+            // A frame of another epoch is dropped by the follow, but it was received.
+            ["job", "down", "stage", JSON.stringify(stage)],
+            ["job", "down", undefined, "not json"],
+            ["job", "down", undefined, "null"],
+            ["job", "up", "answer", JSON.stringify({ type: "answer", id: "q1" })],
+        ]);
         follow.close();
         await follow.closed;
     });

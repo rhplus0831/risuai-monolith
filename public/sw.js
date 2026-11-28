@@ -25,11 +25,33 @@
  *
  * `pushsubscriptionchange` is not handled: push has no credentials, and the page registers the new
  * subscription again when it opens.
+ *
+ * Traffic: a load this worker answers reports no transfer size to its page, so the worker's own fetches
+ * (the signed direct assets, the `/sw/img/` misses) are reported from here: each Resource Timing entry's
+ * URL and sizes are posted to one controlled window as `risu-traffic`, where
+ * `src/ts/diagnostics/trafficMeter.ts` counts them while its switch is on and drops them otherwise.
+ * Nothing is kept here, and an entry is lost when no window is open or the worker stops first.
  */
 
 let cachedAssetAuth = null
 let assetAuthPromise = null
 const ASSET_DESTINATIONS = ['image', 'audio', 'video', 'track', 'style', 'font']
+
+try {
+    new PerformanceObserver((list) => {
+        const entries = list.getEntries().map((entry) => ({
+            name: entry.name,
+            transferSize: entry.transferSize,
+            decodedBodySize: entry.decodedBodySize
+        }))
+        if(entries.length === 0){
+            return
+        }
+        self.clients.matchAll({ type: 'window' }).then((windows) => {
+            windows[0]?.postMessage({ type: 'risu-traffic', entries })
+        }).catch(() => {})
+    }).observe({ type: 'resource' })
+} catch {}
 
 self.addEventListener('fetch', (event) => {
     const url = new URL(event.request.url)

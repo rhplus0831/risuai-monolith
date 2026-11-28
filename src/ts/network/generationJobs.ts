@@ -35,6 +35,7 @@ import { applyHydration, applyPatchHydration, flushResources } from "../storage/
 import type { ChannelTransport } from "./jobChannel";
 import { watchResume, watchSocket } from "./socketLiveness";
 import { recordClientEvent } from "../diagnostics/collector";
+import { meterSocketFrame } from "../diagnostics/trafficMeter";
 import { dropJobStage, setJobRetry, setJobStage } from "../process/jobStages";
 
 /**
@@ -1049,18 +1050,25 @@ export function followGenerationJob(
             }
             received = true;
             watch.frame();
+            const text = String(message.data);
             let event: GenerationEvent;
             try {
-                event = JSON.parse(String(message.data)) as GenerationEvent;
+                event = JSON.parse(text) as GenerationEvent;
             } catch {
+                meterSocketFrame("job", "down", undefined, text);
                 return;
             }
+            meterSocketFrame("job", "down", (event as { type?: unknown } | null)?.type, text);
             if (!event || typeof event !== "object") {
                 return;
             }
             if (event.type === "ping") {
                 const pong: GenerationPong = { type: "pong", ts: event.ts };
-                if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(pong));
+                if (socket.readyState === WebSocket.OPEN) {
+                    const answer = JSON.stringify(pong);
+                    socket.send(answer);
+                    meterSocketFrame("job", "up", pong.type, answer);
+                }
                 return;
             }
             if (event.epoch !== getResourceEpoch()) {
@@ -1119,7 +1127,9 @@ export function followGenerationJob(
             if (cancelled || !socket || socket.readyState !== WebSocket.OPEN) {
                 return false;
             }
-            socket.send(JSON.stringify(message));
+            const text = JSON.stringify(message);
+            socket.send(text);
+            meterSocketFrame("job", "up", (message as { type?: unknown }).type, text);
             return true;
         },
         close() {

@@ -97,6 +97,7 @@ import {
     type RecordKind,
 } from "./records.svelte";
 import { flushClientDiagnostics, recordClientEvent } from "../diagnostics/collector";
+import { noteBatchSplit } from "../diagnostics/trafficMeter";
 import type { character, Chat, Database, groupChat } from "./database.svelte";
 import {
     type ChatRef,
@@ -3062,7 +3063,11 @@ type Batch = { ops: PendingOp[]; work: ChatWork };
 
 function batchBody(batch: Batch): string {
     const { chats, chatOrders } = chatWorkBody(batch.work);
-    return `{"ops":[${batch.ops.map((op) => op.part).join(",")}],"chats":[${chats.join(",")}],"chatOrders":[${chatOrders.join(",")}]}`;
+    const records = `{"ops":[${batch.ops.map((op) => op.part).join(",")}]`;
+    const body = `${records},"chats":[${chats.join(",")}],"chatOrders":[${chatOrders.join(",")}]}`;
+    // The traffic meter counts the record operations and the chat work of this body apart.
+    noteBatchSplit(body, records.length);
+    return body;
 }
 
 /** Only the last attempt identity for each target can extend its allowance. */
