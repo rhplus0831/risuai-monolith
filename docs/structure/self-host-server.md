@@ -178,6 +178,9 @@ admission, wire keys, body caps, and response policy.
   snapshots with `snapshots.stageCopy`. Both the mark and `sweep` consult `createExportHolds` from
   `server/src/routes/backupsUpstreamExport.ts`. A pending export key set can make a mark incomplete or stall a batch
   until its wait budget expires.
+- The mark adds the [chat history](chat-history.md)'s pages, capture previews and field names to the live root through
+  `readReferenceChunk`. An unavailable or failing history makes the scan incomplete, and the sweep re-marks when the
+  history's `writeCount()` moved since the scan began.
 - `POST /api/assets/sweep` deletes eligible past-grace candidates. See `sweep` for the lock order and the checks in the
   synchronous deletion turn.
 
@@ -371,9 +374,10 @@ for runner and timing rules.
   Decision: Direct Asset URLs closeout, archive.
 - Swept bytes stay in a browser's immutable cache until evicted; browser-only keys are no root. Decision: Asset
   Lifecycle D11, archive.
-- In `server/src/data/assetLifecycle.ts`, `sweep` calls `remark` when `store.writeCount()` changes; the default is a
-  full live-reference re-mark, so even an unrelated committed write can trigger that work. The re-mark runs
-  synchronously on the serving thread, so every request waits until it finishes. Decision: Asset Lifecycle D6 and D13,
+- In `server/src/data/assetLifecycle.ts`, `sweep` calls `remark` when `store.writeCount()` or the chat history's
+  `writeCount()` changes; the default is a full live-reference re-mark, which also reads every chat history page, so
+  even an unrelated committed write or capture can trigger that work. The re-mark runs synchronously on the serving
+  thread, so every request waits until it finishes. Decision: Asset Lifecycle D6 and D13,
   [archive](../archived-plan/README.md).
 - `/api/set_password` and `/api/crypto` are unauthenticated by design and rate limited. A server has one password and
   registered browser keys, not separate users. Decision: Static Audit Fixes Q6 and Server-Owned Data non-goals, archive.

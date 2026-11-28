@@ -73,6 +73,11 @@ import { BUSY_TIMEOUT_MS } from "./resourceStore.ts";
  * counted. Deleting captures removes, in the same transaction, the pages only they named. `writeCount`
  * advances with every commit that adds or removes a capture or a page.
  *
+ * The asset mark keeps every asset and inlay record that a page, a capture's preview, or a capture's
+ * field names refer to (a field's name is kept only in `historyCaptures.fields`). It reads them through
+ * `readReferenceChunk`, which answers `unavailable` or `failed` as every method does, and a sweep
+ * re-checks them when `writeCount` moved since the scan began.
+ *
  * Retention (`cleanup`) first reads which chats exist; a failed read deletes nothing. Protected captures
  * are never deleted by it: every pinned capture (at most `MAX_PINNED_CHAT_HISTORY_CAPTURES`), and the
  * newest capture of every lineage whose chat exists, trashed or not, so a chat left untouched longer
@@ -257,6 +262,26 @@ export type ChatHistoryStatusResult =
     | { outcome: "unavailable"; reason: string }
     | ChatHistoryFailed;
 
+/**
+ * The text `readReferenceChunk` reads: every page's text (`historyPages.text`), each capture's preview
+ * (`historyCaptures.preview`), or each capture's map of metadata field names to page hashes
+ * (`historyCaptures.fields`), the only place a field's name is kept.
+ */
+export type ChatHistoryReferenceSource = "pages" | "previews" | "fields";
+
+/**
+ * `read`: the rows of the window; `rows`: those of them whose text holds a needle, in rowid order;
+ * `last`: the window's last rowid, the next call's `after`, or null when no row follows `after`.
+ */
+export type ChatHistoryReferenceChunk =
+    { outcome: "ok"; read: number; rows: { rowid: number; text: string }[]; last: number | null } | Refusal;
+
+const REFERENCE_SOURCES: Record<ChatHistoryReferenceSource, { table: string; column: string }> = {
+    pages: { table: "historyPages", column: "text" },
+    previews: { table: "historyCaptures", column: "preview" },
+    fields: { table: "historyCaptures", column: "fields" },
+};
+
 export type ChatHistoryStore = {
     /** Whether the file opened and the store is not closed. */
     available(): boolean;
@@ -316,6 +341,20 @@ export type ChatHistoryStore = {
     recordPass(result: ChatHistoryPassResult): { outcome: "ok" } | Refusal;
     /** The last pass's result, or null when none was kept or the store is unavailable. */
     lastPass(): ChatHistoryPassResult | null;
+    /**
+     * One window of `source`: the first `limit` rows after rowid `after`, and the text of those that hold
+     * any of `needles` (each matched as a bound parameter; no needle selects no row). The window is cut
+     * before the text is matched, so a call never inspects more than `limit` rows. It reads in this
+     * synchronous call on the history's connection, where every write commits within its own call, so
+     * it sees committed captures only and holds no transaction past it. The asset mark drains it with a
+     * yield between calls, and the asset sweep's re-check drains it in one turn.
+     */
+    readReferenceChunk(options: {
+        source: ChatHistoryReferenceSource;
+        after: number;
+        limit: number;
+        needles: readonly string[];
+    }): ChatHistoryReferenceChunk;
     /** Advances with every commit that adds or removes a capture or a page; starts at 0 with each open. */
     writeCount(): number;
     /** Closes both connections; the store is unavailable afterwards. Safe to call twice. */
@@ -508,7 +547,32 @@ function prepareHistory(db: DatabaseSync) {
     const freedPages =
         "hash IN (SELECT value FROM json_each(?)) AND " +
         "NOT EXISTS (SELECT 1 FROM historyPageRefs r WHERE r.hash = historyPages.hash)";
+    const referenceWindows = new Map<string, StatementSync>();
+    const referenceReads = new Map<string, StatementSync>();
     return {
+        /** `readReferenceChunk`'s window: a table's rowids after the first parameter, as many as the second. */
+        referenceWindow(table: string): StatementSync {
+            let query = referenceWindows.get(table);
+            if (!query) {
+                query = db.prepare(`SELECT rowid AS id FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`);
+                referenceWindows.set(table, query);
+            }
+            return query;
+        },
+        /** `readReferenceChunk`'s rows of a window, `(after, last]`, whose text holds one of `needles` needles. */
+        referenceRead(table: string, column: string, needles: number): StatementSync {
+            const key = `${table}.${column}:${needles}`;
+            let query = referenceReads.get(key);
+            if (!query) {
+                const predicate = Array.from({ length: needles }, () => `instr(${column}, ?) > 0`).join(" OR ") || "0";
+                query = db.prepare(
+                    `SELECT rowid AS id, ${column} AS text FROM ${table} ` +
+                        `WHERE rowid > ? AND rowid <= ? AND (${predicate}) ORDER BY rowid`,
+                );
+                referenceReads.set(key, query);
+            }
+            return query;
+        },
         lineage: db.prepare(
             "SELECT seq, keyEpoch, keyChatSeq, keyRevision, keyMemoryRevision FROM historyChats " +
                 "WHERE characterId = ? AND chatId = ?",
@@ -1553,6 +1617,40 @@ export function createChatHistoryStore(options: {
         lastPass() {
             const answer = guard((s) => ({ outcome: "ok", value: readLastPass(s) }) as const);
             return answer.outcome === "ok" ? answer.value : null;
+        },
+
+        readReferenceChunk(request) {
+            return guard((s): ChatHistoryReferenceChunk => {
+                if (!Object.hasOwn(REFERENCE_SOURCES, request?.source)) {
+                    throw new Error("Unknown chat history reference source");
+                }
+                const { table, column } = REFERENCE_SOURCES[request.source];
+                const { after, limit } = request;
+                if (!Number.isSafeInteger(after) || !Number.isSafeInteger(limit) || limit < 1) {
+                    throw new Error("Invalid chat history reference window");
+                }
+                const needles = [...new Set(request.needles)];
+                if (!needles.every((needle) => typeof needle === "string")) {
+                    throw new Error("Invalid chat history reference needle");
+                }
+                const ids = s.referenceWindow(table).all(after, limit) as { id: number }[];
+                if (ids.length === 0) {
+                    return { outcome: "ok", read: 0, rows: [], last: null };
+                }
+                const last = Number(ids[ids.length - 1].id);
+                const rows = (
+                    s.referenceRead(table, column, needles.length).all(after, last, ...needles) as {
+                        id: number;
+                        text: unknown;
+                    }[]
+                ).map((row) => {
+                    if (typeof row.text !== "string") {
+                        throw new Error(`Invalid reference text in ${table}.${column}`);
+                    }
+                    return { rowid: Number(row.id), text: row.text };
+                });
+                return { outcome: "ok", read: ids.length, rows, last };
+            });
         },
 
         writeCount: () => writes,

@@ -24,6 +24,7 @@ import type { ResourceKind } from "./kinds.ts";
 import { freeBytes, type DiskStatfs } from "../http/diskSpace.ts";
 import { listAssetFiles } from "../routes/backups.ts";
 import { createExportHolds, type ExportHolds } from "../routes/backupsUpstreamExport.ts";
+import type { ChatHistoryReferenceChunk, ChatHistoryReferenceSource, ChatHistoryStore } from "./chatHistoryStore.ts";
 import { mkdirDurableSync } from "./durableWrite.ts";
 import type { ResourceStore } from "./resourceStore.ts";
 import type { SnapshotManager } from "./snapshots.ts";
@@ -31,8 +32,9 @@ import { collectUpstreamAssetReferences } from "./upstream/assetReferences.ts";
 
 /**
  * Retention graph and user-started fail-closed sweep: live resource text, chat metadata/messages, all memory records, pages
- * named by checkpoints (including memory manifests/chunks), every retained snapshot, export holds,
- * recent-use leases, and young files. Inlay records retain their assets even when no root's text names their ids.
+ * named by checkpoints (including memory manifests/chunks), the chat history's pages and its captures' previews and
+ * field names, every retained snapshot, export holds, recent-use leases, and young files. Inlay records retain their
+ * assets even when no root's text names their ids.
  * Inlay-id claims protect metadata handed out for reuse; a changed revision disqualifies a deletion candidate.
  *
  * The recognizer walks decoded JSON strings and keys, or scalar text. It keeps bounded UTF-8 tails
@@ -41,21 +43,27 @@ import { collectUpstreamAssetReferences } from "./upstream/assetReferences.ts";
  * SQL content filters admit assets/, /api/asset/, /sw/img/, {{inlay, and (for JSON) any \\u or \\/
  * escape. This is a superset: an escaped spelling of a needle must contain one of those escapes.
  * Only selected JSON is parsed; structural fields/manifests and memory chunk envelopes are unfiltered.
+ * Every chat history page is read with that filter and no manifest classification: a selected page is
+ * walked, and so is each string element of a top-level array that parses as JSON (a memory chunk's rows).
  *
  * Missing live tables, invalid snapshot schema groups, unreadable roots or selected JSON, missing or
- * malformed memory pages, unsettled exports, an epoch change, and aborts make a run incomplete.
+ * malformed memory pages, a chat history that is unavailable or fails a read, unsettled exports, an
+ * epoch change, and aborts make a run incomplete. A lifecycle given no chat history reads none.
  * The separate WAL ledger holds unreferenced(key,since,bytes), orphanInlays(id,since,revision), snapshotIndexed,
  * snapshotRefs, snapshotInlays, and bounded runs. Only complete runs update since stamps: insert once,
  * restart orphan maturity on a changed or unknown revision, update bytes, and remove stamps for referenced
  * or vanished records/files. A replacement found during sweep loses its stamp until the next complete scan.
  * Snapshot indexes persist independently of completeness; failed indexes are retried, and rotated snapshots
  * lose their index.
- * The in-memory { runId, epoch, writeCount } records the process-local identity at run start.
+ * The in-memory { runId, epoch, writeCount } records the process-local identity at run start, and the
+ * chat history's writeCount is taken beside it.
  *
  * Each small keyset chunk reads committed state on a per-run read-only connection, without a
  * transaction across an await or an exclusive lock across the mark. A reference moved from an unread
  * row to an already-read row can be missed for this run and acquire a since stamp; a later complete
- * run seeing it removes that stamp. The starting writeCount remains the baseline for a deletion recheck.
+ * run seeing it removes that stamp. The starting writeCounts remain the baselines for a deletion recheck.
+ * The chat history is read in the same rowid-windowed chunks on its own connection, where each capture
+ * commits within one synchronous call; a capture written after its chunk was read moves its writeCount.
  */
 
 const DAY_MS = 86_400_000;
@@ -72,6 +80,12 @@ const MEMORY_TABLES = [
     "memory_staged_runs",
 ];
 const CHECKPOINT_TABLES = ["chatCheckpoints", "checkpointPages", "checkpointPageRefs"];
+/** The chat history's text the mark and the re-check read whole, each under its metrics table name. */
+const HISTORY_SOURCES: readonly (readonly [ChatHistoryReferenceSource, string])[] = [
+    ["pages", "historyPages"],
+    ["previews", "historyCaptures.preview"],
+    ["fields", "historyCaptures.fields"],
+];
 type AssetReportContent = Omit<AssetLifecycleReport, "version">;
 
 /** Receives recognized asset-name tails and inlay IDs from decoded text or JSON. */
@@ -194,6 +208,30 @@ export function walkJson(value: unknown, sink: AssetReferenceSink): void {
     }
 }
 
+/**
+ * Walks stored JSON text, then each string element of a top-level array that is valid JSON: checkpoint
+ * and chat history memory chunks serialize each row once more. Other arrays can hold prose beginning with
+ * braces or brackets; such an element was already recognized as plain text. An element without a needle
+ * or escape cannot decode to a reference, so it is not parsed.
+ */
+function walkStoredJson(text: string, sink: AssetReferenceSink): void {
+    const value: unknown = JSON.parse(text);
+    walkJson(value, sink);
+    if (Array.isArray(value)) {
+        for (const child of value) {
+            if (typeof child === "string" && selectedJson(child)) {
+                let nested: unknown;
+                try {
+                    nested = JSON.parse(child);
+                } catch {
+                    continue;
+                }
+                walkJson(nested, sink);
+            }
+        }
+    }
+}
+
 function contentFilter(column: string, json = true): string {
     return (json ? JSON_NEEDLES : NEEDLES).map((needle) => `instr(${column}, '${needle}') > 0`).join(" OR ");
 }
@@ -220,6 +258,19 @@ function normalizedKey(key: string): string {
 /** ResourceStore's full token: rowid is resources.seq, so recreation cannot reuse a scanned revision. */
 function scannedResourceRevision(epoch: string, seq: number, revision: number): string {
     return `${epoch}:${seq}:${revision}`;
+}
+
+/** The chat history as the mark and the re-check read it. */
+type HistoryRoot = Pick<ChatHistoryStore, "readReferenceChunk" | "writeCount" | "unavailableReason">;
+/** The reason a refused history read makes a run incomplete or a re-check fail. */
+function historyRefusal(
+    history: HistoryRoot,
+    table: string,
+    refusal: Exclude<ChatHistoryReferenceChunk, { outcome: "ok" }>,
+): string {
+    return refusal.outcome === "unavailable"
+        ? `chat history: ${history.unavailableReason() ?? "unavailable"}`
+        : `chat history: ${table}: ${refusal.error}`;
 }
 
 type Owner = { kind: AssetOwnerKind; id: string; name: string; keys: Set<string> };
@@ -331,9 +382,11 @@ export function createAssetLifecycle(
         exportHolds?: ExportHolds;
         thumbnails?: { removeKey(key: string): Promise<unknown> };
         inlaysKind?: ResourceKind;
+        /** Its captures join the live root; omitted, no history is read. */
+        history?: HistoryRoot;
     },
 ) {
-    const { savePath, store, snapshots } = options;
+    const { savePath, store, snapshots, history } = options;
     const holds = options.exportHolds ?? createExportHolds();
     const offset = options.clockOffsetMs ?? 0;
     const wallNow = () => (options.wallClock ?? Date.now)() + offset;
@@ -408,6 +461,8 @@ export function createAssetLifecycle(
         snapshots: [],
     };
     let identity: AssetRunIdentity | null = null;
+    /** The chat history's writeCount at the start of the scan `identity` names. */
+    let identityHistoryWrites = 0;
     let runId = 0;
     let active: Promise<AssetLifecycleReport> | null = null;
     let controller: AbortController | null = null;
@@ -721,6 +776,54 @@ export function createAssetLifecycle(
         }
     }
 
+    /**
+     * Adds the chat history's references to the live root, one window per turn. The first refused read
+     * ends the history's part of the run with its reason; a page that is not JSON is a reason too.
+     */
+    async function readHistory(
+        reader: HistoryRoot,
+        root: Roots,
+        signal: AbortSignal,
+        reasons: string[],
+        stats: AssetScanMetrics,
+    ) {
+        const sink: AssetReferenceSink = { tail: (tail) => root.tails.add(tail), inlay: (id) => root.ids.add(id) };
+        for (const [kind, table] of HISTORY_SOURCES) {
+            // A `live.` name, so the full re-mark's row cutoff counts these selections too.
+            const counts = (stats.tables[`live.${table}`] ??= { read: 0, selected: 0 });
+            let after = 0;
+            for (;;) {
+                signal.throwIfAborted();
+                const start = monoNow();
+                const chunk = reader.readReferenceChunk({
+                    source: kind,
+                    after,
+                    limit: chunkSize,
+                    needles: JSON_NEEDLES,
+                });
+                if (chunk.outcome !== "ok") {
+                    reasons.push(historyRefusal(reader, table, chunk));
+                    return;
+                }
+                if (chunk.last === null) {
+                    break;
+                }
+                counts.read += chunk.read;
+                counts.selected += chunk.rows.length;
+                for (const row of chunk.rows) {
+                    try {
+                        walkStoredJson(row.text, sink);
+                    } catch (error) {
+                        reasons.push(`chat history: ${table} row ${row.rowid}: ${String(error)}`);
+                    }
+                }
+                after = chunk.last;
+                stats.longestChunkMs = Math.max(stats.longestChunkMs, monoNow() - start);
+                await pause(signal);
+            }
+        }
+    }
+
     async function sizeOf(file: string, recursive: boolean, signal: AbortSignal): Promise<number> {
         signal.throwIfAborted();
         const stat = await fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
@@ -1020,6 +1123,15 @@ export function createAssetLifecycle(
                 reasons.push(`Live store: ${String(error)}`);
             }
             signal.throwIfAborted();
+            if (history) {
+                try {
+                    await readHistory(history, root, signal, reasons, stats);
+                } catch (error) {
+                    signal.throwIfAborted();
+                    reasons.push(`chat history: ${String(error)}`);
+                }
+                signal.throwIfAborted();
+            }
             stats.liveScanMs = monoNow() - liveStart;
             listed = list();
             await indexSnapshots(listed);
@@ -1116,7 +1228,11 @@ export function createAssetLifecycle(
         return { ...latest, version: reportVersion };
     }
 
-    /** Recheck the writer connection with the same decoded recognizer as the asynchronous mark. */
+    /**
+     * Recheck the writer connection, and the chat history's whole text on its connection, with the same
+     * decoded recognizer as the asynchronous mark, in one synchronous turn. A refused history read throws,
+     * so the batch skips as for any other failed read.
+     */
     function remark(keys: string[], ids: string[], full: boolean): { tails: string[]; ids: Set<string> } {
         const tails = new Set<string>();
         const named = new Set<string>();
@@ -1127,7 +1243,7 @@ export function createAssetLifecycle(
             const hex = Buffer.from(key, "utf8").toString("hex");
             return ["/api/asset/" + hex, "/sw/img/" + hex];
         });
-        store.readAssetReferenceText({ needles: NEEDLES, lowerNeedles: [] }, (text, json) => {
+        const visit = (text: string, json: boolean) => {
             // SQL selects the same small generic superset for full and narrowed rechecks. A
             // batch filter only saves parsing selected rows; JSON unicode/slash escapes must
             // pass it too, since their decoded spelling can hide every literal batch needle.
@@ -1140,24 +1256,25 @@ export function createAssetLifecycle(
                 if (!lowerNeedles.some((needle) => lowerText.includes(needle))) return;
             }
             if (!json) return recognize(text, sink);
-            const value: unknown = JSON.parse(text);
-            walkJson(value, sink);
-            // Checkpoint memory chunks serialize each row once more. Other arrays can contain
-            // prose beginning with braces/brackets; walk it again only when it is valid nested JSON.
-            if (Array.isArray(value)) {
-                for (const child of value) {
-                    if (typeof child === "string") {
-                        let nested: unknown;
-                        try {
-                            nested = JSON.parse(child);
-                        } catch {
-                            continue; // walkJson already recognized this string as plain text.
-                        }
-                        walkJson(nested, sink);
-                    }
+            walkStoredJson(text, sink);
+        };
+        store.readAssetReferenceText({ needles: NEEDLES, lowerNeedles: [] }, visit);
+        if (history) {
+            for (const [kind, table] of HISTORY_SOURCES) {
+                for (let after = 0; ;) {
+                    const chunk = history.readReferenceChunk({
+                        source: kind,
+                        after,
+                        limit: chunkSize,
+                        needles: JSON_NEEDLES,
+                    });
+                    if (chunk.outcome !== "ok") throw new Error(historyRefusal(history, table, chunk));
+                    if (chunk.last === null) break;
+                    for (const row of chunk.rows) visit(row.text, true);
+                    after = chunk.last;
                 }
             }
-        });
+        }
         return { tails: [...tails].sort(), ids: named };
     }
 
@@ -1166,7 +1283,8 @@ export function createAssetLifecycle(
      * roots, then takes sorted key locks. Re-mark, lease/mtime checks, inlay-id claim and revision checks,
      * and unlink/store.delete have no await between them. Replaced inlays lose their candidate and ledger
      * stamp so the next complete scan restarts maturity; dry runs leave these untouched.
-     * Full results certify later batches; a narrowed result never advances baseline.
+     * Full results certify later batches; a narrowed result never advances a baseline. Either store's
+     * writeCount moving past its baseline (the chat history's included) makes a batch re-mark.
      * The merged snapshot index lives for the sweep and is rebuilt only when the listed snapshot ids change;
      * new snapshots are indexed under exclusive each batch. The visible candidate prefix refreshes once per
      * batch that deletes a file.
@@ -1196,6 +1314,7 @@ export function createAssetLifecycle(
         sweepMetrics = stats;
         const start = monoNow();
         let baseline = runIdentity.writeCount;
+        let historyBaseline = identityHistoryWrites;
         let fullRoots: ReturnType<typeof remark> | null = null;
         let snapshotIndex = {
             listedIds: new Set<string>(),
@@ -1291,7 +1410,10 @@ export function createAssetLifecycle(
                             }
                             if (holds.hasPending()) return skip(keys, ids, "export key set pending");
                             let live = fullRoots;
-                            if (store.writeCount() !== baseline) {
+                            if (
+                                store.writeCount() !== baseline ||
+                                (history !== undefined && history.writeCount() !== historyBaseline)
+                            ) {
                                 const full = liveSelectedRows <= (options.fullRemarkMaxRows ?? Infinity);
                                 const remarkStart = monoNow();
                                 try {
@@ -1299,6 +1421,7 @@ export function createAssetLifecycle(
                                     if (full) {
                                         fullRoots = live;
                                         baseline = store.writeCount();
+                                        historyBaseline = history?.writeCount() ?? 0;
                                     }
                                 } catch (error) {
                                     return skip(keys, ids, `re-mark failed: ${String(error)}`);
@@ -1454,6 +1577,7 @@ export function createAssetLifecycle(
         }
         const signal = (controller = new AbortController()).signal;
         identity = { runId: ++runId, epoch: store.epoch(), writeCount: store.writeCount() };
+        identityHistoryWrites = history?.writeCount() ?? 0;
         const runIdentity = identity;
         const startedAt = wallNow();
         active = Promise.resolve()

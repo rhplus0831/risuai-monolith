@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { ASSET_LIST_CAP } from "../../../shared/assetLifecycle.ts";
 import { createAssetLifecycle, recognize, walkJson, type AssetLifecycleOptions } from "../data/assetLifecycle.ts";
+import { createChatHistoryStore, type ChatHistoryStore } from "../data/chatHistoryStore.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
 import { createSnapshotManager } from "../data/snapshots.ts";
@@ -38,7 +39,11 @@ afterEach(async () => {
     vi.useRealTimers();
 });
 
-function fixture(options: AssetLifecycleOptions & Pick<Parameters<typeof createAssetLifecycle>[0], "thumbnails"> = {}) {
+function fixture(
+    options: AssetLifecycleOptions &
+        Pick<Parameters<typeof createAssetLifecycle>[0], "thumbnails"> & { history?: boolean } = {},
+) {
+    const { history: withHistory, ...lifecycleOptions } = options;
     const dir = mkdtempSync(path.join(os.tmpdir(), "risu-asset-mark-"));
     const file = path.join(dir, "data", "resources.sqlite");
     const store = createResourceStore({ file, kinds });
@@ -46,6 +51,13 @@ function fixture(options: AssetLifecycleOptions & Pick<Parameters<typeof createA
     const db = new DatabaseSync(file);
     const holds = createExportHolds();
     let now = NOW;
+    const history = withHistory
+        ? createChatHistoryStore({
+              file: path.join(dir, "data", "chat-history.sqlite"),
+              databaseFile: file,
+              now: () => now,
+          })
+        : undefined;
     const create = () =>
         createAssetLifecycle({
             savePath: dir,
@@ -53,14 +65,16 @@ function fixture(options: AssetLifecycleOptions & Pick<Parameters<typeof createA
             snapshots,
             exportHolds: holds,
             inlaysKind: kinds.get("inlays"),
+            history,
             wallClock: () => now,
             monoClock: () => now,
             statfs: async () => ({ bavail: 3, bsize: 1024, blocks: 8 }),
-            ...options,
+            ...lifecycleOptions,
         });
     let lifecycle = create();
     cleanups.push(async () => {
         await lifecycle.close();
+        history?.close();
         db.close();
         await snapshots.stop();
         store.close();
@@ -94,6 +108,7 @@ function fixture(options: AssetLifecycleOptions & Pick<Parameters<typeof createA
         snapshots,
         db,
         holds,
+        history,
         put,
         asset,
         ledger,
@@ -622,6 +637,187 @@ async function mature(f: ReturnType<typeof fixture>) {
     f.setNow(NOW + 7 * DAY);
     expect((await f.lifecycle.scan()).complete).toBe(true);
 }
+
+function captureHistory(history: ChatHistoryStore) {
+    const result = history.examine("alice", "chat", "timed");
+    expect(result.outcome).toBe("captured");
+    if (result.outcome !== "captured") throw new Error("Expected a chat history capture");
+    return result.capture;
+}
+
+function captureOnlyNote(f: ReturnType<typeof fixture>, note: string) {
+    // Use the fixture's SQL connection so only the history counter advances. A live-store
+    // write would also trigger a re-mark and hide a missing history freshness check.
+    const original = f.db.prepare("SELECT meta FROM chats WHERE id = 'chat'").get()!.meta;
+    try {
+        f.db
+            .prepare("UPDATE chats SET meta = json_set(meta, '$.note', ?), revision = revision + 1 WHERE id = 'chat'")
+            .run(note);
+        captureHistory(f.history!);
+    } finally {
+        f.db.prepare("UPDATE chats SET meta = ? WHERE id = 'chat'").run(original);
+    }
+}
+
+it("retains capture-only assets and inlays until a full grace after the first scan following capture deletion", async () => {
+    const f = fixture({ history: true, chunkSize: 1, graceMs: 7 * DAY });
+    const history = f.history!;
+    const roots = [
+        { key: "assets/history-message", id: "history-message" },
+        { key: "assets/history-metadata", id: "history-metadata" },
+        { key: 'assets/history-"memory"', id: "history-memory" },
+        { key: "assets/history-field", id: "history-field" },
+    ];
+    const text = (index: number) => `${roots[index].key} {{inlay::${roots[index].id}}}`;
+    const keys = roots.map(({ key }) => key);
+    const ids = roots.map(({ id }) => id);
+    for (const { key, id } of roots) {
+        f.asset(key);
+        // These records do not point at the files above: the capture is their only root.
+        f.put("inlays", id, { asset: `assets/missing-${id}`, type: "image", name: "Saved", ext: "png" });
+    }
+    f.chat({ note: text(1), [text(3)]: "No reference in this value" }, [
+        { role: "user", chatId: "m0", data: text(0) },
+        { role: "char", chatId: "m1", data: "An ordinary reply" },
+        { role: "user", chatId: "m2", data: "An ordinary follow-up" },
+    ]);
+    // Memory rows are JSON strings inside a page; the quote requires decoding the inner row.
+    writeMemory(f.store, "alice", "chat", { pages: memoryRecords(["remembered"], text(2)).pages });
+    const capture = captureHistory(history);
+    // The two preview messages contain no references, so they cannot mask a missed message page.
+    const characters = kinds.get("characters")!;
+    f.store.delete(characters, "alice", f.store.get(characters, "alice")!.revision);
+    expect(f.store.chatRevision("alice", "chat")).toBeNull();
+
+    for (const now of [NOW, NOW + 14 * DAY]) {
+        f.setNow(now);
+        const report = await f.lifecycle.scan();
+        expect(report.complete, report.reasons.join("\n")).toBe(true);
+        expect(report.unreferenced.candidates).toEqual([]);
+        expect(report.orphanInlays.records).toEqual([]);
+    }
+    expect(history.delete({ scope: "captures", ids: [capture.id] })).toMatchObject({ outcome: "ok", captures: 1 });
+
+    // Deletion itself does not start grace: the next complete scan does, three days later.
+    const since = NOW + 17 * DAY;
+    for (const now of [since, since + 7 * DAY - 1]) {
+        f.setNow(now);
+        const report = await f.lifecycle.scan();
+        expect(report.complete, report.reasons.join("\n")).toBe(true);
+        expect(report.unreferenced.candidates).toEqual([]);
+        expect(report.orphanInlays.records).toHaveLength(ids.length);
+        expect(report.orphanInlays.records).toEqual(
+            expect.arrayContaining(ids.map((id) => ({ id, asset: `assets/missing-${id}`, bytes: 0, since }))),
+        );
+        expect(await f.lifecycle.sweep({ dryRun: true, keys, inlays: ids })).toMatchObject({
+            deleted: [],
+            removedInlays: [],
+            skipped: keys.map((key) => ({ key, reason: "not a candidate" })),
+            skippedInlays: ids.map((id) => ({ id, reason: "not an orphan past the grace" })),
+        });
+    }
+    f.setNow(since + 7 * DAY);
+    expect((await f.lifecycle.scan()).complete).toBe(true);
+    expect(f.lifecycle.report().unreferenced.candidates).toEqual(
+        [...keys].sort().map((key) => ({ key, bytes: 1, since })),
+    );
+    expect(await f.lifecycle.sweep({ dryRun: true, keys, inlays: ids })).toMatchObject({
+        deleted: keys,
+        removedInlays: ids,
+        skipped: [],
+        skippedInlays: [],
+    });
+});
+
+it("rechecks history added after scanning in every narrowed sweep batch", async () => {
+    const f = fixture({ history: true, fullRemarkMaxRows: -1, sweepBatchSize: 1 });
+    const keys = ["assets/history-free", "assets/history-later"];
+    const files = keys.map((key) => f.asset(key));
+    const id = "history-later-inlay";
+    const inlay = { asset: "assets/missing-inlay", type: "image", name: "Saved", ext: "png" };
+    f.put("inlays", id, inlay);
+    f.chat();
+    await mature(f);
+    expect(f.lifecycle.report().unreferenced.candidates.map(({ key }) => key)).toEqual(keys);
+    const writes = f.store.writeCount();
+    captureOnlyNote(f, `${keys[1]} {{inlay::${id}}}`);
+    expect(f.store.writeCount()).toBe(writes);
+
+    // The first narrowed re-mark cannot certify the later asset or inlay batch.
+    expect(await f.lifecycle.sweep({ dryRun: false, keys, inlays: [id] })).toMatchObject({
+        deleted: [keys[0]],
+        skipped: [{ key: keys[1], reason: "referenced" }],
+        removedInlays: [],
+        skippedInlays: [{ id, reason: "referenced" }],
+    });
+    expect(syncFs.existsSync(files[0])).toBe(false);
+    expect(readFileSync(files[1], "utf8")).toBe("A");
+    expect(f.store.get(kinds.get("inlays")!, id)?.data).toEqual(inlay);
+});
+
+it("rechecks a capture written after history was read by a still-running scan", async () => {
+    const paused = defer();
+    const resume = defer();
+    let hold = false;
+    const f = fixture({
+        history: true,
+        // The disk probe runs after the roots have been read, before scan completion.
+        statfs: async () => {
+            if (hold) {
+                paused.resolve();
+                await resume.promise;
+            }
+            return { bavail: 3, bsize: 1024, blocks: 8 };
+        },
+    });
+    const key = "assets/history-during-scan";
+    const file = f.asset(key);
+    f.chat();
+    await mature(f);
+    const writes = f.store.writeCount();
+    hold = true;
+    const scan = f.lifecycle.scan();
+    try {
+        await paused.promise;
+        captureOnlyNote(f, key);
+        expect(f.store.writeCount()).toBe(writes);
+    } finally {
+        resume.resolve();
+    }
+    const report = await scan;
+    expect(report.complete, report.reasons.join("\n")).toBe(true);
+    expect(report.unreferenced.candidates).toEqual([{ key, bytes: 1, since: NOW }]);
+    expect(await f.lifecycle.sweep({ dryRun: false, keys: [key] })).toMatchObject({
+        deleted: [],
+        skipped: [{ key, reason: "referenced" }],
+    });
+    expect(readFileSync(file, "utf8")).toBe("A");
+});
+
+it("makes the server scan incomplete and refuses deletion when its chat history is unavailable", async () => {
+    const clock = sweepClock();
+    const s = await createResourceTestClient({ assetLifecycle: clock.options });
+    cleanups.push(() => s.close());
+    const key = "assets/history-unavailable";
+    const file = seedSweepAsset(s, key);
+    const id = "history-unavailable-inlay";
+    const inlay = { asset: "assets/missing-inlay", type: "image", name: "Saved", ext: "png" };
+    await s.create("inlays", id, inlay);
+    await matureSweep(s, clock);
+    expect(s.context.assetLifecycle.report().unreferenced.candidates.map(({ key }) => key)).toEqual([key]);
+    s.context.chatHistory.close();
+
+    const report = await s.context.assetLifecycle.scan();
+    expect(report.complete).toBe(false);
+    expect(report.reasons).toEqual(expect.arrayContaining([expect.stringMatching(/chat history.*closed/i)]));
+    expect(() => s.context.assetLifecycle.sweep({ dryRun: false, keys: [key], inlays: [id] })).toThrow(
+        "Reference set incomplete",
+    );
+    expect(readFileSync(file, "utf8")).toBe("old bytes");
+    const record = await s.get("inlays", id);
+    expect(record.status).toBe(200);
+    expect(await record.json()).toMatchObject({ data: inlay });
+});
 
 it("bounds candidate-map visits by batch while preserving the remaining report order", async () => {
     const sweepBatchSize = 8;

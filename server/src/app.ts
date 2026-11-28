@@ -540,6 +540,8 @@ export function createServerContext(options: {
         exportHolds: upstreamExportStaging,
         thumbnails,
         inlaysKind: resourceKinds.get(RESOURCE_KIND.inlays),
+        // Captured chats keep their assets; an unusable history file leaves every scan incomplete.
+        history: chatHistory,
         graceDays,
         clockOffsetMs,
     });

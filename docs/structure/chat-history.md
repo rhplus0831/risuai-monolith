@@ -18,7 +18,8 @@
 - `server/src/data/chatHistoryStore.ts`: `createChatHistoryStore` and the `ChatHistoryStore` contract. Its header states
   what a capture holds and leaves out, the examined key, the read connection rule, the unavailable state, and the
   counted bytes. `HISTORY_TABLES_SQL` defines `historyChats` (one row per lineage), `historyCaptures`, `historyPages`,
-  `historyPageRefs` and `historyMeta`.
+  `historyPageRefs` and `historyMeta`. `readReferenceChunk` reads one rowid window of the page texts, the capture
+  previews, or the capture field maps (the only place a metadata field's name is kept) for the asset mark.
 - `server/src/data/contentPages.ts`: `cutRowPages`, `contentPageHash`, `MAX_PAGE_ROWS` and `MAX_PAGE_BYTES`, the
   page-cutting rule `checkpointStore.ts` and the history store both call.
 - `shared/chatHistory.ts`: the reasons (`CHAT_HISTORY_REASONS`), lineage states, capture and lineage summaries,
@@ -120,6 +121,10 @@
 
 ## Coupling
 
+- [Asset mark](self-host-server.md#asset-mark): `createAssetLifecycle` takes the store as `history`. Everything a
+  capture holds that can name an asset (page texts, previews, field names) is a live root; a new place a capture keeps
+  text joins `readReferenceChunk`'s sources. An unavailable store leaves every scan incomplete, so no sweep runs, and
+  `writeCount()` is the sweep's second freshness baseline.
 - [Server resources](server-resources.md#checkpoint-tables): a change to the page-cutting rule in `contentPages.ts`
   changes checkpoint pages too; the checkpoint tests guard their stored format.
 - [Structured memory](structured-memory/records.md): a new record kind, or a renamed table, reaches the capture reader
@@ -179,6 +184,8 @@
   context through `createResourceTestClient` (`chatHistoryPass` options).
 - Captures before a loss: `pnpm --silent test:agent server/src/tests/chatHistoryLoss.test.ts`, on a real resource store
   and history file.
+- Asset roots: the chat history cases in `pnpm --silent test:agent server/src/tests/assetLifecycle.test.ts`, on a real
+  history store beside the resource store.
 - The routes: `pnpm --silent test:agent server/src/tests/chatHistoryRoutes.test.ts`, through `createResourceTestClient`
   with the pass's injected disk check and yield.
 - The settings: their normalizers in `server/src/tests/normalizeSections.test.ts`, the cap field's commit in
@@ -200,3 +207,5 @@
 - A chat created again under the id of a deleted one continues the old lineage. The names a lineage shows are those of
   its last capture.
 - A timed run refused during maintenance, or stopped by one, leaves its chats to the next run, a whole interval later.
+- An unavailable history file leaves every asset scan incomplete, so no asset sweep runs until a person removes or
+  replaces the file; a captured chat keeps its assets for as long as one of its captures names them.
