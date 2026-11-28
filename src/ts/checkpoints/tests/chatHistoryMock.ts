@@ -30,6 +30,9 @@ export function createChatHistoryMock(overrides: Partial<ChatHistoryModule> = {}
         deleteChatHistory: vi.fn<ChatHistoryModule["deleteChatHistory"]>(),
         newChatFromCapture: vi.fn<ChatHistoryModule["newChatFromCapture"]>(),
         saveCaptureFile: vi.fn<ChatHistoryModule["saveCaptureFile"]>(),
+        exportChatHistoryFile: vi.fn<ChatHistoryModule["exportChatHistoryFile"]>(),
+        pickChatHistoryFile: vi.fn<ChatHistoryModule["pickChatHistoryFile"]>(),
+        importChatHistoryFile: vi.fn<ChatHistoryModule["importChatHistoryFile"]>(),
         runChatHistoryAction: vi.fn<ChatHistoryModule["runChatHistoryAction"]>(),
         chatHistoryFailureText: vi.fn<ChatHistoryModule["chatHistoryFailureText"]>(),
     } satisfies ChatHistoryModule;

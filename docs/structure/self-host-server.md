@@ -126,8 +126,9 @@ header owns target, auth, and response policy. `hubHeaders` and `assetHeaders` s
 ### Chat history routes
 
 `/api/chat-history*` (`server/src/routes/chatHistory.ts` `registerChatHistoryRoutes`) shares the request history's
-admission: refused during shutdown and `no-store`, with no epoch check and no maintenance gate. Its four POST paths
-(`CHAT_HISTORY_POST_PATHS`) cap their own bodies. See [chat history](chat-history.md#flows).
+admission: refused during shutdown and `no-store`, with no epoch check and no maintenance gate. Its five POST paths
+(`CHAT_HISTORY_POST_PATHS`) cap their own bodies; its file import streams under `maxImportBytes`, and the file export
+and import are tracked like backup operations. See [chat history](chat-history.md#history-file).
 
 ### Auth routes
 

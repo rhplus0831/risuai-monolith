@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
@@ -15,6 +16,7 @@ import type {
 } from "../../../shared/chatHistory.ts";
 import { RESOURCE_EPOCH_HEADER, type ResourceBatchResult } from "../../../shared/resources.ts";
 import { InsufficientStorageError } from "../http/diskSpace.ts";
+import * as fileWorker from "../data/chatHistoryFile/runner.ts";
 import { parseRestoredRecords } from "../prompt/memory/structured/restore.ts";
 import { memoryRecords } from "./memoryFixtures.ts";
 import { TEST_INDEX_HTML, createResourceTestClient, json, type ResourceTestClient } from "./testSupport.ts";
@@ -56,7 +58,10 @@ const firstMessage = { chatId: "arrival", role: "user", data: "At the harbor." }
 const reply = { chatId: "reply", role: "char", data: "Meet at the gate." } as const;
 
 beforeEach(() => vi.useFakeTimers({ toFake: ["Date"], now }));
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+});
 
 async function start(options: Parameters<typeof createResourceTestClient>[0] = {}) {
     const client = await createResourceTestClient({
@@ -438,3 +443,234 @@ it("keeps history reads and edits reachable during restore maintenance and repor
         }
     });
 });
+
+async function historyFile(client: ResourceTestClient) {
+    const response = await client.json(history("export"), {}, {}, null);
+    expect(response.status).toBe(200);
+    expectHistoryHeaders(response, "export");
+    return new Uint8Array(await response.arrayBuffer());
+}
+
+function importFile(client: ResourceTestClient, bytes: Uint8Array, replace = false) {
+    return client.request(history(`import${replace ? "?replace=1" : ""}`), { method: "POST", body: bytes }, null);
+}
+
+function stagedFiles(client: ResourceTestClient) {
+    const dir = join(client.savePath, ".tmp");
+    return existsSync(dir) ? readdirSync(dir).filter((name) => name.startsWith("chat-history-")) : [];
+}
+
+it("requires replacement with the current capture count before reading an upload, then replaces the whole history", async () => {
+    const source = await start();
+    await seed(source);
+    await answer(await run(source));
+    const file = await historyFile(source);
+    const imported = await captures(source);
+    const client = await start();
+    await seed(client);
+    await writeChats(client, [newChat(trashed, "Bridge")]);
+    await answer(await run(client));
+    const before = await captures(client);
+    const other = await captures(client, trashed);
+    expect(before.captures).toHaveLength(1);
+    expect(other.captures).toHaveLength(1);
+    const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) => {
+        controller.enqueue(file);
+        controller.close();
+    });
+    const response = await client.request(
+        history("import"),
+        {
+            method: "POST",
+            body: new ReadableStream({ pull }, { highWaterMark: 0 }),
+            duplex: "half",
+        } as RequestInit,
+        null,
+    );
+    expectHistoryHeaders(response, "import");
+    expect(await answer(response, 409)).toEqual({ error: "replaceRequired", captures: 2 });
+    expect(pull).not.toHaveBeenCalled();
+    expect(await captures(client)).toEqual(before);
+    expect(await answer(await importFile(client, file, true))).toMatchObject({ captures: 1, lineages: 1 });
+    expect(await captures(client)).toEqual(imported);
+    expect(chatIds(await lineages(client))).toEqual([active.chatId]);
+    expect(client.context.chatHistory.listCaptures(trashed.characterId, trashed.chatId)).toEqual({
+        outcome: "missing",
+    });
+    for (const capture of [...before.captures, ...other.captures]) {
+        expect(client.context.chatHistory.read(capture.id)).toEqual({ outcome: "missing" });
+    }
+    expect(stagedFiles(client)).toEqual([]);
+});
+
+it("rechecks replacement inside installation when a capture is written during validation", async () => {
+    const source = await start();
+    await seed(source);
+    await answer(await run(source));
+    const file = await historyFile(source);
+    const client = await start();
+    await seed(client);
+    const entered = deferred();
+    const release = deferred();
+    const runWorker = fileWorker.runChatHistoryFileWorker;
+    vi.spyOn(fileWorker, "runChatHistoryFileWorker").mockImplementationOnce(async (task, options) => {
+        entered.resolve();
+        await release.promise;
+        return runWorker(task, options);
+    });
+    const importing = importFile(client, file);
+    await entered.promise;
+    let before: ChatHistoryCapturePage;
+    let writes: number;
+    try {
+        await answer(await run(client));
+        before = await captures(client);
+        expect(before.captures).toHaveLength(1);
+        writes = client.context.chatHistory.writeCount();
+    } finally {
+        release.resolve();
+    }
+    expect(await answer(await importing, 409)).toEqual({ error: "replaceRequired", captures: 1 });
+    expect(await captures(client)).toEqual(before!);
+    expect(client.context.chatHistory.writeCount()).toBe(writes!);
+    expect(stagedFiles(client)).toEqual([]);
+});
+
+it("accepts a history upload above the app body limit but refuses declared and streamed bytes above the import cap", async () => {
+    const source = await start();
+    await seed(source);
+    await answer(await run(source));
+    const file = await historyFile(source);
+    const bodyBytes = 1024;
+    const maxImportBytes = file.byteLength + 16;
+    expect(file.byteLength).toBeGreaterThan(bodyBytes);
+    const client = await start({ routeLimits: { bodyBytes }, maxImportBytes });
+    expect((await client.json("/api/resources/batch", { padding: "x".repeat(bodyBytes) })).status).toBe(413);
+    expect(await answer(await importFile(client, file))).toMatchObject({ captures: 1 });
+    const before = await captures(client);
+    for (const declared of [false, true]) {
+        const oversized = new Uint8Array(maxImportBytes + 1);
+        oversized.set(file);
+        const response = await client.request(
+            history("import?replace=1"),
+            {
+                method: "POST",
+                headers: declared ? { "content-length": String(oversized.byteLength) } : {},
+                body: new ReadableStream({
+                    start(controller) {
+                        controller.enqueue(oversized);
+                        controller.close();
+                    },
+                }),
+                duplex: "half",
+            } as RequestInit,
+            null,
+        );
+        expectHistoryHeaders(response, "import");
+        expect(await answer(response, 413)).toEqual({ error: "tooLarge" });
+        expect(await captures(client)).toEqual(before);
+        expect(stagedFiles(client)).toEqual([]);
+    }
+});
+
+it("refuses export before starting a copy when the disk preflight finds insufficient storage", async () => {
+    const client = await start({ assetLifecycle: { statfs: async () => ({ bavail: 0, bsize: 1, blocks: 1 }) } });
+    await seed(client);
+    await answer(await run(client));
+    const copy = vi.spyOn(fileWorker, "runChatHistoryFileWorker");
+    const response = await client.json(history("export"), {});
+    expect(response.status).toBe(507);
+    expect(await answer(response, 507)).toEqual({ error: "insufficientStorage" });
+    expect(copy).not.toHaveBeenCalled();
+    expect(stagedFiles(client)).toEqual([]);
+});
+
+it("tracks the export through successful streaming and removes its staged copy after completion", async () => {
+    const client = await start();
+    const track = vi.spyOn(client.context.snapshots, "track");
+    const response = await client.json(history("export"), {});
+    expect(response.status).toBe(200);
+    expect(track).toHaveBeenCalledTimes(1);
+    let finished = false;
+    const lifetime = track.mock.results[0].value as Promise<void>;
+    void lifetime.then(() => {
+        finished = true;
+    });
+    await Promise.resolve();
+    expect(stagedFiles(client)).toHaveLength(1);
+    expect(finished).toBe(false);
+    expect((await response.arrayBuffer()).byteLength).toBe(Number(response.headers.get("content-length")));
+    await lifetime;
+    expect(finished).toBe(true);
+    expect(stagedFiles(client)).toEqual([]);
+});
+
+it.each([
+    { phase: "preparation", ending: "client disconnect" },
+    { phase: "preparation", ending: "failure" },
+    { phase: "preparation", ending: "shutdown" },
+    { phase: "streaming", ending: "client disconnect" },
+    { phase: "streaming", ending: "failure" },
+    { phase: "streaming", ending: "shutdown" },
+] as const)(
+    "cleans the staged export after $ending during $phase and never completes a cut body",
+    async ({ phase, ending }) => {
+        const client = await start();
+        const entered = deferred();
+        const release = deferred();
+        const controller = new AbortController();
+        const track = vi.spyOn(client.context.snapshots, "track");
+        if (phase === "preparation") {
+            vi.spyOn(fileWorker, "runChatHistoryFileWorker").mockImplementationOnce(async (task, { signal }) => {
+                if (task.task !== "copy") throw new Error("Expected a copy task");
+                writeFileSync(task.output, "partial copy");
+                entered.resolve();
+                await release.promise;
+                signal.throwIfAborted();
+                throw new Error("Controlled copy failure");
+            });
+        } else {
+            const open = fs.open;
+            vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+                const handle = await open(...args);
+                if (String(args[0]).includes("chat-history-export")) {
+                    const read = handle.read.bind(handle);
+                    vi.spyOn(handle, "read").mockImplementationOnce(async (...readArgs: Parameters<typeof read>) => {
+                        entered.resolve();
+                        await release.promise;
+                        if (ending === "failure") throw new Error("Controlled read failure");
+                        return read(...readArgs);
+                    });
+                }
+                return handle;
+            });
+        }
+        const pending = client.json(history("export"), {}, { signal: controller.signal });
+        await entered.promise;
+        let body: Promise<string> | undefined;
+        let disposing: Promise<void> | undefined;
+        try {
+            expect(stagedFiles(client)).toHaveLength(1);
+            expect(track).toHaveBeenCalledTimes(1);
+            if (phase === "streaming") {
+                const response = await pending;
+                expect(response.status).toBe(200);
+                body = response.arrayBuffer().then(
+                    () => "complete",
+                    () => "cut",
+                );
+            }
+            if (ending === "client disconnect") controller.abort(new Error("Client disconnected"));
+            if (ending === "shutdown") disposing = client.context.dispose();
+        } finally {
+            release.resolve();
+        }
+        if (phase === "streaming") expect(await body).toBe("cut");
+        // A client that left reads no answer, so only the failure's and the shutdown's are checked.
+        else if (ending === "client disconnect") await pending.catch(() => {});
+        else expect((await pending).status).toBe(ending === "shutdown" ? 503 : 500);
+        await (track.mock.results[0].value as Promise<void>);
+        await disposing;
+        expect(stagedFiles(client)).toEqual([]);
+    },
+);

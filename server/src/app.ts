@@ -73,7 +73,12 @@ import { registerAssetLifecycleRoutes } from "./routes/assetLifecycle.ts";
 import { createAuthStore, CRYPTO_PATH, LOGIN_PATH, SET_PASSWORD_PATH } from "./routes/auth.ts";
 import { CHAT_CHECKPOINTS_PATH, registerChatCheckpointRoutes } from "./routes/chatCheckpoints.ts";
 import { CHAT_TRASH_PATH, registerChatTrashRoutes } from "./routes/chatTrash.ts";
-import { CHAT_HISTORY_PATH, CHAT_HISTORY_POST_PATHS, registerChatHistoryRoutes } from "./routes/chatHistory.ts";
+import {
+    CHAT_HISTORY_IMPORT_PATH,
+    CHAT_HISTORY_PATH,
+    CHAT_HISTORY_POST_PATHS,
+    registerChatHistoryRoutes,
+} from "./routes/chatHistory.ts";
 import { BACKUP_IMPORT_PATH, DEFAULT_MAX_IMPORT_BYTES, registerBackupRoutes } from "./routes/backups.ts";
 import { createUpstreamImportStaging, registerUpstreamImportRoutes } from "./routes/backupsUpstream.ts";
 import { createUpstreamExportStaging, registerUpstreamExportRoutes } from "./routes/backupsUpstreamExport.ts";
@@ -152,7 +157,8 @@ import type { AppEnv } from "./types.ts";
  * no-store; all responses then close their connections. Request-history, chat-history, diagnostics, push,
  * memory-task, structured-memory, checkpoint, chat-trash, remote-command, token, and lifecycle responses are
  * no-store even on limiter/body-limit failures. The chat-history routes are behind neither the maintenance
- * gate nor the epoch check: the history is not part of the store's epoch.
+ * gate nor the epoch check: the history is not part of the store's epoch. Its file export and import admit
+ * their own operation (`snapshots.track`), check the shutdown again after the auth, and stop at its abort.
  *
  * Four independent client-IP limiter buckets use server/src/http/clientIp.ts and
  * server/src/http/rateLimit.ts: authenticated, storage, and auth each allow 2000/minute by default;
@@ -161,10 +167,10 @@ import type { AppEnv } from "./types.ts";
  * server/src/routes/storage.ts and server/src/routes/assetLifecycle.ts share storage's bucket.
  * server/src/routes/auth.ts uses the auth bucket for test_auth and crypto.
  *
- * The default body limit is 100 MiB, checked before route handlers. Backup, module, and CharX imports
- * instead stream under maxImportBytes. Route-local caps replace the app cap for Realm POSTs,
+ * The default body limit is 100 MiB, checked before route handlers. Backup, module, CharX, and chat-history
+ * imports instead stream under maxImportBytes. Route-local caps replace the app cap for Realm POSTs,
  * diagnostic reports, history shares, translation, message search, memory tasks, structured memory,
- * checkpoints, chat trash, chat-history read/pin/delete/run (64 KiB), tokens, remote-command POSTs
+ * checkpoints, chat trash, chat-history read/pin/delete/run/export (64 KiB), tokens, remote-command POSTs
  * (1 MiB), missing-asset checks, resource reads/boot, login/crypto/setup, transforms, and subscription
  * PUT/DELETE. Their modules own the caps and authentication order; storage batch bodies use the app
  * cap. History and diagnostics routes require JWT; shares cap at 4 KiB and reports at 1 MiB,
@@ -387,8 +393,9 @@ export function createServerContext(options: {
     // Dated captures of single chats in a file of their own: in no snapshot or archive, and a restore or
     // an import of the resource store leaves it as it is. It reads the resource store on a read-only
     // connection of its own, and a file it cannot use leaves it unavailable instead of failing the boot.
+    const chatHistoryFile = path.join(savePath, "data", "chat-history.sqlite");
     const chatHistory = createChatHistoryStore({
-        file: path.join(savePath, "data", "chat-history.sqlite"),
+        file: chatHistoryFile,
         databaseFile: path.join(savePath, "data", "resources.sqlite"),
     });
     // The `ui` record's `chatHistoryEnabled`, read on the resource store's connection; a missing `ui`
@@ -439,6 +446,9 @@ export function createServerContext(options: {
     // The upstream imports prepared and waiting for their commit (`routes/backupsUpstream.ts`).
     const upstreamStaging = createUpstreamImportStaging({ ttlMs: options.upstreamImport?.stagedTtlMs });
     const restoreShutdown = new AbortController();
+    // Ends the chat history's file export and import: a worker is terminated, a send errors, and an
+    // import stops before its install.
+    const chatHistoryShutdown = new AbortController();
     // The upstream exports prepared and waiting for their download (`routes/backupsUpstreamExport.ts`).
     const upstreamExportStaging = createUpstreamExportStaging({ ttlMs: options.upstreamExport?.stagedTtlMs });
     // Before every other maintenance listener, so its start is the first thing recorded; it never
@@ -745,6 +755,7 @@ export function createServerContext(options: {
         // So does a snapshot restore that has not reached its install: its worker is terminated, and
         // one still waiting ends at its turn.
         restoreShutdown.abort(new MaintenanceError("The server is shutting down"));
+        chatHistoryShutdown.abort(new MaintenanceError("The server is shutting down"));
         // A running upstream export prepare ends now (its worker is terminated), and the prepared
         // exports waiting for their download are removed (a running download is tracked).
         void upstreamExportStaging.close();
@@ -899,23 +910,24 @@ export function createServerContext(options: {
         }
     });
 
-    // The backup (version-2 and upstream), module, and CharX imports stream their bodies to disk under
-    // their own cap, which must not count against this 100 MiB.
+    // The backup (version-2 and upstream), module, CharX, and chat history imports stream their bodies to
+    // disk under their own cap, which must not count against this 100 MiB.
     const limitBody = limitedBody(options.routeLimits?.bodyBytes ?? MAX_BODY_BYTES);
     // The script transform's, the translation's, the push subscription's, the diagnostic report's, the
     // request history share's, the Realm import's routes (prepare, commit, cancel), the boot read's, the
     // resource read's, the login, crypto, and set-password routes', the message search's, the memory
     // task start's, the structured memory POSTs', the checkpoint POSTs' and policy PUT's, the token
-    // routes', the missing asset check's, and the chat history's read, pin, delete, and run bodies are
-    // capped by those routes (8 MiB, 16 KiB, 16 KiB, 1 MiB, 4 KiB, 4 KiB, 2 MiB, 32 MiB, 16 KiB, 4 KiB,
+    // routes', the missing asset check's, and the chat history's read, pin, delete, run, and export bodies
+    // are capped by those routes (8 MiB, 16 KiB, 16 KiB, 1 MiB, 4 KiB, 4 KiB, 2 MiB, 32 MiB, 16 KiB, 4 KiB,
     // 4 KiB, 64 KiB (256 KiB for revisions and health) and a restore's 32 MiB, 16 KiB, 2 MiB, 64 KiB,
-    // 64 KiB). Only those four chat history paths: the rest of its prefix keeps the app cap.
+    // 64 KiB). Only those five chat history paths and its import: the rest of its prefix keeps the app cap.
     // Every remote-command POST also caps its own body at 1 MiB after authentication.
     app.use((c, next) => {
         const route = c.req.path.replace(/\/+$/, "");
         const ownLimit =
             (c.req.method === "POST" &&
                 (route === BACKUP_IMPORT_PATH ||
+                    route === CHAT_HISTORY_IMPORT_PATH ||
                     route === UPSTREAM_IMPORT_PREPARE_PATH ||
                     route === MODULE_IMPORT_PATH ||
                     route === CHARX_IMPORT_PATH ||
@@ -1171,12 +1183,20 @@ export function createServerContext(options: {
         chatHeld,
     });
     // Not behind the maintenance gate and without the epoch: the history is not part of the store's epoch.
+    // Its file export and import are tracked like backup operations, so dispose waits for them before
+    // the history closes.
     registerChatHistoryRoutes(app, {
         history: chatHistory,
         pass: chatHistoryPass,
         auth,
         limiter: authenticatedRouteLimiter.middleware,
         enabled: chatHistoryEnabled,
+        savePath,
+        historyFile: chatHistoryFile,
+        maxImportBytes,
+        statfs: options.assetLifecycle?.statfs,
+        track: (start) => snapshots.track(start),
+        shutdown: chatHistoryShutdown.signal,
     });
     registerLlmSecretRoutes(app, {
         store: resources,
@@ -1385,7 +1405,8 @@ export function createServerContext(options: {
                 // An admitted scene-budget read can return its saved page once its queued count rejects.
                 .then(() => tokenizers.dispose())
                 // Admitted resource handlers and backup operations end here (a restore or an import
-                // too), while every store is open: the diagnostics' final state follows them.
+                // too, and the chat history file's export and import), while every store is open: the
+                // diagnostics' final state follows them.
                 .then(() => snapshots.stop())
                 .then(() => realmStaging.close())
                 .then(() => upstreamStaging.close())

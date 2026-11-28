@@ -13,7 +13,8 @@ The module headers and export comments hold each module's rules; an entry names 
 and keeps what spans files.
 
 - `src/ts/drive/backuplocal.ts` implements `SaveLocalBackup`, `SavePartialLocalBackup`, `SaveUpstreamLocalBackup`, and
-  `LoadLocalBackup`. `streamToFile` shares the `LocalWriter` contract across the downloads.
+  `LoadLocalBackup`. `src/ts/drive/streamToFile.ts` `streamToFile` shares the `LocalWriter` contract across the
+  downloads, the chat history file's included.
 - `src/ts/drive/upstreamBackupClient.ts` drives `restoreUpstreamBackup` and the export client (`tabExportRequest`,
   `prepareUpstreamExport`, `downloadUpstreamExport`, `cancelUpstreamExport`). See
   [upstream backup routes](server-backups.md#upstream-backup-routes).

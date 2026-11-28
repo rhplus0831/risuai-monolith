@@ -2,7 +2,7 @@
     import { Trash2Icon } from "@lucide/svelte";
     import { onMount } from "svelte";
     import { language } from "src/lang";
-    import { alertConfirm, alertError } from "src/ts/alert";
+    import { alertConfirm, alertError, alertNormal } from "src/ts/alert";
     import Alert from "src/lib/UI/GUI/Alert.svelte";
     import Button from "src/lib/UI/GUI/Button.svelte";
     import CheckInput from "src/lib/UI/GUI/CheckInput.svelte";
@@ -10,7 +10,10 @@
         chatHistoryDialog,
         chatHistoryFailureText,
         deleteChatHistory,
+        exportChatHistoryFile,
+        importChatHistoryFile,
         listChatHistoryLineages,
+        pickChatHistoryFile,
         readChatHistoryStatus,
         runChatHistoryPass,
         type ChatHistoryFailure,
@@ -35,10 +38,15 @@
      *
      * Actions run one at a time, each holding the panel from its first prompt until the read after it ends:
      * "Run now", whose request lasts as long as the pass (a pass already running, timed or from another tab,
-     * is refused with the busy notice); a chat's delete; "Delete all not connected"; and "Delete all history".
-     * Each delete asks once and sends one request, and a cancel sends nothing. Refresh, the filter, and "Load
-     * more" stay usable during an action. A row opens its lineage's capture dialog through `chatHistoryDialog`,
-     * the one dialog `App.svelte` mounts, while no action runs.
+     * is refused with the busy notice); a chat's delete; "Delete all not connected"; "Delete all history";
+     * "Export history"; and "Import history". Each delete asks once and sends one request, and a cancel sends
+     * nothing. "Export history" downloads the history file, its progress and end in the shared alerts.
+     * "Import history" holds the panel through the file picker, its upload, a confirmation, and the read
+     * after: it sends the picked file once without replacing, and only when the server answers that the
+     * history holds captures does it ask, naming their count and that copies older than the retention go at
+     * the next cleanup, and send the same file again to replace them; a cancel sends nothing more. Refresh,
+     * the filter, and "Load more" stay usable during an action. A row opens its lineage's capture dialog
+     * through `chatHistoryDialog`, the one dialog `App.svelte` mounts, while no action runs.
      */
 
     const strings = language.storagePage.chatHistory.panel;
@@ -54,6 +62,7 @@
     let reading = $state(false);
     let busy = $state(false);
     let running = $state(false);
+    let importing = $state(false);
     let notice: string | null = $state(null);
     const available = $derived(status?.available === true ? status : null);
     const unavailable = $derived(status?.available === false ? status : null);
@@ -219,6 +228,50 @@
         });
     }
 
+    function exportFile() {
+        void act(async () => {
+            const result = await exportChatHistoryFile();
+            if (!active) return false;
+            if (result.outcome === "ok") {
+                alertNormal(strings.exported);
+            } else {
+                report(result);
+            }
+            return true;
+        });
+    }
+
+    /** Sends `file` once; a history holding captures is replaced only after one question naming their count. */
+    function importFile() {
+        void act(async () => {
+            const file = await pickChatHistoryFile();
+            if (!file || !active) return false;
+            const send = async (replace: boolean) => {
+                importing = true;
+                try {
+                    return await importChatHistoryFile(file, replace);
+                } finally {
+                    if (active) importing = false;
+                }
+            };
+            let result = await send(false);
+            if (!active) return false;
+            if (result.outcome === "replaceRequired") {
+                if (!(await alertConfirm(strings.importReplaceConfirm(result.captures))) || !active) return true;
+                result = await send(true);
+                if (!active) return false;
+            }
+            if (result.outcome === "ok") {
+                notice = strings.imported(result.value.captures, result.value.lineages);
+            } else if (result.outcome === "replaceRequired") {
+                report({ outcome: "refused", reason: "replaceRequired" });
+            } else {
+                report(result);
+            }
+            return true;
+        });
+    }
+
     function removeLineage(lineage: ChatHistoryLineageSummary) {
         remove(strings.deleteChatConfirm(shownName(lineage.chatName)), {
             scope: "lineage",
@@ -357,6 +410,16 @@
             {/if}
         </section>
         {#if notice !== null}<p role="status" class="text-textcolor2">{notice}</p>{/if}
+        <section class="flex min-w-0 flex-col gap-2" aria-label={strings.fileTitle}>
+            <h3 class="font-semibold">{strings.fileTitle}</h3>
+            <p class="text-textcolor2">{strings.fileHelp}</p>
+            <div class="flex min-w-0 flex-wrap gap-2">
+                <Button size="sm" disabled={busy} onclick={exportFile}>{strings.exportFile}</Button>
+                <Button size="sm" disabled={busy} onclick={importFile}
+                    >{importing ? strings.importing : strings.importFile}</Button
+                >
+            </div>
+        </section>
         <div class="flex min-w-0 flex-wrap gap-2">
             <button
                 type="button"

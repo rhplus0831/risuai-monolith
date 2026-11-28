@@ -4254,6 +4254,18 @@ export const languageKorean = {
                     "채팅 기록의 모든 사본을 고정한 사본까지 삭제할까요? 채팅 자체는 바뀌지 않습니다. 이 작업은 되돌릴 수 없습니다.",
                 deleted: (captures: number, lineages: number) =>
                     `채팅 ${lineages.toLocaleString()}개의 사본 ${captures.toLocaleString()}개를 삭제했습니다.`,
+                fileTitle: "채팅 기록 파일",
+                fileHelp:
+                    "채팅 기록은 백업에 포함되지 않습니다. 따로 보관하려면 내보내세요. 서버에서 내보낸 파일을 가져오면 지금의 채팅 기록을 대체합니다.",
+                exportFile: "채팅 기록 내보내기",
+                importFile: "채팅 기록 가져오기",
+                exporting: "채팅 기록을 내보내는 중",
+                importing: "가져오는 중…",
+                exported: "채팅 기록을 내보냈습니다.",
+                importReplaceConfirm: (count: number) =>
+                    `이 파일로 채팅 기록을 대체할까요? 지금 있는 사본 ${count.toLocaleString()}개는 고정한 사본까지 삭제되고, 파일의 사본이 고정 해제된 상태로 그 자리를 채웁니다. 보관 기간이 지난 사본은 다음 정리 때 삭제됩니다. 이 작업은 되돌릴 수 없습니다.`,
+                imported: (captures: number, lineages: number) =>
+                    `채팅 ${lineages.toLocaleString()}개의 사본 ${captures.toLocaleString()}개를 가져왔습니다. 보관 기간이 지난 사본은 다음 정리 때 삭제됩니다.`,
             },
             dialog: {
                 close: "닫기",
@@ -4291,6 +4303,11 @@ export const languageKorean = {
                     failed: "서버가 채팅 기록 요청을 처리하지 못했습니다.",
                     request: "채팅 기록 요청에 실패했습니다. 연결 상태를 확인한 뒤 다시 시도해 주세요.",
                     answer: "채팅 기록 요청에 대한 서버의 응답을 읽을 수 없습니다. 다시 시도해 주세요.",
+                    replaceRequired: "채팅 기록에 이미 사본이 있습니다. 파일을 가져오면 그 사본을 대체합니다.",
+                    importRunning: "다른 채팅 기록 가져오기가 진행 중입니다. 끝난 뒤 다시 시도해 주세요.",
+                    invalidFile: "이 서버가 가져올 수 있는 채팅 기록 파일이 아닙니다.",
+                    tooLarge: "파일이 서버의 가져오기 크기 제한보다 큽니다.",
+                    insufficientStorage: "서버의 디스크 여유 공간이 부족합니다.",
                 },
             },
         },

@@ -16,6 +16,9 @@ const mocks = vi.hoisted(() => ({
     list: vi.fn<History["listChatHistoryLineages"]>(),
     run: vi.fn<History["runChatHistoryPass"]>(),
     remove: vi.fn<History["deleteChatHistory"]>(),
+    exportFile: vi.fn<History["exportChatHistoryFile"]>(),
+    pickFile: vi.fn<History["pickChatHistoryFile"]>(),
+    importFile: vi.fn<History["importChatHistoryFile"]>(),
     failureText: vi.fn<History["chatHistoryFailureText"]>(),
     confirm: vi.fn<typeof import("src/ts/alert").alertConfirm>(),
     error: vi.fn<typeof import("src/ts/alert").alertError>(),
@@ -26,6 +29,9 @@ vi.mock("src/ts/checkpoints/chatHistory.svelte", async () =>
         listChatHistoryLineages: mocks.list,
         runChatHistoryPass: mocks.run,
         deleteChatHistory: mocks.remove,
+        exportChatHistoryFile: mocks.exportFile,
+        pickChatHistoryFile: mocks.pickFile,
+        importChatHistoryFile: mocks.importFile,
         chatHistoryFailureText: mocks.failureText,
     }),
 );
@@ -320,6 +326,8 @@ describe("Storage chat history", () => {
         await settle();
         const run = button(labels.running);
         expect(run.disabled).toBe(true);
+        expect(button(labels.exportFile).disabled).toBe(true);
+        expect(button(labels.importFile).disabled).toBe(true);
         run.click();
         await vi.advanceTimersByTimeAsync(30_001);
         flushSync();
@@ -336,4 +344,95 @@ describe("Storage chat history", () => {
         expect(mocks.error).toHaveBeenCalledExactlyOnceWith(language.storagePage.chatHistory.dialog.errors.busy);
         expect(button(labels.runNow).disabled).toBe(false);
     });
+
+    it("exports the history once and holds the actions until the download finishes", async () => {
+        const download = deferred<Awaited<ReturnType<History["exportChatHistoryFile"]>>>();
+        mocks.exportFile.mockReturnValueOnce(download.promise);
+        await open();
+        button(labels.exportFile).click();
+        await settle();
+        expect(mocks.exportFile).toHaveBeenCalledExactlyOnceWith();
+        for (const label of [labels.exportFile, labels.importFile, labels.runNow, labels.deleteAll]) {
+            expect(button(label).disabled).toBe(true);
+            button(label).click();
+        }
+        expect(mocks.exportFile).toHaveBeenCalledTimes(1);
+        expect(mocks.pickFile).not.toHaveBeenCalled();
+        expect(mocks.run).not.toHaveBeenCalled();
+        expect(mocks.confirm).not.toHaveBeenCalled();
+        download.resolve({ outcome: "ok" });
+        await settle();
+        expect(button(labels.exportFile).disabled).toBe(false);
+        expect(button(labels.importFile).disabled).toBe(false);
+    });
+
+    it.each(["ok", "refused"] as const)("sends the picked file once without confirmation on %s", async (outcome) => {
+        const picked = deferred<File | null>();
+        const upload = deferred<Awaited<ReturnType<History["importChatHistoryFile"]>>>();
+        const file = new File(["history"], "chat-history.sqlite");
+        mocks.pickFile.mockReturnValueOnce(picked.promise);
+        mocks.importFile.mockReturnValueOnce(upload.promise);
+        await open();
+        button(labels.importFile).click();
+        await settle();
+        expect(mocks.pickFile).toHaveBeenCalledExactlyOnceWith();
+        expect(button(labels.importFile).disabled).toBe(true);
+        expect(button(labels.exportFile).disabled).toBe(true);
+        expect(mocks.importFile).not.toHaveBeenCalled();
+        picked.resolve(file);
+        await settle();
+        expect(mocks.importFile).toHaveBeenCalledExactlyOnceWith(file, false);
+        expect(mocks.importFile.mock.calls[0][0]).toBe(file);
+        expect(button(labels.importing).disabled).toBe(true);
+        expect(button(labels.exportFile).disabled).toBe(true);
+        expect(mocks.confirm).not.toHaveBeenCalled();
+        upload.resolve(
+            outcome === "ok"
+                ? { outcome: "ok", value: { captures: 7, lineages: 2, pages: 3, countedBytes: 50 } }
+                : { outcome: "refused", reason: "invalidFile" },
+        );
+        await settle();
+        expect(mocks.confirm).not.toHaveBeenCalled();
+        expect(mocks.importFile).toHaveBeenCalledTimes(1);
+        expect(button(labels.importFile).disabled).toBe(false);
+        expect(button(labels.exportFile).disabled).toBe(false);
+        if (outcome === "ok") expect(target.textContent).toContain(labels.imported(7, 2));
+        else expect(mocks.error).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([false, true])(
+        "asks once on replaceRequired and retries the same file only if confirmed (%s)",
+        async (confirmed) => {
+            const file = new File(["history"], "chat-history.sqlite");
+            const confirmation = deferred<boolean>();
+            mocks.pickFile.mockResolvedValueOnce(file);
+            mocks.importFile.mockResolvedValueOnce({ outcome: "replaceRequired", captures: 31 });
+            // Even another conflict after confirmation must not start a second question/retry loop.
+            mocks.importFile.mockResolvedValueOnce({ outcome: "replaceRequired", captures: 32 });
+            mocks.confirm.mockReturnValueOnce(confirmation.promise);
+            await open();
+            button(labels.importFile).click();
+            await settle();
+            expect(mocks.importFile).toHaveBeenCalledExactlyOnceWith(file, false);
+            expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith(labels.importReplaceConfirm(31));
+            expect(mocks.confirm.mock.calls[0][0]).toContain("31");
+            expect(mocks.confirm.mock.calls[0][0]).toMatch(/older than the retention.*next cleanup/i);
+            expect(button(labels.importFile).disabled).toBe(true);
+            expect(button(labels.exportFile).disabled).toBe(true);
+            confirmation.resolve(confirmed);
+            await settle();
+            expect(mocks.confirm).toHaveBeenCalledTimes(1);
+            expect(mocks.pickFile).toHaveBeenCalledTimes(1);
+            expect(mocks.importFile.mock.calls).toEqual(
+                confirmed
+                    ? [
+                          [file, false],
+                          [file, true],
+                      ]
+                    : [[file, false]],
+            );
+            for (const [sent] of mocks.importFile.mock.calls) expect(sent).toBe(file);
+            expect(button(labels.importFile).disabled).toBe(false);
+        },
+    );
 });

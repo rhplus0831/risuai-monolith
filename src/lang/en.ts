@@ -4300,6 +4300,18 @@ export const languageEnglish = {
                     "Delete every copy in the chat history, pinned copies included? Your chats do not change. This cannot be undone.",
                 deleted: (captures: number, lineages: number) =>
                     `Deleted ${captures.toLocaleString()} ${captures === 1 ? "copy" : "copies"} of ${lineages.toLocaleString()} ${lineages === 1 ? "chat" : "chats"}.`,
+                fileTitle: "History file",
+                fileHelp:
+                    "Backups do not include the chat history. Export it to keep a copy of its own; importing a file exported from a server replaces this history.",
+                exportFile: "Export history",
+                importFile: "Import history",
+                exporting: "Exporting the chat history",
+                importing: "Importing…",
+                exported: "Exported the chat history.",
+                importReplaceConfirm: (count: number) =>
+                    `Replace the chat history with this file? The ${count.toLocaleString()} ${count === 1 ? "copy" : "copies"} in it now ${count === 1 ? "is" : "are"} deleted, pinned copies included, and the file's copies take their place, unpinned. Copies older than the retention are removed at the next cleanup. This cannot be undone.`,
+                imported: (captures: number, lineages: number) =>
+                    `Imported ${captures.toLocaleString()} ${captures === 1 ? "copy" : "copies"} of ${lineages.toLocaleString()} ${lineages === 1 ? "chat" : "chats"}. Copies older than the retention are removed at the next cleanup.`,
             },
             dialog: {
                 close: "Close",
@@ -4337,6 +4349,11 @@ export const languageEnglish = {
                     failed: "The server could not complete the chat history request.",
                     request: "The chat history request failed. Check the connection and try again.",
                     answer: "The server's answer to the chat history request could not be read. Try again.",
+                    replaceRequired: "The chat history already has copies; importing a file replaces them.",
+                    importRunning: "Another chat history import is running. Try again when it finishes.",
+                    invalidFile: "This file is not a chat history file this server can import.",
+                    tooLarge: "The file is larger than the server's import limit.",
+                    insufficientStorage: "The server does not have enough free disk space for this.",
                 },
             },
         },

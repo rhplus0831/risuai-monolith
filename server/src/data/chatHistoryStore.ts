@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import { CHECKPOINT_PREVIEW_TEXT_LENGTH, truncateCheckpointText } from "../../../shared/chatCheckpoints.ts";
 import type { CheckpointPreview } from "../../../shared/chatCheckpoints.ts";
 import {
@@ -70,8 +71,13 @@ import { BUSY_TIMEOUT_MS } from "./resourceStore.ts";
  *
  * The counted bytes are the sum of `historyPages.bytes`, each its page's UTF-8 length: the transactions
  * that add or remove pages keep the sum in `historyMeta`, and the open recounts it. Capture rows are not
- * counted. Deleting captures removes, in the same transaction, the pages only they named. `writeCount`
- * advances with every commit that adds or removes a capture or a page.
+ * counted. Deleting captures removes, in the same transaction, the pages only they named, so the file
+ * holds no page that no capture names. `writeCount` advances with every commit that adds or removes a
+ * capture or a page.
+ *
+ * The history travels as a file of its own, apart from backups: the export is a compact copy of this
+ * file (`chatHistoryFile/`), and `install` replaces every row, in one write transaction, with those of
+ * a file the import's walk accepted, keeping no pin and no lineage key.
  *
  * The asset mark keeps every asset and inlay record that a page, a capture's preview, or a capture's
  * field names refer to (a field's name is kept only in `historyCaptures.fields`). It reads them through
@@ -93,16 +99,18 @@ import { BUSY_TIMEOUT_MS } from "./resourceStore.ts";
  * yield between them; no transaction of the history file is open across a yield.
  */
 
-const SCHEMA_VERSION = 1;
+/** The history file's `user_version`; a history file's import takes only this version. */
+export const SCHEMA_VERSION = 1;
 
 /** The memory record kinds a capture holds: those a chat file carries. */
-const CAPTURED_MEMORY_KINDS = ["pages", "events", "threads"] as const;
+export const CAPTURED_MEMORY_KINDS = ["pages", "events", "threads"] as const;
 type CapturedMemoryKind = (typeof CAPTURED_MEMORY_KINDS)[number];
 
 /** A capture's memory: each captured kind's chunk page hashes, in order. */
 type HistoryMemoryManifest = Record<CapturedMemoryKind, string[]>;
 
-const HISTORY_TABLES_SQL = `
+/** The history file's tables; a history file's import takes only a file with exactly this layout. */
+export const HISTORY_TABLES_SQL = `
     CREATE TABLE historyChats (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         characterId TEXT NOT NULL,
@@ -276,6 +284,34 @@ export type ChatHistoryReferenceSource = "pages" | "previews" | "fields";
 export type ChatHistoryReferenceChunk =
     { outcome: "ok"; read: number; rows: { rowid: number; text: string }[]; last: number | null } | Refusal;
 
+/**
+ * A history file the import's walk accepted (`chatHistoryFile/validate.ts`): the file as it was when the
+ * walk ended (size, mtime, inode), and what it holds, its rows by table and the sum of its pages' bytes.
+ */
+export type ChatHistoryFileReport = {
+    size: number;
+    mtimeMs: number;
+    ino: number;
+    lineages: number;
+    captures: number;
+    pages: number;
+    refs: number;
+    countedBytes: number;
+};
+
+/**
+ * `installed`: the history now holds exactly the file's rows, with what they hold and the counted bytes.
+ * `replaceRequired`: the history held `captures` captures and the install was not asked to replace them;
+ * nothing changed.
+ */
+export type ChatHistoryInstallResult =
+    | { outcome: "installed"; lineages: number; captures: number; pages: number; countedBytes: number }
+    | { outcome: "replaceRequired"; captures: number }
+    | Refusal;
+
+/** The schema name a history file is attached under while it is installed. */
+const IMPORTED_SCHEMA = "importedHistory";
+
 const REFERENCE_SOURCES: Record<ChatHistoryReferenceSource, { table: string; column: string }> = {
     pages: { table: "historyPages", column: "text" },
     previews: { table: "historyCaptures", column: "preview" },
@@ -355,6 +391,20 @@ export type ChatHistoryStore = {
         limit: number;
         needles: readonly string[];
     }): ChatHistoryReferenceChunk;
+    /**
+     * Replaces the whole history with the rows of `file`, a history file whose walk answered `report`, in
+     * this synchronous call. The file is checked first to be the one the walk read (a regular file of the
+     * same size, mtime, and inode) and attached read-only. In one write transaction the capture count is
+     * read again: with captures present and `replace` false the answer is `replaceRequired` and nothing
+     * changes. Otherwise every row is deleted and the file's are copied with their seqs (`sqlite_sequence`
+     * is not copied, so the live counters only move forward), with every pin cleared and every lineage's
+     * key cleared, so the next pass examines every chat; the counted bytes are recounted from the copied
+     * pages, and copied counts that differ from `report`'s roll the whole install back. `lastPass` and the
+     * over-cap answer are this server's and stay as they are: the next pass and cleanup replace them. The
+     * file is detached after the transaction ends; a detach that fails after a commit is logged and the
+     * install stands. `writeCount` advances after the commit.
+     */
+    install(file: string, report: ChatHistoryFileReport, options: { replace: boolean }): ChatHistoryInstallResult;
     /** Advances with every commit that adds or removes a capture or a page; starts at 0 with each open. */
     writeCount(): number;
     /** Closes both connections; the store is unavailable afterwards. Safe to call twice. */
@@ -469,6 +519,27 @@ function capturePreview(lastRows: readonly string[], meta: Record<string, unknow
         loreEntries: Array.isArray(meta.localLore) ? meta.localLore.length : 0,
         variables: isPlainObject(meta.scriptstate) ? Object.keys(meta.scriptstate).length : 0,
     };
+}
+
+/**
+ * A capture's `contentHash`: the SHA-256 of its message page hashes in order, its field page hashes as
+ * `[name, hash]` pairs sorted by name, its memory manifest's hash, and `memoryRows`. `examine` compares
+ * it with the newest capture's, and a history file's import recomputes every capture's with it.
+ */
+export function captureContentHash(content: {
+    pages: readonly string[];
+    fields: Iterable<readonly [string, string]>;
+    memory: string;
+    memoryRows: boolean;
+}): string {
+    return contentPageHash(
+        JSON.stringify({
+            pages: content.pages,
+            fields: [...content.fields].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+            memory: content.memory,
+            memoryRows: content.memoryRows,
+        }),
+    );
 }
 
 function isPassResult(value: unknown): value is ChatHistoryPassResult {
@@ -990,14 +1061,7 @@ export function createChatHistoryStore(options: {
                     }
                 ).present === 1;
 
-            const contentHash = contentPageHash(
-                JSON.stringify({
-                    pages,
-                    fields: [...fields].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-                    memory,
-                    memoryRows,
-                }),
-            );
+            const contentHash = captureContentHash({ pages, fields, memory, memoryRows });
             const newest = lineage && (s.newest.get(lineage.seq) as { contentHash: string } | undefined);
             if (lineage && newest?.contentHash === contentHash) {
                 // Equal content names only pages the newest capture names; one it lacked is stored again.
@@ -1650,6 +1714,105 @@ export function createChatHistoryStore(options: {
                     return { rowid: Number(row.id), text: row.text };
                 });
                 return { outcome: "ok", read: ids.length, rows, last };
+            });
+        },
+
+        install(file, report, installOptions) {
+            return guard((s): ChatHistoryInstallResult => {
+                const open = db!;
+                if (open.isTransaction) {
+                    throw new Error("The chat history is inside a transaction");
+                }
+                const stat = lstatSync(file, { throwIfNoEntry: false });
+                if (
+                    !stat?.isFile() ||
+                    stat.size !== report.size ||
+                    stat.mtimeMs !== report.mtimeMs ||
+                    stat.ino !== report.ino
+                ) {
+                    throw new Error("The history file changed after it was checked");
+                }
+                // One left by a detach that failed after an earlier install.
+                if (
+                    (open.prepare("PRAGMA database_list").all() as { name: string }[]).some(
+                        (row) => row.name === IMPORTED_SCHEMA,
+                    )
+                ) {
+                    open.exec(`DETACH DATABASE ${IMPORTED_SCHEMA}`);
+                }
+                // Read-only and without locks: the file is this process's own staged copy, and closed.
+                open.prepare(`ATTACH DATABASE ? AS ${IMPORTED_SCHEMA}`).run(
+                    `${pathToFileURL(file).href}?mode=ro&immutable=1`,
+                );
+                let result: ChatHistoryInstallResult;
+                try {
+                    const { user_version: version } = open.prepare(`PRAGMA ${IMPORTED_SCHEMA}.user_version`).get() as {
+                        user_version: number;
+                    };
+                    if (version !== SCHEMA_VERSION) {
+                        throw new Error("Unsupported chat history version");
+                    }
+                    result = write((): ChatHistoryInstallResult => {
+                        // Again inside the write: a capture may have been written while the file was checked.
+                        const { captures: held } = s.counts.get() as { captures: number };
+                        if (held > 0 && !installOptions.replace) {
+                            return { outcome: "replaceRequired", captures: held };
+                        }
+                        open.exec(
+                            "DELETE FROM main.historyPageRefs; DELETE FROM main.historyCaptures; " +
+                                "DELETE FROM main.historyChats; DELETE FROM main.historyPages;",
+                        );
+                        const copy = (sql: string) => Number(open.prepare(sql).run().changes);
+                        const lineages = copy(
+                            "INSERT INTO main.historyChats (seq, characterId, chatId, chatName, characterName, " +
+                                "keyEpoch, keyChatSeq, keyRevision, keyMemoryRevision, orphanedAt) " +
+                                "SELECT seq, characterId, chatId, chatName, characterName, NULL, NULL, NULL, NULL, " +
+                                `orphanedAt FROM ${IMPORTED_SCHEMA}.historyChats ORDER BY seq`,
+                        );
+                        const captures = copy(
+                            "INSERT INTO main.historyCaptures (seq, id, lineageSeq, createdAt, reason, pinned, " +
+                                "messageCount, userTurns, preview, pages, fields, memory, memoryRows, contentHash) " +
+                                "SELECT seq, id, lineageSeq, createdAt, reason, 0, messageCount, userTurns, preview, " +
+                                `pages, fields, memory, memoryRows, contentHash FROM ${IMPORTED_SCHEMA}.historyCaptures ` +
+                                "ORDER BY seq",
+                        );
+                        // Each page's `bytes` is its text's UTF-8 length; the walk checked every one.
+                        const pages = copy(
+                            "INSERT INTO main.historyPages (hash, bytes, text) " +
+                                `SELECT hash, bytes, text FROM ${IMPORTED_SCHEMA}.historyPages`,
+                        );
+                        const refs = copy(
+                            "INSERT INTO main.historyPageRefs (captureSeq, hash) " +
+                                `SELECT captureSeq, hash FROM ${IMPORTED_SCHEMA}.historyPageRefs`,
+                        );
+                        const { bytes } = s.recount.get() as { bytes: number };
+                        if (
+                            lineages !== report.lineages ||
+                            captures !== report.captures ||
+                            pages !== report.pages ||
+                            refs !== report.refs ||
+                            bytes !== report.countedBytes
+                        ) {
+                            throw new Error("The history file does not hold what was checked");
+                        }
+                        s.setMeta.run(COUNTED_BYTES_KEY, String(bytes));
+                        return { outcome: "installed", lineages, captures, pages, countedBytes: bytes };
+                    });
+                } finally {
+                    // Outside the transaction (SQLite refuses to detach a schema a transaction read), and
+                    // only on the connection that attached it: a failed rollback closes it.
+                    if (db === open) {
+                        try {
+                            open.exec(`DETACH DATABASE ${IMPORTED_SCHEMA}`);
+                        } catch (error) {
+                            console.error("[ChatHistory] Detaching an installed history file failed:", error);
+                        }
+                    }
+                }
+                if (result.outcome === "installed") {
+                    writes += 1;
+                }
+                return result;
             });
         },
 

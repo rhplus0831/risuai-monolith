@@ -1,5 +1,4 @@
 import { alertError, alertNormal, alertStore, alertWait, alertMd, alertConfirm } from "../alert";
-import { LocalWriter } from "../globalApi.svelte";
 import { buildBackupInventory, type BackupInventory } from "../storage/snapshots.svelte";
 import { language } from "src/lang";
 import { type BackupArchiveManifest, RESOURCE_KIND } from "../../../shared/resources.ts";
@@ -16,6 +15,7 @@ import { flushResources, refusedItems } from "../storage/resourceSync.svelte";
 import { findCharacter } from "../storage/characterStore.svelte";
 import { chatEntry } from "../storage/chatStore.svelte";
 import type { UpstreamExportCounts, UpstreamExportReport } from "../../../shared/upstreamExportReport.ts";
+import { streamToFile } from "./streamToFile";
 
 /**
  * Local backup archives, built and restored by the server (`/api/backups/export` and `/import`):
@@ -103,11 +103,6 @@ function partialAssets(db: BackupInventory): Map<string, AssetInfo> {
     return assetMap;
 }
 
-function formatSize(bytes: number) {
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 /** Reads the manifest (the first record) from the head of the archive stream. */
 function tryReadManifest(head: Uint8Array): BackupArchiveManifest | null {
     if (head.length < 4) return null;
@@ -157,49 +152,6 @@ async function downloadArchive(
         }
     });
     return saved && read.manifest ? { manifest: read.manifest, discarded, refused } : null;
-}
-
-/**
- * Streams a download into a file `LocalWriter` saves as `<name>.bin`, with the written size in a wait
- * alert, and hands each chunk to `onChunk` after it is written. False when the writer cannot open
- * ("Failed" is shown). A failed or cancelled download cancels the response and drops the partial file,
- * and throws.
- */
-async function streamToFile(
-    response: Response,
-    label: string,
-    name: string,
-    onChunk: (value: Uint8Array) => void = () => {},
-): Promise<boolean> {
-    const reader = response.body!.getReader();
-    const writer = new LocalWriter();
-    let finished = false;
-    try {
-        if (!(await writer.init(name))) {
-            alertError("Failed");
-            return false;
-        }
-        let total = 0;
-        while (true) {
-            const { value, done } = await reader.read();
-            if (done) {
-                break;
-            }
-            await writer.write(value);
-            total += value.byteLength;
-            onChunk(value);
-            alertWait(`${label}... (${formatSize(total)})`);
-        }
-        await writer.close();
-        finished = true;
-        return true;
-    } finally {
-        if (!finished) {
-            // A cancelled or failed download: stop the server's export stream and drop the partial file.
-            await reader.cancel().catch(() => {});
-            await writer.writer?.abort().catch(() => {});
-        }
-    }
 }
 
 /**

@@ -1,8 +1,12 @@
+import fs, { type FileHandle } from "node:fs/promises";
+import path from "node:path";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import {
     CHAT_HISTORY_CAPTURES_PATH,
     CHAT_HISTORY_CHATS_PATH,
     CHAT_HISTORY_DELETE_PATH,
+    CHAT_HISTORY_EXPORT_PATH,
+    CHAT_HISTORY_IMPORT_PATH,
     CHAT_HISTORY_PATH,
     CHAT_HISTORY_PIN_PATH,
     CHAT_HISTORY_READ_PATH,
@@ -18,6 +22,7 @@ import type {
     ChatHistoryDeleteScope,
     ChatHistoryErrorAnswer,
     ChatHistoryErrorCode,
+    ChatHistoryImportAnswer,
     ChatHistoryLineagePage,
     ChatHistoryPinAnswer,
     ChatHistoryRanAnswer,
@@ -26,25 +31,37 @@ import type {
 } from "../../../shared/chatHistory.ts";
 import { isValidResourceId } from "../../../shared/resources.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
+import { runChatHistoryFileWorker } from "../data/chatHistoryFile/runner.ts";
+import { ChatHistoryFileRefusal } from "../data/chatHistoryFile/validate.ts";
 import type { ChatHistoryPass } from "../data/chatHistoryPass.ts";
 import type { ChatHistoryFailed, ChatHistoryStore, ChatHistoryUnavailable } from "../data/chatHistoryStore.ts";
+import { MaintenanceError } from "../data/snapshots.ts";
 import { readJsonBody } from "../http/body.ts";
+import { type DiskStatfs, ensureFreeSpace, InsufficientStorageError, liveDatabaseBytes } from "../http/diskSpace.ts";
+import { makeStaging, spool } from "../http/spool.ts";
 import type { AppEnv } from "../types.ts";
 import type { AuthStore } from "./auth.ts";
 import { limitedBody } from "./limitedBody.ts";
 
-export { CHAT_HISTORY_PATH };
+export { CHAT_HISTORY_IMPORT_PATH, CHAT_HISTORY_PATH };
 
 /** The POST routes' body cap (their own, after the auth; the app's 100 MiB limit skips these paths). */
 export const CHAT_HISTORY_BODY_BYTES = 64 * 1024;
 
-/** The routes that read a body under `CHAT_HISTORY_BODY_BYTES`, for the app's body-limit middleware. */
+/**
+ * The routes that read a body under `CHAT_HISTORY_BODY_BYTES`, for the app's body-limit middleware. The
+ * import is not one: its raw body is the history file, capped by `maxImportBytes` instead.
+ */
 export const CHAT_HISTORY_POST_PATHS: readonly string[] = [
     CHAT_HISTORY_READ_PATH,
     CHAT_HISTORY_PIN_PATH,
     CHAT_HISTORY_DELETE_PATH,
     CHAT_HISTORY_RUN_PATH,
+    CHAT_HISTORY_EXPORT_PATH,
 ];
+
+/** The size of one read of the staged copy while it is sent. */
+const EXPORT_CHUNK_BYTES = 1024 * 1024;
 
 /** A list cursor or page size: a positive decimal integer. */
 const POSITIVE_INTEGER = /^[1-9][0-9]{0,15}$/;
@@ -111,6 +128,24 @@ function parseDeleteScope(body: Record<string, unknown>): ChatHistoryDeleteScope
  * - `POST /run` with an empty or `{}` body: a pass now, answered when it ends with
  *   `ChatHistoryRanAnswer`; 409 `running` or `maintenance`, 503 `closed` (with `Retry-After: 5`) or
  *   `unavailable`.
+ * - `POST /export` with an empty or `{}` body: the history file, `application/octet-stream` with its
+ *   `Content-Length`. It is a compact copy (`VACUUM INTO` in the history file worker) staged under
+ *   `save/.tmp` after a free-space check for the live file and its WAL (507 `insufficientStorage`).
+ * - `POST /import[?replace=1]` with a history file as the raw body, which the app's 100 MiB limit skips:
+ *   `ChatHistoryImportAnswer`. 413 `tooLarge` past `maxImportBytes`, declared or counted; 409
+ *   `importRunning` while another import runs; while the history holds captures, 409 `replaceRequired`
+ *   with their `captures` count unless `replace=1`, answered before the body is read and again from
+ *   inside the install's transaction. The body is spooled under `save/.tmp` (507 `insufficientStorage`
+ *   before it and before the install), walked in the worker (400 `invalidFile` with what failed), and
+ *   installed by `history.install`; a refused file changes nothing.
+ *
+ * The export and the import check the shutdown again after the auth, and each is one lifetime `track`
+ * keeps from its first step to its last cleanup, so dispose waits for it before the history closes. The
+ * export's finalizer removes its staged copy once the worker ended and the body was sent, cancelled,
+ * or failed. The client leaving or a shutdown (`shutdown`) terminates a worker, and during the send it
+ * errors the body instead of ending it, so a cut download never looks whole. The import stops before
+ * the install on either (503 `closed` for a shutdown) and removes its staging folder once the worker
+ * ended.
  *
  * Query parameters: an empty value is absent; an unknown or repeated one, an invalid `characterId` or
  * `chatId` (`isValidResourceId`), or a `notConnected` other than `1` is 400 `invalidQuery`. A cursor or
@@ -135,6 +170,12 @@ export function registerChatHistoryRoutes(
         auth,
         limiter,
         enabled,
+        savePath,
+        historyFile,
+        maxImportBytes,
+        statfs,
+        track,
+        shutdown,
     }: {
         history: ChatHistoryStore;
         pass: Pick<ChatHistoryPass, "run">;
@@ -142,8 +183,23 @@ export function registerChatHistoryRoutes(
         limiter: MiddlewareHandler<AppEnv>;
         /** The `ui` record's `chatHistoryEnabled`; it may throw, which `/status` answers as a 500. */
         enabled: () => boolean;
+        /** `save/`: its `.tmp` holds the staged files, and its file system is the one checked for space. */
+        savePath: string;
+        /** The history store's file, which the export copies. */
+        historyFile: string;
+        /** The import's cap (`RISU_MAX_IMPORT_BYTES`). */
+        maxImportBytes: number;
+        /** The disk probe of the free-space checks (tests inject one). */
+        statfs?: DiskStatfs;
+        /** Admits an operation dispose waits for (`snapshots.track`); throws `MaintenanceError` at shutdown. */
+        track: <T>(start: () => Promise<T>) => Promise<T>;
+        /** Aborted when shutdown begins. */
+        shutdown: AbortSignal;
     },
 ) {
+    const tmpPath = path.join(savePath, ".tmp");
+    /** Whether a history file import runs; one runs at a time. */
+    let importing = false;
     const authenticated: MiddlewareHandler<AppEnv> = async (c, next) => {
         const denied = await auth.checkAuth(c);
         if (denied) {
@@ -156,7 +212,7 @@ export function registerChatHistoryRoutes(
 
     const refuse = (
         c: Context<AppEnv>,
-        status: 400 | 404 | 409 | 422 | 500 | 503,
+        status: 400 | 404 | 409 | 413 | 422 | 500 | 503 | 507,
         error: ChatHistoryErrorCode,
         reason?: string,
     ) => c.json((reason === undefined ? { error } : { error, reason }) satisfies ChatHistoryErrorAnswer, status);
@@ -164,6 +220,29 @@ export function registerChatHistoryRoutes(
         refuse(c, 503, "unavailable", history.unavailableReason() ?? "The chat history is unavailable");
     const storeRefusal = (c: Context<AppEnv>, result: ChatHistoryUnavailable | ChatHistoryFailed) =>
         result.outcome === "unavailable" ? unavailable(c) : refuse(c, 500, "failed", result.error);
+    const closed = (c: Context<AppEnv>) => {
+        c.header("Retry-After", "5");
+        return refuse(c, 503, "closed");
+    };
+    const replaceRequired = (c: Context<AppEnv>, captures: number) =>
+        c.json({ error: "replaceRequired", captures } satisfies ChatHistoryErrorAnswer, 409);
+    /** The answer of an export or import step that threw, `signal` being the one it ran under. */
+    const transferRefusal = (c: Context<AppEnv>, error: unknown, signal: AbortSignal) => {
+        if (shutdown.aborted || error instanceof MaintenanceError) {
+            return closed(c);
+        }
+        if (error instanceof InsufficientStorageError) {
+            return refuse(c, 507, "insufficientStorage");
+        }
+        if (error instanceof ChatHistoryFileRefusal) {
+            return refuse(c, 400, "invalidFile", error.message);
+        }
+        if (signal.aborted) {
+            // The client left; nobody reads this answer.
+            return refuse(c, 400, "invalidRequest", "The request was aborted");
+        }
+        return refuse(c, 500, "failed", error instanceof Error ? error.message : String(error));
+    };
 
     /** The query's parameters named in `allowed`, an empty value as absent, or the 400 for any other. */
     const readQuery = (
@@ -397,5 +476,237 @@ export function registerChatHistoryRoutes(
             case "unavailable":
                 return unavailable(c);
         }
+    });
+
+    app.post(CHAT_HISTORY_EXPORT_PATH, limiter, authenticated, limitBody, async (c) => {
+        const read = await readBody(c);
+        if (read.refused) {
+            return read.refused;
+        }
+        if (Object.keys(read.body).length > 0) {
+            return refuse(c, 400, "invalidRequest");
+        }
+        // Again after the auth: the admission middleware let the request in before shutdown began.
+        if (shutdown.aborted) {
+            return closed(c);
+        }
+        if (!history.available()) {
+            return unavailable(c);
+        }
+        const signal = AbortSignal.any([c.req.raw.signal, shutdown]);
+        let release!: () => void;
+        const lifetime = new Promise<void>((resolve) => (release = resolve));
+        const staged: { dir: string | null; handle: FileHandle | null; size: number } = {
+            dir: null,
+            handle: null,
+            size: 0,
+        };
+        const prepare = async () => {
+            await ensureFreeSpace(savePath, await liveDatabaseBytes(savePath, historyFile), { statfs });
+            signal.throwIfAborted();
+            staged.dir = await makeStaging(tmpPath, "chat-history-export");
+            const file = path.join(staged.dir, "chat-history.sqlite");
+            await runChatHistoryFileWorker({ task: "copy", source: historyFile, output: file }, { signal });
+            staged.handle = await fs.open(file, "r");
+            staged.size = (await staged.handle.stat()).size;
+        };
+        let prepared!: Promise<void>;
+        try {
+            // One tracked operation spans the preparation, the send, and the finalizer.
+            void track(() => {
+                prepared = prepare();
+                return prepared.then(
+                    () => lifetime,
+                    () => lifetime,
+                );
+            });
+        } catch (error) {
+            return transferRefusal(c, error, signal);
+        }
+        // The one finalizer: once the preparation settled (its worker ended), the staged copy goes.
+        let finalized: Promise<void> | null = null;
+        const finalize = () =>
+            (finalized ??= (async () => {
+                await prepared.catch(() => {});
+                await staged.handle?.close().catch(() => {});
+                if (staged.dir) {
+                    await fs.rm(staged.dir, { recursive: true, force: true }).catch(() => {});
+                }
+                release();
+            })());
+        try {
+            await prepared;
+        } catch (error) {
+            await finalize();
+            return transferRefusal(c, error, signal);
+        }
+        if (signal.aborted) {
+            await finalize();
+            return transferRefusal(c, signal.reason, signal);
+        }
+        c.header("Content-Type", "application/octet-stream");
+        c.header("Content-Length", String(staged.size));
+        return c.body(stagedCopyStream(staged.handle!, staged.size, signal, finalize), 200);
+    });
+
+    app.post(CHAT_HISTORY_IMPORT_PATH, limiter, authenticated, async (c) => {
+        const query = readQuery(c, ["replace"]);
+        if (query.refused) {
+            return query.refused;
+        }
+        const flag = query.values.get("replace");
+        if (flag !== undefined && flag !== "1") {
+            return refuse(c, 400, "invalidQuery");
+        }
+        const replace = flag === "1";
+        // Again after the auth: the admission middleware let the request in before shutdown began.
+        if (shutdown.aborted) {
+            return closed(c);
+        }
+        if (Number(c.req.header("content-length") ?? "0") > maxImportBytes) {
+            return refuse(c, 413, "tooLarge");
+        }
+        if (importing) {
+            return refuse(c, 409, "importRunning");
+        }
+        // Before the body is read; the install reads the count again inside its transaction.
+        const status = history.status();
+        if (status.outcome === "unavailable") {
+            return unavailable(c);
+        }
+        if (status.outcome === "failed") {
+            return refuse(c, 500, "failed", status.error);
+        }
+        if (status.captures > 0 && !replace) {
+            return replaceRequired(c, status.captures);
+        }
+        const body = c.req.raw.body;
+        if (!body) {
+            return refuse(c, 400, "invalidRequest");
+        }
+        const signal = AbortSignal.any([c.req.raw.signal, shutdown]);
+        importing = true;
+        try {
+            return await track(() => runImport(c, body, replace, signal));
+        } catch (error) {
+            return transferRefusal(c, error, signal);
+        } finally {
+            importing = false;
+        }
+    });
+
+    /** An admitted import's steps (see `registerChatHistoryRoutes`); its staging folder goes at its end. */
+    async function runImport(
+        c: Context<AppEnv>,
+        body: ReadableStream<Uint8Array>,
+        replace: boolean,
+        signal: AbortSignal,
+    ): Promise<Response> {
+        let staging: string | null = null;
+        try {
+            const declared = c.req.header("content-length");
+            if (declared !== undefined && Number.isFinite(Number(declared)) && Number(declared) >= 0) {
+                await ensureFreeSpace(savePath, Number(declared), { statfs });
+            }
+            staging = await makeStaging(tmpPath, "chat-history-import");
+            const file = path.join(staging, "chat-history.sqlite");
+            if (!(await spool(body, file, maxImportBytes, signal))) {
+                return refuse(c, 413, "tooLarge");
+            }
+            // The install writes the file's rows into the history file through its WAL.
+            await ensureFreeSpace(savePath, 2 * (await fs.stat(file)).size, { statfs });
+            const report = await runChatHistoryFileWorker({ task: "validate", file }, { signal });
+            // No await from this check to the install's end, so a shutdown or a client gone changes nothing.
+            signal.throwIfAborted();
+            const result = history.install(file, report, { replace });
+            switch (result.outcome) {
+                case "installed":
+                    return c.json({
+                        lineages: result.lineages,
+                        captures: result.captures,
+                        pages: result.pages,
+                        countedBytes: result.countedBytes,
+                    } satisfies ChatHistoryImportAnswer);
+                case "replaceRequired":
+                    return replaceRequired(c, result.captures);
+                default:
+                    return storeRefusal(c, result);
+            }
+        } finally {
+            if (staging) {
+                await fs.rm(staging, { recursive: true, force: true }).catch(() => {});
+            }
+        }
+    }
+}
+
+/**
+ * The staged copy `handle` as a response body of exactly `size` bytes, read in `EXPORT_CHUNK_BYTES`
+ * chunks. An abort of `signal` (the client gone, or shutdown) errors the body at once, whether or not a
+ * read is pending, so the response ends in an error, never as a short file that looks whole; a failed
+ * read or a copy that shrank errors it too. `finalize` runs once, when the body closed, errored, or was
+ * cancelled.
+ */
+function stagedCopyStream(
+    handle: FileHandle,
+    size: number,
+    signal: AbortSignal,
+    finalize: () => Promise<void>,
+): ReadableStream<Uint8Array> {
+    let offset = 0;
+    let ended = false;
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const end = () => {
+        ended = true;
+        signal.removeEventListener("abort", onAbort);
+        void finalize();
+    };
+    const fail = (error: unknown) => {
+        if (ended) {
+            return;
+        }
+        try {
+            controller.error(error);
+        } catch {}
+        end();
+    };
+    const onAbort = () => fail(signal.reason);
+    return new ReadableStream<Uint8Array>({
+        start(started) {
+            controller = started;
+            signal.addEventListener("abort", onAbort, { once: true });
+            if (signal.aborted) {
+                onAbort();
+            }
+        },
+        async pull(pulled) {
+            if (ended) {
+                return;
+            }
+            if (offset >= size) {
+                pulled.close();
+                end();
+                return;
+            }
+            try {
+                const chunk = Buffer.alloc(Math.min(EXPORT_CHUNK_BYTES, size - offset));
+                const { bytesRead } = await handle.read(chunk, 0, chunk.length, offset);
+                if (ended) {
+                    return;
+                }
+                if (bytesRead === 0) {
+                    throw new Error("The staged chat history copy shrank while it was sent");
+                }
+                offset += bytesRead;
+                pulled.enqueue(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead));
+            } catch (error) {
+                fail(error);
+            }
+        },
+        cancel() {
+            if (!ended) {
+                end();
+            }
+        },
     });
 }

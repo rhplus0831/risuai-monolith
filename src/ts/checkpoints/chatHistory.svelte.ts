@@ -5,6 +5,8 @@ import {
     CHAT_HISTORY_CAPTURES_PATH,
     CHAT_HISTORY_CHATS_PATH,
     CHAT_HISTORY_DELETE_PATH,
+    CHAT_HISTORY_EXPORT_PATH,
+    CHAT_HISTORY_IMPORT_PATH,
     CHAT_HISTORY_PIN_PATH,
     CHAT_HISTORY_READ_PATH,
     CHAT_HISTORY_REASONS,
@@ -16,6 +18,7 @@ import {
     type ChatHistoryDeleteAnswer,
     type ChatHistoryDeleteScope,
     type ChatHistoryErrorCode,
+    type ChatHistoryImportAnswer,
     type ChatHistoryLineagePage,
     type ChatHistoryLineageState,
     type ChatHistoryLineageSummary,
@@ -26,21 +29,27 @@ import {
 } from "../../../shared/chatHistory.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { importChatEnvelope } from "../characters";
+import { streamToFile } from "../drive/streamToFile";
 import { downloadFile } from "../globalApi.svelte";
 import { chatFileMemory, exportChatMemory } from "../process/structuredMemory.svelte";
 import { findCharacter } from "../storage/characterStore.svelte";
 import { readWithDeadline } from "../storage/readDeadline";
 import { authFetch, ensureAuth } from "../storage/serverAuth";
+import { selectSingleFileHandle } from "../util";
 
 /**
  * The chat history client (`/api/chat-history`, `server/src/routes/chatHistory.ts`). A request signs in
  * first (`ensureAuth`) and then runs `authFetch` and the JSON body under one 30 s deadline, always
- * `no-store`. `runChatHistoryPass` alone has no deadline: its route answers when the pass ends, which can
- * be later than any fixed bound, and a request that timed out would report a pass as ended while it still
- * runs; it ends when the answer comes or the connection fails. The routes carry no resource epoch and are
- * outside the maintenance gate, so no request sends the epoch header or checks the save admission. Every
- * answer is checked before use: a refusal keeps the server's `ChatHistoryErrorCode` (`refused`), told apart
- * from no answer at all and from an answer that is neither the route's nor a coded refusal (`failed`).
+ * `no-store`. `runChatHistoryPass` has none: its route answers when the pass ends, which can be later than
+ * any fixed bound, and a request that timed out would report a pass as ended while it still runs; it ends
+ * when the answer comes or the connection fails. Nor do the history file's two transfers, whose bodies are
+ * as long as the file: `exportChatHistoryFile` streams the download into a `chat-history-<date>.sqlite`
+ * file (`streamToFile`), and `importChatHistoryFile` uploads a picked `File` unread as the raw body, with
+ * `replace` only when the person agreed to replace the captures a `replaceRequired` answer counted. The
+ * routes carry no resource epoch and are outside the maintenance gate, so no request sends the epoch
+ * header or checks the save admission. Every answer is checked before use: a refusal keeps the server's
+ * `ChatHistoryErrorCode` (`refused`), told apart from no answer at all and from an answer that is neither
+ * the route's nor a coded refusal (`failed`).
  *
  * A capture comes back only as a chat written through the chat module or as a file, never through a
  * server route, and each action reads the capture again, since the import changes the envelope it gets:
@@ -91,6 +100,15 @@ export type ChatHistoryNewChatResult =
 /** How "Save as file" ended: the file was handed to the download, or the read failed. */
 export type ChatHistorySaveResult = { outcome: "ok" } | ChatHistoryFailure;
 
+/**
+ * How a history file import ended: the history is the file's now; the history holds `captures` captures
+ * and the import did not ask to replace them (nothing changed); or another refusal or failure.
+ */
+export type ChatHistoryImportResult =
+    | { outcome: "ok"; value: ChatHistoryImportAnswer }
+    | { outcome: "replaceRequired"; captures: number }
+    | ChatHistoryFailure;
+
 const DEADLINE_MS = 30_000;
 
 /** Every `ChatHistoryErrorCode`, so a refusal is told from another answer's `error` text. */
@@ -105,6 +123,11 @@ const ERROR_CODES: Record<ChatHistoryErrorCode, true> = {
     pinLimit: true,
     running: true,
     maintenance: true,
+    replaceRequired: true,
+    importRunning: true,
+    invalidFile: true,
+    tooLarge: true,
+    insufficientStorage: true,
     closed: true,
     unavailable: true,
     failed: true,
@@ -301,6 +324,10 @@ function isDeleteAnswer(value: unknown): value is ChatHistoryDeleteAnswer {
     );
 }
 
+function isImportAnswer(value: unknown): value is ChatHistoryImportAnswer {
+    return isPlainObject(value) && [value.lineages, value.captures, value.pages, value.countedBytes].every(isCount);
+}
+
 /**
  * One page of a lineage's captures, newest first. The first page sends no cursor (the route takes only
  * positive ones); a later one sends the `next` of the page before it. A lineage the store does not have is
@@ -418,6 +445,92 @@ export async function deleteChatHistory(
     return answer.kind === "response" && answer.status === 200 && isDeleteAnswer(answer.body)
         ? { outcome: "ok", value: answer.body }
         : unanswered(answer);
+}
+
+/** The exported history file's name without its extension: `chat-history-YYYY-MM-DD`, local time. */
+function chatHistoryFileName(date = new Date()): string {
+    const pad = (value: number) => String(value).padStart(2, "0");
+    return `chat-history-${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/**
+ * Downloads the server's history file into `chat-history-<local date>.sqlite`, with no deadline (see the
+ * module header): the server answers once its compact copy is made, and the body is the whole file. A
+ * refusal before the download keeps its code; a download that fails or is cut short (the server errors
+ * the body and sends its `Content-Length`) leaves no file and answers `failed` `request`.
+ */
+export async function exportChatHistoryFile(): Promise<ChatHistorySaveResult> {
+    let response: Response;
+    try {
+        await ensureAuth();
+        response = await authFetch(CHAT_HISTORY_EXPORT_PATH, {
+            method: "POST",
+            cache: "no-store",
+            headers: { "content-type": "application/json" },
+            body: "{}",
+        });
+    } catch (error) {
+        return { outcome: "failed", reason: "request", error: errorText(error) };
+    }
+    if (response.status !== 200 || !response.body) {
+        let parsed: unknown = null;
+        try {
+            parsed = await response.json();
+        } catch {
+            // Not JSON: no coded refusal.
+        }
+        return unanswered({ kind: "response", status: response.status, body: parsed });
+    }
+    try {
+        const label = language.storagePage.chatHistory.panel.exporting;
+        return (await streamToFile(response, label, chatHistoryFileName(), undefined, "sqlite"))
+            ? { outcome: "ok" }
+            : { outcome: "failed", reason: "request", error: "The file could not be opened" };
+    } catch (error) {
+        return { outcome: "failed", reason: "request", error: errorText(error) };
+    }
+}
+
+/** Asks the person for a history file to import (`.sqlite`), unread; null when none was picked. */
+export async function pickChatHistoryFile(): Promise<File | null> {
+    return await selectSingleFileHandle(["sqlite"]);
+}
+
+/**
+ * Replaces the server's history with `file`, sent unread as the raw body with no deadline (see the module
+ * header). Without `replace`, a history holding captures answers `replaceRequired` with their count and
+ * nothing changes; the caller asks the person, then sends the same `file` again with `replace`.
+ */
+export async function importChatHistoryFile(file: File, replace: boolean): Promise<ChatHistoryImportResult> {
+    let answer: Answer;
+    try {
+        await ensureAuth();
+        const response = await authFetch(replace ? `${CHAT_HISTORY_IMPORT_PATH}?replace=1` : CHAT_HISTORY_IMPORT_PATH, {
+            method: "POST",
+            cache: "no-store",
+            headers: { "content-type": "application/octet-stream" },
+            body: file,
+        });
+        let parsed: unknown = null;
+        try {
+            parsed = await response.json();
+        } catch {
+            // Not JSON: no answer of the route and no coded refusal.
+        }
+        answer = { kind: "response", status: response.status, body: parsed };
+    } catch (error) {
+        answer = { kind: "failed", error: errorText(error) };
+    }
+    if (answer.kind === "response") {
+        const { status, body } = answer;
+        if (status === 200 && isImportAnswer(body)) {
+            return { outcome: "ok", value: body };
+        }
+        if (status === 409 && isPlainObject(body) && body.error === "replaceRequired" && isCount(body.captures)) {
+            return { outcome: "replaceRequired", captures: body.captures };
+        }
+    }
+    return unanswered(answer);
 }
 
 /**
@@ -540,6 +653,13 @@ export function chatHistoryFailureText(failure: ChatHistoryFailure): string {
         case "running":
         case "maintenance":
             return errors.busy;
+        case "replaceRequired":
+        case "importRunning":
+        case "tooLarge":
+        case "insufficientStorage":
+            return errors[failure.reason];
+        case "invalidFile":
+            return withDetail(errors.invalidFile, failure);
         case "invalidJson":
         case "invalidRequest":
         case "invalidQuery":

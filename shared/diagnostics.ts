@@ -498,6 +498,8 @@ export const ROUTE_TEMPLATES = [
     "/api/chat-history/pin",
     "/api/chat-history/delete",
     "/api/chat-history/run",
+    "/api/chat-history/export",
+    "/api/chat-history/import",
     "/api/resources",
     "/api/resources/read",
     "/api/resources/boot",

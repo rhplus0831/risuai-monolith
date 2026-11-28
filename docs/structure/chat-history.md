@@ -9,11 +9,11 @@
 - A capture comes back only as a chat file envelope; nothing on the server writes the resource store, and no route
   creates or replaces a chat from a capture. The client's capture dialog brings one back as a new chat through the chat
   file import, or saves it as a chat file. The Storage page's panel shows the history's status and lineages, runs a
-  pass, and deletes captures.
+  pass, deletes captures, and exports or imports the history file.
 - Neighbors: [server resources](server-resources.md) owns the resource store, the chat tables, and the checkpoint pages
   whose cutting rule captures share. [Structured memory](structured-memory/README.md) owns the record tables a capture
-  reads. Whole-store snapshots and archives belong to [server backups](server-backups.md); the history is in neither.
-  The chat file envelope and its import belong to [chat store](chat-store.md).
+  reads. Whole-store snapshots and archives belong to [server backups](server-backups.md); the history is in neither,
+  and travels as a file of its own. The chat file envelope and its import belong to [chat store](chat-store.md).
 
 ## Files
 
@@ -22,14 +22,20 @@
   counted bytes. `HISTORY_TABLES_SQL` defines `historyChats` (one row per lineage), `historyCaptures`, `historyPages`,
   `historyPageRefs` and `historyMeta`. `readReferenceChunk` reads one rowid window of the page texts, the capture
   previews, or the capture field maps (the only place a metadata field's name is kept) for the asset mark.
+- `server/src/data/chatHistoryFile/`: `copy.ts` `copyChatHistoryFile` (the export's `VACUUM INTO` copy), `validate.ts`
+  `validateChatHistoryFile` and `ChatHistoryFileRefusal` (the import's walk; its header lists every check, and it shares
+  `HISTORY_TABLES_SQL`, `SCHEMA_VERSION`, `CAPTURED_MEMORY_KINDS` and `captureContentHash` with the store, whose
+  `install` copies a walked file in), and `runner.ts` `runChatHistoryFileWorker`, which runs either in `worker.ts` and
+  settles after the worker ended.
 - `server/src/data/contentPages.ts`: `cutRowPages`, `contentPageHash`, `MAX_PAGE_ROWS` and `MAX_PAGE_BYTES`, the
   page-cutting rule `checkpointStore.ts` and the history store both call.
 - `shared/chatHistory.ts`: the reasons (`CHAT_HISTORY_REASONS`), lineage states, capture and lineage summaries,
   `ChatHistoryEnvelope`, `ChatHistoryPassResult`, `ChatHistoryDeleteScope`, the list, pin and delete limits, and the
   routes' paths (`CHAT_HISTORY_PATH` and one per route), request and answer types, and `ChatHistoryErrorCode`.
 - `server/src/routes/chatHistory.ts`: `registerChatHistoryRoutes`. Its header states each route's answer and status
-  codes, the query and body rules, and why no route checks the epoch or the maintenance gate. `CHAT_HISTORY_POST_PATHS`
-  are the four POST paths whose 64 KiB cap (`CHAT_HISTORY_BODY_BYTES`) replaces the app's body limit.
+  codes, the query and body rules, why no route checks the epoch or the maintenance gate, and the history file's
+  lifetimes. `CHAT_HISTORY_POST_PATHS` are the five POST paths whose 64 KiB cap (`CHAT_HISTORY_BODY_BYTES`) replaces the
+  app's body limit; the import is not one.
 - `server/src/data/memoryStore.ts` `MEMORY_RECORD_TABLES`: each memory record kind's live table name, which the history
   store's reader uses on its own connection.
 - `server/src/data/resourceStore.ts` `BUSY_TIMEOUT_MS`: the busy timeout the read connection shares with the main one.
@@ -43,12 +49,14 @@
   `createChatTables`; `chatStore.ts` calls it in `applyGroup`'s `replace` and `remove` cases, `deleteChat` and
   `deleteCharacter`.
 - `server/src/app.ts`: builds the store, the loss capture over it and the `ui` record's `chatHistoryEnabled`, and the
-  pass; registers the routes with the authenticated limiter and the same setting read; classifies `/api/chat-history`
-  with the request history for shutdown and `no-store`; starts the pass in `startBackgroundTasks`, and closes the
-  history file after the pass drained and before the resource store in `dispose`.
+  pass; registers the routes with the authenticated limiter, the same setting read, `snapshots.track`, and
+  `chatHistoryShutdown`; exempts the import from the body limit; classifies `/api/chat-history` with the request history
+  for shutdown and `no-store`; starts the pass in `startBackgroundTasks`, and closes the history file after the pass
+  drained, the tracked operations ended, and before the resource store in `dispose`.
 - `src/ts/checkpoints/chatHistory.svelte.ts`: the client. Its header states the request rule (sign-in, one 30 s deadline
   over the fetch and the body, `no-store`, no epoch header or save admission), why `runChatHistoryPass` has none, how a
-  refusal keeps its `ChatHistoryErrorCode`, and what `newChatFromCapture` and `saveCaptureFile` do. `chatHistoryDialog`
+  refusal keeps its `ChatHistoryErrorCode`, and what `newChatFromCapture` and `saveCaptureFile` do;
+  `exportChatHistoryFile`, `pickChatHistoryFile` and `importChatHistoryFile` are the history file's. `chatHistoryDialog`
   holds the open dialog's lineage with its chat and character names; `chatHistoryBusy` is held by one dialog action at a
   time.
 - `src/lib/Others/ChatHistoryDialog.svelte`: the capture dialog, mounted from `src/App.svelte` and opened from the chat
@@ -58,8 +66,10 @@
 - `src/lib/Setting/Pages/Storage/StorageChatHistory.svelte`: the Storage page's panel, registered as
   `StorageChatHistory` in `src/ts/setting/customComponents.ts` and placed by the custom item `storage.chatHistoryPanel`
   after the four settings in `src/ts/setting/storageSettingsData.ts`. Its header states the read, paging, and action
-  rules; it calls `readChatHistoryStatus`, `listChatHistoryLineages`, `runChatHistoryPass` and `deleteChatHistory`, and
-  formats through the page's controller (`src/lib/Setting/Pages/Storage/storageContext.ts`).
+  rules; it calls `readChatHistoryStatus`, `listChatHistoryLineages`, `runChatHistoryPass`, `deleteChatHistory`, and the
+  history file's three calls, and formats through the page's controller
+  (`src/lib/Setting/Pages/Storage/storageContext.ts`).
+- `src/ts/drive/streamToFile.ts` `streamToFile`: the export's download into a file, shared with the backups.
 - `src/lib/SideBars/SideChatList.svelte` `withHistoryNote`: the sentence the chat trash's two delete-forever questions
   end with (`storagePage.chatHistory.copiesMayRemain`).
 - `src/ts/characters.ts` `importChatEnvelope`: the v2 chat file import, which `importChat` and the client share.
@@ -113,7 +123,7 @@
   capture is the chat as last committed, without the batch's earlier ops, and stays when the batch rolls back. A second
   call for the chat in one batch answers `upToDate`. An examine that throws or answers `failed` adds one to `errors()`,
   and only the first is logged; `unavailable` counts nothing.
-- The routes (JWT, the authenticated limiter) call the store and the pass and nothing else: `GET status` answers
+- The routes (JWT, the authenticated limiter) call the store, the pass, and the file worker: `GET status` answers
   `status()` with the `chatHistoryEnabled` setting, and an unavailable store as a 200 with its reason; `GET chats` is
   `listLineages` (`characterId`, `notConnected=1`), `GET captures` is `listCaptures`, and `POST read`, `pin` and
   `delete` are `read`, `pin` and `delete`. A list's `limit` over `MAX_CHAT_HISTORY_LIST_LIMIT` is clamped to it.
@@ -135,11 +145,30 @@
 - It shows the setting, the counts, both byte totals, the last pass or none, and notices for `shortage` and `overCap`;
   an unavailable store or a failed status read leaves only Refresh. A row shows a lineage's names, state, capture count
   and newest capture's time, and opens its capture dialog through `chatHistoryDialog`.
-- Its actions run one at a time: "Run now", a lineage's delete, and the `notConnected` and `all` deletes, each delete
-  after one `alertConfirm`. The run request has no deadline, so "Run now" stays disabled until the pass ends; a pass
-  running already, timed or from another tab, is refused `running`.
+- Its actions run one at a time: "Run now", a lineage's delete, the `notConnected` and `all` deletes, each delete after
+  one `alertConfirm`, and the file's export and import. The run request has no deadline, so "Run now" stays disabled
+  until the pass ends; a pass running already, timed or from another tab, is refused `running`.
 - The chat trash's two delete-forever questions always end with the sentence that earlier copies may remain in the
   history, removed in Settings › Storage; it reads no setting, as copies made before it was turned off stay.
+
+### History file
+
+- `POST export` checks free space for the live file and its WAL, then the worker writes a `VACUUM INTO` copy under
+  `save/.tmp` on a read-only connection of its own: one snapshot, so a capture committed meanwhile is wholly in or out,
+  with `user_version` and auto-vacuum kept and a rollback journal. The answer is that file with its `Content-Length`.
+- Its preparation and send are one `track`ed lifetime with one finalizer, which removes the copy once the worker ended
+  and the body closed, failed, or was cancelled. The client leaving or a shutdown terminates the worker, and during the
+  send errors the body instead of ending it, so a cut download never looks whole.
+- `POST import[?replace=1]` takes the file as the raw body under `maxImportBytes`, one import at a time. While the
+  history holds captures and `replace=1` is absent it answers 409 `replaceRequired` with their count before reading the
+  body. It then spools the body under `save/.tmp` and walks it in the worker; a refusal is 400 `invalidFile`.
+- After a last check of the shutdown and the client, with no await after it, `install` checks the file is the one walked
+  and attaches it read-only. One write transaction reads the capture count again (`replaceRequired` without `replace`),
+  deletes every row, copies the file's with their seqs, clears every pin and lineage key, and recounts the counted
+  bytes. It detaches after the transaction, and `writeCount` advances.
+- So the next pass examines every chat, and the next cleanup removes captures older than the retention; `lastPass` and
+  `overCap` stay this server's. The panel sends the picked `File` once without `replace`, asks on `replaceRequired`
+  naming the count and the cleanup, then sends it again with `replace`. Neither transfer has a deadline.
 
 ## State
 
@@ -147,16 +176,17 @@
   examined at, and `orphanedAt`. A capture row holds its message page hashes in order, a field-to-page map, the memory
   manifest's page hash, `memoryRows`, `contentHash`, and a `CheckpointPreview`.
 - Derived: the counted bytes in `historyMeta`, the sum of `historyPages.bytes`, kept by every transaction that adds or
-  removes pages and recounted at open. A lineage's state (`active`, `trashed`, `chatGone`, `characterGone`) is read from
-  the resource store when a list or a "not connected" delete asks.
+  removes pages and recounted at open and by an import. A lineage's state (`active`, `trashed`, `chatGone`,
+  `characterGone`) is read from the resource store when a list or a "not connected" delete asks.
 - Kept in `historyMeta`: the last cleanup's over-cap answer (`overCap`), which `status()` reports, false before any
-  cleanup; a delete does not reset it.
+  cleanup; neither a delete nor an import resets it.
 - Settings, in the `ui` record (normalized by `normalizeUi`, read by the pass at each run, Metatron-only in an upstream
   export): `chatHistoryEnabled` (default on), `chatHistoryMinutes` (10 to 1440, default 60), `chatHistoryDays` (1 to
   3650, default 30), and `chatHistoryMaxMb` (0 for no cap, or 64 to 1048576; default 2048).
-- Process memory: `writeCount()`, from 0 at each open, advanced by each commit that adds or removes a capture or page;
-  the pass's timer, its running run, and the failure kinds it has logged; the loss capture's error count and whether it
-  logged one. A shortage is logged again only after a check that found space.
+- Process memory: `writeCount()`, from 0 at each open, advanced by each commit that adds or removes a capture or page
+  (an import's too); whether a history file import runs; the pass's timer, its running run, and the failure kinds it has
+  logged; the loss capture's error count and whether it logged one. A shortage is logged again only after a check that
+  found space.
 
 ## Coupling
 
@@ -188,7 +218,12 @@
 - A failure to read the resource store answers `failed`, never `missing`: no lineage is marked orphaned or deleted as
   not connected on a failed read.
 - Deleting captures removes, in the same transaction, the pages only they named, lowers the counted bytes by those
-  pages' bytes, and clears the lineage's key, so a stored key always names content its newest capture holds.
+  pages' bytes, and clears the lineage's key, so a stored key always names content its newest capture holds. A file thus
+  holds no page no capture names, and the import's walk refuses one.
+- A refused history file changes nothing: the whole walk precedes any write, and the install is one transaction that
+  rolls back when its copied counts or bytes differ from the walk's.
+- The file's export and import never outlive dispose or leave a staged file: each is `track`ed, checks the shutdown
+  again after the auth, stops at `chatHistoryShutdown`, and removes its files only after the worker ended.
 - The cleanup never deletes a pinned capture or the newest capture of a lineage whose chat exists, whatever its age or
   the cap: without the second rule a chat untouched past the retention would have no earlier state left when edited.
 - The pass never writes the resource store and nothing it does throws out of its timer: a `failed` or `unavailable`
@@ -209,6 +244,9 @@
 
 - Capture another chat field or record kind: extend the reader in `examineChat` and the composer in `compose` together,
   keep `contentHash` over everything a restore depends on, and raise `SCHEMA_VERSION` if stored rows change meaning.
+  Extend the import's walk in `chatHistoryFile/validate.ts` with it.
+- Change the history tables: the walk compares an uploaded file's layout with `HISTORY_TABLES_SQL`, so earlier exports
+  are refused unless `SCHEMA_VERSION` rises and the walk and `install` take the earlier version too.
 - Add a route: register it in `registerChatHistoryRoutes`, add its path to `shared/chatHistory.ts` and its template to
   `ROUTE_TEMPLATES` in `shared/diagnostics.ts`; a POST that reads a body under the routes' cap joins
   `CHAT_HISTORY_POST_PATHS`, and one with a cap of its own needs its own body-limit exemption in `server/src/app.ts`.
@@ -227,7 +265,10 @@
 - Asset roots: the chat history cases in `pnpm --silent test:agent server/src/tests/assetLifecycle.test.ts`, on a real
   history store beside the resource store.
 - The routes: `pnpm --silent test:agent server/src/tests/chatHistoryRoutes.test.ts`, through `createResourceTestClient`
-  with the pass's injected disk check and yield.
+  with the pass's injected disk check and yield; the file routes' replace answers, caps, tracked lifetime, and
+  staged-copy cleanup are there too, with the file worker held by a spy.
+- The history file: `pnpm --silent test:agent server/src/tests/chatHistoryFile.test.ts` (an export read back into an
+  emptied store, each refused tampering, and the sweep after an import), through `createResourceTestClient`.
 - The settings: their normalizers in `server/src/tests/normalizeSections.test.ts`, the cap field's commit in
   `src/ts/storage/tests/settingWrappers.test.ts`, and the upstream export's omission in
   `server/src/tests/upstreamExport.test.ts`.
@@ -255,3 +296,5 @@
 - A timed run refused during maintenance, or stopped by one, leaves its chats to the next run, a whole interval later.
 - An unavailable history file leaves every asset scan incomplete, so no asset sweep runs until a person removes or
   replaces the file; a captured chat keeps its assets for as long as one of its captures names them.
+- Importing a history file replaces the history; nothing is merged. Its install takes one synchronous turn that grows
+  with both histories' sizes.

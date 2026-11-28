@@ -112,6 +112,8 @@ export const CHAT_HISTORY_READ_PATH = `${CHAT_HISTORY_PATH}/read`;
 export const CHAT_HISTORY_PIN_PATH = `${CHAT_HISTORY_PATH}/pin`;
 export const CHAT_HISTORY_DELETE_PATH = `${CHAT_HISTORY_PATH}/delete`;
 export const CHAT_HISTORY_RUN_PATH = `${CHAT_HISTORY_PATH}/run`;
+export const CHAT_HISTORY_EXPORT_PATH = `${CHAT_HISTORY_PATH}/export`;
+export const CHAT_HISTORY_IMPORT_PATH = `${CHAT_HISTORY_PATH}/import`;
 
 /** The most capture ids one `captures` delete names. */
 export const MAX_CHAT_HISTORY_DELETE_IDS = 1000;
@@ -174,6 +176,12 @@ export type ChatHistoryDeleteAnswer = { captures: number; lineages: number; page
 export type ChatHistoryRanAnswer = { outcome: "ran"; result: ChatHistoryPassResult };
 
 /**
+ * `POST /api/chat-history/import[?replace=1]` (the history file as the raw body): the history now holds
+ * exactly the file's lineages, captures, and pages, with the counted bytes recounted from them.
+ */
+export type ChatHistoryImportAnswer = { lineages: number; captures: number; pages: number; countedBytes: number };
+
+/**
  * The stable codes of a refused chat history request, in `ChatHistoryErrorAnswer.error`:
  * - `invalidJson` 400: the body is not a JSON object or array.
  * - `invalidRequest` 400: an unknown key, a value of the wrong kind, or an invalid id in the body.
@@ -183,6 +191,12 @@ export type ChatHistoryRanAnswer = { outcome: "ran"; result: ChatHistoryPassResu
  * - `corrupt` 422: a page the capture names is missing or does not match its hash.
  * - `pinLimit` 409: `MAX_PINNED_CHAT_HISTORY_CAPTURES` captures are pinned already.
  * - `running` 409, `maintenance` 409: a pass is running, or a whole-store maintenance is active.
+ * - `replaceRequired` 409: the history holds captures (their count as `captures`) and the import did not
+ *   ask to replace them; nothing changed.
+ * - `importRunning` 409: another history file import is running.
+ * - `invalidFile` 400: the uploaded file is not a history file the import takes, with what failed as `reason`.
+ * - `tooLarge` 413: the uploaded file is over the server's import cap (`RISU_MAX_IMPORT_BYTES`).
+ * - `insufficientStorage` 507: the server's disk has too little free space for the export or the import.
  * - `closed` 503: the server is shutting down.
  * - `unavailable` 503: the history file could not be used, with the store's `reason`.
  * - `failed` 500: the store failed, with its error as `reason`.
@@ -199,13 +213,18 @@ export type ChatHistoryErrorCode =
     | "pinLimit"
     | "running"
     | "maintenance"
+    | "replaceRequired"
+    | "importRunning"
+    | "invalidFile"
+    | "tooLarge"
+    | "insufficientStorage"
     | "closed"
     | "unavailable"
     | "failed"
     | "settingsReadFailed";
 
 /**
- * A refused chat history request. A body over the routes' cap answers 413 with the shared body
- * limiter's `{ error: "Request body too large" }` instead.
+ * A refused chat history request; `captures` comes with `replaceRequired` only. A body over the routes'
+ * cap answers 413 with the shared body limiter's `{ error: "Request body too large" }` instead.
  */
-export type ChatHistoryErrorAnswer = { error: ChatHistoryErrorCode; reason?: string };
+export type ChatHistoryErrorAnswer = { error: ChatHistoryErrorCode; reason?: string; captures?: number };
