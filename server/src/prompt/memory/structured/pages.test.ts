@@ -565,6 +565,13 @@ it("merges references onto the target and trashes the source with an eventless h
         createdRevision: 1,
         participants: ["source", "target"],
         speakerId: "source",
+        pendingPatch: {
+            targets: [
+                { pageId: "source", reason: "First update" },
+                { pageId: "target", reason: "Later update" },
+                { pageId: "linked" },
+            ],
+        },
         stateChanges: [{ pageId: "source", section: "Gate", before: "Shut", after: "Open", quote: "Opened" }],
         knowledge: [
             {
@@ -613,6 +620,7 @@ it("merges references onto the target and trashes the source with an eventless h
                     ...event,
                     participants: ["target"],
                     speakerId: "target",
+                    pendingPatch: { targets: [{ pageId: "target", reason: "First update" }, { pageId: "linked" }] },
                     stateChanges: [
                         { pageId: "target", section: "Gate", before: "Shut", after: "Open", quote: "Opened" },
                     ],
@@ -637,6 +645,44 @@ it("merges references onto the target and trashes the source with an eventless h
     expect(result.shown!.history[0]).not.toHaveProperty("eventId");
     expect(alreadyTrashed.links).toEqual(["source"]);
     expect(event.participants).toEqual(["source", "target"]);
+});
+
+it("merges a pending-only page reference and keeps the first target's reason", () => {
+    const event: MemoryEvent = {
+        ...memoryRecords(["pending-only"]).events[0],
+        createdRevision: 1,
+        pendingPatch: {
+            targets: [
+                { pageId: "target", reason: "First update" },
+                { pageId: "source", reason: "Later update" },
+                { pageId: "elsewhere" },
+            ],
+        },
+    };
+    const result = applyPageTool(
+        toolRecords([page("source"), page("target")], [event]),
+        { kind: "merge", sourceId: "source", targetId: "target" },
+        { now: 200, newId: () => "merge-history" },
+    );
+    expect(result.changes.events).toStrictEqual([
+        {
+            ...event,
+            pendingPatch: { targets: [{ pageId: "target", reason: "First update" }, { pageId: "elsewhere" }] },
+        },
+    ]);
+});
+
+it("merges other page references when stored pending patches have malformed targets", () => {
+    for (const pendingPatch of [{}, { targets: [null] }]) {
+        const event: MemoryEvent = { ...memoryRecords(["event"]).events[0], createdRevision: 1, speakerId: "source" };
+        Object.assign(event, { pendingPatch });
+        const result = applyPageTool(
+            toolRecords([page("source"), page("target")], [event]),
+            { kind: "merge", sourceId: "source", targetId: "target" },
+            { now: 200, newId: () => "merge-history" },
+        );
+        expect(result.changes.events).toStrictEqual([{ ...event, speakerId: "target" }]);
+    }
 });
 
 it("keeps a thread reminder when a page merge moves its participant", () => {

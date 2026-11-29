@@ -1108,6 +1108,8 @@ function remappedIds(list: readonly string[], from: string, to: string): string[
 /**
  * `event` with every page reference to `from` on `to`, or null when it holds none. An event without
  * `participants`, as a row loaded from a snapshot may be, stays without them.
+ * Pending targets remap too, keeping the first target and its reason when the merge repeats `to`.
+ * Unreadable pending values and targets, extra properties, and unrelated repeats stay as stored.
  */
 function remappedEvent(event: MemoryEvent, from: string, to: string): MemoryEvent | null {
     let changed = false;
@@ -1144,6 +1146,24 @@ function remappedEvent(event: MemoryEvent, from: string, to: string): MemoryEven
         },
         ...(event.speakerId !== undefined ? { speakerId: one(event.speakerId) } : {}),
     };
+    const pending = event.pendingPatch;
+    if (
+        isPlainObject(pending) &&
+        Array.isArray(pending.targets) &&
+        pending.targets.some((target) => isPlainObject(target) && target.pageId === from)
+    ) {
+        let seen = false;
+        const targets = pending.targets.flatMap((target) => {
+            if (!isPlainObject(target) || (target.pageId !== from && target.pageId !== to)) {
+                return [target];
+            }
+            const pageId = one(target.pageId);
+            if (seen) return [];
+            seen = true;
+            return [{ ...target, pageId }];
+        });
+        mapped.pendingPatch = { ...pending, targets };
+    }
     return changed ? mapped : null;
 }
 

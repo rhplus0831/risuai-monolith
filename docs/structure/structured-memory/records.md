@@ -309,8 +309,10 @@ of the group: no walk reads them.
 - Every stored record must fit `MAX_READ_RESPONSE_BYTES`, including all of a page's embedded sections. Individual input
   limits such as `sectionBodyChars` also apply to edits. The round budget can serve an oversized first row and charges
   the stored representation. See [Limitations](#limitations) for the difference between stored and re-serialized bytes.
-- Table-of-contents statements never select `data`; `octet_length(data)` takes the size from the row's header. Column
-  values come from the serialized record, so `toJSON` cannot make a column disagree with `data`.
+- Table-of-contents statements never return `data`; `octet_length(data)` takes the size from the row's header. Only the
+  events listing reads `data`, in SQLite, for a row's `pendingPatch` mark: an event has the mark when SQLite reads the
+  field as an object, and text its JSON functions reject has none. Column values come from the serialized record, so
+  `toJSON` cannot make a column disagree with `data`.
 - Native snapshot and checkpoint admission use `checkMemoryRow` for row constraints and keep the JSON verbatim.
   `/restore` and Markdown import validate full record shapes with `parseRestoredRecords`. In particular, native rows can
   hold non-object `sources` elements that those routes refuse. Coverage uses `storedMemorySources` to skip them.

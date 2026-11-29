@@ -429,6 +429,7 @@ export function addedThread(
  * message has no new anchor. An already-active reconciled event needs no keep and returns null, even
  * with a `rerecord` mark; only a keep that writes a repair clears that mark and `staleReason`.
  * Keeping a greeting changes only `greetingKept`, retaining status, citation, and every repair mark.
+ * Only a retraction removes `pendingPatch`; other repairs keep the pending page updates.
  */
 export function applyEventRepair<M extends Pick<Message, "chatId" | "role" | "saying" | "disabled">>(
     event: MemoryEvent,
@@ -451,7 +452,8 @@ export function applyEventRepair<M extends Pick<Message, "chatId" | "role" | "sa
     }
     const { staleReason, rerecord, ...settled } = event;
     if (edit.repair === "retract") {
-        return event.status === "retracted" ? null : { ...settled, status: "retracted" };
+        const { pendingPatch, ...retracted } = settled;
+        return event.status === "retracted" ? null : { ...retracted, status: "retracted" };
     }
     if (event.status === "retracted") {
         throw new MemoryEditRefusal("invalid", "A retracted event cannot be repaired");

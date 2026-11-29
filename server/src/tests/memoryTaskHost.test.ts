@@ -495,6 +495,8 @@ describe("memorySettingsFingerprint Structured Memory settings", () => {
         fineTuning: true,
     };
     const changesOutsideRecording = {
+        patchBatchEvents: 10,
+        patchFlushImportant: false,
         highlightMode: "none",
         highlightKinds: [],
         highlightChangeGrade: 6,
@@ -617,7 +619,7 @@ describe("memorySettingsFingerprint Structured Memory settings", () => {
         }
     });
 
-    it("keeps queued writer fingerprints across changes to highlights, the Timeline, and thread reminders", () => {
+    it("keeps queued writer fingerprints across changes to patch batching, highlights, the Timeline, and thread reminders", () => {
         const h = openStore();
         cleanups.push(() => h.dispose());
         for (const ownerId of ["c", "g"]) {

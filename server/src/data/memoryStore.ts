@@ -284,14 +284,18 @@ function insertRecordSql(description: MemoryTable): string {
 function prepareTable(db: DatabaseSync, description: MemoryTable) {
     const { table } = description;
     const listed = listedColumns(description);
+    const pendingPatch = description.sourcesTable
+        ? ", CASE WHEN json_valid(data) THEN json_type(data, '$.pendingPatch') = 'object' END AS pendingPatch"
+        : "";
     // An update leaves `id` and `createdRevision` as the row has them.
     const updates = writtenColumns(description)
         .filter((column) => column !== "id" && column !== "createdRevision")
         .map((column) => `${column} = excluded.${column}`);
     return {
-        // `octet_length` takes the size from the row's header, so a listing loads no record's text.
+        // `octet_length` takes the size from the row's header. Only events also read their JSON:
+        // SQLite's reading of an object decides the mark; text it cannot parse leaves it absent.
         selectContents: db.prepare(
-            `SELECT ${listed.join(", ")}, octet_length(data) AS bytes FROM ${table} WHERE chatSeq = ? ORDER BY seq`,
+            `SELECT ${listed.join(", ")}, octet_length(data) AS bytes${pendingPatch} FROM ${table} WHERE chatSeq = ? ORDER BY seq`,
         ),
         // The (chatSeq, seq) index supplies storage order without a temp sort. Lazy iteration stops
         // after the first unserved row, so SQLite steps through only the served rows and one lookahead.
@@ -501,6 +505,7 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
         `SELECT ${listedColumns(descriptions.events)
             .map((column) => `e.${column}`)
             .join(", ")}, ` +
+            "CASE WHEN json_valid(e.data) THEN json_type(e.data, '$.pendingPatch') = 'object' END AS pendingPatch, " +
             `octet_length(e.data) AS bytes FROM ${descriptions.events.table} e WHERE e.chatSeq = ? ` +
             `AND e.id IN (SELECT eventId FROM ${descriptions.events.sourcesTable} ` +
             "WHERE chatSeq = ? AND messageId IN (SELECT value FROM json_each(?))) ORDER BY e.seq",
@@ -633,7 +638,8 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
         pruneRunPrompts,
 
         /**
-         * Each kind's table of contents, with no record's body. `citing` limits only the event list to
+         * Each kind's table of contents, returning no record's body. SQLite reads event JSON for the
+         * pending mark; only a value it reads as an object adds it. `citing` limits only the event list to
          * events citing any of those message ids, once each. A page row whose column says trashed is
          * listed in `trash`, by id and title alone, so every reader that starts from `pages` leaves it out.
          * With `kinds`, only those tables are read; every other list is empty.
@@ -658,14 +664,20 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
                     pages.push(row as MemoryContents["pages"][number]);
                 }
             }
-            return {
-                pages,
-                trash,
-                events: (kinds.includes("events")
+            const events = (
+                kinds.includes("events")
                     ? citing === undefined
                         ? tables.events.selectContents.all(seq)
                         : selectCitingEvents.all(seq, seq, JSON.stringify(citing))
-                    : []) as MemoryContents["events"],
+                    : []
+            ) as (Omit<MemoryContents["events"][number], "pendingPatch"> & { pendingPatch: number | null })[];
+            return {
+                pages,
+                trash,
+                events: events.map(({ pendingPatch, ...row }) => ({
+                    ...row,
+                    ...(pendingPatch === 1 ? { pendingPatch: true as const } : {}),
+                })),
                 threads: (kinds.includes("threads")
                     ? tables.threads.selectContents.all(seq)
                     : []) as MemoryContents["threads"],
@@ -909,7 +921,8 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
             projectsMode,
     );
     // The health facts, with no record parsed in JavaScript and no body leaving SQLite: the runs' results
-    // in order, counts over the events' status column and their `rerecord` field, and one pass over the
+    // in order, counts over the events' status column, their `rerecord` field, and `pendingPatch` objects
+    // as SQLite reads them (unparseable JSON adds no pending patch), and one pass over the
     // sections of the pages out of the trash for their `unsupported` flags and the bodies past their
     // type and slot's budget (`memorySectionBudget`). SQLite's `length` counts code points where
     // `memorySectionOverBudget` counts UTF-16 units, so only a body with astral characters near its budget
@@ -924,6 +937,11 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
     const countPendingRepairs = db.prepare(
         `SELECT COUNT(*) AS count FROM ${MEMORY_TABLES.events.table} ` +
             "WHERE chatSeq = ? AND status != 'retracted' AND json_extract(data, '$.rerecord') = 1",
+    );
+    const countPendingPatches = db.prepare(
+        `SELECT COUNT(*) AS count FROM ${MEMORY_TABLES.events.table} ` +
+            "WHERE chatSeq = ? AND status = 'active' " +
+            "AND CASE WHEN json_valid(data) THEN json_type(data, '$.pendingPatch') = 'object' END",
     );
     const slotBudgetCases = Object.entries(MEMORY_CHARACTER_SLOT_BUDGETS)
         .map(([heading, budget]) => `WHEN '${heading}' THEN ${budget}`)
@@ -1082,7 +1100,8 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
 
     return {
         /**
-         * The table of contents, read without any record's body. Missing chat: null. Each list is in
+         * The table of contents, returning no record's body. SQLite reads event JSON for the pending
+         * mark, adding it only for a value it reads as an object. Missing chat: null. Each list is in
          * `seq` order, which is storage order, not message order: an updated record keeps its place.
          * With `citing`, only events citing any of those message ids are listed, each once; other lists
          * are unchanged, and an empty `citing` lists no events.
@@ -1112,7 +1131,10 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
             return chat ? tokens.token(chat.seq, revisionOf(chat.seq)) : null;
         },
 
-        /** Only the requested kinds' metadata, in storage order, with all other lists empty. */
+        /**
+         * Only the requested kinds' metadata, in storage order, with all other lists empty.
+         * For events, SQLite reads their JSON and marks pending values it reads as objects.
+         */
         readKinds(
             characterId: string,
             chatId: string,
@@ -1224,8 +1246,9 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
         /**
          * The health entry of each chat's live records (`StructuredMemoryHealthEntry`), in request order, a
          * handful of statements each and no message read; null for a missing chat. The staged tables of a
-         * rebuild count for nothing. `budgetBytes` bounds the stored bytes of live pages, events, and runs
-         * one call scans. A chat over that per-chat cap answers `"unavailable"` without a scan or charge.
+         * rebuild count for nothing. `pendingPatches` counts stored active events whose pending value
+         * SQLite reads as an object, and is omitted at zero. `budgetBytes` bounds the stored bytes of live
+         * pages, events, and runs one call scans. A chat over that per-chat cap answers `"unavailable"` without a scan or charge.
          * After at least one entry, the list stops before the chat whose charge would pass the budget,
          * so it is a prefix of `refs`; with no budget every ref is answered and none is unavailable.
          */
@@ -1250,11 +1273,13 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
                 const count = (statement: StatementSync) => (statement.get(chat.seq) as { count: number }).count;
                 const sections = countSectionFlags.get(chat.seq) as { unsupported: number; overBudget: number };
                 const runs = selectRunResults.all(chat.seq) as Pick<MemoryRun, "result">[];
+                const pendingPatches = count(countPendingPatches);
                 facts.push({
                     paused: writerPaused(runs),
                     lastRunFailed: writerFailing(runs),
                     storedStale: count(countStaleEvents),
                     pendingRepairs: count(countPendingRepairs),
+                    ...(pendingPatches > 0 ? { pendingPatches } : {}),
                     unsupportedSections: sections.unsupported,
                     overBudgetSections: sections.overBudget,
                 });
@@ -1344,6 +1369,7 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
                 }
             },
 
+            /** Staged metadata, including pending marks for values SQLite reads as objects in event JSON. */
             readContents(
                 characterId: string,
                 chatId: string,

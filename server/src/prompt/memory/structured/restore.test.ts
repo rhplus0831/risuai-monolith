@@ -3,6 +3,31 @@ import { expect, it } from "vitest";
 import { memoryRecords } from "../../../tests/memoryFixtures.ts";
 import { parseRestoredRecords } from "./restore.ts";
 
+it("restores events with or without pending page patches and refuses malformed targets", () => {
+    const { pages, events, threads } = memoryRecords(["saved"]);
+    const legacy = { pages, events, threads };
+    expect(parseRestoredRecords(legacy)).toStrictEqual(legacy);
+    const valid = {
+        ...legacy,
+        events: [
+            { ...events[0], pendingPatch: { targets: [{ pageId: "harbor", reason: "Arrival" }, { pageId: "scene" }] } },
+        ],
+    };
+    expect(parseRestoredRecords(valid)).toStrictEqual(valid);
+    for (const pendingPatch of [
+        null,
+        {},
+        { targets: [null] },
+        { targets: [{ pageId: 1 }] },
+        { targets: [{ pageId: "harbor", reason: false }] },
+    ]) {
+        expect(
+            parseRestoredRecords({ ...legacy, events: [{ ...events[0], pendingPatch }] }),
+            JSON.stringify(pendingPatch),
+        ).toBeNull();
+    }
+});
+
 it.each([
     { name: "a full story date", storyTime: { text: "At dawn", date: { year: 2025, month: 4, day: 3 } } },
     { name: "a yearless story date", storyTime: { text: "At dawn", date: { month: 2, day: 29 } } },

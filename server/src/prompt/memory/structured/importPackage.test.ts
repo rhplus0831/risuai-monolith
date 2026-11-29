@@ -99,12 +99,13 @@ it("refuses bad files individually without losing valid pages or polluting proto
 // What the tab's renderers write, which the client's test keeps true.
 const renderedPackage = new URL("../../../tests/fixtures/memoryPackage.json", import.meta.url);
 
-it("round trips a story date through the Markdown timeline renderer and package import", async () => {
+it("round trips a story date and pending page patches through the Markdown timeline renderer and package import", async () => {
     // A computed path keeps the client module graph out of the server's TypeScript project.
     const clientModule = "../../../../../src/ts/process/structuredMemory.svelte.ts";
     const { renderMemoryTimeline, renderMemoryThreads } = await import(clientModule);
     const event = {
         ...memoryRecords(["dated"]).events[0],
+        pendingPatch: { targets: [{ pageId: "harbor", reason: "Arrival" }, { pageId: "scene" }] },
         storyTime: { text: "At dawn", date: { year: 2025, month: 4, day: 3 } },
     };
     const parsed = parseMemoryPackage([

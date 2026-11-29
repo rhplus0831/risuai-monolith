@@ -60,6 +60,7 @@ it("corrects only an event's title, summary and user mark while preserving evide
         staleReason: "changed",
         sources: [{ messageId: "m", index: 2, hash: "recorded" }],
         keptState: "accepted sources",
+        pendingPatch: { targets: [{ pageId: "p", reason: "Gate changed" }] },
         rerecord: true,
         grade: 3,
         pinned: true,
@@ -312,12 +313,13 @@ it("keeps only the seen source state, marks rerecord without replacing evidence,
         expect.objectContaining({ reason: "invalid" }),
     );
     const retracted = applyEventRepair(
-        marked,
+        { ...marked, pendingPatch: { targets: [{ pageId: "p", reason: "Gate changed" }] } },
         { kind: "event", eventId: "e", repair: "retract" },
         changed,
         messageSourceHash,
     )!;
     expect(retracted).toEqual({ ...event, status: "retracted" });
+    expect(retracted).not.toHaveProperty("pendingPatch");
     for (const edit of [keep, rerecord])
         expect(() => applyEventRepair(retracted, edit, changed, messageSourceHash)).toThrow(
             expect.objectContaining({ reason: "invalid" }),

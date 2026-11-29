@@ -704,6 +704,7 @@ it("accepts live memory with shared ids, an empty state, a re-added event and a 
     const { dir, source } = fixture();
     const store = createResourceStore({ file: source, kinds });
     const records = memoryRecords(["same"], "Lone \ud800");
+    records.events[0].pendingPatch = { targets: [{ pageId: "same", reason: "Arrival" }, { pageId: "scene" }] };
     const snapshot = path.join(dir, "legal-memory.sqlite");
     try {
         writeMemory(store, "z", "z", records);

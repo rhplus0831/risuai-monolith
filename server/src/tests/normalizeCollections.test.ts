@@ -551,6 +551,8 @@ describe("translatorPresets", () => {
 const structuredDefaults = {
     stageProfiles: { patch: "", compact: "", chapter: "", review: "" },
     writerTemperature: 0,
+    patchBatchEvents: 1,
+    patchFlushImportant: true,
     createConfidence: 0.75,
     pageCandidates: 8,
     heldAutoPromote: 0,
@@ -585,6 +587,8 @@ const structuredDefaults = {
 const structuredCustom = {
     stageProfiles: { patch: "patch-id", compact: "compact-id", chapter: "chapter-id", review: "review-id" },
     writerTemperature: structuredDefaults.writerTemperature,
+    patchBatchEvents: 10,
+    patchFlushImportant: false,
     createConfidence: structuredDefaults.createConfidence,
     pageCandidates: structuredDefaults.pageCandidates,
     heldAutoPromote: structuredDefaults.heldAutoPromote,
@@ -617,6 +621,31 @@ const structuredCustom = {
 };
 
 describe("Structured Memory settings", () => {
+    it("defaults patch batching to one and preserves other settings when its value is invalid", () => {
+        expect(normalizeStructuredMemorySettings(undefined).patchBatchEvents).toBe(1);
+        for (const patchBatchEvents of [undefined, 0, 11, 1.5, "4"]) {
+            expect(
+                normalizeStructuredMemorySettings({ patchBatchEvents, patchFlushImportant: false, language: "ko" }),
+            ).toMatchObject({ patchBatchEvents: 1, patchFlushImportant: false, language: "ko" });
+        }
+        for (const patchBatchEvents of [1, 4, 10]) {
+            expect(normalizeStructuredMemorySettings({ patchBatchEvents }).patchBatchEvents).toBe(patchBatchEvents);
+        }
+    });
+
+    it("defaults important patch flushing to true and preserves explicit booleans and other settings", () => {
+        expect(normalizeStructuredMemorySettings(undefined).patchFlushImportant).toBe(true);
+        for (const patchFlushImportant of [undefined, "false", false, true]) {
+            expect(
+                normalizeStructuredMemorySettings({ patchFlushImportant, patchBatchEvents: 4, language: "ko" }),
+            ).toMatchObject({
+                patchFlushImportant: patchFlushImportant === false ? false : true,
+                patchBatchEvents: 4,
+                language: "ko",
+            });
+        }
+    });
+
     it.each(["omitUserMessages", "chapterAuto"] as const)(
         "defaults absent or non-boolean %s to false and preserves booleans through presets",
         (key) => {

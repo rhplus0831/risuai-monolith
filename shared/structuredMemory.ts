@@ -211,6 +211,10 @@ export const STRUCTURED_MEMORY_LIMITS = {
     sectionEvidence: 32,
     /** Patches one call may return. */
     patchesPerCall: 32,
+    /** Page targets one event may keep for a pending patch. */
+    pendingPatchTargets: 16,
+    /** Distinct pages pending events may name before a flush. */
+    pendingPatchPages: 16,
     /** Entries in each of a delta's add, replace, and remove lists. */
     deltaLinesPerPatch: 16,
     deltaLineChars: 300,
@@ -788,6 +792,8 @@ export interface MemoryEvent extends Omit<MemoryEventDraft, "knowledge">, Memory
     keptState?: string;
     /** A person's repair or an edit of a cited message asked for a re-record that has not committed yet. */
     rerecord?: boolean;
+    /** Resolved page targets whose updates are waiting for a patch call. */
+    pendingPatch?: { targets: { pageId: string; reason?: string }[] };
     /** The id of the run that first wrote it, or `ADOPTED_WRITER_RUN`, which names none. */
     writerRun: string;
     /** The chat's memory revision that committed it. */
@@ -922,6 +928,8 @@ export interface MemoryReceipt {
     reason?: string;
     runId?: string;
     eventId?: string;
+    /** This recording left its page updates waiting for a later patch call. */
+    patchDeferred?: true;
     pages: {
         pageId: string;
         /** The page's title then, at most `labelChars`; absent on a receipt from before this was kept. */
@@ -1013,6 +1021,10 @@ export interface StructuredMemorySettings {
     /** Each stage's model profile; an empty id follows the chat's memory connection. */
     stageProfiles: { patch: string; compact: string; chapter: string; review: string };
     writerTemperature: number;
+    /** Events with page updates to batch before a patch call; an integer from 1 to 10, default 1. */
+    patchBatchEvents: number;
+    /** Flush page updates for important events or a newly created page; defaults to true. */
+    patchFlushImportant: boolean;
     createConfidence: number;
     pageCandidates: number;
     /** 0 keeps promotion manual. Otherwise this many mentions qualify a held candidate. */
@@ -1088,19 +1100,20 @@ export type StructuredMemoryRecordOf = {
     runs: MemoryRun;
 };
 
-/** A table-of-contents row: the record's listed fields and the size of its stored text in bytes. */
+/** Listed fields and stored bytes; event rows also carry a mark derived from their JSON in SQLite. */
 type StructuredMemoryContentsRow<T, Field extends keyof T> = Pick<T, Field> & { bytes: number };
 
 /**
  * A chat's records without their bodies, each list in storage order. `pages` lists the live pages alone;
  * a page in the trash is listed in `trash`, with no type, since its row carries none.
+ * SQLite reads event JSON for `pendingPatch`: only a value it reads as an object adds the mark.
  */
 export type StructuredMemoryContents = {
     revision: string;
     heldCandidates?: MemoryHeldCandidate[];
     pages: StructuredMemoryContentsRow<MemoryPage, "id" | "type" | "title">[];
     trash: StructuredMemoryContentsRow<MemoryPage, "id" | "title">[];
-    events: StructuredMemoryContentsRow<MemoryEvent, "id" | "title" | "status">[];
+    events: (StructuredMemoryContentsRow<MemoryEvent, "id" | "title" | "status"> & { pendingPatch?: true })[];
     threads: StructuredMemoryContentsRow<MemoryThread, "id" | "title" | "state">[];
     runs: StructuredMemoryContentsRow<MemoryRun, "id" | "result">[];
 };
@@ -1131,14 +1144,17 @@ export type StructuredMemoryRebuild = {
 /**
  * What the health routes read of a chat's live records, with no message read: whether automatic
  * recording is paused (`writerPaused`), whether the newest finished run failed (`writerFailing`), the
- * events stored `stale`, the events not retracted that wait for a re-record, and on the pages out of the
- * trash the sections flagged `unsupported` and the sections past their budget (`memorySectionOverBudget`).
+ * events stored `stale`, the events not retracted that wait for a re-record, the stored `active` events
+ * whose `pendingPatch` SQLite reads as an object, and on the pages out of the trash the sections flagged
+ * `unsupported` and the sections past their budget (`memorySectionOverBudget`).
  */
 export type StructuredMemoryHealthFacts = {
     paused: boolean;
     lastRunFailed: boolean;
     storedStale: number;
     pendingRepairs: number;
+    /** Active events with pending page updates; absent means 0, and a zero count is omitted by the store. */
+    pendingPatches?: number;
     unsupportedSections: number;
     overBudgetSections: number;
 };
@@ -2375,6 +2391,8 @@ export function normalizeStructuredMemorySettings(input: unknown): StructuredMem
             review: profileId("review"),
         },
         writerTemperature: hundredthsIn(source.writerTemperature, 0, limits.writerTemperatureMax),
+        patchBatchEvents: integerIn(source.patchBatchEvents, 1, 1, 10),
+        patchFlushImportant: typeof source.patchFlushImportant === "boolean" ? source.patchFlushImportant : true,
         createConfidence: hundredthsIn(source.createConfidence, limits.createConfidence, 1),
         pageCandidates: integerIn(
             source.pageCandidates,

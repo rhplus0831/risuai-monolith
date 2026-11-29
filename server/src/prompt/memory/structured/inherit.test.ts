@@ -79,6 +79,7 @@ it("leaves rerecord requests in the source chat while copies and branches preser
     const { createdRevision, ...record } = event("marked", [anchor(message("early", "Recorded wording"), 12)]);
     const preserved = {
         ...record,
+        pendingPatch: { targets: [{ pageId: "harbor", reason: "Arrival" }, { pageId: "scene" }] },
         pinned: true,
         suppressed: true,
         userCorrected: true,

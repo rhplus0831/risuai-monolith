@@ -342,9 +342,10 @@ export function removeRetractedEvents(
  * it. A window that re-records an event, in the writer's final commit, the one with an event in it,
  * retires the event it replaces in the same write: the new event carries the old one's `pinned`,
  * `suppressed`, and `userCorrected` when set, and its title and summary when `userCorrected` is set.
- * All other recording fields stay new. The old one is written `retracted`, without its re-record mark or
- * `staleReason`, and the sections that leaves unsupported are flagged. Threads keep their state, with
- * `openedBy` and `closedBy` naming the replacement wherever they named the old event, including threads
+ * All other recording fields stay new, including any `pendingPatch`. The old one is written `retracted`,
+ * without its re-record mark, `staleReason`, or `pendingPatch`, and the sections that leaves unsupported
+ * are flagged. Threads keep their state, with `openedBy` and `closedBy` naming the replacement wherever
+ * they named the old event, including threads
  * already written by `changes`. The replacement also carries the old event's `close` and ended `transitions`
  * for threads it does not move itself, so its later retraction can replay those effects. Display-only
  * `add` entries stay as recorded; opening ownership comes from `openedBy`. An old event that is gone, no
@@ -371,7 +372,7 @@ export function retireRerecorded(
     if (!old?.rerecord || old.status === "retracted") {
         return null;
     }
-    const { rerecord, staleReason, ...retired } = old;
+    const { rerecord, staleReason, pendingPatch, ...retired } = old;
     const marks: MemoryTrustFlags = {
         ...(old.pinned ? { pinned: true } : {}),
         ...(old.suppressed ? { suppressed: true } : {}),

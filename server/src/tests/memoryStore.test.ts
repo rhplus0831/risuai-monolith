@@ -501,6 +501,100 @@ it("derives event citations while staging and installing a backup snapshot", asy
     expect(store.memory.readRecord("c", "k", "events", "saved")!.data).toEqual({ ...saved, createdRevision: 1 });
 });
 
+it("lists pending patch marks from stored event JSON in live, citing and staged contents", () => {
+    const { store } = fileStore();
+    seed(store);
+    const pendingPatch = { targets: [{ pageId: "harbor", reason: "Arrival" }, { pageId: "scene" }] };
+    const events: MemoryEvent[] = [
+        { ...eventCiting("pending", ["m"]), pendingPatch },
+        eventCiting("plain", ["m"]),
+        { ...eventCiting("retracted", ["m"]), status: "retracted", pendingPatch },
+        { ...eventCiting("stale", ["m"]), status: "stale", pendingPatch },
+    ];
+    write(store, contents(store).revision, { events });
+    store.memory.rebuild.begin("c", "k", { epoch: store.epoch(), mode: "rebuild", plan: [["m"]] }, {});
+    const staged = store.memory.rebuild.staged;
+    staged.write("c", "k", { epoch: store.epoch(), baseRevision: staged.readContents("c", "k")!.revision }, { events });
+    const expected = [
+        { id: "pending", pendingPatch: true },
+        { id: "plain" },
+        { id: "retracted", pendingPatch: true },
+        { id: "stale", pendingPatch: true },
+    ];
+    for (const memory of [store.memory, staged]) {
+        for (const options of [undefined, { citing: ["m"] }]) {
+            const rows = memory.readContents("c", "k", options)!.events;
+            expect(rows.map(({ title, status, bytes, ...row }) => row)).toStrictEqual(expected);
+        }
+    }
+    for (const memory of [store.memory, staged]) {
+        expect(memory.readRecord("c", "k", "events", "pending")!.data.pendingPatch).toStrictEqual(pendingPatch);
+    }
+});
+
+it("counts only live active events with pending patches and omits a zero count", () => {
+    const { store } = fileStore();
+    seed(store);
+    const refs = [{ characterId: "c", chatId: "k" }];
+    expect(store.memory.readHealth(refs)[0]).not.toHaveProperty("pendingPatches");
+    const pendingPatch = { targets: [{ pageId: "harbor" }, { pageId: "scene" }] };
+    const events: MemoryEvent[] = [
+        { ...eventCiting("active", ["missing-message"]), pendingPatch },
+        { ...eventCiting("another", ["m"]), pendingPatch },
+        { ...eventCiting("retracted", ["m"]), status: "retracted", pendingPatch },
+        { ...eventCiting("stale", ["m"]), status: "stale", pendingPatch },
+        eventCiting("plain", ["m"]),
+    ];
+    write(store, contents(store).revision, { events });
+    store.memory.rebuild.begin("c", "k", { epoch: store.epoch(), mode: "rebuild", plan: [["m"]] }, {});
+    const staged = store.memory.rebuild.staged;
+    staged.write(
+        "c",
+        "k",
+        { epoch: store.epoch(), baseRevision: staged.readContents("c", "k")!.revision },
+        {
+            events: [{ ...eventCiting("staged-only", ["m"]), pendingPatch }],
+        },
+    );
+    expect(store.memory.readHealth(refs)[0]).toMatchObject({ pendingPatches: 2 });
+    write(store, contents(store).revision, { remove: { events: ["active", "another"] } });
+    expect(store.memory.readHealth(refs)[0]).not.toHaveProperty("pendingPatches");
+});
+
+it("lists events whose stored text SQLite cannot parse without a pending patch mark", () => {
+    const { store, db, file } = fileStore();
+    seed(store);
+    const event = {
+        ...eventCiting("deep", ["m"]),
+        pendingPatch: { targets: [{ pageId: "harbor" }] },
+    };
+    write(store, contents(store).revision, { events: [event] });
+    store.memory.rebuild.begin("c", "k", { epoch: store.epoch(), mode: "rebuild", plan: [["m"]] }, {});
+    const staged = store.memory.rebuild.staged;
+    staged.write(
+        "c",
+        "k",
+        { epoch: store.epoch(), baseRevision: staged.readContents("c", "k")!.revision },
+        { events: [event] },
+    );
+    const legacy: unknown = JSON.parse("[".repeat(1001) + "0" + "]".repeat(1001));
+    const stored = JSON.stringify({ ...event, createdRevision: 1, legacy });
+    const raw = new DatabaseSync(file);
+    try {
+        for (const table of ["memory_events", "memory_staged_events"]) {
+            raw.prepare(`UPDATE ${table} SET data = ?`).run(stored);
+        }
+    } finally {
+        raw.close();
+    }
+    expect(db.prepare("SELECT json_valid(data) AS valid FROM memory_events").get()).toEqual({ valid: 0 });
+    for (const memory of [store.memory, staged]) {
+        const rows = memory.readContents("c", "k")!.events;
+        expect(rows.map(({ id }) => id)).toEqual(["deep"]);
+        expect(rows[0]).not.toHaveProperty("pendingPatch");
+    }
+});
+
 it("moves rebuilt event citations into live memory and clears staged citations on swap", () => {
     const { store, db } = fileStore();
     seed(store);

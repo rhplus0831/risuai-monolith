@@ -670,6 +670,7 @@ const NO_HEALTH: StructuredMemoryHealthFacts = {
     lastRunFailed: false,
     storedStale: 0,
     pendingRepairs: 0,
+    pendingPatches: 0,
     unsupportedSections: 0,
     overBudgetSections: 0,
 };
@@ -679,6 +680,10 @@ function isHealthFacts(value: unknown): value is StructuredMemoryHealthFacts {
         isPlainObject(value) &&
         typeof value.paused === "boolean" &&
         typeof value.lastRunFailed === "boolean" &&
+        (value.pendingPatches === undefined ||
+            (typeof value.pendingPatches === "number" &&
+                Number.isInteger(value.pendingPatches) &&
+                value.pendingPatches >= 0)) &&
         [value.storedStale, value.pendingRepairs, value.unsupportedSections, value.overBudgetSections].every(
             (count) => storedCount(count) !== undefined,
         )
@@ -1017,9 +1022,10 @@ const contentsReads = new Map<
 >();
 
 /**
- * The chat's table of contents, read without any record's body except the newest recorded run's, which
- * gives `recordedLanguage`. Concurrent callers in the same resource epoch share an in-flight answer unless
- * a non-GET answer has settled since it started. The entry is dropped on settlement so later calls read
+ * The chat's table of contents: SQLite reads event JSON for the pending mark, and the newest recorded
+ * run's body gives `recordedLanguage`. SQLite's reading of an object decides the mark. Concurrent callers
+ * in the same resource epoch share an in-flight answer unless a non-GET answer has settled since it
+ * started. The entry is dropped on settlement so later calls read
  * fresh. Callers must treat the shared answer as immutable.
  */
 export function readStructuredMemoryContents(

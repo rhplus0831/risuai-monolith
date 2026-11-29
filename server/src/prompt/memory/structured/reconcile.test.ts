@@ -49,6 +49,34 @@ function messageStore(messages: Message[]) {
     return store;
 }
 
+it("retires pending patches with the old event and keeps only the replacement's own pending patches", () => {
+    const store = messageStore([]);
+    for (const ownPending of [false, true]) {
+        const [old, replacement] = memoryRecords([`old-${ownPending}`, `replacement-${ownPending}`]).events;
+        old.rerecord = true;
+        old.pendingPatch = { targets: [{ pageId: "old-page", reason: "Old update" }] };
+        if (ownPending) replacement.pendingPatch = { targets: [{ pageId: "new-page", reason: "New update" }] };
+        writeMemory(store, "c", "k", { events: [old] });
+        const changes = retireRerecorded(
+            store,
+            { chaId: "c", chatId: "k" },
+            { rerecords: old.id },
+            { events: [replacement] },
+        );
+        expect(changes).not.toBeNull();
+        writeMemory(store, "c", "k", changes!);
+        const retired = store.memory.readRecord("c", "k", "events", old.id)!.data;
+        expect(retired.status).toBe("retracted");
+        expect(retired).not.toHaveProperty("pendingPatch");
+        const recorded = store.memory.readRecord("c", "k", "events", replacement.id)!.data;
+        if (ownPending) {
+            expect(recorded.pendingPatch).toStrictEqual({ targets: [{ pageId: "new-page", reason: "New update" }] });
+        } else {
+            expect(recorded).not.toHaveProperty("pendingPatch");
+        }
+    }
+});
+
 it("commits corrected event text with the new recording's key lines and other recording fields", () => {
     const store = messageStore([]);
     const [old, replacement] = memoryRecords(["old", "replacement"]).events;

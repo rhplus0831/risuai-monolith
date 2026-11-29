@@ -209,6 +209,16 @@ const isEvent = shaped<Omit<MemoryEventWrite, "rerecord">>({
     status: oneOf(MEMORY_EVENT_STATUSES),
     staleReason: optional(oneOf(MEMORY_STALE_REASONS)),
     keptState: optional(isText),
+    pendingPatch: optional(
+        shaped<NonNullable<MemoryEvent["pendingPatch"]>>({
+            targets: listOf(
+                shaped<NonNullable<MemoryEvent["pendingPatch"]>["targets"][number]>({
+                    pageId: isText,
+                    reason: optional(isText),
+                }),
+            ),
+        }),
+    ),
     writerRun: isText,
     grade: optional(isNumber),
     speakerId: optional(isText),

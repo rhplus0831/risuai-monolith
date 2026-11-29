@@ -488,7 +488,8 @@ export function memorySettingsFingerprint(scope: JobScope): string {
  * What Structured Memory's writer adds to `memorySettingsFingerprint`. Highlights mark commit history,
  * `eventsPerGroup` sizes Timeline groups and chapters, `threadReminderTurns` is a display setting,
  * and `chapterAuto` and the chapter and review connections apply after recording.
- * Edits to these settings keep queued runs current because the writer's input stays the same.
+ * `patchBatchEvents` and `patchFlushImportant` control when page updates run, without changing analysis input.
+ * Edits to these settings keep queued runs current; leaving them unset preserves the digest too.
  * Stage profile ids stay out of settings; only named patch and compaction models add projections,
  * preserving unset digests.
  */
@@ -502,6 +503,8 @@ function structuredMemoryFingerprint(scope: JobScope, preset: HypaV3Preset | und
         eventsPerGroup: _eventsPerGroup,
         threadReminderTurns: _threadReminderTurns,
         chapterAuto: _chapterAuto,
+        patchBatchEvents: _patchBatchEvents,
+        patchFlushImportant: _patchFlushImportant,
         stageProfiles,
         ...settings
     } = normalizeStructuredMemorySettings(preset?.settings?.structured);

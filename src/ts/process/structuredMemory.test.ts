@@ -49,6 +49,7 @@ import {
     standingMemoryReport,
     newestAssistantMessageId,
     readStructuredMemoryContents,
+    readStructuredMemoryHealth,
     readStructuredMemoryRecord,
     renderMemoryPage,
     renderMemoryTimeline,
@@ -304,6 +305,33 @@ it("shares pending contents only for the same chat and epoch before a memory wri
     }
 });
 
+it("accepts absent or integer pending patch counts and refuses malformed counts in contents and health answers", async () => {
+    const facts = {
+        paused: false,
+        lastRunFailed: false,
+        storedStale: 0,
+        pendingRepairs: 0,
+        unsupportedSections: 0,
+        overBudgetSections: 0,
+    };
+    for (const pendingPatches of [undefined, 0, 2, -1, 1.5, "2", null]) {
+        const health = { ...facts, ...(pendingPatches === undefined ? {} : { pendingPatches }) };
+        authFetch.mockResolvedValueOnce(
+            Response.json({ revision: "r", pages: [], events: [], threads: [], runs: [], health }),
+        );
+        const contents = await readStructuredMemoryContents(ref);
+        authFetch.mockResolvedValueOnce(Response.json({ health: [health] }));
+        const batch = await readStructuredMemoryHealth([ref]);
+        if (pendingPatches === undefined || pendingPatches === 0 || pendingPatches === 2) {
+            expect(contents).toMatchObject({ outcome: "ok", value: { health } });
+            expect(batch).toStrictEqual({ outcome: "ok", value: { health: [health] } });
+        } else {
+            expect(contents, JSON.stringify(pendingPatches)).toMatchObject({ outcome: "failed" });
+            expect(batch, JSON.stringify(pendingPatches)).toMatchObject({ outcome: "failed" });
+        }
+    }
+});
+
 it("exports every Log round using decreasing inclusive seq cursors", async () => {
     authFetch
         .mockResolvedValueOnce(Response.json({ revision: "r", total: 3, runs: [{ id: "newest" }], next: 73 }))
@@ -498,6 +526,7 @@ it("round trips personal page naming, section bodies and summaries containing de
         body,
     }));
     const events = bodies.map((body, i) => event(String(i), [], body));
+    events[0].pendingPatch = { targets: [{ pageId: "p", reason: "Arrival" }, { pageId: "scene" }] };
     const text = renderMemoryPage(p);
     const parsed = parseMemoryPackage([
         { path: memoryPagePath(p), text },

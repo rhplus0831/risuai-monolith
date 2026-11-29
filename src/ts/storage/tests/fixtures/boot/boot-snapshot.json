@@ -504,6 +504,8 @@
           "language": "",
           "stageProfiles": { "patch": "", "compact": "", "chapter": "", "review": "" },
           "writerTemperature": 0,
+          "patchBatchEvents": 1,
+          "patchFlushImportant": true,
           "createConfidence": 0.75,
           "pageCandidates": 8,
           "heldAutoPromote": 0,
