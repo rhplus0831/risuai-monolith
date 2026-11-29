@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { Message } from "./database.ts";
 import {
+    MEMORY_PATCH_OPS,
     type MemoryEvent,
     type MemoryManifestItem,
     STRUCTURED_MEMORY_LIMITS,
@@ -36,6 +37,10 @@ import {
     type MemoryHeldCandidate,
     type ReadEntry,
 } from "./structuredMemory.ts";
+
+it("lists the patch operations in order", () => {
+    expect(MEMORY_PATCH_OPS).toEqual(["upsert", "delete", "delta"]);
+});
 
 function event(id: string, overrides: Partial<MemoryEvent> = {}): MemoryEvent {
     return {

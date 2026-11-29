@@ -2,6 +2,7 @@ import { truncateCheckpointText as clampText } from "../../../../../shared/chatC
 import {
     CHARACTER_SECTION_SLOTS,
     type CharacterSectionSlot,
+    MEMORY_DELTA_SLOTS,
     MEMORY_PATCH_CONFLICTS,
     MEMORY_PATCH_OPS,
     type MemoryHistoryChangeKind,
@@ -54,6 +55,9 @@ import {
  *   answered or once joined, is refused.
  * - A body loses every "(was: ...)" line before it is read (`withoutWasLines`): code writes that line
  *   from `was`, once, so a model that repeats the old body's line cannot stack one line per change.
+ * - A delta changes lines of an existing, undisputed character list section, then follows the upsert
+ *   path. Matches select distinct original lines; stored "(was: ...)" records are left out whole.
+ *   A malformed delta is left out whole, and its kept texts may total at most `sectionBodyChars`.
  * - The model never sets what code owns: evidence, flags, locks, and history are `changeSection`'s.
  * - A patch may replace a `userCorrected` section: only a lock refuses it. The call shows the mark and its
  *   rules ask for a contradiction, and what such a patch does to the mark is `changeSection`'s.
@@ -238,7 +242,54 @@ export function showTargets(targets: PagePlan["targets"]): ShownPages {
     return { rows, seen, refused };
 }
 
-/** A patch needs a page, a heading with text, and a known `op`; a `body` may be missing, and is then blank. */
+const collapsedLine = (text: string): string => text.replace(/\s+/g, " ").trim();
+const deltaMatchText = (text: string): string => clampText(collapsedLine(text), LIMITS.deltaLineChars);
+
+/** Reads a delta whole or refuses it whole, keeping its total text within a whole body's bound. */
+function readDelta(value: unknown): MemoryPatch["delta"] {
+    if (!isPlainObject(value)) return undefined;
+    const delta: NonNullable<MemoryPatch["delta"]> = {};
+    for (const key of ["add", "replace", "remove"] as const) {
+        const list = value[key];
+        if (list === undefined || list === null) continue;
+        if (!Array.isArray(list) || list.length > LIMITS.deltaLinesPerPatch) return undefined;
+        if (key === "replace") {
+            delta.replace = [];
+            for (const entry of list) {
+                if (!isPlainObject(entry) || typeof entry.match !== "string" || typeof entry.line !== "string") {
+                    return undefined;
+                }
+                const match = deltaMatchText(entry.match);
+                const line = clampText(withoutWasLines(entry.line), LIMITS.deltaLineChars);
+                if (match.trim() === "" || line.trim() === "") return undefined;
+                delta.replace.push({ match, line });
+            }
+        } else {
+            const lines: string[] = [];
+            for (const entry of list) {
+                if (typeof entry !== "string") return undefined;
+                const line =
+                    key === "add" ? clampText(withoutWasLines(entry), LIMITS.deltaLineChars) : deltaMatchText(entry);
+                if (line.trim() === "") {
+                    if (key === "remove") return undefined;
+                    continue;
+                }
+                lines.push(line);
+            }
+            delta[key] = lines;
+        }
+    }
+    const texts = [
+        ...(delta.add ?? []),
+        ...(delta.remove ?? []),
+        ...(delta.replace ?? []).flatMap(({ match, line }) => [match, line]),
+    ];
+    return texts.length > 0 && texts.reduce((sum, text) => sum + text.length, 0) <= LIMITS.sectionBodyChars
+        ? delta
+        : undefined;
+}
+
+/** A patch needs a page, a nonblank heading and a known op; a delta also needs valid line changes. */
 function readPatch(value: unknown): MemoryPatch | undefined {
     if (!isPlainObject(value)) {
         return undefined;
@@ -250,6 +301,8 @@ function readPatch(value: unknown): MemoryPatch | undefined {
     }
     const conflict = MEMORY_PATCH_CONFLICTS.find((entry) => entry === value.conflict);
     const confidence = readConfidence(value.confidence);
+    const delta = op === "delta" ? readDelta(value.delta) : undefined;
+    if (op === "delta" && !delta) return undefined;
     return {
         pageId: clampText(pageId, LIMITS.idChars),
         heading: clampText(heading.trim(), LIMITS.labelChars),
@@ -257,7 +310,10 @@ function readPatch(value: unknown): MemoryPatch | undefined {
         // A run keeps this, so it is bounded, but a body too long must still read as too long
         // (`resolveGroup`), even where the cut would split a surrogate pair and lose a unit. The
         // "(was: ...)" lines go first, so the cut never hides what admission would have accepted whole.
-        ...(typeof body === "string" ? { body: clampText(withoutWasLines(body), LIMITS.sectionBodyChars + 2) } : {}),
+        ...(op !== "delta" && typeof body === "string"
+            ? { body: clampText(withoutWasLines(body), LIMITS.sectionBodyChars + 2) }
+            : {}),
+        ...(delta ? { delta } : {}),
         ...(conflict ? { conflict } : {}),
         ...(typeof was === "string" ? { was: clampText(was, LIMITS.factChars) } : {}),
         ...(confidence !== undefined ? { confidence } : {}),
@@ -268,7 +324,7 @@ function readPatch(value: unknown): MemoryPatch | undefined {
  * A patch call's answer as bounded patches (`answerJson`). An answer that is not JSON, or has no
  * `patches` list, cannot be used, and the error says which; a malformed element is left out and counted,
  * and one past `patchesPerCall` is not read. `upsert` supplies the whole new section body; `delete`
- * removes it. Neither operation is a text diff.
+ * removes it. A `delta` keeps bounded line changes as parsed, or is left out whole as malformed.
  */
 export function parsePatches(text: string): ParsedPatches {
     const json = answerJson(text);
@@ -306,6 +362,77 @@ function withoutWasLines(body: string): string {
         .filter((line) => !/^\s*\(was:/.test(line))
         .join("\n")
         .trim();
+}
+
+/** Current lines, blanks included, without whole "(was: ...)" records that may span several lines. */
+export function currentSectionLines(body: string): string[] {
+    const lines = body.split("\n");
+    const current: string[] = [];
+    for (let index = 0; index < lines.length; index++) {
+        if (!/^\s*\(was:/.test(lines[index])) {
+            current.push(lines[index]);
+            continue;
+        }
+        let depth = 0;
+        let closed = false;
+        let end = index;
+        for (; end < lines.length; end++) {
+            for (const char of lines[end]) {
+                if (char === "(") depth++;
+                if (char === ")" && --depth === 0) {
+                    closed = true;
+                    break;
+                }
+            }
+            if (closed) break;
+        }
+        // An unbalanced record can still be the appended tail; otherwise only its opening line goes.
+        index = closed ? end : body.trimEnd().endsWith(")") ? lines.length : index;
+    }
+    return current;
+}
+
+/** Selects original lines first, then removes, replaces and adds; a refusal leaves the section alone. */
+function applyLineDelta(
+    body: string,
+    delta: NonNullable<MemoryPatch["delta"]>,
+): { body: string } | { refusal: "deltaMismatch" | "deltaEmpty" } {
+    const lines = currentSectionLines(body).join("\n").trim().split("\n");
+    if (!lines.some((line) => line.trim() !== "")) return { refusal: "deltaMismatch" };
+    const compared = lines.map(collapsedLine);
+    const selected = new Map<number, string | null>();
+    const select = (text: string, replacement: string | null): boolean => {
+        let matches = compared.flatMap((line, index) =>
+            clampText(line, LIMITS.deltaLineChars) === text ? [index] : [],
+        );
+        const key = /^- [^:]+:/.exec(text)?.[0];
+        if (matches.length === 0 && key) {
+            matches = compared.flatMap((line, index) => (line.startsWith(key) ? [index] : []));
+        }
+        if (matches.length !== 1 || selected.has(matches[0])) return false;
+        selected.set(matches[0], replacement);
+        return true;
+    };
+    for (const match of delta.remove ?? []) {
+        if (!select(match, null)) return { refusal: "deltaMismatch" };
+    }
+    for (const { match, line } of delta.replace ?? []) {
+        if (!select(match, line)) return { refusal: "deltaMismatch" };
+    }
+    const changed = lines.flatMap((line, index) => {
+        const replacement = selected.get(index);
+        return replacement === null ? [] : (replacement ?? line).split("\n");
+    });
+    const present = new Set(changed.map(collapsedLine));
+    for (const line of (delta.add ?? []).flatMap((text) => text.split("\n"))) {
+        const text = collapsedLine(line);
+        if (!present.has(text)) {
+            changed.push(line);
+            present.add(text);
+        }
+    }
+    const result = changed.join("\n").trim();
+    return result === "" ? { refusal: "deltaEmpty" } : { body: result };
 }
 
 /**
@@ -358,19 +485,35 @@ function resolveGroup(
         if (op === "delete") {
             return { heading, body: null, kind: "delete" };
         }
+        let deltaBody: string | undefined;
+        if (op === "delta") {
+            const deltaSlots: readonly string[] = MEMORY_DELTA_SLOTS;
+            if (
+                page.type !== "character" ||
+                !deltaSlots.includes(heading) ||
+                !section ||
+                section.disputed ||
+                !patch.delta
+            ) {
+                return "deltaMismatch";
+            }
+            const applied = applyLineDelta(section.body, patch.delta);
+            if ("refusal" in applied) return applied.refusal;
+            deltaBody = applied.body;
+        }
         if (!section && page.type === "character" && !slots.includes(heading)) {
             return "notASlot";
         }
         if (!section && sections + 1 > LIMITS.sectionsPerPage) {
             return "tooManySections";
         }
-        const body = withoutWasLines(patch.body ?? "");
+        const body = deltaBody ?? withoutWasLines(patch.body ?? "");
         if (body === "") {
             return "emptyBody";
         }
         // The length as answered: `readPatch` cuts an oversized body to just past the limit, and the
         // trim here must not bring that cut under it.
-        if ((patch.body ?? "").length > LIMITS.sectionBodyChars) {
+        if ((deltaBody ?? patch.body ?? "").length > LIMITS.sectionBodyChars) {
             return "sectionTooLong";
         }
         if (!section) sections++;
@@ -403,13 +546,17 @@ function emptiesPage(page: MemoryPage, edits: readonly SectionEdit[]): boolean {
  * - `notASlot`: adds to a character outside `CHARACTER_SECTION_SLOTS`.
  * - `tooManySections`: additions exceed `sectionsPerPage`, after this group's deletes make room.
  * - `emptyBody`: an upsert is blank, or holds nothing but "(was: ...)" lines.
- * - `sectionTooLong`: the answered body, its "(was: ...)" lines gone, or the joined one exceeds
+ * - `deltaMismatch`: a delta needs an existing, undisputed character list section with current text,
+ *   and each match must select exactly one original line, distinct from every other match.
+ * - `deltaEmpty`: a delta would leave the section with no nonblank line; only a delete removes it.
+ * - `sectionTooLong`: the answered body, its "(was: ...)" lines gone, a delta's result, or the joined body exceeds
  *   `sectionBodyChars`; nothing is cut to fit, and a trim never brings a cut body under the limit.
  *
  * `sectionTooLong` refuses only its patch. Every other refusal cancels its page's whole group; otherwise
  * valid patches read `pageRefused`. If the remaining edits would empty a page that had sections, those
  * edits read `emptiesPage`. Other pages and the event still commit.
- * An upsert of existing text is `change`, or `contradiction` for that conflict. At or above
+ * A delta becomes a whole body and follows the same upsert path. An upsert of existing text is `change`,
+ * or `contradiction` for that conflict. At or above
  * `contradictionConfidence` it replaces; below it, missing confidence counting as zero, it joins
  * `<old>\n[disputed] <new>`, where `<old>` is a disputed body's standing value (`disputedStanding`),
  * sets `disputed` and warns. A replacing upsert appends `(was: ...)` for

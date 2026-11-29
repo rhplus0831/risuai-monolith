@@ -3051,6 +3051,8 @@ export const languageKorean = {
             notASlot: "캐릭터 문서에서 지원하지 않는 섹션입니다",
             tooManySections: "문서에 더 이상 섹션을 추가할 수 없습니다",
             emptyBody: "섹션 본문이 비어 있습니다",
+            deltaMismatch: "줄 단위 변경을 이 섹션에 적용할 수 없습니다",
+            deltaEmpty: "줄 단위 변경을 적용하면 섹션이 비게 되어 제외되었습니다",
             pageRefused: "문서 전체가 거부되어 함께 제외되었습니다",
             emptiesPage: "적용 시 문서가 비게 되어 제외되었습니다",
             sectionTooLong: "새 텍스트가 섹션 길이 한도를 초과합니다",

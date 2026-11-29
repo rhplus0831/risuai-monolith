@@ -3,6 +3,7 @@ import { eligibleHistory } from "../../../../../shared/contextReport.ts";
 import type { Message } from "../../../../../shared/database.ts";
 import type { OpenAIChat } from "../../../../../shared/openai.ts";
 import {
+    MEMORY_DELTA_SLOTS,
     MEMORY_KNOWLEDGE_STANCES,
     MEMORY_PAGE_TYPES,
     MEMORY_PATCH_CONFLICTS,
@@ -24,7 +25,7 @@ import type { MemoryEventWrite } from "../../../data/memoryStore.ts";
 import type { MemoryHost } from "../host.ts";
 import type { CompactionTarget } from "./compact.ts";
 import { type CastRow, PROMPT_TAKEN_BACK, revertEntries, SCENE_SECTIONS } from "./pages.ts";
-import { type PatchRow, sectionTargetChars } from "./patches.ts";
+import { currentSectionLines, type PatchRow, sectionTargetChars } from "./patches.ts";
 import { quoteTags, shownText, type QuoteTags } from "./quoteTags.ts";
 import type { WriterWindow } from "./window.ts";
 
@@ -42,6 +43,7 @@ import type { WriterWindow } from "./window.ts";
  * and defines what the slots hold, so the answer's validation is the same whatever the frame.
  * The preset's `keyLineGuidance` adds one rule to the analysis `rules` slot, including in a custom frame
  * that quotes it. Patch rules follow the listed rows; default-prompts answers keep the full rules.
+ * The delta rule needs an editable character list section with three current lines and no size guidance.
  * Scene field limits start the analysis `scene` slot, so the analysis rules do not depend on the scene.
  * Only the `messages` slot tags quotable segments; the parser resolves answer references to source text.
  * The owner's own instructions (`structuredMemoryInstructionsOverride`) end the `rules` slot of the
@@ -197,7 +199,8 @@ const KEY_LINE_GUIDANCE_RULE =
     "- Choose as key lines the ones that carry a decision, a promise, a revealed fact, or a feeling; leave out greetings and filler.";
 
 const PATCH_FORMAT = `Answer with one JSON object and nothing else:
-{ "patches": [{ "pageId": "page id", "heading": "section heading", "op": "${MEMORY_PATCH_OPS.join(" or ")}", "body": "the section's whole new text, on an upsert", "conflict": "${MEMORY_PATCH_CONFLICTS.join(" or ")}, when it replaces a value", "was": "the value it replaces, without its \\"(was: ...)\\" line", "confidence": 0.9 }] }
+{ "patches": [{ "pageId": "page id", "heading": "section heading", "op": "${MEMORY_PATCH_OPS.join(" or ")}", "body": "the section's whole new text, on an upsert", "delta": { "add": ["new line"], "replace": [{ "match": "existing line or its - <name>: start", "line": "replacement line" }], "remove": ["existing line or its - <name>: start"] }, "conflict": "${MEMORY_PATCH_CONFLICTS.join(" or ")}, when it replaces a value", "was": "the value it replaces, without its \\"(was: ...)\\" line", "confidence": 0.9 }] }
+Use delta only on a delta op, omitting unused lists: at most ${LIMITS.deltaLinesPerPatch} entries per list, ${LIMITS.deltaLineChars} characters per line or match, and ${LIMITS.sectionBodyChars} characters in total. For match and remove, copy an existing line as shown, or its - <name>: start; a start is used only when no line matches exactly and must name one line. Code drops a (was: ...) line itself, so match and remove never name one. A delta never empties a section; delete does.
 At most ${LIMITS.patchesPerCall} patches, each body at most ${LIMITS.sectionBodyChars} characters. With nothing to change, answer { "patches": [] }.`;
 
 type PatchRuleCondition =
@@ -210,6 +213,7 @@ type PatchRuleCondition =
     | "disputed"
     | "userCorrected"
     | "maxChars"
+    | "delta"
     | "takenBack";
 
 /** The full rules and each call's selection share this order and wording. */
@@ -257,6 +261,8 @@ function renderPatchRules(keep: (condition: PatchRuleCondition) => boolean): str
             `- A section marked userCorrected holds a person's words: change it only when the event contradicts them.`,
         keep("maxChars") &&
             `- When you upsert a section with maxChars, keep what is true now, drop repetition and details the story has moved past, and stay within maxChars characters.`,
+        keep("delta") &&
+            `- Prefer a delta when only some lines change in a character's ${MEMORY_DELTA_SLOTS.join(", ")} with at least three current lines; use an upsert for identity, currentState, disputed, maxChars or empty sections, and non-character pages.`,
         keep("takenBack") &&
             `- A person undid what a page lists under takenBack: do not write that text again, and do not delete a section marked deleted there.`,
         `- "conflict" is "change" when the story moved on from the old value, and "contradiction" when both cannot be true and the story does not say why, with "confidence" from 0 to 1 that the new value is right.`,
@@ -268,7 +274,7 @@ function renderPatchRules(keep: (condition: PatchRuleCondition) => boolean): str
 
 const PATCH_RULES = renderPatchRules(() => true);
 
-/** Only listed editable or empty character slots need their slot rules. */
+/** Slot rules need shown editable or empty slots; deltas need three current lines without size guidance. */
 function patchRulesFor(rows: readonly PatchRow[]): string {
     const characters = rows.filter((row) => row.type === "character");
     const sections = rows.flatMap((row) => row.sections);
@@ -294,6 +300,16 @@ function patchRulesFor(rows: readonly PatchRow[]): string {
         disputed: sections.some((section) => "disputed" in section && section.disputed === true),
         userCorrected: sections.some((section) => "userCorrected" in section && section.userCorrected === true),
         maxChars: sections.some((section) => "maxChars" in section && section.maxChars !== undefined),
+        delta: characters.some((row) =>
+            row.sections.some(
+                (section) =>
+                    "body" in section &&
+                    MEMORY_DELTA_SLOTS.some((slot) => slot === section.heading) &&
+                    !section.disputed &&
+                    section.maxChars === undefined &&
+                    currentSectionLines(section.body).filter((line) => line.trim() !== "").length >= 3,
+            ),
+        ),
         takenBack: rows.some((row) => row.takenBack !== undefined),
     };
     return renderPatchRules((condition) => conditions[condition]);

@@ -3168,6 +3168,8 @@ export const languageEnglish = {
             notASlot: "A character page has no such section",
             tooManySections: "The page has no room for another section",
             emptyBody: "A section was given no text",
+            deltaMismatch: "The line changes could not be matched to this section",
+            deltaEmpty: "The line changes would have left the section empty",
             pageRefused: "Left out with the rest of its page",
             emptiesPage: "This would have left the page empty",
             sectionTooLong: "The new text is too long for the section",

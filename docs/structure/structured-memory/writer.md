@@ -213,7 +213,9 @@ against the commit's current page. The editor and health check use the 4,000-cha
 `showTargets` supplies writable pages and any `reason` that fits for `assemblePatchPrompt` alongside the admitted event.
 An empty target list skips the call. `patchRulesFor` keeps the lines of `PATCH_RULES` its rows need. `RULES` and
 `PATCH_RULES` govern the analysis-to-patch hand-off for `identity`, `currentState`, and `condition`; `applyPatches`
-enforces present-only sections via `PRESENT_ONLY_SLOTS`. A refusal of one page is a warning; other pages and the event
+enforces present-only sections via `PRESENT_ONLY_SLOTS`. A `delta` patch names lines of a character's
+`MEMORY_DELTA_SLOTS` section; `applyLineDelta` turns it into the whole new body, which then follows the upsert path, so
+`run.patches` holds the lines and the page holds the body. A refusal of one page is a warning; other pages and the event
 can commit.
 
 ### Compaction
@@ -357,7 +359,8 @@ admits its title and synopsis. The call reads the captured scope's language and 
   analysis is reused. An interrupted retry asks for the analysis again. Decision: Structured Memory D3, archive, and
   Structured Memory Writer Cost D1 (owner, 2026-11-30).
 - A page locked or changed in a way a patch cannot apply is refused whole, so one bad patch delays that page's other
-  changes to a later window. Decision: Structured Memory D3, archive.
+  changes to a later window, a `delta` that does not match its section included. Decision: Structured Memory D3,
+  archive, and Structured Memory Writer Cost D16 (owner, 2026-11-30).
 - A section whose text is retained by an identical upsert, disputed join, or compaction keeps only the newest
   `sectionEvidence`; an older dropped event can still support it while the section reads `unsupported`. Decision:
   Structured Memory slice 4a, archive.

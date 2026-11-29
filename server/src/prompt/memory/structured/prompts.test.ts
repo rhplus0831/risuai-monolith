@@ -386,7 +386,7 @@ function rowsNeedingEveryRule(): PatchRow[] {
     character.type = "character";
     character.sections = characterSlotRules
         .filter(({ heading }) => heading !== "inventory")
-        .map(({ heading }) => ({ ...section, heading, body: "A fact" }));
+        .map(({ heading }) => ({ ...section, heading, body: "A fact\nA second fact\nA third fact" }));
     character.sections[0].disputed = true;
     character.sections[1].userCorrected = true;
     character.history = [
@@ -432,6 +432,7 @@ it("returns every patch rule in default prompts", () => {
         "- A section marked disputed",
         "- A section marked userCorrected",
         "- When you upsert a section with maxChars",
+        "- Prefer a delta when",
         "- A person undid what a page lists under takenBack",
     ];
     const lines = defaultPrompts().patch.rules.split("\n");
@@ -1066,4 +1067,104 @@ it("puts the greeting before anchored messages and preserves the prompt bytes wh
     expect(withGreeting.messages).toBe("[greeting] Cara:\n[s1] Cara greets Uma.\n\n[m:a] Cara:\n[s2] The gate opens.");
     expect(without.messages).toBe("[m:a] Cara:\n[s1] The gate opens.");
     expect(withGreeting).toEqual({ ...without, messages: withGreeting.messages });
+});
+
+it("names delta and its add, replace and remove shape in the patch format", () => {
+    const event = memoryRecords(["event"]).events[0];
+    for (const format of [defaultPrompts().patch.format, patchSlots({ language: "English", rows: [], event }).format]) {
+        expect(format).toMatch(/"op"\s*:\s*"upsert or delete or delta"/);
+        expect(format).toMatch(
+            /"delta"\s*:\s*\{\s*"add"\s*:\s*\["[^"]+"\],\s*"replace"\s*:\s*\[\{\s*"match"\s*:\s*"[^"]+",\s*"line"\s*:\s*"[^"]+"\s*\}\],\s*"remove"\s*:\s*\["[^"]+"\]\s*\}/,
+        );
+    }
+});
+
+it("offers the delta rule for every eligible character slot with at least three current lines", () => {
+    const event = memoryRecords(["event"]).events[0];
+    for (const heading of ["condition", "relationships", "knowledge", "goals", "inventory", "openContinuity"]) {
+        const row: PatchRow = {
+            id: "ada",
+            type: "character",
+            title: "Ada",
+            notShown: [],
+            sections: [
+                {
+                    heading,
+                    body: "- First: one\n\n- Second: two\n(was: - Old: one\n- Older: two)\n- Third: three",
+                    userCorrected: true,
+                },
+            ],
+        };
+        const rules = patchSlots({ language: "English", rows: [locationPatchRow, row], event }).rules;
+        expect(
+            rules.split("\n").filter((line) => line.startsWith("- Prefer a delta when")),
+            heading,
+        ).toHaveLength(1);
+    }
+});
+
+it("omits the delta rule unless one shown section is an editable unbounded undisputed three-line character delta slot", () => {
+    const event = memoryRecords(["event"]).events[0];
+    const body = "- First: one\n- Second: two\n- Third: three";
+    const character: PatchRow = { id: "ada", type: "character", title: "Ada", sections: [], notShown: [] };
+    const cases: { name: string; rows: PatchRow[] }[] = [
+        { name: "no rows", rows: [] },
+        {
+            name: "two lines",
+            rows: [{ ...character, sections: [{ heading: "knowledge", body: "- First: one\n- Second: two" }] }],
+        },
+        {
+            name: "blanks and a single-line was record",
+            rows: [
+                {
+                    ...character,
+                    sections: [{ heading: "knowledge", body: "- First: one\n\n- Second: two\n(was: old)\n  " }],
+                },
+            ],
+        },
+        {
+            name: "a multi-line was record",
+            rows: [
+                {
+                    ...character,
+                    sections: [
+                        { heading: "knowledge", body: "- First: one\n- Second: two\n(was: - Old: one\n- Older: two)" },
+                    ],
+                },
+            ],
+        },
+        ...["identity", "currentState"].map((heading) => ({
+            name: heading,
+            rows: [{ ...character, sections: [{ heading, body }] }],
+        })),
+        { name: "a location", rows: [{ ...locationPatchRow, sections: [{ heading: "knowledge", body }] }] },
+        {
+            name: "a locked section",
+            rows: [{ ...character, sections: [{ heading: "knowledge", locked: true, excerpt: body }] }],
+        },
+        { name: "an omitted section", rows: [{ ...character, notShown: ["knowledge"] }] },
+        { name: "an empty slot", rows: [{ ...character, sections: [{ heading: "knowledge", empty: true }] }] },
+        {
+            name: "a disputed section",
+            rows: [{ ...character, sections: [{ heading: "knowledge", body, disputed: true }] }],
+        },
+        { name: "size guidance", rows: [{ ...character, sections: [{ heading: "knowledge", body, maxChars: 1000 }] }] },
+        {
+            name: "three lines spread across sections",
+            rows: [
+                {
+                    ...character,
+                    sections: [
+                        { heading: "knowledge", body: "- First: one\n- Second: two" },
+                        { heading: "goals", body: "- Third: three" },
+                    ],
+                },
+            ],
+        },
+    ];
+    for (const { name, rows } of cases) {
+        expect
+            .soft(patchSlots({ language: "English", rows, event }).rules, name)
+            .not.toContain("- Prefer a delta when");
+    }
 });

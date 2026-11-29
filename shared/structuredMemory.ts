@@ -92,7 +92,7 @@ export const MEMORY_HISTORY_CHANGE_KINDS = [
 export type MemoryHistoryChangeKind = (typeof MEMORY_HISTORY_CHANGE_KINDS)[number];
 
 /** What a page patch does to its section. */
-export const MEMORY_PATCH_OPS = ["upsert", "delete"] as const;
+export const MEMORY_PATCH_OPS = ["upsert", "delete", "delta"] as const;
 export type MemoryPatchOp = (typeof MEMORY_PATCH_OPS)[number];
 
 /** How a patch's new value stands to the old one: the story moved on, or the two cannot both be true. */
@@ -174,6 +174,16 @@ export const CHARACTER_SECTION_SLOTS = [
 ] as const;
 export type CharacterSectionSlot = (typeof CHARACTER_SECTION_SLOTS)[number];
 
+/** Character sections whose individual lines a delta may change. */
+export const MEMORY_DELTA_SLOTS = [
+    "condition",
+    "relationships",
+    "knowledge",
+    "goals",
+    "inventory",
+    "openContinuity",
+] as const satisfies readonly CharacterSectionSlot[];
+
 /** Bounds for memory records, their display and the writer's prompt. Axes and grades are inclusive integers from 0. */
 export const STRUCTURED_MEMORY_LIMITS = {
     keyLinesPerEvent: 5,
@@ -201,6 +211,9 @@ export const STRUCTURED_MEMORY_LIMITS = {
     sectionEvidence: 32,
     /** Patches one call may return. */
     patchesPerCall: 32,
+    /** Entries in each of a delta's add, replace, and remove lists. */
+    deltaLinesPerPatch: 16,
+    deltaLineChars: 300,
     /** The default rewrite limit of one scene field; longer stored fields keep their length. */
     sceneFieldChars: 600,
     /** Failed runs in a row after which automatic recording pauses until the user resumes it. */
@@ -740,15 +753,17 @@ export interface MemoryAnalysisResult {
     scene?: MemorySceneDraft | null;
 }
 
-/** One change to one section, as the patch call returns it. */
+/** One change to one section, kept as parsed even when a delta resolves to a whole body. */
 export interface MemoryPatch {
     pageId: string;
     heading: string;
     op: MemoryPatchOp;
     /** The section's whole new text, on an upsert. */
     body?: string;
+    /** Line changes on a delta; matches address the section before any change. */
+    delta?: { add?: string[]; replace?: { match: string; line: string }[]; remove?: string[] };
     conflict?: MemoryPatchConflict;
-    /** The value a superseding upsert replaces. */
+    /** The value a superseding upsert or delta replaces. */
     was?: string;
     /** How sure a contradiction is, 0 to 1; absent counts as 0. */
     confidence?: number;

@@ -5158,6 +5158,32 @@ describe("structured memory tasks", () => {
         ]);
     });
 
+    it("stores an answered delta in the writer run and the resulting whole body on the page", async () => {
+        const t = structuredHarness();
+        const page = memoryRecords(["cara"], "Cara").pages[0];
+        page.type = "character";
+        page.sections = [
+            { ...page.sections[0], heading: "relationships", body: "- Mira: sister\n- Oren: friend\n- Ada: captain" },
+        ];
+        const { terminal, patchRequest } = await beginPagePatch(t, [page]);
+        const delta = {
+            pageId: "cara",
+            heading: "relationships",
+            op: "delta",
+            delta: { replace: [{ match: "- Oren:", line: "- Oren: ally" }], add: ["- Lin: guide"] },
+        };
+        patchRequest.answer(JSON.stringify({ patches: [delta] }));
+        await finishRecording(t, terminal);
+        expect(runRecord(t)).toMatchObject({ result: "recorded", patches: [delta] });
+        expect(runRecord(t).patches).toEqual([delta]);
+        expect(pageRecords(t).find(({ id }) => id === "cara")!.sections).toEqual([
+            expect.objectContaining({
+                heading: "relationships",
+                body: "- Mira: sister\n- Oren: ally\n- Ada: captain\n- Lin: guide",
+            }),
+        ]);
+    });
+
     it("compacts each overflowing section in the recording commit and warms only its final body", async () => {
         const t = structuredHarness();
         const page = memoryRecords(["harbor"], "Harbor").pages[0];
