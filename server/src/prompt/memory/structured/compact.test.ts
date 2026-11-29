@@ -110,13 +110,17 @@ it("drops a compaction when the fresh attempt no longer changes or permits its s
     }
 });
 
-it("targets character knowledge over 1000 characters but leaves goals of the same length alone", () => {
+it("targets character sections only above their full slot budgets", () => {
     const page = memoryRecords(["Ada"], "Ada").pages[0];
     page.type = "character";
-    page.sections = ["knowledge", "goals"].map((heading) => ({
+    page.sections = [
+        { heading: "knowledge", length: 1001 },
+        { heading: "relationships", length: 1200 },
+        { heading: "goals", length: 1361 },
+    ].map(({ heading, length }) => ({
         ...page.sections[0],
         heading,
-        body: "x".repeat(1100),
+        body: "x".repeat(length),
     }));
     const result = compactionTargets(
         [page],

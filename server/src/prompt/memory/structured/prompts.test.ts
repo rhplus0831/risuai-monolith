@@ -299,6 +299,23 @@ it.each([
         openings: ["- Non-character pages", "- A section marked userCorrected"],
     },
     {
+        name: "sections with maxChars on a later page",
+        rows: [
+            locationPatchRow,
+            {
+                ...locationPatchRow,
+                id: "market",
+                title: "Market",
+                sections: [
+                    { heading: "gate", body: "Open" },
+                    { heading: "shops", body: "x".repeat(1020), maxChars: 1200 },
+                    { heading: "vendors", body: "y".repeat(1100), maxChars: 1200 },
+                ],
+            },
+        ],
+        openings: ["- Non-character pages", "- When you upsert a section with maxChars"],
+    },
+    {
         name: "taken-back text",
         rows: [{ ...locationPatchRow, takenBack: [{ heading: "gate", text: "Open" }] }],
         openings: ["- Non-character pages", "- A person undid what a page lists under takenBack"],
@@ -411,6 +428,7 @@ it("returns every patch rule in default prompts", () => {
         ...characterSlotRules.flatMap(({ openings }) => openings),
         "- A section marked disputed",
         "- A section marked userCorrected",
+        "- When you upsert a section with maxChars",
         "- A person undid what a page lists under takenBack",
     ];
     const lines = defaultPrompts().patch.rules.split("\n");
@@ -874,15 +892,15 @@ it("compacts knowledge and relationships by their slot rules while keeping other
             },
         }).rules;
     const knowledge = rules("knowledge");
-    expect(knowledge).toContain("at most 1000 characters");
+    expect(knowledge).toContain("at most 850 characters");
     expect(knowledge).toContain("each fact remains on the timeline");
     expect(knowledge).not.toContain("Keep every fact that is still true");
     const relationships = rules("relationships");
-    expect(relationships).toContain("at most 1200 characters");
+    expect(relationships).toContain("at most 1020 characters");
     expect(relationships).toContain("one line per other character");
     expect(relationships).not.toContain("Keep every fact that is still true");
     const goals = rules("goals");
-    expect(goals).toContain("at most 1600 characters");
+    expect(goals).toContain("at most 1360 characters");
     expect(goals).toContain("Keep every fact that is still true");
     expect(goals).not.toContain("one line per other character");
 });

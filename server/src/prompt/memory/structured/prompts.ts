@@ -24,7 +24,7 @@ import type { MemoryEventWrite } from "../../../data/memoryStore.ts";
 import type { MemoryHost } from "../host.ts";
 import type { CompactionTarget } from "./compact.ts";
 import { type CastRow, PROMPT_TAKEN_BACK, revertEntries, SCENE_SECTIONS } from "./pages.ts";
-import type { PatchRow } from "./patches.ts";
+import { type PatchRow, sectionTargetChars } from "./patches.ts";
 import { quoteTags, shownText, type QuoteTags } from "./quoteTags.ts";
 import type { WriterWindow } from "./window.ts";
 
@@ -203,6 +203,7 @@ type PatchRuleCondition =
     | "nonCharacter"
     | "disputed"
     | "userCorrected"
+    | "maxChars"
     | "takenBack";
 
 /** The full rules and each call's selection share this order and wording. */
@@ -248,6 +249,8 @@ function renderPatchRules(keep: (condition: PatchRuleCondition) => boolean): str
             `- A section marked disputed holds two values, the second on a "[disputed]" line, because an earlier event contradicted the first without settling it. When the event shows which is true, upsert the section with that one value and no "[disputed]" line; otherwise leave the section as it is.`,
         keep("userCorrected") &&
             `- A section marked userCorrected holds a person's words: change it only when the event contradicts them.`,
+        keep("maxChars") &&
+            `- When you upsert a section with maxChars, keep what is true now, drop repetition and details the story has moved past, and stay within maxChars characters.`,
         keep("takenBack") &&
             `- A person undid what a page lists under takenBack: do not write that text again, and do not delete a section marked deleted there.`,
         `- "conflict" is "change" when the story moved on from the old value, and "contradiction" when both cannot be true and the story does not say why, with "confidence" from 0 to 1 that the new value is right.`,
@@ -284,6 +287,7 @@ function patchRulesFor(rows: readonly PatchRow[]): string {
         openContinuity: editable.has("openContinuity"),
         disputed: sections.some((section) => "disputed" in section && section.disputed === true),
         userCorrected: sections.some((section) => "userCorrected" in section && section.userCorrected === true),
+        maxChars: sections.some((section) => "maxChars" in section && section.maxChars !== undefined),
         takenBack: rows.some((row) => row.takenBack !== undefined),
     };
     return renderPatchRules((condition) => conditions[condition]);
@@ -292,7 +296,7 @@ function patchRulesFor(rows: readonly PatchRow[]): string {
 const COMPACT_FORMAT = `Answer with one JSON object and nothing else:
 { "body": "the section's whole shorter text" }`;
 
-/** The compaction call's rules for a slot whose budget is `budget`; other headings keep every true fact. */
+/** Compaction aims below the section's budget, with specific rules for knowledge and relationships. */
 function compactRules(heading: string, budget: number): string {
     const rules =
         heading === "knowledge"
@@ -304,7 +308,7 @@ function compactRules(heading: string, budget: number): string {
 - Keep only the current standing, dropping how it changed and why (the timeline keeps that) and every "(was: ...)" line, and add nothing.`
               : `- Keep every fact that is still true and each current value, and add nothing.
 - Drop repetition and superseded "(was: ...)" lines first.`;
-    return `Rules:\n${rules}\n- Keep the dates the section names and ${RELATIVE_DAY_WORDING}\n- Aim for at most ${budget} characters.`;
+    return `Rules:\n${rules}\n- Keep the dates the section names and ${RELATIVE_DAY_WORDING}\n- Aim for at most ${sectionTargetChars(budget)} characters.`;
 }
 
 /**

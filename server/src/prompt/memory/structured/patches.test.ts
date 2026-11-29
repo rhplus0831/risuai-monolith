@@ -158,13 +158,70 @@ it("shows whole sections within the patch budget and marks omitted headings", ()
             id: "full",
             title: "full",
             type: "location",
-            sections: full.sections.slice(0, -1).map(({ heading, body }) => ({ heading, body })),
+            sections: full.sections.slice(0, -1).map(({ heading, body }) => ({ heading, body, maxChars: 1200 })),
             notShown: ["Omitted"],
         },
     ]);
     expect(result.seen.get("full")!.get("Omitted")).toBeNull();
     expect(result.seen.has("excluded")).toBe(false);
     expect(result.refused).toEqual([{ candidate: targets[1].candidate, refusal: "overBudget" }]);
+});
+
+it("shows the full section budget starting at 85 percent", () => {
+    for (const [type, heading, budget] of [
+        ["character", "knowledge", 1000],
+        ["character", "relationships", 1200],
+        ["character", "goals", 1600],
+        ["location", "knowledge", 1200],
+        ["faction", "Members", 1200],
+        ["concept", "Definition", 1200],
+        ["item", "Properties", 800],
+        ["note", "Summary", 1600],
+    ] as const) {
+        const threshold = Math.floor(budget * 0.85);
+        const below = "x".repeat(threshold - 1);
+        const at = "x".repeat(threshold);
+        const { rows } = showTargets(
+            [below, at].map((body, index) => {
+                const target = { ...page(`page-${index}`), type, sections: [section(heading, body)] };
+                return { page: target, candidate: { targetId: target.id, confidence: 1, reason: "Update" } };
+            }),
+        );
+
+        expect(
+            rows.map(({ sections }) => sections.find((entry) => entry.heading === heading)),
+            `${type} ${heading}`,
+        ).toStrictEqual([
+            { heading, body: below },
+            { heading, body: at, maxChars: budget },
+        ]);
+    }
+});
+
+it("shows no maxChars for scene, corrected, disputed, locked, empty, or omitted sections", () => {
+    const scene: MemoryPage = { ...page("scene"), type: "scene", sections: [section("state", "s".repeat(1000))] };
+    const character: MemoryPage = {
+        ...page("ada"),
+        type: "character",
+        sections: [
+            { ...section("knowledge", "k".repeat(LIMITS.sectionBodyChars)), userCorrected: true },
+            { ...section("relationships", "r".repeat(LIMITS.sectionBodyChars)), disputed: true },
+            { ...section("identity", "i".repeat(1600)), locked: true },
+            section("goals", "g".repeat(LIMITS.sectionBodyChars)),
+        ],
+    };
+    const { rows } = showTargets(
+        [scene, character].map((page) => ({ page, candidate: { targetId: page.id, confidence: 1, reason: "Update" } })),
+    );
+
+    expect(rows[0].sections.map(({ heading }) => heading)).toEqual(["state"]);
+    expect(rows[1].sections.map(({ heading }) => heading)).toEqual(
+        expect.arrayContaining(["knowledge", "relationships", "identity", "condition"]),
+    );
+    expect(rows[1].notShown).toEqual(["goals"]);
+    expect(
+        rows.flatMap(({ sections }) => sections.filter((entry) => "maxChars" in entry).map(({ heading }) => heading)),
+    ).toEqual([]);
 });
 
 it("shows each kept target's candidate reason, clamped and charged to the budget after its bodies", () => {
@@ -257,7 +314,7 @@ it("shows editable bodies before compact locked context and still refuses locked
             title: "editable",
             type: "location",
             reason: "Update",
-            sections: editable.sections.map(({ heading, body }) => ({ heading, body })),
+            sections: editable.sections.map(({ heading, body }) => ({ heading, body, maxChars: 1200 })),
             notShown: [],
         },
     ]);

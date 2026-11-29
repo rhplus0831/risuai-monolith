@@ -10,6 +10,7 @@ import {
     type MemoryPatch,
     type MemoryReceipt,
     type MemorySection,
+    memorySectionBudget,
     STRUCTURED_MEMORY_LIMITS as LIMITS,
 } from "../../../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../../../shared/valueKinds.ts";
@@ -56,6 +57,7 @@ import {
  * - The model never sets what code owns: evidence, flags, locks, and history are `changeSection`'s.
  * - A patch may replace a `userCorrected` section: only a lock refuses it. The call shows the mark and its
  *   rules ask for a contradiction, and what such a patch does to the mark is `changeSection`'s.
+ * - `maxChars` guides an upsert of a shown section near or past its budget. Admission uses `sectionBodyChars`.
  * - A page with no editable section and no room for a legal new one is refused `allLocked` before it
  *   spends any prompt budget. If every target is refused, no patch call is needed; the event still commits.
  * - What a person took back of a kept target reaches the call, so a reverted change is not proposed again.
@@ -64,9 +66,9 @@ import {
  *   come true later. Locked headings stay unseen for admission even when their excerpts fit.
  */
 
-/** An editable body, a locked heading with at most a short context excerpt, or an empty character slot. */
+/** An editable body with optional size guidance, a locked heading with a possible excerpt, or an empty character slot. */
 type PatchRowSection =
-    | { heading: string; body: string; userCorrected?: true; disputed?: true }
+    | { heading: string; body: string; userCorrected?: true; disputed?: true; maxChars?: number }
     | { heading: string; locked: true; excerpt?: string }
     | { heading: string; empty: true };
 
@@ -113,13 +115,20 @@ function writablePage(page: MemoryPage): boolean {
     );
 }
 
+/** The threshold for upsert size guidance and the target length for compaction. */
+export function sectionTargetChars(budget: number): number {
+    return Math.floor(budget * 0.85);
+}
+
 /**
  * The patch call's list. Targets with no editable section or legal addition are refused `allLocked`
  * before charging anything. What a person took back of kept targets comes first out of `promptPatchChars`,
  * at most `PROMPT_TAKEN_BACK` rows a page, newest first. Editable bodies then show whole or not at all,
- * across all targets in order; those that do not fit go under `notShown`. A target with editable bodies,
- * none of which fit, is refused `overBudget`, even if it could add a section. Each kept target's
- * candidate `reason`, at most `factChars`, then shows if it fits, so it never costs a page a body.
+ * across all targets in order; those that do not fit go under `notShown`. Shown non-scene bodies at or
+ * above `sectionTargetChars` list their budget as `maxChars` unless disputed or user-corrected.
+ * A target with editable bodies, none of which fit, is refused `overBudget`, even if it could add a
+ * section. Each kept target's candidate `reason`, at most `factChars`, then shows if it fits, so it
+ * never costs a page a body.
  * Locked sections use the remaining room for excerpts of at most `promptSectionSummaryChars`, or just
  * their headings if an excerpt does not fit; their `seen` entries are always null. Rows keep page section
  * order, then empty character slots. A page with no editable sections but room for a legal addition
@@ -181,7 +190,8 @@ export function showTargets(targets: PagePlan["targets"]): ShownPages {
         }
     }
     for (const { page } of writable) {
-        const headings = seen.get(page.id);
+        const { id, type, title } = page;
+        const headings = seen.get(id);
         if (!headings) continue;
         const sections: PatchRowSection[] = [];
         const notShown: string[] = [];
@@ -195,21 +205,24 @@ export function showTargets(targets: PagePlan["targets"]): ShownPages {
                     sections.push({ heading, locked: true });
                 }
             } else if (headings.get(heading) !== null) {
+                const maxChars = memorySectionBudget(type, heading);
                 sections.push({
                     heading,
                     body,
                     ...(userCorrected ? { userCorrected } : {}),
                     ...(disputed ? { disputed } : {}),
+                    ...(type !== "scene" && !userCorrected && !disputed && body.length >= sectionTargetChars(maxChars)
+                        ? { maxChars }
+                        : {}),
                 });
             } else {
                 notShown.push(heading);
             }
         }
-        const slots: readonly string[] = page.type === "character" ? CHARACTER_SECTION_SLOTS : [];
+        const slots: readonly string[] = type === "character" ? CHARACTER_SECTION_SLOTS : [];
         for (const heading of slots.filter((slot) => !headings.has(slot))) {
             sections.push({ heading, empty: true });
         }
-        const { id, type, title } = page;
         const taken = takenBack.get(id) ?? [];
         const reason = reasons.get(id);
         rows.push({
