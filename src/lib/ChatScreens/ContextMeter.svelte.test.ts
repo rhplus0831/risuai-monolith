@@ -1783,7 +1783,7 @@ describe("the background summary task", () => {
         }
     });
 
-    it("stops repeating a report's failed writer once the chat's runs no longer end in a failure", async () => {
+    it("stops repeating a report's failed writer once the chat's runs no longer end in a failure, even with waiting page updates", async () => {
         // The mocked facts are not reactive, so each step stores a report that differs where no line shows it.
         let budget = 500;
         const failed = () => ({
@@ -1802,6 +1802,7 @@ describe("the background summary task", () => {
             lastRunFailed: true,
             storedStale: 0,
             pendingRepairs: 0,
+            pendingPatches: 3,
             unsupportedSections: 0,
             overBudgetSections: 0,
         };

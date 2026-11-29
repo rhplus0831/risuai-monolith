@@ -5,6 +5,7 @@ import { runServerJob } from "src/ts/process/serverCommands";
 import {
     clearStructuredMemory,
     memoryChaptersResultView,
+    memoryFlushResultView,
     memoryTestResultView,
     memoryThreadReviewView,
     type MemoryTestResultView,
@@ -29,7 +30,7 @@ import { memoryReadFailureText } from "./memoryText";
  * src/ts/process/serverCommands.ts's `runServerJob`, which flushes pending settings and owns job
  * errors. Following another action shows the busy toast. The server writes recording receipts and
  * chapters. Chapter presses preview the batch size or remake one chapter, then report the job's
- * result. Rebuild command presses share this transport.
+ * result. Flush presses report settled events and changed pages. Rebuild command presses share this transport.
  */
 
 /** The writer's settings of the target chat's memory preset, including unloaded chats. */
@@ -76,6 +77,23 @@ export async function pressMemoryRecord(owner: AnyClientCharacter, chatRef: Chat
     } else if (terminal !== null && terminal !== "lost" && terminal.type === "done") {
         const result = isPlainObject(terminal.result) ? terminal.result.memoryRecord : undefined;
         alertToast(result === "completed" ? text.finished : result === "queued" ? text.queued : text.requested);
+    }
+}
+
+/** Applies waiting page updates and reports the result; the transport owns refusal and error alerts. */
+export async function pressMemoryFlush(owner: AnyClientCharacter, chatRef: ChatRef): Promise<void> {
+    const text = language.structuredMemory.flush;
+    const { outcome, terminal } = await runServerJob(owner, chatRef, {
+        kind: "command",
+        command: { type: "memoryFlush" },
+        label: "memoryFlush",
+        context: { mode: "manual" },
+    });
+    if (outcome === "followed") {
+        alertToast(language.structuredMemory.receipt.busy);
+    } else if (terminal === "lost" || terminal?.type === "done") {
+        const result = terminal === "lost" ? null : memoryFlushResultView(terminal.result);
+        alertToast(result === null ? text.lost : text.result(result));
     }
 }
 

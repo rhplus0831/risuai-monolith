@@ -279,7 +279,8 @@
         target.structured = structured;
     }
 
-    type AdvancedWriterField = "writerTemperature" | "createConfidence" | "pageCandidates" | "heldAutoPromote";
+    type AdvancedWriterField =
+        "writerTemperature" | "createConfidence" | "pageCandidates" | "heldAutoPromote" | "patchBatchEvents";
 
     function updateAdvancedWriter(preset: HypaV3Settings, field: AdvancedWriterField, input: HTMLInputElement) {
         if (input.value.trim() === "") return;
@@ -952,6 +953,28 @@
                 1,
                 text.advancedWriter.heldAutoPromoteHelp,
             )}
+            {@render advancedWriterInput(
+                preset,
+                structured,
+                "patchBatchEvents",
+                text.advancedWriter.patchBatchEvents,
+                1,
+                10,
+                1,
+                text.advancedWriter.patchBatchEventsHelp,
+            )}
+            <div class="flex flex-col items-start gap-1" data-structured-memory-patch-flush-important>
+                <Check
+                    name={text.advancedWriter.patchFlushImportant}
+                    bind:check={
+                        () => structured.patchFlushImportant,
+                        (value) => setStructured(preset, (next) => (next.patchFlushImportant = value))
+                    }
+                />
+                <p class="text-xs text-textcolor2">
+                    {text.advancedWriter.patchFlushImportantHelp(STRUCTURED_MEMORY_LIMITS.importantEventGrade)}
+                </p>
+            </div>
         </div>
     </details>
     <details class="mb-4 min-w-0 rounded-md border border-darkborderc p-3" data-structured-memory-stage-profiles>

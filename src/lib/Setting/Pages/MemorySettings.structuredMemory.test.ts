@@ -139,9 +139,10 @@ it("edits only consumed settings in the Structured Memory section and shares the
             selectWith("first"),
             control(text.language),
             control(text.cadence),
-            ...["writerTemperature", "createConfidence", "pageCandidates", "heldAutoPromote"].map((field) =>
-                target.querySelector(`#structured-memory-${field}`),
+            ...["writerTemperature", "createConfidence", "pageCandidates", "heldAutoPromote", "patchBatchEvents"].map(
+                (field) => target.querySelector(`#structured-memory-${field}`),
             ),
+            kindBox(text.advancedWriter.patchFlushImportant),
             ...(["patch", "compact", "chapter", "review"] as const).map(stageSelect),
             control(preset().budgetMode === "tokens" ? hypa.memoryBudgetTokensLabel : hypa.memoryTokensRatioLabel),
             control(text.windowTurns),
@@ -496,6 +497,46 @@ it("writes the Timeline group size only in the selected preset", () => {
         { id: "first", settings: { structured: { eventsPerGroup: 10 } } },
         { id: "second", settings: { structured: { eventsPerGroup: 17 } } },
     ]);
+});
+
+it("writes page update batching only in the selected preset and keeps its event count within 1 to 10", () => {
+    settings.ui.memoryAlgorithmType = "structuredMemory";
+    const first = settings.hypaV3Presets.items.find(({ id }) => id === "first")!.settings.structured;
+    first.patchBatchEvents = 4;
+    first.patchFlushImportant = true;
+    const second = settings.hypaV3Presets.items.find(({ id }) => id === "second")!.settings.structured;
+    second.patchBatchEvents = 2;
+    second.patchFlushImportant = false;
+    open();
+    change(selectWith("first"), "second");
+    const input = () => target.querySelector<HTMLInputElement>("#structured-memory-patchBatchEvents")!;
+    const checkbox = () =>
+        target.querySelector<HTMLInputElement>("[data-structured-memory-patch-flush-important] input[type=checkbox]")!;
+    expect(input()).toMatchObject({ type: "number", min: "1", max: "10", value: "2" });
+    expect(checkbox().checked).toBe(false);
+    const assertPresets = (count: number, important: boolean) => {
+        expect(settings.hypaV3Presets.items).toMatchObject([
+            { id: "first", settings: { structured: { patchBatchEvents: 4, patchFlushImportant: true } } },
+            { id: "second", settings: { structured: { patchBatchEvents: count, patchFlushImportant: important } } },
+        ]);
+    };
+    change(input(), "7");
+    assertPresets(7, false);
+    checkbox().click();
+    flushSync();
+    assertPresets(7, true);
+    checkbox().click();
+    flushSync();
+    assertPresets(7, false);
+    for (const typed of ["0", "11"]) {
+        input().value = typed;
+        input().dispatchEvent(new Event("change", { bubbles: true }));
+        flushSync();
+        const bounded = Number(input().value);
+        expect(bounded).toBeGreaterThanOrEqual(1);
+        expect(bounded).toBeLessThanOrEqual(10);
+        assertPresets(bounded, false);
+    }
 });
 
 it("writes the thread reminder turns only in the selected preset, 0 included", () => {

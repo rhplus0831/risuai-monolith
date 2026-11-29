@@ -391,6 +391,8 @@ export type MemoryReceiptView = MemoryReceiptLists & {
     outputTokens?: number;
     /** Fine-tuning was enabled, even if no custom frame ran. */
     customPrompt: boolean;
+    /** This recorded window left its page updates waiting; later flushes do not rewrite the receipt. */
+    patchDeferred: boolean;
     /** A failed run's error, which a receipt keeps only under `customPrompt`. */
     error?: string;
     /** What the line's button does: record through this message, or resume recording. */
@@ -404,6 +406,7 @@ const NO_RECEIPT_ITEMS = {
     refused: [],
     changes: [],
     customPrompt: false,
+    patchDeferred: false,
 } satisfies Partial<MemoryReceiptView>;
 
 /** The object entries of a stored list. */
@@ -514,6 +517,7 @@ export function memoryReceiptView(
         ...present("inputTokens", storedCount(receipt.inputTokens)),
         ...present("outputTokens", storedCount(receipt.outputTokens)),
         customPrompt: receipt.customPrompt === true,
+        patchDeferred: receipt.state === "recorded" && receipt.patchDeferred === true,
         ...present("error", storedText(receipt.error)),
     };
     switch (receipt.state) {
@@ -2969,6 +2973,17 @@ export function memoryChaptersResultView(result: unknown): StructuredMemoryChapt
     }
     return isNonnegativeCount(made) && isNonnegativeCount(failed) && isNonnegativeCount(left)
         ? { kind, made, failed, left }
+        : null;
+}
+
+/** A flush's settled events and changed pages, or null when its terminal no longer holds the result. */
+export function memoryFlushResultView(
+    result: unknown,
+): { events: number; pages: number; refused: number; warnings: number } | null {
+    if (!isPlainObject(result) || result.kind !== "memoryFlush") return null;
+    const { events, pages, refused, warnings } = result;
+    return Array.isArray(events) && Array.isArray(pages) && Array.isArray(refused) && Array.isArray(warnings)
+        ? { events: events.length, pages: pages.length, refused: refused.length, warnings: warnings.length }
         : null;
 }
 

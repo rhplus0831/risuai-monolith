@@ -98,6 +98,8 @@ Pages live in `src/lib/Setting/Pages/`.
 - Its Recording block edits the preset's `stageProfiles`: one connection select per stage, whose first option stores
   `""`. An id that names no connection stays selected under a deleted label. See
   [a writer run](structured-memory/writer.md#a-writer-run) for the calls each stage covers.
+- The block's advanced writer settings edit `patchBatchEvents` and `patchFlushImportant`. See
+  [the patch call](structured-memory/writer.md#the-patch-call) for when page updates wait.
 - `ImageGenerationSettings` (provider controls, `NAIApiKey`, WaveSpeed LoRA rows) and `VoiceSettings` (TTS, Emotion
   Images): runtime behavior is in [media](media-aux.md).
 - `ImageGenerationSettings.svelte` edits the ComfyUI API workflow as text at

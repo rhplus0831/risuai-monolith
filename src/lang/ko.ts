@@ -1377,6 +1377,7 @@ export const languageKorean = {
             button: "데이터 충돌로 로컬 변경 사항이 취소되어 버튼을 실행하지 않았습니다.",
             trigger: "데이터 충돌로 로컬 변경 사항이 취소되어 트리거를 실행하지 않았습니다.",
             memoryRecord: "데이터 충돌로 로컬 변경 사항이 취소되어 기억 기록을 시작하지 않았습니다.",
+            memoryFlush: "데이터 충돌로 로컬 변경 사항이 취소되어 문서 업데이트를 시작하지 않았습니다.",
             memoryTest: "데이터 충돌로 로컬 변경 사항이 취소되어 테스트 실행을 시작하지 않았습니다.",
             memoryChapters: "데이터 충돌로 로컬 변경 사항이 취소되어 줄거리 만들기를 시작하지 않았습니다.",
             memoryThreadReview: "저장 충돌로 로컬 변경 사항이 취소되어 미결 사항 검토를 시작하지 못했습니다.",
@@ -3012,6 +3013,7 @@ export const languageKorean = {
             tokens: (input: number, output: number) => `토큰: 입력 ${input}, 출력 ${output}`,
             customPrompt: "사용자 지정 프롬프트",
             repairPending: "복구 대기 중: '지금 기록'을 누르면 표시된 사건을 다시 기록합니다",
+            patchDeferred: "문서 업데이트를 모아서 적용하도록 대기 상태로 남겨 두었습니다.",
         },
         notAutomaticReasons: {
             pluginModel: "메모리 모델이 플러그인 모델이므로 이 탭이 열려 있어야 합니다",
@@ -3103,6 +3105,21 @@ export const languageKorean = {
                 tooLarge: "이 기록은 서버의 용량 한도를 초과합니다.",
             },
             readFailed: (error: string) => `기억을 불러오지 못했습니다: ${error}`,
+        },
+        flush: {
+            pending: (count: number) => `사건 ${count}개의 문서 업데이트가 대기 중입니다.`,
+            button: "지금 적용",
+            result: (counts: { events: number; pages: number; refused: number; warnings: number }) => {
+                const { events, pages, refused, warnings } = counts;
+                if (events === 0) return "아직 적용할 수 있는 대기 중인 문서 업데이트가 없습니다.";
+                const parts = [
+                    pages === 0 ? "업데이트된 문서 없음" : `문서 ${pages}개 업데이트`,
+                    ...(refused > 0 ? [`${refused}개 거부됨`] : []),
+                    ...(warnings > 0 ? [`경고 ${warnings}개`] : []),
+                ];
+                return `사건 ${events}개 처리 완료: ${parts.join(", ")}`;
+            },
+            lost: "문서 업데이트 결과를 더 이상 확인할 수 없습니다. 기억 패널을 새로고침해 내용을 확인해 주세요.",
         },
         settingsTab: {
             language: "이 채팅의 기록 언어",
@@ -3632,6 +3649,12 @@ export const languageKorean = {
                 heldAutoPromote: "보류된 제안 자동으로 문서화",
                 heldAutoPromoteHelp:
                     "0이면 수동으로만 문서를 만듭니다. 2~10으로 설정하면 검토 중인 제안이 해당 횟수만큼 언급되었을 때 문서를 자동으로 만듭니다.",
+                patchBatchEvents: "문서 업데이트를 모을 사건 수",
+                patchBatchEventsHelp:
+                    "몇 개 사건의 문서 업데이트를 모아 모델 호출 한 번으로 적용할지 정합니다. 1이면 기록할 때마다 문서를 업데이트합니다. 그 수가 찰 때까지 문서에는 최신 사건의 변경 사항이 반영되지 않으며, 기억 패널의 '지금 적용'으로 대기 중인 업데이트를 한 번에 적용할 수 있습니다.",
+                patchFlushImportant: "중요한 사건이나 새 문서가 있으면 대기 중인 업데이트 바로 적용",
+                patchFlushImportantHelp: (grade: number) =>
+                    `켜면 중요한 사건(중요도 ${grade} 이상)이나 새 문서가 있을 때 대기 중인 문서 업데이트를 모두 즉시 적용합니다.`,
             },
             stageProfiles: {
                 title: "단계별 모델 연결",

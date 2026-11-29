@@ -82,7 +82,13 @@ beforeEach(() => {
         memoryTokensRatio: 0.35,
         queryChatCount: 7,
         gapConfirmTokens: 0,
-        structured: { eventsPerGroup: 17, threadReminderTurns: 37, stageProfiles },
+        structured: {
+            eventsPerGroup: 17,
+            threadReminderTurns: 37,
+            stageProfiles,
+            patchBatchEvents: 7,
+            patchFlushImportant: false,
+        },
     });
     const other = createHypaV3Preset("Other");
     // Installed into the records the way the app installs a boot (its fields moved into the
@@ -136,6 +142,10 @@ describe("the HypaV3 preset export", () => {
         page.exportButton().click();
         await settle();
         const [, bytes] = mocks.downloadFile.mock.calls[0] as unknown as [string, Uint8Array];
+        expect(JSON.parse(new TextDecoder().decode(bytes)).data.settings.structured).toMatchObject({
+            patchBatchEvents: 7,
+            patchFlushImportant: false,
+        });
         const before = settings.hypaV3Presets.items.map((preset) => preset.id);
 
         mocks.selectSingleFile.mockResolvedValueOnce({ name: "hypaV3_export_Exported.json", data: bytes });
@@ -153,6 +163,7 @@ describe("the HypaV3 preset export", () => {
         expect(imported.settings.structured.eventsPerGroup).toBe(17);
         expect(imported.settings.structured.threadReminderTurns).toBe(37);
         expect(imported.settings.structured.stageProfiles).toEqual(stageProfiles);
+        expect(imported.settings.structured).toMatchObject({ patchBatchEvents: 7, patchFlushImportant: false });
         expect(JSON.parse(JSON.stringify(imported.settings))).toStrictEqual(
             JSON.parse(JSON.stringify(settings.hypaV3Presets.items[1].settings)),
         );

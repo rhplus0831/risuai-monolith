@@ -30,6 +30,7 @@ import { settings } from "src/ts/storage/settingsViews.svelte";
 import { closePopupEditorSession, hypaV3ModalOpen, loadedStore, popUpEditorStore } from "src/ts/stores.svelte";
 import { chatStatusKey, noteMemoryThreadEdit, resetChatStatusForTests } from "src/ts/process/chatStatus.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
+import { noteGenerationFrame, resetGenerationProgress } from "src/ts/process/generationProgress.svelte";
 import { followedJobs } from "src/ts/process/serverCommands";
 import { noteMemoryTaskFrame, resetMemoryTasks } from "src/ts/process/memoryTasks.svelte";
 import { alertConfirm, alertError, alertToast } from "src/ts/alert";
@@ -58,6 +59,7 @@ import {
     type MemoryThread,
     type StructuredMemoryContentsAnswer,
     type StructuredMemoryCostAnswer,
+    type StructuredMemoryFlushResult,
     type MemoryRun,
 } from "../../../../shared/structuredMemory.ts";
 import StructuredMemoryPanel from "./StructuredMemoryPanel.svelte";
@@ -200,6 +202,7 @@ afterEach(async () => {
     for (const release of releases.splice(0)) release();
     await settle();
     resetMemoryTasks();
+    resetGenerationProgress();
     resetChatStatusForTests();
     followedJobs.set(new Map());
     hypaV3ModalOpen.set(false);
@@ -6482,4 +6485,227 @@ it("shows held candidate count badge and supports dismiss, restore, and promote 
     await settle();
     expect(query('[data-memory-panel="pages"]')).not.toBeNull();
     expect(query("[data-memory-page-detail] h2")?.textContent).toBe("Mossy Shrine");
+});
+
+it("shows the waiting event count from health and hides the line for zero or absent counts", async () => {
+    const contents = serveRebuildContents();
+    const health = contents.health as Exclude<StructuredMemoryContentsAnswer["health"], "unavailable">;
+    // Available health is authoritative even if the event index contains a pending row.
+    contents.events = [{ id: "waiting", title: "", status: "active", pendingPatch: true, bytes: 1 }];
+    await open();
+    expect(query("[data-memory-pending-patches]")).toBeNull();
+    expect(query("[data-memory-pending-patches-action]")).toBeNull();
+    for (const count of [3, 0]) {
+        health.pendingPatches = count;
+        click("[data-memory-panel-refresh]");
+        await settle();
+        const line = query("[data-memory-pending-patches]");
+        if (count === 0) {
+            expect(line).toBeNull();
+            expect(query("[data-memory-pending-patches-action]")).toBeNull();
+        } else {
+            expect(line?.dataset.memoryPendingPatches).toBe("3");
+            expect(line?.textContent).toContain(language.structuredMemory.flush.pending(3));
+            expect(query("[data-memory-pending-patches-action]")?.textContent).toBe(
+                language.structuredMemory.flush.button,
+            );
+        }
+    }
+});
+
+it("counts only active events marked pending when health is unavailable", async () => {
+    const contents = serveRebuildContents();
+    contents.health = "unavailable";
+    contents.events = [
+        { id: "waiting-1", title: "", status: "active", pendingPatch: true, bytes: 1 },
+        { id: "waiting-2", title: "", status: "active", pendingPatch: true, bytes: 1 },
+        { id: "retracted", title: "", status: "retracted", pendingPatch: true, bytes: 1 },
+        { id: "older", title: "", status: "active", bytes: 1 },
+    ];
+    await open();
+    expect(query("[data-memory-pending-patches]")?.dataset.memoryPendingPatches).toBe("2");
+    expect(query("[data-memory-pending-patches]")?.textContent).toContain(language.structuredMemory.flush.pending(2));
+});
+
+it("applies waiting updates once per press, reports every result count, and rereads contents afterwards", async () => {
+    const contents = serveRebuildContents();
+    const health = contents.health as Exclude<StructuredMemoryContentsAnswer["health"], "unavailable">;
+    health.pendingPatches = 3;
+    const pending = deferred<Awaited<ReturnType<typeof io.runServerJob>>>();
+    const result: StructuredMemoryFlushResult = {
+        kind: "memoryFlush",
+        events: ["event-1", "event-2"],
+        pages: [{ pageId: "page-1", created: false, sections: [] }],
+        refused: Array.from({ length: 3 }, (_, index) => ({
+            candidate: {
+                create: { type: "note" as const, title: `Candidate ${index}`, aliases: [] },
+                reason: "New subject",
+                confidence: 0.2,
+            },
+            refusal: "lowConfidence",
+        })),
+        warnings: Array.from({ length: 4 }, () => ({ kind: "unknown" as const })),
+        inputTokens: 100,
+        outputTokens: 20,
+    };
+    releases.push(() => pending.resolve(previewAnswer(result)));
+    io.runServerJob.mockReturnValueOnce(pending.promise);
+    await open();
+    press("[data-memory-pending-patches-action]");
+    await settle();
+    expect(io.runServerJob).toHaveBeenCalledExactlyOnceWith(
+        characterList().find(({ chaId }) => chaId === "c"),
+        ref,
+        {
+            kind: "command",
+            command: { type: "memoryFlush" },
+            label: "memoryFlush",
+            context: { mode: "manual" },
+        },
+    );
+    const button = query("[data-memory-pending-patches-action]")!.closest("button")!;
+    expect(button.disabled).toBe(true);
+    button.click();
+    await settle();
+    expect(io.runServerJob).toHaveBeenCalledTimes(1);
+    expect(alertToast).not.toHaveBeenCalled();
+    health.pendingPatches = 1;
+    pending.resolve(previewAnswer(result));
+    await settle();
+    expect(alertToast).toHaveBeenCalledExactlyOnceWith(
+        language.structuredMemory.flush.result({ events: 2, pages: 1, refused: 3, warnings: 4 }),
+    );
+    expect(query("[data-memory-pending-patches]")?.textContent).toContain(language.structuredMemory.flush.pending(1));
+    expect(query("[data-memory-pending-patches-action]")!.closest("button")!.disabled).toBe(false);
+});
+
+it("disables applying waiting updates while read-only, a memory task is live, or a followed job runs", async () => {
+    const contents = serveRebuildContents();
+    (contents.health as Exclude<StructuredMemoryContentsAnswer["health"], "unavailable">).pendingPatches = 2;
+    await open();
+    const button = () => query("[data-memory-pending-patches-action]")!.closest("button")!;
+    const assertDisabled = async () => {
+        flushSync();
+        expect(button().disabled).toBe(true);
+        button().click();
+        await settle();
+        expect(io.runServerJob).not.toHaveBeenCalled();
+    };
+    const release = beginLocalSend(ref)!;
+    releases.push(release);
+    await assertDisabled();
+    release();
+    await settle();
+    expect(button().disabled).toBe(false);
+    for (const state of ["queued", "running"] as const) {
+        noteMemoryTaskFrame({
+            characterId: "c",
+            chatId: "k",
+            status: { kind: "structuredMemory", taskId: "writer", state, done: 0, total: 1 },
+        });
+        await assertDisabled();
+    }
+    resetMemoryTasks();
+    await settle();
+    expect(button().disabled).toBe(false);
+    followedJobs.set(new Map([["job", chatStatusKey(ref)]]));
+    await assertDisabled();
+    followedJobs.set(new Map());
+    await settle();
+    expect(button().disabled).toBe(false);
+});
+
+it.each(["command", "preview", "previewPrompt"] as const)(
+    "disables applying updates for a feed-only %s job and rereads contents when it ends",
+    async (kind) => {
+        const contents = serveRebuildContents();
+        const health = contents.health as Exclude<StructuredMemoryContentsAnswer["health"], "unavailable">;
+        health.pendingPatches = 2;
+        await open();
+        const frame = {
+            type: "generation",
+            epoch,
+            state: "running",
+            jobId: "foreign",
+            characterId: "c",
+            chatId: "other",
+            clientId: "another-device",
+            kind,
+            startedAt: Date.now(),
+            at: Date.now(),
+        };
+        noteGenerationFrame(frame);
+        await settle();
+        const button = () => query("[data-memory-pending-patches-action]")!.closest("button")!;
+        expect(button().disabled).toBe(false);
+        noteGenerationFrame({ ...frame, chatId: "k" });
+        await settle();
+        expect(query("[data-memory-panel-read-only]")).toBeNull();
+        expect.soft(button().disabled).toBe(true);
+        health.pendingPatches = 1;
+        noteGenerationFrame({ ...frame, chatId: "k", state: "ended" });
+        await settle();
+        expect(button().disabled).toBe(false);
+        expect(query("[data-memory-pending-patches]")?.textContent).toContain(
+            language.structuredMemory.flush.pending(1),
+        );
+    },
+);
+
+it("shows the command's refusal text once without a success or lost-result notice", async () => {
+    const contents = serveRebuildContents();
+    (contents.health as Exclude<StructuredMemoryContentsAnswer["health"], "unavailable">).pendingPatches = 1;
+    // An incomplete chat binding is refused by the real command entrypoint before transport.
+    setChatMeta(ref, { modelPresetId: null, promptPresetId: null, bindedPersona: null });
+    const actual = await vi.importActual<typeof import("src/ts/process/serverCommands")>(
+        "src/ts/process/serverCommands",
+    );
+    io.runServerJob.mockImplementation(actual.runServerJob);
+    await open();
+    press("[data-memory-pending-patches-action]");
+    await settle();
+    expect(alertError).toHaveBeenCalledExactlyOnceWith(
+        [
+            language.chatBinding.refused,
+            `${language.chatBinding.fields.modelPresetId}: ${language.chatBinding.unset}`,
+            `${language.chatBinding.fields.promptPresetId}: ${language.chatBinding.unset}`,
+            `${language.chatBinding.fields.personaId}: ${language.chatBinding.unset}`,
+        ].join("\n"),
+    );
+    expect(alertToast).not.toHaveBeenCalled();
+    expect(query("[data-memory-pending-patches-action]")!.closest("button")!.disabled).toBe(false);
+});
+
+it("distinguishes settled events with no page changes, no settled events, and lost flush results", async () => {
+    const contents = serveRebuildContents();
+    (contents.health as Exclude<StructuredMemoryContentsAnswer["health"], "unavailable">).pendingPatches = 1;
+    await open();
+    const empty: StructuredMemoryFlushResult = {
+        kind: "memoryFlush",
+        events: [],
+        pages: [],
+        refused: [],
+        warnings: [],
+        inputTokens: 0,
+        outputTokens: 0,
+    };
+    const cases: [Awaited<ReturnType<typeof io.runServerJob>>, string][] = [
+        [
+            previewAnswer({ ...empty, events: ["event"] }),
+            language.structuredMemory.flush.result({ events: 1, pages: 0, refused: 0, warnings: 0 }),
+        ],
+        [
+            previewAnswer(empty),
+            language.structuredMemory.flush.result({ events: 0, pages: 0, refused: 0, warnings: 0 }),
+        ],
+        [{ outcome: "started", terminal: "lost" }, language.structuredMemory.flush.lost],
+        [previewAnswer(undefined), language.structuredMemory.flush.lost],
+    ];
+    for (const [answer, text] of cases) {
+        io.runServerJob.mockResolvedValueOnce(answer);
+        vi.mocked(alertToast).mockClear();
+        press("[data-memory-pending-patches-action]");
+        await settle();
+        expect(alertToast).toHaveBeenCalledExactlyOnceWith(text);
+    }
 });

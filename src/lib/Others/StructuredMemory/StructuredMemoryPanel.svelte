@@ -8,6 +8,7 @@
     import { alertConfirm, alertError, alertToast } from "src/ts/alert";
     import { requestMessageJump } from "src/ts/messageSearch.svelte";
     import { chatStatusKey, generatingChatKeys } from "src/ts/process/chatStatus.svelte";
+    import { runningGenerations } from "src/ts/process/generationProgress.svelte";
     import { isLocalSend, localSends } from "src/ts/process/localSends";
     import {
         cancelMemoryTask,
@@ -56,7 +57,12 @@
     import CoverageTab from "./CoverageTab.svelte";
     import HeldTab from "./HeldTab.svelte";
     import LogTab from "./LogTab.svelte";
-    import { pressMemoryRebuild, pressMemoryRebuildResume, pressMemoryRecord } from "./memoryRecordPress";
+    import {
+        pressMemoryFlush,
+        pressMemoryRebuild,
+        pressMemoryRebuildResume,
+        pressMemoryRecord,
+    } from "./memoryRecordPress";
     import { memoryReadFailureText, memoryReasonText } from "./memoryText";
     import PagesTab from "./PagesTab.svelte";
     import PreviewTab from "./PreviewTab.svelte";
@@ -72,8 +78,8 @@
      * arrive before mount through src/ts/process/structuredMemory.svelte.ts's `requestMemoryPanelTarget`.
      *
      * A tab rereads when `refresh` moves: on demand, on an install of the chat (a checkpoint load, another
-     * tab's edit), when read-only falls, and when a rebuild's task ends while its run still holds read-only
-     * up. This catches record-now work inside a generation job too.
+     * tab's edit), when read-only or the chat's job ends, and when a rebuild's task ends while its run
+     * still holds read-only up. This catches record-now work and another tab's page update flush too.
      * Held-message edits need no read. Preview alone runs on its button, since its local send moves refresh.
      * The fence's wait for a held revision notifies nothing, so that wait is checked each second.
      *
@@ -81,6 +87,8 @@
      * before the server's write fence decides. Settings writes chat fields through
      * src/ts/storage/chatStore.svelte.ts's `setChatMeta`, with read-only disabling its controls locally.
      * The writer line uses current contents and settings, since receipts are copies.
+     * The line below counts events with waiting page updates and offers a flush. It is off during a
+     * press, read-only state, a live memory task, or any job the chat's feed lists.
      * Evidence missing shares Pages under a filter. It stays visible at zero only while selected, and
      * Pages and Threads share contents through `onContents` to keep the evidence and unresolved counts current.
      * Adoption, reset, rebuild, and recorded language come from server/src/routes/structuredMemory.ts's
@@ -151,6 +159,7 @@
         chatKey: string | null;
         paused: boolean;
         pendingRepairs: number;
+        pendingPatches: number;
         unsupportedSections: number;
         unresolvedThreads: number;
         heldCount: number;
@@ -165,6 +174,7 @@
     const unsupportedSections = $derived(heldFacts?.unsupportedSections ?? 0);
     const unresolvedThreads = $derived(heldFacts?.unresolvedThreads ?? 0);
     const heldCount = $derived(heldFacts?.heldCount ?? 0);
+    const pendingPatches = $derived(heldFacts?.pendingPatches ?? 0);
     /** The chat's rebuild as the server last said: a run holds the chat whether or not its task is live. */
     const rebuild = $derived(heldFacts?.rebuild ?? null);
 
@@ -185,16 +195,33 @@
     const taskStatus = $derived(chatRef ? memoryTaskStatus(chatRef) : null);
     const taskLine = $derived(memoryTaskStatusLine(taskStatus));
     const taskLive = $derived(taskStatus?.state === "queued" || taskStatus?.state === "running");
+    const jobRunning = $derived.by(() => {
+        const ref = chatRef;
+        return (
+            ref !== null &&
+            (generatingChatKeys().has(chatStatusKey(ref)) ||
+                runningGenerations().some((job) => job.characterId === ref.chaId && job.chatId === ref.chatId))
+        );
+    });
 
     // The chat the last check saw: another chat's tab reads on its own, as it mounts. A run holds read-only
     // up past its task's end, so that end reads the contents too, which is what lets read-only fall.
-    let seen: { chatKey: string | null; installVersion: number; readOnly: boolean; taskLive: boolean } | null = null;
+    let seen: {
+        chatKey: string | null;
+        installVersion: number;
+        readOnly: boolean;
+        taskLive: boolean;
+        jobRunning: boolean;
+    } | null = null;
     $effect(() => {
-        const now = { chatKey, installVersion, readOnly, taskLive };
+        const now = { chatKey, installVersion, readOnly, taskLive, jobRunning };
         const runTaskEnded = seen?.taskLive === true && !now.taskLive && untrack(() => rebuild !== null);
         if (
             seen?.chatKey === now.chatKey &&
-            (seen.installVersion !== now.installVersion || (seen.readOnly && !now.readOnly) || runTaskEnded)
+            (seen.installVersion !== now.installVersion ||
+                (seen.readOnly && !now.readOnly) ||
+                (seen.jobRunning && !now.jobRunning) ||
+                runTaskEnded)
         ) {
             untrack(() => (refresh += 1));
         }
@@ -212,6 +239,11 @@
             chatKey: key,
             paused: value.health === "unavailable" ? writerPaused(value.runs) : value.health.paused,
             pendingRepairs: value.health === "unavailable" ? 0 : value.health.pendingRepairs,
+            pendingPatches:
+                value.health === "unavailable"
+                    ? value.events.filter(({ status, pendingPatch }) => status === "active" && pendingPatch === true)
+                          .length
+                    : (value.health.pendingPatches ?? 0),
             unsupportedSections: value.health === "unavailable" ? 0 : value.health.unsupportedSections,
             unresolvedThreads: value.threads.filter(({ state }) => memoryThreadGroup(state) === "unresolved").length,
             heldCount: value.heldCandidates?.filter(({ dismissed }) => !dismissed).length ?? 0,
@@ -423,7 +455,7 @@
         );
     }
 
-    /** One press that starts or resumes a run, whose job ends at once, so the contents then show the run. */
+    /** One command press, followed by a contents read to show its page changes or rebuild run. */
     async function pressRun(run: (owner: AnyClientCharacter, ref: ChatRef) => Promise<void>) {
         const ref = chatRef;
         const owner = findOwner(ref);
@@ -619,6 +651,23 @@
                             </span>
                         </Button>
                     {/if}
+                </div>
+            {/if}
+
+            {#if chatRef && pendingPatches > 0}
+                <div
+                    class="flex flex-wrap items-center justify-between gap-2 text-sm text-textcolor2"
+                    data-memory-pending-patches={pendingPatches}
+                >
+                    <span role="status" class="min-w-0">{language.structuredMemory.flush.pending(pendingPatches)}</span>
+                    <Button
+                        size="sm"
+                        styled="outlined"
+                        disabled={pressing || readOnly || taskLive || jobRunning}
+                        onclick={() => pressRun(pressMemoryFlush)}
+                    >
+                        <span data-memory-pending-patches-action>{language.structuredMemory.flush.button}</span>
+                    </Button>
                 </div>
             {/if}
 

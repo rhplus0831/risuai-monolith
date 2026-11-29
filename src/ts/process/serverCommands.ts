@@ -1039,13 +1039,15 @@ export type ServerCommandOutcome = "started" | "replayed" | "followed" | "refuse
 
 /**
  * What a server job runs as, for its refusal alerts: a send (every send kind), a Lua button, a manual
- * trigger, a recording, a writer test run, a chapter synopsis command, a thread review, or a chat's memory rebuild.
+ * trigger, a recording, a page update flush, a writer test run, a chapter synopsis command, a thread review,
+ * or a chat's memory rebuild.
  */
 export type ServerJobLabel =
     | "send"
     | "button"
     | "trigger"
     | "memoryRecord"
+    | "memoryFlush"
     | "memoryTest"
     | "memoryChapters"
     | "memoryThreadReview"

@@ -192,6 +192,9 @@
                 </button>
             {/if}
         </div>
+        {#if view.patchDeferred}
+            <span class="max-w-full break-words" data-memory-receipt-deferred>{text.patchDeferred}</span>
+        {/if}
         {#if expanded && hasDetails}
             <div class="mt-1 flex w-full flex-col gap-1 rounded-md border border-darkborderc p-2 text-xs break-words">
                 {#if view.error !== undefined}

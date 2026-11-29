@@ -351,6 +351,32 @@ it("shows the stored custom prompt label and failure as text on the receipt", ()
     expect(target.textContent).not.toContain(error);
 });
 
+it("shows deferred page updates on the collapsed receipt and leaves other receipts unchanged", () => {
+    render();
+    const text = language.structuredMemory.receipt;
+    const recorded = text.recorded({ events: 1, pages: 0, refused: 0, unverified: 0 });
+    for (const patchDeferred of [undefined, true, undefined] as const) {
+        patch(
+            receipt({
+                eventId: "event",
+                model: "writer-model",
+                ...(patchDeferred === undefined ? {} : { patchDeferred }),
+            }),
+        );
+        const line = target.querySelector("[data-memory-receipt]")!;
+        expect(line.querySelector("button[aria-expanded]")?.getAttribute("aria-expanded")).toBe("false");
+        expect(line.textContent).not.toContain("writer-model");
+        const deferred = line.querySelector("[data-memory-receipt-deferred]");
+        if (patchDeferred) {
+            expect(deferred?.textContent).toBe(text.patchDeferred);
+            expect(line.textContent?.replace(/\s+/g, " ").trim()).toBe(`${recorded} ${text.patchDeferred}`);
+        } else {
+            expect(deferred).toBeNull();
+            expect(line.textContent?.trim()).toBe(recorded);
+        }
+    }
+});
+
 it("reports finished, queued, or requested recording from the command result on a receipt press", async () => {
     vi.mocked(authFetch).mockImplementation(async () =>
         Response.json({ calls: 1, messages: 2, estimatedTokens: 1700 }),

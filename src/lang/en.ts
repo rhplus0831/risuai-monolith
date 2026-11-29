@@ -2034,6 +2034,7 @@ export const languageEnglish = {
             button: "A conflict discarded local changes; the button did not run",
             trigger: "A conflict discarded local changes; the trigger did not run",
             memoryRecord: "A conflict discarded local changes; the recording did not start",
+            memoryFlush: "A conflict discarded local changes; the page updates did not start",
             memoryTest: "A conflict discarded local changes; the test run did not start",
             memoryChapters: "A conflict discarded local changes; the synopses did not start",
             memoryThreadReview: "A save conflict discarded local changes before the thread review could start.",
@@ -3129,6 +3130,7 @@ export const languageEnglish = {
             tokens: (input: number, output: number) => `Tokens: ${input} in, ${output} out`,
             customPrompt: "Custom prompt",
             repairPending: "A repair is waiting: record now re-records the marked events",
+            patchDeferred: "Page updates were left waiting for a batch",
         },
         notAutomaticReasons: {
             pluginModel: "the memory model is a plugin model, which needs this tab",
@@ -3220,6 +3222,22 @@ export const languageEnglish = {
                 tooLarge: "These records are over the server's size limit.",
             },
             readFailed: (error: string) => `The memory could not be read: ${error}`,
+        },
+        flush: {
+            pending: (count: number) =>
+                count === 1 ? "Page updates for 1 event are waiting" : `Page updates for ${count} events are waiting`,
+            button: "Apply now",
+            result: (counts: { events: number; pages: number; refused: number; warnings: number }) => {
+                const { events, pages, refused, warnings } = counts;
+                if (events === 0) return "No waiting page update could be applied yet.";
+                const parts = [
+                    pages === 0 ? "no pages updated" : pages === 1 ? "1 page updated" : `${pages} pages updated`,
+                    ...(refused > 0 ? [`${refused} refused`] : []),
+                    ...(warnings > 0 ? [warnings === 1 ? "1 warning" : `${warnings} warnings`] : []),
+                ];
+                return `Settled ${events === 1 ? "1 event" : `${events} events`}: ${parts.join(", ")}`;
+            },
+            lost: "The page update result is no longer available. Refresh the memory panel to see its contents.",
         },
         settingsTab: {
             language: "Recording language in this chat",
@@ -3750,6 +3768,12 @@ export const languageEnglish = {
                 heldAutoPromote: "Auto-promote held candidates",
                 heldAutoPromoteHelp:
                     "Use 0 for manual review only. A value of 2–10 creates a page automatically on that mention of an active held candidate.",
+                patchBatchEvents: "Events per page update batch",
+                patchBatchEventsHelp:
+                    "How many events' page updates wait before one model call applies them. At 1, pages update with every recording. Until the batch is ready, pages lag behind the events; Apply now in the memory panel applies waiting updates at once.",
+                patchFlushImportant: "Apply waiting updates for important events or new pages",
+                patchFlushImportantHelp: (grade: number) =>
+                    `When on, an important event (grade ${grade} or above) or a new page applies all waiting page updates at once.`,
             },
             stageProfiles: {
                 title: "Model connections by stage",

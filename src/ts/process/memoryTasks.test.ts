@@ -1,4 +1,4 @@
-import { tick } from "svelte";
+import { flushSync, tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MEMORY_TASKS_PATH, type MemoryTaskEntry } from "../../../shared/events.ts";
 import type { MemoryTaskStatus } from "../../../shared/jobs.ts";
@@ -830,6 +830,43 @@ describe("memory fences on digest-matched reconnects", () => {
 });
 
 describe("structured memory status frames", () => {
+    it("keeps the health badge clear when waiting page updates are the only health count", async () => {
+        const { fake, chat } = await boot();
+        const { settings } = await import("../storage/settingsViews.svelte");
+        const { characterList } = await import("../storage/characterStore.svelte");
+        const status = await import("./chatStatus.svelte");
+        settings.ui.memoryAlgorithmType = "structuredMemory";
+        characterList().find(({ chaId }) => chaId === "c")!.supaMemory = true;
+        chat.setChatMeta(refK, { pinned: true });
+        const health = {
+            paused: false,
+            lastRunFailed: false,
+            storedStale: 0,
+            pendingRepairs: 0,
+            pendingPatches: 3,
+            unsupportedSections: 0,
+            overBudgetSections: 0,
+        };
+        const fetch = fake.fetch.bind(fake);
+        vi.spyOn(fake, "fetch").mockImplementation((path, init) =>
+            path === "/api/memory/structured/health"
+                ? Promise.resolve(Response.json({ health: [health] }))
+                : fetch(path, init),
+        );
+        const stop = status.watchChatVisibility();
+        try {
+            for (let i = 0; i < 50; i++) {
+                await Promise.resolve();
+                flushSync();
+            }
+            expect(status.memoryHealthFacts(refK)).toEqual(health);
+            expect(status.memoryHealthStates().has(keyK)).toBe(false);
+        } finally {
+            stop();
+            status.resetChatStatusForTests();
+        }
+    });
+
     it("counts a queued or running writer task with its done/total and removes it when finished", async () => {
         const { tasks } = await boot();
         tasks.noteMemoryTaskFrame(entry({ ...live("writer", "queued"), kind: "structuredMemory" }));
