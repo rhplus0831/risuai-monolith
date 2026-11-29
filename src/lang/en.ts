@@ -3294,6 +3294,11 @@ export const languageEnglish = {
                 count === 1 ? `Message #${first}` : `Messages #${first} to #${last} (${count})`,
             noMessages: "No messages",
             noModel: "No model",
+            stageModels: {
+                analysis: "Analysis",
+                patch: "Page update",
+                compact: "Compaction",
+            },
             seconds: (milliseconds: number) => `${(milliseconds / 1000).toFixed(1)} s`,
             noExtraction: "This run left no extraction.",
             answer: "The model's answer, which could not be read",
@@ -3745,6 +3750,18 @@ export const languageEnglish = {
                 heldAutoPromote: "Auto-promote held candidates",
                 heldAutoPromoteHelp:
                     "Use 0 for manual review only. A value of 2–10 creates a page automatically on that mention of an active held candidate.",
+            },
+            stageProfiles: {
+                title: "Model connections by stage",
+                help: "Analysis always uses the chat's memory connection. Stages left unset use it too. Requests for a deleted connection are refused until you choose another connection.",
+                defaultConnection: "Use the chat's memory connection",
+                deletedConnection: (id: string) => `Deleted connection (${id})`,
+                stages: {
+                    patch: "Page update connection",
+                    compact: "Compaction connection",
+                    chapter: "Chapter synopsis connection",
+                    review: "Thread review connection",
+                },
             },
             cadence: "When to record",
             cadences: {

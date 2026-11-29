@@ -42,6 +42,7 @@
     const refusalKinds = language.structuredMemory.refusalKinds;
     const unverifiedReasons = language.structuredMemory.unverifiedReasons;
     const panelText = language.structuredMemory.panel;
+    const modelStages = ["analysis", "patch", "compact"] as const;
 
     let runs = $state.raw<StructuredMemoryLogRun[]>([]);
     let total = $state(0);
@@ -259,6 +260,18 @@
                                     <span data-memory-run-custom-prompt>{receiptText.customPrompt}</span>
                                 {/if}
                             </span>
+                            {#if view.stageModels}
+                                <span class="flex flex-wrap gap-x-2 text-textcolor2">
+                                    {#each modelStages as stage (stage)}
+                                        {@const model = view.stageModels[stage]}
+                                        {#if model !== undefined}
+                                            <span class="wrap-anywhere" data-memory-run-stage-model={stage}
+                                                >{text.stageModels[stage]}: {model}</span
+                                            >
+                                        {/if}
+                                    {/each}
+                                </span>
+                            {/if}
                             {#if view.reason !== undefined}
                                 <span class="text-textcolor2">{memoryReasonText(view.reason)}</span>
                             {/if}

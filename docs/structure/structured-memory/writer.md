@@ -132,10 +132,10 @@ custom prompts, dry runs and warming. A historical write [leaves current state a
 `openRun` seeds the run's model from `resolveScopeMemoryModel`; each answer can supply the reported model. An analysis
 request uses the connection captured by `loadJobScope`. A patch, compaction, chapter or thread-review request uses the
 preset's `stageProfiles` id for it, and that connection when the id is empty. While the preset names a patch or
-compaction connection, `run.stageModels` keeps the model each stage reported. A deleted named connection refuses without
-fallback: a patch fails the run, a compaction warns, a chapter step counts a failure and a review ends with the error.
-Detached callers apply `writerHostDeps`; `recordInJob` and `recordGapInJob` apply `writerRequestDb` to the job request.
-See that function for the writer's temperature and JSON schema policy.
+compaction connection, `run.stageModels` keeps the model each stage reported, which the Log's row lists. A deleted named
+connection refuses without fallback: a patch fails the run, a compaction warns, a chapter step counts a failure and a
+review ends with the error. Detached callers apply `writerHostDeps`; `recordInJob` and `recordGapInJob` apply
+`writerRequestDb` to the job request. See that function for the writer's temperature and JSON schema policy.
 
 Each window saves a `pending` run with its exact analysis input before the model call. A retry that replays a `failed`
 run holding its parsed `analysis` takes that analysis as stored and makes no analysis call; every other replay sends the

@@ -65,6 +65,8 @@
      */
 
     const currentCharacter = $derived(selectedCharacter());
+    const profiles = $derived(settings.modelProfiles ?? []);
+    const connectionStages = ["patch", "compact", "chapter", "review"] as const;
 
     // Summarization (HypaV2's and SupaMemory's OpenAI 3.5 Instruct, `supaMemory.ts`/`hypav2.ts`) and
     // the OpenAI embedding models share `supaMemoryKey`, so it has one input, below the embedding
@@ -950,6 +952,39 @@
                 1,
                 text.advancedWriter.heldAutoPromoteHelp,
             )}
+        </div>
+    </details>
+    <details class="mb-4 min-w-0 rounded-md border border-darkborderc p-3" data-structured-memory-stage-profiles>
+        <summary class="cursor-pointer font-semibold text-textcolor">{text.stageProfiles.title}</summary>
+        <div class="mt-3 grid gap-4">
+            <p class="text-xs text-textcolor2">{text.stageProfiles.help}</p>
+            {#each connectionStages as stage (stage)}
+                {@const id = `structured-memory-stage-${stage}`}
+                {@const profileId = structured.stageProfiles[stage]}
+                <div class="flex min-w-0 flex-col gap-1">
+                    <label for={id} class="text-textcolor">{text.stageProfiles.stages[stage]}</label>
+                    <SelectInput
+                        {id}
+                        size="sm"
+                        className="w-full min-w-0 max-w-full"
+                        value={profileId === "" ? "" : `profile:${profileId}`}
+                        onchange={({ currentTarget }) =>
+                            setStructured(preset, (next) => {
+                                next.stageProfiles[stage] = currentTarget.value.slice("profile:".length);
+                            })}
+                    >
+                        <OptionInput value="">{text.stageProfiles.defaultConnection}</OptionInput>
+                        {#if profileId !== "" && !profiles.some((profile) => profile.id === profileId)}
+                            <OptionInput value={`profile:${profileId}`}
+                                >{text.stageProfiles.deletedConnection(profileId)}</OptionInput
+                            >
+                        {/if}
+                        {#each profiles as profile (profile.id)}
+                            <OptionInput value={`profile:${profile.id}`}>{profile.name}</OptionInput>
+                        {/each}
+                    </SelectInput>
+                </div>
+            {/each}
         </div>
     </details>
     {@render sectionTitle("budget", text.sections.budget)}

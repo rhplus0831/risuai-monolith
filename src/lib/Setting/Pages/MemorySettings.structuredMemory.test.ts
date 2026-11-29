@@ -2,6 +2,7 @@
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createHypaV3Preset } from "../../../../shared/hypaV3Presets.ts";
+import { normalizeModelProfile } from "../../../../shared/presets.ts";
 import { language } from "src/lang";
 import { chatEntry, findChat, selectChat, setChatMeta } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
@@ -36,6 +37,11 @@ function selectWith(value: string) {
         [...entry.options].some((option) => option.value === value),
     );
     expect(select, `Selector offering ${value}`).toBeDefined();
+    return select!;
+}
+function stageSelect(stage: keyof typeof text.stageProfiles.stages) {
+    const select = target.querySelector<HTMLSelectElement>(`#structured-memory-stage-${stage}`);
+    expect(select, `Connection selector for ${stage}`).not.toBeNull();
     return select!;
 }
 const change = (control: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, value: string) => {
@@ -136,6 +142,7 @@ it("edits only consumed settings in the Structured Memory section and shares the
             ...["writerTemperature", "createConfidence", "pageCandidates", "heldAutoPromote"].map((field) =>
                 target.querySelector(`#structured-memory-${field}`),
             ),
+            ...(["patch", "compact", "chapter", "review"] as const).map(stageSelect),
             control(preset().budgetMode === "tokens" ? hypa.memoryBudgetTokensLabel : hypa.memoryTokensRatioLabel),
             control(text.windowTurns),
             control(text.flowEvents),
@@ -506,6 +513,66 @@ it("writes the thread reminder turns only in the selected preset, 0 included", (
             { id: "second", settings: { structured: { threadReminderTurns: turns } } },
         ]);
     }
+});
+
+it("stores each stage connection only on the selected preset and clears it with the first option", () => {
+    settings.ui.memoryAlgorithmType = "structuredMemory";
+    const connections = [
+        ["patch", "page-writer", "Page writer"],
+        ["compact", "compactor", "Compactor"],
+        ["chapter", "synopsis-writer", "Synopsis writer"],
+        ["review", "reviewer", "Reviewer"],
+    ] as const;
+    settings.modelProfiles.push(
+        ...connections.map(([, id, name]) => normalizeModelProfile({ id, name, modelId: "gpt4o" })),
+    );
+    const profileOptions = new Map(settings.modelProfiles.map(({ id, name }) => [`profile:${id}`, name]));
+    open();
+    change(selectWith("first"), "second");
+
+    const read = (id: string) =>
+        settings.hypaV3Presets.items.find((preset) => preset.id === id)!.settings.structured.stageProfiles;
+    const defaults = { patch: "", compact: "", chapter: "", review: "" };
+    const expected = { ...defaults };
+    for (const [stage, id] of connections) {
+        const select = stageSelect(stage);
+        const [first, ...options] = select.options;
+        expect(first).toMatchObject({ value: "", text: text.stageProfiles.defaultConnection });
+        expect(new Map(options.map(({ value, text }) => [value, text]))).toEqual(profileOptions);
+
+        change(select, `profile:${id}`);
+        expected[stage] = id;
+        expect(read("second")).toEqual(expected);
+        expect(read("first")).toEqual(defaults);
+    }
+
+    const compact = stageSelect("compact");
+    change(compact, compact.options[0].value);
+    expect(read("second")).toEqual({ ...expected, compact: "" });
+    expect(read("first")).toEqual(defaults);
+});
+
+it("keeps a deleted stage connection selected when another stage changes", () => {
+    settings.ui.memoryAlgorithmType = "structuredMemory";
+    settings.modelProfiles.push(normalizeModelProfile({ id: "compactor", name: "Compactor", modelId: "gpt4o" }));
+    const structured = () => settings.hypaV3Presets.items.find(({ id }) => id === "first")!.settings.structured;
+    structured().stageProfiles.patch = "retired-writer";
+    open();
+
+    const expectDeletedSelection = () => {
+        const patch = stageSelect("patch");
+        expect(patch.value).toBe("profile:retired-writer");
+        expect(patch.options[patch.selectedIndex]?.text).toBe(text.stageProfiles.deletedConnection("retired-writer"));
+    };
+    expectDeletedSelection();
+    change(stageSelect("compact"), "profile:compactor");
+    expect(structured().stageProfiles).toEqual({
+        patch: "retired-writer",
+        compact: "compactor",
+        chapter: "",
+        review: "",
+    });
+    expectDeletedSelection();
 });
 
 it("shows each lane's target against the maximum a send applies, following the shares, the split and a reduced budget", () => {

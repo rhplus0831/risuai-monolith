@@ -3173,6 +3173,11 @@ export const languageKorean = {
                 count === 1 ? `메시지 #${first}` : `메시지 #${first} ~ #${last} (${count})`,
             noMessages: "메시지 없음",
             noModel: "모델 없음",
+            stageModels: {
+                analysis: "분석",
+                patch: "문서 업데이트",
+                compact: "압축",
+            },
             seconds: (milliseconds: number) => `${(milliseconds / 1000).toFixed(1)}초`,
             noExtraction: "추출된 내역이 없습니다.",
             answer: "파싱할 수 없었던 모델 응답 원문",
@@ -3627,6 +3632,18 @@ export const languageKorean = {
                 heldAutoPromote: "보류된 제안 자동으로 문서화",
                 heldAutoPromoteHelp:
                     "0이면 수동으로만 문서를 만듭니다. 2~10으로 설정하면 검토 중인 제안이 해당 횟수만큼 언급되었을 때 문서를 자동으로 만듭니다.",
+            },
+            stageProfiles: {
+                title: "단계별 모델 연결",
+                help: "분석은 항상 채팅의 메모리 연결을 사용합니다. 별도 연결을 지정하지 않은 단계도 이 연결을 사용합니다. 삭제된 연결을 지정한 단계의 요청은 다른 연결을 선택할 때까지 거부됩니다.",
+                defaultConnection: "채팅의 메모리 연결 사용",
+                deletedConnection: (id: string) => `삭제된 연결 (${id})`,
+                stages: {
+                    patch: "문서 업데이트 연결",
+                    compact: "압축 연결",
+                    chapter: "장 줄거리 생성 연결",
+                    review: "미결 사항 검토 연결",
+                },
             },
             cadence: "자동 기록 주기",
             cadences: {

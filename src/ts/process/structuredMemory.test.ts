@@ -1096,6 +1096,16 @@ it("reads malformed stored runs without throwing or inventing an extraction", ()
     expect(memoryRunView({ answer: '{"patches": [' }).answer).toBe('{"patches": [');
 });
 
+it("keeps only non-empty string stage models from a stored run", () => {
+    const view = memoryRunView({ stageModels: { analysis: "analysis-model", patch: 17, compact: "" } });
+    expect(view.stageModels).toStrictEqual({
+        analysis: "analysis-model",
+    });
+    for (const stageModels of [null, "broken", { analysis: "", patch: 17 }]) {
+        expect(memoryRunView({ stageModels })).not.toHaveProperty("stageModels");
+    }
+});
+
 it("extracts the final messages a preview's memory block names, in its order, skipping indexes it cannot read", () => {
     const messages = [
         { role: "system", content: "Unrelated legacy block", memo: "supaMemory" },

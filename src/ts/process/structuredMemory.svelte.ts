@@ -2807,6 +2807,7 @@ export type MemoryRunView = {
     /** The positions the run's window held, first to last, and how many messages it held. */
     range: { first: number; last: number; count: number } | null;
     model?: string;
+    stageModels?: StructuredMemoryLogRun["stageModels"];
     inputTokens?: number;
     outputTokens?: number;
     durationMs?: number;
@@ -2909,6 +2910,12 @@ export function memoryRunView(run: unknown): MemoryRunView {
     const stored = isPlainObject(run) ? run : {};
     const receipt = isPlainObject(stored.receipt) ? stored.receipt : {};
     const analysis = isPlainObject(stored.analysis) ? stored.analysis : {};
+    const models = isPlainObject(stored.stageModels) ? stored.stageModels : {};
+    const stageModels = {
+        ...present("analysis", storedText(models.analysis) || undefined),
+        ...present("patch", storedText(models.patch) || undefined),
+        ...present("compact", storedText(models.compact) || undefined),
+    };
     const window = storedItems(stored.window);
     const positions = window.flatMap(({ index }) => storedCount(index) ?? []);
     const { refused, unverified, warnings } = memoryReceiptView(stored.receipt, { newest: false, taskLive: false });
@@ -2920,6 +2927,7 @@ export function memoryRunView(run: unknown): MemoryRunView {
                 ? { first: positions[0], last: positions[positions.length - 1], count: window.length }
                 : null,
         ...present("model", storedText(stored.model) || undefined),
+        ...present("stageModels", Object.keys(stageModels).length > 0 ? stageModels : undefined),
         ...present("inputTokens", storedCount(stored.inputTokens)),
         ...present("outputTokens", storedCount(stored.outputTokens)),
         ...present("durationMs", storedCount(stored.durationMs)),

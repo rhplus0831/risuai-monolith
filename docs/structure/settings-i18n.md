@@ -95,6 +95,9 @@ Pages live in `src/lib/Setting/Pages/`.
 - The Structured Memory Display block in `MemorySettings.svelte` edits `eventsPerGroup`, `threadReminderTurns`, and
   `chapterAuto` on the same memory preset as the budget controls. Follow the
   [writer guide](structured-memory/writer.md#state) for their runtime effects and limits.
+- Its Recording block edits the preset's `stageProfiles`: one connection select per stage, whose first option stores
+  `""`. An id that names no connection stays selected under a deleted label. See
+  [a writer run](structured-memory/writer.md#a-writer-run) for the calls each stage covers.
 - `ImageGenerationSettings` (provider controls, `NAIApiKey`, WaveSpeed LoRA rows) and `VoiceSettings` (TTS, Emotion
   Images): runtime behavior is in [media](media-aux.md).
 - `ImageGenerationSettings.svelte` edits the ComfyUI API workflow as text at

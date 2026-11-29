@@ -468,6 +468,56 @@ it("shows run metrics and extracted items beside their verified or unverified qu
     });
 });
 
+it("shows only the reported stage models in each Log row header", async () => {
+    const runs = [
+        {
+            id: "complete",
+            result: "recorded",
+            window: [],
+            model: "Complete run model",
+            stageModels: { analysis: "analysis-model", patch: "patch-model", compact: "compact-model" },
+        },
+        {
+            id: "partial",
+            result: "failed",
+            window: [],
+            model: "Partial run model",
+            stageModels: { analysis: "early-analysis-model" },
+        },
+        { id: "legacy", result: "skipped", window: [], model: "Legacy run model" },
+    ];
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) =>
+        url.includes("/runs")
+            ? Response.json({ revision: "r1", total: 3, runs, next: null })
+            : fetch(url, init, options),
+    );
+    await open();
+    await chooseTab("log");
+
+    const labels = language.structuredMemory.log.stageModels;
+    const expectModels = (result: string, runModel: string, ...models: [keyof typeof labels, string][]) => {
+        const row = query(`[data-memory-run="${result}"]`);
+        const header = row?.querySelector("button");
+        expect(header?.textContent).toContain(runModel);
+        expect(row!.querySelectorAll("[data-memory-run-stage-model]")).toHaveLength(models.length);
+        for (const [stage, model] of models) {
+            const display = header!.querySelector(`[data-memory-run-stage-model="${stage}"]`);
+            expect(display?.textContent).toContain(labels[stage]);
+            expect(display?.textContent).toContain(model);
+        }
+    };
+    expectModels(
+        "recorded",
+        "Complete run model",
+        ["analysis", "analysis-model"],
+        ["patch", "patch-model"],
+        ["compact", "compact-model"],
+    );
+    expectModels("failed", "Partial run model", ["analysis", "early-analysis-model"]);
+    expectModels("skipped", "Legacy run model");
+});
+
 it("restarts Log pagination on a changed revision without keeping older rows", async () => {
     const fetch = io.authFetch.getMockImplementation()!;
     let requests = 0;
