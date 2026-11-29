@@ -4430,6 +4430,7 @@ export const languageEnglish = {
     apply: "Apply",
     add: "Add",
     versionCopy: "Copy the version",
+    versionCopyConfirm: "Copy the version information?",
     nodeServerRequiredTitle: "Risuai self-host server required",
     nodeServerRequiredDesc:
         "Risuai runs only through its self-host server.\nStart the server with `pnpm runserver` or Docker, then open the server's root URL (for example http://localhost:6001/).",

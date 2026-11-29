@@ -257,8 +257,8 @@ the import before starting the router, which rewrites the URL. For module shares
 - Fork version: `version.json` `metatron`, raised by hand before a release to `main` and independent of the upstream
   release. `MainMenu.svelte` shows it after the compatibility version (`v<version>/Metatron-<metatron>`).
 - Build id: `shared/buildInfo.ts` `formatBuildId` formats the date, short commit and dirty flag. `MainMenu.svelte` does
-  not show it; its version copy carries the client id and the recorded commit. The client diagnostics report and the
-  server's `state.json` carry build ids.
+  not show it; its confirmed version copy carries the client id and the recorded commit. The client diagnostics report
+  and the server's `state.json` carry build ids.
 - For server diagnostics, `readServerBuildInfo` prefers the served client's `dist/build-info.json`. It falls back to the
   checkout on a read error. Resource normalization uses `resolveNormalizationIdentity`, which prefers the running server
   checkout so a stale `dist/` does not mislabel the normalization stamp. It uses the served build only when the checkout

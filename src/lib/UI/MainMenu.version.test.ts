@@ -32,7 +32,7 @@ vi.mock("src/ts/stores.svelte", async () => {
 });
 
 import { language } from "src/lang";
-import { alertNormal } from "src/ts/alert";
+import { alertConfirm, alertNormal } from "src/ts/alert";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import MainMenu from "./MainMenu.svelte";
 
@@ -52,6 +52,8 @@ afterEach(async () => {
     instance = undefined;
     target.remove();
     vi.restoreAllMocks();
+    vi.mocked(alertConfirm).mockReset();
+    vi.mocked(alertNormal).mockReset();
 });
 
 async function versionButton() {
@@ -74,7 +76,25 @@ it.each([
     build.info = { commit };
     build.id = id;
     const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    vi.mocked(alertConfirm).mockResolvedValue(true);
     (await versionButton()).click();
     await vi.waitFor(() => expect(alertNormal).toHaveBeenCalledWith(language.clipboardSuccess));
+    expect(alertConfirm).toHaveBeenCalledWith(language.versionCopyConfirm);
     expect(writeText).toHaveBeenCalledWith(`v1234.5.67/Metatron-9.8 ${suffix}`);
+});
+
+it("copies nothing until the confirmation is accepted, nor after it is declined", async () => {
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    let resolve!: (accepted: boolean) => void;
+    const answer = new Promise<boolean>((done) => (resolve = done));
+    vi.mocked(alertConfirm).mockReturnValue(answer);
+    (await versionButton()).click();
+    await tick();
+    expect(alertConfirm).toHaveBeenCalledTimes(1);
+    expect(writeText).not.toHaveBeenCalled();
+    resolve(false);
+    await answer;
+    await tick();
+    expect(writeText).not.toHaveBeenCalled();
+    expect(alertNormal).not.toHaveBeenCalled();
 });

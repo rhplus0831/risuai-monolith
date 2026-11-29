@@ -3845,6 +3845,7 @@ export const languageKorean = {
     apply: "적용",
     add: "추가",
     versionCopy: "버전 정보 복사",
+    versionCopyConfirm: "버전 정보를 복사할까요?",
     nodeServerRequiredTitle: "Risuai 자체 호스팅 서버가 필요합니다",
     nodeServerRequiredDesc:
         "이 앱은 자체 호스팅 서버를 통해서만 실행됩니다.\n`pnpm runserver` 또는 Docker로 서버를 시작한 뒤 서버 주소(예: http://localhost:6001/)로 접속해 주세요.",

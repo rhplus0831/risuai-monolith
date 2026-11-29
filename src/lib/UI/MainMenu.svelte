@@ -26,7 +26,7 @@
     } from "@lucide/svelte";
     import { getVersionString, openPinnedChat, recoverDirectAssetElement } from "src/ts/globalApi.svelte";
     import { buildId, buildInfo } from "src/ts/buildInfo";
-    import { alertNormal } from "src/ts/alert";
+    import { alertConfirm, alertNormal } from "src/ts/alert";
     import { language } from "src/lang";
     import { changeChar, getCharImage, importCharacterAndSelect } from "src/ts/characters";
     import { onMount } from "svelte";
@@ -56,6 +56,9 @@
 
     // The screen shows no build id; the copy carries it and the full commit, so a bug report names the exact build.
     async function copyVersion() {
+        if (!(await alertConfirm(language.versionCopyConfirm))) {
+            return;
+        }
         const commit = buildInfo.commit ? `, ${buildInfo.commit}` : "";
         await navigator.clipboard.writeText(`${versionLine} (${buildId}${commit})`);
         alertNormal(language.clipboardSuccess);
