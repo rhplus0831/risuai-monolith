@@ -27,6 +27,8 @@
 - `server/src/prompt/memory/structured/prompts.ts`: prompt frames and safe slot filling; `analysisSlots`,
   `assembleAnalysisPrompt`, `patchSlots`, `assemblePatchPrompt`, `compactSlots`, `assembleCompactPrompt`,
   `chapterSlots`, `assembleChapterPrompt`, `parseCustomFrame`, `defaultPrompts`, `sceneTakenBackLines`.
+- `server/src/prompt/memory/structured/quoteTags.ts`: tags on the text the `messages` slot shows; `quoteTags`,
+  `shownText`, `QUOTE_TAG_MARK`.
 - `server/src/prompt/memory/structured/analysis.ts`: answer parsing and evidence admission; `parseAnalysis`,
   `admitAnalysis`.
 - `server/src/prompt/memory/structured/pages.ts`: writer page planning and changes; `castSlice`, `planPages`,
@@ -176,6 +178,11 @@ page, scene and link changes by id for one store write.
 The `prompts.ts` header owns which frames carry `keyLineGuidance` and `withOwnerInstructions`. The default-prompts
 endpoint returns frames with slots; a custom frame includes those rules through `{{slot::rules}}`. Slot values are
 filled after ChatML and CBS parsing.
+
+The `messages` slot tags quotable segments (`quoteTags`), and an answer names one (`@q3`, `@s12`), a key line (`@k2`) or
+copies text. `parseAnalysis` resolves the names, so a stored analysis holds source text; `admitAnalysis` accepts a copy
+that holds marks and stores it without them. The tags are a pure function of what a replay compares, so `openRun`
+computes them once and a replayed input's answer is read with them.
 
 `RULES` asks for the last date explicitly stated in the window. `readStoryTime` checks its format and calendar value;
 the date has no quote check. `RELATIVE_DAY_WORDING` and `compactRules` own how calls preserve dates. A replay uses its

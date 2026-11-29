@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { HypaV3Settings } from "../../../../../../shared/memory.ts";
 import type { MemoryEvent, MemoryManifestItem } from "../../../../../../shared/structuredMemory.ts";
+import { QUOTE_TAG_MARK } from "../../../../prompt/memory/structured/quoteTags.ts";
 import { writeMemory } from "../../../memoryFixtures.ts";
 import { analysisOverhead, resolveLabel, scoreProbe, sendLedger, summarizeScores, writerLedger } from "./evaluate.ts";
 import { createFixture, createStubTokenizers, PINNED_PRESET, type FixtureOptions } from "./harness.ts";
@@ -163,7 +164,10 @@ describe("structured memory evaluation", () => {
         const requests = f.calls.filter(({ kind }) => kind === "analysis");
         expect(requests).toHaveLength(2);
         for (const [index, request] of requests.entries()) {
-            const prompt = request.messages.map(({ content }) => content).join("\n");
+            const prompt = request.messages
+                .map(({ content }) => content)
+                .join("\n")
+                .replace(QUOTE_TAG_MARK, "");
             for (const turn of story.turns) expect(prompt).not.toContain(turn.user);
             expect(prompt).toContain(`[m:${story.turns[index].charId}]`);
             expect(prompt).toContain(story.turns[index].char);

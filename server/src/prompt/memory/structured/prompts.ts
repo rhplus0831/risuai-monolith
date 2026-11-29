@@ -18,7 +18,6 @@ import {
     memoryThreadEnded,
     STRUCTURED_MEMORY_LIMITS as LIMITS,
     type StructuredMemoryDefaultPromptsAnswer,
-    memorySourceText,
     memoryWriterReads,
 } from "../../../../../shared/structuredMemory.ts";
 import type { MemoryEventWrite } from "../../../data/memoryStore.ts";
@@ -26,6 +25,7 @@ import type { MemoryHost } from "../host.ts";
 import type { CompactionTarget } from "./compact.ts";
 import { type CastRow, PROMPT_TAKEN_BACK, revertEntries, SCENE_SECTIONS } from "./pages.ts";
 import type { PatchRow } from "./patches.ts";
+import { quoteTags, shownText, type QuoteTags } from "./quoteTags.ts";
 import type { WriterWindow } from "./window.ts";
 
 /**
@@ -43,6 +43,7 @@ import type { WriterWindow } from "./window.ts";
  * The preset's `keyLineGuidance` adds one rule to the analysis `rules` slot, including in a custom frame
  * that quotes it. Patch rules follow the listed rows; default-prompts answers keep the full rules.
  * Scene field limits start the analysis `scene` slot, so the analysis rules do not depend on the scene.
+ * Only the `messages` slot tags quotable segments; the parser resolves answer references to source text.
  * The owner's own instructions (`structuredMemoryInstructionsOverride`) end the `rules` slot of the
  * analysis, patch, and compaction calls (`withOwnerInstructions`), so a custom frame that quotes the slot
  * carries them too. They are a slot value: filled after parsing, bounded, and never read as CBS or ChatML.
@@ -107,6 +108,8 @@ export type AnalysisInput = {
     /** The chat's stored messages. */
     messages: readonly Message[];
     window: WriterWindow;
+    /** The same tagged text and values the writer uses for replay and parsing. */
+    tags?: QuoteTags;
     /** A message's speaker label. */
     speaker(message: Message): string;
     /** The solo owner's name for the greeting, independent of message speaker attribution. */
@@ -131,8 +134,6 @@ export type CompactInput = {
     target: CompactionTarget;
 };
 
-/** `inlayTokenRegex` of `src/ts/util/inlayTokens.ts`. */
-const INLAY_TOKEN_REGEX = /{{(inlay|inlayed|inlayeddata)::(.+?)}}/g;
 const SLOT_TOKEN_REGEX = /{{slot::([a-z]+)}}/g;
 /** What an empty list shows, so the model does not read it as a gap in the prompt. */
 const NONE = "(none)";
@@ -161,6 +162,7 @@ const FORMAT = (
   ],
   "scene": { "participants": ["page id"], "place": "where it is now", "time": "when it is now", "state": "what is going on now" }
 }
+For keyLines.text and every quote, prefer "@q3" or "@s12", or copy verbatim; a quote can also use "@k2" for this answer's second key line.
 Axes score how long it lasts, how much it changes, and how many it touches.
 Empty lists stay as []. At most ${LIMITS.keyLinesPerEvent} keyLines, ${LIMITS.stateChangesPerEvent} stateChanges, ${LIMITS.knowledgePerEvent} knowledge, ${LIMITS.relationshipShiftsPerEvent} relationshipShifts, ${LIMITS.threadsPerEvent} of each thread list, and ${pageCandidatesLimit} pageCandidates.
 "scene" is null when nothing about it changed; a blank field keeps what the scene says.`;
@@ -171,7 +173,8 @@ const RELATIVE_DAY_WORDING =
 const RELATIVE_DAY_RULE = `- A summary, a fact, and a page's text are read long after they are written: ${RELATIVE_DAY_WORDING} Name the date when the event has one, otherwise the time of day or what it followed.`;
 
 const RULES = `Rules:
-- A quote (a key line's text and every "quote") is copied verbatim from one message under "Messages to record", at most ${LIMITS.keyLineChars} characters: never reworded, never joined across messages or across an [Image] mark, never taken from the context.
+- A key line's text and every "quote" is preferably a tag reference ("@q3", "@s12"), or a verbatim copy. A "quote" can also use "@k2" for this answer's second key line. Under "Messages to record", [q3] / [s12] stand before the segments they name and are not part of the text: leave marks out of copies. An @q reference gives speech without its quotation marks.
+- A copy is verbatim from one message under "Messages to record", at most ${LIMITS.keyLineChars} characters: never reworded, never joined across messages or across an [Image] mark, never taken from the context.
 - Page and thread ids come only from the lists shown. Never invent an id: a lasting subject with no listed page gets a "create" in pageCandidates, and its exact title stands in for its id in this answer. Leave out the rest.
 - pageCandidates name the pages whose facts these messages establish or change: a listed page by "targetId", a new one by "create". Confidence runs from 0 to 1 and reflects how clearly these messages establish lasting facts worth keeping on a page (use 0.8+ when the criteria below are clearly met, lower for passing mentions).
 - Also create or update non-character pages when these messages establish or change lasting facts about them, even when no character field references their id: "location" for a named, recurring, or detailed place with features or state changes (leave generic passing places such as a hallway or street in scene.place alone); "item" for a unique or story-significant object, artifact, clue, or key gear whose properties, owner, or state matter (leave ordinary belongings, consumables, and money in a character's inventory); "faction" for an active organization, group, family, or guild with goals, members, or standing in the story. Keep "concept" conservative: only for a new story rule, pact, or phenomenon established in play that later scenes must respect, not static world lore.
@@ -386,13 +389,6 @@ Section:
 }
 
 /**
- * A message's text as the prompt shows it: `memorySourceText`, the text a v3 source hash reads and
- * quotes are checked against, with inlays as `[Image]`.
- */
-export const shownText = (message: Pick<Message, "data">) =>
-    memorySourceText(message.data).replace(INLAY_TOKEN_REGEX, "[Image]");
-
-/**
  * The last recorded event and the earlier eligible messages the writer reads, which it may not quote.
  * Locate the window's start before filtering, then take the last `contextMessages` read messages before it.
  */
@@ -462,21 +458,22 @@ export function promptThreads(
     return { listed: ranked.map(({ thread }) => thread), more: open.length - ranked.length };
 }
 
-/** The greeting's entry in the `messages` slot, which lists it first. */
-export const greetingEntry = (speaker: string, text: string) => `[greeting] ${speaker}:\n${shownText({ data: text })}`;
+/** The greeting's first entry, from text already shown and tagged; no normalization runs again. */
+export const greetingEntry = (speaker: string, text: string) => `[greeting] ${speaker}:\n${text}`;
 
 /** What a window message's entry in the `messages` slot starts with; entries are a blank line apart. */
 export const messageEntryLabel = (messageId: string) => `[m:${messageId}] `;
 
 /**
  * The slot values of one recording. Only messages the writer reads supply window and context text;
- * each window message keeps its own source id. A greeting is listed first with its solo owner's name. Text is `memorySourceText`, display markup removed, as
- * quote verification reads it, except that inlays show as `[Image]`; filling after ChatML and CBS parsing
- * prevents that text becoming prompt syntax.
+ * each window message keeps its own source id. A greeting is listed first with its solo owner's name.
+ * Shown text has display markup removed and inlays as `[Image]`; only the window gets quote tags.
+ * Filling after ChatML and CBS parsing prevents that text becoming prompt syntax.
  * The scene slot starts with each field's rewrite limit. The rules optionally guide key-line selection
  * and end with the owner's own instructions.
  */
 export function analysisSlots(input: AnalysisInput): AnalysisSlots {
+    const tags = input.tags ?? quoteTags(input.window, input);
     return {
         format: FORMAT(input.pageCandidatesLimit),
         rules: withOwnerInstructions(
@@ -493,11 +490,11 @@ export function analysisSlots(input: AnalysisInput): AnalysisSlots {
             ].join("\n") || NONE,
         previous: previousSlot(input),
         messages: [
-            ...(input.window.greeting ? [greetingEntry(input.greetingSpeaker ?? "", input.window.greeting.text)] : []),
+            ...(tags.greeting !== undefined ? [greetingEntry(input.greetingSpeaker ?? "", tags.greeting)] : []),
             ...input.window.messages.flatMap((message, index) =>
-                memoryWriterReads(message, input)
+                tags.messages[index] !== undefined
                     ? [
-                          `${messageEntryLabel(input.window.sources[index].messageId)}${input.speaker(message)}:\n${shownText(message)}`,
+                          `${messageEntryLabel(input.window.sources[index].messageId)}${input.speaker(message)}:\n${tags.messages[index]}`,
                       ]
                     : [],
             ),

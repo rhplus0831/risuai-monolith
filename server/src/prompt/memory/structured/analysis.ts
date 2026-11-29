@@ -30,11 +30,13 @@ import {
 import { isPlainObject } from "../../../../../shared/valueKinds.ts";
 import { type MemoryEventWrite, messageSourceHash } from "../../../data/memoryStore.ts";
 import { nameKey, SCENE_SECTIONS, type Warning } from "./pages.ts";
+import { QUOTE_TAG_MARK } from "./quoteTags.ts";
 import type { WriterWindow } from "./window.ts";
 
 /**
  * What the writer keeps of a model's answer, without any I/O: `parseAnalysis` turns the text into a
- * bounded draft, and `admitAnalysis` turns the draft into records against the state it is given.
+ * bounded draft with quote references resolved to source text, and `admitAnalysis` turns the draft into
+ * records against the state it is given, removing copied tag marks only when the original quote fails.
  *
  * The model's output is never trusted for what code owns. Ids, grades, status, and sources are code's;
  * a quote must be found in a window message or expanded greeting as `memorySourceText`, a page or
@@ -79,8 +81,23 @@ const requiredList = (record: Record<string, unknown>, field: string, label = fi
     return value;
 };
 
-/** `value`'s named strings, each cut to its limit; undefined when it lacks one. */
-function readStrings<K extends string>(value: unknown, limits: Record<K, number>): Record<K, string> | undefined {
+/** Cut a quote without leaving part of a copied tag mark that admission could no longer remove. */
+function clampQuote(text: string, limit: number): string {
+    const cut = clampText(text, limit);
+    if (cut.length === text.length) return cut;
+    for (const mark of text.matchAll(new RegExp(QUOTE_TAG_MARK))) {
+        if (mark.index >= cut.length) break;
+        if (mark.index + mark[0].length > cut.length) return text.slice(0, mark.index);
+    }
+    return cut;
+}
+
+/** `value`'s named strings, resolving quote fields before cutting; undefined when it lacks one. */
+function readStrings<K extends string>(
+    value: unknown,
+    limits: Record<K, number>,
+    quotes: Partial<Record<K, (text: string) => string>> = {},
+): Record<K, string> | undefined {
     if (!isPlainObject(value)) {
         return undefined;
     }
@@ -90,7 +107,8 @@ function readStrings<K extends string>(value: unknown, limits: Record<K, number>
         if (typeof field !== "string") {
             return undefined;
         }
-        read[key] = clampText(field, limits[key]);
+        const resolve = quotes[key];
+        read[key] = resolve ? clampQuote(resolve(field), limits[key]) : clampText(field, limits[key]);
     }
     return read;
 }
@@ -166,8 +184,16 @@ function readStoryTime(value: unknown): MemoryEventDraft["storyTime"] {
     };
 }
 
-function readKnowledge(value: unknown, warnings: Warning[]): MemoryKnowledgeDraft | undefined {
-    const strings = readStrings(value, { pageId: LIMITS.idChars, fact: LIMITS.factChars, quote: LIMITS.keyLineChars });
+function readKnowledge(
+    value: unknown,
+    warnings: Warning[],
+    quote: (text: string) => string,
+): MemoryKnowledgeDraft | undefined {
+    const strings = readStrings(
+        value,
+        { pageId: LIMITS.idChars, fact: LIMITS.factChars, quote: LIMITS.keyLineChars },
+        { quote },
+    );
     if (!strings || !isPlainObject(value)) {
         return undefined;
     }
@@ -207,11 +233,26 @@ function readTransition(value: unknown): MemoryEventDraft["openThreads"]["transi
 }
 
 /** The bounded draft of `root`, or `InvalidField`. */
-function readDraft(root: Record<string, unknown>, warnings: Warning[]): MemoryEventDraft {
+function readDraft(
+    root: Record<string, unknown>,
+    warnings: Warning[],
+    tags?: ReadonlyMap<string, string>,
+): MemoryEventDraft {
     const title = requiredText(root, "title", LIMITS.eventTitleChars);
     const summary = requiredText(root, "summary", LIMITS.eventSummaryChars);
     const participants = requiredList(root, "participants");
     const keyLines = requiredList(root, "keyLines");
+    const keyText = (text: string): string => {
+        const reference = text.trim();
+        return /^@[qs]\d+$/.test(reference) ? (tags?.get(reference.slice(1)) ?? text) : text;
+    };
+    const quote = (text: string): string => {
+        const reference = /^@k(\d+)$/.exec(text.trim());
+        if (!reference) return keyText(text);
+        // Index the raw array, including malformed and capped entries; a key line never resolves @k.
+        const line = keyLines[Number(reference[1]) - 1];
+        return isPlainObject(line) && typeof line.text === "string" ? keyText(line.text) : text;
+    };
     const stateChanges = requiredList(root, "stateChanges");
     const knowledge = requiredList(root, "knowledge");
     const relationshipShifts = requiredList(root, "relationshipShifts");
@@ -232,7 +273,7 @@ function readDraft(root: Record<string, unknown>, warnings: Warning[]): MemoryEv
             "keyLines",
             keyLines,
             LIMITS.keyLinesPerEvent,
-            (value) => readStrings(value, { speaker: LIMITS.labelChars, text: LIMITS.keyLineChars }),
+            (value) => readStrings(value, { speaker: LIMITS.labelChars, text: LIMITS.keyLineChars }, { text: keyText }),
             warnings,
         ),
         stateChanges: readList(
@@ -240,20 +281,24 @@ function readDraft(root: Record<string, unknown>, warnings: Warning[]): MemoryEv
             stateChanges,
             LIMITS.stateChangesPerEvent,
             (value) =>
-                readStrings(value, {
-                    pageId: LIMITS.idChars,
-                    section: LIMITS.labelChars,
-                    before: LIMITS.factChars,
-                    after: LIMITS.factChars,
-                    quote: LIMITS.keyLineChars,
-                }),
+                readStrings(
+                    value,
+                    {
+                        pageId: LIMITS.idChars,
+                        section: LIMITS.labelChars,
+                        before: LIMITS.factChars,
+                        after: LIMITS.factChars,
+                        quote: LIMITS.keyLineChars,
+                    },
+                    { quote },
+                ),
             warnings,
         ),
         knowledge: readList(
             "knowledge",
             knowledge,
             LIMITS.knowledgePerEvent,
-            (value) => readKnowledge(value, warnings),
+            (value) => readKnowledge(value, warnings, quote),
             warnings,
         ),
         relationshipShifts: readList(
@@ -447,12 +492,16 @@ export function answerJson(text: string): { ok: true; value: unknown } | { ok: f
  * missing, as `storyTime` may. A required field that is missing or mistyped fails the whole answer,
  * naming the field; a malformed list element is left out and counted as `malformed`, and entries past
  * a list's accepted-element cap as `capped`, once per field. Strings clamp without splitting surrogate
- * pairs. Axes round and clamp; a candidate without finite confidence is malformed.
+ * pairs or copied tag marks in quotes. Quote references resolve before bounding, and @k counts the raw
+ * keyLines array. Axes round and clamp; a candidate without finite confidence is malformed.
  */
 export function parseAnalysis(
     text: string,
     scene: MemoryPage | null = null,
-    { pageCandidatesLimit = LIMITS.pageCandidates }: { pageCandidatesLimit?: number } = {},
+    {
+        pageCandidatesLimit = LIMITS.pageCandidates,
+        quoteTags,
+    }: { pageCandidatesLimit?: number; quoteTags?: ReadonlyMap<string, string> } = {},
 ): ParsedAnalysis {
     const json = answerJson(text);
     if (!json.ok) {
@@ -465,7 +514,7 @@ export function parseAnalysis(
     }
     const warnings: Warning[] = [];
     try {
-        const event = readDraft(root, warnings);
+        const event = readDraft(root, warnings, quoteTags);
         const pageCandidates = readCandidates(parsed, warnings, pageCandidatesLimit);
         return { ok: true, analysis: { event, pageCandidates, scene: readScene(parsed, warnings, scene) }, warnings };
     } catch (error) {
@@ -538,7 +587,8 @@ function repeatsEvent(
  * - Evidence: a key line's text and a knowledge or state item's `quote` must be a non-empty contiguous
  *   piece of a read window message or expanded greeting's `memorySourceText` (without display markup), never of
  *   an omitted user message, a context message or the text the prompt showed, so one that spans an
- *   `[Image]` fails. What fails goes to `unverified` with `quoteNotFound`. Sources still cite the whole window.
+ *   `[Image]` fails. A failed quote is tried once more without copied tag marks; the text that matches
+ *   is stored. What fails goes to `unverified` as written with `quoteNotFound`. Sources still cite the whole window.
  * - Pages: a page reference is a page's id, or the title of a create it accepted (`created`). A
  *   participant, `who`, or knower that names neither is removed and a knowledge, state, or relationship
  *   item that names neither is left out, each listed as `unknownPage`, and `scene.participants` reads
@@ -605,9 +655,15 @@ export function admitAnalysis(arg: {
         .filter((message) => memoryWriterReads(message, arg))
         .map(({ data }) => memorySourceText(data));
     if (window.greeting) windowTexts.unshift(memorySourceText(window.greeting.text));
-    /** Whether an item stands: its quote is in the window and the page it names, if any, exists. */
+    /** The matching source text, if the quote stands and the page it names, if any, exists. */
     const verified = (kind: string, quote: string, pageId?: string) => {
-        const quoted = quote.trim() !== "" && windowTexts.some((text) => text.includes(quote));
+        const matches = (value: string) => value.trim() !== "" && windowTexts.some((text) => text.includes(value));
+        let text = quote;
+        let quoted = matches(text);
+        if (!quoted) {
+            text = quote.replace(QUOTE_TAG_MARK, "");
+            quoted = matches(text);
+        }
         const reason = !quoted
             ? "quoteNotFound"
             : pageId !== undefined && pageOf(pageId) === undefined
@@ -616,25 +672,32 @@ export function admitAnalysis(arg: {
         if (reason) {
             unverified.push({ kind, text: quote, reason });
         }
-        return reason === undefined;
+        return reason === undefined ? text : undefined;
     };
 
     const participants = existingPages(draft.participants, "participants");
-    const keyLines = draft.keyLines.filter(({ text }) => verified("keyLine", text));
-    const stateChanges = draft.stateChanges
-        .filter(({ quote, pageId }) => verified("stateChange", quote, pageId))
-        .map((item) => ({ ...item, pageId: pageOf(item.pageId)! }));
-    const knowledge = draft.knowledge
-        .filter(({ quote, pageId }) => verified("knowledge", quote, pageId))
-        .map((item): MemoryKnowledge => {
-            const grade = memoryGrade(item.axes);
-            return {
+    const keyLines = draft.keyLines.flatMap((item) => {
+        const text = verified("keyLine", item.text);
+        return text === undefined ? [] : [{ ...item, text }];
+    });
+    const stateChanges = draft.stateChanges.flatMap((item) => {
+        const quote = verified("stateChange", item.quote, item.pageId);
+        return quote === undefined ? [] : [{ ...item, quote, pageId: pageOf(item.pageId)! }];
+    });
+    const knowledge = draft.knowledge.flatMap((item): MemoryKnowledge[] => {
+        const quote = verified("knowledge", item.quote, item.pageId);
+        if (quote === undefined) return [];
+        const grade = memoryGrade(item.axes);
+        return [
+            {
                 ...item,
+                quote,
                 pageId: pageOf(item.pageId)!,
                 ...(item.knowers ? { knowers: existingPages(item.knowers, "knowledge.knowers") } : {}),
                 ...(grade !== undefined ? { grade } : {}),
-            };
-        });
+            },
+        ];
+    });
     const relationshipShifts = draft.relationshipShifts.flatMap((shift) => {
         const references = [...new Set([shift.from, shift.to])];
         return references.filter((reference) => named(reference, "relationshipShifts")).length === references.length

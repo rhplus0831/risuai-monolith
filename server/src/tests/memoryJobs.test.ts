@@ -4757,7 +4757,7 @@ describe("structured memory job hand-offs", () => {
                 const prompt = summaries()[0]
                     .body.messages.map((message: { content: string }) => message.content)
                     .join("\n");
-                expect(prompt).toContain(`[greeting] Mira:\nMira greets ${persona}.`);
+                expect(prompt).toContain(`[greeting] Mira:\n[s1] Mira greets ${persona}.`);
                 expect(prompt).not.toContain("Unconfirmed reply");
                 const contents = store.memory.readContents(chaId, "k")!;
                 const events = contents.events.map(({ id }) => store.memory.readRecord(chaId, "k", "events", id)!.data);

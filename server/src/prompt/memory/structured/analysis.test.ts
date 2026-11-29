@@ -21,7 +21,168 @@ const draft = (overrides: Record<string, unknown> = {}) => ({
     ...overrides,
 });
 
+function quotedAnalysis(overrides: Record<string, unknown>, source: string, quoteTags?: ReadonlyMap<string, string>) {
+    const parsed = parseAnalysis(JSON.stringify(draft(overrides)), null, { quoteTags });
+    if (!parsed.ok) throw new Error(parsed.error);
+    const messages: Message[] = [{ chatId: "speech", role: "char", data: source }];
+    const admitted = admitAnalysis({
+        draft: parsed.analysis.event,
+        warnings: parsed.warnings,
+        window: { messages, sources: [{ messageId: "speech", index: 0, hash: messageSourceHash(messages[0]) }] },
+        messages,
+        runId: "run",
+        pages: new Set(["cara"]),
+        threads: new Map(),
+        lastEvent: null,
+        newId: () => "event",
+    });
+    return { parsed, admitted };
+}
+
+const quotedState = (quote: string) => ({ pageId: "cara", section: "condition", before: "", after: "Ready", quote });
+const quotedKnowledge = (quote: string) => ({ pageId: "cara", fact: "The gate is open", stance: "knows", quote });
+
 describe("analysis admission", () => {
+    it("resolves speech, sentence and raw key-line references before dropping or capping key lines", () => {
+        const tags = new Map([
+            ["q1", "I will return."],
+            ["s1", "The gate is open."],
+            ["s2", "The final signal."],
+        ]);
+        const kept = [
+            { speaker: "Cara", text: "I will return." },
+            { speaker: "Cara", text: "The gate is open." },
+            ...["Third line.", "Fourth line.", "Fifth line."].map((text) => ({ speaker: "Cara", text })),
+        ];
+        const { parsed, admitted } = quotedAnalysis(
+            {
+                keyLines: [
+                    null,
+                    { speaker: "Cara", text: "@q1" },
+                    { speaker: "Cara", text: "@s1" },
+                    ...kept.slice(2),
+                    { speaker: "Cara", text: "@s2" },
+                ],
+                stateChanges: ["@q1", "@s1", "@k2", "@k7"].map(quotedState),
+                knowledge: ["@q1", "@s1", "@k2", "@k7"].map(quotedKnowledge),
+            },
+            '"I will return." The gate is open. Third line. Fourth line. Fifth line. The final signal.',
+            tags,
+        );
+        const quotes = ["I will return.", "The gate is open.", "I will return.", "The final signal."];
+        expect(parsed.analysis.event.keyLines).toEqual(kept);
+        expect(parsed.analysis.event.stateChanges).toEqual(quotes.map(quotedState));
+        expect(parsed.analysis.event.knowledge).toEqual(quotes.map(quotedKnowledge));
+        expect(parsed.warnings).toEqual([
+            { kind: "malformed", detail: "keyLines: 1" },
+            { kind: "capped", detail: "keyLines: 1" },
+        ]);
+        expect(admitted.event.keyLines).toEqual(kept);
+        expect(admitted.event.stateChanges).toEqual(quotes.map(quotedState));
+        expect(admitted.event.knowledge).toEqual(quotes.map(quotedKnowledge));
+        expect(admitted.unverified).toEqual([]);
+    });
+
+    it("retains unknown references for quoteNotFound unless that literal text is source evidence", () => {
+        const lines = ["@q99", "@s99", "@k1", "@s98"].map((text) => ({ speaker: "Cara", text }));
+        const { parsed, admitted } = quotedAnalysis(
+            {
+                keyLines: lines,
+                stateChanges: ["@q99", "@s99", "@k99", "@s98"].map(quotedState),
+                knowledge: ["@q99", "@s99", "@k99", "@s98"].map(quotedKnowledge),
+            },
+            "The literal reference is @s98.",
+            new Map([["q1", "Known speech."]]),
+        );
+        expect(parsed.analysis.event.keyLines).toEqual(lines);
+        expect(parsed.analysis.event.stateChanges).toEqual(["@q99", "@s99", "@k99", "@s98"].map(quotedState));
+        expect(admitted.event.keyLines).toEqual([{ speaker: "Cara", text: "@s98" }]);
+        expect(admitted.event.stateChanges).toEqual([quotedState("@s98")]);
+        expect(admitted.event.knowledge).toEqual([quotedKnowledge("@s98")]);
+        expect(admitted.unverified).toEqual([
+            ...["@q99", "@s99", "@k1"].map((text) => ({ kind: "keyLine", text, reason: "quoteNotFound" })),
+            ...["stateChange", "knowledge"].flatMap((kind) =>
+                ["@q99", "@s99", "@k99"].map((text) => ({ kind, text, reason: "quoteNotFound" })),
+            ),
+        ]);
+    });
+
+    it.each([
+        {
+            name: "a verbatim copy",
+            source: '"Stay here." Gate open.',
+            copy: '"Stay here." Gate open.',
+            stored: '"Stay here." Gate open.',
+        },
+        {
+            name: "a copy across tagged segments",
+            source: '"Stay here." Gate open.',
+            copy: '[q1] "Stay here." [s1] Gate open.',
+            stored: '"Stay here." Gate open.',
+        },
+        {
+            name: "literal marks already in the source",
+            source: '[q1] "Stay here." [s1] Gate open.',
+            copy: '[q1] "Stay here." [s1] Gate open.',
+            stored: '[q1] "Stay here." [s1] Gate open.',
+        },
+    ])("admits $name and stores the matching source text", ({ source, copy, stored }) => {
+        const { admitted } = quotedAnalysis(
+            {
+                keyLines: [{ speaker: "Cara", text: copy }],
+                stateChanges: [quotedState(copy)],
+                knowledge: [quotedKnowledge(copy)],
+            },
+            source,
+        );
+        expect(admitted.event.keyLines).toEqual([{ speaker: "Cara", text: stored }]);
+        expect(admitted.event.stateChanges).toEqual([quotedState(stored)]);
+        expect(admitted.event.knowledge).toEqual([quotedKnowledge(stored)]);
+        expect(admitted.unverified).toEqual([]);
+    });
+
+    it("rejects copied marks that leave no source text", () => {
+        const { admitted } = quotedAnalysis(
+            {
+                keyLines: [{ speaker: "Cara", text: "[q1] [s2] " }],
+                stateChanges: [quotedState("[q1] [s2] ")],
+                knowledge: [quotedKnowledge("[q1] [s2] ")],
+            },
+            "There is actual text here.",
+        );
+        expect(admitted.event).toMatchObject({ keyLines: [], stateChanges: [], knowledge: [] });
+        expect(admitted.unverified).toEqual(
+            ["keyLine", "stateChange", "knowledge"].map((kind) => ({
+                kind,
+                text: "[q1] [s2] ",
+                reason: "quoteNotFound",
+            })),
+        );
+    });
+
+    it.each(["[q12] ", "[s12] "])("cuts before a copied %s mark when the character limit crosses it", (mark) => {
+        for (let inside = 1; inside < mark.length; inside++) {
+            const prefix = "x".repeat(300 - inside);
+            const copy = prefix + mark + "The gate is open.";
+            const { parsed, admitted } = quotedAnalysis(
+                {
+                    keyLines: [{ speaker: "Cara", text: copy }],
+                    stateChanges: [quotedState(copy)],
+                    knowledge: [quotedKnowledge(copy)],
+                },
+                prefix + "The gate is open.",
+            );
+            for (const event of [parsed.analysis.event, admitted.event]) {
+                expect(event.keyLines, `cut ${inside} characters into ${mark}`).toEqual([
+                    { speaker: "Cara", text: prefix },
+                ]);
+                expect(event.stateChanges).toEqual([quotedState(prefix)]);
+                expect(event.knowledge).toEqual([quotedKnowledge(prefix)]);
+            }
+            expect(admitted.unverified).toEqual([]);
+        }
+    });
+
     it.each([
         { name: "a full string date", date: "2025/4/3", expected: { year: 2025, month: 4, day: 3 } },
         { name: "a yearless string date", date: "10-15", expected: { month: 10, day: 15 } },

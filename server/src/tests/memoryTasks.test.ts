@@ -3092,7 +3092,7 @@ describe("structured memory tasks", () => {
         const terminal = t.nextTerminal("k1");
         expect(t.service.rebuild(input).outcome).toBe("queued");
         const request = await nextPatch(t, 0, terminal);
-        expect(t.provider.asked(request)).toContain(`Messages to record:\n[greeting] Cara:\n${GREETING}`);
+        expect(t.provider.asked(request)).toContain(`Messages to record:\n[greeting] Cara:\n[s1] ${GREETING}`);
         expect(t.provider.asked(request)).not.toContain("[m:m1]");
         request.answer(
             JSON.stringify({
@@ -3193,7 +3193,7 @@ describe("structured memory tasks", () => {
                 expect(t.provider.requests).toHaveLength(1);
             } else {
                 const request = await nextPatch(t, 1, terminal.promise);
-                expect(t.provider.asked(request)).toContain(`[greeting] Cara:\n${storedText}`);
+                expect(t.provider.asked(request)).toContain(`[greeting] Cara:\n[s1] ${storedText}`);
                 request.answer(JSON.stringify(analysis()));
                 expect((await terminal.promise).status).toMatchObject({
                     state: "done",
@@ -3218,7 +3218,9 @@ describe("structured memory tasks", () => {
         t.write("k1", [{ op: "meta", set: { fmIndex: 0 } }]);
         const { request, terminal } = await beginAnalysis(t);
         const prompt = t.provider.asked(request);
-        expect(prompt).toContain("Messages to record:\n[greeting] Cara:\nCara welcomes Uma to the harbor.\n\n[m:m1]");
+        expect(prompt).toContain(
+            "Messages to record:\n[greeting] Cara:\n[s1] Cara welcomes Uma to the harbor.\n\n[m:m1]",
+        );
         request.answer(
             JSON.stringify(analysis({ keyLines: [{ speaker: "Cara", text: "Cara welcomes Uma to the harbor." }] })),
         );
@@ -6339,7 +6341,7 @@ describe("structured memory tasks", () => {
                 `Write all text but quotes and ids in this language: ${row.expected}`,
             );
             expect(request.body.messages[0].content).toContain("Follow Cara and Uma.");
-            expect(request.body.messages[1].content).toContain(`[m:m2] Cara:\n${literal}`);
+            expect(request.body.messages[1].content).toContain(`[m:m2] Cara:\n[s3] ${literal}`);
             request.answer(JSON.stringify(analysis()));
             expect((await terminal).status.state).toBe("done");
             await t.service.drain();
@@ -6873,6 +6875,178 @@ describe("structured memory tasks", () => {
         }
     });
 
+    it("stores a tagged answer as source text in the event and the run's analysis", async () => {
+        const t = structuredHarness();
+        t.write("k1", [
+            { op: "patchMessage", id: "m1", set: { data: '"Stay here."' } },
+            { op: "patchMessage", id: "m2", set: { data: "Gate is open." } },
+        ]);
+        const answer = analysis({
+            keyLines: [
+                { speaker: "Uma", text: "@q1" },
+                { speaker: "Cara", text: "@s2" },
+            ],
+        });
+        const expected = [
+            { speaker: "Uma", text: "Stay here." },
+            { speaker: "Cara", text: "Gate is open." },
+        ];
+        const { request, terminal } = await beginAnalysis(t);
+        expect(t.provider.asked(request)).toContain(
+            '[m:m1] Uma:\n[q1] "Stay here."\n\n[m:m2] Cara:\n[s2] Gate is open.',
+        );
+        request.answer(JSON.stringify(answer));
+        await finishRecording(t, terminal);
+        expect(eventRecord(t).keyLines).toEqual(expected);
+        expect(runRecord(t).analysis?.event.keyLines).toEqual(expected);
+        expect(runRecord(t).receipt?.unverified).toEqual([]);
+    });
+
+    it("replays tagged input byte for byte and resolves the same source texts after context changes", async () => {
+        const t = structuredHarness({ owner: { firstMessage: '"Welcome home."' } });
+        t.write("k1", [
+            { op: "patchMessage", id: "m1", set: { data: '"Open the gate."' } },
+            { op: "patchMessage", id: "m2", set: { data: "Gate is open." } },
+        ]);
+        const first = await beginAnalysis(t);
+        expect(t.provider.asked(first.request)).toContain(
+            '[greeting] Cara:\n[q1] "Welcome home."\n\n[m:m1] Uma:\n[q2] "Open the gate."\n\n[m:m2] Cara:\n[s1] Gate is open.',
+        );
+        first.request.fail("Analysis unavailable");
+        expect((await first.terminal).status.state).toBe("failed");
+        await t.service.drain();
+        const savedInput = runRecord(t).input;
+        writeMemory(t.store, "c", "k1", {
+            threads: [{ id: "later", title: "Context added after failure", who: [], state: "open" }],
+        });
+        const retry = await beginAnalysis(t);
+        expect(retry.request.rawBody).toBe(first.request.rawBody);
+        expect(runRecord(t).input).toBe(savedInput);
+        retry.request.answer(
+            JSON.stringify(
+                analysis({
+                    keyLines: [
+                        { speaker: "Cara", text: "@q1" },
+                        { speaker: "Uma", text: "@q2" },
+                        { speaker: "Cara", text: "@s1" },
+                    ],
+                }),
+            ),
+        );
+        await finishRecording(t, retry.terminal);
+        const expected = [
+            { speaker: "Cara", text: "Welcome home." },
+            { speaker: "Uma", text: "Open the gate." },
+            { speaker: "Cara", text: "Gate is open." },
+        ];
+        expect(eventRecord(t).keyLines).toEqual(expected);
+        expect(runRecord(t).analysis?.event.keyLines).toEqual(expected);
+        expect(runRecord(t).receipt?.unverified).toEqual([]);
+    });
+
+    it.each([
+        { name: "replays without a greeting", greeting: "", replay: true },
+        { name: "rebuilds when the greeting acquires a tag", greeting: GREETING, replay: false },
+    ])("an input stored without tags $name and admits a verbatim answer", async ({ greeting, replay }) => {
+        const t = structuredHarness({ owner: { firstMessage: greeting } });
+        const first = await beginAnalysis(t);
+        first.request.fail("Analysis unavailable");
+        expect((await first.terminal).status.state).toBe("failed");
+        await t.service.drain();
+        const failed = runRecord(t);
+        // A pre-tag snapshot has its original instructions and unmarked messages.
+        const legacy = [
+            { role: "system", content: "Answer with JSON and copy evidence verbatim." },
+            {
+                role: "user",
+                content:
+                    "Messages to record:\n" +
+                    (greeting ? `[greeting] Cara:\n${GREETING}\n\n` : "") +
+                    "[m:m1] Uma:\nUser line 1 of the story.\n\n[m:m2] Cara:\nChar line 2 of the story.",
+            },
+        ];
+        const input = JSON.stringify(legacy);
+        writeMemory(t.store, "c", "k1", { runs: [{ ...failed, input }] });
+        const retry = await beginAnalysis(t);
+        if (replay) {
+            expect(retry.request.body.messages).toEqual(legacy);
+            expect(runRecord(t).input).toBe(input);
+        } else {
+            expect(t.provider.asked(retry.request)).toContain(`[greeting] Cara:\n[s1] ${GREETING}\n\n[m:m1]`);
+            expect(runRecord(t).input).not.toBe(input);
+        }
+        const keyLines = [{ speaker: "Cara", text: "Char line 2 of the story." }];
+        retry.request.answer(JSON.stringify(analysis({ keyLines })));
+        await finishRecording(t, retry.terminal);
+        expect(eventRecord(t).keyLines).toEqual(keyLines);
+        expect(runRecord(t).analysis?.event.keyLines).toEqual(keyLines);
+        expect(runRecord(t).receipt?.unverified).toEqual([]);
+    });
+
+    it.each([
+        { name: "a greeting and messages", greetingOnly: false, omitUserMessages: false },
+        { name: "only a greeting", greetingOnly: true, omitUserMessages: false },
+        { name: "omitted user messages", greetingOnly: false, omitUserMessages: true },
+    ])(
+        "retries a failed patch with resolved analysis and no analysis call for $name",
+        async ({ greetingOnly, omitUserMessages }) => {
+            const t = structuredHarness({ hypaSettings: { structured: { cadence: "everyTurn", omitUserMessages } } });
+            if (greetingOnly) {
+                t.write("k1", [{ op: "remove", ids: ["m2", "m3", "m4", "m5", "m6", "m7"] }]);
+                const greeting = writerGreeting({ firstMessage: GREETING }, t.chat("k1"))!;
+                writeMemory(t.store, "c", "k1", {
+                    events: [{ ...event("greeting", []), greeting: greeting.source, rerecord: true }],
+                });
+            }
+            const input = writerInput(t, greetingOnly ? "m1" : "m3");
+            const start = async () => {
+                if (!greetingOnly) return beginAnalysis(t, input);
+                const terminal = t.nextTerminal("k1");
+                expect(t.service.record(input).outcome).toBe("queued");
+                return { request: await nextPatch(t, 0, terminal), terminal };
+            };
+            const first = await start();
+            const expected = [{ speaker: "Cara", text: GREETING }];
+            const keyLines = [{ speaker: "Cara", text: "@s1" }];
+            if (!greetingOnly) {
+                keyLines.push({ speaker: "Cara", text: omitUserMessages ? "@s2" : "@s3" });
+                expected.push({ speaker: "Cara", text: "Char line 2 of the story." });
+            }
+            if (omitUserMessages) expect(t.provider.asked(first.request)).not.toContain("[m:m1]");
+            first.request.answer(
+                JSON.stringify({
+                    ...analysis({ keyLines }),
+                    pageCandidates: [
+                        {
+                            create: { type: "location", title: "Harbor", aliases: [] },
+                            reason: "Arrival",
+                            confidence: 1,
+                        },
+                    ],
+                }),
+            );
+            const patch = await nextPatch(t, 1, first.terminal);
+            patch.fail("Patch unavailable");
+            expect((await first.terminal).status.state).toBe("failed");
+            await t.service.drain();
+            const failed = runRecord(t);
+            expect(failed.analysis?.event.keyLines).toEqual(expected);
+            const terminal = t.nextTerminal("k1");
+            if (greetingOnly) expect(t.service.record(writerInput(t, "m1")).outcome).toBe("queued");
+            else t.service.handOff(writerInput(t, "m3"));
+            const retry = await nextPatch(t, 2, terminal);
+            expect(t.provider.asked(retry)).toContain('"title":"Harbor"');
+            expect(t.provider.asked(retry)).not.toContain("Messages to record:");
+            expect(runRecord(t).input).toBe(failed.input);
+            retry.answer(JSON.stringify({ patches: [] }));
+            await finishRecording(t, terminal);
+            expect(t.provider.requests).toHaveLength(3);
+            expect(eventRecord(t).keyLines).toEqual(expected);
+            expect(runRecord(t).analysis?.event.keyLines).toEqual(expected);
+            expect(runRecord(t).receipt?.unverified).toEqual([]);
+        },
+    );
+
     it("keeps replayed input and analysis through another patch failure and charges only patch calls", async () => {
         const t = structuredHarness();
         const page = memoryRecords(["harbor"], "Harbor").pages[0];
@@ -7129,7 +7303,7 @@ describe("structured memory tasks", () => {
             { op: "patchMessage", id: "m1", set: { data: "Please say Welcome back. next time." } },
         ]);
         const first = await beginAnalysis(t);
-        expect(t.provider.asked(first.request)).toContain("[greeting] Cara:\nWelcome home.\n\n[m:m1]");
+        expect(t.provider.asked(first.request)).toContain("[greeting] Cara:\n[s1] Welcome home.\n\n[m:m1]");
         first.request.fail("Analysis unavailable");
         expect((await first.terminal).status.state).toBe("failed");
         await t.service.drain();
@@ -7137,7 +7311,7 @@ describe("structured memory tasks", () => {
         // The stored greeting, and so its citation, is unchanged; only what it expands to differs.
         t.write("k1", [{ op: "meta", set: { scriptstate: { $welcome: "Welcome back." } } }]);
         const retry = await beginAnalysis(t);
-        expect(t.provider.asked(retry.request)).toContain("[greeting] Cara:\nWelcome back.\n\n[m:m1]");
+        expect(t.provider.asked(retry.request)).toContain("[greeting] Cara:\n[s1] Welcome back.\n\n[m:m1]");
         retry.request.answer(JSON.stringify(analysis()));
         await finishRecording(t, retry.terminal);
     });

@@ -13,6 +13,7 @@
 
 import { createHash } from "node:crypto";
 import type { MemoryPageCandidate, MemoryPageType } from "../../../../../../shared/structuredMemory.ts";
+import { QUOTE_TAG_MARK } from "../../../../prompt/memory/structured/quoteTags.ts";
 import { lexicalTerms } from "../../../../prompt/memory/structured/retrieve.ts";
 import { pageTypeOf, type Story, type TurnScript, turnOfMessageId } from "./story.ts";
 
@@ -166,7 +167,8 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
         const user = messages.find(({ role }) => role === "user")?.content ?? "";
         const cast = rows<CastRow>(slice(user, "Pages:\n", "\n\nScene:\n"));
         const threads = rows<ThreadRow>(slice(user, "Open threads:\n", "\n\nBefore these messages:\n"));
-        const recorded = slice(user, "Messages to record:\n", null);
+        // The story quotes its messages verbatim, so the tags between their sentences are left out.
+        const recorded = slice(user, "Messages to record:\n", null).replace(QUOTE_TAG_MARK, "");
         const ids = [...recorded.matchAll(/^\[m:([^\]]+)\] /gm)].map((match) => match[1]);
         const turnNumbers = new Set(ids.map((id) => turnOfMessageId(id)));
         if (ids.length === 0 || turnNumbers.size !== 1 || turnNumbers.has(null)) {

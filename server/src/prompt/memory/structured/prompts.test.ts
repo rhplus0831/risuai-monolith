@@ -41,6 +41,58 @@ const analysisInput: AnalysisInput = {
     speaker: () => "Cara",
 };
 
+it("gives custom analysis frames tagged evidence, untagged context and reference instructions", () => {
+    const messages: Message[] = [
+        { chatId: "old0", role: "char", data: "Older than the context." },
+        { chatId: "old1", role: "char", data: '"Prior speech."' },
+        { chatId: "old2", role: "user", data: "Prior question?" },
+        { chatId: "old3", role: "char", data: "Prior answer." },
+        { chatId: "u", role: "user", data: '"Open the gate."' },
+        { chatId: "a", role: "char", data: "Gate is open.\nHP: 10/20" },
+    ];
+    const slots = analysisSlots({
+        ...analysisInput,
+        messages,
+        speaker: ({ role }) => (role === "user" ? "Uma" : "Cara"),
+        greetingSpeaker: "Cara",
+        window: {
+            messages: messages.slice(4),
+            sources: messages
+                .slice(4)
+                .map((message, index) => ({ messageId: message.chatId!, index: index + 4, hash: "source" })),
+            greeting: { source: { fmIndex: -1, hash: "greeting" }, text: '"Welcome home."' },
+        },
+    });
+    const expectedMessages =
+        '[greeting] Cara:\n[q1] "Welcome home."\n\n[m:u] Uma:\n[q2] "Open the gate."\n\n[m:a] Cara:\n[s1] Gate is open.\n[s2] HP: 10/20';
+    const expectedContext =
+        'Context only: never quote it.\nCara: "Prior speech."\nUma: Prior question?\nCara: Prior answer.';
+    expect(slots.messages).toBe(expectedMessages);
+    expect(slots.previous).toBe(expectedContext);
+    for (const instructions of [slots.format, slots.rules]) {
+        expect(instructions).toContain('"@q3"');
+        expect(instructions).toContain('"@s12"');
+        expect(instructions).toContain('"@k2"');
+        expect(instructions).toMatch(/prefer/);
+        expect(instructions).toMatch(/verbatim/);
+        expect(instructions).toMatch(/second key line/);
+    }
+    const { risuChatParser } = createNodeCbsEvaluator({ characters: [], username: "Uma" } as unknown as Database, {
+        selectedCharID: -1,
+    });
+    const frame = parseCustomFrame(
+        { parseChatML: (text) => parseChatML(text, risuChatParser) },
+        "<|im_start|>system<|im_sep|>For {{user}}:\n{{slot::format}}\n{{slot::rules}}<|im_end|>\n" +
+            "<|im_start|>user<|im_sep|>{{slot::previous}}\n{{slot::scene}}\n{{slot::messages}}<|im_end|>",
+        "analysis",
+    );
+    if (!frame.ok) throw new Error(frame.error);
+    expect(fillSlots(frame.messages, slots).map(({ role, content }) => ({ role, content }))).toEqual([
+        { role: "system", content: `For Uma:\n${slots.format}\n${slots.rules}` },
+        { role: "user", content: `${expectedContext}\n${slots.scene}\n${expectedMessages}` },
+    ]);
+});
+
 it("names storyTime.date in the analysis answer format", () => {
     expect(defaultPrompts().analysis.format).toMatch(/"storyTime"\s*:\s*\{[^}]*"date"\s*:/);
 });
@@ -766,7 +818,7 @@ it("shows window and context messages without display markup, with inlays as [Im
         window: { messages: [reply], sources: [{ messageId: "b", index: 1, hash: "v3:x" }] },
         speaker: () => "Cara",
     });
-    expect(slots.messages).toBe("[m:b] Cara:\nHe opened the door.\n\nThe hall was dark, 3 < 4.");
+    expect(slots.messages).toBe("[m:b] Cara:\n[s1] He opened the door.\n\n[s2] The hall was dark, 3 < 4.");
     expect(slots.previous).toBe("Context only: never quote it.\nCara: Knock [Image]");
 });
 
@@ -891,7 +943,7 @@ it("puts the greeting before anchored messages and preserves the prompt bytes wh
         ...input,
         window: { ...window, greeting: { source: { fmIndex: -1, hash: "v3:g" }, text: "Cara greets Uma." } },
     });
-    expect(withGreeting.messages).toBe("[greeting] Cara:\nCara greets Uma.\n\n[m:a] Cara:\nThe gate opens.");
-    expect(without.messages).toBe("[m:a] Cara:\nThe gate opens.");
+    expect(withGreeting.messages).toBe("[greeting] Cara:\n[s1] Cara greets Uma.\n\n[m:a] Cara:\n[s2] The gate opens.");
+    expect(without.messages).toBe("[m:a] Cara:\n[s1] The gate opens.");
     expect(withGreeting).toEqual({ ...without, messages: withGreeting.messages });
 });

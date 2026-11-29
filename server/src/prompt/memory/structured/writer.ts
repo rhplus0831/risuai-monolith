@@ -70,6 +70,7 @@ import {
     promptThreads,
     sceneTakenBackLines,
 } from "./prompts.ts";
+import { quoteTags, type QuoteTags } from "./quoteTags.ts";
 import { eventVectorTexts } from "./retrieve.ts";
 import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWindow } from "./window.ts";
 
@@ -91,12 +92,13 @@ import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWi
  *   (`writerPaused`). A manual start runs past it.
  * - Replay: the newest row that did not record is the only one read. Its input is kept, exactly,
  *   when its window (message anchors and greeting citation) and settings are still this run's, its
- *   parsed text contains the greeting expanded once at this run's start, and it lists all a
+ *   parsed text contains the greeting expanded once and tagged at this run's start, and it lists all a
  *   person took back of the scene since; otherwise, so that fixed instructions take effect, a regrouped
  *   window rebuilds, and a reverted scene stays reverted, the prompt is built anew. An accepted failed
  *   row with `analysis` supplies it as stored, without parsing, validation, or an analysis call; otherwise
- *   its input is sent again. Reused analysis has no parser warnings, which are not stored, and is admitted
- *   against fresh records. A row keeps its `input` and `patchInput` only while a retry can use them:
+ *   its input is sent again and parsed with the tag map built now from the same sources and settings.
+ *   Reused analysis has no parser warnings, which are not stored, and is admitted against fresh records.
+ *   A row keeps its `input` and `patchInput` only while a retry can use them:
  *   every commit that settles a run has the store strip both from every run but the newest failed or
  *   skipped one and any pending one (`commitWindow`), so a failed window still replays after a newer run
  *   opened and recorded, and a recorded run's prompts leave the checkpoint and snapshot bytes.
@@ -154,7 +156,13 @@ export type WriterMemory = Pick<ResourceStore["memory"], "readContents" | "readR
 type WriterStore = { memory: WriterMemory } & Pick<ResourceStore, "chatMeta">;
 
 /** A run whose snapshot is stored: what the call and the later commits work from. */
-type OpenedRun = { run: MemoryRun; formated: OpenAIChat[]; revision: string; analysis?: MemoryAnalysisResult };
+type OpenedRun = {
+    run: MemoryRun;
+    formated: OpenAIChat[];
+    revision: string;
+    quoteTags: ReadonlyMap<string, string>;
+    analysis?: MemoryAnalysisResult;
+};
 
 /** What every admission of one run's answer works from. */
 type Recording = {
@@ -327,6 +335,7 @@ function buildPrompt(
     store: Pick<WriterStore, "memory">,
     arg: WriterArg,
     contents: MemoryContents,
+    tags: QuoteTags,
 ): { formated: OpenAIChat[] } | { invalid: string } {
     const { scope, host, input, window } = arg;
     const { chaId, chatId } = input.chatRef;
@@ -360,6 +369,7 @@ function buildPrompt(
         previousTitle: contents.events.findLast(({ status }) => status === "active")?.title,
         messages: chat?.message ?? [],
         window,
+        tags,
         speaker: speakerLabels(arg, owner?.name ?? ""),
         greetingSpeaker: owner?.name ?? "",
     });
@@ -375,15 +385,17 @@ function buildPrompt(
  * escapes cannot hide one. Its scene slot quoting the same text as the scene does not count. A stored
  * input is also one of this run's prompt mode: a fingerprint that matches does not say which frame built
  * it, and a custom frame must not replay a default input or the other way round. A greeting's citation is
- * over its stored text, so the input must also list the greeting as it expands now: its whole entry up to
- * the label of the message entry after it, since the expansion alone can occur in a message or begin a
- * longer greeting. A greeting-only window has no next label, and a saved greeting that only continues
- * the new one still replays.
+ * over its stored text, so the input must also list the greeting as it expands and gets tagged now:
+ * its whole entry up to the label of the message entry after it, since the expansion alone can occur
+ * in a message or begin a longer greeting. A greeting-only window has no next label, and a saved
+ * greeting that only continues the new one still replays. The same sources, expanded greeting and
+ * settings produce the same tag map, which parses a replay's answer too.
  */
 function replayedInput(
     store: Pick<WriterStore, "memory">,
     arg: WriterArg,
     contents: MemoryContents,
+    tags: QuoteTags,
 ): { text: string; formated: OpenAIChat[]; analysis?: MemoryAnalysisResult } | null {
     const { chaId, chatId } = arg.input.chatRef;
     const newest = contents.runs.findLast(({ result }) => result !== "recorded");
@@ -400,15 +412,15 @@ function replayedInput(
     const sceneRow = contents.pages.find(({ type }) => type === "scene");
     const scene = sceneRow ? (store.memory.readRecord(chaId, chatId, "pages", sceneRow.id)?.data ?? null) : null;
     const lists = (line: string) => formated?.some(({ content }) => content.includes(line));
-    const { greeting, messages, sources } = arg.window;
+    const { messages, sources } = arg.window;
     const settings = writerSettings(arg.host);
     const next = messages.findIndex((message) => memoryWriterReads(message, settings));
     const owner = arg.scope.db.characters.find((entry) => entry?.chaId === chaId);
     return formated &&
         sceneTakenBackLines(scene).every(lists) &&
-        (!greeting ||
+        (tags.greeting === undefined ||
             lists(
-                greetingEntry(owner?.name ?? "", greeting.text) +
+                greetingEntry(owner?.name ?? "", tags.greeting) +
                     (next < 0 ? "" : `\n\n${messageEntryLabel(sources[next].messageId)}`),
             ))
         ? { text: run.input, formated, analysis: run.result === "failed" ? run.analysis : undefined }
@@ -560,6 +572,7 @@ async function openRun(store: WriterStore, arg: WriterArg): Promise<OpenedRun | 
     const memoryModel = resolveScopeMemoryModel(arg.scope);
     const id = randomUUID();
     let expanded = false;
+    let tags: QuoteTags | undefined;
     for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
         const contents = store.memory.readContents(chaId, chatId);
         if (!contents) {
@@ -607,8 +620,10 @@ async function openRun(store: WriterStore, arg: WriterArg): Promise<OpenedRun | 
                 arg.window.greeting = { ...arg.window.greeting, text: arg.host.parse(arg.window.greeting.text) };
                 expanded = true;
             }
-            replayed = arg.dryRun ? null : replayedInput(store, arg, contents);
-            built = replayed ? { formated: replayed.formated } : buildPrompt(store, arg, contents);
+            // Compute once after expansion, shared by prompt construction, replay and answer parsing.
+            tags ??= quoteTags(arg.window, writerSettings(arg.host));
+            replayed = arg.dryRun ? null : replayedInput(store, arg, contents, tags);
+            built = replayed ? { formated: replayed.formated } : buildPrompt(store, arg, contents, tags);
         } catch (error) {
             if (error instanceof MemoryHostFailure) {
                 unsent("hostFailure", error.message);
@@ -643,7 +658,7 @@ async function openRun(store: WriterStore, arg: WriterArg): Promise<OpenedRun | 
         }
         const answer = commit(contents.revision, { runs: [...interrupted, run] });
         if (answer.outcome === "committed") {
-            return { run, formated, revision: answer.revision, analysis: replayed?.analysis };
+            return { run, formated, revision: answer.revision, quoteTags: tags.values, analysis: replayed?.analysis };
         }
         if (answer.reason !== "revisionConflict") {
             return { outcome: "skipped", reason: answer.reason };
@@ -930,6 +945,7 @@ export function createStructuredWriter(
                 ? answered
                 : parseAnalysis(answered.text, pages.find(({ type }) => type === "scene") ?? null, {
                       pageCandidatesLimit: writerSettings(host).pageCandidates,
+                      quoteTags: opened.quoteTags,
                   });
         if (!parsed.ok) {
             return fail(parsed.reason, parsed.error, "text" in answered ? answered.text : undefined);
