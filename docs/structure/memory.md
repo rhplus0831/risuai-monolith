@@ -101,10 +101,11 @@ fallback for callers without a context.
 
 `loadJobScope` captures `chatMemoryProfileId` once, alongside the chat's preset, in `JobScope.memoryProfileId`.
 `resolveScopeMemoryModel` resolves it for the fingerprint, blocking reason, task start checks, and writer admission.
-Both hosts pass the captured `profileId` to memory-model requests even after a chat refresh. This covers HypaV3, the
-Structured Memory writer and its model-backed tools, and the `subModel` paths of SupaMemory and HypaV2. Fixed
-completions, local summarization, embeddings and Lua's own `memory` requests resolve independently. The rebuild cost
-preview resolves no model.
+Both hosts pass the captured `profileId` to memory-model requests even after a chat refresh, unless a Structured Memory
+call names a [stage connection](structured-memory/writer.md#a-writer-run). This covers HypaV3, the Structured Memory
+writer and its model-backed tools, and the `subModel` paths of SupaMemory and HypaV2. Fixed completions, local
+summarization, embeddings and Lua's own `memory` requests resolve independently. The rebuild cost preview resolves no
+model.
 
 A request to a deleted named connection refuses with `missingNamedProfile`. This fails a HypaV3 send or task that calls
 it. Work queued before deletion goes stale at the fingerprint check. A Structured Memory gap run leaves the gap and lets

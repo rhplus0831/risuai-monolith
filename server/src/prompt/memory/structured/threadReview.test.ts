@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { LLMFormat } from "../../../../../shared/llm.ts";
 import { NO_GENERATION_HOOKS } from "../../../../../shared/jobs.ts";
 import { STRUCTURED_MEMORY_LIMITS as LIMITS, type MemoryThreadState } from "../../../../../shared/structuredMemory.ts";
 import { messageSourceHash, type MemoryChanges } from "../../../data/memoryStore.ts";
@@ -17,7 +18,7 @@ afterEach(() => vi.useRealTimers());
 const story = generateStory({ language: "en", turns: 20, seed: 17 });
 const thread = (id: string, state: MemoryThreadState) => ({ id, title: id, state, who: [] });
 
-function reviewChat() {
+function reviewChat(reviewProfile = "") {
     const fixture = createFixture({ story, algorithm: "structuredMemory" });
     onTestFinished(() => fixture.dispose());
     const {
@@ -35,11 +36,57 @@ function reviewChat() {
             },
         ],
     });
+    const initial = fixture.jobScope();
+    if (reviewProfile) {
+        const kind = kinds.get("hypaV3Presets")!;
+        store.put(
+            kind,
+            "main",
+            {
+                selectedId: initial.db.hypaV3PresetId,
+                items: initial.db.hypaV3Presets.map((preset) => ({
+                    ...preset,
+                    settings: {
+                        ...preset.settings,
+                        structured: {
+                            ...preset.settings.structured,
+                            stageProfiles: {
+                                patch: "plugin",
+                                compact: "plugin",
+                                chapter: "plugin",
+                                review: reviewProfile,
+                            },
+                        },
+                    },
+                })),
+            },
+            store.get(kind, "main")!.revision,
+        );
+        const profiles = kinds.get("modelProfiles")!;
+        store.put(
+            profiles,
+            "main",
+            [
+                ...initial.modelProfiles,
+                { ...initial.modelProfiles[0], id: "review", name: "Review" },
+                {
+                    ...initial.modelProfiles[0],
+                    id: "plugin",
+                    name: "Plugin",
+                    customAPIFormat: LLMFormat.Plugin,
+                    currentPluginProvider: "prov",
+                },
+            ],
+            store.get(profiles, "main")!.revision,
+        );
+    }
     const scope = fixture.jobScope();
     const { host } = fixture.hostOf(scope);
     const request = vi
         .fn<GenerationRunnerDeps["llm"]["runInJob"]>()
         .mockResolvedValue({ type: "success", result: '{"reviews":[]}' });
+    if (reviewProfile === "deleted")
+        request.mockImplementation((spec) => host.request(spec.arg.formated, { profileId: spec.arg.profileId }));
     const emit = vi.fn<RunningJob["emit"]>();
     const deps = {
         store,
@@ -81,6 +128,26 @@ function reviewChat() {
         write: (changes: MemoryChanges) => writeMemory(store, chaId, chatId, changes),
     };
 }
+
+it.each(["named", "deleted", "plugin"])("uses the %s review connection without falling back", async (connection) => {
+    const profile = connection === "named" ? "review" : connection;
+    const t = reviewChat(profile);
+    t.write({ threads: [thread("gate", "open")] });
+    const writes = t.store.writeCount();
+    if (profile === "review") {
+        await t.review(["gate"]);
+        expect(t.request).toHaveBeenCalledTimes(1);
+        expect(t.request.mock.calls[0][0].arg.profileId).toBe("review");
+        expect(t.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "done", result: { reviews: [] } }));
+    } else {
+        await expect(t.review(["gate"])).rejects.toThrow(
+            profile === "plugin" ? "plugin model" : "the connection it names no longer exists",
+        );
+        expect(t.request).toHaveBeenCalledTimes(profile === "plugin" ? 0 : 1);
+        expect(t.emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "done" }));
+    }
+    expect(t.store.writeCount()).toBe(writes);
+});
 
 it("asks once about the unresolved threads with bounded titles and the last twenty placed events in story order", async () => {
     const t = reviewChat();

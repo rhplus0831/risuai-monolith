@@ -49,6 +49,7 @@ import {
     loadJobScope,
     memorySettingsFingerprint,
     resolveScopeMemoryModel,
+    structuredMemoryStagesUsePlugin,
     refreshChat,
     scopeChat,
 } from "../../jobs/jobScope.ts";
@@ -326,8 +327,9 @@ const statusKind = (input: Pick<AnyMemoryTaskInput, "kind">) =>
  *   `presetChain` picked the prompt preset) loads (`bindingInvalid`); the chat's memory is on
  *   (`memoryOff`); the input's method matches the chat's resolved algorithm: HypaV3 (`notHypaV3`) or Structured Memory
  *   (`notStructuredMemory`), which holds no task for a chat with a rebuild's run but the run's own
- *   (`memoryRebuilding`); the chat's resolved memory model is not a Plugin model (`pluginModel`) and the owner has
- *   no applicable `request` trigger (`requestTrigger`); the preset's summarization model is `subModel`
+ *   (`memoryRebuilding`); the chat's resolved memory model and, for Structured Memory, its patch and compaction
+ *   models are not Plugin models (`pluginModel`) and the owner has no applicable `request` trigger
+ *   (`requestTrigger`); the preset's summarization model is `subModel`
  *   (`localSummarization`); the settings fingerprint is the input's (`staleInput`).
  * - HypaV3 work: prepare without the orphan cleanup (stored coverage past the input's history:
  *   `skipped staleInput`), a lookahead plan, an execution whose every summary is validated against the
@@ -356,7 +358,8 @@ const statusKind = (input: Pick<AnyMemoryTaskInput, "kind">) =>
  *   ends `done warmingFailed` with its redacted error; a throw during warming propagates after the
  *   recorded commit to `endFromError`. A `MemoryHostFailure` fails a live task; an ended task keeps
  *   its terminal. After recording at least one window with none left, an opted-in task with enough
- *   time tries one chapter on a separate host. Its outcome never changes the recording's terminal.
+ *   time tries one chapter on a separate host unless its model is Plugin. Its outcome never changes
+ *   the recording's terminal.
  * - Rebuild work: the run holds what the task works, so a task takes its plan once and goes on from the
  *   run's cursor, `done` and `total` counting the whole run. Each window reads the chat as stored
  *   (`rebuildWindow`) and the greeting from a direct owner read. A greeting that differs from the stored
@@ -846,6 +849,9 @@ export function createMemoryTasks(deps: {
         if (memoryModel.kind === "resolved" && memoryModel.modelInfo.format === LLMFormat.Plugin) {
             return { skip: "pluginModel" };
         }
+        if (input.kind === "structuredMemory" && structuredMemoryStagesUsePlugin(scope)) {
+            return { skip: "pluginModel" };
+        }
         if (hasRequestTriggers(owner, moduleTriggers(scope))) {
             return { skip: "requestTrigger" };
         }
@@ -1173,6 +1179,7 @@ export function createMemoryTasks(deps: {
 
     /** Give the chapter its own deadline and host so a host failure only aborts this step. */
     async function makeTaskChapter(task: Task, input: StructuredMemoryTaskInput, scope: JobScope) {
+        if (structuredMemoryStagesUsePlugin(scope, ["chapter"])) return;
         const own = new AbortController();
         const signal = AbortSignal.any([task.controller.signal, own.signal]);
         const guard = () => {

@@ -2,7 +2,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GenerationContext, MemoryTaskInput } from "../../../shared/jobs.ts";
 import { LLMFlags, LLMFormat, type LLMModel, LLMProvider, LLMTokenizer } from "../../../shared/llm.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
@@ -534,6 +534,61 @@ describe("memorySettingsFingerprint Structured Memory settings", () => {
         ],
     ];
 
+    it("omits unused stage settings and fingerprints only recording connections", () => {
+        const h = openStore();
+        cleanups.push(() => h.dispose());
+        h.replace("modelProfiles", () => [
+            { id: "base", name: "Base", modelId: "gpt-4o" },
+            { id: "stage-a", name: "Stage A", modelId: "gpt-4o-mini" },
+            { id: "stage-b", name: "Stage B", modelId: "gpt-4o-mini" },
+        ]);
+        h.replace("modelPresets", () => [
+            {
+                id: h.ids.modelPresetId,
+                name: "Models",
+                mainSlot: { profileId: "base" },
+                subSlot: { profileId: "base" },
+            },
+        ]);
+        const scope = () => freshScope(h, "c", "structuredMemory");
+        const baselineScope = scope();
+        const stringify = vi.spyOn(JSON, "stringify");
+        let baseline: string;
+        let projectionText: string | undefined;
+        try {
+            baseline = memorySettingsFingerprint(baselineScope);
+            const index = stringify.mock.calls.findIndex(
+                ([value]) => value !== null && typeof value === "object" && "memoryModel" in value,
+            );
+            const result = stringify.mock.results[index];
+            if (result?.type === "return") projectionText = result.value;
+        } finally {
+            stringify.mockRestore();
+        }
+        expect(projectionText).toBeDefined();
+        const projection: unknown = JSON.parse(projectionText!);
+        expect(projection).toHaveProperty("structuredMemory.settings");
+        expect(projection).not.toHaveProperty("structuredMemory.settings.stageProfiles");
+        expect(projection).not.toHaveProperty("structuredMemory.stageModels");
+        for (const stage of ["patch", "compact", "chapter", "review"] as const) {
+            const current = scope();
+            const profiles = current.db.hypaV3Presets[1].settings.structured.stageProfiles;
+            profiles[stage] = "stage-a";
+            const first = memorySettingsFingerprint(current);
+            profiles[stage] = "stage-b";
+            const second = memorySettingsFingerprint(current);
+            current.request.db.modelProfiles.find((profile) => profile.id === "stage-b")!.modelId = "gpt-4o";
+            const edited = memorySettingsFingerprint(current);
+            if (stage === "patch" || stage === "compact") {
+                expect(first, stage).not.toBe(baseline);
+                expect(second, stage).not.toBe(first);
+                expect(edited, stage).not.toBe(second);
+            } else {
+                expect([first, second, edited], stage).toEqual([baseline, baseline, baseline]);
+            }
+        }
+    });
+
     it("ignores writer settings, overrides, and UI language for other algorithms", () => {
         const h = openStore();
         cleanups.push(() => h.dispose());
@@ -731,6 +786,48 @@ describe("the token counter", () => {
 });
 
 describe("a summary request", () => {
+    it("routes a stage connection, inherits an empty one, and refuses a deleted one without retry", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        cleanups.push(() => {
+            vi.useRealTimers();
+        });
+        const h = openStore({ memoryProfile: true, providers: { requestRetrys: 3 } });
+        cleanups.push(() => h.dispose());
+        h.replace("modelProfiles", (profiles: Record<string, unknown>[]) => [
+            ...profiles.map((profile) => ({ ...profile, customProxyRequestModel: "slot-model" })),
+            { ...profiles[0], id: "chat", customProxyRequestModel: "chat-model" },
+            { ...profiles[0], id: "patch", customProxyRequestModel: "patch-model" },
+        ]);
+        const scope = { ...h.jobScope(), memoryProfileId: "chat" };
+        const t = hostOf(h, scope, inputOf(scope));
+        await t.host.request(FORMATED, { profileId: "patch" });
+        await t.host.request(FORMATED, { profileId: "" });
+        await t.host.request(FORMATED);
+        const before = t.specs.length;
+        expect(await t.host.request(FORMATED, { profileId: "deleted" })).toMatchObject({
+            type: "fail",
+            result: "Cannot send the request: the connection it names no longer exists.",
+        });
+        expect(t.specs).toHaveLength(before + 1);
+        const slotScope = h.jobScope();
+        const slot = hostOf(h, slotScope, inputOf(slotScope));
+        await slot.host.request(FORMATED, { profileId: "" });
+        expect([...t.specs, ...slot.specs].map(({ arg }) => arg.profileId)).toEqual([
+            "patch",
+            "chat",
+            "chat",
+            "deleted",
+            undefined,
+        ]);
+        expect(slot.specs[0].arg).not.toHaveProperty("profileId");
+        expect([...t.calls, ...slot.calls].map(({ body }) => body.model)).toEqual([
+            "patch-model",
+            "chat-model",
+            "chat-model",
+            "slot-model",
+        ]);
+    });
+
     it("runs the outer loop to `runInJob`: a failed attempt retries, a banned script spends a retry, each attempt is the job's `memory` request with one synthetic id and no tools, and the owner's `request` trigger never runs", async () => {
         const h = openStore({ providers: { requestRetrys: 2, banCharacterset: ["Latn"] } });
         cleanups.push(() => h.dispose());

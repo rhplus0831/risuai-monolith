@@ -87,7 +87,8 @@ import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWi
  * The Structured Memory writer: an analysis call per window unless a failed run supplies its parsed
  * analysis, a patch call when a writable target can be shown, compaction calls for chunks of sections a
  * patch left past its budget, and a `memory_runs` row that shows how it went. The rows are the writer's
- * whole state: a restart loses nothing, and pausing needs no table of its own.
+ * whole state: a restart loses nothing, and pausing needs no table of its own. Analysis uses the chat's
+ * memory connection; patch and compaction can name their own connections in the captured preset.
  *
  * - Hold: a chat with HypaV3 summaries and no records waits for a person to adopt or decline them in the
  *   memory panel (`adoptionHold`), which keeps one owner per chat. No run opens, a manual one included,
@@ -209,8 +210,8 @@ export function writerRequestDb<T extends object>(db: T, temperature?: number) {
 }
 
 /**
- * A writer task's host dependencies: every request gets its own copy of `writerRequestDb`, so
- * `MemoryHost` stays the same for both task kinds.
+ * A writer task's host dependencies: every request, including a named stage's, gets its own copy of
+ * `writerRequestDb` without changing its profile selection. `MemoryHost` serves both task kinds.
  */
 export function writerHostDeps(deps: MemoryTaskHostDeps, db: JobScope["db"]): MemoryTaskHostDeps {
     const { writerTemperature } = writerSettingsForDb(db);
@@ -878,6 +879,8 @@ function historicalAnalysis(analysis: MemoryAnalysisResult): MemoryAnalysisResul
  * failures and unusable bodies warn, and throws propagate. Prompts and answers are not stored.
  * Each call's input, including a fallback's, is counted before it is
  * sent; output tokens count nonempty successful answers, and duration ends before commit and warming.
+ * Named patch or compaction connections add the reported models by stage; the run and receipt still
+ * name the last answer's model. A reused analysis reports no model for that stage.
  * Cross-module admission and compaction use `server/src/prompt/memory/structured/analysis.ts`,
  * `server/src/prompt/memory/structured/patches.ts` and `server/src/prompt/memory/structured/compact.ts`.
  */
@@ -898,6 +901,8 @@ export function createStructuredWriter(
         }
         const startedAt = now();
         let run: MemoryRun = { ...opened.run, analysis: opened.analysis };
+        const { stageProfiles } = writerSettings(host);
+        const keepStageModels = !!(stageProfiles.patch || stageProfiles.compact);
         /** Ends the run `failed`; `answer` is the model's answer when reading it is what failed. */
         const fail = (reason: string, text: string, answer?: string): StructuredMemoryWriterResult => {
             const error = clampText(host.redact(text), LIMITS.runErrorChars);
@@ -907,10 +912,22 @@ export function createStructuredWriter(
             return committed.outcome === "committed" ? { outcome: "failed", error } : committed;
         };
         /** One model call: its text, or why it gave none, as a stored code and the unredacted error. */
-        const call = async (formated: OpenAIChat[]): Promise<{ text: string } | { reason: string; error: string }> => {
+        const call = async (
+            formated: OpenAIChat[],
+            stage: "analysis" | "patch" | "compact" = "analysis",
+        ): Promise<{ text: string } | { reason: string; error: string }> => {
             try {
-                const response = await host.request(formated);
-                run = { ...run, model: response.model ?? run.model };
+                const response =
+                    stage === "analysis"
+                        ? await host.request(formated)
+                        : await host.request(formated, { profileId: stageProfiles[stage] });
+                run = {
+                    ...run,
+                    model: response.model ?? run.model,
+                    ...(keepStageModels && response.model != null
+                        ? { stageModels: { ...run.stageModels, [stage]: response.model } }
+                        : {}),
+                };
                 if (response.type === "fail") {
                     return { reason: "requestFailed", error: response.result };
                 }
@@ -932,9 +949,10 @@ export function createStructuredWriter(
         /** A call the run needs: its text, or how the run ended. `failure` replaces a failed call's own code. */
         const ask = async (
             formated: OpenAIChat[],
+            stage: "analysis" | "patch" = "analysis",
             failure?: string,
         ): Promise<{ text: string } | { ended: StructuredMemoryWriterResult }> => {
-            const answer = await call(formated);
+            const answer = await call(formated, stage);
             return "reason" in answer ? { ended: fail(failure ?? answer.reason, answer.error) } : answer;
         };
 
@@ -1024,7 +1042,7 @@ export function createStructuredWriter(
             for (const message of formated) {
                 run = { ...run, inputTokens: run.inputTokens + (await tokenizer.tokenizeChat(message)) };
             }
-            const patchAnswer = await ask(formated, "patchFailed");
+            const patchAnswer = await ask(formated, "patch", "patchFailed");
             if ("ended" in patchAnswer) {
                 return patchAnswer.ended;
             }
@@ -1078,7 +1096,7 @@ export function createStructuredWriter(
                 for (const message of formated) {
                     run = { ...run, inputTokens: run.inputTokens + (await tokenizer.tokenizeChat(message)) };
                 }
-                const compactAnswer = await call(formated);
+                const compactAnswer = await call(formated, "compact");
                 if ("reason" in compactAnswer) {
                     compactionWarnings.push(sectionWarning("compactionFailed", target.page, target.heading));
                     return;
@@ -1104,7 +1122,7 @@ export function createStructuredWriter(
                 for (const message of formated) {
                     run = { ...run, inputTokens: run.inputTokens + (await tokenizer.tokenizeChat(message)) };
                 }
-                const compactAnswer = await call(formated);
+                const compactAnswer = await call(formated, "compact");
                 if ("reason" in compactAnswer) {
                     for (const target of chunk) {
                         compactionWarnings.push(sectionWarning("compactionFailed", target.page, target.heading));

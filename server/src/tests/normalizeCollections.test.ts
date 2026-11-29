@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { MAX_RESOURCE_ID_LENGTH } from "../../../shared/resources.ts";
 import { defaultHotkeys } from "../../../shared/hotkeys.ts";
 import { createHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
 import { COLLECTION_KIND, SECTION_KIND } from "../../../shared/sections.ts";
@@ -548,6 +549,7 @@ describe("translatorPresets", () => {
 });
 
 const structuredDefaults = {
+    stageProfiles: { patch: "", compact: "", chapter: "", review: "" },
     writerTemperature: 0,
     createConfidence: 0.75,
     pageCandidates: 8,
@@ -581,6 +583,7 @@ const structuredDefaults = {
 };
 
 const structuredCustom = {
+    stageProfiles: { patch: "patch-id", compact: "compact-id", chapter: "chapter-id", review: "review-id" },
     writerTemperature: structuredDefaults.writerTemperature,
     createConfidence: structuredDefaults.createConfidence,
     pageCandidates: structuredDefaults.pageCandidates,
@@ -674,6 +677,29 @@ describe("Structured Memory settings", () => {
             });
         }
         expect(normalizeStructuredMemorySettings(undefined).volatileBeforeLastUser).toBe(false);
+    });
+
+    it("keeps valid stage connections and clears only invalid fields", () => {
+        const valid = {
+            patch: "patch",
+            compact: "compact",
+            chapter: "chapter",
+            review: "r".repeat(MAX_RESOURCE_ID_LENGTH),
+        };
+        expect(normalizeStructuredMemorySettings({ stageProfiles: valid }).stageProfiles).toEqual(valid);
+        expect(normalizeStructuredMemorySettings({}).stageProfiles).toEqual({
+            patch: "",
+            compact: "",
+            chapter: "",
+            review: "",
+        });
+        for (const stage of Object.keys(valid)) {
+            for (const value of [null, 42, {}, "x".repeat(MAX_RESOURCE_ID_LENGTH + 1)]) {
+                expect(
+                    normalizeStructuredMemorySettings({ stageProfiles: { ...valid, [stage]: value } }).stageProfiles,
+                ).toEqual({ ...valid, [stage]: "" });
+            }
+        }
     });
 
     it("fills absent fields and non-object settings with the writer defaults", () => {

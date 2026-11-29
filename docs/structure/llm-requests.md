@@ -142,11 +142,11 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 - The OpenRouter model grid reads discoveries through `getOpenRouterModels`. Its save timeout reaches
   `ModelProfileEditor.svelte` and displays through `ModelGrid.loadError`. Other model-list errors return an empty list,
   as do failures of the separate `getOpenRouterProviders` picker.
-- Memory-host requests pass the chat's captured `memoryProfileId` as the named `profileId`; without one they use the
-  model preset's `memory` slot. `resolveScopeMemoryModel` in `server/src/jobs/jobScope.ts` supplies the same resolution
-  to fingerprints, task checks, and writer runs. The tab's HypaV3 `summarize` also passes the chat's named profile.
-  Deleted named profiles refuse with `missingNamedProfile`, never fall back. Lua's own `memory`-mode request in
-  `server/src/lua/bindings.ts` keeps the slot. Tokenization still follows the main model
+- Memory-host requests name a [stage connection](structured-memory/writer.md#a-writer-run), else the chat's captured
+  `memoryProfileId`, else use the model preset's `memory` slot. `resolveScopeMemoryModel` in
+  `server/src/jobs/jobScope.ts` serves fingerprints, task checks, and writer runs. The tab's HypaV3 `summarize` also
+  passes the chat's named profile. Deleted named profiles refuse with `missingNamedProfile`, never fall back. Lua's
+  `memory`-mode request in `server/src/lua/bindings.ts` keeps the slot. Tokenization follows the main model
   ([tokenizer invariants](tokenizers.md#invariants)).
 - Input hooks use `runInputHook` and the [chat pipeline](chat-pipeline.md#input-hooks). The hook passes the chat's
   `chatRef` and owner, and server-dispatched attempts reach request history.

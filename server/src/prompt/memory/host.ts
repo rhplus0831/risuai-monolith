@@ -30,8 +30,9 @@ export type MemoryHost = {
     /**
      * `requestChatData({ formated, bias: {}, useStreaming: false, noMultiGen: true }, "memory")` of
      * the job (its `request` trigger, its fallback models, the job's chat as the request's chat).
+     * A nonempty `profileId` selects a stage connection; otherwise it follows the chat's memory connection.
      */
-    request(formated: OpenAIChat[]): Promise<requestDataResponse>;
+    request(formated: OpenAIChat[], options?: { profileId?: string }): Promise<requestDataResponse>;
     /**
      * Stands in for the client's `auxFetchJson("openai-completions", ...)`: a direct POST to OpenAI's
      * `/v1/completions` with the stored memory key, as `{ ok, data }`. An answer whose body is not JSON

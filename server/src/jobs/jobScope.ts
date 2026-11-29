@@ -23,6 +23,7 @@ import {
     STRUCTURED_MEMORY_ALGORITHM,
     structuredMemoryInstructionsOverride,
     structuredMemoryLanguageOverride,
+    type StructuredMemoryStage,
 } from "../../../shared/structuredMemory.ts";
 import { type ChatWriteChange, messageOrderAfterChange } from "../data/chatStore.ts";
 import {
@@ -422,13 +423,38 @@ function fingerprintedHypaV3Preset(preset: HypaV3Preset | undefined): unknown {
     return { ...preset, settings };
 }
 
-/** Resolve the scope's captured memory connection, or its model preset's memory slot when unset. */
-export function resolveScopeMemoryModel(scope: JobScope) {
-    return resolveJobRequestModel(
-        scope.request.db,
-        "memory",
-        scope.memoryProfileId !== undefined ? { profileId: scope.memoryProfileId } : {},
-    );
+/** Resolve a named stage connection, or the chat's captured connection or memory slot when no id is set. */
+export function resolveScopeMemoryModel(scope: JobScope, profileId?: string) {
+    const id = profileId || scope.memoryProfileId;
+    return resolveJobRequestModel(scope.request.db, "memory", id ? { profileId: id } : {});
+}
+
+/** Whether any requested stage needs a tab, using the scope's captured memory preset. */
+export function structuredMemoryStagesUsePlugin(
+    scope: JobScope,
+    stages: readonly StructuredMemoryStage[] = ["patch", "compact"],
+): boolean {
+    const { stageProfiles } = normalizeStructuredMemorySettings(selectedHypaV3Preset(scope.db)?.settings?.structured);
+    return stages.some((stage) => {
+        const model = resolveScopeMemoryModel(scope, stageProfiles[stage]);
+        return model.kind === "resolved" && model.modelInfo.format === LLMFormat.Plugin;
+    });
+}
+
+function memoryModelProjection(scope: JobScope, profileId?: string) {
+    const memory = resolveScopeMemoryModel(scope, profileId);
+    return memory.kind === "refused"
+        ? { refused: memory.result }
+        : {
+              aiModel: memory.aiModel,
+              profile: memory.profile ?? null,
+              format: memory.modelInfo.format,
+              internalID: memory.modelInfo.internalID ?? null,
+              // A custom model's definition (its endpoint) lives outside the profile.
+              customModel: memory.db.customModels?.find((model) => model.id === memory.aiModel) ?? null,
+              temperature: memory.db.temperature ?? null,
+              maxResponse: memory.db.maxResponse ?? null,
+          };
 }
 
 /**
@@ -437,30 +463,18 @@ export function resolveScopeMemoryModel(scope: JobScope) {
  * which names a credential but holds none, the descriptor's format and wire id, a custom model's
  * definition, and the request's temperature and response size, or the refusal), and the embedding
  * model with its custom endpoint and model (never its key). When this chat selects Structured Memory
- * alone it also covers the writer: the preset's `structured` settings, the owner's and the chat's
- * language overrides, `db.language`, which an empty language follows, and the owner's writer-instruction
+ * alone it also covers the writer: the preset's recording settings and named patch and compaction
+ * models through the same projection, the owner's and the chat's language overrides, `db.language`,
+ * which an empty language follows, and the owner's writer-instruction
  * override, present only while set so an owner without one keeps its digest. The key is absent otherwise,
  * so no other algorithm's digest depends on them. Equal for two scopes read from the same settings.
  */
 export function memorySettingsFingerprint(scope: JobScope): string {
     const db = scope.db;
-    const memory = resolveScopeMemoryModel(scope);
     const preset = selectedHypaV3Preset(db);
     const projection = {
         hypaV3Preset: fingerprintedHypaV3Preset(preset),
-        memoryModel:
-            memory.kind === "refused"
-                ? { refused: memory.result }
-                : {
-                      aiModel: memory.aiModel,
-                      profile: memory.profile ?? null,
-                      format: memory.modelInfo.format,
-                      internalID: memory.modelInfo.internalID ?? null,
-                      // A custom model's definition (its endpoint) lives outside the profile.
-                      customModel: memory.db.customModels?.find((model) => model.id === memory.aiModel) ?? null,
-                      temperature: memory.db.temperature ?? null,
-                      maxResponse: memory.db.maxResponse ?? null,
-                  },
+        memoryModel: memoryModelProjection(scope),
         hypaModel: db.hypaModel ?? null,
         hypaCustom: { url: db.hypaCustomSettings?.url ?? "", model: db.hypaCustomSettings?.model ?? "" },
         ...(chatMemoryAlgorithm(db, scopeChat(scope)) === STRUCTURED_MEMORY_ALGORITHM
@@ -473,8 +487,10 @@ export function memorySettingsFingerprint(scope: JobScope): string {
 /**
  * What Structured Memory's writer adds to `memorySettingsFingerprint`. Highlights mark commit history,
  * `eventsPerGroup` sizes Timeline groups and chapters, `threadReminderTurns` is a display setting,
- * and `chapterAuto` applies after recording.
+ * and `chapterAuto` and the chapter and review connections apply after recording.
  * Edits to these settings keep queued runs current because the writer's input stays the same.
+ * Stage profile ids stay out of settings; only named patch and compaction models add projections,
+ * preserving unset digests.
  */
 function structuredMemoryFingerprint(scope: JobScope, preset: HypaV3Preset | undefined): unknown {
     const owner = scope.db.characters.find((entry) => entry?.chaId === scope.characterId);
@@ -486,6 +502,7 @@ function structuredMemoryFingerprint(scope: JobScope, preset: HypaV3Preset | und
         eventsPerGroup: _eventsPerGroup,
         threadReminderTurns: _threadReminderTurns,
         chapterAuto: _chapterAuto,
+        stageProfiles,
         ...settings
     } = normalizeStructuredMemorySettings(preset?.settings?.structured);
     const ownerInstructions = structuredMemoryInstructionsOverride(owner);
@@ -496,6 +513,16 @@ function structuredMemoryFingerprint(scope: JobScope, preset: HypaV3Preset | und
         uiLanguage: scope.db.language ?? null,
         // Present only while set, so an owner without instructions keeps the digest its queued tasks hold.
         ...(ownerInstructions === undefined ? {} : { ownerInstructions }),
+        ...(stageProfiles.patch || stageProfiles.compact
+            ? {
+                  stageModels: {
+                      ...(stageProfiles.patch ? { patch: memoryModelProjection(scope, stageProfiles.patch) } : {}),
+                      ...(stageProfiles.compact
+                          ? { compact: memoryModelProjection(scope, stageProfiles.compact) }
+                          : {}),
+                  },
+              }
+            : {}),
     };
 }
 

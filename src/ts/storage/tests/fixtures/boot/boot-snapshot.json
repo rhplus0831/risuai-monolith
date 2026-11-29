@@ -502,6 +502,7 @@
         "gapConfirmTokens": 10000,
         "structured": {
           "language": "",
+          "stageProfiles": { "patch": "", "compact": "", "chapter": "", "review": "" },
           "writerTemperature": 0,
           "createConfidence": 0.75,
           "pageCandidates": 8,

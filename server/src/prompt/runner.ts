@@ -1,4 +1,5 @@
-import { chatMemoryEnabled } from "../../../shared/chatMemory.ts";
+import { chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
+import { STRUCTURED_MEMORY_ALGORITHM, type StructuredMemoryStage } from "../../../shared/structuredMemory.ts";
 import type { RerollAttemptWrite } from "../data/chatStore.ts";
 import {
     candidateOf,
@@ -76,6 +77,7 @@ import {
     loadJobScope,
     memorySettingsFingerprint,
     resolveScopeMemoryModel,
+    structuredMemoryStagesUsePlugin,
     memoryTokenPolicy,
     refreshCharacter,
     refreshChatAfterWrite,
@@ -869,10 +871,19 @@ export function jobMemoryTaskBase(arg: {
     };
 }
 
-/** Why a job's memory requests need its tab: a Plugin `memory` model, a `request` trigger; or null. */
-export function jobMemoryBlockingReason(scope: JobScope): Exclude<MemoryBlockingReason, "gap"> | null {
+/** Why memory needs its tab: a Plugin base or requested Structured Memory stage model, a request trigger; or null. */
+export function jobMemoryBlockingReason(
+    scope: JobScope,
+    stages?: readonly StructuredMemoryStage[],
+): Exclude<MemoryBlockingReason, "gap"> | null {
     const resolved = resolveScopeMemoryModel(scope);
     if (resolved.kind === "resolved" && resolved.modelInfo.format === LLMFormat.Plugin) {
+        return "pluginModel";
+    }
+    if (
+        chatMemoryAlgorithm(scope.db, scopeChat(scope)) === STRUCTURED_MEMORY_ALGORITHM &&
+        structuredMemoryStagesUsePlugin(scope, stages)
+    ) {
         return "pluginModel";
     }
     const stored = scope.db.characters.find((entry) => entry?.chaId === scope.characterId);
@@ -901,12 +912,13 @@ export function createJobMemoryHost(arg: {
     return {
         db: scope.db,
         tokenize: (text) => services.tokenize(text),
-        request: async (memoryPrompt) => {
+        request: async (memoryPrompt, options) => {
             setup.check();
+            const profileId = options?.profileId || scope.memoryProfileId;
             const response = await services.request(
                 {
                     formated: memoryPrompt,
-                    ...(scope.memoryProfileId !== undefined ? { profileId: scope.memoryProfileId } : {}),
+                    ...(profileId ? { profileId } : {}),
                     bias: {},
                     useStreaming: false,
                     noMultiGen: true,

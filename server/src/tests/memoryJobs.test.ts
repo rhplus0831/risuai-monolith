@@ -4843,6 +4843,37 @@ describe("structured memory job hand-offs", () => {
             expect(readRecordSet(store.memory, chaId, "k")).toEqual(beforeMemory);
         });
 
+        it("uses the patch connection for Record now and the chat connection for analysis", async () => {
+            await installChatMemoryConnection();
+            await patchHypaV3({ structured: { cadence: "everyTurn", stageProfiles: { patch: profileId } } });
+            const chaId = await seedCharacter({
+                messages: messages.slice(0, 2),
+                extra: { lowLevelAccess: true, triggerscript: [requestTrigger] },
+            });
+            await setChatMeta(chaId, { memoryProfileId: "chat-memory" });
+            const store = testStore();
+            onTestFinished(() => store.close());
+            const page = memoryRecords(["harbor"], "Harbor").pages[0];
+            writeMemory(store, chaId, "k", { pages: [page] });
+            state.summaries = [
+                JSON.stringify({
+                    ...JSON.parse(analysis(0)),
+                    pageCandidates: [{ targetId: page.id, reason: "Arrival", confidence: 1 }],
+                }),
+                '{"patches":[]}',
+            ];
+            const result = await job(
+                "command",
+                chaId,
+                { mode: "manual" },
+                { command: { type: "memoryRecord", messageId: "a1" } },
+            );
+            expect(result.terminal).toMatchObject({
+                type: "done",
+            });
+            expect(summaries().map(({ body }) => body.model)).toEqual(["chat-memory-model", "m"]);
+        });
+
         it("uses the chat's named connection for the writer test run", async () => {
             await installChatMemoryConnection();
             const chaId = await seedCharacter({ messages: messages.slice(0, 3) });

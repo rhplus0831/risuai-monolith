@@ -106,7 +106,7 @@ async function requestChapter(
     const slots = chapterSlots({ language: writerLanguage({ scope, host, input: { chatRef } }), events });
     const messages = assembleChapterPrompt(host, writerSettings(host).instructions, slots);
     guard();
-    const response = await host.request(messages);
+    const response = await host.request(messages, { profileId: writerSettings(host).stageProfiles.chapter });
     if (response.type === "fail") return { reason: host.redact(response.result) };
     if (response.type !== "success") return { reason: host.redact(`Unexpected response type: ${response.type}`) };
     if (typeof response.result !== "string" || !response.result.trim()) {
@@ -226,7 +226,7 @@ export async function runMemoryChapters(job: RunningJob, deps: GenerationRunnerD
     const { characterId, chatId } = job.context;
     const scope = admitRecord(job, deps, undefined);
     try {
-        const blocking = jobMemoryBlockingReason(scope);
+        const blocking = jobMemoryBlockingReason(scope, ["chapter"]);
         if (blocking !== null) throw new GenerationRunnerError(409, CHAPTER_REFUSALS[blocking]);
         const status = deps.memoryTasks?.status({ chaId: characterId, chatId });
         if (status?.state === "queued" || status?.state === "running") {

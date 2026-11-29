@@ -265,6 +265,23 @@ describe("the chat's memory connection", () => {
         });
     });
 
+    it.each(["patch", "compact", "chapter", "review"] as const)(
+        "requires the tab only for work using the Plugin %s connection",
+        (stage) => {
+            const { scope } = memoryScope("named");
+            scope.db.memoryAlgorithmType = "structuredMemory";
+            selectedHypaV3Preset(scope.db)!.settings.structured.stageProfiles[stage] = "plugin";
+            expect(jobMemoryBlockingReason(scope)).toBe(
+                stage === "patch" || stage === "compact" ? "pluginModel" : null,
+            );
+            expect(jobMemoryBlockingReason(scope, ["chapter"])).toBe(stage === "chapter" ? "pluginModel" : null);
+            expect(jobMemoryBlockingReason(scope, ["review"])).toBe(stage === "review" ? "pluginModel" : null);
+            scope.db.memoryAlgorithmType = "hypaV3";
+            expect(jobMemoryBlockingReason(scope)).toBeNull();
+            expect(jobMemoryBlockingReason(scope, [stage])).toBeNull();
+        },
+    );
+
     it("requires the tab for a Plugin-format named memory connection even with a server memory slot", () => {
         expect(jobMemoryBlockingReason(memoryScope("plugin").scope)).toBe("pluginModel");
     });

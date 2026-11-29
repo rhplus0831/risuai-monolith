@@ -73,7 +73,7 @@ export async function runMemoryThreadReview(job: RunningJob, deps: GenerationRun
     const { characterId, chatId } = job.context;
     const scope = admitRecord(job, deps, undefined);
     try {
-        const blocking = jobMemoryBlockingReason(scope);
+        const blocking = jobMemoryBlockingReason(scope, ["review"]);
         if (blocking !== null) throw new GenerationRunnerError(409, REVIEW_REFUSALS[blocking]);
         const status = deps.memoryTasks?.status({ chaId: characterId, chatId });
         if (status?.state === "queued" || status?.state === "running") {
@@ -124,7 +124,7 @@ export async function runMemoryThreadReview(job: RunningJob, deps: GenerationRun
             });
             const messages = assembleThreadReviewPrompt(host, writerSettings(host).instructions, slots);
             guard();
-            const response = await host.request(messages);
+            const response = await host.request(messages, { profileId: writerSettings(host).stageProfiles.review });
             guard();
             const requestFailure = (reason: string) =>
                 new GenerationRunnerError(500, host.redact(reason), { stage: "request" });

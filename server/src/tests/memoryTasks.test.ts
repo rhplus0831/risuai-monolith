@@ -29,6 +29,7 @@ import {
     MEMORY_SECTION_BUDGETS,
     type MemoryEventDraft,
     type MemoryPage,
+    type StructuredMemorySettings,
     normalizeStructuredMemorySettings,
     STRUCTURED_MEMORY_LIMITS as LIMITS,
 } from "../../../shared/structuredMemory.ts";
@@ -2713,6 +2714,34 @@ describe("structured memory tasks", () => {
         const { history, sources, historyStart, currentTokens, kind, ...base } = t.input("k1");
         return { ...base, kind: "structuredMemory", confirmedBefore };
     };
+    const stageConnections = (
+        t: Harness,
+        stages: Partial<StructuredMemorySettings["stageProfiles"]> = {
+            patch: "patch",
+            compact: "compact",
+        },
+    ) => {
+        t.replace("modelProfiles", (profiles: Record<string, unknown>[]) => [
+            ...profiles,
+            ...["chat", "patch", "compact", "chapter", "plugin"].map((id) => ({
+                ...profiles[0],
+                id,
+                name: id,
+                customProxyRequestModel: `${id}-model`,
+                ...(id === "plugin" ? { customAPIFormat: LLMFormat.Plugin, currentPluginProvider: "prov" } : {}),
+            })),
+        ]);
+        t.write("k1", [{ op: "meta", set: { memoryProfileId: "chat" } }]);
+        t.replace("hypaV3Presets", (data) => {
+            data.items[0].settings.structured.stageProfiles = stages;
+            return data;
+        });
+        const request = t.hostDeps.llm.runInJob.bind(t.hostDeps.llm);
+        vi.spyOn(t.hostDeps.llm, "runInJob").mockImplementation(async (spec) => {
+            const response = await request(spec);
+            return response.type === "success" ? { ...response, model: `reported-${spec.arg.profileId}` } : response;
+        });
+    };
     const event = (
         id: string,
         sources: MemoryEventWrite["sources"],
@@ -2871,13 +2900,16 @@ describe("structured memory tasks", () => {
 
         it("makes only the oldest ready chapter when the preset loaded for the recording enables it", async () => {
             const t = timeline();
+            stageConnections(t, { chapter: "chapter" });
             const { request, terminal } = await beginAnalysis(t);
             t.replace("hypaV3Presets", (data) => {
                 data.items[0].settings.structured.chapterAuto = false;
                 return data;
             });
             request.answer(JSON.stringify(analysis()));
-            (await nextPatch(t, 1, terminal)).answer(JSON.stringify(chapter));
+            const chapterRequest = await nextPatch(t, 1, terminal);
+            expect(chapterRequest.body.model).toBe("chapter-model");
+            chapterRequest.answer(JSON.stringify(chapter));
             const status = await finishRecording(t, terminal);
             expect(status).not.toHaveProperty("reason");
             expect(t.provider.requests).toHaveLength(2);
@@ -2909,6 +2941,18 @@ describe("structured memory tasks", () => {
                 expect(t.store.memory.chapters.list("c", "k1")).toMatchObject({ chapters: [] });
             },
         );
+
+        it("finishes recording when its automatic chapter connection needs a tab", async () => {
+            const t = timeline();
+            stageConnections(t, { chapter: "plugin" });
+            const { request, terminal } = await beginAnalysis(t);
+            request.answer(JSON.stringify(analysis()));
+            await finishRecording(t, terminal);
+            expect(t.provider.requests).toHaveLength(1);
+            expect(t.hostDeps.llm.runInJob).toHaveBeenCalledTimes(1);
+            expect(runRecord(t).result).toBe("recorded");
+            expect(t.store.memory.chapters.list("c", "k1")).toMatchObject({ chapters: [] });
+        });
 
         it("keeps the recording's warming failure when the chapter reply fails", async () => {
             const t = timeline({ embeddingFail: true });
@@ -4978,6 +5022,141 @@ describe("structured memory tasks", () => {
             await terminal;
         }
     });
+
+    it.each([
+        { mode: "single", stages: { patch: "", compact: "compact" } },
+        { mode: "patch only", stages: { patch: "patch", compact: "" } },
+        { mode: "batch", stages: { patch: "", compact: "compact" } },
+        { mode: "fallback", stages: { patch: "patch", compact: "compact" } },
+        { mode: "inherited", stages: { patch: "", compact: "", chapter: "chapter", review: "plugin" } },
+    ])("routes $mode compaction and stores the models that answered", async ({ mode, stages }) => {
+        const t = structuredHarness();
+        stageConnections(t, stages);
+        const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        const headings = mode === "batch" || mode === "fallback" ? ["Gate", "Hearth"] : ["Gate"];
+        const { request, terminal, patchRequest } = await beginPagePatch(t, [page]);
+        expect(request.body.model).toBe("chat-model");
+        expect(patchRequest.body.model).toBe(stages.patch ? "patch-model" : "chat-model");
+        patchRequest.answer(
+            JSON.stringify({
+                patches: headings.map((heading) => ({
+                    pageId: page.id,
+                    heading,
+                    op: "upsert",
+                    body: "x".repeat(1201),
+                })),
+            }),
+        );
+        const compact = await nextPatch(t, patchRequest.index + 1, terminal);
+        expect(compact.body.model).toBe(stages.compact ? "compact-model" : "chat-model");
+        compact.answer(
+            mode === "fallback"
+                ? "unreadable"
+                : JSON.stringify(
+                      headings.length === 1
+                          ? { body: "Short" }
+                          : { compactions: headings.map((heading) => ({ pageId: page.id, heading, body: "Short" })) },
+                  ),
+        );
+        if (mode === "fallback") {
+            for (let index = 0; index < headings.length; index++) {
+                const single = await nextPatch(t, compact.index + 1 + index, terminal);
+                expect(single.body.model).toBe("compact-model");
+                single.answer('{"body":"Short"}');
+            }
+        }
+        await finishRecording(t, terminal);
+        const run = runRecord(t);
+        expect(run).toMatchObject({
+            result: "recorded",
+            model: stages.compact ? "reported-compact" : "reported-chat",
+            receipt: { model: stages.compact ? "reported-compact" : "reported-chat" },
+        });
+        if (mode === "inherited") expect(run).not.toHaveProperty("stageModels");
+        else
+            expect(run.stageModels).toEqual({
+                analysis: "reported-chat",
+                patch: stages.patch ? "reported-patch" : "reported-chat",
+                compact: stages.compact ? "reported-compact" : "reported-chat",
+            });
+        expect(pageRecords(t)[0].sections.map(({ heading, body }) => ({ heading, body }))).toEqual(
+            headings.map((heading) => ({ heading, body: "Short" })),
+        );
+    });
+
+    it.each(["patch", "compact"] as const)(
+        "keeps the deleted %s connection's failure without falling back",
+        async (stage) => {
+            const t = structuredHarness();
+            stageConnections(t, { [stage]: "deleted" });
+            const page = memoryRecords(["harbor"], "Harbor").pages[0];
+            writeMemory(t.store, "c", "k1", { pages: [page] });
+            const { request, terminal } = await beginAnalysis(t);
+            request.answer(
+                JSON.stringify({
+                    ...analysis(),
+                    pageCandidates: [{ targetId: page.id, reason: "Arrival", confidence: 1 }],
+                }),
+            );
+            if (stage === "compact") {
+                const patch = await nextPatch(t, 1, terminal);
+                patch.answer(
+                    JSON.stringify({
+                        patches: [{ pageId: page.id, heading: "Gate", op: "upsert", body: "x".repeat(1201) }],
+                    }),
+                );
+                await finishRecording(t, terminal);
+                expect(runRecord(t).receipt!.warnings).toContainEqual({
+                    kind: "compactionFailed",
+                    pageId: page.id,
+                    heading: "Gate",
+                    detail: "Harbor: Gate",
+                });
+                expect(pageRecords(t)[0].sections[0].body).toBe("x".repeat(1201));
+            } else {
+                const ended = await Promise.race([
+                    terminal,
+                    t.provider.request(1).then(() => {
+                        throw new Error("Deleted patch connection fell back");
+                    }),
+                ]);
+                expect(ended.status.state).toBe("failed");
+                await t.service.drain();
+                expect(runRecord(t)).toMatchObject({ result: "failed", receipt: { reason: "patchFailed" } });
+                expect(contents(t).events).toEqual([]);
+            }
+            expect(t.provider.requests).toHaveLength(stage === "patch" ? 1 : 2);
+        },
+    );
+
+    it.each(["patch", "compact"] as const)(
+        "skips a Plugin %s recording but lets HypaV3 use the chat connection",
+        async (stage) => {
+            const t = structuredHarness();
+            stageConnections(t, { [stage]: "plugin" });
+            const terminal = t.nextTerminal("k1");
+            t.service.handOff(writerInput(t));
+            const ended = await Promise.race([
+                terminal,
+                t.provider.request(0).then(() => {
+                    throw new Error("Plugin recording reached the provider");
+                }),
+            ]);
+            expect(ended.status).toMatchObject({ state: "skipped", reason: "pluginModel" });
+            await t.service.drain();
+            expect(contents(t).runs).toEqual([]);
+            t.replace("ui", (data) => ({ ...data, memoryAlgorithmType: "hypaV3" }));
+            t.replace("memoryTranslateMedia", (data) => ({ ...data, hypaV3: true }));
+            const hypaEnd = t.nextTerminal("k1");
+            handOff(t, "k1", { entries: 2 });
+            const summary = await nextPatch(t, 0, hypaEnd);
+            expect(summary.body.model).toBe("chat-model");
+            summary.answer("The crew arrived.");
+            expect((await hypaEnd).status).toMatchObject({ state: "done" });
+            await t.service.drain();
+            expect(t.summaries("k1")).toEqual(["The crew arrived."]);
+        },
+    );
 
     it("compacts overflowing sections in ordered calls bounded by 4,000 body characters", async () => {
         const t = structuredHarness();
@@ -7279,6 +7458,7 @@ describe("structured memory tasks", () => {
 
     it("keeps replayed input and analysis through another patch failure and charges only patch calls", async () => {
         const t = structuredHarness();
+        stageConnections(t);
         const page = memoryRecords(["harbor"], "Harbor").pages[0];
         writeMemory(t.store, "c", "k1", {
             threads: [{ id: "promise", title: "Return", who: [], state: "open" }],
@@ -7294,6 +7474,7 @@ describe("structured memory tasks", () => {
         const failed = runRecord(t);
         expect(failed).toMatchObject({ result: "failed", receipt: { reason: "patchFailed" } });
         expect(failed.analysis?.event.openThreads.close).toEqual(["promise"]);
+        expect(failed.stageModels).toEqual({ analysis: "reported-chat", patch: "reported-patch" });
 
         page.sections[0].body = "The freshly repaired gate.";
         writeMemory(t.store, "c", "k1", {
@@ -7321,6 +7502,8 @@ describe("structured memory tasks", () => {
                 0,
             );
             const outputTokens = fails ? 0 : answer.length;
+            expect(runRecord(t).stageModels?.analysis).toBeUndefined();
+            if (!fails) expect(runRecord(t).stageModels).toEqual({ patch: "reported-patch" });
             expect(runRecord(t)).toMatchObject({
                 result: fails ? "failed" : "recorded",
                 analysis: failed.analysis,

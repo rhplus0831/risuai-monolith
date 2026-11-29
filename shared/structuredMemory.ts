@@ -966,6 +966,8 @@ export interface MemoryRun {
     window: MemoryAnchoredSource[];
     greeting?: MemoryGreetingSource;
     model: string;
+    /** Reported models when the preset names a patch or compaction connection. */
+    stageModels?: { analysis?: string; patch?: string; compact?: string };
     inputTokens: number;
     outputTokens: number;
     durationMs: number;
@@ -1008,6 +1010,8 @@ export interface MemoryRun {
 export interface StructuredMemorySettings {
     /** The language the writer records in; `""` follows the UI language. */
     language: string;
+    /** Each stage's model profile; an empty id follows the chat's memory connection. */
+    stageProfiles: { patch: string; compact: string; chapter: string; review: string };
     writerTemperature: number;
     createConfidence: number;
     pageCandidates: number;
@@ -1069,6 +1073,8 @@ export interface StructuredMemorySettings {
     /** The memory card's volatile part goes right before the latest user message, the stable part stays. */
     volatileBeforeLastUser: boolean;
 }
+
+export type StructuredMemoryStage = keyof StructuredMemorySettings["stageProfiles"];
 
 /** The kinds of record the read routes address by id. */
 export const MEMORY_RECORD_KINDS = ["pages", "events", "threads", "runs"] as const;
@@ -2347,6 +2353,11 @@ export function normalizeHeldCandidates(raw: unknown): MemoryHeldCandidate[] {
  */
 export function normalizeStructuredMemorySettings(input: unknown): StructuredMemorySettings {
     const source = isPlainObject(input) ? input : {};
+    const stageProfiles = isPlainObject(source.stageProfiles) ? source.stageProfiles : {};
+    const profileId = (stage: StructuredMemoryStage) => {
+        const id = stageProfiles[stage];
+        return typeof id === "string" && id.length <= MAX_RESOURCE_ID_LENGTH ? id : "";
+    };
     const laneTargets = isPlainObject(source.laneTargets) ? source.laneTargets : {};
     const laneShares = isPlainObject(source.laneShares) ? source.laneShares : {};
     const share = (lane: keyof StructuredMemorySettings["laneShares"]) =>
@@ -2357,6 +2368,12 @@ export function normalizeStructuredMemorySettings(input: unknown): StructuredMem
     const heldAutoPromote = integerIn(source.heldAutoPromote, 0, 0);
     return {
         language: typeof source.language === "string" ? source.language : "",
+        stageProfiles: {
+            patch: profileId("patch"),
+            compact: profileId("compact"),
+            chapter: profileId("chapter"),
+            review: profileId("review"),
+        },
         writerTemperature: hundredthsIn(source.writerTemperature, 0, limits.writerTemperatureMax),
         createConfidence: hundredthsIn(source.createConfidence, limits.createConfidence, 1),
         pageCandidates: integerIn(

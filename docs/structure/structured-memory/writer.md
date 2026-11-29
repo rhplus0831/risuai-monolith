@@ -87,8 +87,9 @@ skipped `notStructuredMemory` on a mismatch.
 
 An input job with a service, a ceiling, and a source-generation-bound chat snapshot builds a hand-off even when no
 window is due. After the send's final writes, `handOffMemory` checks freshness and hands off only when due or a manual
-start is waiting. Tab-bound requests reach the detached service's start checks, which skip `pluginModel` or
-`requestTrigger`. The assembler's `structuredMemoryStep` comment owns the separate [gap question](#the-gap-run).
+start is waiting. Tab-bound requests reach the detached service's start checks, which skip `pluginModel` (the chat's
+memory model or the patch or compaction connection) or `requestTrigger`. The assembler's `structuredMemoryStep` comment
+owns the separate [gap question](#the-gap-run).
 
 A [held chat](lifecycle.md#the-adoption-choice) gets neither a gap question nor hand-off, keeping the manual start until
 after the choice. Send notices and `writerNotice` receipts are described in [read](read.md#receipts).
@@ -128,10 +129,13 @@ replacement commits. Reconciliation holds no fence; a running writer meets `revi
 [rebuild's staged set](rebuild.md#a-run). `writer.ts` owns replay eligibility, the run row, pause and failure behavior,
 custom prompts, dry runs and warming. A historical write [leaves current state alone](rebuild.md#backfill).
 
-`openRun` seeds the run's model from `resolveScopeMemoryModel`; each answer can supply the reported model. Analysis,
-patch, compaction and chapter requests use the connection captured by `loadJobScope`. A deleted named connection refuses
-without slot fallback. Detached callers apply `writerHostDeps`; `recordInJob` and `recordGapInJob` apply
-`writerRequestDb` to the job request. See that function for the writer's temperature and JSON schema policy.
+`openRun` seeds the run's model from `resolveScopeMemoryModel`; each answer can supply the reported model. An analysis
+request uses the connection captured by `loadJobScope`. A patch, compaction, chapter or thread-review request uses the
+preset's `stageProfiles` id for it, and that connection when the id is empty. While the preset names a patch or
+compaction connection, `run.stageModels` keeps the model each stage reported. A deleted named connection refuses without
+fallback: a patch fails the run, a compaction warns, a chapter step counts a failure and a review ends with the error.
+Detached callers apply `writerHostDeps`; `recordInJob` and `recordGapInJob` apply `writerRequestDb` to the job request.
+See that function for the writer's temperature and JSON schema policy.
 
 Each window saves a `pending` run with its exact analysis input before the model call. A retry that replays a `failed`
 run holding its parsed `analysis` takes that analysis as stored and makes no analysis call; every other replay sends the
@@ -229,9 +233,10 @@ header owns eligibility and answer warnings. Returned failures warn; a thrown ho
 
 ### The chapter call
 
-`memoryChapters` uses record admission and the detached writer host. A Plugin memory model, a `request` trigger, or a
-queued or running memory task refuses the command. `assembleChapterPrompt` supplies the code-owned frame; `readChapter`
-admits its title and synopsis. The call reads the captured scope's language and preset instructions.
+`memoryChapters` uses record admission and the detached writer host. A Plugin memory or chapter model, a `request`
+trigger, or a queued or running memory task refuses the command. A Plugin chapter model skips a task's chapter step.
+`assembleChapterPrompt` supplies the code-owned frame; `readChapter` admits its title and synopsis. The call reads the
+captured scope's language and preset instructions.
 
 - `chapterUnits` reads the current preset's group size and shares its [eligible units](records.md#state) with the cost
   route. It uses [the store's claims](records.md#chapter-writes), including event IDs in malformed stored chapters.

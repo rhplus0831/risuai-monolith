@@ -2,6 +2,12 @@
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import type { JobRequestSpec } from "../../../llm/requests.ts";
+import { NO_GENERATION_HOOKS } from "../../../../../shared/jobs.ts";
+import { LLMFormat } from "../../../../../shared/llm.ts";
+import type { RunningJob } from "../../../jobs/generationJobs.ts";
+import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
+import { UNHURRIED_CBS } from "../../../tests/unhurriedLimits.ts";
 import type { ChatOp } from "../../../../../shared/chats.ts";
 import { memoryChapterMark, type MemoryChapter } from "../../../../../shared/structuredMemory.ts";
 import { messageSourceHash, type MemoryEventWrite } from "../../../data/memoryStore.ts";
@@ -10,7 +16,7 @@ import { generateStory } from "../../../tests/fixtures/memory/structured/story.t
 import { memoryRecords, writeMemory } from "../../../tests/memoryFixtures.ts";
 import type { MemoryHost } from "../host.ts";
 import { MemoryHostFailure } from "../memoryTaskHost.ts";
-import { makeChapters, remakeChapter } from "./chapters.ts";
+import { makeChapters, remakeChapter, runMemoryChapters } from "./chapters.ts";
 
 const story = generateStory({ language: "en", turns: 30, seed: 17 });
 const text = { title: "At the harbor", synopsis: "The crew reached the harbor." };
@@ -27,7 +33,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-function timeline(count: number) {
+function timeline(count: number, chapterProfile = "") {
     const fixture = createFixture({ story, algorithm: "structuredMemory" });
     onTestFinished(() => fixture.dispose());
     const { store, chatRef } = fixture;
@@ -46,6 +52,50 @@ function timeline(count: number) {
             chats: [{ characterId: chaId, chatId, baseRevision: store.chatRevision(chaId, chatId), ops }],
         });
 
+    const initial = fixture.jobScope();
+    if (chapterProfile) {
+        const kind = fixture.kinds.get("hypaV3Presets")!;
+        store.put(
+            kind,
+            "main",
+            {
+                selectedId: initial.db.hypaV3PresetId,
+                items: initial.db.hypaV3Presets.map((preset) => ({
+                    ...preset,
+                    settings: {
+                        ...preset.settings,
+                        structured: {
+                            ...preset.settings.structured,
+                            stageProfiles: {
+                                patch: "plugin",
+                                compact: "plugin",
+                                chapter: chapterProfile,
+                                review: "plugin",
+                            },
+                        },
+                    },
+                })),
+            },
+            store.get(kind, "main")!.revision,
+        );
+        const profiles = fixture.kinds.get("modelProfiles")!;
+        store.put(
+            profiles,
+            "main",
+            [
+                ...initial.modelProfiles,
+                { ...initial.modelProfiles[0], id: "chapter", name: "Chapter" },
+                {
+                    ...initial.modelProfiles[0],
+                    id: "plugin",
+                    name: "Plugin",
+                    customAPIFormat: LLMFormat.Plugin,
+                    currentPluginProvider: "prov",
+                },
+            ],
+            store.get(profiles, "main")!.revision,
+        );
+    }
     const scope = fixture.jobScope();
     const { host } = fixture.hostOf(scope);
     const request = vi.spyOn(host, "request").mockResolvedValue(reply);
@@ -58,6 +108,7 @@ function timeline(count: number) {
         if (store.chatSourceGeneration(chaId, chatId) !== generation) throw new Error("Chat was replaced");
     };
     const arg = { store, chatRef, scope, host, epoch, guard };
+    const emit = vi.fn<RunningJob["emit"]>();
     const chapters = () => {
         const list = store.memory.chapters.list(chaId, chatId);
         if (!list || list === "tooLarge") throw new Error("Expected the fixture chat's chapters");
@@ -80,6 +131,40 @@ function timeline(count: number) {
             ),
         );
     return {
+        command: (command: { type: "memoryChapters"; limit: number } | { type: "memoryChapters"; remake: string }) =>
+            runMemoryChapters(
+                {
+                    id: "chapters",
+                    kind: "command",
+                    epoch,
+                    signal: controller.signal,
+                    hooks: NO_GENERATION_HOOKS,
+                    context: {
+                        characterId: chaId,
+                        chatId,
+                        presetId: scope.promptPreset.id,
+                        modelPresetId: scope.modelPreset.id,
+                        personaId: scope.effectivePersona.id,
+                        mode: "manual",
+                        input: "",
+                        chatRevision: scope.chatRevision,
+                    },
+                    command,
+                    emit: (event) => emit(event),
+                } as RunningJob,
+                {
+                    store,
+                    kinds: fixture.kinds,
+                    rootDir: fixture.dir,
+                    cbsTimeLimits: UNHURRIED_CBS,
+                    llm: {
+                        runInJob: (spec: JobRequestSpec) =>
+                            host.request(spec.arg.formated, { profileId: spec.arg.profileId }),
+                    },
+                    embeddings: { forJob: () => host.embeddings },
+                } as unknown as GenerationRunnerDeps,
+            ),
+        host,
         dir: fixture.dir,
         events,
         messages,
@@ -95,6 +180,45 @@ function timeline(count: number) {
         remake: (chapterId: string) => remakeChapter({ ...arg, chapterId }),
     };
 }
+
+it.each(["named", "deleted", "plugin"])(
+    "uses the %s chapter connection for the command and remake",
+    async (connection) => {
+        const profile = connection === "named" ? "chapter" : connection;
+        const t = timeline(20, profile);
+        if (profile === "plugin") {
+            await expect(t.command({ type: "memoryChapters", limit: 1 })).rejects.toThrow("plugin model");
+            expect(t.request).not.toHaveBeenCalled();
+            expect(t.chapters()).toEqual([]);
+            return;
+        }
+        if (profile === "deleted") t.request.mockRestore();
+        const request = profile === "deleted" ? vi.spyOn(t.host, "request") : t.request;
+        await t.command({ type: "memoryChapters", limit: 1 });
+        if (profile === "deleted") {
+            expect(t.chapters()).toEqual([]);
+            const old = t.add("old", ...t.events.slice(0, 10));
+            await t.command({ type: "memoryChapters", remake: old.id });
+            expect(t.chapters()).toEqual([old]);
+            expect(request).toHaveBeenCalledTimes(2);
+            for (const result of request.mock.results)
+                await expect(result.value).resolves.toMatchObject({
+                    type: "fail",
+                    result: "Cannot send the request: the connection it names no longer exists.",
+                });
+        } else {
+            const [first] = t.chapters();
+            expect(first).toMatchObject(text);
+            await t.command({ type: "memoryChapters", remake: first.id });
+            expect(t.chapters()).toHaveLength(1);
+            expect(t.chapters()[0].id).not.toBe(first.id);
+            expect(t.request.mock.calls.map(([, options]) => options)).toEqual([
+                { profileId: "chapter" },
+                { profileId: "chapter" },
+            ]);
+        }
+    },
+);
 
 it("re-reads the oldest unit after each add, stores the marks sent and leaves the rest at the limit", async () => {
     const t = timeline(50);
