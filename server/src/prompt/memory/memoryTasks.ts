@@ -92,6 +92,7 @@ import {
 } from "./structured/window.ts";
 import {
     chatAdoptionHold,
+    chatSeeds,
     commitWindow,
     createStructuredWriter,
     writerHostDeps,
@@ -1185,7 +1186,7 @@ export function createMemoryTasks(deps: {
             const { host } = createMemoryTaskHost({
                 scope,
                 input,
-                deps: writerHostDeps(trackedHostDeps(task)),
+                deps: writerHostDeps(trackedHostDeps(task), scope.db),
                 signal,
                 fence: guard,
             });
@@ -1345,7 +1346,12 @@ export function createMemoryTasks(deps: {
      * A backfill folds against the chat and its preset's omission switch and screening as stored at the
      * swap, not the task's snapshot; the ordinary write preserves each target's creation revision.
      */
-    const swapRebuild = (task: Task, input: StructuredMemoryTaskInput, mode: StructuredMemoryRebuildMode) => {
+    const swapRebuild = (
+        task: Task,
+        input: StructuredMemoryTaskInput,
+        mode: StructuredMemoryRebuildMode,
+        scope: JobScope,
+    ) => {
         const { chaId, chatId } = input.chatRef;
         if (!rebuildOpen(task, input)) {
             endRunning(task, "skipped", { reason: "staleInput" });
@@ -1383,6 +1389,7 @@ export function createMemoryTasks(deps: {
             folds,
             memoryChatGreeting(store.get(charactersKind, chaId)?.data as character | groupChat | undefined, chat) !==
                 null,
+            chatSeeds(scope, chaId),
         );
         if (!changes) {
             endRunning(task, "skipped", { reason: "nothingRecorded" });
@@ -1490,7 +1497,7 @@ export function createMemoryTasks(deps: {
         }
         task.done = total;
         publishRunning(task);
-        swapRebuild(task, input, mode);
+        swapRebuild(task, input, mode, scope);
     }
 
     async function work(task: Task): Promise<void> {
@@ -1506,7 +1513,10 @@ export function createMemoryTasks(deps: {
             const built = createMemoryTaskHost({
                 scope,
                 input,
-                deps: input.kind === "structuredMemory" ? writerHostDeps(trackedHostDeps(task)) : trackedHostDeps(task),
+                deps:
+                    input.kind === "structuredMemory"
+                        ? writerHostDeps(trackedHostDeps(task), scope.db)
+                        : trackedHostDeps(task),
                 signal: task.controller.signal,
                 fence: () => live(task),
             });

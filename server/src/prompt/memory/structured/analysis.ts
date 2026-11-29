@@ -325,13 +325,17 @@ function readCandidate(value: unknown, warnings: Warning[]): MemoryPageCandidate
 }
 
 /** The answer's candidates, which may be missing; a value that is no list is counted as one malformed. */
-function readCandidates({ pageCandidates }: Record<string, unknown>, warnings: Warning[]): MemoryPageCandidate[] {
+function readCandidates(
+    { pageCandidates }: Record<string, unknown>,
+    warnings: Warning[],
+    limit: number,
+): MemoryPageCandidate[] {
     if (pageCandidates !== undefined && pageCandidates !== null && !Array.isArray(pageCandidates)) {
         warnings.push({ kind: "malformed", detail: "pageCandidates: 1" });
         return [];
     }
     const read = (value: unknown) => readCandidate(value, warnings);
-    return readList("pageCandidates", pageCandidates ?? [], LIMITS.pageCandidates, read, warnings);
+    return readList("pageCandidates", pageCandidates ?? [], limit, read, warnings);
 }
 
 /** The answer's scene as a bounded draft: missing fields are blank, and anything of another type is no scene. */
@@ -445,7 +449,11 @@ export function answerJson(text: string): { ok: true; value: unknown } | { ok: f
  * a list's accepted-element cap as `capped`, once per field. Strings clamp without splitting surrogate
  * pairs. Axes round and clamp; a candidate without finite confidence is malformed.
  */
-export function parseAnalysis(text: string, scene: MemoryPage | null = null): ParsedAnalysis {
+export function parseAnalysis(
+    text: string,
+    scene: MemoryPage | null = null,
+    { pageCandidatesLimit = LIMITS.pageCandidates }: { pageCandidatesLimit?: number } = {},
+): ParsedAnalysis {
     const json = answerJson(text);
     if (!json.ok) {
         return { ok: false, reason: "invalidJson", error: `The model's answer is not valid JSON: ${json.error}` };
@@ -458,7 +466,7 @@ export function parseAnalysis(text: string, scene: MemoryPage | null = null): Pa
     const warnings: Warning[] = [];
     try {
         const event = readDraft(root, warnings);
-        const pageCandidates = readCandidates(parsed, warnings);
+        const pageCandidates = readCandidates(parsed, warnings, pageCandidatesLimit);
         return { ok: true, analysis: { event, pageCandidates, scene: readScene(parsed, warnings, scene) }, warnings };
     } catch (error) {
         if (error instanceof InvalidField) {

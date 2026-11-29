@@ -440,6 +440,7 @@ export const ROUTE_TEMPLATES = [
     "/api/memory/structured/:characterId/:chatId/events/remove",
     "/api/memory/structured/:characterId/:chatId/revert",
     "/api/memory/structured/:characterId/:chatId/page-tools",
+    "/api/memory/structured/:characterId/:chatId/held",
     "/api/memory/structured/:characterId/:chatId/import",
     "/api/memory/structured/:characterId/:chatId/inherit",
     "/api/memory/structured/:characterId/:chatId/restore",

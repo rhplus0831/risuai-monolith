@@ -33,7 +33,7 @@ import { ResourceBatchConflictError, ResourceConflictError, type ResourceStore }
 import type { ResourceKind } from "../../../data/kinds.ts";
 import { jobModuleLorebooks } from "../../../jobs/cbsHost.ts";
 import { JobWriteConflictError } from "../../../jobs/generationJobs.ts";
-import { resolveScopeMemoryModel, scopeChat } from "../../../jobs/jobScope.ts";
+import { type JobScope, resolveScopeMemoryModel, scopeChat } from "../../../jobs/jobScope.ts";
 import { HypaProcesser } from "../../embeddings.ts";
 import type { MemoryHost } from "../host.ts";
 import { MemoryHostFailure, type MemoryTaskHostDeps } from "../memoryTaskHost.ts";
@@ -50,6 +50,7 @@ import {
     planPages,
     sectionWarning,
     storedText,
+    updateHeldCandidates,
     type Warning,
     windowSpeaker,
     withoutFrozenTargets,
@@ -176,25 +177,31 @@ const WRITE_ATTEMPTS = 3;
 const RUN_RECORD_MARGIN_BYTES = 4 * 1024 * 1024;
 
 /**
- * A request's settings as the writer takes them: temperature 0 and without the preset's structured
+ * A request's settings as the writer takes them: its own temperature and without the preset's structured
  * output, because `jsonSchemaEnabled` and `extractJson` shape the chat's replies, not the writer's
  * fixed format, and would keep its JSON from arriving. All three are root fields of the prompt preset
  * that a request reads from its db.
  */
-export function writerRequestDb<T extends object>(db: T) {
-    return { ...db, temperature: 0, jsonSchemaEnabled: false, extractJson: "" };
+export function writerRequestDb<T extends object>(db: T, temperature?: number) {
+    const resolved =
+        temperature ?? writerSettingsForDb(db as Parameters<typeof selectedHypaV3Preset>[0]).writerTemperature;
+    return { ...db, temperature: Math.round(resolved * 100), jsonSchemaEnabled: false, extractJson: "" };
 }
 
 /**
  * A writer task's host dependencies: every request gets its own copy of `writerRequestDb`, so
  * `MemoryHost` stays the same for both task kinds.
  */
-export function writerHostDeps(deps: MemoryTaskHostDeps): MemoryTaskHostDeps {
+export function writerHostDeps(deps: MemoryTaskHostDeps, db: JobScope["db"]): MemoryTaskHostDeps {
+    const { writerTemperature } = writerSettingsForDb(db);
     return {
         ...deps,
         llm: {
             runInJob: (spec) =>
-                deps.llm.runInJob({ ...spec, loaded: { ...spec.loaded, db: writerRequestDb(spec.loaded.db) } }),
+                deps.llm.runInJob({
+                    ...spec,
+                    loaded: { ...spec.loaded, db: writerRequestDb(spec.loaded.db, writerTemperature) },
+                }),
         },
     };
 }
@@ -225,8 +232,10 @@ export function chatAdoptionHold(
     return adoptionHold(contents, () => store.chatMeta(chaId, chatId)?.data.hypaV3Data);
 }
 
-export const writerSettings = (host: MemoryHost) =>
-    normalizeStructuredMemorySettings(selectedHypaV3Preset(host.db)?.settings?.structured);
+export const writerSettingsForDb = (db: Parameters<typeof selectedHypaV3Preset>[0]) =>
+    normalizeStructuredMemorySettings(selectedHypaV3Preset(db)?.settings?.structured);
+
+export const writerSettings = (host: MemoryHost) => writerSettingsForDb(host.db);
 
 /**
  * How a run highlights what it writes: the chat's mode, else the preset's. A rebuild or a backfill writes
@@ -334,6 +343,7 @@ function buildPrompt(
     const { listed: threads, more: moreThreads } = promptThreads(open, new Set(scene?.participants ?? []));
     const slots = analysisSlots({
         language: writerLanguage(arg),
+        pageCandidatesLimit: settings.pageCandidates,
         keyLineGuidance: settings.keyLineGuidance,
         ownerInstructions: writerOwnerInstructions(arg),
         omitUserMessages: settings.omitUserMessages,
@@ -694,9 +704,9 @@ function admissionState(
 }
 
 /** The alias seeds of the chat: the lore of its owner, of the chat, and of its modules, and a group's members. */
-function chatSeeds({ scope, input }: WriterArg): AliasSeed[] {
+export function chatSeeds(scope: JobScope, characterId: string): AliasSeed[] {
     const { characters } = scope.db;
-    const owner = characters.find((entry) => entry?.chaId === input.chatRef.chaId);
+    const owner = characters.find((entry) => entry?.chaId === characterId);
     const members =
         owner?.type === "group"
             ? owner.characters.flatMap((id) => characters.find((entry) => entry?.chaId === id) ?? [])
@@ -737,9 +747,20 @@ function admitRecording(
     const { analysis, warnings, seeds, speaker, named, newPageId } = recording;
     const state = admissionState(store, arg, contents, named);
     const frozen = new Set(arg.historical?.frozenPages);
+    const settings = writerSettings(arg.host);
     const planned = (repeated: boolean) =>
         withoutFrozenTargets(
-            planPages({ pages, candidates: analysis.pageCandidates, seeds, speaker, repeated, newPageId }),
+            planPages({
+                pages,
+                candidates: analysis.pageCandidates,
+                seeds,
+                speaker,
+                repeated,
+                newPageId,
+                createConfidence: settings.createConfidence,
+                heldCandidates: contents.heldCandidates ?? [],
+                heldAutoPromote: settings.heldAutoPromote,
+            }),
             frozen,
         );
     const admitted = ({ plan, warnings: dropped }: ReturnType<typeof planned>) =>
@@ -747,7 +768,7 @@ function admitRecording(
             draft: analysis.event,
             warnings: [...warnings, ...(plan.warnings ?? []), ...dropped],
             window: arg.window,
-            omitUserMessages: writerSettings(arg.host).omitUserMessages,
+            omitUserMessages: settings.omitUserMessages,
             runId,
             ...state,
             created: plan.names,
@@ -891,7 +912,9 @@ export function createStructuredWriter(
             return { outcome: "skipped", reason: "chatGone" };
         }
         const pages = readPages(store, arg, contents);
-        const parsed = parseAnalysis(answered.text, pages.find(({ type }) => type === "scene") ?? null);
+        const parsed = parseAnalysis(answered.text, pages.find(({ type }) => type === "scene") ?? null, {
+            pageCandidatesLimit: writerSettings(host).pageCandidates,
+        });
         if (!parsed.ok) {
             return fail(parsed.reason, parsed.error, answered.text);
         }
@@ -903,7 +926,7 @@ export function createStructuredWriter(
         const recording: Recording = {
             analysis,
             warnings,
-            seeds: chatSeeds(arg),
+            seeds: chatSeeds(arg.scope, chaId),
             speaker: groupSpeaker(arg),
             named: new Set([
                 ...analysis.event.openThreads.close,
@@ -993,7 +1016,7 @@ export function createStructuredWriter(
                     grade: admission.event.grade,
                 },
             });
-            return { plan, admission, written };
+            return { plan, admission, written, pages };
         };
 
         const compactions: Compaction[] = [];
@@ -1031,7 +1054,7 @@ export function createStructuredWriter(
         let event: MemoryEventWrite | undefined;
         let sectionTexts: string[] = [];
         const answer = commitFresh(store, arg, opened.revision, (fresh) => {
-            const { plan, admission, written } = attempt(fresh, compactions);
+            const { plan, admission, written, pages } = attempt(fresh, compactions);
             ({ event } = admission);
             sectionTexts = written.vectorTexts;
             const receipt: MemoryReceipt = {
@@ -1054,7 +1077,24 @@ export function createStructuredWriter(
                 eventId: admission.event.id,
                 receipt,
             };
-            return { events: [admission.event], threads: admission.threads, pages: written.pages, runs: [recorded] };
+            const current = fresh.heldCandidates ?? [];
+            const heldCandidates = updateHeldCandidates({
+                current,
+                pages,
+                created: plan.created,
+                refused: admission.repeated ? [] : plan.refused,
+                seeds: recording.seeds,
+                eventId: admission.event.id,
+                at: now(),
+                newId: randomUUID,
+            });
+            return {
+                events: [admission.event],
+                threads: admission.threads,
+                pages: written.pages,
+                runs: [recorded],
+                ...(heldCandidates !== current ? { heldCandidates } : {}),
+            };
         });
         if (answer.outcome !== "committed") {
             return answer;

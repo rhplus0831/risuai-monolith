@@ -133,12 +133,15 @@ The component contract owns tab mounting and refresh. `TABS` starts on Pages unl
 Preview runs only on its button since its local send moves `refresh`. The panel, Coverage, Timeline and command presses
 resolve preset settings from `chatEntry(ref)`, including for unloaded chats.
 
-Contents from `server/src/routes/structuredMemory.ts` supplies `adoption`, `rebuild`, `recordedLanguage`, `health`, and
-`unsupportedPages`; the tab's HypaV3 mirror decides none. A [held chat](lifecycle.md#the-adoption-choice) offers
-adoption of HypaV3 summaries or decline above the writer line; an adopted chat can offer reset below. Every choice is
-rechecked by its route. [Rebuild controls](rebuild.md#a-run) coordinate contents reads with read-only state: a run holds
-the fence beyond its task's end, which must reread contents to release it. Read-only falling also catches record-now
-work inside a generation job.
+Contents from `server/src/routes/structuredMemory.ts` supplies `adoption`, `rebuild`, `recordedLanguage`, `health`,
+`unsupportedPages`, and `heldCandidates`; the tab's HypaV3 mirror decides none. A
+[held chat](lifecycle.md#the-adoption-choice) offers adoption of HypaV3 summaries or decline above the writer line; an
+adopted chat can offer reset below. Every choice is rechecked by its route. [Rebuild controls](rebuild.md#a-run)
+coordinate contents reads with read-only state: a run holds the fence beyond its task's end, which must reread contents
+to release it. Read-only falling also catches record-now work inside a generation job.
+
+`HeldTab.svelte` shows active and dismissed entries from [Held Candidates](records.md#held-candidates). It refreshes the
+active count through `onContents` and opens the Pages tab after promotion or Timeline when following an event.
 
 Coverage and Timeline apply the send's reconciliation rule to the coverage route's facts and the held chat through
 `reconcileMemoryCoverage`, without a request or stored write. `joinMemoryCoverage` owns row priority and the greeting

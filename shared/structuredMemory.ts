@@ -1,4 +1,5 @@
 import type { Message } from "./database.ts";
+import { truncateCheckpointText as clampText } from "./chatCheckpoints.ts";
 import { eligibleHistory } from "./eligibleHistory.ts";
 import { greetingIndex, greetingText } from "./greetings.ts";
 import type { SerializableHypaV3Data, SerializableSummary } from "./memory.ts";
@@ -184,8 +185,13 @@ export const STRUCTURED_MEMORY_LIMITS = {
     /** Page ids in one list: an event's participants, a thread's `who`, a knowledge item's `knowers`. */
     pageRefsPerItem: 16,
     pageCandidates: 8,
-    /** The confidence a new page needs; anything less stays an unresolved mention. */
+    pageCandidatesMin: 1,
+    pageCandidatesMax: 16,
+    writerTemperatureMax: 2,
+    /** The default confidence for immediate page creation. */
     createConfidence: 0.75,
+    heldAutoPromoteMax: 10,
+    heldCandidates: 100,
     /** The confidence from which a contradiction supersedes; anything less keeps both values as disputed. */
     contradictionConfidence: 0.75,
     aliasesPerPage: 16,
@@ -693,6 +699,30 @@ export type MemoryPageCandidate = { reason: string; confidence: number } & (
     | { create: { type: MemoryPageType; title: string; aliases: string[] }; targetId?: never }
 );
 
+export interface MemoryHeldCandidate {
+    id: string;
+    type: MemoryCreatablePageType;
+    title: string;
+    aliases: string[];
+    reason: string;
+    bestConfidence: number;
+    lastConfidence: number;
+    mentions: number;
+    lastEventId?: string;
+    firstAt: number;
+    lastAt: number;
+    dismissed?: true;
+}
+
+export type StructuredMemoryHeldAction =
+    | { action: "promote"; id: string; useReason?: boolean }
+    | { action: "dismiss"; id: string }
+    | { action: "restore"; id: string }
+    | { action: "remove"; id: string }
+    | { action: "clearDismissed" };
+
+export type StructuredMemoryHeldAnswer = { revision: string; heldCandidates: MemoryHeldCandidate[]; page?: MemoryPage };
+
 /** The scene as the writer returns it: a blank field, or an empty list, keeps what the scene page says. */
 export interface MemorySceneDraft {
     /** Page ids. */
@@ -963,6 +993,11 @@ export interface MemoryRun {
 export interface StructuredMemorySettings {
     /** The language the writer records in; `""` follows the UI language. */
     language: string;
+    writerTemperature: number;
+    createConfidence: number;
+    pageCandidates: number;
+    /** 0 keeps promotion manual. Otherwise this many mentions qualify a held candidate. */
+    heldAutoPromote: number;
     cadence: StructuredMemoryCadence;
     /** `everyK`: the confirmed turns between recordings; an integer >= 1. */
     cadenceTurns: number;
@@ -1041,6 +1076,7 @@ type StructuredMemoryContentsRow<T, Field extends keyof T> = Pick<T, Field> & { 
  */
 export type StructuredMemoryContents = {
     revision: string;
+    heldCandidates?: MemoryHeldCandidate[];
     pages: StructuredMemoryContentsRow<MemoryPage, "id" | "type" | "title">[];
     trash: StructuredMemoryContentsRow<MemoryPage, "id" | "title">[];
     events: StructuredMemoryContentsRow<MemoryEvent, "id" | "title" | "status">[];
@@ -2232,6 +2268,63 @@ function textList(value: unknown): string[] {
     return Array.isArray(value) ? value.filter((entry) => typeof entry === "string" && entry !== "") : [];
 }
 
+function finiteIn(value: unknown, fallback: number, max: number): number {
+    return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(value, max)) : fallback;
+}
+
+function hundredthsIn(value: unknown, fallback: number, max: number): number {
+    return Math.round(finiteIn(value, fallback, max) * 100) / 100;
+}
+
+/** Retention priority for a full holdbox. */
+export function compareHeldCandidatePriority(a: MemoryHeldCandidate, b: MemoryHeldCandidate): number {
+    return Number(!!a.dismissed) - Number(!!b.dismissed) || b.mentions - a.mentions || b.lastAt - a.lastAt;
+}
+
+/** Reads the bounded held entries from stored or transported data. */
+export function normalizeHeldCandidates(raw: unknown): MemoryHeldCandidate[] {
+    if (!Array.isArray(raw)) return [];
+    const limits = STRUCTURED_MEMORY_LIMITS;
+    const candidates: MemoryHeldCandidate[] = [];
+    const ids = new Set<string>();
+    for (const entry of raw) {
+        if (!isPlainObject(entry) || !isValidResourceId(entry.id) || ids.has(entry.id)) continue;
+        const type = memberOf(MEMORY_CREATABLE_PAGE_TYPES, entry.type);
+        const title = typeof entry.title === "string" ? clampText(entry.title.trim(), limits.labelChars) : "";
+        if (!type || !title) continue;
+        ids.add(entry.id);
+        const names = new Set([title.toLowerCase()]);
+        const aliases: string[] = [];
+        for (const value of textList(entry.aliases)) {
+            const alias = clampText(value.trim(), limits.labelChars);
+            const key = alias.toLowerCase();
+            if (!alias || names.has(key)) continue;
+            names.add(key);
+            aliases.push(alias);
+            if (aliases.length === limits.aliasesPerPage) break;
+        }
+        const lastConfidence = finiteIn(entry.lastConfidence, 0, 1);
+        const firstAt = integerIn(entry.firstAt, 0, 0, Number.MAX_SAFE_INTEGER);
+        candidates.push({
+            id: entry.id,
+            type,
+            title,
+            aliases,
+            reason: typeof entry.reason === "string" ? clampText(entry.reason.trim(), limits.factChars) : "",
+            bestConfidence: Math.max(lastConfidence, finiteIn(entry.bestConfidence, lastConfidence, 1)),
+            lastConfidence,
+            mentions: integerIn(entry.mentions, 1, 1, Number.MAX_SAFE_INTEGER),
+            ...(isValidResourceId(entry.lastEventId) ? { lastEventId: entry.lastEventId } : {}),
+            firstAt,
+            lastAt: integerIn(entry.lastAt, firstAt, firstAt, Number.MAX_SAFE_INTEGER),
+            ...(entry.dismissed === true ? { dismissed: true } : {}),
+        });
+    }
+    return candidates.length > limits.heldCandidates
+        ? candidates.sort(compareHeldCandidatePriority).slice(0, limits.heldCandidates)
+        : candidates;
+}
+
 /**
  * Preset settings with every field filled: each is checked on its own, an invalid one takes its
  * default, and unknown keys are dropped. The result shares nothing with `input` or with another
@@ -2245,8 +2338,19 @@ export function normalizeStructuredMemorySettings(input: unknown): StructuredMem
         integerIn(laneShares[lane], Math.round(STRUCTURED_MEMORY_LANE_SHARES[lane] * 100), 0, 100);
     const screening = isPlainObject(source.screening) ? source.screening : {};
     const ratio = source.cadenceRatio;
+    const limits = STRUCTURED_MEMORY_LIMITS;
+    const heldAutoPromote = integerIn(source.heldAutoPromote, 0, 0);
     return {
         language: typeof source.language === "string" ? source.language : "",
+        writerTemperature: hundredthsIn(source.writerTemperature, 0, limits.writerTemperatureMax),
+        createConfidence: hundredthsIn(source.createConfidence, limits.createConfidence, 1),
+        pageCandidates: integerIn(
+            source.pageCandidates,
+            limits.pageCandidates,
+            limits.pageCandidatesMin,
+            limits.pageCandidatesMax,
+        ),
+        heldAutoPromote: heldAutoPromote === 0 ? 0 : Math.max(2, Math.min(heldAutoPromote, limits.heldAutoPromoteMax)),
         cadence: memberOf(STRUCTURED_MEMORY_CADENCES, source.cadence) ?? "everyTurn",
         cadenceTurns: integerIn(source.cadenceTurns, 5, 1),
         cadenceTokens: integerIn(source.cadenceTokens, 4000, 1),

@@ -52,6 +52,8 @@ import {
     type StructuredMemoryFindHit,
     type StructuredMemoryFindRound,
     type StructuredMemoryHealthAnswer,
+    type StructuredMemoryHeldAction,
+    type StructuredMemoryHeldAnswer,
     type StructuredMemoryImportAnswer,
     type StructuredMemoryImportFile,
     type StructuredMemoryInheritAnswer,
@@ -75,7 +77,7 @@ import {
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import type { ResourceKindRegistry } from "../data/kinds.ts";
 import { messageSourceHash, type MemoryChatRef, type MemoryContents } from "../data/memoryStore.ts";
-import { isValidResourceId, type ResourceStore } from "../data/resourceStore.ts";
+import { isValidResourceId, ResourceConflictError, type ResourceStore } from "../data/resourceStore.ts";
 import type { MaintenanceGate } from "../data/snapshots.ts";
 import { readJsonBody } from "../http/body.ts";
 import { compressedJson } from "../http/compressedJson.ts";
@@ -108,7 +110,9 @@ import {
     MemoryRevertRefusal,
     pageToolIds,
     parseMemoryPageTool,
+    promoteHeldCandidate,
     revertChange,
+    samePageNames,
 } from "../prompt/memory/structured/pages.ts";
 import { defaultPrompts } from "../prompt/memory/structured/prompts.ts";
 import { memoryWorkCost, rebuildCost } from "../prompt/memory/structured/rebuild.ts";
@@ -277,6 +281,21 @@ function holdsRows(contents: MemoryContents): boolean {
     return [contents.pages, contents.trash, contents.events, contents.threads, contents.runs].some(
         ({ length }) => length > 0,
     );
+}
+
+function parseHeldAction({ action, id, useReason }: Record<string, unknown>): StructuredMemoryHeldAction | null {
+    if (action === "clearDismissed") return { action };
+    if (!isValidResourceId(id)) return null;
+    switch (action) {
+        case "dismiss":
+        case "restore":
+        case "remove":
+            return { action, id };
+        case "promote":
+            return useReason === undefined || typeof useReason === "boolean" ? { action, id, useReason } : null;
+        default:
+            return null;
+    }
 }
 
 function isRecordKind(kind: string): kind is StructuredMemoryRecordKind {
@@ -799,10 +818,12 @@ type RoundRead = {
  *   text, with their slots in place and no preset text, and the texts of each call's `format` and `rules`
  *   slots, answered `StructuredMemoryDefaultPromptsAnswer` (`structured/prompts.ts`). It names no chat and
  *   reads no store.
+ * - `POST /api/memory/structured/:characterId/:chatId/held` `{ revision, action, id?, useReason? }`:
+ *   manages held candidates at the memory revision. Promotion can create a page in the same write.
  * - `POST /api/memory/structured/:characterId/:chatId/clear` `{ revision }`: a start over for a chat that
  *   has no turn left to record, answered `StructuredMemoryClearAnswer`. A fresh rebuild's command refuses
  *   such a chat, because a run needs a window, so its records would outlive every message they came from.
- *   This removes every page, event, thread, and trashed page in one write and deletes the chapters with
+ *   This removes every page, event, thread, trashed page, and held candidate in one write and deletes the chapters with
  *   it, calls no model, and keeps the runs, which are the Log. A chat a fresh rebuild would call the model
  *   for (`rebuildCost` in the same synchronous step) is refused 409 `{ error, reason: "changed" }`: its
  *   start over is the command. With stored HypaV3 summaries still adoptable the write also declines them,
@@ -900,6 +921,7 @@ export function registerStructuredMemoryRoutes(
             const health = store.memory.readHealth([{ characterId, chatId }], MEMORY_HEALTH_ROUND_BYTES)[0]!;
             return compressedJson(c, {
                 ...listed,
+                heldCandidates: contents.heldCandidates ?? [],
                 adoption: {
                     adoptable: chatAdoptionHold(store, characterId, chatId, contents),
                     declined: adoptionDeclined === true,
@@ -1851,6 +1873,90 @@ export function registerStructuredMemoryRoutes(
         },
     );
 
+    app.post(`${STRUCTURED_MEMORY_PATH}/:characterId/:chatId/held`, limiter, authenticated, limitBody, async (c) => {
+        const { characterId, chatId } = c.req.param();
+        if (!isValidResourceId(characterId) || !isValidResourceId(chatId)) {
+            return c.json({ error: "characterId and chatId must be ids" }, 400);
+        }
+        const read = await readJsonBody(c);
+        if (!read.ok) return read.response;
+        const revision = isPlainObject(read.body) ? read.body.revision : undefined;
+        if (typeof revision !== "string") {
+            return c.json({ error: "revision must be a string" }, 400);
+        }
+        const action = isPlainObject(read.body) ? parseHeldAction(read.body) : null;
+        if (!action) return c.json({ error: "Invalid held candidate action" }, 400);
+        const epoch = c.req.header(RESOURCE_EPOCH_HEADER);
+        if (epoch !== store.epoch()) {
+            return c.json({ error: "EpochMismatch", epoch: store.epoch() }, 412);
+        }
+        if (fenced(characterId, chatId)) {
+            return c.json({ error: REFUSAL_TEXT.fenced, reason: "fenced" }, 409);
+        }
+        try {
+            maintenance.assertOpen();
+            const contents = store.memory.readContents(characterId, chatId);
+            if (!contents) return c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
+            if (revision !== contents.revision) throw new ResourceConflictError(contents.revision);
+            if (chatAdoptionHold(store, characterId, chatId, contents) > 0) {
+                return c.json(
+                    { error: "Choose whether to adopt the HypaV3 summaries before managing held candidates" },
+                    400,
+                );
+            }
+            const current = contents.heldCandidates ?? [];
+            let heldCandidates = current;
+            let page: MemoryPage | undefined;
+            let created: MemoryPage | undefined;
+            if (action.action === "clearDismissed") {
+                heldCandidates = current.filter(({ dismissed }) => !dismissed);
+            } else {
+                const entry = current.find(({ id }) => id === action.id);
+                if (!entry) return c.json({ error: "Held candidate not found", reason: "recordGone" }, 404);
+                if (action.action === "dismiss") {
+                    heldCandidates = current.map((item) => (item === entry ? { ...item, dismissed: true } : item));
+                } else if (action.action === "restore") {
+                    const { dismissed, ...restored } = entry;
+                    heldCandidates = current.map((item) => (item === entry ? restored : item));
+                } else {
+                    heldCandidates = current.filter((item) => item !== entry);
+                    if (action.action === "promote") {
+                        for (const { id, type } of contents.pages) {
+                            if (type !== entry.type) continue;
+                            const live = listedRecord(characterId, chatId, "pages", id);
+                            if (samePageNames(live, entry)) {
+                                page = live;
+                                break;
+                            }
+                        }
+                        if (!page) {
+                            const eventId = contents.events.find(({ id }) => id === entry.lastEventId)?.id;
+                            const body = action.useReason === false ? "" : entry.reason.trim();
+                            created = promoteHeldCandidate(entry, body, eventId, {
+                                now: Date.now(),
+                                newId: randomUUID,
+                            });
+                            page = created;
+                        }
+                    }
+                }
+            }
+            const written = store.memory.write(
+                characterId,
+                chatId,
+                { epoch, baseRevision: revision },
+                { heldCandidates, ...(created ? { pages: [created] } : {}) },
+            );
+            return compressedJson(c, {
+                revision: written,
+                heldCandidates,
+                ...(page ? { page } : {}),
+            } satisfies StructuredMemoryHeldAnswer);
+        } catch (error) {
+            return storeErrorResponse(c, error);
+        }
+    });
+
     app.post(
         `${STRUCTURED_MEMORY_PATH}/:characterId/:chatId/import`,
         limiter,
@@ -2131,7 +2237,12 @@ export function registerStructuredMemoryRoutes(
                 events: contents.events.map(({ id }) => id),
                 threads: contents.threads.map(({ id }) => id),
             };
-            const cleared = remove.pages.length + remove.events.length + remove.threads.length > 0;
+            const cleared =
+                remove.pages.length +
+                    remove.events.length +
+                    remove.threads.length +
+                    (contents.heldCandidates?.length ?? 0) >
+                0;
             const emptied = { ...contents, pages: [], events: [], threads: [] };
             const declines = cleared && chatAdoptionHold(store, characterId, chatId, emptied) > 0;
             return compressedJson(c, {
@@ -2139,7 +2250,9 @@ export function registerStructuredMemoryRoutes(
                     characterId,
                     chatId,
                     { epoch, baseRevision: revision, dropChapters: true },
-                    cleared ? { remove, ...(declines ? { adoptionDeclined: true as const } : {}) } : {},
+                    cleared
+                        ? { remove, heldCandidates: [], ...(declines ? { adoptionDeclined: true as const } : {}) }
+                        : {},
                 ),
                 cleared,
             } satisfies StructuredMemoryClearAnswer);

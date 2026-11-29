@@ -182,7 +182,11 @@ the new one is valid.
 See `changeSection` and `addLinks` for evidence retention and relationship links, and
 [thread visibility](threads.md#prompt-visibility-and-quiet-turns) for `promptThreads` and threads on hold. `planPages`
 can create a page whose supplied alias suggests a same-kind duplicate; the run's `aliasCollision` names both pages for
-the merge tool. On a repeat, `commitPages` still maintains the scene even though `planPages` refuses candidates.
+the merge tool. On a repeat, `commitPages` still maintains the scene even though `planPages` refuses candidates. The
+analysis format and parser take the preset's `pageCandidates` limit. Below `createConfidence`, an unmatched create is
+recorded as `lowConfidence` and added to [Held Candidates](records.md#held-candidates) on commit. Matching mentions
+update that entry. At the preset's `heldAutoPromote` threshold an active entry can become a patch target in the same
+run. Repeated events skip mention updates. Every commit prunes entries already represented by live pages.
 
 ### The scene page
 
@@ -230,6 +234,7 @@ admits its title and synopsis. The call reads the captured scope's language and 
 - Writer settings belong to the chat's memory preset's `settings.structured`, which copies, exports, and imports with
   the preset. `loadJobScope` applies `chatHypaV3Preset` to the scope's `db`. The cost preview and chapter eligibility
   read the stored preset through `readWriterSettings` without a job scope.
+- Writer requests apply the chat's preset `writerTemperature` in the request database's hundredths-of-a-unit scale.
 - A chat's `structuredMemoryLanguage` wins over its owner's, and the owner's over the preset's `language`, where `""`
   follows `db.language`. A chat's `structuredMemoryHighlight` wins over the preset's `highlightMode`.
 - `structuredMemoryInstructions` belongs to the chat owner. `structuredMemoryInstructionsOverride` supplies the bounded

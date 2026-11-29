@@ -502,6 +502,10 @@
         "gapConfirmTokens": 10000,
         "structured": {
           "language": "",
+          "writerTemperature": 0,
+          "createConfidence": 0.75,
+          "pageCandidates": 8,
+          "heldAutoPromote": 0,
           "cadence": "everyTurn",
           "cadenceTurns": 5,
           "cadenceTokens": 4000,

@@ -86,6 +86,7 @@ export type CompactSlots = Record<"format" | "rules" | "language" | "page" | "se
 /** What the slots are written from. */
 export type AnalysisInput = {
     language: string;
+    pageCandidatesLimit?: number;
     /** Adds the key-line selection rule to the analysis rules slot. */
     keyLineGuidance?: boolean;
     /** The owner's own instructions, which end the rules slot. */
@@ -134,7 +135,9 @@ const SLOT_TOKEN_REGEX = /{{slot::([a-z]+)}}/g;
 /** What an empty list shows, so the model does not read it as a gap in the prompt. */
 const NONE = "(none)";
 
-const FORMAT = `Answer with one JSON object and nothing else, with exactly these fields:
+const FORMAT = (
+    pageCandidatesLimit: number = LIMITS.pageCandidates,
+) => `Answer with one JSON object and nothing else, with exactly these fields:
 {
   "title": "a short title",
   "summary": "what happened, at most ${LIMITS.eventSummaryChars} characters",
@@ -157,7 +160,7 @@ const FORMAT = `Answer with one JSON object and nothing else, with exactly these
   "scene": { "participants": ["page id"], "place": "where it is now", "time": "when it is now", "state": "what is going on now" }
 }
 Axes score how long it lasts, how much it changes, and how many it touches.
-Empty lists stay as []. At most ${LIMITS.keyLinesPerEvent} keyLines, ${LIMITS.stateChangesPerEvent} stateChanges, ${LIMITS.knowledgePerEvent} knowledge, ${LIMITS.relationshipShiftsPerEvent} relationshipShifts, ${LIMITS.threadsPerEvent} of each thread list, and ${LIMITS.pageCandidates} pageCandidates.
+Empty lists stay as []. At most ${LIMITS.keyLinesPerEvent} keyLines, ${LIMITS.stateChangesPerEvent} stateChanges, ${LIMITS.knowledgePerEvent} knowledge, ${LIMITS.relationshipShiftsPerEvent} relationshipShifts, ${LIMITS.threadsPerEvent} of each thread list, and ${pageCandidatesLimit} pageCandidates.
 "scene" is null when nothing about it changed; a blank field keeps what the scene says.`;
 
 /** For every call that writes text a later send reads: analysis, patch, and compaction. */
@@ -168,7 +171,9 @@ const RELATIVE_DAY_RULE = `- A summary, a fact, and a page's text are read long 
 const RULES = (scene: MemoryPage | null) => `Rules:
 - A quote (a key line's text and every "quote") is copied verbatim from one message under "Messages to record", at most ${LIMITS.keyLineChars} characters: never reworded, never joined across messages or across an [Image] mark, never taken from the context.
 - Page and thread ids come only from the lists shown. Never invent an id: a lasting subject with no listed page gets a "create" in pageCandidates, and its exact title stands in for its id in this answer. Leave out the rest.
-- pageCandidates name the pages whose facts these messages change: a listed page by "targetId", a new one by "create". Confidence runs from 0 to 1 and says how sure you are of it.
+- pageCandidates name the pages whose facts these messages establish or change: a listed page by "targetId", a new one by "create". Confidence runs from 0 to 1 and reflects how clearly these messages establish lasting facts worth keeping on a page (use 0.8+ when the criteria below are clearly met, lower for passing mentions).
+- Also create or update non-character pages when these messages establish or change lasting facts about them, even when no character field references their id: "location" for a named, recurring, or detailed place with features or state changes (leave generic passing places such as a hallway or street in scene.place alone); "item" for a unique or story-significant object, artifact, clue, or key gear whose properties, owner, or state matter (leave ordinary belongings, consumables, and money in a character's inventory); "faction" for an active organization, group, family, or guild with goals, members, or standing in the story. Keep "concept" conservative: only for a new story rule, pact, or phenomenon established in play that later scenes must respect, not static world lore.
+- When these messages establish new facts or change the state, features, owner, or members of a listed location, item, faction, or concept page, name that page by "targetId" in pageCandidates and note what changed in "reason".
 - Each axis is an integer from 0 to ${LIMITS.axisMax}.
 - Scene field limits in characters: ${SCENE_SECTIONS.map((heading) => `${heading} ${memorySceneFieldLimit(scene?.sections.find((section) => section.heading === heading)?.body.length ?? 0)}`).join(", ")}. A longer existing field may stay that long.
 - A scene field never repeats a text listed as taken back unless the messages establish it again.
@@ -191,6 +196,7 @@ const PATCH_RULES = `Rules:
 - A locked section shows at most a short excerpt for context; never patch it or a section listed under notShown, and never leave a page with no text.
 - A page's "reason" is the analysis call's note of what changes on it: a lead to check against the event, not itself evidence.
 - A character page uses only the headings it lists, and a heading marked empty has no text yet.
+- Non-character pages (location, item, faction, concept, note) use free headings: keep a small set of reusable headings (such as overview, current state, features, owner, or members) and update them in place instead of creating a new heading every turn.
 - identity holds what lasts about the character: name, what they are (species, occupation, nature, standing in the world), appearance, background, and defining traits. A role that comes from the situation (a customer, a visitor, a guest, someone at the shop today) is currentState, not identity. When the event shows such a role has ended, upsert identity without it, keeping every other fact; mention the past role only as background when it still matters.
 - A fact with one current value (a version number, a rank or title, an affiliation, an age) is replaced by the new value, with conflict "change", when the event establishes that the same character's own value moved on. A recollection of an old value, another character's value, or a plan establishes nothing and changes identity nothing.
 - identity grows: when the event establishes a lasting fact about the character that identity lacks (age, family, occupation, real name, origin, nature, who now owns or is responsible for them, where they now live), upsert identity with that fact added and every existing sentence kept, in at most a few sentences; it loses a sentence only when the event shows it is no longer true, such as a customer, visitor or patient role that has ended, or a place they have left for good.
@@ -200,7 +206,7 @@ const PATCH_RULES = `Rules:
 - knowledge holds only facts the character will act on later, one short line each, and need not repeat the event's knowledge items, which are already recorded.
 - relationships is one line per other character, - <name>: <current standing>, and a change replaces that character's line instead of adding another.
 - goals holds what the character is pursuing, one short line each; remove a goal once it is reached or given up.
-- inventory holds what the character carries or owns, one short line each; remove what is lost, spent, or given away.
+- inventory holds what the character carries or owns, one short line each; remove what is lost, spent, or given away. Keep a notable item's ownership as one line here while its detailed properties, history, and state live on its own item page.
 - openContinuity holds unresolved details later scenes must stay consistent with (a debt, a promise, a thing left behind), one short line each; remove one once it is resolved.
 - A "(was: ...)" line is code's record of the value a change replaced: never write one into a body, which holds only what is true now.
 - A section marked disputed holds two values, the second on a "[disputed]" line, because an earlier event contradicted the first without settling it. When the event shows which is true, upsert the section with that one value and no "[disputed]" line; otherwise leave the section as it is.
@@ -401,7 +407,7 @@ export const messageEntryLabel = (messageId: string) => `[m:${messageId}] `;
 export function analysisSlots(input: AnalysisInput): AnalysisSlots {
     const rules = RULES(input.scene);
     return {
-        format: FORMAT,
+        format: FORMAT(input.pageCandidatesLimit),
         rules: withOwnerInstructions(
             input.keyLineGuidance ? [rules, KEY_LINE_GUIDANCE_RULE].join("\n") : rules,
             input.ownerInstructions,
@@ -584,7 +590,7 @@ export function parseCustomFrame(
 /** Each call's default frame as stored text, with no preset text, and the slot texts the validator reads. */
 export function defaultPrompts(): StructuredMemoryDefaultPromptsAnswer {
     return {
-        analysis: { frame: analysisFrame(""), format: FORMAT, rules: RULES(null) },
+        analysis: { frame: analysisFrame(""), format: FORMAT(), rules: RULES(null) },
         patch: { frame: patchFrame(""), format: PATCH_FORMAT, rules: PATCH_RULES },
     };
 }

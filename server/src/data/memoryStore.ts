@@ -18,6 +18,7 @@ import {
     memorySourceHashFields,
     memorySourceHashOf,
     memorySourceHashVersion,
+    normalizeHeldCandidates,
     projectHypaV3Data,
     reconcileMemoryEvents,
     storedMemorySources,
@@ -29,6 +30,7 @@ import type {
     MemoryChapter,
     MemoryEvent,
     MemoryGreetingSource,
+    MemoryHeldCandidate,
     MemoryManifest,
     MemoryPage,
     MemoryRun,
@@ -111,6 +113,7 @@ export type MemoryChanges = {
     runs?: MemoryRun[];
     remove?: { pages?: string[]; events?: string[]; threads?: string[]; runs?: string[] };
     adoptionDeclined?: true;
+    heldCandidates?: MemoryHeldCandidate[];
 };
 
 /** `wrote` is false when the change set named nothing, so the owner counts only real writes. */
@@ -141,7 +144,7 @@ export type MemoryRowTexts = Readonly<Record<MemoryRecordKind, readonly string[]
  * record table by `seq`. `row` is the record's columns after `chatSeq`, as `upsert` binds them.
  */
 export type MemorySnapshotSink = {
-    state(row: { chatSeq: number; revision: number; adoptionDeclined: number }): void;
+    state(row: { chatSeq: number; revision: number; adoptionDeclined: number; heldCandidates: string }): void;
     record(kind: MemoryRecordKind, chatSeq: number, row: readonly (string | number)[]): void;
 };
 
@@ -220,7 +223,7 @@ const MEMORY_STAGED_TABLES: Record<MemoryRecordKind, MemoryTable> = {
 
 /** Column names of the memory tables, in `PRAGMA table_xinfo` order (snapshot layout check). */
 const MEMORY_TABLE_COLUMNS: Record<string, readonly string[]> = {
-    memory_state: ["chatSeq", "revision", "adoptionDeclined"],
+    memory_state: ["chatSeq", "revision", "adoptionDeclined", "heldCandidates"],
     memory_pages: ["seq", "chatSeq", "id", "type", "title", "data"],
     memory_events: ["seq", "chatSeq", "id", "title", "status", "createdRevision", "data"],
     memory_threads: ["seq", "chatSeq", "id", "title", "state", "data"],
@@ -229,6 +232,37 @@ const MEMORY_TABLE_COLUMNS: Record<string, readonly string[]> = {
 
 /** `memory_state` in a snapshot from before `adoptionDeclined`, whose chats read as not declined. */
 const MEMORY_STATE_COLUMNS_BEFORE_DECLINE: readonly string[] = ["chatSeq", "revision"];
+const MEMORY_STATE_COLUMNS_BEFORE_HELD: readonly string[] = ["chatSeq", "revision", "adoptionDeclined"];
+
+function checkedHeldText(text: unknown, where: string): string {
+    if (typeof text !== "string" || Buffer.byteLength(text, "utf8") > MAX_READ_RESPONSE_BYTES) {
+        throw new ResourceValidationError(`${where}: invalid heldCandidates text or size`);
+    }
+    let value: unknown;
+    try {
+        value = JSON.parse(text);
+    } catch {
+        throw new ResourceValidationError(`${where}: heldCandidates must be a JSON array`);
+    }
+    if (!Array.isArray(value)) {
+        throw new ResourceValidationError(`${where}: heldCandidates must be a JSON array`);
+    }
+    return text;
+}
+
+function heldTextOf(entries: MemoryHeldCandidate[]): string {
+    const { text, stored } = serialize(entries);
+    if (Buffer.byteLength(text, "utf8") > MAX_READ_RESPONSE_BYTES) {
+        throw new ResourceValidationError("heldCandidates exceeds the read size limit");
+    }
+    return JSON.stringify(normalizeHeldCandidates(stored));
+}
+
+function heldListing(text: string): { heldCandidates?: MemoryHeldCandidate[] } {
+    if (text === "[]") return {};
+    const heldCandidates = normalizeHeldCandidates(JSON.parse(text));
+    return heldCandidates.length ? { heldCandidates } : {};
+}
 
 /** The columns a table of contents lists. */
 function listedColumns({ titled, statusColumn }: MemoryTable): string[] {
@@ -837,13 +871,17 @@ function createChapterTables(db: DatabaseSync, selectChat: StatementSync, revisi
  */
 export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
     const selectChat = db.prepare("SELECT seq FROM chats WHERE characterId = ? AND id = ?");
-    const selectState = db.prepare("SELECT revision, adoptionDeclined FROM memory_state WHERE chatSeq = ?");
-    // Only the revision: a record's write and a checkpoint load both leave a decline as it is.
+    const selectState = db.prepare(
+        "SELECT revision, adoptionDeclined, heldCandidates FROM memory_state WHERE chatSeq = ?",
+    );
+    const selectRevision = db.prepare("SELECT revision FROM memory_state WHERE chatSeq = ?");
+    // A checkpoint load replaces the record tables and keeps the chat's current adoption and held state.
     const upsertRevision = db.prepare(
         "INSERT INTO memory_state (chatSeq, revision) VALUES (?, ?) " +
             "ON CONFLICT (chatSeq) DO UPDATE SET revision = excluded.revision",
     );
     const setDeclined = db.prepare("UPDATE memory_state SET adoptionDeclined = 1 WHERE chatSeq = ?");
+    const setHeld = db.prepare("UPDATE memory_state SET heldCandidates = ? WHERE chatSeq = ?");
     // The shared chatMemoryAlgorithm rule in SQL: only the two valid modes override Legacy.
     // CASE keeps absent and null modes in the fallback, like every other malformed value.
     const projectsMode =
@@ -919,11 +957,13 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
         "SELECT mode, revision, sourceReplaced, cursor, total, reason, error FROM memory_rebuilds WHERE chatSeq = ?",
     );
     const selectRunPlan = db.prepare("SELECT plan FROM memory_rebuilds WHERE chatSeq = ?");
+    const selectStagedHeld = db.prepare("SELECT heldCandidates FROM memory_rebuilds WHERE chatSeq = ?");
     const insertRun = db.prepare(
         "INSERT INTO memory_rebuilds (chatSeq, mode, revision, cursor, total, plan) VALUES (?, ?, 0, 0, ?, ?)",
     );
     const moveRun = db.prepare(
-        "UPDATE memory_rebuilds SET revision = ?, cursor = MIN(total, cursor + ?) WHERE chatSeq = ?",
+        "UPDATE memory_rebuilds SET revision = ?, cursor = MIN(total, cursor + ?), " +
+            "heldCandidates = COALESCE(?, heldCandidates) WHERE chatSeq = ?",
     );
     const stopRun = db.prepare("UPDATE memory_rebuilds SET reason = ?, error = ? WHERE chatSeq = ?");
     const markRunSourceReplaced = db.prepare(
@@ -943,17 +983,19 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
     const { tables } = live;
 
     /** The chat's `memory_state` row, or what a chat with none reads as. */
-    function stateOf(seq: number): { revision: number; adoptionDeclined: number } {
+    function stateOf(seq: number): { revision: number; adoptionDeclined: number; heldCandidates: string } {
         return (
-            (selectState.get(seq) as { revision: number; adoptionDeclined: number } | undefined) ?? {
+            (selectState.get(seq) as
+                { revision: number; adoptionDeclined: number; heldCandidates: string } | undefined) ?? {
                 revision: 0,
                 adoptionDeclined: 0,
+                heldCandidates: "[]",
             }
         );
     }
 
     function revisionOf(seq: number): number {
-        return stateOf(seq).revision;
+        return (selectRevision.get(seq) as { revision: number } | undefined)?.revision ?? 0;
     }
 
     /** The memory revision of the chat with this `seq`, one row: what a projection is sealed with. */
@@ -1002,17 +1044,21 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
         if (!chat) {
             throw new ResourceConflictError(null);
         }
-        const { revision: current, adoptionDeclined } = stateOf(chat.seq);
+        const { revision: current, adoptionDeclined, heldCandidates } = stateOf(chat.seq);
         const currentToken = checkedBase(chat.seq, current, baseRevision);
         const kinds = changedKinds(changes);
         const declines = changes.adoptionDeclined === true && adoptionDeclined !== 1;
-        if (!declines && namesNothing(kinds)) {
+        const held = changes.heldCandidates === undefined ? heldCandidates : heldTextOf(changes.heldCandidates);
+        if (!declines && held === heldCandidates && namesNothing(kinds)) {
             return { revision: currentToken, wrote: false };
         }
         const revision = live.write(chat.seq, current, kinds, options.pruneRunPrompts === true);
         upsertRevision.run(chat.seq, revision);
         if (declines) {
             setDeclined.run(chat.seq);
+        }
+        if (held !== heldCandidates) {
+            setHeld.run(held, chat.seq);
         }
         if (options.dropChapters) {
             deleteChapters.run(chat.seq);
@@ -1051,10 +1097,11 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
             if (!chat) {
                 return null;
             }
-            const { revision, adoptionDeclined } = stateOf(chat.seq);
+            const { revision, adoptionDeclined, heldCandidates } = stateOf(chat.seq);
             return {
                 revision: tokens.token(chat.seq, revision),
                 ...live.listing(chat.seq, options?.citing),
+                ...heldListing(heldCandidates),
                 ...(adoptionDeclined === 1 ? { adoptionDeclined: true as const } : {}),
             };
         },
@@ -1240,7 +1287,7 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
          * `createdRevision` of its text. Every row is checked before the first statement that writes
          * (`checkMemoryRow`), so a `ResourceValidationError` changes nothing; a `createdRevision` past the
          * new revision is refused too, since a snapshot of such a chat would be. A missing chat is a
-         * `ResourceConflictError` with no current revision. A decline is no row of `texts`, so it stays.
+         * `ResourceConflictError` with no current revision. The chat's adoption and held state stay current.
          */
         replace(characterId: string, chatId: string, texts: MemoryRowTexts): void {
             const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
@@ -1293,7 +1340,7 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
                 insertRun.run(chat.seq, mode, plan.length, JSON.stringify(plan));
                 const kinds = changedKinds(seed);
                 if (!namesNothing(kinds)) {
-                    moveRun.run(staged.write(chat.seq, 0, kinds), 0, chat.seq);
+                    moveRun.run(staged.write(chat.seq, 0, kinds), 0, null, chat.seq);
                 }
             },
 
@@ -1307,6 +1354,7 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
                     found && {
                         revision: tokens.token(found.seq, found.run.revision),
                         ...staged.listing(found.seq, options?.citing),
+                        ...heldListing((selectStagedHeld.get(found.seq) as { heldCandidates: string }).heldCandidates),
                         adoptionDeclined: true,
                     }
                 );
@@ -1340,11 +1388,12 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
                 }
                 const currentToken = checkedBase(found.seq, found.run.revision, baseRevision);
                 const kinds = changedKinds(changes);
-                if (namesNothing(kinds)) {
+                const held = changes.heldCandidates === undefined ? null : heldTextOf(changes.heldCandidates);
+                if (held === null && namesNothing(kinds)) {
                     return { revision: currentToken, wrote: false };
                 }
                 const revision = staged.write(found.seq, found.run.revision, kinds, options.pruneRunPrompts === true);
-                moveRun.run(revision, options.advance ? 1 : 0, found.seq);
+                moveRun.run(revision, options.advance ? 1 : 0, held, found.seq);
                 return { revision: tokens.token(found.seq, revision), wrote: true };
             },
 
@@ -1352,7 +1401,7 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
             advance(characterId: string, chatId: string): boolean {
                 const found = runOf(characterId, chatId);
                 if (found) {
-                    moveRun.run(found.run.revision, 1, found.seq);
+                    moveRun.run(found.run.revision, 1, null, found.seq);
                 }
                 return found !== null;
             },
@@ -1442,14 +1491,16 @@ function isPositiveSafeInteger(value: unknown): value is number {
 /**
  * The columns of `memory_state` in the snapshot `source`, null when it has no memory tables: it has all
  * of them or none, each an ordinary table with this store's exact columns, or `memory_state` with those
- * of a snapshot from before `adoptionDeclined`. A partial group, or anything else under one of their
+ * of a snapshot from before `adoptionDeclined` or `heldCandidates`. A partial group, or anything else under one of their
  * names, is a `ResourceValidationError`.
  */
 function memoryStateLayout(source: DatabaseSync): readonly string[] | null {
     const layouts = Object.fromEntries(
         Object.entries(MEMORY_TABLE_COLUMNS).map(([table, columns]) => [
             table,
-            table === "memory_state" ? [columns, MEMORY_STATE_COLUMNS_BEFORE_DECLINE] : [columns],
+            table === "memory_state"
+                ? [columns, MEMORY_STATE_COLUMNS_BEFORE_HELD, MEMORY_STATE_COLUMNS_BEFORE_DECLINE]
+                : [columns],
         ]),
     );
     return snapshotTableGroup(source, "memory", layouts)?.get("memory_state") ?? null;
@@ -1487,11 +1538,12 @@ export function walkMemorySnapshot(
         return;
     }
     const declined = stateColumns.includes("adoptionDeclined") ? "adoptionDeclined" : "0 AS adoptionDeclined";
+    const held = stateColumns.includes("heldCandidates") ? "heldCandidates" : "'[]' AS heldCandidates";
 
     const revisions = new Map<number, number>();
     for (const [row, number] of snapshotRows(
         source,
-        `SELECT chatSeq, revision, ${declined} FROM memory_state ORDER BY chatSeq`,
+        `SELECT chatSeq, revision, ${declined}, ${held} FROM memory_state ORDER BY chatSeq`,
         "memory_state: cannot read memory rows",
         signal,
     )) {
@@ -1507,7 +1559,7 @@ export function walkMemorySnapshot(
             throw new ResourceValidationError(`${where}: invalid adoptionDeclined`);
         }
         revisions.set(chatSeq, revision);
-        sink.state({ chatSeq, revision, adoptionDeclined });
+        sink.state({ chatSeq, revision, adoptionDeclined, heldCandidates: checkedHeldText(row.heldCandidates, where) });
     }
 
     for (const kind of MEMORY_RECORD_KINDS) {
@@ -1553,7 +1605,9 @@ export function walkMemorySnapshot(
  * stale, and no record holds a token or a chat seq.
  */
 export function createMemoryStagingSink(db: DatabaseSync): MemorySnapshotSink {
-    const insertState = db.prepare("INSERT INTO memory_state (chatSeq, revision, adoptionDeclined) VALUES (?, ?, ?)");
+    const insertState = db.prepare(
+        "INSERT INTO memory_state (chatSeq, revision, adoptionDeclined, heldCandidates) VALUES (?, ?, ?, ?)",
+    );
     const insertRecord = {
         pages: db.prepare(insertRecordSql(MEMORY_TABLES.pages)),
         events: db.prepare(insertRecordSql(MEMORY_TABLES.events)),
@@ -1562,7 +1616,7 @@ export function createMemoryStagingSink(db: DatabaseSync): MemorySnapshotSink {
     };
     return {
         state(row) {
-            insertState.run(row.chatSeq, row.revision, row.adoptionDeclined);
+            insertState.run(row.chatSeq, row.revision, row.adoptionDeclined, row.heldCandidates);
         },
         record(kind, chatSeq, row) {
             insertRecord[kind].run(chatSeq, ...row);
@@ -1588,8 +1642,8 @@ export function copyStagedMemory(db: DatabaseSync): void {
                     ORDER BY r.seq;`;
     });
     db.exec(`
-        INSERT INTO main.memory_state (chatSeq, revision, adoptionDeclined)
-            SELECT seqs.liveSeq, s.revision, s.adoptionDeclined
+        INSERT INTO main.memory_state (chatSeq, revision, adoptionDeclined, heldCandidates)
+            SELECT seqs.liveSeq, s.revision, s.adoptionDeclined, s.heldCandidates
                 FROM staged.memory_state s JOIN ${STAGED_CHAT_SEQS} seqs ON seqs.stagedSeq = s.chatSeq;
         ${records.join("")}
     `);

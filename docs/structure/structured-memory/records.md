@@ -149,16 +149,25 @@ refuses the whole request 400; an id naming no event counts for nothing, and `St
 the number removed. A chat the removal leaves with no page, event, or thread while its stored summaries are adoptable is
 declined in the same write, as [the clear route](#the-clear-route) does.
 
+### Held candidates
+
+`GET STRUCTURED_MEMORY_PATH/:characterId/:chatId` includes `heldCandidates` with the contents revision. The panel uses
+`POST .../held` with that `revision`, an `action`, and the candidate `id` except when clearing all dismissed entries.
+Promotion reuses a live page of the same type that shares a title or alias. Otherwise it creates a page with user naming
+and keeps the proposal's reason as its first section when `useReason` is omitted or true. The section can cite the
+latest event if it still exists. The same write removes the proposal. Dismiss, restore, remove, and `clearDismissed`
+only change the held list.
+
 ### The clear route
 
 `POST .../clear` `{ revision }` is a start over for a chat with no turn left to record, the tab's
 `clearStructuredMemory` ([rebuild](rebuild.md#what-a-rebuild-keeps) owns when the press takes it). After the epoch,
 fence and maintenance checks it asks `rebuildCost` for a fresh rebuild's calls in the same synchronous step: with any,
 it refuses 409 `changed`, since that chat's start over is the `memoryRebuild` command. Otherwise one write removes every
-page, event, thread, and trashed page, with `dropChapters` deleting the chapters in its transaction; the runs stay as
-the Log. With stored HypaV3 summaries still adoptable (`chatAdoptionHold` over the emptied contents) the write also sets
-`adoptionDeclined`, or the emptied chat would wait for the adoption choice again and hold every recording.
-`StructuredMemoryClearAnswer` says whether anything was removed; a chat with no record writes nothing.
+page, event, thread, trashed page, and held candidate, with `dropChapters` deleting the chapters in its transaction; the
+runs stay as the Log. With stored HypaV3 summaries still adoptable (`chatAdoptionHold` over the emptied contents) the
+write also sets `adoptionDeclined`, or the emptied chat would wait for the adoption choice again and hold every
+recording. `StructuredMemoryClearAnswer` says whether anything was removed; a chat with no record writes nothing.
 
 ### The restore route
 
@@ -236,14 +245,12 @@ the [checkpoint tables](../server-resources.md#checkpoint-tables). A snapshot fr
 partial group is refused, and a full one is checked and restored. [A rebuild's staged tables](rebuild.md#state) are not
 of the group: no walk reads them.
 
-- `memory_state` (`chatSeq` primary key, `revision`, `adoptionDeclined`): one revision over all of a chat's records, and
-  [a person's decline](lifecycle.md#the-adoption-choice), 0 or 1. A chat has no row until its first write, and an
-  existing chat with no row is at revision 0. A decline is a write, so it moves the revision and a state row never sits
-  at 0, which the snapshot walk refuses.
-- `adoptionDeclined` is the first column added to a table that already exists. `SCHEMA_VERSION` stays 3, since the group
-  is optional. `openChatSchema` adds it once, every old row reading 0. `MEMORY_TABLES_SQL` has it too, because a
-  restore's staged store runs that `CREATE` and never `openChatSchema`. `memoryStateLayout` takes both layouts, and the
-  walk reads a two-column snapshot as 0.
+- `memory_state` (`chatSeq` primary key, `revision`, `adoptionDeclined`, `heldCandidates`) stores the chat's memory
+  revision, [a person's decline](lifecycle.md#the-adoption-choice), and a bounded JSON list of held candidates. An
+  existing chat with no row is at revision 0. A change to either field moves the revision.
+- `openChatSchema` adds missing state columns. `MEMORY_TABLES_SQL` supplies the same defaults for newly created stores.
+  The native snapshot walk accepts older layouts, defaulting a missing decline to 0 and a missing candidate list to
+  `[]`. A chat checkpoint load keeps the current decline and held candidates.
 - `memory_event_sources` and `memory_staged_event_sources` map `(chatSeq, messageId)` to citing events for
   `readContents`' `citing`. Derived, outside the group: event-write triggers keep them, an older build's too;
   `openChatSchema` backfills them.

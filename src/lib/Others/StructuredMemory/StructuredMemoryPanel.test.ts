@@ -215,7 +215,7 @@ it("switches Coverage and Log with SegmentedControl and refreshes after each cha
     );
     await open();
     await chooseTab("coverage");
-    expect(target.querySelectorAll("[data-segment-btn]")).toHaveLength(7);
+    expect(target.querySelectorAll("[data-segment-btn]")).toHaveLength(8);
     expect(query('[data-segment-btn][aria-pressed="true"]')?.textContent).toBe(
         language.structuredMemory.panel.coverage,
     );
@@ -868,7 +868,9 @@ function serveMemory(
     });
     return state;
 }
-async function chooseTab(name: "pages" | "timeline" | "threads" | "coverage" | "preview" | "log" | "settings") {
+async function chooseTab(
+    name: "pages" | "held" | "timeline" | "threads" | "coverage" | "preview" | "log" | "settings",
+) {
     // A label can carry a count, as "Threads (2)" does.
     const label = language.structuredMemory.panel[name];
     const button = [
@@ -923,6 +925,7 @@ it("opens Pages by default and Timeline for a pending target, with reading tabs 
         ].map((button) => button.textContent?.trim());
     expect(tabLabels()).toEqual([
         tabs.pages,
+        tabs.held,
         tabs.timeline,
         tabs.threads,
         tabs.coverage,
@@ -944,6 +947,7 @@ it("opens Pages by default and Timeline for a pending target, with reading tabs 
     await settle();
     expect(tabLabels()).toEqual([
         tabs.pages,
+        tabs.held,
         tabs.timeline,
         tabs.threads,
         `${tabs.unsupported} (3)`,
@@ -6296,4 +6300,136 @@ it("releases the chapter buttons when a newer refresh installs before a removal'
     await settle();
     expect(make().disabled).toBe(false);
     expect(query(chapterBox("old"))).toBeNull();
+});
+
+it("shows held candidate count badge and supports dismiss, restore, and promote in HeldTab", async () => {
+    let revision = "r1";
+    let heldCandidates: {
+        id: string;
+        type: "location";
+        title: string;
+        aliases: string[];
+        reason: string;
+        bestConfidence: number;
+        lastConfidence: number;
+        mentions: number;
+        firstAt: number;
+        lastAt: number;
+        dismissed?: true;
+    }[] = [
+        {
+            id: "h1",
+            type: "location" as const,
+            title: "Mossy Shrine",
+            aliases: ["Old Shrine"],
+            reason: "Hidden shrine behind the falls",
+            bestConfidence: 0.7,
+            lastConfidence: 0.65,
+            mentions: 2,
+            firstAt: 10,
+            lastAt: 20,
+        },
+    ];
+    const promotedPage = {
+        id: "promoted-1",
+        type: "location" as const,
+        title: "Mossy Shrine",
+        aliases: ["Old Shrine"],
+        contextMode: "auto" as const,
+        namedByUser: true as const,
+        sections: [
+            {
+                heading: "overview",
+                body: "Hidden shrine behind the falls",
+                provenance: [],
+                sources: [],
+                locked: false,
+                updatedAt: 30,
+            },
+        ],
+        links: [],
+        retrieval: { keywords: [] },
+        history: [],
+    };
+    const pages: (typeof promotedPage)[] = [];
+    const baseFetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (url === "/api/memory/structured/c/k") {
+            return Response.json({
+                revision,
+                heldCandidates,
+                pages: pages.map(({ id, type, title }) => ({ id, type, title, bytes: 100 })),
+                trash: [],
+                events: [],
+                threads: [],
+                runs: [],
+                adoption: { adoptable: 0, declined: false, resettable: false },
+                rebuild: null,
+                recordedLanguage: null,
+                health: {
+                    paused: false,
+                    lastRunFailed: false,
+                    storedStale: 0,
+                    pendingRepairs: 0,
+                    unsupportedSections: 0,
+                    overBudgetSections: 0,
+                },
+                unsupportedPages: [],
+            });
+        }
+        if (url === "/api/memory/structured/c/k/held") {
+            const body = JSON.parse(init!.body as string);
+            revision = revision === "r1" ? "r2" : revision === "r2" ? "r3" : "r4";
+            if (body.action === "dismiss") {
+                heldCandidates = heldCandidates.map((entry) => ({ ...entry, dismissed: true as const }));
+                return Response.json({ revision, heldCandidates });
+            }
+            if (body.action === "restore") {
+                heldCandidates = heldCandidates.map(({ dismissed: _, ...rest }) => rest);
+                return Response.json({ revision, heldCandidates });
+            }
+            if (body.action === "promote") {
+                heldCandidates = [];
+                pages.push(promotedPage);
+                return Response.json({ revision, heldCandidates, page: promotedPage });
+            }
+        }
+        if (url === `/api/memory/structured/c/k/records/pages/${promotedPage.id}`) {
+            return Response.json({ revision, data: promotedPage });
+        }
+        return baseFetch(url, init, options);
+    });
+
+    await open();
+    const heldLabel = () =>
+        [
+            ...target.querySelectorAll(
+                `[role="group"][aria-label="${language.structuredMemory.panel.sections}"] [data-segment-btn]`,
+            ),
+        ]
+            .map((button) => button.textContent?.trim())
+            .find((label) => label?.startsWith(language.structuredMemory.panel.held));
+
+    expect(heldLabel()).toBe(`${language.structuredMemory.panel.held} (1)`);
+    await chooseTab("held");
+    expect(query('[data-memory-held-candidate="h1"]')?.textContent).toContain("Mossy Shrine");
+
+    // Dismiss hides it from active count and moves it to the dismissed section.
+    const buttonNamed = (label: string) =>
+        [...target.querySelectorAll<HTMLButtonElement>("[data-memory-held] button")].find(
+            (button) => button.textContent?.trim() === label,
+        )!;
+    buttonNamed(language.structuredMemory.held.dismiss).click();
+    await settle();
+    expect(heldLabel()).toBe(language.structuredMemory.panel.held);
+
+    // Restore brings it back, then Promote creates the page and opens Pages tab.
+    buttonNamed(language.structuredMemory.held.restore).click();
+    await settle();
+    expect(heldLabel()).toBe(`${language.structuredMemory.panel.held} (1)`);
+
+    buttonNamed(language.structuredMemory.held.promote).click();
+    await settle();
+    expect(query('[data-memory-panel="pages"]')).not.toBeNull();
+    expect(query("[data-memory-page-detail] h2")?.textContent).toBe("Mossy Shrine");
 });

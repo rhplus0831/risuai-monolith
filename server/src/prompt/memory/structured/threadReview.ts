@@ -102,7 +102,7 @@ export async function runMemoryThreadReview(job: RunningJob, deps: GenerationRun
     const { host } = createMemoryTaskHost({
         scope,
         input: base,
-        deps: writerHostDeps(detachedHostDeps(deps)),
+        deps: writerHostDeps(detachedHostDeps(deps), scope.db),
         signal: job.signal,
         fence: guard,
     });

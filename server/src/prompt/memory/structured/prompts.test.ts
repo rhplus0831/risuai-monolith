@@ -208,6 +208,18 @@ it("gives condition its own patch rule and sends tracked values there, not to cu
     expect(patch.rules).toMatch(/^- condition holds .* money included, is inventory, .* not condition\.$/m);
 });
 
+it("guides analysis and patch calls on location, item, faction, and conservative concept pages", () => {
+    const { analysis, patch } = defaultPrompts();
+    expect(analysis.rules).toMatch(/^- pageCandidates name the pages whose facts these messages establish or change:/m);
+    expect(analysis.rules).toMatch(/^- Also create or update non-character pages .*"location".*"item".*"faction"/m);
+    expect(analysis.rules).toContain('Keep "concept" conservative');
+    expect(analysis.rules).toMatch(/listed location, item, faction, or concept page, name that page by "targetId"/);
+    expect(patch.rules).toMatch(
+        /^- Non-character pages \(location, item, faction, concept, note\) use free headings:/m,
+    );
+    expect(patch.rules).toContain("live on its own item page");
+});
+
 it("keeps key-line guidance out of patch rules and default-prompts answers", () => {
     const patch = patchSlots({ language: "English", rows: [], event: memoryRecords(["full"]).events[0] });
     expect(patch.rules).not.toContain("greetings and filler");

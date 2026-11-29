@@ -133,6 +133,9 @@ it("edits only consumed settings in the Structured Memory section and shares the
             selectWith("first"),
             control(text.language),
             control(text.cadence),
+            ...["writerTemperature", "createConfidence", "pageCandidates", "heldAutoPromote"].map((field) =>
+                target.querySelector(`#structured-memory-${field}`),
+            ),
             control(preset().budgetMode === "tokens" ? hypa.memoryBudgetTokensLabel : hypa.memoryTokensRatioLabel),
             control(text.windowTurns),
             control(text.flowEvents),
@@ -678,3 +681,38 @@ it.each(["existing", "absent", "deleted", "home"] as const)(
         expect(chatEntry(other)).toHaveProperty("memoryPresetId", "second");
     },
 );
+
+it("edits advanced writer settings with temperature warning and normalization", () => {
+    settings.ui.memoryAlgorithmType = "structuredMemory";
+    open();
+    const box = target.querySelector("[data-structured-memory-advanced-writer]")!;
+    expect(box).not.toBeNull();
+    expect(box.textContent).toContain(text.advancedWriter.writerTemperatureWarning);
+
+    const read = () => settings.hypaV3Presets.items.find(({ id }) => id === "first")!.settings.structured;
+    const input = (field: string) => target.querySelector<HTMLInputElement>(`#structured-memory-${field}`)!;
+
+    const commit = (el: HTMLInputElement, value: string) => {
+        el.value = value;
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+        flushSync();
+    };
+    change(input("writerTemperature"), "0.35");
+    change(input("createConfidence"), "0.65");
+    change(input("pageCandidates"), "12");
+    commit(input("heldAutoPromote"), "1");
+    expect(read()).toMatchObject({
+        writerTemperature: 0.35,
+        createConfidence: 0.65,
+        pageCandidates: 12,
+        heldAutoPromote: 2,
+    });
+    expect(input("heldAutoPromote").value).toBe("2");
+
+    commit(input("writerTemperature"), "5");
+    expect(read().writerTemperature).toBe(2);
+    expect(input("writerTemperature").value).toBe("2");
+    commit(input("createConfidence"), "");
+    expect(read().createConfidence).toBe(0.65);
+    expect(input("createConfidence").value).toBe("0.65");
+});

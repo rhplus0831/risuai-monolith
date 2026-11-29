@@ -617,6 +617,7 @@ it("lists only this chat's metadata and reads every record kind exactly as store
     );
     expect(await answer(await s.request(base))).toEqual({
         revision,
+        heldCandidates: [],
         pages: [{ id: p.id, type: p.type, title: p.title, bytes: bytes(p) }],
         trash: [],
         events: [{ id: e.id, title: e.title, status: e.status, bytes: bytes(e) }],
@@ -5100,4 +5101,93 @@ it("round-trips a kept greeting through edits and coverage and refuses a moved o
         revision: kept.revision,
         data: kept.data,
     });
+});
+
+it("manages held candidates through dismiss, restore, promote, reuse, remove, clearDismissed, and clear", async () => {
+    const s = await server();
+    const existing = { ...page("existing", "Known tower"), type: "location" as const, title: "Black Citadel" };
+    const e1 = event("e1");
+    const held = [
+        {
+            id: "h-item",
+            type: "item" as const,
+            title: "Sun Amulet",
+            aliases: ["Solar Charm"],
+            reason: "Wards off shadows",
+            bestConfidence: 0.7,
+            lastConfidence: 0.7,
+            mentions: 2,
+            lastEventId: e1.id,
+            firstAt: 10,
+            lastAt: 20,
+        },
+        {
+            id: "h-dup",
+            type: "location" as const,
+            title: "Black Citadel",
+            aliases: [],
+            reason: "Already exists",
+            bestConfidence: 0.6,
+            lastConfidence: 0.6,
+            mentions: 1,
+            firstAt: 10,
+            lastAt: 10,
+        },
+        {
+            id: "h-drop",
+            type: "faction" as const,
+            title: "Night Guild",
+            aliases: [],
+            reason: "Brief rumor",
+            bestConfidence: 0.5,
+            lastConfidence: 0.5,
+            mentions: 1,
+            firstAt: 10,
+            lastAt: 10,
+        },
+    ];
+    let revision = s.write({ pages: [existing], events: [e1], heldCandidates: held });
+
+    // Stale revision is refused 409.
+    await answer(await s.json(`${base}/held`, { revision: "stale", action: "dismiss", id: "h-drop" }), 409);
+
+    // Dismiss then restore.
+    const dismissed = await answer(await s.json(`${base}/held`, { revision, action: "dismiss", id: "h-drop" }));
+    revision = dismissed.revision;
+    expect(dismissed.heldCandidates.find((entry: { id: string }) => entry.id === "h-drop")?.dismissed).toBe(true);
+
+    const restored = await answer(await s.json(`${base}/held`, { revision, action: "restore", id: "h-drop" }));
+    revision = restored.revision;
+    expect(restored.heldCandidates.find((entry: { id: string }) => entry.id === "h-drop")?.dismissed).toBeUndefined();
+
+    // Promote creates a new page with overview section and event provenance, removing the held entry.
+    const promoted = await answer(await s.json(`${base}/held`, { revision, action: "promote", id: "h-item" }));
+    revision = promoted.revision;
+    expect(promoted.page).toMatchObject({
+        type: "item",
+        title: "Sun Amulet",
+        aliases: ["Solar Charm"],
+        namedByUser: true,
+        sections: [{ heading: "overview", body: "Wards off shadows", provenance: [e1.id] }],
+    });
+    expect(promoted.heldCandidates.map((entry: { id: string }) => entry.id)).toEqual(["h-dup", "h-drop"]);
+
+    // Promoting an entry matching an existing live page reuses that page without duplicating it.
+    const reused = await answer(await s.json(`${base}/held`, { revision, action: "promote", id: "h-dup" }));
+    revision = reused.revision;
+    expect(reused.page.id).toBe(existing.id);
+    expect(reused.heldCandidates.map((entry: { id: string }) => entry.id)).toEqual(["h-drop"]);
+
+    // Dismiss and clearDismissed empties the holdbox.
+    const dismissedAgain = await answer(await s.json(`${base}/held`, { revision, action: "dismiss", id: "h-drop" }));
+    const clearedDismissed = await answer(
+        await s.json(`${base}/held`, { revision: dismissedAgain.revision, action: "clearDismissed" }),
+    );
+    expect(clearedDismissed.heldCandidates).toEqual([]);
+
+    // Clear route also empties remaining held candidates.
+    const seededRev = s.write({ heldCandidates: [held[2]] });
+    const cleared = await answer(await s.json(`${base}/clear`, { revision: seededRev }));
+    expect(cleared.cleared).toBe(true);
+    expect((await answer(await s.request(base))).heldCandidates).toEqual([]);
 });

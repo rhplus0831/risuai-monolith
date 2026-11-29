@@ -5,7 +5,9 @@ import { type LoreSearchScope, searchMatch } from "../../../../../shared/lore/ac
 import {
     CHARACTER_SECTION_SLOTS,
     MEMORY_CREATABLE_PAGE_TYPES,
+    compareHeldCandidatePriority,
     type MemoryEvent,
+    type MemoryHeldCandidate,
     type MemoryHistoryChangeKind,
     type MemoryHistorySnapshot,
     type MemoryPage,
@@ -185,7 +187,8 @@ export function nameKey(name: string): string {
 
 /** The name keys of `page`. */
 function pageNames({ title, aliases }: Pick<MemoryPage, "title" | "aliases">): string[] {
-    return [title, ...aliases].map(nameKey).filter((key) => key !== "");
+    const storedAliases = Array.isArray(aliases) ? aliases.filter((alias) => typeof alias === "string") : [];
+    return [title, ...storedAliases].map(nameKey).filter((key) => key !== "");
 }
 
 /** Whether a page's title or aliases name it in `texts`, by lore's plain-key matching. */
@@ -299,7 +302,7 @@ export function castSlice(pages: readonly MemoryPage[], messages: readonly Pick<
 }
 
 /** A page with nothing on it. `aliases` lose blanks, repeats, and the title itself, and stop at the cap. */
-function newPage(id: string, type: MemoryPageType, title: string, aliases: readonly string[]): MemoryPage {
+function boundedAliases(title: string, aliases: readonly string[]): string[] {
     const kept = new Map<string, string>();
     for (const alias of aliases) {
         const name = clampText(alias.trim(), LIMITS.labelChars);
@@ -308,11 +311,15 @@ function newPage(id: string, type: MemoryPageType, title: string, aliases: reado
             kept.set(key, name);
         }
     }
+    return [...kept.values()].slice(0, LIMITS.aliasesPerPage);
+}
+
+function newPage(id: string, type: MemoryPageType, title: string, aliases: readonly string[]): MemoryPage {
     return {
         id,
         type,
         title,
-        aliases: [...kept.values()].slice(0, LIMITS.aliasesPerPage),
+        aliases: boundedAliases(title, aliases),
         contextMode: "auto",
         sections: [],
         links: [],
@@ -337,10 +344,8 @@ export function newScenePage(id: string): MemoryPage {
  *   with the names seeds tie to it. A match makes it a target of that page at any confidence, and two
  *   creates of one name are one page. A page already created in this plan also matches by title key
  *   regardless of type. Matching an existing page adds no aliases: those are the person's tools.
- * - A create below `createConfidence` with no match is refused `lowConfidence`, which is how the receipt
- *   lists an unresolved mention; no store holds unresolved mentions outside these receipt refusals.
- *   A weaker mention of a page another candidate makes is no such thing: creates above the threshold
- *   go first.
+ * - A create below `createConfidence` can promote a held candidate that has enough mentions. Otherwise an
+ *   unmatched create is refused `lowConfidence` for the receipt and the holdbox. Strong creates go first.
  * - A new page starts `contextMode: "auto"` with no sections. Its identity and references survive even
  *   when `server/src/prompt/memory/structured/patches.ts` gives it no text.
  * - `speaker` gets a character page: an existing one by name, else one code makes. That name is exact,
@@ -351,13 +356,25 @@ export function newScenePage(id: string): MemoryPage {
 export function planPages(arg: {
     pages: readonly MemoryPage[];
     candidates: readonly MemoryPageCandidate[];
+    createConfidence?: number;
+    heldCandidates?: readonly MemoryHeldCandidate[];
+    heldAutoPromote?: number;
     seeds: readonly AliasSeed[];
     /** The group member who spoke the window. */
     speaker?: { name: string; nickname?: string };
     repeated: boolean;
     newPageId(key: string): string;
 }): PagePlan {
-    const { pages, candidates, seeds, speaker, newPageId } = arg;
+    const {
+        pages,
+        candidates,
+        seeds,
+        speaker,
+        newPageId,
+        createConfidence = LIMITS.createConfidence,
+        heldCandidates = [],
+        heldAutoPromote = 0,
+    } = arg;
     const created: MemoryPage[] = [];
     const warnings: Warning[] = [];
     const names = new Map<string, string>();
@@ -401,13 +418,30 @@ export function planPages(arg: {
         speakerId = (find("character", name) ?? make("character", name, aliases)).id;
     }
     for (const { create, confidence } of candidates) {
-        if (
-            create &&
-            create.type !== "scene" &&
-            confidence >= LIMITS.createConfidence &&
-            !find(create.type, create.title)
-        ) {
+        if (create && create.type !== "scene" && confidence >= createConfidence && !find(create.type, create.title)) {
             make(create.type, create.title, create.aliases);
+        }
+    }
+    if (heldAutoPromote >= 2) {
+        const eligible = heldCandidates.filter((entry) => !entry.dismissed && entry.mentions + 1 >= heldAutoPromote);
+        for (const { create, confidence } of candidates) {
+            if (
+                !create ||
+                create.type === "scene" ||
+                confidence >= createConfidence ||
+                find(create.type, create.title)
+            ) {
+                continue;
+            }
+            const held = eligible.find((entry) => samePageNames(entry, create, seeds));
+            if (!held) continue;
+            if (
+                [...pages, ...created].some(
+                    (page) => samePageNames(page, held, seeds) || samePageNames(page, create, seeds),
+                )
+            )
+                continue;
+            make(create.type, create.title, [held.title, ...held.aliases, ...create.aliases]);
         }
     }
 
@@ -437,6 +471,93 @@ export function planPages(arg: {
         names,
         ...(speakerId !== undefined ? { speakerId } : {}),
     };
+}
+
+type PageNames = Pick<MemoryPage, "type" | "title" | "aliases">;
+
+/** Whether two records of the same type share a title or alias, including names tied by seeds. */
+export function samePageNames(a: PageNames, b: PageNames, seeds: readonly AliasSeed[] = []): boolean {
+    if (a.type !== b.type) return false;
+    const keys = new Set(pageNames(a));
+    return pageNames(b).some((key) => [...tiedNames(key, seeds)].some((name) => keys.has(name)));
+}
+
+/** Drops held entries represented by a live page, keeping the original list if no entry matched. */
+export function pruneHeldCandidates(
+    current: MemoryHeldCandidate[],
+    pages: readonly MemoryPage[],
+    seeds: readonly AliasSeed[] = [],
+): MemoryHeldCandidate[] {
+    const kept = current.filter((entry) => !pages.some((page) => !trashed(page) && samePageNames(page, entry, seeds)));
+    return kept.length === current.length ? current : kept;
+}
+
+/** Collects low-confidence creates and removes entries already represented by a page. */
+export function updateHeldCandidates({
+    current,
+    pages,
+    created,
+    refused,
+    seeds,
+    eventId,
+    at,
+    newId,
+}: {
+    current: MemoryHeldCandidate[];
+    pages: readonly MemoryPage[];
+    created: readonly MemoryPage[];
+    refused: readonly MemoryReceipt["refused"][number][];
+    seeds: readonly AliasSeed[];
+    eventId: string;
+    at: number;
+    newId(): string;
+}): MemoryHeldCandidate[] {
+    const live = [...pages.filter((page) => !trashed(page)), ...created];
+    const kept = pruneHeldCandidates(current, live, seeds);
+    const next = [...kept];
+    let changed = false;
+    for (const {
+        candidate: { create, confidence, reason },
+        refusal,
+    } of refused) {
+        if (refusal !== "lowConfidence" || !create || !create.title.trim()) continue;
+        const type = MEMORY_CREATABLE_PAGE_TYPES.find((type) => type === create.type);
+        if (!type || live.some((page) => samePageNames(page, create, seeds))) continue;
+        const index = next.findIndex((entry) => samePageNames(entry, create, seeds));
+        const previous = next[index];
+        const latest = { lastConfidence: confidence, lastEventId: eventId, lastAt: at };
+        if (previous) {
+            next[index] = {
+                ...previous,
+                ...latest,
+                aliases: boundedAliases(previous.title, [...previous.aliases, create.title, ...create.aliases]),
+                reason: reason.trim() || previous.reason,
+                bestConfidence: Math.max(previous.bestConfidence, confidence),
+                mentions: Math.min(Number.MAX_SAFE_INTEGER, previous.mentions + 1),
+            };
+        } else {
+            next.push({
+                id: newId(),
+                type,
+                title: create.title,
+                aliases: boundedAliases(create.title, create.aliases),
+                reason: reason.trim(),
+                bestConfidence: confidence,
+                mentions: 1,
+                firstAt: at,
+                ...latest,
+            });
+        }
+        changed = true;
+    }
+    if (next.length > LIMITS.heldCandidates) {
+        const retained = next.sort(compareHeldCandidatePriority).slice(0, LIMITS.heldCandidates);
+        if (retained.length === current.length && retained.every((entry, index) => entry === current[index])) {
+            return current;
+        }
+        return retained;
+    }
+    return changed ? next : kept;
 }
 
 /**
@@ -1036,6 +1157,43 @@ function toolEntry(
     return { id: stamp.newId(), heading, before, kind, highlighted: false, at: stamp.now };
 }
 
+function userCreatedPage(
+    type: MemoryPageType,
+    title: string,
+    aliases: readonly string[],
+    sections: MemorySection[],
+    stamp: EditStamp,
+): MemoryPage {
+    return {
+        ...newPage(stamp.newId(), type, title, aliases),
+        namedByUser: true,
+        sections,
+        history: [toolEntry(stamp, null, null, "create")],
+    };
+}
+
+/** Makes a held proposal a user-created page, optionally keeping its reason and available event citation. */
+export function promoteHeldCandidate(
+    entry: MemoryHeldCandidate,
+    body: string,
+    eventId: string | undefined,
+    stamp: EditStamp,
+): MemoryPage {
+    const sections: MemorySection[] = body
+        ? [
+              {
+                  heading: entry.type === "character" ? "identity" : "overview",
+                  body,
+                  provenance: eventId ? [eventId] : [],
+                  sources: [],
+                  locked: false,
+                  updatedAt: stamp.now,
+              },
+          ]
+        : [];
+    return userCreatedPage(entry.type, entry.title, entry.aliases, sections, stamp);
+}
+
 /** `page`'s history with `entries` added, within `pageHistoryEntries`. */
 const withHistory = (page: MemoryPage, entries: readonly MemoryPageHistoryEntry[]) =>
     [...page.history, ...entries].slice(-LIMITS.pageHistoryEntries);
@@ -1332,10 +1490,11 @@ export function applyPageTool(
             if (records.pages().some((page) => page.type === type && !trashed(page) && pageNames(page).includes(key))) {
                 throw new MemoryPageToolRefusal("invalid", `A ${type} page already goes by "${tool.title}"`);
             }
-            const created: MemoryPage = {
-                ...newPage(stamp.newId(), type, tool.title, []),
-                namedByUser: true,
-                sections: [
+            const created = userCreatedPage(
+                type,
+                tool.title,
+                [],
+                [
                     {
                         heading: tool.heading,
                         body: tool.body,
@@ -1346,8 +1505,8 @@ export function applyPageTool(
                         updatedAt: stamp.now,
                     },
                 ],
-                history: [toolEntry(stamp, null, null, "create")],
-            };
+                stamp,
+            );
             return { changes: { pages: [created] }, shown: created, flag: [] };
         }
         case "merge":

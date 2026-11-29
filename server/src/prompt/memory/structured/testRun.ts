@@ -230,7 +230,7 @@ export async function runMemoryTest(job: RunningJob, deps: GenerationRunnerDeps)
     const { host, tokenizer } = createMemoryTaskHost({
         scope,
         input: base,
-        deps: writerHostDeps(detachedHostDeps(deps)),
+        deps: writerHostDeps(detachedHostDeps(deps), scope.db),
         signal: job.signal,
         fence,
     });

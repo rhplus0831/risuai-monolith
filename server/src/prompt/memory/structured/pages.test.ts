@@ -21,10 +21,13 @@ import {
     pageToolIds,
     parseMemoryPageTool,
     planPages,
+    promoteHeldCandidate,
+    updateHeldCandidates,
     type PageToolRecords,
 } from "./pages.ts";
 import { analysisSlots } from "./prompts.ts";
 import { prepareRetrieval } from "./retrieve.ts";
+import { writerRequestDb } from "./writer.ts";
 
 const page = (id: string, fields: Partial<MemoryPage> = {}): MemoryPage => ({
     ...memoryRecords([id], id).pages[0],
@@ -754,4 +757,159 @@ it("shows a character's identity in the cast past the other sections' summary cl
         [LIMITS.promptIdentitySummaryChars, LIMITS.promptSectionSummaryChars],
         [LIMITS.promptSectionSummaryChars],
     ]);
+});
+
+it("respects custom createConfidence, auto-promotes repeated active held candidates, and updates the holdbox", () => {
+    const low: MemoryPageCandidate = {
+        create: { type: "item", title: "Star Blade", aliases: ["Relic"] },
+        reason: "Glowing dagger found in the vault",
+        confidence: 0.6,
+    };
+    const dismissedLow: MemoryPageCandidate = {
+        create: { type: "location", title: "Side Alley", aliases: [] },
+        reason: "Passed through briefly",
+        confidence: 0.5,
+    };
+    // Lowering createConfidence admits directly.
+    const direct = planPages({
+        pages: [],
+        candidates: [low],
+        createConfidence: 0.55,
+        seeds: [],
+        repeated: false,
+        newPageId: (key) => `id:${key}`,
+    });
+    expect(direct.created.map(({ title }) => title)).toEqual(["Star Blade"]);
+    expect(direct.refused).toEqual([]);
+
+    // Below threshold, first mention is refused lowConfidence and recorded in the holdbox.
+    const first = planPages({
+        pages: [],
+        candidates: [low, dismissedLow],
+        createConfidence: 0.75,
+        heldCandidates: [],
+        heldAutoPromote: 2,
+        seeds: [],
+        repeated: false,
+        newPageId: (key) => `id:${key}`,
+    });
+    expect(first.created).toEqual([]);
+    expect(first.refused).toHaveLength(2);
+    let held = updateHeldCandidates({
+        current: [],
+        pages: [],
+        created: first.created,
+        refused: first.refused,
+        seeds: [],
+        eventId: "e1",
+        at: 100,
+        newId: (() => {
+            let n = 0;
+            return () => `held-${++n}`;
+        })(),
+    });
+    expect(held).toMatchObject([
+        { id: "held-1", type: "item", title: "Star Blade", mentions: 1, bestConfidence: 0.6, lastEventId: "e1" },
+        { id: "held-2", type: "location", title: "Side Alley", mentions: 1, bestConfidence: 0.5, lastEventId: "e1" },
+    ]);
+    // Dismissing Side Alley prevents auto-promotion on a second mention.
+    held = held.map((entry) => (entry.id === "held-2" ? { ...entry, dismissed: true as const } : entry));
+
+    const second = planPages({
+        pages: [],
+        candidates: [
+            {
+                create: { type: "item", title: "Relic", aliases: ["Ancient Blade"] },
+                reason: "Drawn during the fight",
+                confidence: 0.65,
+            },
+            dismissedLow,
+        ],
+        createConfidence: 0.75,
+        heldCandidates: held,
+        heldAutoPromote: 2,
+        seeds: [],
+        repeated: false,
+        newPageId: (key) => `id:${key}`,
+    });
+    expect(second.created).toHaveLength(1);
+    expect(second.created[0]).toMatchObject({ type: "item", title: "Relic" });
+    expect(second.created[0].aliases).toEqual(expect.arrayContaining(["Star Blade", "Ancient Blade"]));
+    expect(second.targets.map(({ page: target }) => target.id)).toEqual([second.created[0].id]);
+    expect(second.refused).toEqual([{ candidate: dismissedLow, refusal: "lowConfidence" }]);
+
+    // Committing prunes the auto-promoted item while retaining the dismissed entry's updated mention count.
+    const afterCommit = updateHeldCandidates({
+        current: held,
+        pages: [],
+        created: second.created,
+        refused: second.refused,
+        seeds: [],
+        eventId: "e2",
+        at: 200,
+        newId: () => "unused",
+    });
+    expect(afterCommit).toMatchObject([
+        { id: "held-2", title: "Side Alley", mentions: 2, dismissed: true, lastEventId: "e2", lastAt: 200 },
+    ]);
+
+    // Manual promotion creates a user-named page whose initial section stays writable by the writer.
+    const promoted = promoteHeldCandidate(held[0], held[0].reason, "e1", { now: 300, newId: () => "promoted-id" });
+    expect(promoted).toMatchObject({
+        id: "promoted-id",
+        type: "item",
+        title: "Star Blade",
+        namedByUser: true,
+        sections: [{ heading: "overview", body: "Glowing dagger found in the vault", provenance: ["e1"] }],
+    });
+    expect(promoted.sections[0].userCorrected).toBeUndefined();
+});
+
+it("applies preset writerTemperature in hundredths and respects custom pageCandidates limits", () => {
+    const db = {
+        temperature: 80,
+        jsonSchemaEnabled: true,
+        extractJson: "x",
+        hypaV3PresetId: 0,
+        hypaV3Presets: [{ name: "Default", settings: { structured: { writerTemperature: 0.35 } } }],
+    };
+    expect(writerRequestDb(db)).toMatchObject({ temperature: 35, jsonSchemaEnabled: false, extractJson: "" });
+    expect(writerRequestDb(db, 1.25)).toMatchObject({ temperature: 125 });
+    expect(writerRequestDb({ temperature: 80 })).toMatchObject({ temperature: 0 });
+
+    const slots = analysisSlots({
+        language: "English",
+        pageCandidatesLimit: 12,
+        cast: [],
+        scene: null,
+        threads: [],
+        previousTitle: undefined,
+        messages: [],
+        window: { messages: [], sources: [] },
+        speaker: () => "Cara",
+    });
+    expect(slots.format).toContain("and 12 pageCandidates.");
+
+    const raw = JSON.stringify({
+        title: "Arrival",
+        summary: "Entered the town.",
+        participants: [],
+        keyLines: [],
+        stateChanges: [],
+        knowledge: [],
+        relationshipShifts: [],
+        openThreads: { add: [], close: [], transitions: [] },
+        pageCandidates: Array.from({ length: 12 }, (_, i) => ({
+            create: { type: "location", title: `Place ${i}`, aliases: [] },
+            reason: "Seen",
+            confidence: 0.9,
+        })),
+        scene: null,
+    });
+    const parsed = parseAnalysis(raw, null, { pageCandidatesLimit: 12 });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+        expect(parsed.analysis.pageCandidates).toHaveLength(12);
+        expect(parsed.warnings).toEqual([]);
+    }
 });

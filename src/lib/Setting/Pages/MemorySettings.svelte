@@ -277,6 +277,24 @@
         target.structured = structured;
     }
 
+    type AdvancedWriterField = "writerTemperature" | "createConfidence" | "pageCandidates" | "heldAutoPromote";
+
+    function updateAdvancedWriter(preset: HypaV3Settings, field: AdvancedWriterField, input: HTMLInputElement) {
+        if (input.value.trim() === "") return;
+        const value = input.valueAsNumber;
+        if (!Number.isFinite(value)) return;
+        preset.structured = normalizeStructuredMemorySettings({ ...preset.structured, [field]: value });
+    }
+
+    function commitAdvancedWriter(preset: HypaV3Settings, field: AdvancedWriterField, input: HTMLInputElement) {
+        const value = input.valueAsNumber;
+        const next = normalizeStructuredMemorySettings(
+            Number.isFinite(value) ? { ...preset.structured, [field]: value } : preset.structured,
+        );
+        if (Number.isFinite(value)) preset.structured = next;
+        input.value = String(next[field]);
+    }
+
     /** A whole number as `normalizeStructuredMemorySettings` keeps it; an empty or invalid entry writes nothing. */
     function setStructuredCount(
         target: HypaV3Settings,
@@ -582,6 +600,37 @@
     </h3>
 {/snippet}
 
+{#snippet advancedWriterInput(
+    preset: HypaV3Settings,
+    structured: StructuredMemorySettings,
+    field: AdvancedWriterField,
+    label: string,
+    min: number,
+    max: number,
+    step: number,
+    help?: string,
+)}
+    {@const id = `structured-memory-${field}`}
+    <div class="flex flex-col items-start gap-1">
+        <label for={id} class="text-textcolor">{label}</label>
+        <input
+            {id}
+            class="w-28 rounded-md border border-darkborderc bg-transparent px-2 py-1 text-textcolor focus:border-borderc"
+            type="number"
+            {min}
+            {max}
+            {step}
+            value={structured[field]}
+            aria-describedby={help ? `${id}-help` : undefined}
+            oninput={({ currentTarget }) => updateAdvancedWriter(preset, field, currentTarget)}
+            onchange={({ currentTarget }) => commitAdvancedWriter(preset, field, currentTarget)}
+        />
+        {#if help}
+            <p id={`${id}-help`} class="text-xs text-textcolor2">{help}</p>
+        {/if}
+    </div>
+{/snippet}
+
 {#snippet laneBudget(preset: HypaV3Settings, structured: StructuredMemorySettings)}
     {@const text = language.structuredMemory.settings}
     {@const manual = structured.laneSplit === "manual"}
@@ -855,6 +904,54 @@
             }
         />
     {/if}
+    <details class="mb-4 rounded-md border border-darkborderc p-3" data-structured-memory-advanced-writer>
+        <summary class="cursor-pointer font-semibold text-textcolor">{text.advancedWriter.title}</summary>
+        <div class="mt-3 grid gap-4">
+            {@render advancedWriterInput(
+                preset,
+                structured,
+                "writerTemperature",
+                text.advancedWriter.writerTemperature,
+                0,
+                STRUCTURED_MEMORY_LIMITS.writerTemperatureMax,
+                0.05,
+            )}
+            <div class="rounded-md border border-warning-500/60 bg-warning-500/10 p-3 text-sm text-textcolor">
+                <p class="font-semibold">{text.advancedWriter.warning}</p>
+                <p class="mt-1">{text.advancedWriter.writerTemperatureWarning}</p>
+            </div>
+            {@render advancedWriterInput(
+                preset,
+                structured,
+                "createConfidence",
+                text.advancedWriter.createConfidence,
+                0,
+                1,
+                0.05,
+                text.advancedWriter.createConfidenceHelp,
+            )}
+            {@render advancedWriterInput(
+                preset,
+                structured,
+                "pageCandidates",
+                text.advancedWriter.pageCandidates,
+                STRUCTURED_MEMORY_LIMITS.pageCandidatesMin,
+                STRUCTURED_MEMORY_LIMITS.pageCandidatesMax,
+                1,
+                text.advancedWriter.pageCandidatesHelp,
+            )}
+            {@render advancedWriterInput(
+                preset,
+                structured,
+                "heldAutoPromote",
+                text.advancedWriter.heldAutoPromote,
+                0,
+                STRUCTURED_MEMORY_LIMITS.heldAutoPromoteMax,
+                1,
+                text.advancedWriter.heldAutoPromoteHelp,
+            )}
+        </div>
+    </details>
     {@render sectionTitle("budget", text.sections.budget)}
     <span class="text-textcolor">{text.laneSplit}</span>
     <SelectInput

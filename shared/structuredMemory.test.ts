@@ -31,6 +31,9 @@ import {
     memoryGreetingHashFields,
     coveredMessages,
     rawWindow,
+    normalizeHeldCandidates,
+    normalizeStructuredMemorySettings,
+    type MemoryHeldCandidate,
     type ReadEntry,
 } from "./structuredMemory.ts";
 
@@ -690,4 +693,99 @@ it("matches the effective solo greeting by index and normalized stored text", ()
     expect(group).toBeNull();
     expect(greetingCited(source, group)).toBe(false);
     expect(greetingCited(null, source)).toBe(false);
+});
+
+it("normalizes advanced writer settings independently with clamping and rounding", () => {
+    expect(normalizeStructuredMemorySettings(undefined)).toMatchObject({
+        writerTemperature: 0,
+        createConfidence: STRUCTURED_MEMORY_LIMITS.createConfidence,
+        pageCandidates: STRUCTURED_MEMORY_LIMITS.pageCandidates,
+        heldAutoPromote: 0,
+    });
+    expect(
+        normalizeStructuredMemorySettings({
+            writerTemperature: 0.356,
+            createConfidence: 0.624,
+            pageCandidates: 12,
+            heldAutoPromote: 3,
+        }),
+    ).toMatchObject({
+        writerTemperature: 0.36,
+        createConfidence: 0.62,
+        pageCandidates: 12,
+        heldAutoPromote: 3,
+    });
+    expect(
+        normalizeStructuredMemorySettings({
+            writerTemperature: 9,
+            createConfidence: -1,
+            pageCandidates: 99,
+            heldAutoPromote: 1,
+        }),
+    ).toMatchObject({
+        writerTemperature: STRUCTURED_MEMORY_LIMITS.writerTemperatureMax,
+        createConfidence: 0,
+        pageCandidates: STRUCTURED_MEMORY_LIMITS.pageCandidates,
+        heldAutoPromote: 2,
+    });
+    expect(
+        normalizeStructuredMemorySettings({
+            writerTemperature: Number.NaN,
+            createConfidence: "bad",
+            pageCandidates: 0,
+            heldAutoPromote: 99,
+        }),
+    ).toMatchObject({
+        writerTemperature: 0,
+        createConfidence: STRUCTURED_MEMORY_LIMITS.createConfidence,
+        pageCandidates: STRUCTURED_MEMORY_LIMITS.pageCandidates,
+        heldAutoPromote: STRUCTURED_MEMORY_LIMITS.heldAutoPromoteMax,
+    });
+});
+
+it("normalizes held candidates and retains active high-mention entries at the cap", () => {
+    const valid: MemoryHeldCandidate = {
+        id: "h1",
+        type: "location",
+        title: "Crimson Tower",
+        aliases: ["crimson tower", "Red Spire", "Red Spire"],
+        reason: "  Fortress on the ridge  ",
+        bestConfidence: 0.6,
+        lastConfidence: 0.7,
+        mentions: 2,
+        lastEventId: "e1",
+        firstAt: 10,
+        lastAt: 5,
+    };
+    expect(
+        normalizeHeldCandidates([
+            valid,
+            { ...valid, id: "h1", title: "Duplicate id" },
+            { ...valid, id: "bad-type", type: "scene" },
+            { ...valid, id: "blank", title: "   " },
+        ]),
+    ).toEqual([
+        {
+            ...valid,
+            aliases: ["Red Spire"],
+            reason: "Fortress on the ridge",
+            bestConfidence: 0.7,
+            lastAt: 10,
+        },
+    ]);
+
+    const overCap: MemoryHeldCandidate[] = [
+        { ...valid, id: "dismissed-top", mentions: 99, lastAt: 999, dismissed: true },
+        ...Array.from({ length: STRUCTURED_MEMORY_LIMITS.heldCandidates }, (_, i) => ({
+            ...valid,
+            id: `active-${i}`,
+            title: `Place ${i}`,
+            mentions: i === 0 ? 5 : 1,
+            lastAt: i + 1,
+        })),
+    ];
+    const kept = normalizeHeldCandidates(overCap);
+    expect(kept).toHaveLength(STRUCTURED_MEMORY_LIMITS.heldCandidates);
+    expect(kept[0].id).toBe("active-0");
+    expect(kept.some(({ id }) => id === "dismissed-top")).toBe(false);
 });

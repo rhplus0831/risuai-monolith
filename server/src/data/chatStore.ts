@@ -184,6 +184,7 @@ export const CHAT_SUMMARY_TABLE_SQL = `
  * `CREATE` and in what `openChatSchema` adds to a table from before it, so the two cannot differ.
  */
 const MEMORY_DECLINE_COLUMN_SQL = "adoptionDeclined INTEGER NOT NULL DEFAULT 0";
+const MEMORY_HELD_COLUMN_SQL = "heldCandidates TEXT NOT NULL DEFAULT '[]'";
 
 /**
  * Each chat's structured memory (`memoryStore.ts`): a table each for pages, events, threads, and writer
@@ -202,7 +203,8 @@ export const MEMORY_TABLES_SQL = `
     CREATE TABLE IF NOT EXISTS memory_state (
         chatSeq INTEGER PRIMARY KEY REFERENCES chats (seq) ON DELETE CASCADE,
         revision INTEGER NOT NULL,
-        ${MEMORY_DECLINE_COLUMN_SQL}
+        ${MEMORY_DECLINE_COLUMN_SQL},
+        ${MEMORY_HELD_COLUMN_SQL}
     ) STRICT;
     CREATE TABLE IF NOT EXISTS memory_pages (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -264,7 +266,8 @@ const MEMORY_REBUILD_TABLES_SQL = `
         total INTEGER NOT NULL,
         plan TEXT NOT NULL,
         reason TEXT,
-        error TEXT
+        error TEXT,
+        ${MEMORY_HELD_COLUMN_SQL}
     ) STRICT;
     CREATE TABLE IF NOT EXISTS memory_staged_pages (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1399,6 +1402,13 @@ export function openChatSchema(db: DatabaseSync): void {
     const stateColumns = db.prepare("PRAGMA table_xinfo(memory_state)").all() as { name: string }[];
     if (!stateColumns.some(({ name }) => name === "adoptionDeclined")) {
         db.exec(`ALTER TABLE memory_state ADD COLUMN ${MEMORY_DECLINE_COLUMN_SQL}`);
+    }
+    if (!stateColumns.some(({ name }) => name === "heldCandidates")) {
+        db.exec(`ALTER TABLE memory_state ADD COLUMN ${MEMORY_HELD_COLUMN_SQL}`);
+    }
+    const rebuildColumns = db.prepare("PRAGMA table_xinfo(memory_rebuilds)").all() as { name: string }[];
+    if (!rebuildColumns.some(({ name }) => name === "heldCandidates")) {
+        db.exec(`ALTER TABLE memory_rebuilds ADD COLUMN ${MEMORY_HELD_COLUMN_SQL}`);
     }
     const version = String(SUMMARY_PROJECTION_VERSION);
     const stored = db.prepare("SELECT value FROM meta WHERE key = 'summaryProjectionVersion'").get() as

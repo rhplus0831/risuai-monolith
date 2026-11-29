@@ -19,6 +19,7 @@ import type { HypaV3Preset } from "../../../shared/memory.ts";
 import { RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
 import { COLLECTION_KIND, SECTION_KIND } from "../../../shared/sections.ts";
 import {
+    normalizeStructuredMemorySettings,
     STRUCTURED_MEMORY_ALGORITHM,
     structuredMemoryInstructionsOverride,
     structuredMemoryLanguageOverride,
@@ -478,18 +479,15 @@ export function memorySettingsFingerprint(scope: JobScope): string {
 function structuredMemoryFingerprint(scope: JobScope, preset: HypaV3Preset | undefined): unknown {
     const owner = scope.db.characters.find((entry) => entry?.chaId === scope.characterId);
     const chat = scopeChat(scope);
-    const structured = preset?.settings?.structured;
-    const settings = structured
-        ? (({
-              highlightMode: _mode,
-              highlightKinds: _kinds,
-              highlightChangeGrade: _grade,
-              eventsPerGroup: _eventsPerGroup,
-              threadReminderTurns: _threadReminderTurns,
-              chapterAuto: _chapterAuto,
-              ...rest
-          }) => rest)(structured)
-        : null;
+    const {
+        highlightMode: _mode,
+        highlightKinds: _kinds,
+        highlightChangeGrade: _grade,
+        eventsPerGroup: _eventsPerGroup,
+        threadReminderTurns: _threadReminderTurns,
+        chapterAuto: _chapterAuto,
+        ...settings
+    } = normalizeStructuredMemorySettings(preset?.settings?.structured);
     const ownerInstructions = structuredMemoryInstructionsOverride(owner);
     return {
         settings,

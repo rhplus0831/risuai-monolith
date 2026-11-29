@@ -548,6 +548,10 @@ describe("translatorPresets", () => {
 });
 
 const structuredDefaults = {
+    writerTemperature: 0,
+    createConfidence: 0.75,
+    pageCandidates: 8,
+    heldAutoPromote: 0,
     cadence: "everyTurn",
     cadenceTurns: 5,
     cadenceTokens: 4000,
@@ -577,6 +581,10 @@ const structuredDefaults = {
 };
 
 const structuredCustom = {
+    writerTemperature: structuredDefaults.writerTemperature,
+    createConfidence: structuredDefaults.createConfidence,
+    pageCandidates: structuredDefaults.pageCandidates,
+    heldAutoPromote: structuredDefaults.heldAutoPromote,
     cadence: "tokens",
     cadenceTurns: 1,
     cadenceTokens: 1,

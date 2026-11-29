@@ -51,7 +51,13 @@ import {
     type WriterCeiling,
     type WriterWindow,
 } from "./window.ts";
-import { chatAdoptionHold, commitWindow, createStructuredWriter, writerRequestDb } from "./writer.ts";
+import {
+    chatAdoptionHold,
+    commitWindow,
+    createStructuredWriter,
+    writerRequestDb,
+    writerSettingsForDb,
+} from "./writer.ts";
 
 /**
  * A person's start of Structured Memory's writer as a command job (`memoryRecord`): "record now" names
@@ -297,7 +303,10 @@ async function recordInJob(
     });
     // The input's fingerprint was taken from the settings as they stand: a request reads the scope's
     // copy, and only that copy takes the writer's policy.
-    scope.request = { ...scope.request, db: writerRequestDb(scope.request.db) };
+    scope.request = {
+        ...scope.request,
+        db: writerRequestDb(scope.request.db, writerSettingsForDb(scope.db).writerTemperature),
+    };
     const host = createJobMemoryHost({
         deps,
         setup,
@@ -369,7 +378,7 @@ export async function recordGapInJob(
 ): Promise<number> {
     const { scope } = setup;
     const request = scope.request;
-    scope.request = { ...request, db: writerRequestDb(request.db) };
+    scope.request = { ...request, db: writerRequestDb(request.db, writerSettingsForDb(scope.db).writerTemperature) };
     try {
         const { recorded } = await runWindows(job, deps, setup, host, {
             input,

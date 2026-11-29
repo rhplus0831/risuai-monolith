@@ -2057,3 +2057,57 @@ it("projects a greeting event before earlier message sources with a leading null
         { text: "Earlier reply", chatMemos: ["early"], isImportant: false },
     ]);
 });
+
+it("persists heldCandidates across reopen and migrates a three-column memory_state table cleanly", () => {
+    const { store, db, file } = fileStore();
+    seed(store);
+    const held = [
+        {
+            id: "h1",
+            type: "location" as const,
+            title: "Silver Bridge",
+            aliases: ["Old Bridge"],
+            reason: "Crossing into the upper ward",
+            bestConfidence: 0.7,
+            lastConfidence: 0.7,
+            mentions: 2,
+            firstAt: 10,
+            lastAt: 20,
+        },
+    ];
+    const rev1 = write(store, contents(store).revision, { heldCandidates: held });
+    expect(contents(store).heldCandidates).toEqual(held);
+    // Writing the exact same list is a no-op that does not bump revision.
+    expect(write(store, rev1, { heldCandidates: held })).toBe(rev1);
+    store.close();
+
+    // Reopen reads persisted heldCandidates intact.
+    const reopened = createResourceStore({ file, kinds });
+    stores.push(reopened);
+    expect(contents(reopened).heldCandidates).toEqual(held);
+    reopened.close();
+
+    // Simulate a pre-heldCandidates three-column memory_state table and verify migration.
+    editFile(
+        file,
+        `
+        ALTER TABLE memory_state RENAME TO legacy_memory_state;
+        CREATE TABLE memory_state (
+            chatSeq INTEGER PRIMARY KEY REFERENCES chats (seq) ON DELETE CASCADE,
+            revision INTEGER NOT NULL,
+            adoptionDeclined INTEGER NOT NULL DEFAULT 0
+        ) STRICT;
+        INSERT INTO memory_state SELECT chatSeq, revision, adoptionDeclined FROM legacy_memory_state;
+        DROP TABLE legacy_memory_state;
+    `,
+    );
+    const migrated = createResourceStore({ file, kinds });
+    stores.push(migrated);
+    expect(
+        db
+            .prepare("PRAGMA table_info(memory_state)")
+            .all()
+            .map((col) => col.name),
+    ).toContain("heldCandidates");
+    expect(contents(migrated).heldCandidates).toBeUndefined();
+});

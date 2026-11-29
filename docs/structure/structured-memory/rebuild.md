@@ -129,6 +129,10 @@ events and new pages.
 moves the memory revision once. The store's `swap` contract owns chapter deletion by stored mode, staged-run transfer,
 prompt pruning, and rollback.
 
+Each run tracks held candidates within its staged windows so repeat mentions can qualify for auto-promotion. A rebuild
+or backfill keeps live held candidates except those represented by a page after the swap. A fresh rebuild clears the
+live list.
+
 For backfill, `swapRebuild` reads the current chat and stored preset for `omitUserMessages` and screening. With omission
 on, it calls `backfillFolds` to attach uncited user anchors to the live events that cover their replies. Its source
 contract owns target selection, insertion order, and rejection of invalid merges. A fold-only swap preserves the events'

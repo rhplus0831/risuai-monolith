@@ -31,6 +31,7 @@ import { scopeChat } from "../../../jobs/jobScope.ts";
 import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
 import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../../runner.ts";
 import { MEMORY_TASK_LIMITS } from "../memoryTasks.ts";
+import { type AliasSeed, pruneHeldCandidates } from "./pages.ts";
 import { admitRecord, RECORD_REFUSALS } from "./recordJob.ts";
 import { reconcileEvents } from "./reconcile.ts";
 import {
@@ -534,22 +535,30 @@ function swappedEvent(
  */
 export function rebuildChanges(
     mode: StructuredMemoryRebuildMode,
-    live: MemoryRecordSet & { contents?: Pick<MemoryContents, "trash"> },
+    live: MemoryRecordSet & { contents?: Pick<MemoryContents, "trash" | "heldCandidates"> },
     staged: MemoryRecordSet,
     folds: readonly MemoryEvent[] = [],
     hasCurrentGreeting = true,
+    seeds: readonly AliasSeed[] = [],
 ): MemoryChanges | null {
     if (staged.events.length === 0 && (mode !== "backfill" || folds.length === 0)) {
         return null;
     }
     const livePages = new Map(live.pages.map((page) => [page.id, page]));
+    const held = live.contents?.heldCandidates ?? [];
+    const heldChanges = (pages: readonly MemoryPage[]) => {
+        const kept = pruneHeldCandidates(held, pages, seeds);
+        return kept !== held ? { heldCandidates: kept } : {};
+    };
     if (mode === "backfill") {
+        const addedPages = staged.pages.filter(({ id }) => !livePages.has(id));
         return {
             events: [
                 ...staged.events.map((event) => swappedEvent(event, [])),
                 ...folds.map(({ createdRevision, ...event }): MemoryEventWrite => event),
             ],
-            pages: staged.pages.filter(({ id }) => !livePages.has(id)),
+            pages: addedPages,
+            ...heldChanges([...live.pages, ...addedPages]),
         };
     }
     if (mode === "fresh") {
@@ -558,6 +567,7 @@ export function rebuildChanges(
             events: staged.events.map(({ createdRevision, ...event }) => ({ ...event, ...lineage })),
             pages: staged.pages,
             threads: staged.threads,
+            ...(held.length ? { heldCandidates: [] } : {}),
             remove: {
                 events: live.events.map(({ id }) => id),
                 pages: [...live.pages, ...(live.contents?.trash ?? [])].map(({ id }) => id),
@@ -586,6 +596,10 @@ export function rebuildChanges(
     }
     const stagedPages = new Set(staged.pages.map(({ id }) => id));
     const stagedThreads = new Set(staged.threads.map(({ id }) => id));
+    const pages = staged.pages.map((page) => {
+        const stored = livePages.get(page.id);
+        return stored ? withMarkedSections(page, stored) : page;
+    });
     return {
         events: staged.events.map((event) =>
             swappedEvent(event, [
@@ -593,10 +607,8 @@ export function rebuildChanges(
                 ...(storedMemoryGreeting(event.greeting) ? greetingEvents : []),
             ]),
         ),
-        pages: staged.pages.map((page) => {
-            const stored = livePages.get(page.id);
-            return stored ? withMarkedSections(page, stored) : page;
-        }),
+        pages,
+        ...heldChanges(pages),
         threads: staged.threads,
         remove: {
             events: replaced.map(({ id }) => id),

@@ -16,6 +16,7 @@ import {
     isMemoryChapter,
     memoryChapterMark,
     memoryEventGroups,
+    normalizeHeldCandidates,
     isSealedHypaV3Data,
     storedStoryDate,
     MEMORY_FIND_HITS_MAX,
@@ -81,6 +82,8 @@ import {
     type StructuredMemoryFindRound,
     type StructuredMemoryHealthAnswer,
     type StructuredMemoryHealthFacts,
+    type StructuredMemoryHeldAction,
+    type StructuredMemoryHeldAnswer,
     type StructuredMemoryImportAnswer,
     type StructuredMemoryImportFile,
     type StructuredMemoryInheritAnswer,
@@ -712,6 +715,9 @@ function parseContents(body: AnswerBody): StructuredMemoryContentsAnswer | null 
               recordedLanguage,
               health,
               unsupportedPages,
+              ...(body.heldCandidates === undefined
+                  ? {}
+                  : { heldCandidates: normalizeHeldCandidates(body.heldCandidates) }),
           } as StructuredMemoryContentsAnswer)
         : null;
 }
@@ -867,6 +873,13 @@ function parsePageToolAnswer(body: AnswerBody): StructuredMemoryPageToolAnswer |
     const { revision, data } = body;
     return typeof revision === "string" && (data === null || isPlainObject(data))
         ? (body as StructuredMemoryPageToolAnswer)
+        : null;
+}
+
+function parseHeldAnswer(body: AnswerBody): StructuredMemoryHeldAnswer | null {
+    const { revision, heldCandidates, page } = body;
+    return typeof revision === "string" && Array.isArray(heldCandidates) && (page === undefined || isPlainObject(page))
+        ? { ...(body as StructuredMemoryHeldAnswer), heldCandidates: normalizeHeldCandidates(heldCandidates) }
         : null;
 }
 
@@ -1165,6 +1178,19 @@ export function structuredMemoryPageTool(
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ revision, tool }),
+    });
+}
+
+export function actStructuredMemoryHeld(
+    ref: ChatRef,
+    revision: string,
+    body: StructuredMemoryHeldAction,
+): Promise<StructuredMemoryResult<StructuredMemoryHeldAnswer>> {
+    return readAnswer(`${chatPath(ref)}/held`, parseHeldAnswer, editRefusalOf, {
+        method: "POST",
+        deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ revision, ...body }),
     });
 }
 

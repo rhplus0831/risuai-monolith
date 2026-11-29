@@ -255,7 +255,7 @@ export async function runMemoryChapters(job: RunningJob, deps: GenerationRunnerD
     const { host } = createMemoryTaskHost({
         scope,
         input: base,
-        deps: writerHostDeps(detachedHostDeps(deps)),
+        deps: writerHostDeps(detachedHostDeps(deps), scope.db),
         signal: job.signal,
         fence: guard,
     });

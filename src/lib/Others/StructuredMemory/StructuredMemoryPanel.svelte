@@ -54,6 +54,7 @@
     } from "../../../../shared/structuredMemory.ts";
     import { memoryTaskStatusLine } from "../HypaV3Modal/taskStatusLine";
     import CoverageTab from "./CoverageTab.svelte";
+    import HeldTab from "./HeldTab.svelte";
     import LogTab from "./LogTab.svelte";
     import { pressMemoryRebuild, pressMemoryRebuildResume, pressMemoryRecord } from "./memoryRecordPress";
     import { memoryReadFailureText, memoryReasonText } from "./memoryText";
@@ -99,6 +100,7 @@
     const rebuildText = language.structuredMemory.rebuild;
     const TABS: { value: string; label: string; component: Component<MemoryPanelTabProps> }[] = [
         { value: "pages", label: text.pages, component: PagesTab },
+        { value: "held", label: text.held, component: HeldTab },
         { value: "timeline", label: text.timeline, component: TimelineTab },
         { value: "threads", label: text.threads, component: ThreadsTab },
         { value: "unsupported", label: text.unsupported, component: UnsupportedTab },
@@ -118,6 +120,7 @@
                     return { ...entry, label: `${text.unsupported} (${unsupportedSections})` };
                 if (entry.value === "threads" && unresolvedThreads > 0)
                     return { ...entry, label: `${text.threads} (${unresolvedThreads})` };
+                if (entry.value === "held" && heldCount > 0) return { ...entry, label: `${text.held} (${heldCount})` };
                 return entry;
             },
         ),
@@ -150,6 +153,7 @@
         pendingRepairs: number;
         unsupportedSections: number;
         unresolvedThreads: number;
+        heldCount: number;
         adoptable: number;
         resettable: boolean;
         rebuild: StructuredMemoryRebuild | null;
@@ -160,6 +164,7 @@
     const heldFacts = $derived(contentsFacts?.chatKey === chatKey ? contentsFacts : null);
     const unsupportedSections = $derived(heldFacts?.unsupportedSections ?? 0);
     const unresolvedThreads = $derived(heldFacts?.unresolvedThreads ?? 0);
+    const heldCount = $derived(heldFacts?.heldCount ?? 0);
     /** The chat's rebuild as the server last said: a run holds the chat whether or not its task is live. */
     const rebuild = $derived(heldFacts?.rebuild ?? null);
 
@@ -209,6 +214,7 @@
             pendingRepairs: value.health === "unavailable" ? 0 : value.health.pendingRepairs,
             unsupportedSections: value.health === "unavailable" ? 0 : value.health.unsupportedSections,
             unresolvedThreads: value.threads.filter(({ state }) => memoryThreadGroup(state) === "unresolved").length,
+            heldCount: value.heldCandidates?.filter(({ dismissed }) => !dismissed).length ?? 0,
             adoptable: value.adoption.adoptable,
             resettable: value.adoption.resettable,
             rebuild: value.rebuild,

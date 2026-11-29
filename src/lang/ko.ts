@@ -3078,6 +3078,7 @@ export const languageKorean = {
             log: "로그",
             preview: "미리보기",
             pages: "문서",
+            held: "보류된 제안",
             unsupported: "근거 누락",
             timeline: "타임라인",
             threads: "미결 사항",
@@ -3194,6 +3195,21 @@ export const languageKorean = {
             running: "생성 중...",
             failed: "미리보기를 생성하지 못했습니다.",
             noBlock: "다음 전송에는 기억 블록이 포함되지 않습니다.",
+        },
+        held: {
+            empty: "검토할 보류된 제안이 없습니다.",
+            aliases: (aliases: string) => `다른 이름 · ${aliases}`,
+            mentions: (count: number) => `언급 ${count}회`,
+            confidence: (best: number, last: number) => `최고 신뢰도 ${best}% · 최근 신뢰도 ${last}%`,
+            event: "최근 언급 사건 보기",
+            promote: "문서 만들기",
+            dismiss: "제외",
+            dismissed: (count: number) => `제외된 제안 (${count}개)`,
+            restore: "복원",
+            remove: "삭제",
+            clearDismissed: "제외된 제안 모두 삭제",
+            removeConfirm: (title: string) => `보류된 제안 목록에서 ‘${title}’ 제안을 영구 삭제할까요?`,
+            clearConfirm: "제외된 제안을 모두 영구 삭제할까요?",
         },
         pages: {
             empty: "이 채팅에는 아직 생성된 기억 문서가 없습니다.",
@@ -3595,6 +3611,21 @@ export const languageKorean = {
                 "대화 턴을 백그라운드에서 구조화된 사건으로 기록하고 이를 바탕으로 장기 기억 블록을 구성합니다. 턴이 기록되기 전까지는 기록 범위에 빈 구간이 생길 수 있으며, 기존 하이파 V3 요약본은 삭제되지 않고 보관만 됩니다.",
             language: "기록 언어",
             languagePlaceholder: "비워 두면 앱 UI 언어를 따릅니다",
+            advancedWriter: {
+                title: "고급 기록기 설정",
+                writerTemperature: "기록기 온도",
+                warning: "주의",
+                writerTemperatureWarning:
+                    "온도를 0보다 높이면 JSON 구문 오류나 원문 인용 검증 실패(quoteNotFound)가 발생하거나, 다시 구축할 때마다 결과가 달라질 수 있습니다. 0보다 높은 온도를 안정적으로 지원하는 최신 모델이나 구조화 출력 엔드포인트에서 주로 조정하세요.",
+                createConfidence: "문서 생성 신뢰도 기준",
+                createConfidenceHelp:
+                    "신뢰도가 이 기준보다 낮은 새 문서 제안은 보류된 제안 목록에서 검토할 수 있습니다.",
+                pageCandidates: "기록당 최대 문서 제안 수",
+                pageCandidatesHelp: "기록 한 번에 기록기가 제안할 수 있는 기존 문서와 새 문서의 총수를 제한합니다.",
+                heldAutoPromote: "보류된 제안 자동으로 문서화",
+                heldAutoPromoteHelp:
+                    "0이면 수동으로만 문서를 만듭니다. 2~10으로 설정하면 검토 중인 제안이 해당 횟수만큼 언급되었을 때 문서를 자동으로 만듭니다.",
+            },
             cadence: "자동 기록 주기",
             cadences: {
                 everyTurn: "매 턴마다",
