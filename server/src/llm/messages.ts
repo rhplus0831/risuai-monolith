@@ -2,8 +2,9 @@
 // English whatever the tab's language.
 /**
  * English request-layer messages independent of the tab's locale. `server/src/llm/request.ts` uses the model/profile
- * refusals and HTTP prefix, `server/src/llm/credentials.ts` builds named-credential refusals, and
- * `server/src/llm/requests.ts` uses the missing-plugin text. Provider adapters may return their own error bodies and
+ * refusals and HTTP prefix, `server/src/llm/credentials.ts` builds named-credential refusals,
+ * `server/src/llm/requests.ts` uses the missing-plugin text, `server/src/llm/jsonSchema.ts` the schema refusals, and
+ * `server/src/llm/google.ts` the unreadable-body failures. Provider adapters may return their own error bodies and
  * literals; this object does not translate or normalize those errors. The consent prompt retains its tool/action
  * placeholders for the caller to substitute.
  */
@@ -27,6 +28,13 @@ export const messages = {
         credentialTypeMismatch: "The bound credential's type is not accepted by this model.",
         credentialVertexEmailMissing: "The bound Vertex credential has no client email.",
         credentialUnsupportedModel: "This model does not accept a credential binding.",
+        // `enableJsonSchema` in `src/lang/en.ts` names the option.
+        jsonSchemaEmpty:
+            'The JSON schema is empty. Enter a schema in the prompt settings, or turn off "Enable Schema".',
+        jsonSchemaInvalid: (reason: string) => `The JSON schema is neither an interface nor valid JSON: ${reason}`,
+        emptyResponseBody: (status: number) => `The provider returned an empty response body (status: ${status})`,
+        responseNotJson: (status: number, body: string) =>
+            `The provider's response is not JSON (status: ${status}): ${body}`,
     },
     /** The RisuAccess consent prompt (`language.mcpAccessPrompt`). */
     mcpAccessPrompt: '{{tool}} is trying to "{{action}}". Do you want to allow this?',

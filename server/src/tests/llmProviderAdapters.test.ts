@@ -824,6 +824,46 @@ describe("the server provider adapters", () => {
         });
     });
 
+    it("refuses an enabled JSON schema that is empty or not JSON by name, before any provider call", async () => {
+        const calls: unknown[] = [];
+        const send = (jsonSchema: string, aiModel?: string) =>
+            run({
+                settings: { preset: { jsonSchemaEnabled: true, jsonSchema, ...(aiModel ? { aiModel } : {}) } },
+                arg: { ...prompt() },
+                upstream: (call) => {
+                    calls.push(call);
+                    return chat("unreachable");
+                },
+            });
+
+        const empty = 'The JSON schema is empty. Enter a schema in the prompt settings, or turn off "Enable Schema".';
+        await expect(send("")).rejects.toThrow(empty);
+        await expect(send(" \n")).rejects.toThrow(empty);
+        await expect(send("", "gemini-2.5-flash")).rejects.toThrow(empty);
+        await expect(send('{"type":"object"')).rejects.toThrow(
+            /^The JSON schema is neither an interface nor valid JSON: /,
+        );
+        expect(calls).toEqual([]);
+    });
+
+    it("Gemini: a buffered answer whose body is empty or not JSON fails by name", async () => {
+        const send = (body: string) =>
+            run({
+                settings: { preset: { aiModel: "gemini-2.5-flash" } },
+                arg: { ...prompt() },
+                upstream: () => ({ status: 200, headers: { "content-type": "application/json" }, body }),
+            });
+
+        expect((await send("")).result).toEqual({
+            type: "fail",
+            result: "The provider returned an empty response body (status: 200)",
+        });
+        expect((await send("upstream gateway text")).result).toEqual({
+            type: "fail",
+            result: "The provider's response is not JSON (status: 200): upstream gateway text",
+        });
+    });
+
     it("OpenAI-compatible: one tool round trip with a remembered record and a decoded earlier one", async () => {
         const earlier: ToolCallRecord = {
             call: { id: "earlier", name: "lookup", arg: '{"q":"x"}' },

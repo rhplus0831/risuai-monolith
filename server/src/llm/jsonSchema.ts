@@ -2,13 +2,23 @@
 // (no chat target: the tab's chat); here `parseCbs` asks the client's tab, so the helpers that
 // parse are async.
 import type { RequestContext } from "./context.ts";
+import { messages } from "./messages.ts";
 import { jsonOutputTrimmer } from "./util.ts";
 
 type SchemaContext = Pick<RequestContext, "db" | "parseCbs">;
 
 export async function convertInterfaceToSchema(int: string, ctx: SchemaContext) {
     if (!int.startsWith("interface ") && !int.startsWith("export interface ")) {
-        return JSON.parse(int);
+        // The request fails with this text, so it names the setting: a bare `JSON.parse` message
+        // ("Unexpected end of JSON input" for an empty schema) reads as a broken prompt or answer.
+        if (int.trim() === "") {
+            throw new Error(messages.errors.jsonSchemaEmpty);
+        }
+        try {
+            return JSON.parse(int);
+        } catch (error) {
+            throw new Error(messages.errors.jsonSchemaInvalid(error instanceof Error ? error.message : String(error)));
+        }
     }
 
     int = await ctx.parseCbs(int);

@@ -9,6 +9,7 @@ import { textifyReadableStream } from "./transport.ts";
 import { simplifySchema, sleep, toolRetryDelay } from "./util.ts";
 import { SseLines } from "./sseLines.ts";
 import { extractJSON, getGeneralJSONSchema } from "./jsonSchema.ts";
+import { messages } from "./messages.ts";
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from "./request.ts";
 import { applyAdditionalParameters, applyParameters, getAdditionalParameters, type LLMParameter } from "./shared.ts";
 
@@ -24,8 +25,8 @@ import { applyAdditionalParameters, applyParameters, getAdditionalParameters, ty
  * fresh provider requests for function calls. Metadata is sent to the interceptor on the final tool-free completion.
  * EOF flushes an unterminated final line and emits an empty state if the parser never emitted a snapshot.
  *
- * `server/src/llm/messages.ts` supplies dispatch/credential refusals; this adapter's failures use provider bodies/status
- * or its own literals. Missing Vertex auth both alerts and fails. `RESOURCE_EXHAUSTED` may retry up to `requestRetrys`
+ * `server/src/llm/messages.ts` supplies dispatch/credential refusals and the failure for a buffered success whose
+ * body is empty or not JSON; this adapter's other failures use provider bodies/status or its own literals. Missing Vertex auth both alerts and fails. `RESOURCE_EXHAUSTED` may retry up to `requestRetrys`
  * with `antiServerOverloads`, except on Vertex. Exhausted tool follow-ups alert and return the answer collected so far
  * (buffered success or stream close), while body read failures propagate to the reader.
  */
@@ -754,7 +755,20 @@ async function requestGoogle(
 
     // traverse responded data if it contains multipart contents
     let parts: GeminiPart[] = [];
-    const resData = await res.json();
+    // A 200 whose body is empty or not JSON fails by name, not with the parser's own message.
+    const resText = await res.text();
+    let resData: any;
+    try {
+        resData = JSON.parse(resText);
+    } catch {
+        return {
+            type: "fail",
+            result:
+                resText.trim() === ""
+                    ? messages.errors.emptyResponseBody(res.status)
+                    : messages.errors.responseNotJson(res.status, resText),
+        };
+    }
     if (Array.isArray(resData)) {
         for (const data of resData) {
             const p = await processDataItem(data);
