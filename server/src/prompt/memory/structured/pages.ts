@@ -3,6 +3,8 @@ import { truncateCheckpointText as clampText } from "../../../../../shared/chatC
 import type { Message } from "../../../../../shared/database.ts";
 import { type LoreSearchScope, searchMatch } from "../../../../../shared/lore/activation.ts";
 import {
+    CHARACTER_SECTION_SLOTS,
+    MEMORY_CREATABLE_PAGE_TYPES,
     type MemoryEvent,
     type MemoryHistoryChangeKind,
     type MemoryHistorySnapshot,
@@ -879,6 +881,11 @@ export function parseMemoryPageTool(value: unknown): StructuredMemoryPageTool | 
     const { kind, pageId } = value;
     if (kind === "create") {
         const { title, heading, body } = value;
+        const type =
+            value.type === undefined ? "note" : MEMORY_CREATABLE_PAGE_TYPES.find((entry) => entry === value.type);
+        if (!type || (type === "character" && !CHARACTER_SECTION_SLOTS.some((slot) => slot === heading))) {
+            return null;
+        }
         return typeof title === "string" &&
             title.trim() !== "" &&
             title.length <= LIMITS.labelChars &&
@@ -888,7 +895,7 @@ export function parseMemoryPageTool(value: unknown): StructuredMemoryPageTool | 
             typeof body === "string" &&
             body.trim() !== "" &&
             body.length <= LIMITS.sectionBodyChars
-            ? { kind, title: title.trim(), heading: heading.trim(), body }
+            ? { kind, type, title: title.trim(), heading: heading.trim(), body }
             : null;
     }
     if (kind === "merge") {
@@ -1320,14 +1327,13 @@ export function applyPageTool(
 ): PageToolResult {
     switch (tool.kind) {
         case "create": {
+            const type = tool.type ?? "note";
             const key = nameKey(tool.title);
-            if (
-                records.pages().some((page) => page.type === "note" && !trashed(page) && pageNames(page).includes(key))
-            ) {
-                throw new MemoryPageToolRefusal("invalid", "A live note page already goes by that title");
+            if (records.pages().some((page) => page.type === type && !trashed(page) && pageNames(page).includes(key))) {
+                throw new MemoryPageToolRefusal("invalid", `A ${type} page already goes by "${tool.title}"`);
             }
             const created: MemoryPage = {
-                ...newPage(stamp.newId(), "note", tool.title, []),
+                ...newPage(stamp.newId(), type, tool.title, []),
                 namedByUser: true,
                 sections: [
                     {

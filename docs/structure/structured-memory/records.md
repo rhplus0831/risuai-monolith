@@ -113,6 +113,9 @@ A `thread` edit goes through `applyThreadEdit` for its state and reminder rules.
 `isThreadReminder` validate `from` as a resource id and accept it even when the message is absent.
 [Threads tab and edits](threads.md#threads-tab-and-edits)
 
+A `threadAdd` names no stored record. The route reads contents, refuses while `chatAdoptionHold` waits, and writes what
+`addedThread` makes at the client's revision.
+
 [Event repairs](lifecycle.md#reconciliation-and-repairs) call `applyEventRepair`, reading the stored chat in the same
 step except for retract. Retraction also passes through `withRetractedEvidence` before the write. For `keepGreeting`,
 the route supplies the owner's current stored greeting to `applyEventRepair` for comparison with what the tab saw.

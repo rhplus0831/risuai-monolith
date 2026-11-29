@@ -3313,7 +3313,13 @@ export const languageKorean = {
                 split: "문서 분리",
                 rename: "제목 변경",
                 renameTitle: "문서 제목",
-                newNote: "새 노트 문서",
+                newPage: "새 문서",
+                newPageType: "문서 유형",
+                newPageHint:
+                    "기억 기록기가 이야기 진행에 따라 문서를 만듭니다. '새 문서'로 직접 작성할 수도 있으며, 이후에는 기록기가 그 문서를 이어서 갱신합니다.",
+                newPageHeld: "문서를 만들려면 먼저 HypaV3 요약의 채택 여부를 결정해 주세요.",
+                newPageSavedAs: (asked: string, stored: string) =>
+                    `서버가 이 문서를 "${asked}" 대신 "${stored}" 유형으로 저장했습니다. 노트만 만들 수 있는 이전 버전의 서버입니다. 다른 유형의 문서를 만들려면 서버를 업데이트해 주세요.`,
                 addSection: "섹션 추가",
                 sectionHeading: "섹션 제목",
                 editAliases: "별칭 (이명) 편집",
@@ -3419,6 +3425,14 @@ export const languageKorean = {
         threads: {
             empty: "이 채팅에는 아직 등록된 미결 사항이 없습니다.",
             emptyFilter: "조건에 맞는 미결 사항이 없습니다.",
+            add: "미결 사항 추가",
+            addHint:
+                "미결 사항은 이야기가 다시 다뤄야 할 약속, 복선, 의문입니다. 기억 기록기가 기록하면서 등록하며, 직접 추가할 수도 있습니다.",
+            addHeld: "미결 사항을 추가하려면 먼저 HypaV3 요약의 채택 여부를 결정해 주세요.",
+            addTitle: "미결 사항 제목",
+            addWho: "관련 인물 (선택)",
+            addSave: "추가",
+            addClose: "닫기",
             filterGroup: "미결 사항 필터",
             filters: {
                 unresolved: "미해결",

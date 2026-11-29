@@ -203,7 +203,7 @@ section remains flagged. See [retraction and edits](lifecycle.md#retraction-and-
 ### Panel edits
 
 Pages serializes revision-bound [edits](records.md#the-edit-route). `sendChange` owns the optimistic copy and refusal
-recovery. A [new note](pages.md#a-persons-note) uses the contents revision even when no page is open. An accepted page
+recovery. A [new page](pages.md#a-persons-page) uses the contents revision even when no page is open. An accepted page
 edit advances that revision before contents rereads. Read-only keeps a Pages draft and disables Save. The reread when
 the fence falls checks the draft's base before allowing another write.
 

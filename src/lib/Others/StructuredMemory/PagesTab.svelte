@@ -51,13 +51,16 @@
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
     import type { loreBook } from "../../../../shared/database.ts";
     import {
+        CHARACTER_SECTION_SLOTS,
         MEMORY_CONTEXT_MODES,
+        MEMORY_CREATABLE_PAGE_TYPES,
         MEMORY_FIND_HITS_MAX,
         MEMORY_FIND_QUERY_CHARS,
         memoryThreadEnded,
         storedMemoryGreeting,
         STRUCTURED_MEMORY_LIMITS,
         type MemoryContextMode,
+        type MemoryCreatablePageType,
         type MemoryPage,
         type MemorySection,
         type StructuredMemoryContentsAnswer,
@@ -102,8 +105,9 @@
      * with `changed`, so an old draft cannot replace new writer text. Read-only keeps the draft and disables
      * Save; the read when it falls checks the same base. Title and alias drafts also close when their
      * stored base changes, so they cannot overwrite a newer name. Types and links have no editor.
-     * New notes use the contents revision without a selected page; new sections use the held page's
-     * edit route. Accepted edits refresh contents and advance its revision immediately for a new note.
+     * A new page, of any type but the scene, uses the contents revision without a selected page; new
+     * sections use the held page's edit route. Accepted edits refresh contents and advance its revision
+     * immediately for a new page. A new character page takes one of the fixed slots as its heading.
      * Section headings use `pages.headings`, with unknown keys shown literally. All record text stays plain.
      *
      * History's after-state comes from `memoryPageHistoryView` in src/ts/process/structuredMemory.svelte.ts;
@@ -182,6 +186,7 @@
     let draft = $state("");
 
     let newNoteOpen = $state(false);
+    let newNoteType = $state<MemoryCreatablePageType>("note");
     let newNoteTitle = $state("");
     let newNoteHeading = $state("");
     let newNoteBody = $state("");
@@ -935,23 +940,40 @@
     }
 
     function startNewNote() {
+        newNoteType = "note";
         newNoteTitle = "";
         newNoteHeading = "";
         newNoteBody = "";
         newNoteOpen = true;
     }
 
-    /** A new note needs no held page; its write names the contents revision. */
-    async function createNote() {
+    /** A character page holds fixed slots, so its heading is one of them; other types take a free heading. */
+    function setNewNoteType(value: string) {
+        const type = MEMORY_CREATABLE_PAGE_TYPES.find((entry) => entry === value);
+        if (!type || type === newNoteType) {
+            return;
+        }
+        if (type === "character") {
+            newNoteHeading = CHARACTER_SECTION_SLOTS[0];
+        } else if (newNoteType === "character") {
+            newNoteHeading = "";
+        }
+        newNoteType = type;
+    }
+
+    /** A new page needs no held page; its write names the contents revision. */
+    async function createPage() {
         if (controlsOff || !canCreateNote || !contents || !newNoteFits) {
             return;
         }
         const ref = chatRef;
+        const type = newNoteType;
         sending = true;
         recordNumber += 1;
         contentsNumber += 1;
         const result = await structuredMemoryPageTool(ref, contents.revision, {
             kind: "create",
+            type,
             title: newNoteTitle,
             heading: newNoteHeading,
             body: newNoteBody,
@@ -973,6 +995,10 @@
             newNoteOpen = false;
             contents = { ...contents, revision };
             void readContents();
+            // A server from before typed pages ignores `type` and stores a note.
+            if (data.type !== type) {
+                alertError(toolText.newPageSavedAs(codeText(text.types, type), codeText(text.types, data.type)));
+            }
         } else {
             if (result.outcome === "failed") {
                 alertError(toolText.refused(result.error));
@@ -1496,14 +1522,36 @@
             disabled={controlsOff}
             data-memory-new-note-form
         >
-            <legend>{toolText.newNote}</legend>
+            <legend>{toolText.newPage}</legend>
+            <label class="flex flex-col min-w-0 gap-1">
+                <span class="text-textcolor2">{toolText.newPageType}</span>
+                <SelectInput
+                    size="sm"
+                    value={newNoteType}
+                    disabled={controlsOff}
+                    onchange={(event) => setNewNoteType(event.currentTarget.value)}
+                    data-memory-new-note-type
+                >
+                    {#each MEMORY_CREATABLE_PAGE_TYPES as type}
+                        <OptionInput value={type}>{codeText(text.types, type)}</OptionInput>
+                    {/each}
+                </SelectInput>
+            </label>
             <label class="flex flex-col min-w-0 gap-1" data-memory-new-note-title>
                 <span class="text-textcolor2">{toolText.renameTitle}</span>
                 <TextInput size="sm" bind:value={newNoteTitle} disabled={controlsOff} fullwidth />
             </label>
             <label class="flex flex-col min-w-0 gap-1" data-memory-new-note-heading>
                 <span class="text-textcolor2">{toolText.sectionHeading}</span>
-                <TextInput size="sm" bind:value={newNoteHeading} disabled={controlsOff} fullwidth />
+                {#if newNoteType === "character"}
+                    <SelectInput size="sm" bind:value={newNoteHeading} disabled={controlsOff}>
+                        {#each CHARACTER_SECTION_SLOTS as slot}
+                            <OptionInput value={slot}>{codeText(text.headings, slot)}</OptionInput>
+                        {/each}
+                    </SelectInput>
+                {:else}
+                    <TextInput size="sm" bind:value={newNoteHeading} disabled={controlsOff} fullwidth />
+                {/if}
             </label>
             <div data-memory-new-note-body>
                 <TextAreaInput
@@ -1524,7 +1572,7 @@
                 <Button size="sm" styled="outlined" disabled={controlsOff} onclick={() => (newNoteOpen = false)}>
                     <span data-memory-new-note-cancel>{text.cancel}</span>
                 </Button>
-                <Button size="sm" disabled={controlsOff || !newNoteFits} onclick={createNote}>
+                <Button size="sm" disabled={controlsOff || !newNoteFits} onclick={createPage}>
                     <span data-memory-new-note-save>{text.save}</span>
                 </Button>
             </div>
@@ -2154,14 +2202,13 @@
             {#if canCreateNote && !newNoteOpen}
                 <button
                     type="button"
-                    class="p-1.5 transition-colors border rounded-md shrink-0 border-darkborderc text-textcolor2 enabled:hover:text-textcolor disabled:opacity-50 disabled:cursor-not-allowed"
+                    class="flex items-center gap-1 px-2 py-1.5 text-xs transition-colors border rounded-md shrink-0 border-darkborderc text-textcolor2 enabled:hover:text-textcolor disabled:opacity-50 disabled:cursor-not-allowed"
                     disabled={controlsOff}
-                    aria-label={toolText.newNote}
-                    title={toolText.newNote}
                     onclick={startNewNote}
                     data-memory-new-note
                 >
                     <PlusIcon size={16} aria-hidden="true" />
+                    {toolText.newPage}
                 </button>
             {/if}
         </div>
@@ -2254,6 +2301,9 @@
             {@render searchHits()}
         {:else}
             <p class="text-textcolor2">{text.empty}</p>
+            <p class="text-textcolor2" data-memory-new-page-hint>
+                {contents.adoption.adoptable > 0 ? toolText.newPageHeld : toolText.newPageHint}
+            </p>
             {@render importControls()}
         {/if}
     {:else}

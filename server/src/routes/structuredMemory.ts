@@ -89,6 +89,7 @@ import { prepareRetrieval } from "../prompt/memory/structured/retrieve.ts";
 import { adoptedEvents } from "../prompt/memory/structured/adopt.ts";
 import { chapterUnits } from "../prompt/memory/structured/chapters.ts";
 import {
+    addedThread,
     applyEventRepair,
     applyEventRelease,
     applyEventText,
@@ -552,7 +553,7 @@ function findEventHits(
 }
 
 /** The id of the record `edit` addresses. */
-function editedRecordId(edit: StructuredMemoryEdit): string {
+function editedRecordId(edit: Exclude<StructuredMemoryEdit, { kind: "threadAdd" }>): string {
     switch (edit.kind) {
         case "thread":
             return edit.threadId;
@@ -683,6 +684,10 @@ type RoundRead = {
  *   An `eventText` changes only title, summary, and `userCorrected`, refusing retracted events; an
  *   `eventRelease` removes only the mark, including on retracted events. Neither reads the chat or
  *   reconciles evidence.
+ *   A `threadAdd` names no record: it reads contents and writes an open thread with no opening event
+ *   (`addedThread`), refusing 400 a `who` id that is not a live non-scene page, a title an unresolved
+ *   thread goes by, and a chat where `chatAdoptionHold` waits for a choice, in the same synchronous step
+ *   as the write.
  *   400 for a malformed edit or one the record refuses, a page in the trash included, 404 `chatGone` or
  *   `recordGone` (a heading the page lacks too), 409 `{ error, reason: "fenced" }` while `fenced` holds,
  *   409 `{ error, reason: "changed" }` when a `keep` names a state the chat has left, and
@@ -714,8 +719,9 @@ type RoundRead = {
  * - `POST /api/memory/structured/:characterId/:chatId/page-tools` `{ revision, tool }`: one person's tool over a page
  *   as a whole (`StructuredMemoryPageTool`, `applyPageTool` in `server/src/prompt/memory/structured/pages.ts`): to the
  *   trash and back, deleted for good, merged into another page of its type, split into two, renamed, or given a
- *   replacement alias list, or a new note created with one user-corrected section and user naming preserved through
- *   a rebuild. A create has no evidence and a whole-page `create` history entry with no event. The tool is answered
+ *   replacement alias list, or a new page of any type but the scene (a note when `type` is absent) created with one
+ *   user-corrected section and user naming preserved through a rebuild; a character's section is one of its fixed
+ *   slots. A create has no evidence and a whole-page `create` history entry with no event. The tool is answered
  *   `StructuredMemoryPageToolAnswer` with the page the tab shows next, null after a purge.
  *   A merge moves references in events, threads, and live pages in the same write, which reads the chat's events
  *   and threads; a restored page is flagged against the events as they stand (`flagUnsupportedSections`). A tool that
@@ -1372,7 +1378,8 @@ export function registerStructuredMemoryRoutes(
             return c.json({ error: "revision must be a string" }, 400);
         }
         const edit = parseMemoryEdit(read.body.edit);
-        if (!edit || !isValidResourceId(editedRecordId(edit))) {
+        // A `threadAdd` names no record of its own, and `parseMemoryEdit` checked the ids in its `who`.
+        if (!edit || (edit.kind !== "threadAdd" && !isValidResourceId(editedRecordId(edit)))) {
             return c.json({ error: "edit is not a valid memory edit" }, 400);
         }
         const epoch = c.req.header(RESOURCE_EPOCH_HEADER);
@@ -1389,6 +1396,29 @@ export function registerStructuredMemoryRoutes(
         const options = { epoch, baseRevision: revision };
         try {
             maintenance.assertOpen();
+            if (edit.kind === "threadAdd") {
+                const contents = store.memory.readContents(characterId, chatId);
+                if (!contents) {
+                    return gone();
+                }
+                // A first record would settle a pending adoption choice, as a created page would.
+                if (chatAdoptionHold(store, characterId, chatId, contents) > 0) {
+                    return c.json(
+                        { error: "Choose whether to adopt the HypaV3 summaries before adding a thread" },
+                        400,
+                    );
+                }
+                const added = addedThread(edit, contents.pages, contents.threads, {
+                    now: Date.now(),
+                    newId: randomUUID,
+                });
+                const written = store.memory.write(characterId, chatId, options, { threads: [added] });
+                return compressedJson(c, {
+                    revision: written,
+                    kind: "threads",
+                    data: added,
+                } satisfies StructuredMemoryEditAnswer);
+            }
             if (edit.kind === "thread") {
                 const stored = store.memory.readRecord(characterId, chatId, "threads", edit.threadId);
                 if (!stored) {
@@ -1779,7 +1809,7 @@ export function registerStructuredMemoryRoutes(
                 }
                 if (tool.kind === "create" && chatAdoptionHold(store, characterId, chatId, contents) > 0) {
                     return c.json(
-                        { error: "Choose whether to adopt the HypaV3 summaries before creating a note page" },
+                        { error: "Choose whether to adopt the HypaV3 summaries before creating a page" },
                         400,
                     );
                 }

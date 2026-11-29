@@ -17,6 +17,7 @@ import {
     applyEventRepair,
     applyEventText,
     applyPageEdit,
+    addedThread,
     applyThreadEdit,
     MemoryEditRefusal,
     parseMemoryEdit,
@@ -456,4 +457,65 @@ it("refuses a moved greeting or an event with no keepable greeting", () => {
     expect(() => applyEventRepair(event, edit, [], messageSourceHash, false, null)).toThrow(
         expect.objectContaining({ reason: "invalid" }),
     );
+});
+
+it("parses a thread to add with a trimmed title, distinct page ids and an optional reminder anchor", () => {
+    expect(parseMemoryEdit({ kind: "threadAdd", title: "  The sealed letter \n" })).toEqual({
+        kind: "threadAdd",
+        title: "The sealed letter",
+        who: [],
+    });
+    const full = { kind: "threadAdd", title: "t".repeat(STRUCTURED_MEMORY_LIMITS.threadTitleChars), who: ["a", "b"] };
+    expect(parseMemoryEdit({ ...full, reminder: { from: "turn-2" }, state: "done", id: "forged" })).toEqual({
+        ...full,
+        reminder: { from: "turn-2" },
+    });
+    for (const broken of [
+        { title: " \n" },
+        { title: `${full.title}x` },
+        { title: 1 },
+        { who: "a" },
+        { who: ["a", "a"] },
+        { who: [".."] },
+        { who: Array.from({ length: STRUCTURED_MEMORY_LIMITS.pageRefsPerItem + 1 }, (_, index) => `p${index}`) },
+        { reminder: "never" },
+        { reminder: { from: ".." } },
+    ]) {
+        expect(parseMemoryEdit({ ...full, ...broken }), JSON.stringify(broken).slice(0, 60)).toBeNull();
+    }
+});
+
+it("adds an open thread with no opening event and refuses unknown pages, the scene and a standing title", () => {
+    const pages = [
+        { id: "mira", type: "character" },
+        { id: "stage", type: "scene" },
+    ] as const;
+    const stamp = { now: 200, newId: () => "made" };
+    const add = { kind: "threadAdd" as const, title: "The sealed letter", who: ["mira"] };
+    expect(addedThread(add, pages, [], stamp)).toStrictEqual({
+        id: "made",
+        title: "The sealed letter",
+        who: ["mira"],
+        state: "open",
+    });
+    expect(addedThread({ ...add, who: [], reminder: { from: "turn-2" } }, pages, [], stamp)).toStrictEqual({
+        id: "made",
+        title: "The sealed letter",
+        who: [],
+        state: "open",
+        reminder: { from: "turn-2" },
+    });
+    for (const who of [["gone"], ["stage"], ["mira", "gone"]]) {
+        expect(() => addedThread({ ...add, who }, pages, [], stamp), who.join()).toThrow(
+            expect.objectContaining({ reason: "invalid", constructor: MemoryEditRefusal }),
+        );
+    }
+    for (const state of ["open", "progress", "partial", "paused"] as const) {
+        expect(() => addedThread(add, pages, [{ title: " the SEALED letter", state }], stamp), state).toThrow(
+            expect.objectContaining({ reason: "invalid", constructor: MemoryEditRefusal }),
+        );
+    }
+    for (const state of ["done", "cancelled"] as const) {
+        expect(addedThread(add, pages, [{ title: "The sealed letter", state }], stamp).id, state).toBe("made");
+    }
 });

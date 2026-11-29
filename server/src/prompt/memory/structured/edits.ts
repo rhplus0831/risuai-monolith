@@ -40,6 +40,8 @@ import { isPlainObject } from "../../../../../shared/valueKinds.ts";
  * - A thread edit can change state and reminder together. Reopening clears `closedBy`, and moving
  *   between ended states keeps it. `never` disables the reminder, `on` clears the choice, and
  *   `{ from }` resets the quiet-turn count if reminders are enabled.
+ * - A thread a person adds starts `open` with no `openedBy`, which is what a rebuild keeps it by. Its
+ *   `who` names live non-scene pages, and no unresolved thread may already go by its title.
  * - An event text edit changes only its title, summary, and `userCorrected` mark. Retracted events
  *   refuse text edits. Releasing the mark keeps every other field, even on a retracted event.
  * - A repair settles what reconciliation found. Retract takes an event out for good, and no control
@@ -51,9 +53,14 @@ import { isPlainObject } from "../../../../../shared/valueKinds.ts";
  */
 
 /** An edit addressed to a page, including section additions, excluding thread and event controls. */
-type PageEdit = Exclude<StructuredMemoryEdit, { kind: "thread" | "event" | "eventText" | "eventRelease" }>;
+type PageEdit = Exclude<
+    StructuredMemoryEdit,
+    { kind: "thread" | "threadAdd" | "event" | "eventText" | "eventRelease" }
+>;
 
 type ThreadEdit = Extract<StructuredMemoryEdit, { kind: "thread" }>;
+
+type ThreadAdd = Extract<StructuredMemoryEdit, { kind: "threadAdd" }>;
 
 type EventEdit = Extract<StructuredMemoryEdit, { kind: "event" }>;
 
@@ -90,6 +97,8 @@ function validGrade(value: unknown): value is number | null {
  * section heading is trimmed, non-blank, and fits `labelChars`. Event
  * titles are trimmed and summaries keep their whitespace; both must have text and fit their limits.
  * A `keep` names the message state; `keepGreeting` names the exact greeting source the person saw.
+ * A `threadAdd` title is trimmed, non-blank, and fits `threadTitleChars`; its `who` is at most
+ * `pageRefsPerItem` distinct resource ids, empty when absent.
  */
 export function parseMemoryEdit(value: unknown): StructuredMemoryEdit | null {
     if (!isPlainObject(value)) {
@@ -108,6 +117,27 @@ export function parseMemoryEdit(value: unknown): StructuredMemoryEdit | null {
         }
         if (reminder === "never" || reminder === "on") {
             return { ...edit, reminder };
+        }
+        return isPlainObject(reminder) && isValidResourceId(reminder.from)
+            ? { ...edit, reminder: { from: reminder.from } }
+            : null;
+    }
+    if (kind === "threadAdd") {
+        const { title, who = [], reminder } = value;
+        if (
+            typeof title !== "string" ||
+            title.trim() === "" ||
+            title.trim().length > LIMITS.threadTitleChars ||
+            !Array.isArray(who) ||
+            who.length > LIMITS.pageRefsPerItem ||
+            !who.every(isValidResourceId) ||
+            new Set(who).size !== who.length
+        ) {
+            return null;
+        }
+        const edit: ThreadAdd = { kind, title: title.trim(), who };
+        if (reminder === undefined) {
+            return edit;
         }
         return isPlainObject(reminder) && isValidResourceId(reminder.from)
             ? { ...edit, reminder: { from: reminder.from } }
@@ -361,6 +391,32 @@ export function applyThreadEdit(
         edited.reminder = { from: reminder.from };
     }
     return edited.state === thread.state && edited.reminder === thread.reminder ? null : edited;
+}
+
+/** Titles compare as a person reads them: trimmed, with case folded. */
+const threadTitleKey = (title: string) => title.trim().toLowerCase();
+
+/**
+ * The thread a `threadAdd` makes over the chat's listed live `pages` and its `threads`. A
+ * `MemoryEditRefusal` says why it does not fit: a `who` id that names no live page or names the scene,
+ * or an unresolved thread that already goes by the title. An ended thread of that title is no obstacle,
+ * since the same question can open again.
+ */
+export function addedThread(
+    { title, who, reminder }: ThreadAdd,
+    pages: readonly Pick<MemoryPage, "id" | "type">[],
+    threads: readonly Pick<MemoryThread, "title" | "state">[],
+    stamp: EditStamp,
+): MemoryThread {
+    const live = new Map(pages.map(({ id, type }) => [id, type]));
+    if (!who.every((id) => live.has(id) && live.get(id) !== "scene")) {
+        throw new MemoryEditRefusal("invalid", "A thread names only live pages other than the scene");
+    }
+    const key = threadTitleKey(title);
+    if (threads.some((thread) => !memoryThreadEnded(thread.state) && threadTitleKey(thread.title) === key)) {
+        throw new MemoryEditRefusal("invalid", "An unresolved thread already goes by that title");
+    }
+    return { id: stamp.newId(), title, who, state: "open", ...(reminder ? { reminder } : {}) };
 }
 
 /**

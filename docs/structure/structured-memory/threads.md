@@ -76,6 +76,12 @@ for Still going. A chat without a valid id can send the state alone. The tab's `
 rollback. See [the edit route](records.md#the-edit-route) for the returned revision, no-op rule, reminder values, and
 server fences.
 
+The tab's `addThread` sends `threadAdd` with the same `reminder.from`, because a thread a person adds has no opening
+event to count quiet turns from. Its form offers the chat's character pages as `who`. `addedThread` in
+`server/src/prompt/memory/structured/edits.ts` owns the refusals. The tab takes the new row from a contents reread,
+holds edits until it answers, and opens the thread under Unresolved. [A rebuild](rebuild.md#what-a-rebuild-keeps) keeps
+such a thread and its answers.
+
 ### Chip and popover
 
 The chip counts named threads in the standing list and can show with the meter off or the chat healthy. While its

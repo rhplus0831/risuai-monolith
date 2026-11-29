@@ -42,6 +42,10 @@ export type StructuredMemoryRebuildMode = (typeof STRUCTURED_MEMORY_REBUILD_MODE
 export const MEMORY_PAGE_TYPES = ["character", "location", "faction", "item", "concept", "scene", "note"] as const;
 export type MemoryPageType = (typeof MEMORY_PAGE_TYPES)[number];
 
+/** The page types a person can create by hand: every type but the scene, which code owns. */
+export const MEMORY_CREATABLE_PAGE_TYPES = ["character", "location", "faction", "item", "concept", "note"] as const;
+export type MemoryCreatablePageType = (typeof MEMORY_CREATABLE_PAGE_TYPES)[number];
+
 /** When a page reaches the prompt: on every send, when retrieval picks it, or not at all. */
 export const MEMORY_CONTEXT_MODES = ["always", "auto", "never"] as const;
 export type MemoryContextMode = (typeof MEMORY_CONTEXT_MODES)[number];
@@ -1376,6 +1380,9 @@ export type StructuredMemoryFindRound = {
  * event's title and summary and marks them `userCorrected`; `eventRelease` removes only that mark.
  * A `thread` edit sets its state, its reminder, or both. `never` disables the reminder, `on` clears
  * the stored choice, and `{ from }` restarts the quiet-turn count at that message if reminders are enabled.
+ * A `threadAdd` names no existing record: it makes an open thread with no opening event, which a rebuild
+ * keeps. `who` names live non-scene pages, and `reminder` anchors its quiet-turn count, which has no
+ * event to start from.
  */
 export type StructuredMemoryEdit =
     | { kind: "section"; pageId: string; heading: string; body: string }
@@ -1385,6 +1392,7 @@ export type StructuredMemoryEdit =
     | { kind: "sectionRelease"; pageId: string; heading: string }
     | { kind: "page"; pageId: string; contextMode?: MemoryContextMode; grade?: number | null }
     | { kind: "thread"; threadId: string; state?: MemoryThreadState; reminder?: "never" | "on" | { from: string } }
+    | { kind: "threadAdd"; title: string; who: string[]; reminder?: { from: string } }
     | { kind: "eventText"; eventId: string; title: string; summary: string }
     | { kind: "eventRelease"; eventId: string }
     | { kind: "event"; eventId: string; repair: "rerecord" | "retract" }
@@ -1418,11 +1426,13 @@ export type StructuredMemoryRevertAnswer = {
  * subset of the page's, and `aliases`, a subset of its own, to a new page of its type titled `title`.
  * `rename` changes the title and keeps the old one as an alias; `aliases` replaces the alias list.
  * Both preserve the person's naming through a rebuild. The scene page takes none of them.
- * `create` names no existing page: it makes a note with user naming and one user-corrected section,
- * preserving both through a rebuild, and a `create` history entry with no event or evidence.
+ * `create` names no existing page: it makes a page of `type`, a note when absent, with user naming and
+ * one user-corrected section, preserving both through a rebuild, and a `create` history entry with no
+ * event or evidence. A character's `heading` is one of `CHARACTER_SECTION_SLOTS`. The writer finds the
+ * page by its type and name, so it patches this page instead of making another.
  */
 export type StructuredMemoryPageTool =
-    | { kind: "create"; title: string; heading: string; body: string }
+    | { kind: "create"; type?: MemoryCreatablePageType; title: string; heading: string; body: string }
     | { kind: "trash"; pageId: string }
     | { kind: "untrash"; pageId: string }
     | { kind: "purge"; pageId: string }

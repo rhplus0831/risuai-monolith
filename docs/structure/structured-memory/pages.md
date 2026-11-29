@@ -3,7 +3,7 @@
 ## Scope
 
 - Owns what a person does to a `structuredMemory` page as a whole: the trash, merge, split, rename, the alias list, a
-  person's own note, the lorebook export, and importing a Markdown package.
+  person's own page, the lorebook export, and importing a Markdown package.
 - Page and section edits and the Markdown renderers are in [records](records.md). See
   [the panel](read.md#pages-timeline-and-threads) for page navigation and [rebuild](rebuild.md#what-a-rebuild-keeps) for
   the lifetime of personal changes.
@@ -21,7 +21,7 @@
 - `server/src/data/memoryStore.ts`: trash column and listing boundary; `TRASHED_PAGE_COLUMN`, `recordRow`, `listing`.
 - `server/src/routes/structuredMemory.ts`: page-tool and import HTTP boundary; `registerStructuredMemoryRoutes` and its
   `page-tools` and `import` contracts.
-- `src/lib/Others/StructuredMemory/PagesTab.svelte`: page-tool controls and lore export; `runTool`, `createNote`,
+- `src/lib/Others/StructuredMemory/PagesTab.svelte`: page-tool controls and lore export; `runTool`, `createPage`,
   `exportToLore`, and `importPackage`.
 - `src/ts/process/structuredMemory.svelte.ts`: tab's tool and package client; `structuredMemoryPageTool`,
   `packageFiles`, `importStructuredMemoryPackage`, and `renderMemoryTimeline`.
@@ -37,12 +37,15 @@ tab's revision. The tab selects the answered page and rereads contents. Admissio
 panel makes the controls read-only during a known send, job, task, or rebuild. See [Panel edits](read.md#panel-edits)
 for draft handling as the fence lifts.
 
-### A person's note
+### A person's page
 
-`createNote` posts `create` using the contents revision because a new note has no page revision of its own. The route
-checks `chatAdoptionHold` in the same step as the write so the first note cannot silently settle a pending adoption
-choice. The tab opens the note from `applyPageTool` in Manage. Add another section with
-[the edit route](records.md#the-edit-route).
+`createPage` posts `create` using the contents revision because a new page has no page revision of its own. The form
+offers `MEMORY_CREATABLE_PAGE_TYPES`, starting on a note; a character takes one of `CHARACTER_SECTION_SLOTS` as its
+heading. `planPages` matches a writer's create by type and name, so the writer patches a person's page instead of making
+a second one. The route checks `chatAdoptionHold` in the same step as the write so the first page cannot silently settle
+a pending adoption choice. The tab opens the page from `applyPageTool` in Manage. Add another section with
+[the edit route](records.md#the-edit-route), except on a character page, whose other slots only the writer fills. A
+server from before typed pages stores a note whatever `type` says; `createPage` compares the answered type and says so.
 
 The personal name and corrected section survive [a rebuild](rebuild.md#what-a-rebuild-keeps). The writer can still patch
 an unlocked correction. See `flagUnsupportedSections` in `server/src/prompt/memory/structured/edits.ts` for how empty
@@ -160,7 +163,8 @@ Decisions: Structured Memory slice 7d, archive, unless an entry names another.
 - A receipt keeps the title of its time, so after a rename an older receipt names the old title.
 - The editor can add a section and offers no direct section deletion. Reverting a writer-created section can remove it
   through [the revert route](records.md#the-revert-route).
-- A note's whole-page `create` entry has no heading, so a rebuild, which keeps the history of marked headings, drops it.
+- A created page's whole-page `create` entry has no heading, so a rebuild, which keeps the history of marked headings,
+  drops it.
 - An older build's rebuild does not read `namedByUser`, so a renamed page with nothing else of a person's on it is
   written anew there; the field itself survives the older build's restore, which keeps unknown fields.
 - An older build refuses a chat file holding a `merge` or `split` history entry whole, since its `restore.ts` checks the

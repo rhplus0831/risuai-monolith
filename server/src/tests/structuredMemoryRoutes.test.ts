@@ -4396,6 +4396,71 @@ it("refuses note creation while HypaV3 summaries await a choice and leaves them 
     expect(await answer(await s.request(`${base}/adopt`, { method: "POST" }))).toMatchObject({ adopted: 1, stale: 0 });
 });
 
+it("creates a typed page a person named and adds a thread naming it, both without an event", async () => {
+    const s = await server();
+    const revision = s.store.memory.readContents(characterId, chatId)!.revision;
+    const tool = { kind: "create", type: "item", title: "Brass key", heading: "Facts", body: "Opens the cellar." };
+    const created = await answer(await s.json(`${base}/page-tools`, { revision, tool }));
+    expect(created.data).toMatchObject({ type: "item", title: "Brass key", namedByUser: true });
+    await answer(await s.json(`${base}/page-tools`, { revision: created.revision, tool }), 400);
+    await answer(
+        await s.json(`${base}/page-tools`, { revision: created.revision, tool: { ...tool, type: "scene" } }),
+        400,
+    );
+
+    const edit = { kind: "threadAdd", title: "  Who hid the key?  ", who: [created.data.id], reminder: { from: "m1" } };
+    const stale = await answer(await s.json(`${base}/edits`, { revision, edit }), 409);
+    expect(stale).toMatchObject({ revision: created.revision });
+    const added = await answer(await s.json(`${base}/edits`, { revision: created.revision, edit }));
+    expect(added).toEqual({
+        revision: expect.any(String),
+        kind: "threads",
+        data: {
+            id: expect.any(String),
+            title: "Who hid the key?",
+            who: [created.data.id],
+            state: "open",
+            reminder: { from: "m1" },
+        },
+    });
+    expect(await answer(await s.request(`${base}/records/threads/${added.data.id}`))).toEqual({
+        revision: added.revision,
+        data: added.data,
+    });
+    expect((await answer(await s.request(base))).threads).toMatchObject([
+        { id: added.data.id, title: "Who hid the key?", state: "open" },
+    ]);
+    const before = memorySnapshot(s, chatId);
+    for (const refused of [edit, { ...edit, title: "Another question", who: ["gone"] }, { ...edit, title: " " }]) {
+        await answer(await s.json(`${base}/edits`, { revision: added.revision, edit: refused }), 400);
+    }
+    expect(memorySnapshot(s, chatId)).toEqual(before);
+    stageRun(s);
+    expect(
+        await answer(
+            await s.json(`${base}/edits`, { revision: added.revision, edit: { ...edit, title: "Another question" } }),
+            409,
+        ),
+    ).toMatchObject({ reason: "fenced" });
+});
+
+it("refuses an added thread while HypaV3 summaries await a choice and leaves them available to adopt", async () => {
+    const s = await server();
+    storeAdoptionChat(s, {
+        summaries: [{ text: "The travelers reached the harbor.", chatMemos: ["m0", "m1"], isImportant: false }],
+    });
+    const before = memorySnapshot(s, chatId);
+    await answer(
+        await s.json(`${base}/edits`, {
+            revision: before.contents.revision,
+            edit: { kind: "threadAdd", title: "Who hid the key?", who: [] },
+        }),
+        400,
+    );
+    expect(memorySnapshot(s, chatId)).toEqual(before);
+    expect((await answer(await s.request(base))).adoption.adoptable).toBe(1);
+});
+
 it("checks epochs, fences, revisions and body limits before page tools or imports can write", async () => {
     for (const kind of ["trash", "rename", "aliases", "import"] as const) {
         const route = kind === "import" ? "import" : "page-tools";

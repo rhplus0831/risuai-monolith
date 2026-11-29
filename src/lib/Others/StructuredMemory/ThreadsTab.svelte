@@ -6,7 +6,7 @@
 </script>
 
 <script lang="ts">
-    import { ChevronDownIcon, ChevronRightIcon } from "@lucide/svelte";
+    import { ChevronDownIcon, ChevronRightIcon, PlusIcon } from "@lucide/svelte";
     import { onDestroy, untrack } from "svelte";
     import { SvelteMap } from "svelte/reactivity";
     import { language } from "src/lang";
@@ -53,6 +53,10 @@
      * State and reminder edits use the contents revision and update the local copy first. One edit
      * runs at a time. A refusal restores the copy and rereads. An accepted edit acknowledges the
      * reminder and shares the updated contents with the panel while this tab is mounted.
+     *
+     * Adding a thread names the contents revision too. It anchors the reminder at the last eligible
+     * message, since a thread a person adds has no opening event to count quiet turns from. The new
+     * thread opens under Unresolved once a contents reread lists it, and edits wait for that reread.
      */
 
     let { chatRef, readOnly, refresh, focus, open, onContents }: MemoryPanelTabProps = $props();
@@ -62,6 +66,7 @@
 
     const text = language.structuredMemory.threads;
     const panelText = language.structuredMemory.panel;
+    const pagesText = language.structuredMemory.pages;
     type Filter = keyof typeof text.filters;
     type ThreadEdit = Pick<Extract<StructuredMemoryEdit, { kind: "thread" }>, "state" | "reminder">;
     let mounted = true;
@@ -78,6 +83,14 @@
     let noSuggestions = $state(false);
     const proposals = new SvelteMap<string, { verdict: "done" | "cancelled"; reason: string }>();
     const controlsOff = $derived(readOnly || sending || reviewing);
+
+    const { threadTitleChars, pageRefsPerItem } = STRUCTURED_MEMORY_LIMITS;
+    let addOpen = $state(false);
+    let addTitle = $state("");
+    let addWho = $state<string[]>([]);
+    const canAdd = $derived(contents !== null && contents.adoption.adoptable === 0);
+    const addFits = $derived(addTitle.trim() !== "" && addTitle.trim().length <= threadTitleChars);
+    const cast = $derived((contents?.pages ?? []).filter(({ type }) => type === "character"));
 
     let filter = $state<Filter>("unresolved");
     let query = $state("");
@@ -248,6 +261,65 @@
         }
     }
 
+    function startAdd() {
+        addTitle = "";
+        addWho = [];
+        addOpen = true;
+    }
+
+    function toggleWho(id: string) {
+        addWho = addWho.includes(id)
+            ? addWho.filter((entry) => entry !== id)
+            : addWho.length < pageRefsPerItem
+              ? [...addWho, id]
+              : addWho;
+    }
+
+    async function addThread() {
+        if (controlsOff || !canAdd || !contents || !addFits) {
+            return;
+        }
+        const ref = chatRef;
+        const before = contents;
+        sending = true;
+        // A read on its way may have been answered from before this edit.
+        readNumber += 1;
+        const result = await editStructuredMemory(ref, before.revision, {
+            kind: "threadAdd",
+            title: addTitle,
+            // A page trashed or merged away since the form opened is no longer one to name.
+            who: addWho.filter((id) => before.pages.some((page) => page.id === id)),
+            ...(from ? { reminder: { from } } : {}),
+        });
+        if (result.outcome !== "ok" || result.value.kind !== "threads") {
+            sending = false;
+            if (result.outcome === "failed" || (result.outcome === "refused" && result.reason !== "epoch")) {
+                alertError(memoryReadFailureText(result));
+            }
+            if (mounted && sameChat(ref)) {
+                read();
+            }
+            return;
+        }
+        if (!mounted || !sameChat(ref)) {
+            sending = false;
+            return;
+        }
+        const { revision, data } = result.value;
+        contents = { ...before, revision };
+        addOpen = false;
+        filter = "unresolved";
+        query = "";
+        openNumber += 1;
+        openId = data.id;
+        openThread = data;
+        openFailure = null;
+        // The listing row carries what only the server knows, so the list takes the new thread from a read.
+        // Edits stay off until it answers: an edit would publish its copy of the list from before the add.
+        await readContents();
+        sending = false;
+    }
+
     function setState(id: string, state: MemoryThreadState) {
         return edit(id, from ? { state, reminder: { from } } : { state });
     }
@@ -347,20 +419,83 @@
                 fullwidth
             />
         </label>
-        <Button
-            size="sm"
-            styled="outlined"
-            className="self-start"
-            disabled={controlsOff || !filteredReviewIds.length}
-            onclick={() => review(filteredReviewIds)}
-        >
-            <span data-memory-thread-review>{reviewing ? text.reviewing : text.review}</span>
-        </Button>
+        <div class="flex flex-wrap gap-2">
+            <Button
+                size="sm"
+                styled="outlined"
+                disabled={controlsOff || !filteredReviewIds.length}
+                onclick={() => review(filteredReviewIds)}
+            >
+                <span data-memory-thread-review>{reviewing ? text.reviewing : text.review}</span>
+            </Button>
+            {#if canAdd && !addOpen}
+                <Button size="sm" styled="outlined" disabled={controlsOff} onclick={startAdd}>
+                    <span class="flex items-center gap-1" data-memory-thread-add>
+                        <PlusIcon size={16} aria-hidden="true" />
+                        {text.add}
+                    </span>
+                </Button>
+            {/if}
+        </div>
+        {#if canAdd && addOpen}
+            <fieldset
+                class="flex flex-col min-w-0 gap-2 p-2 border rounded-md border-darkborderc"
+                disabled={controlsOff}
+                data-memory-thread-add-form
+            >
+                <legend>{text.add}</legend>
+                <label class="flex flex-col min-w-0 gap-1" data-memory-thread-add-title>
+                    <span class="text-textcolor2">{text.addTitle}</span>
+                    <TextInput size="sm" bind:value={addTitle} disabled={controlsOff} fullwidth />
+                </label>
+                {#if addTitle.trim().length > threadTitleChars}
+                    <span class="text-draculared" data-memory-thread-add-count>
+                        {pagesText.characters(addTitle.trim().length, threadTitleChars)}
+                    </span>
+                {/if}
+                {#if cast.length > 0}
+                    <div class="flex flex-col min-w-0 gap-1" role="group" aria-label={text.addWho}>
+                        <span class="text-textcolor2">{text.addWho}</span>
+                        <div class="flex flex-wrap gap-1 overflow-y-auto max-h-32">
+                            {#each cast as page (page.id)}
+                                {@const chosen = addWho.includes(page.id)}
+                                <button
+                                    type="button"
+                                    class={"px-2 py-0.5 text-xs border rounded-full transition-colors break-words disabled:opacity-50 disabled:cursor-not-allowed " +
+                                        (chosen
+                                            ? "border-borderc bg-selected text-textcolor"
+                                            : "border-darkborderc text-textcolor2 enabled:hover:text-textcolor")}
+                                    aria-pressed={chosen}
+                                    disabled={controlsOff || (!chosen && addWho.length >= pageRefsPerItem)}
+                                    onclick={() => toggleWho(page.id)}
+                                    data-memory-thread-add-who={page.id}
+                                >
+                                    {page.title}
+                                </button>
+                            {/each}
+                        </div>
+                    </div>
+                {/if}
+                <div class="flex flex-wrap justify-end gap-2">
+                    <Button size="sm" styled="outlined" disabled={controlsOff} onclick={() => (addOpen = false)}>
+                        <span data-memory-thread-add-close>{text.addClose}</span>
+                    </Button>
+                    <Button size="sm" disabled={controlsOff || !addFits} onclick={addThread}>
+                        <span data-memory-thread-add-save>{text.addSave}</span>
+                    </Button>
+                </div>
+            </fieldset>
+        {/if}
         {#if noSuggestions}
             <p class="text-textcolor2" role="status">{text.noSuggestions}</p>
         {/if}
         {#if !filtered.length}
             <p class="text-textcolor2">{contents.threads.length ? text.emptyFilter : text.empty}</p>
+            {#if !contents.threads.length}
+                <p class="text-textcolor2" data-memory-thread-add-hint>
+                    {contents.adoption.adoptable > 0 ? text.addHeld : text.addHint}
+                </p>
+            {/if}
         {/if}
         <ul class="flex flex-col min-w-0 gap-2">
             {#each filtered.slice(0, shown) as thread (thread.id)}

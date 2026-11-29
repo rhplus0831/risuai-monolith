@@ -241,7 +241,13 @@ it("creates a personally named note with an unlocked correction and eventless cr
         heading: "  Route \t",
         body: "Bring a map.",
     });
-    expect(tool).toEqual({ kind: "create", title: "Travel notes", heading: "Route", body: "Bring a map." });
+    expect(tool).toEqual({
+        kind: "create",
+        type: "note",
+        title: "Travel notes",
+        heading: "Route",
+        body: "Bring a map.",
+    });
     if (!tool) throw new Error("A valid note was refused");
     expect(pageToolIds(tool)).toEqual([]);
     let id = 0;
@@ -281,7 +287,7 @@ it("accepts note text at its limits and refuses blank or oversized titles, headi
         heading: "h".repeat(LIMITS.labelChars),
         body: "b".repeat(LIMITS.sectionBodyChars),
     };
-    expect(parseMemoryPageTool(tool)).toEqual(tool);
+    expect(parseMemoryPageTool(tool)).toEqual({ ...tool, type: "note" });
     for (const field of ["title", "heading", "body"] as const) {
         for (const value of [" \n\t", `${tool[field]}x`]) {
             expect(parseMemoryPageTool({ ...tool, [field]: value }), field).toBeNull();
@@ -305,6 +311,72 @@ it("refuses a note title owned by a live note title or alias but allows characte
                 id: "new-note",
                 type: "note",
                 title: "Harbor",
+            });
+        }
+    }
+});
+
+it("creates a page of each type a person can make and refuses the scene and unknown types", () => {
+    const stamp = { now: 200, newId: () => "made" };
+    for (const type of ["location", "faction", "item", "concept", "note"] as const) {
+        const tool = parseMemoryPageTool({
+            kind: "create",
+            type,
+            title: "Lantern",
+            heading: "Facts",
+            body: "It glows.",
+        });
+        expect(tool, type).toEqual({ kind: "create", type, title: "Lantern", heading: "Facts", body: "It glows." });
+        expect(applyPageTool(toolRecords([]), tool!, stamp).shown, type).toMatchObject({
+            type,
+            title: "Lantern",
+            namedByUser: true,
+            sections: [{ heading: "Facts", body: "It glows.", userCorrected: true, provenance: [] }],
+        });
+    }
+    for (const type of ["scene", "event", "", null, 1]) {
+        expect(
+            parseMemoryPageTool({ kind: "create", type, title: "Lantern", heading: "Facts", body: "It glows." }),
+            String(type),
+        ).toBeNull();
+    }
+});
+
+it("creates a character page only under one of its fixed slots", () => {
+    const tool = {
+        kind: "create",
+        type: "character",
+        title: "Mira",
+        heading: "identity",
+        body: "A lighthouse keeper.",
+    };
+    const parsed = parseMemoryPageTool(tool);
+    expect(parsed).toEqual(tool);
+    expect(applyPageTool(toolRecords([]), parsed!, { now: 200, newId: () => "made" }).shown).toMatchObject({
+        type: "character",
+        sections: [{ heading: "identity", body: "A lighthouse keeper." }],
+    });
+    for (const heading of ["Identity", " identity ", "Facts"]) {
+        expect(parseMemoryPageTool({ ...tool, heading }), heading).toBeNull();
+    }
+});
+
+it("refuses a created page whose name a live page of its type goes by and allows the name on other types", () => {
+    const tool = { kind: "create", type: "item", title: "harbor", heading: "Facts", body: "A key." } as const;
+    const stamp = { now: 200, newId: () => "made" };
+    for (const names of [{ title: "Harbor" }, { title: "Old key", aliases: ["Harbor"] }]) {
+        const existing = page("existing", { ...names, type: "item" });
+        expect(() => applyPageTool(toolRecords([existing]), tool, stamp)).toThrow(
+            expect.objectContaining({ reason: "invalid", constructor: MemoryPageToolRefusal }),
+        );
+        for (const allowed of [
+            { ...existing, trashedAt: 100 },
+            { ...existing, type: "note" as const },
+            { ...existing, type: "location" as const },
+        ]) {
+            expect(applyPageTool(toolRecords([allowed]), tool, stamp).shown).toMatchObject({
+                id: "made",
+                type: "item",
             });
         }
     }

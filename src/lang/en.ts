@@ -3435,7 +3435,13 @@ export const languageEnglish = {
                 split: "Split",
                 rename: "Rename",
                 renameTitle: "Page title",
-                newNote: "New note page",
+                newPage: "New page",
+                newPageType: "Page type",
+                newPageHint:
+                    "The memory writer creates pages as the story goes. You can also write one yourself with New page, and the writer keeps it up to date from then on.",
+                newPageHeld: "Choose whether to adopt the HypaV3 summaries before creating a page.",
+                newPageSavedAs: (asked: string, stored: string) =>
+                    `The server saved this page as "${stored}" instead of "${asked}": it is an older version that creates notes only. Update the server to create other page types.`,
                 addSection: "Add section",
                 sectionHeading: "Section heading",
                 editAliases: "Edit aliases",
@@ -3543,6 +3549,14 @@ export const languageEnglish = {
         threads: {
             empty: "This chat has no threads yet.",
             emptyFilter: "No threads match these filters.",
+            add: "Add thread",
+            addHint:
+                "A thread is a promise, foreshadowing, or question the story should come back to. The memory writer opens them as it records, and you can add your own.",
+            addHeld: "Choose whether to adopt the HypaV3 summaries before adding a thread.",
+            addTitle: "Thread title",
+            addWho: "Characters involved (optional)",
+            addSave: "Add",
+            addClose: "Close",
             filterGroup: "Filter threads",
             filters: {
                 unresolved: "Unresolved",

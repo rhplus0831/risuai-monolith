@@ -47,6 +47,7 @@ import {
     memoryCostTokens,
     sealHypaV3Data,
     memoryChapterMark,
+    CHARACTER_SECTION_SLOTS,
     STRUCTURED_MEMORY_LIMITS,
     writerFailing,
     writerPaused,
@@ -4904,6 +4905,192 @@ function fillNewNote() {
     typePageField("[data-memory-new-note-body] textarea", "Bring a map.");
 }
 
+it("creates a page of the chosen type, a character under one of its fixed slots", async () => {
+    const state = servePageTools();
+    const fetch = io.authFetch.getMockImplementation()!;
+    const sent: unknown[] = [];
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (url.endsWith("/page-tools")) {
+            const { tool } = JSON.parse(init!.body as string);
+            sent.push(tool);
+            const made = {
+                ...personalNote(),
+                id: `made-${sent.length}`,
+                type: tool.type,
+                title: tool.title,
+                sections: [{ ...personalNote().sections[0], heading: tool.heading, body: tool.body }],
+            };
+            state.pages = [...state.pages, made];
+            state.revision = `after-${sent.length}`;
+            return Response.json({ revision: state.revision, data: made });
+        }
+        return fetch(url, init, options);
+    });
+    await open();
+    press("[data-memory-new-note]");
+    const types = [...target.querySelectorAll<HTMLOptionElement>("[data-memory-new-note-type] option")];
+    expect(types.map(({ value }) => value)).toEqual(["character", "location", "faction", "item", "concept", "note"]);
+    changeSelect("[data-memory-new-note-type]", "item");
+    typePageField("[data-memory-new-note-title] input", "Brass key");
+    typePageField("[data-memory-new-note-heading] input", "Facts");
+    typePageField("[data-memory-new-note-body] textarea", "Opens the cellar.");
+    press("[data-memory-new-note-save]");
+    await settle();
+    expect(query("[data-memory-page-detail] h2")?.textContent).toBe("Brass key");
+
+    press("[data-memory-new-note]");
+    typePageField("[data-memory-new-note-heading] input", "Left over");
+    changeSelect("[data-memory-new-note-type]", "character");
+    expect(query("[data-memory-new-note-heading] input")).toBeNull();
+    const slots = [...target.querySelectorAll<HTMLOptionElement>("[data-memory-new-note-heading] option")];
+    expect(slots.map(({ value }) => value)).toEqual([...CHARACTER_SECTION_SLOTS]);
+    typePageField("[data-memory-new-note-title] input", "Mira");
+    typePageField("[data-memory-new-note-body] textarea", "A lighthouse keeper.");
+    press("[data-memory-new-note-save]");
+    await settle();
+    expect(sent).toEqual([
+        { kind: "create", type: "item", title: "Brass key", heading: "Facts", body: "Opens the cellar." },
+        { kind: "create", type: "character", title: "Mira", heading: "identity", body: "A lighthouse keeper." },
+    ]);
+
+    // Leaving the character type must not send a slot key as a free heading.
+    press("[data-memory-new-note]");
+    changeSelect("[data-memory-new-note-type]", "character");
+    changeSelect("[data-memory-new-note-type]", "concept");
+    expect(target.querySelector<HTMLInputElement>("[data-memory-new-note-heading] input")?.value).toBe("");
+    expect(alertError).not.toHaveBeenCalled();
+});
+
+it("adds a thread at the contents revision, anchored at the newest eligible message, and opens it", async () => {
+    const memory = serveMemory();
+    memory.thread.state = "open";
+    const threads = [{ id: "t", title: "A promise", state: "open", bytes: 100 }];
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (url === "/api/memory/structured/c/k") {
+            const contents = await (await fetch(url, init, options)).json();
+            return Response.json({
+                ...contents,
+                pages: [...contents.pages, { id: "mira", title: "Mira", type: "character", bytes: 100 }],
+                threads,
+            });
+        }
+        if (url.endsWith("/edits")) {
+            const { edit } = JSON.parse(init!.body as string);
+            const data = {
+                id: "made",
+                title: edit.title.trim(),
+                who: edit.who,
+                state: "open",
+                reminder: edit.reminder,
+            };
+            threads.push({ id: data.id, title: data.title, state: "open", bytes: 100 });
+            memory.revision = "after-add";
+            return Response.json({ revision: memory.revision, kind: "threads", data });
+        }
+        return fetch(url, init, options);
+    });
+    await open();
+    await chooseTab("threads");
+    expect(threadTabLabel()).toBe("Threads (1)");
+    press("[data-memory-thread-add]");
+    expect(query("[data-memory-thread-add]")).toBeNull();
+    expect(query("[data-memory-thread-add-save]")?.closest("button")?.disabled).toBe(true);
+    // Only character pages are offered as the people involved.
+    expect(
+        [...target.querySelectorAll<HTMLElement>("[data-memory-thread-add-who]")].map(
+            (button) => button.dataset.memoryThreadAddWho,
+        ),
+    ).toEqual(["mira"]);
+    typePageField("[data-memory-thread-add-title] input", "Who hid the key?");
+    press('[data-memory-thread-add-who="mira"]');
+    expect(query('[data-memory-thread-add-who="mira"]')?.getAttribute("aria-pressed")).toBe("true");
+    press("[data-memory-thread-add-save]");
+    await settle();
+    expect(sentEdits()).toEqual([
+        {
+            revision: "read-revision",
+            edit: { kind: "threadAdd", title: "Who hid the key?", who: ["mira"], reminder: { from: "a1" } },
+        },
+    ]);
+    expect(query("[data-memory-thread-add-form]")).toBeNull();
+    expect(threadRows()).toEqual(["open", "open"]);
+    expect(threadTabLabel()).toBe("Threads (2)");
+    expect(
+        [...target.querySelectorAll("[data-memory-thread] button[aria-expanded]")].map((button) =>
+            button.getAttribute("aria-expanded"),
+        ),
+    ).toEqual(["true", "false"]);
+    expect(alertError).not.toHaveBeenCalled();
+});
+
+it("says so when a server from before typed pages stored the new page as a note", async () => {
+    const state = servePageTools();
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (url.endsWith("/page-tools")) {
+            state.pages = [...state.pages, personalNote()];
+            state.revision = "after-create";
+            return Response.json({ revision: state.revision, data: personalNote() });
+        }
+        return fetch(url, init, options);
+    });
+    await open();
+    press("[data-memory-new-note]");
+    changeSelect("[data-memory-new-note-type]", "item");
+    typePageField("[data-memory-new-note-title] input", "Travel notes");
+    typePageField("[data-memory-new-note-heading] input", "Route");
+    typePageField("[data-memory-new-note-body] textarea", "Bring a map.");
+    press("[data-memory-new-note-save]");
+    await settle();
+    expect(alertError).toHaveBeenCalledExactlyOnceWith(
+        language.structuredMemory.pages.tools.newPageSavedAs("Item", "Note"),
+    );
+    // The page exists, so the tab still shows what was stored.
+    expect(query("[data-memory-page-detail] h2")?.textContent).toBe("Travel notes");
+});
+
+it("holds thread edits until the list has the added thread, so an edit cannot publish the list from before it", async () => {
+    const memory = serveMemory();
+    memory.thread.state = "open";
+    const threads = [{ id: "t", title: "A promise", state: "open", bytes: 100 }];
+    const reread = deferred<void>();
+    let added = false;
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (url === "/api/memory/structured/c/k") {
+            if (added) await reread.promise;
+            const contents = await (await fetch(url, init, options)).json();
+            return Response.json({ ...contents, threads });
+        }
+        if (url.endsWith("/edits")) {
+            const { edit } = JSON.parse(init!.body as string);
+            added = true;
+            threads.push({ id: "made", title: edit.title, state: "open", bytes: 100 });
+            memory.revision = "after-add";
+            return Response.json({
+                revision: memory.revision,
+                kind: "threads",
+                data: { id: "made", title: edit.title, who: [], state: "open" },
+            });
+        }
+        return fetch(url, init, options);
+    });
+    await open();
+    await chooseTab("threads");
+    press("[data-memory-thread-add]");
+    typePageField("[data-memory-thread-add-title] input", "Who hid the key?");
+    press("[data-memory-thread-add-save]");
+    await settle();
+    expect(threadRows()).toEqual(["open"]);
+    expect(query('[data-memory-thread-action="done"]')?.closest("button")?.disabled).toBe(true);
+    reread.resolve();
+    await settle();
+    expect(threadRows()).toEqual(["open", "open"]);
+    expect(threadTabLabel()).toBe("Threads (2)");
+    expect(query('[data-memory-thread-action="done"]')?.closest("button")?.disabled).toBe(false);
+});
+
 it("creates a note at the contents revision, selects it in manage and submits an added section", async () => {
     const state = servePageTools();
     state.pages = [];
@@ -4928,6 +5115,10 @@ it("creates a note at the contents revision, selects it in manage and submits an
         return fetch(url, init, options);
     });
     await open();
+    expect(query("[data-memory-new-page-hint]")?.textContent?.trim()).toBe(
+        language.structuredMemory.pages.tools.newPageHint,
+    );
+    expect(query("[data-memory-new-note]")?.textContent?.trim()).toBe(language.structuredMemory.pages.tools.newPage);
     fillNewNote();
     press("[data-memory-new-note-save]");
     await settle();
@@ -4937,7 +5128,7 @@ it("creates a note at the contents revision, selects it in manage and submits an
     expect(init?.method).toBe("POST");
     expect(JSON.parse(init!.body as string)).toEqual({
         revision: "before-tool",
-        tool: { kind: "create", title: "Travel notes", heading: "Route", body: "Bring a map." },
+        tool: { kind: "create", type: "note", title: "Travel notes", heading: "Route", body: "Bring a map." },
     });
     expect(query("[data-memory-new-note-form]")).toBeNull();
     expect(query('[data-memory-page="note"]')?.getAttribute("aria-current")).toBe("true");
@@ -5027,7 +5218,7 @@ it("creates a note using the accepted section edit revision while the contents r
         expect(reads("page-tools")).toHaveLength(1);
         expect(JSON.parse(reads("page-tools")[0][1]!.body as string)).toEqual({
             revision: "after-edit",
-            tool: { kind: "create", title: "Travel notes", heading: "Route", body: "Bring a map." },
+            tool: { kind: "create", type: "note", title: "Travel notes", heading: "Route", body: "Bring a map." },
         });
         expect(query("[data-memory-page-detail] h2")?.textContent).toBe("Travel notes");
         expect(pageViewButton("manage")?.getAttribute("aria-pressed")).toBe("true");
