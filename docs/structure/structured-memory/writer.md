@@ -145,6 +145,12 @@ one memory write. `createStructuredWriter` owns closing retries, including stabl
 records without another model call. A recorded commit warms the same event and section texts retrieval embeds for
 [enabled lanes](read.md#the-read-path).
 
+A live window with targets can defer its patch and compaction calls under `patchBatchEvents`: its event keeps
+`pendingPatch` targets, its receipt gains `patchDeferred`, and its other changes commit. The count including eligible
+pending events, `patchFlushImportant` for an important event or created page, or more than `pendingPatchPages` distinct
+targets triggers a flush. A window without targets leaves pending events alone; a repeat keeps its pending field.
+Historical windows and dry runs make only their own patch call.
+
 A settling write passes `pruneRunPrompts` from `commitWindow` to the store. `keptPromptRunIds` in
 `server/src/data/memoryStore.ts` retains `input` and `patchInput` on pending runs and the newest failed or skipped run.
 Opening a new run does not prune. The same policy applies to [rebuild staging and swap](rebuild.md#the-swap), while the
@@ -214,13 +220,21 @@ against the commit's current page. The editor and health check use the 4,000-cha
 
 ### The patch call
 
-`showTargets` supplies writable pages and any `reason` that fits for `assemblePatchPrompt` alongside the admitted event.
-An empty target list skips the call. `patchRulesFor` keeps the lines of `PATCH_RULES` its rows need. `RULES` and
-`PATCH_RULES` govern the analysis-to-patch hand-off for `identity`, `currentState`, and `condition`; `applyPatches`
-enforces present-only sections via `PRESENT_ONLY_SLOTS`. A `delta` patch names lines of a character's
-`MEMORY_DELTA_SLOTS` section; `applyLineDelta` turns it into the whole new body, which then follows the upsert path, so
-`run.patches` holds the lines and the page holds the body. A refusal of one page is a warning; other pages and the event
-can commit.
+`pendingBatch` selects pending events still active after reconciliation against `readChatSource`, excluding re-record
+marks, `window.rerecords` and malformed pending fields. `mergePatchTargets` joins their live-page targets and this
+window's plan, oldest first, with one row per page and joined reasons. `showTargets` supplies writable pages for
+`assemblePatchPrompt`; no rows skips the call. `patchSlots` supplies one event or an oldest-first `events` list, and
+`patchRulesFor` adds the later-event override rule for a batch. Each closing attempt rechecks the included events and
+refuses `windowChanged` without writing if one changed or no longer takes part, or the window became a repeat. A flush
+clears all included pending fields in its closing write, including targets gone or refused. Patch and compaction
+evidence uses only the events that named each page: newest 32 ids and sources, newest event for history, highest grade
+for highlighting (`PageStamp`, `changeSection`). The scene and page creation keep the window's stamp.
+
+`patchRulesFor` keeps the lines of `PATCH_RULES` its rows need. `RULES` and `PATCH_RULES` govern the analysis-to-patch
+hand-off for `identity`, `currentState`, and `condition`; `applyPatches` enforces present-only sections via
+`PRESENT_ONLY_SLOTS`. A `delta` patch names lines of a character's `MEMORY_DELTA_SLOTS` section; `applyLineDelta` turns
+it into the whole new body, which then follows the upsert path, so `run.patches` holds the lines and the page holds the
+body. A refusal of one page is a warning; other pages and the event can commit.
 
 ### Compaction
 

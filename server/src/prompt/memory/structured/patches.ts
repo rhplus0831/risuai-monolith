@@ -5,6 +5,7 @@ import {
     MEMORY_DELTA_SLOTS,
     MEMORY_PATCH_CONFLICTS,
     MEMORY_PATCH_OPS,
+    type MemoryEvent,
     type MemoryHistoryChangeKind,
     type MemoryPage,
     type MemoryPageType,
@@ -122,6 +123,38 @@ function writablePage(page: MemoryPage): boolean {
 /** The threshold for upsert size guidance and the target length for compaction. */
 export function sectionTargetChars(budget: number): number {
     return Math.floor(budget * 0.85);
+}
+
+/**
+ * Pending targets in storage order, then this window's targets, each page at its first naming. Only
+ * pending targets need a live non-scene page; the window may be creating its page now. Its candidate
+ * wins, with all reasons joined oldest first. Without pending targets the plan stays exactly as given.
+ */
+export function mergePatchTargets(
+    earlier: readonly NonNullable<MemoryEvent["pendingPatch"]>[],
+    pages: readonly MemoryPage[],
+    targets: PagePlan["targets"] = [],
+): PagePlan["targets"] {
+    if (earlier.length === 0) return targets;
+    const live = new Map(
+        pages.filter((page) => page.trashedAt === undefined && page.type !== "scene").map((page) => [page.id, page]),
+    );
+    const merged = new Map<string, PagePlan["targets"][number]>();
+    const add = ({ page, candidate }: PagePlan["targets"][number]) => {
+        const reason = [merged.get(page.id)?.candidate.reason, candidate.reason.trim()].filter(Boolean).join("\n");
+        merged.set(page.id, { page, candidate: { ...candidate, reason } });
+    };
+    for (const pending of earlier) {
+        for (const { pageId, reason } of pending.targets) {
+            const page = live.get(pageId);
+            if (page) add({ page, candidate: { targetId: pageId, reason: reason ?? "", confidence: 1 } });
+        }
+    }
+    for (const target of targets) add(target);
+    return [...merged.values()].map(({ page, candidate }) => ({
+        page,
+        candidate: { ...candidate, reason: clampText(candidate.reason, LIMITS.factChars) },
+    }));
 }
 
 /**

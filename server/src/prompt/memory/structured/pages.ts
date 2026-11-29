@@ -108,10 +108,14 @@ export type HighlightRule = {
     changeGrade: number;
 };
 
-/** What one commit stamps on everything it changes. */
+/** A commit's default evidence, with per-page evidence for patches and compactions. */
 export type PageStamp = {
     eventId: string;
     sources: readonly MemorySource[];
+    /** Defaults to the one `eventId`. */
+    provenance?: readonly string[];
+    /** Events that named each page, oldest first; the newest supplies `eventId`, the highest `grade`. */
+    byPage?: ReadonlyMap<string, Pick<PageStamp, "eventId" | "sources" | "provenance" | "grade">>;
     /** `Date.now()` of the commit. */
     at: number;
     newId(): string;
@@ -663,14 +667,14 @@ export function addPage(changes: PageChanges, page: MemoryPage, stamp: PageStamp
 
 /**
  * Sets `heading` of `page`, which must be the commit's latest version of it, to `body`, or removes it on
- * null. The section gains the event and the window as evidence and loses `unsupported`, and `disputed`
+ * null. The section gains the stamp's events and sources as evidence and loses `unsupported`, and `disputed`
  * unless the edit sets it or the text still holds the join (`holdsDisputedLine`): a dispute is settled
  * by a body with one value, or by a person; `locked`, `pinned`, and `suppressed` stay. `userCorrected` goes when another
  * text or a delete replaces a person's words, which highlights the entry whatever the rule says, and
  * stays on an identical upsert and on a disputed join, whose text keeps them. An identical upsert is
  * never highlighted, though it keeps its entry and its receipt row. The history keeps what was replaced,
  * marks included, with one entry, bounded by `pageHistoryEntries`. A body that replaces the old text,
- * a `(was: ...)` line included, starts its evidence afresh with this event and window: the older events
+ * a `(was: ...)` line included, starts its evidence afresh with the stamp: the older events
  * no longer answer for it, and the history entry keeps their evidence with the text it replaced. An
  * identical upsert, a disputed join, and a compaction keep the old text, so they add to its evidence,
  * which keeps the newest `sectionEvidence` ids and sources. Under `all` every changed writer entry
@@ -683,6 +687,8 @@ export function changeSection(
     edit: { heading: string; body: string | null; kind: MemoryHistoryChangeKind; disputed?: boolean },
     stamp: PageStamp,
 ): void {
+    const evidence = page.type === "scene" ? undefined : stamp.byPage?.get(page.id);
+    if (evidence) stamp = { ...stamp, ...evidence };
     const { heading, body, kind, disputed } = edit;
     const before = page.sections.find((section) => section.heading === heading);
     const sameText = body === before?.body;
@@ -700,7 +706,7 @@ export function changeSection(
             ...before,
             heading,
             body,
-            provenance: newestEvidence(kept?.provenance ?? [], [stamp.eventId], (id) => id),
+            provenance: newestEvidence(kept?.provenance ?? [], stamp.provenance ?? [stamp.eventId], (id) => id),
             sources: newestEvidence(kept?.sources ?? [], stamp.sources, ({ messageId }) => messageId),
             updatedAt: stamp.at,
         };

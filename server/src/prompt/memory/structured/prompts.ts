@@ -129,6 +129,8 @@ export type PatchInput = {
     rows: readonly PatchRow[];
     /** The event as admitted, so nothing unverified reaches a page. */
     event: MemoryEventWrite;
+    /** Pending events in storage order, before `event`. */
+    earlier?: readonly MemoryEventWrite[];
 };
 
 /** What the compaction slots are written from. */
@@ -274,8 +276,8 @@ function renderPatchRules(keep: (condition: PatchRuleCondition) => boolean): str
 
 const PATCH_RULES = renderPatchRules(() => true);
 
-/** Slot rules need shown editable or empty slots; deltas need three current lines without size guidance. */
-function patchRulesFor(rows: readonly PatchRow[]): string {
+/** Row-specific rules, with later events winning in a batch; deltas need three lines without size guidance. */
+function patchRulesFor(rows: readonly PatchRow[], several: boolean): string {
     const characters = rows.filter((row) => row.type === "character");
     const sections = rows.flatMap((row) => row.sections);
     const editable = new Set(
@@ -312,7 +314,8 @@ function patchRulesFor(rows: readonly PatchRow[]): string {
         ),
         takenBack: rows.some((row) => row.takenBack !== undefined),
     };
-    return renderPatchRules((condition) => conditions[condition]);
+    const rules = renderPatchRules((condition) => conditions[condition]);
+    return several ? `${rules}\n- Events are ordered oldest first; a later event overrides an earlier one.` : rules;
 }
 
 const COMPACT_FORMAT = `Answer with one JSON object and nothing else:
@@ -551,14 +554,9 @@ export function analysisSlots(input: AnalysisInput): AnalysisSlots {
 }
 
 /** The slot values of one patch call. */
-export function patchSlots({ language, ownerInstructions, rows, event }: PatchInput): PatchSlots {
-    const { title, summary, participants, storyTime, keyLines, stateChanges, knowledge, relationshipShifts } = event;
-    return {
-        format: PATCH_FORMAT,
-        rules: withOwnerInstructions(patchRulesFor(rows), ownerInstructions),
-        language: clampText(language, LIMITS.labelChars),
-        cast: rows.map((row) => JSON.stringify(row)).join("\n"),
-        previous: JSON.stringify({
+export function patchSlots({ language, ownerInstructions, rows, event, earlier = [] }: PatchInput): PatchSlots {
+    const events = [...earlier, event].map(
+        ({ title, summary, participants, storyTime, keyLines, stateChanges, knowledge, relationshipShifts }) => ({
             title,
             summary,
             participants,
@@ -568,6 +566,13 @@ export function patchSlots({ language, ownerInstructions, rows, event }: PatchIn
             knowledge,
             relationshipShifts,
         }),
+    );
+    return {
+        format: PATCH_FORMAT,
+        rules: withOwnerInstructions(patchRulesFor(rows, events.length > 1), ownerInstructions),
+        language: clampText(language, LIMITS.labelChars),
+        cast: rows.map((row) => JSON.stringify(row)).join("\n"),
+        previous: JSON.stringify(events.length === 1 ? events[0] : { events }),
     };
 }
 

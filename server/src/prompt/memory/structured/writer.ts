@@ -1,18 +1,22 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { truncateCheckpointText as clampText } from "../../../../../shared/chatCheckpoints.ts";
 import type { ChatGroup, ChatOp } from "../../../../../shared/chats.ts";
 import type { Chat, Message, character, groupChat } from "../../../../../shared/database.ts";
 import { selectedHypaV3Preset } from "../../../../../shared/hypaV3Presets.ts";
+import type { MemoryChatRef } from "../../../../../shared/jobs.ts";
 import type { OpenAIChat } from "../../../../../shared/openai.ts";
 import { MAX_READ_RESPONSE_BYTES } from "../../../../../shared/resources.ts";
 import {
     type MemoryAnalysisResult,
+    type MemoryEvent,
     type MemoryPage,
     type MemoryReceipt,
     type MemoryRun,
     type MemoryThread,
     greetingCited,
     storedMemoryGreeting,
+    storedMemorySources,
     memoryThreadEnded,
     memoryWriterReads,
     normalizeStructuredMemorySettings,
@@ -23,6 +27,7 @@ import {
     structuredMemoryWriterLanguage,
     writerPaused,
 } from "../../../../../shared/structuredMemory.ts";
+import { isPlainObject } from "../../../../../shared/valueKinds.ts";
 import {
     messageSourceHash,
     type MemoryChanges,
@@ -54,6 +59,7 @@ import {
     castSlice,
     type HighlightRule,
     type PagePlan,
+    type PageStamp,
     planPages,
     sectionWarning,
     storedText,
@@ -62,7 +68,7 @@ import {
     windowSpeaker,
     withoutFrozenTargets,
 } from "./pages.ts";
-import { commitPages, parsePatches, showTargets } from "./patches.ts";
+import { commitPages, mergePatchTargets, parsePatches, showTargets } from "./patches.ts";
 import {
     analysisSlots,
     assembleAnalysisPrompt,
@@ -80,14 +86,15 @@ import {
     sceneTakenBackLines,
 } from "./prompts.ts";
 import { quoteTags, type QuoteTags } from "./quoteTags.ts";
+import { reconcileEvents } from "./reconcile.ts";
 import { eventVectorTexts } from "./retrieve.ts";
 import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWindow } from "./window.ts";
 
 /**
  * The Structured Memory writer: an analysis call per window unless a failed run supplies its parsed
- * analysis, a patch call when a writable target can be shown, compaction calls for chunks of sections a
- * patch left past its budget, and a `memory_runs` row that shows how it went. The rows are the writer's
- * whole state: a restart loses nothing, and pausing needs no table of its own. Analysis uses the chat's
+ * analysis, a patch call when due and a writable target can be shown, compaction calls for chunks of
+ * sections a patch left past its budget, and a `memory_runs` row that shows how it went. The rows are
+ * the writer's whole state: a restart loses nothing, and pausing needs no table of its own. Analysis uses the chat's
  * memory connection; patch and compaction can name their own connections in the captured preset.
  *
  * - Hold: a chat with HypaV3 summaries and no records waits for a person to adopt or decline them in the
@@ -119,11 +126,18 @@ import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWi
  *   `parseAnalysis` refuses ends the run `failed`, with a redacted error and no event. During a model
  *   call a `MemoryHostFailure` attempts that failed write and propagates; other throws leave the row
  *   `pending` for the next start. `commit` throws once the task ended, discarding late output.
- * - Patch call: it comes after admission, so it holds the admitted event and everything on a page traces
- *   to that event. It has no snapshot of its own: an eligible retry reuses the failed run's parsed
+ * - Patch call: after admission, a live window with targets can defer under `patchBatchEvents`, keeping
+ *   its resolved targets in the event's `pendingPatch`. The event, scene, threads, created pages and links
+ *   still commit. The count, an important event or created page under `patchFlushImportant`, or the
+ *   distinct-page limit makes a flush due: one call covers eligible pending events and this window.
+ *   Each patched or compacted page takes evidence only from the events that named it. A closing attempt
+ *   refuses `windowChanged` if an included pending event changed or no longer takes part, or the window
+ *   became a repeat; otherwise it clears their fields in the same write. Historical windows and dry
+ *   runs patch only themselves, and a window without targets leaves pending events alone.
+ *   It has no snapshot of its own: an eligible retry reuses the failed run's parsed
  *   analysis and builds new targets against fresh records, and the closing write keeps what it sent.
- *   It fails as the analysis call does, `patchFailed`, because an event committed without it would close
- *   the window for good. A page it may not touch is no such failure: that page is listed and the rest commit.
+ *   A failed call ends the run `patchFailed` and leaves pending events waiting. A page it may not touch
+ *   is no such failure: that page is listed and the rest commit, clearing even targets that were refused or gone.
  * - Compaction: it comes before the commit, in the one run, so the event, its pages, and the recorded run
  *   stay one commit. A dry commit names the sections, grouped into calls by body length; only an
  *   unreadable batch answer retries each section singly. Every closing attempt recomputes the changes
@@ -149,8 +163,8 @@ import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWi
  *   receipts carry `customPrompt`, a stored input is replayed only under the same mode, and a frame that
  *   is blank, is not ChatML, or lacks a required slot fails the run `customPromptInvalid` with no call:
  *   the analysis frame in the opening write, the patch frame as a patch failure. A custom patch frame can
- *   be any length, so its prompt is checked against the record margin before the call. Compaction keeps
- *   its default frame.
+ *   be any length, so its prompt is checked against the record margin before the call, as is a batch
+ *   with earlier events. Compaction keeps its default frame.
  * - Dry run (`dryRun`, the test run): the prompt is built anew, the answer is admitted as if the window
  *   were new, no compaction call is made and nothing is warmed, and every write still goes through the
  *   caller's `commit`, which keeps what a recording would have written and stores none of it.
@@ -163,7 +177,9 @@ type WriterArg = Parameters<StructuredMemoryWriter>[0];
 /** What a run reads and writes of a chat's memory: its live records or a rebuild's staged set. */
 export type WriterMemory = Pick<ResourceStore["memory"], "readContents" | "readRecord" | "write">;
 
-type WriterStore = { memory: WriterMemory } & Pick<ResourceStore, "chatMeta">;
+type WriterStore = { memory: WriterMemory } & Pick<ResourceStore, "chatMeta" | "readChatSource">;
+
+type PendingEvent = MemoryEvent & { pendingPatch: NonNullable<MemoryEvent["pendingPatch"]> };
 
 /** A run whose snapshot is stored: what the call and the later commits work from. */
 type OpenedRun = {
@@ -315,6 +331,44 @@ function speakerLabels(arg: WriterArg, ownerName: string) {
 function readPages(store: Pick<WriterStore, "memory">, arg: WriterArg, contents: MemoryContents): MemoryPage[] {
     const { chaId, chatId } = arg.input.chatRef;
     return contents.pages.flatMap(({ id }) => store.memory.readRecord(chaId, chatId, "pages", id)?.data ?? []);
+}
+
+/**
+ * Pending events that still take part against the chat as stored now, in contents order. A re-record
+ * excludes its old event. Stored records are not shape-checked, so a malformed pending field waits.
+ * With no candidates this reads no chat; callers leave historical windows and dry runs out.
+ */
+export function pendingBatch(
+    store: Pick<WriterStore, "memory" | "readChatSource">,
+    { chaId, chatId }: MemoryChatRef,
+    contents: MemoryContents,
+    rerecords?: string,
+): PendingEvent[] {
+    const candidates: PendingEvent[] = [];
+    for (const row of contents.events) {
+        if (!row.pendingPatch || row.status !== "active" || row.id === rerecords) continue;
+        const event = store.memory.readRecord(chaId, chatId, "events", row.id)?.data;
+        if (!event || event.rerecord) continue;
+        const pending: unknown = event.pendingPatch;
+        if (
+            !isPlainObject(pending) ||
+            !Array.isArray(pending.targets) ||
+            !pending.targets.every(
+                (target) =>
+                    isPlainObject(target) &&
+                    typeof target.pageId === "string" &&
+                    (target.reason === undefined || typeof target.reason === "string"),
+            )
+        ) {
+            continue;
+        }
+        candidates.push(event as PendingEvent);
+    }
+    if (candidates.length === 0) return [];
+    const chat = store.readChatSource(chaId, chatId).data as Chat | null;
+    if (!chat) return [];
+    const reconciled = reconcileEvents(candidates, chat.message);
+    return candidates.filter((_, index) => reconciled[index].status === "active");
 }
 
 /** The language a run writes in: the chat's override, its owner's, the preset's, then the app's. */
@@ -680,12 +734,13 @@ async function openRun(store: WriterStore, arg: WriterArg): Promise<OpenedRun | 
 /**
  * Commits what `changes` makes of the records as stored: on `revision`, the one the last commit
  * returned, then after a refusal for the revision on a fresh read, at most `WRITE_ATTEMPTS` times.
+ * A refusal from `changes` ends the attempt without writing or retrying.
  */
 function commitFresh(
     store: Pick<WriterStore, "memory">,
     arg: WriterArg,
     revision: string,
-    changes: (contents: MemoryContents) => MemoryChanges,
+    changes: (contents: MemoryContents) => MemoryChanges | { outcome: "skipped"; reason: string },
 ): { outcome: "committed" } | { outcome: "skipped"; reason: string } {
     const { chaId, chatId } = arg.input.chatRef;
     let base: string | null = revision;
@@ -694,7 +749,9 @@ function commitFresh(
         if (!contents) {
             return { outcome: "skipped", reason: "chatGone" };
         }
-        const answer = arg.commit(base ?? contents.revision, changes(contents));
+        const changed = changes(contents);
+        if ("outcome" in changed) return changed;
+        const answer = arg.commit(base ?? contents.revision, changed);
         if (answer.outcome === "committed") {
             return { outcome: "committed" };
         }
@@ -867,7 +924,16 @@ function historicalAnalysis(analysis: MemoryAnalysisResult): MemoryAnalysisResul
  * language, or an `inputTooLarge` failure without a call. Reused analysis joins the in-memory run only
  * after that write, keeping the opening size check's record margin available for it. Failures from the
  * patch stage onward keep `analysis` for another retry and any built `patchInput` that fits; oversized
- * custom patch input is cleared before the `inputTooLarge` failure.
+ * custom or batched patch input is cleared before the `inputTooLarge` failure.
+ *
+ * Live windows with targets defer page patches until the batch count, importance or distinct-page
+ * limit calls for a flush. One patch call then covers eligible pending events oldest first and this
+ * window last. Patches and compactions carry the evidence of the events that named each page; the
+ * scene and page creation keep this window's stamp. Historical windows and dry runs never join a batch.
+ * A deferred closing attempt stores its own plan's targets and `patchDeferred`; a repeat keeps its
+ * existing pending field. A flush rechecks included events against stored messages and records on
+ * every closing attempt, refusing `windowChanged` without writing if one changed or the window repeats.
+ * The closing write clears all included pending fields, even when no target could be shown.
  *
  * Closing writes use the opening revision first, then fresh records on `revisionConflict`, at most
  * three attempts without more calls. Three conflicting closing attempts return `skipped revisionConflict`,
@@ -1000,7 +1066,31 @@ export function createStructuredWriter(
         };
         const sceneId = randomUUID();
         const first = admitRecording(store, arg, run.id, recording, contents, pages);
-        const shown = showTargets(first.plan.targets);
+        const settings = writerSettings(host);
+        const canDefer = !arg.historical && !arg.dryRun && first.plan.targets.length > 0;
+        const pending = canDefer ? pendingBatch(store, input.chatRef, contents, window.rerecords) : [];
+        const namedPages = new Set([
+            ...pending.flatMap((event) => event.pendingPatch.targets.map(({ pageId }) => pageId)),
+            ...first.plan.targets.map(({ page }) => page.id),
+        ]);
+        const deferred =
+            canDefer &&
+            pending.length + 1 < settings.patchBatchEvents &&
+            !(
+                settings.patchFlushImportant &&
+                ((first.admission.event.grade ?? -1) >= LIMITS.importantEventGrade || first.plan.created.length > 0)
+            ) &&
+            namedPages.size <= LIMITS.pendingPatchPages;
+        const earlier = deferred ? [] : pending;
+        const shown = showTargets(
+            deferred
+                ? []
+                : mergePatchTargets(
+                      earlier.map((event) => event.pendingPatch),
+                      pages,
+                      first.plan.targets,
+                  ),
+        );
         let patchWarnings: Warning[] = [];
         if (shown.rows.length > 0) {
             const language = writerLanguage(arg);
@@ -1009,8 +1099,8 @@ export function createStructuredWriter(
                 ownerInstructions: writerOwnerInstructions(arg),
                 rows: shown.rows,
                 event: first.admission.event,
+                earlier,
             });
-            const settings = writerSettings(host);
             let formated: OpenAIChat[];
             if (settings.fineTuning) {
                 let frame: ReturnType<typeof parseCustomFrame>;
@@ -1030,8 +1120,9 @@ export function createStructuredWriter(
                 formated = assemblePatchPrompt(host, settings.instructions, slots);
             }
             run = { ...run, patchInput: JSON.stringify(formated) };
-            // A custom frame is not bounded by the limits the margin was sized for.
-            const bytes = settings.fineTuning ? Buffer.byteLength(JSON.stringify(run), "utf8") : 0;
+            // The margin covers one event in a default frame, not a custom frame or a pending batch.
+            const bytes =
+                settings.fineTuning || earlier.length > 0 ? Buffer.byteLength(JSON.stringify(run), "utf8") : 0;
             if (bytes > MAX_READ_RESPONSE_BYTES - RUN_RECORD_MARGIN_BYTES) {
                 run = { ...run, patchInput: undefined };
                 return fail(
@@ -1058,6 +1149,41 @@ export function createStructuredWriter(
         const attempt = (fresh: MemoryContents, compactions: readonly Compaction[]) => {
             const pages = readPages(store, arg, fresh);
             const { plan, admission } = admitRecording(store, arg, run.id, recording, fresh, pages);
+            const stamp: PageStamp = {
+                eventId: admission.event.id,
+                sources: window.sources,
+                at: now(),
+                newId: randomUUID,
+                highlight: highlightRule(arg),
+                grade: admission.event.grade,
+            };
+            if (earlier.length > 0) {
+                const byPage = new Map<string, Pick<PageStamp, "eventId" | "sources" | "provenance" | "grade">>();
+                const batch = [
+                    ...earlier.map((event) => ({
+                        event,
+                        targets: event.pendingPatch.targets.map(({ pageId }) => pageId),
+                        sources: storedMemorySources(event.sources),
+                    })),
+                    {
+                        event: admission.event,
+                        targets: plan.targets.map(({ page }) => page.id),
+                        sources: window.sources,
+                    },
+                ];
+                for (const { event, targets, sources } of batch) {
+                    for (const pageId of new Set(targets)) {
+                        const previous = byPage.get(pageId);
+                        byPage.set(pageId, {
+                            eventId: event.id,
+                            provenance: [...(previous?.provenance ?? []), event.id],
+                            sources: [...(previous?.sources ?? []), ...sources],
+                            grade: Math.max(previous?.grade ?? -1, event.grade ?? -1),
+                        });
+                    }
+                }
+                stamp.byPage = byPage;
+            }
             const written = commitPages({
                 pages,
                 frozenPages,
@@ -1067,14 +1193,7 @@ export function createStructuredWriter(
                 seen: shown.seen,
                 compactions,
                 sceneId,
-                stamp: {
-                    eventId: admission.event.id,
-                    sources: window.sources,
-                    at: now(),
-                    newId: randomUUID,
-                    highlight: highlightRule(arg),
-                    grade: admission.event.grade,
-                },
+                stamp,
             });
             return { plan, admission, written, pages };
         };
@@ -1150,7 +1269,27 @@ export function createStructuredWriter(
         let event: MemoryEventWrite | undefined;
         let sectionTexts: string[] = [];
         const answer = commitFresh(store, arg, opened.revision, (fresh) => {
+            if (earlier.length > 0) {
+                const current = new Map(
+                    pendingBatch(store, input.chatRef, fresh, window.rerecords).map((event) => [event.id, event]),
+                );
+                if (earlier.some((event) => !isDeepStrictEqual(event, current.get(event.id)))) {
+                    return { outcome: "skipped", reason: "windowChanged" };
+                }
+            }
             const { plan, admission, written, pages } = attempt(fresh, compactions);
+            if (earlier.length > 0 && admission.repeated) {
+                return { outcome: "skipped", reason: "windowChanged" };
+            }
+            const patchDeferred = deferred && !admission.repeated && plan.targets.length > 0;
+            if (patchDeferred) {
+                admission.event.pendingPatch = {
+                    targets: plan.targets.slice(0, LIMITS.pendingPatchTargets).map(({ page, candidate }) => ({
+                        pageId: page.id,
+                        ...(candidate.reason.trim() ? { reason: candidate.reason } : {}),
+                    })),
+                };
+            }
             ({ event } = admission);
             sectionTexts = written.vectorTexts;
             const receipt: MemoryReceipt = {
@@ -1165,6 +1304,7 @@ export function createStructuredWriter(
                 inputTokens: run.inputTokens,
                 outputTokens: run.outputTokens,
                 ...(run.customPrompt ? { customPrompt: true } : {}),
+                ...(patchDeferred ? { patchDeferred: true } : {}),
             };
             const recorded: MemoryRun = {
                 ...run,
@@ -1185,7 +1325,7 @@ export function createStructuredWriter(
                 newId: randomUUID,
             });
             return {
-                events: [admission.event],
+                events: [admission.event, ...earlier.map(({ pendingPatch, ...event }) => event)],
                 threads: admission.threads,
                 pages: written.pages,
                 runs: [recorded],

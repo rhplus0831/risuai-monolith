@@ -35,6 +35,9 @@ import {
 } from "../../../shared/structuredMemory.ts";
 import { MAX_READ_RESPONSE_BYTES } from "../../../shared/resources.ts";
 import { commitWindow } from "../prompt/memory/structured/writer.ts";
+import type { RunningJob } from "../jobs/generationJobs.ts";
+import type { GenerationRunnerDeps } from "../jobs/runSetup.ts";
+import { runMemoryTest } from "../prompt/memory/structured/testRun.ts";
 import { writerGreeting } from "../prompt/memory/structured/window.ts";
 import { defaultPrompts } from "../prompt/memory/structured/prompts.ts";
 import { revertChange } from "../prompt/memory/structured/pages.ts";
@@ -2865,6 +2868,620 @@ describe("structured memory tasks", () => {
         t.store.memory.rebuild.begin("c", "k1", { epoch: t.store.epoch(), mode, plan }, rebuildSeed(mode, live));
         return { ...writerInput(t), rebuild: true as const };
     };
+
+    describe("batched page updates", () => {
+        beforeEach(() => vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] }));
+
+        const batched = (settings: Partial<StructuredMemorySettings> = {}) =>
+            structuredHarness({
+                hypaSettings: {
+                    structured: { cadence: "everyTurn", patchBatchEvents: 3, patchFlushImportant: false, ...settings },
+                },
+                limits: { maxWriterWindows: 1 },
+            });
+        const candidate = (targetId: string, reason = "New facts") => ({ targetId, reason, confidence: 1 });
+        const create = {
+            create: { type: "location", title: "Archive", aliases: [] },
+            reason: "Arrival",
+            confidence: 1,
+        };
+        const pending = (t: Harness, id: string, indices: number[], pageIds: string[]): MemoryEventWrite => ({
+            ...event(
+                id,
+                indices.map((index) => ({
+                    messageId: t.chat("k1")!.message[index].chatId!,
+                    index,
+                    hash: messageSourceHash(t.chat("k1")!.message[index]),
+                })),
+            ),
+            pendingPatch: { targets: pageIds.map((pageId) => ({ pageId, reason: `From ${id}` })) },
+        });
+        const readEvent = (t: Harness, id: string) => t.store.memory.readRecord("c", "k1", "events", id)!.data;
+        const setBatchSize = (t: Harness, patchBatchEvents: number) =>
+            t.replace("hypaV3Presets", (data) => {
+                data.items[0].settings.structured.patchBatchEvents = patchBatchEvents;
+                return data;
+            });
+        const startPatch = async (t: Harness, answer: object, ceiling = "m5") => {
+            const { request, terminal } = await beginAnalysis(t, writerInput(t, ceiling));
+            request.answer(JSON.stringify(answer));
+            return { terminal, patch: await nextPatch(t, request.index + 1, terminal) };
+        };
+        const patchGate = (pageId: string, body = "The gate opened.") => ({
+            pageId,
+            heading: "Gate",
+            op: "upsert",
+            body,
+        });
+
+        it("defers two windows with their records and settles the third with one atomic patch write", async () => {
+            const t = batched({ highlightMode: "important", highlightKinds: ["change"] });
+            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            writeMemory(t.store, "c", "k1", { pages: [harbor] });
+            await recordOnly(t, {
+                ...analysis({
+                    summary: "The crew arrived.",
+                    axes: { persistence: 3, change: 3, reach: 3 },
+                    openThreads: { add: [{ title: "Find the ledger", who: [] }], close: [], transitions: [] },
+                }),
+                scene: { place: "Harbor", time: "Dawn", state: "Searching", participants: [] },
+                pageCandidates: [candidate(harbor.id, "Arrival"), create],
+            });
+            const first = eventRecord(t);
+            const archive = pageRecords(t).find(({ title }) => title === "Archive")!;
+            expect(first.pendingPatch).toEqual({
+                targets: [
+                    { pageId: "harbor", reason: "Arrival" },
+                    { pageId: archive.id, reason: "Arrival" },
+                ],
+            });
+            expect(archive.sections).toEqual([]);
+            expect(archive.history).toEqual([expect.objectContaining({ kind: "create", eventId: first.id })]);
+            expect(contents(t).threads).toEqual([expect.objectContaining({ title: "Find the ledger", state: "open" })]);
+            expect(pageRecords(t).find(({ type }) => type === "scene")!.sections).toEqual([
+                expect.objectContaining({ heading: "place", body: "Harbor", provenance: [first.id] }),
+                expect.objectContaining({ heading: "time", body: "Dawn", provenance: [first.id] }),
+                expect.objectContaining({ heading: "state", body: "Searching", provenance: [first.id] }),
+            ]);
+            expect(runRecord(t)).toMatchObject({
+                result: "recorded",
+                eventId: first.id,
+                receipt: { patchDeferred: true },
+            });
+            const firstReceipt = t.chat("k1")!.message[1].generationInfo?.memory;
+            expect(firstReceipt).toMatchObject({ patchDeferred: true });
+            await recordOnly(
+                t,
+                {
+                    ...analysis({ summary: "The crew found a key." }),
+                    pageCandidates: [candidate(harbor.id, "Found a key")],
+                },
+                writerInput(t, "m5"),
+            );
+            const second = eventRecord(t);
+            expect(second.pendingPatch).toEqual({ targets: [{ pageId: "harbor", reason: "Found a key" }] });
+            expect(runRecord(t).receipt).toMatchObject({ patchDeferred: true });
+            expect(t.provider.requests).toHaveLength(2);
+            expect(t.store.memory.readRecord("c", "k1", "pages", harbor.id)!.data).toEqual(harbor);
+
+            const writes = vi.spyOn(t.store.memory, "write");
+            const { terminal, patch } = await startPatch(
+                t,
+                { ...analysis({ summary: "The gate opened." }), pageCandidates: [candidate(harbor.id, "Opened gate")] },
+                "m7",
+            );
+            expect(t.provider.asked(patch)).toContain('"events":[{"title"');
+            expect(readEvent(t, first.id)).toEqual(first);
+            expect(readEvent(t, second.id)).toEqual(second);
+            patch.answer(
+                JSON.stringify({ patches: [patchGate(harbor.id), patchGate(archive.id, "The ledger is here.")] }),
+            );
+            await finishRecording(t, terminal);
+            const third = eventRecord(t);
+            const closing = writes.mock.calls.filter(([, , , changes]) => changes.events?.length);
+            expect(closing).toHaveLength(1);
+            const changes = closing[0][3];
+            expect(changes.events!.map(({ id }) => id)).toEqual([third.id, first.id, second.id]);
+            expect(changes.pages).toEqual(
+                expect.arrayContaining([
+                    expect.objectContaining({
+                        id: harbor.id,
+                        sections: [expect.objectContaining({ body: "The gate opened." })],
+                    }),
+                    expect.objectContaining({
+                        id: archive.id,
+                        sections: [expect.objectContaining({ body: "The ledger is here." })],
+                    }),
+                ]),
+            );
+            expect(changes.runs).toEqual([
+                expect.objectContaining({ id: runRecord(t).id, result: "recorded", eventId: third.id }),
+            ]);
+            expect(contents(t).events).toHaveLength(3);
+            for (const { id } of contents(t).events) expect(readEvent(t, id)).not.toHaveProperty("pendingPatch");
+            const saved = pageRecords(t);
+            expect(saved.find(({ id }) => id === harbor.id)!.sections[0]).toMatchObject({
+                body: "The gate opened.",
+                provenance: [first.id, second.id, third.id],
+                sources: [...first.sources, ...second.sources, ...third.sources],
+            });
+            expect(saved.find(({ id }) => id === harbor.id)!.history.at(-1)).toMatchObject({
+                eventId: third.id,
+                highlighted: true,
+            });
+            expect(saved.find(({ id }) => id === archive.id)!.sections[0]).toMatchObject({
+                body: "The ledger is here.",
+                provenance: [first.id],
+                sources: first.sources,
+            });
+            expect(runRecord(t).receipt).not.toHaveProperty("patchDeferred");
+            expect(t.chat("k1")!.message[1].generationInfo?.memory).toEqual(firstReceipt);
+            expect(t.provider.requests).toHaveLength(4);
+        });
+
+        it("does not count a targetless window or a repeat, preserving pending targets until a targeted window flushes", async () => {
+            const t = batched({ patchBatchEvents: 2 });
+            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            writeMemory(t.store, "c", "k1", { pages: [harbor] });
+            await recordOnly(t, { ...analysis(), pageCandidates: [candidate(harbor.id)] });
+            const first = eventRecord(t);
+            await recordOnly(
+                t,
+                { ...analysis(), pageCandidates: [candidate(harbor.id, "Repeated")] },
+                writerInput(t, "m5"),
+            );
+            expect(eventRecord(t)).toMatchObject({ id: first.id, repeatCount: 1, pendingPatch: first.pendingPatch });
+            expect(runRecord(t).receipt).not.toHaveProperty("patchDeferred");
+            await recordOnly(t, analysis({ summary: "The crew rested." }), writerInput(t, "m7"));
+            expect(eventRecord(t)).not.toHaveProperty("pendingPatch");
+            expect(runRecord(t).receipt).not.toHaveProperty("patchDeferred");
+            expect(readEvent(t, first.id).pendingPatch).toEqual(first.pendingPatch);
+            t.write("k1", [
+                {
+                    op: "append",
+                    anchor: { end: true },
+                    messages: [m("m8", "A new clue.", "char"), m("m9", "Go on.", "user")],
+                },
+            ]);
+            const { terminal, patch } = await startPatch(
+                t,
+                { ...analysis({ summary: "A new clue appeared." }), pageCandidates: [candidate(harbor.id)] },
+                "m9",
+            );
+            const prompt = t.provider.asked(patch);
+            expect(prompt).toContain("Cara promises to return.");
+            expect(prompt).not.toContain("The crew rested.");
+            patch.answer(JSON.stringify({ patches: [] }));
+            await finishRecording(t, terminal);
+            expect(readEvent(t, first.id)).not.toHaveProperty("pendingPatch");
+            expect(t.provider.requests).toHaveLength(5);
+        });
+
+        it.each([
+            { trigger: "important event", enabled: true, outcome: "flushes" },
+            { trigger: "important event", enabled: false, outcome: "defers" },
+            { trigger: "created page", enabled: true, outcome: "flushes" },
+            { trigger: "created page", enabled: false, outcome: "defers" },
+            { trigger: "below-threshold event", enabled: true, outcome: "defers" },
+        ])("$trigger $outcome with immediate important flushing $enabled", async ({ trigger, enabled, outcome }) => {
+            const t = batched({
+                patchBatchEvents: 10,
+                patchFlushImportant: enabled,
+                highlightMode: "important",
+                highlightKinds: ["change"],
+            });
+            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            const earlier = pending(t, "arrival", [0, 1], [harbor.id]);
+            earlier.grade = 9;
+            writeMemory(t.store, "c", "k1", { pages: [harbor], events: [earlier] });
+            const { request, terminal } = await beginAnalysis(t, writerInput(t, "m5"));
+            request.answer(
+                JSON.stringify({
+                    ...analysis({
+                        summary: "The archive opened.",
+                        ...(trigger === "important event" ? { axes: { persistence: 2, change: 2, reach: 2 } } : {}),
+                        ...(trigger === "below-threshold event"
+                            ? { axes: { persistence: 2, change: 2, reach: 1 } }
+                            : {}),
+                    }),
+                    pageCandidates: [trigger === "created page" ? create : candidate(harbor.id)],
+                }),
+            );
+            if (outcome === "flushes") {
+                const patch = await nextPatch(t, request.index + 1, terminal);
+                const prompt = t.provider.asked(patch);
+                expect(prompt).toContain('"reason":"From arrival');
+                if (trigger === "created page") expect(prompt).toContain('"title":"Archive"');
+                const archiveId =
+                    trigger === "created page"
+                        ? JSON.parse(
+                              prompt
+                                  .split("\n")
+                                  .find((line) => line.startsWith('{"id":') && line.includes('"title":"Archive"'))!,
+                          ).id
+                        : undefined;
+                if (archiveId) expect(t.store.memory.readRecord("c", "k1", "pages", archiveId)).toBeNull();
+                patch.answer(
+                    JSON.stringify({
+                        patches: [
+                            patchGate(harbor.id),
+                            ...(archiveId ? [patchGate(archiveId, "The archive opened.")] : []),
+                        ],
+                    }),
+                );
+                await finishRecording(t, terminal);
+                const current = eventRecord(t);
+                expect(readEvent(t, earlier.id)).not.toHaveProperty("pendingPatch");
+                expect(current).not.toHaveProperty("pendingPatch");
+                const saved = pageRecords(t).find(({ id }) => id === harbor.id)!;
+                expect(saved.sections[0]).toMatchObject({
+                    provenance: archiveId ? [earlier.id] : [earlier.id, current.id],
+                    sources: archiveId ? earlier.sources : [...earlier.sources, ...current.sources],
+                });
+                expect(saved.history.at(-1)).toMatchObject({
+                    eventId: archiveId ? earlier.id : current.id,
+                    highlighted: true,
+                });
+                if (archiveId) {
+                    const archive = pageRecords(t).find(({ id }) => id === archiveId)!;
+                    expect(archive.sections[0]).toMatchObject({
+                        body: "The archive opened.",
+                        provenance: [current.id],
+                        sources: current.sources,
+                    });
+                    expect(archive.history[0]).toMatchObject({ kind: "create", eventId: current.id });
+                }
+            } else {
+                await finishRecording(t, terminal);
+                expect(readEvent(t, earlier.id)).toEqual({ ...earlier, createdRevision: 1 });
+                expect(eventRecord(t).pendingPatch?.targets).toHaveLength(1);
+                expect(runRecord(t).receipt).toMatchObject({ patchDeferred: true });
+                expect(t.store.memory.readRecord("c", "k1", "pages", harbor.id)!.data).toEqual(harbor);
+            }
+            if (trigger === "below-threshold event") expect(eventRecord(t).grade).toBe(LIMITS.importantEventGrade - 1);
+            expect(t.provider.requests).toHaveLength(outcome === "flushes" ? 2 : 1);
+        });
+
+        it.each([16, 17])("flushes only when the target union exceeds sixteen pages (%i pages)", async (count) => {
+            const t = batched({ patchBatchEvents: 10 });
+            const pages = memoryRecords(Array.from({ length: count }, (_, i) => `p${i}`)).pages;
+            const earlier = pending(
+                t,
+                "arrival",
+                [0, 1],
+                pages.slice(0, 16).map(({ id }) => id),
+            );
+            writeMemory(t.store, "c", "k1", { pages, events: [earlier] });
+            const { request, terminal } = await beginAnalysis(t, writerInput(t, "m5"));
+            request.answer(JSON.stringify({ ...analysis(), pageCandidates: [candidate(pages.at(-1)!.id)] }));
+            if (count > 16) (await nextPatch(t, request.index + 1, terminal)).answer(JSON.stringify({ patches: [] }));
+            await finishRecording(t, terminal);
+            expect(Boolean(readEvent(t, earlier.id).pendingPatch)).toBe(count === 16);
+            expect(Boolean(eventRecord(t).pendingPatch)).toBe(count === 16);
+            expect(t.provider.requests).toHaveLength(count === 16 ? 1 : 2);
+        });
+
+        it("keeps pending events and pages after a failed flush and retries only the patch", async () => {
+            const t = batched({ patchBatchEvents: 2 });
+            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            const earlier = pending(t, "arrival", [0, 1], [harbor.id]);
+            writeMemory(t.store, "c", "k1", { pages: [harbor], events: [earlier] });
+            const draft = {
+                ...analysis({ openThreads: { add: [{ title: "Find the key", who: [] }], close: [], transitions: [] } }),
+                pageCandidates: [candidate(harbor.id)],
+            };
+            const { terminal, patch } = await startPatch(t, draft);
+            patch.fail("Patch unavailable");
+            expect((await terminal).status).toMatchObject({ state: "failed", done: 0 });
+            await t.service.drain();
+            expect(contents(t).events.map(({ id }) => id)).toEqual([earlier.id]);
+            expect(readEvent(t, earlier.id)).toEqual({ ...earlier, createdRevision: 1 });
+            expect(pageRecords(t)).toEqual([harbor]);
+            expect(contents(t).threads).toEqual([]);
+            const failed = runRecord(t);
+            expect(failed).toMatchObject({ result: "failed", receipt: { reason: "patchFailed" } });
+            const retryEnd = t.nextTerminal("k1");
+            t.service.handOff(writerInput(t, "m5"));
+            const retry = await nextPatch(t, 2, retryEnd);
+            expect(retry.body.messages).toEqual(patch.body.messages);
+            retry.answer(JSON.stringify({ patches: [patchGate(harbor.id)] }));
+            await finishRecording(t, retryEnd);
+            expect(runRecord(t).analysis).toEqual(failed.analysis);
+            expect(readEvent(t, earlier.id)).not.toHaveProperty("pendingPatch");
+            expect(contents(t).threads).toEqual([expect.objectContaining({ title: "Find the key" })]);
+            expect(t.provider.requests).toHaveLength(3);
+        });
+
+        it.each(["retracted", "event text edited", "source text edited"] as const)(
+            "refuses a flush when an earlier event is %s while its call is held",
+            async (change) => {
+                const t = batched({ patchBatchEvents: 2 });
+                const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+                const earlier = pending(t, "arrival", [0, 1], [harbor.id]);
+                writeMemory(t.store, "c", "k1", { pages: [harbor], events: [earlier] });
+                const { terminal, patch } = await startPatch(t, {
+                    ...analysis(),
+                    pageCandidates: [candidate(harbor.id)],
+                });
+                if (change === "source text edited")
+                    t.write("k1", [{ op: "setText", id: "m2", text: "A changed arrival." }]);
+                else
+                    writeMemory(t.store, "c", "k1", {
+                        events: [
+                            {
+                                ...earlier,
+                                ...(change === "retracted"
+                                    ? { status: "retracted" as const }
+                                    : { summary: "An edited event." }),
+                            },
+                        ],
+                    });
+                const before = readMemoryRecords(t.store, "c", "k1");
+                patch.answer(JSON.stringify({ patches: [patchGate(harbor.id)] }));
+                expect((await terminal).status).toMatchObject({ state: "skipped", reason: "windowChanged", done: 0 });
+                await t.service.drain();
+                expect(readMemoryRecords(t.store, "c", "k1")).toEqual(before);
+                expect(runRecord(t).result).toBe("pending");
+            },
+        );
+
+        it("leaves stale and re-record marked events pending while flushing an eligible event", async () => {
+            const t = batched({ patchBatchEvents: 2 });
+            const pages = memoryRecords(["stale-page", "marked-page", "live-page"]).pages;
+            const stale = pending(t, "stale", [0], [pages[0].id]);
+            const marked = { ...pending(t, "marked", [1], [pages[1].id]), rerecord: true };
+            const live = pending(t, "live", [0, 1], [pages[2].id]);
+            writeMemory(t.store, "c", "k1", { pages, events: [stale, marked, live] });
+            t.write("k1", [{ op: "setText", id: "m1", text: "Edited source" }]);
+            // The live event cites only the unchanged reply.
+            live.sources = live.sources.slice(1);
+            writeMemory(t.store, "c", "k1", { events: [live] });
+            const { terminal, patch } = await startPatch(t, {
+                ...analysis(),
+                pageCandidates: [candidate(pages[2].id)],
+            });
+            expect(t.provider.asked(patch)).toContain("Recorded live");
+            expect(t.provider.asked(patch)).not.toContain("Recorded stale");
+            expect(t.provider.asked(patch)).not.toContain("Recorded marked");
+            patch.answer(JSON.stringify({ patches: [] }));
+            await finishRecording(t, terminal);
+            expect(readEvent(t, stale.id)).toEqual({ ...stale, createdRevision: 1 });
+            expect(readEvent(t, marked.id)).toEqual({ ...marked, createdRevision: 1 });
+            expect(readEvent(t, live.id)).not.toHaveProperty("pendingPatch");
+        });
+
+        it("re-records a pending event once and defers its replacement as a new window", async () => {
+            const t = batched({ patchBatchEvents: 2 });
+            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            const old = { ...pending(t, "arrival", [0, 1], [harbor.id]), rerecord: true };
+            writeMemory(t.store, "c", "k1", { pages: [harbor], events: [old] });
+            const writes = vi.spyOn(t.store.memory, "write");
+            const terminal = t.nextTerminal("k1");
+            expect(t.service.record(writerInput(t), { through: "m2" }).outcome).toBe("queued");
+            (await nextPatch(t, 0, terminal)).answer(
+                JSON.stringify({ ...analysis({ summary: old.summary }), pageCandidates: [candidate(harbor.id)] }),
+            );
+            await finishRecording(t, terminal);
+            const { pendingPatch, rerecord, ...retired } = old;
+            expect(readEvent(t, old.id)).toEqual({ ...retired, status: "retracted", createdRevision: 1 });
+            const replacement = contents(t).events.find(({ id }) => id !== old.id)!;
+            expect(readEvent(t, replacement.id)).toMatchObject({
+                status: "active",
+                summary: old.summary,
+                pendingPatch: { targets: [{ pageId: harbor.id, reason: "New facts" }] },
+            });
+            const closing = writes.mock.calls.filter(([, , , changes]) => changes.events?.length);
+            expect(closing).toHaveLength(1);
+            expect(closing[0][3].events!.map(({ id }) => id)).toEqual([replacement.id, old.id]);
+            expect(runRecord(t).receipt).toMatchObject({ patchDeferred: true });
+            expect(t.provider.requests).toHaveLength(1);
+        });
+
+        it("settles locked and vanished pending targets without a patch call", async () => {
+            const t = batched({ patchBatchEvents: 2 });
+            const locked: MemoryPage = {
+                ...memoryRecords(["locked"]).pages[0],
+                type: "character",
+                sections: CHARACTER_SECTION_SLOTS.map((heading) => ({
+                    heading,
+                    body: "Locked",
+                    locked: true,
+                    provenance: [],
+                    sources: [],
+                    updatedAt: 1,
+                })),
+            };
+            const trashed = { ...memoryRecords(["trashed"]).pages[0], trashedAt: 1 };
+            const earlier = pending(t, "arrival", [0, 1], [locked.id, trashed.id, "gone"]);
+            writeMemory(t.store, "c", "k1", { pages: [locked, trashed], events: [earlier] });
+            await recordOnly(t, { ...analysis(), pageCandidates: [candidate(locked.id)] }, writerInput(t, "m5"));
+            expect(readEvent(t, earlier.id)).not.toHaveProperty("pendingPatch");
+            expect(eventRecord(t)).not.toHaveProperty("pendingPatch");
+            expect(runRecord(t).receipt!.refused).toEqual([
+                { candidate: candidate(locked.id, "From arrival\nNew facts"), refusal: "allLocked" },
+            ]);
+            expect(t.store.memory.readRecord("c", "k1", "pages", locked.id)!.data).toEqual(locked);
+            expect(t.store.memory.readRecord("c", "k1", "pages", trashed.id)!.data).toEqual(trashed);
+            expect(t.provider.requests).toHaveLength(1);
+        });
+
+        it("flushes existing pending events when the batch setting returns to one", async () => {
+            const t = batched();
+            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            writeMemory(t.store, "c", "k1", { pages: [harbor] });
+            await recordOnly(t, { ...analysis(), pageCandidates: [candidate(harbor.id)] });
+            const earlier = eventRecord(t);
+            setBatchSize(t, 1);
+            const { terminal, patch } = await startPatch(t, {
+                ...analysis({ summary: "The gate opened." }),
+                pageCandidates: [candidate(harbor.id)],
+            });
+            expect(t.provider.asked(patch)).toContain("Cara promises to return.");
+            patch.answer(JSON.stringify({ patches: [patchGate(harbor.id)] }));
+            await finishRecording(t, terminal);
+            expect(readEvent(t, earlier.id)).not.toHaveProperty("pendingPatch");
+            expect(pageRecords(t).find(({ id }) => id === harbor.id)!.sections[0].provenance).toEqual([
+                earlier.id,
+                eventRecord(t).id,
+            ]);
+            expect(t.provider.requests).toHaveLength(3);
+        });
+
+        it("records a historical window with its own patch while leaving later pending events alone", async () => {
+            const t = batched({ patchBatchEvents: 10 });
+            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            const later = pending(t, "later", [4, 5], [harbor.id]);
+            writeMemory(t.store, "c", "k1", { pages: [harbor], events: [later] });
+            const terminal = t.nextTerminal("k1");
+            expect(t.service.record(writerInput(t), { through: "m2" }).outcome).toBe("queued");
+            (await nextPatch(t, 0, terminal)).answer(JSON.stringify({ ...analysis(), pageCandidates: [create] }));
+            const patch = await nextPatch(t, 1, terminal);
+            expect(t.provider.asked(patch)).toContain('"title":"Archive"');
+            expect(t.provider.asked(patch)).not.toContain("Recorded later");
+            expect(t.provider.asked(patch)).not.toContain('"events":');
+            patch.answer(JSON.stringify({ patches: [] }));
+            await finishRecording(t, terminal);
+            expect(readEvent(t, later.id)).toEqual({ ...later, createdRevision: 1 });
+            const recorded = contents(t).events.find(({ id }) => id !== later.id)!;
+            expect(readEvent(t, recorded.id)).not.toHaveProperty("pendingPatch");
+            expect(runRecord(t).receipt).not.toHaveProperty("patchDeferred");
+            expect(t.provider.requests).toHaveLength(2);
+        });
+
+        it("tests a window with its own patch without consuming or writing pending events", async () => {
+            const t = batched({ patchBatchEvents: 10 });
+            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            const earlier = pending(t, "arrival", [0, 1], [harbor.id]);
+            writeMemory(t.store, "c", "k1", { pages: [harbor], events: [earlier] });
+            const before = readRecordSet(t.store.memory, "c", "k1");
+            const beforeChat = t.chat("k1");
+            const emit = vi.fn<RunningJob["emit"]>();
+            const job = {
+                id: "test-memory",
+                context: {
+                    characterId: "c",
+                    chatId: "k1",
+                    presetId: t.ids.presetId,
+                    modelPresetId: t.ids.modelPresetId,
+                    personaId: t.ids.personaId,
+                    chatRevision: t.revision("k1")!,
+                    mode: "normal",
+                    input: "",
+                },
+                epoch: t.store.epoch(),
+                signal: new AbortController().signal,
+                hooks: { providers: [] },
+                emit,
+            } as unknown as RunningJob;
+            const finished = runMemoryTest(job, {
+                ...t.hostDeps,
+                store: t.store,
+                kinds: t.kinds,
+                memoryTasks: t.service,
+            } as unknown as GenerationRunnerDeps);
+            const next = (index: number) =>
+                Promise.race([
+                    t.provider.request(index),
+                    finished.then(() => {
+                        throw new Error("Test run ended before its request");
+                    }),
+                ]);
+            (await next(0)).answer(JSON.stringify({ ...analysis(), pageCandidates: [candidate(harbor.id)] }));
+            const patch = await next(1);
+            expect(t.provider.asked(patch)).not.toContain("Recorded arrival");
+            expect(t.provider.asked(patch)).not.toContain('"events":');
+            patch.answer(JSON.stringify({ patches: [patchGate(harbor.id, "Long".repeat(400))] }));
+            await Promise.race([
+                finished,
+                t.provider.request(2).then(() => {
+                    throw new Error("Unexpected compaction in test run");
+                }),
+            ]);
+            expect(emit).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    type: "done",
+                    result: expect.objectContaining({ outcome: "recorded", patchCalled: true }),
+                }),
+            );
+            expect(readRecordSet(t.store.memory, "c", "k1")).toEqual(before);
+            expect(t.chat("k1")).toEqual(beforeChat);
+            expect(t.provider.requests).toHaveLength(2);
+        });
+
+        it("keeps the single-window prompt and stored records when batching is one and nothing is pending", async () => {
+            const t = batched({ patchBatchEvents: 1 });
+            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            writeMemory(t.store, "c", "k1", { pages: [harbor] });
+            const draft = analysis();
+            const { terminal, patch } = await startPatch(t, { ...draft, pageCandidates: [candidate(harbor.id)] }, "m3");
+            const previous = {
+                title: "The promise",
+                summary: "Cara promises to return.",
+                participants: [],
+                storyTime: { text: "" },
+                keyLines: [],
+                stateChanges: [],
+                knowledge: [],
+                relationshipShifts: [],
+            };
+            expect(t.provider.asked(patch)).toContain(JSON.stringify(previous));
+            expect(t.provider.asked(patch)).not.toContain('"events":');
+            expect(t.provider.asked(patch)).not.toContain("a later event overrides an earlier one");
+            patch.answer(JSON.stringify({ patches: [patchGate(harbor.id)] }));
+            await finishRecording(t, terminal);
+            const saved = eventRecord(t);
+            expect(saved).toEqual({
+                ...draft,
+                id: expect.any(String),
+                status: "active",
+                writerRun: runRecord(t).id,
+                sources: [0, 1].map((index) => ({
+                    messageId: `m${index + 1}`,
+                    index,
+                    hash: messageSourceHash(t.chat("k1")!.message[index]),
+                })),
+                greeting: writerGreeting(t.jobScope("k1").db.characters[0] as character, t.chat("k1")!)!.source,
+                createdRevision: expect.any(Number),
+            });
+            const savedHarbor = pageRecords(t).find(({ id }) => id === harbor.id)!;
+            expect(savedHarbor).toEqual({
+                ...harbor,
+                sections: [
+                    {
+                        ...harbor.sections[0],
+                        body: "The gate opened.",
+                        provenance: [saved.id],
+                        sources: saved.sources,
+                        updatedAt: expect.any(Number),
+                    },
+                ],
+                history: [
+                    {
+                        id: expect.any(String),
+                        heading: "Gate",
+                        before: { body: "Harbor", provenance: [], sources: [] },
+                        kind: "change",
+                        eventId: saved.id,
+                        at: expect.any(Number),
+                        highlighted: false,
+                    },
+                ],
+            });
+            expect(contents(t).events).toHaveLength(1);
+            expect(contents(t).threads).toEqual([]);
+            expect(runRecord(t)).toMatchObject({
+                result: "recorded",
+                eventId: saved.id,
+                patches: [patchGate(harbor.id)],
+                receipt: { state: "recorded", refused: [], warnings: [] },
+            });
+            expect(runRecord(t)).not.toHaveProperty("input");
+            expect(runRecord(t)).not.toHaveProperty("patchInput");
+            expect(runRecord(t).receipt).not.toHaveProperty("patchDeferred");
+            expect(t.chat("k1")!.message[1].generationInfo!.memory).toEqual(runRecord(t).receipt);
+            expect(t.provider.requests).toHaveLength(2);
+        });
+    });
 
     describe("automatic Timeline chapters", () => {
         const limits = { taskDeadlineMs: 100, chapterStepMs: 20, chapterStepMarginMs: 10, maxWriterWindows: 1 };

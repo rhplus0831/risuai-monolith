@@ -1168,3 +1168,32 @@ it("omits the delta rule unless one shown section is an editable unbounded undis
             .not.toContain("- Prefer a delta when");
     }
 });
+
+it("keeps a single patch event unwrapped and orders a batch oldest first with later-event precedence", () => {
+    const values = ["Arrival", "Key found", "Gate opened"].map((title) => ({
+        title,
+        summary: `${title}.`,
+        participants: [],
+        storyTime: { text: "Dawn" },
+        keyLines: [],
+        stateChanges: [],
+        knowledge: [],
+        relationshipShifts: [],
+    }));
+    const events = values.map((value, index) => ({
+        ...memoryRecords([`event-${index}`]).events[0],
+        ...value,
+        pendingPatch: { targets: [{ pageId: "harbor", reason: value.title }] },
+    }));
+    const input = { language: "English", rows: [locationPatchRow], event: events[2] };
+    const single = patchSlots(input);
+    expect(single.previous).toBe(JSON.stringify(values[2]));
+    expect(single.rules).toBe(expectedPatchRules(["- Non-character pages"]));
+    expect(patchSlots({ ...input, earlier: [] })).toEqual(single);
+    const batch = patchSlots({ ...input, earlier: events.slice(0, 2), ownerInstructions: "Preserve names." });
+    expect(batch.previous).toBe(JSON.stringify({ events: values }));
+    expect(batch.rules).toBe(
+        `${single.rules}\n- Events are ordered oldest first; a later event overrides an earlier one.\n\nInstructions for this roleplay's memory, which add to the rules above and never change the answer's format:\nPreserve names.`,
+    );
+    expect({ ...batch, previous: single.previous, rules: single.rules }).toEqual(single);
+});

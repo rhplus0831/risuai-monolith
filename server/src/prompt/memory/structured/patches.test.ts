@@ -9,7 +9,7 @@ import {
 } from "../../../../../shared/structuredMemory.ts";
 import { memoryRecords } from "../../../tests/memoryFixtures.ts";
 import { changeSection, revertChange, type PageChanges, type PageStamp } from "./pages.ts";
-import { applyPatches, commitPages, parsePatches, showTargets } from "./patches.ts";
+import { applyPatches, commitPages, mergePatchTargets, parsePatches, showTargets } from "./patches.ts";
 
 const section = (heading: string, body = `Old ${heading}`): MemorySection => ({
     heading,
@@ -1335,3 +1335,113 @@ it.each([
         expect(reverted?.page.sections[0].body).toBe("- Mira: sister");
     },
 );
+
+it("merges live targets once in first-named order, joins bounded reasons and keeps a newly created target", () => {
+    const shared = page("shared");
+    const earlierOnly = page("earlier-only");
+    const created = { ...page("created"), sections: [] };
+    const trashed = { ...page("trashed"), trashedAt: 1 };
+    const scene = { ...page("scene"), type: "scene" as const };
+    const candidates = [shared, created].map((page) => ({
+        page,
+        candidate: { targetId: page.id, reason: "Current facts", confidence: 0.9 },
+    }));
+    const merged = mergePatchTargets(
+        [
+            {
+                targets: [
+                    { pageId: shared.id, reason: "Arrival" },
+                    { pageId: earlierOnly.id, reason: "a".repeat(250) },
+                    { pageId: trashed.id },
+                    { pageId: "gone" },
+                    { pageId: scene.id },
+                ],
+            },
+            {
+                targets: [
+                    { pageId: earlierOnly.id, reason: "b".repeat(100) },
+                    { pageId: shared.id, reason: "Found key" },
+                ],
+            },
+        ],
+        [shared, earlierOnly, trashed, scene],
+        candidates,
+    );
+    const shown = showTargets(merged);
+    expect(shown.rows.map(({ id, reason }) => ({ id, reason }))).toEqual([
+        { id: "shared", reason: "Arrival\nFound key\nCurrent facts" },
+        { id: "earlier-only", reason: "a".repeat(250) + "\n" + "b".repeat(49) },
+        { id: "created", reason: "Current facts" },
+    ]);
+    expect(shown.refused).toEqual([]);
+    expect(merged[0].candidate).toEqual({
+        targetId: shared.id,
+        reason: "Arrival\nFound key\nCurrent facts",
+        confidence: 0.9,
+    });
+    expect(mergePatchTargets([], [shared], candidates)).toEqual(candidates);
+});
+
+it("stamps patched and compacted sections with only their page's newest 32 events while creation and scene use the window", () => {
+    const shared = page("shared");
+    const earlierOnly = page("earlier-only");
+    const created = { ...page("created"), sections: [] };
+    const scene = { ...page("scene"), type: "scene" as const, sections: [section("place", "Old place")] };
+    const evidence = Array.from({ length: 34 }, (_, i) => ({
+        eventId: `e${i}`,
+        source: { messageId: `m${i}`, hash: `h${i}`, index: i },
+    }));
+    const byPage: NonNullable<PageStamp["byPage"]> = new Map([
+        [
+            shared.id,
+            {
+                eventId: "e33",
+                provenance: evidence.map(({ eventId }) => eventId),
+                sources: evidence.map(({ source }) => source),
+                grade: 9,
+            },
+        ],
+        [earlierOnly.id, { eventId: "e0", provenance: ["e0"], sources: [evidence[0].source], grade: 9 }],
+        // Even when another event mentions the scene, the scene belongs to this window.
+        [scene.id, { eventId: "e0", provenance: ["e0"], sources: [evidence[0].source], grade: 9 }],
+    ]);
+    const long = "Gate detail. ".repeat(110).trim();
+    const result = commitPages({
+        pages: [shared, earlierOnly, scene],
+        plan: { targets: [], created: [created], refused: [], names: new Map() },
+        admission: {
+            event: memoryRecords(["event"]).events[0],
+            repeated: false,
+            scene: { place: "Archive", time: "", state: "", participants: [] },
+        },
+        patches: [
+            patch("Gate", { pageId: shared.id, body: long }),
+            patch("Gate", { pageId: earlierOnly.id }),
+            patch("Gate", { pageId: created.id }),
+        ],
+        seen: shown([shared, earlierOnly, created]),
+        compactions: [{ pageId: shared.id, heading: "Gate", from: long, body: "Short gate detail." }],
+        sceneId: scene.id,
+        stamp: { ...stamp(), grade: 0, byPage, highlight: { mode: "important", kinds: ["change"], changeGrade: 4 } },
+    });
+    const saved = (id: string) => result.pages.find((page) => page.id === id)!;
+    expect(saved(shared.id).sections[0]).toMatchObject({
+        body: "Short gate detail.",
+        provenance: evidence.slice(2).map(({ eventId }) => eventId),
+        sources: evidence.slice(2).map(({ source }) => source),
+    });
+    expect(saved(shared.id).history.map(({ kind, eventId, highlighted }) => ({ kind, eventId, highlighted }))).toEqual([
+        { kind: "change", eventId: "e33", highlighted: true },
+        { kind: "compact", eventId: "e33", highlighted: false },
+    ]);
+    expect(saved(earlierOnly.id).sections[0]).toMatchObject({ provenance: ["e0"], sources: [evidence[0].source] });
+    expect(saved(earlierOnly.id).history[0]).toMatchObject({ eventId: "e0", highlighted: true });
+    expect(saved(created.id).history[0]).toMatchObject({ kind: "create", eventId: "event", highlighted: false });
+    expect(saved(created.id).sections[0]).toMatchObject({ provenance: ["event"], sources: stamp().sources });
+    expect(saved(scene.id).sections[0]).toMatchObject({
+        body: "Archive",
+        provenance: ["event"],
+        sources: stamp().sources,
+    });
+    expect(saved(scene.id).history[0]).toMatchObject({ eventId: "event", highlighted: false });
+});
