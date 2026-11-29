@@ -4,10 +4,10 @@ Status: second draft, 2026-11-30, converted from an external Korean draft (a `PL
 removed). Audited at `7a985a97f` and revised twice
 ([report](../reports/audits/plan-runner/structured-memory-writer-cost-2026-11-30.md)). No P1 is open. The audit
 narrowed four items and added three Limitations, and the owner accepted them the same day with the other calls that
-make the plan promise less than the draft ([Owner decisions](#owner-decisions-2026-11-30)). A19 stays unverified
-until the manual checks. The draft's eight items are all here but D5. Where the code at `c4510b482` disproves the
-draft's mechanism the decision below differs, and each such difference is listed under
-[Changes from the draft](#changes-from-the-draft). Landed: none.
+make the plan promise less than the draft ([Owner decisions](#owner-decisions-2026-11-30)). A19 stays unverified until
+the manual checks. The draft's eight items are all here but D5. Where the code at `c4510b482` disproves the draft's
+mechanism the decision below differs, and each such difference is listed under [Changes from the
+draft](#changes-from-the-draft). Landed: 1 (65c701713).
 
 Sources: the [Structured Memory guides](../structure/structured-memory/README.md) (writer, read, records, rebuild,
 lifecycle) and the source, read at `c4510b482`; an eight-question read-only fan-out over the same commit (the retry
