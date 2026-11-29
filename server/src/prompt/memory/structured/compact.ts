@@ -3,6 +3,7 @@ import {
     type MemoryReceipt,
     type MemorySection,
     memorySectionOverBudget,
+    STRUCTURED_MEMORY_LIMITS as LIMITS,
 } from "../../../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../../../shared/valueKinds.ts";
 import { answerJson } from "./analysis.ts";
@@ -16,7 +17,7 @@ import {
 } from "./pages.ts";
 
 /**
- * The compaction call's rules, without any I/O: which sections get one, what is kept of its answer, and
+ * The compaction calls' rules, without any I/O: which sections share one, what is kept of the answers, and
  * what that makes of the pages as they stand at the commit. Only page sections are compacted, never an
  * event.
  *
@@ -26,9 +27,11 @@ import {
  * - A compaction never overrides a person. A locked section gets no call, and neither does a
  *   `userCorrected` or `disputed` one, which is listed `compactionSkipped`: a person's words are not the
  *   model's to shrink, and a rewrite could silently settle a dispute that waits for review.
- * - Nothing is cut to fit, because a clamped answer would manufacture a smaller result. An answer with no
- *   text is `compactionFailed` and one not strictly shorter than the section is `compactionNotSmaller`,
- *   though one that is shorter need not reach the budget.
+ * - Targets share calls in order up to `sectionBodyChars` of bodies; a larger target stands alone.
+ * - Nothing is cut to fit, because a clamped answer would manufacture a smaller result. A single answer
+ *   with no text is `compactionFailed`. A named batch item with unusable text, or any body not strictly
+ *   shorter, is `compactionNotSmaller`; a missing item is `compactionFailed`. An unreadable batch has no
+ *   per-target outcomes, so the writer retries singly. A shorter body need not reach the budget.
  * - The commit may run again on fresh records, so a compaction applies only on an attempt that itself
  *   really changed the section, left it with exactly the body the call saw, and left it free of the
  *   marks above. Any other is dropped `compactionStale`. That attempt's patch already gave the section
@@ -90,6 +93,26 @@ export function compactionTargets(
     return { targets, warnings };
 }
 
+/** Consecutive targets whose bodies fit one call; a body past the limit gets a call of its own. */
+export function compactionChunks(targets: readonly CompactionTarget[]): CompactionTarget[][] {
+    const chunks: CompactionTarget[][] = [];
+    let chunk: CompactionTarget[] = [];
+    let chars = 0;
+    for (const target of targets) {
+        if (chunk.length > 0 && chars + target.body.length > LIMITS.sectionBodyChars) {
+            chunks.push(chunk);
+            chunk = [];
+            chars = 0;
+        }
+        chunk.push(target);
+        chars += target.body.length;
+    }
+    if (chunk.length > 0) {
+        chunks.push(chunk);
+    }
+    return chunks;
+}
+
 /** What a compaction call's answer for `target` comes to (`answerJson`); the body is never cut. */
 export function readCompaction(target: CompactionTarget, text: string): ReadCompaction {
     const { page, heading, body: from } = target;
@@ -102,6 +125,30 @@ export function readCompaction(target: CompactionTarget, text: string): ReadComp
         return { ok: false, warning: sectionWarning("compactionNotSmaller", page, heading) };
     }
     return { ok: true, compaction: { pageId: page.id, heading, from, body } };
+}
+
+/** A readable batch gives one outcome per target; only an unreadable batch needs single-call retries. */
+export function readBatchCompaction(
+    targets: readonly CompactionTarget[],
+    text: string,
+): { ok: true; outcomes: ReadCompaction[] } | { ok: false } {
+    const parsed = answerJson(text);
+    if (!parsed.ok || !isPlainObject(parsed.value) || !Array.isArray(parsed.value.compactions)) {
+        return { ok: false };
+    }
+    const items = parsed.value.compactions.filter(isPlainObject);
+    const outcomes = targets.map(({ page, heading, body: from }): ReadCompaction => {
+        const item = items.find((item) => item.pageId === page.id && item.heading === heading);
+        if (!item) {
+            return { ok: false, warning: sectionWarning("compactionFailed", page, heading) };
+        }
+        const { body } = item;
+        if (typeof body !== "string" || body.trim() === "" || body.length >= from.length) {
+            return { ok: false, warning: sectionWarning("compactionNotSmaller", page, heading) };
+        }
+        return { ok: true, compaction: { pageId: page.id, heading, from, body } };
+    });
+    return { ok: true, outcomes };
 }
 
 /**

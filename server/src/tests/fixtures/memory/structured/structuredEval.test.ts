@@ -375,6 +375,10 @@ describe("structured memory evaluation", () => {
         await request(analysisFrame, window);
         const patchFrame = "You keep the pages of a long roleplay's memory. Update them";
         const target = entry.patches[0];
+        target.sections = [
+            { heading: "knowledge", op: "replace", text: "abcdefgh" },
+            { heading: "relationships", op: "replace", text: "one\ntwo\nthree\nfour\nfive\nsix" },
+        ];
         const page = { id: "p", type: target.type, title: target.title, sections: [], notShown: [] };
         const patchRequest = `Pages:\n${JSON.stringify(page)}\n\nEvent:\n${JSON.stringify({ title: entry.analysis.title, summary: entry.analysis.summary })}`;
         await expect(
@@ -388,7 +392,39 @@ describe("structured memory evaluation", () => {
             ScriptedRequestMismatch,
         );
         await request(compactionFrame, section + patch.body);
-        expect(chat.calls.map(({ kind }) => kind)).toEqual(["analysis", "patch", "compaction"]);
+        const batchFrame = "You keep the pages of a long roleplay's memory. Make each listed section";
+        const sections = [
+            {
+                pageId: "p",
+                type: target.type,
+                title: target.title,
+                heading: "knowledge",
+                targetChars: 850,
+                body: "efgh",
+            },
+            {
+                pageId: "p",
+                type: target.type,
+                title: target.title,
+                heading: "relationships",
+                targetChars: 1020,
+                body: "one\ntwo\nthree\nfour\nfive\nsix",
+            },
+        ];
+        for (const index of [0, 1]) {
+            const wrong = sections.map((row, i) => (i === index ? { ...row, body: "unwritten body" } : row));
+            await expect(
+                request(batchFrame, `Sections:\n${wrong.map((row) => JSON.stringify(row)).join("\n")}`),
+            ).rejects.toThrow("shows a body the script did not write");
+        }
+        await request(batchFrame, `Sections:\n${sections.map((row) => JSON.stringify(row)).join("\n")}`);
+        expect(chat.calls.map(({ kind }) => kind)).toEqual(["analysis", "patch", "compaction", "compaction"]);
+        expect(JSON.parse(chat.calls[3].answer)).toEqual({
+            compactions: [
+                { pageId: "p", heading: "knowledge", body: "gh" },
+                { pageId: "p", heading: "relationships", body: "two\nthree\nfour\nfive\nsix" },
+            ],
+        });
 
         const embeddings = createScriptedEmbeddings();
         const texts = ["lantern 별빛", "별빛 LANTERN", ""];

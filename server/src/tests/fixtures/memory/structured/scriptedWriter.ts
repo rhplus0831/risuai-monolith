@@ -102,6 +102,7 @@ const FRAMES = {
     analysis: "You keep the memory of a long roleplay.",
     patch: "You keep the pages of a long roleplay's memory. Update them",
     compaction: "You keep the pages of a long roleplay's memory. Make one section",
+    batchCompaction: "You keep the pages of a long roleplay's memory. Make each listed section",
     summary: "[Summarize the ongoing role story",
 } as const;
 
@@ -304,10 +305,7 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
         return { turn: turn.turn, answer: JSON.stringify({ patches }) };
     };
 
-    const answerCompaction = (messages: ScriptedCall["messages"]): { turn: number | undefined; answer: string } => {
-        const user = messages.find(({ role }) => role === "user")?.content ?? "";
-        const page = JSON.parse(slice(user, "Page:\n", "\n\nSection:\n")) as { title: string; heading: string };
-        const body = slice(user, "\n\nSection:\n", null);
+    const compactBody = (page: { title: string; heading: string }, body: string): string => {
         const expected = bodies.get(key(page.title, page.heading));
         if (expected !== body) {
             throw new ScriptedRequestMismatch(
@@ -319,8 +317,31 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
         if (shorter.length >= body.length) {
             shorter = body.slice(Math.floor(body.length / 2)).trimStart();
         }
-        bodies.set(key(page.title, page.heading), shorter);
-        return { turn: patching?.turn, answer: JSON.stringify({ body: shorter }) };
+        return shorter;
+    };
+
+    const answerCompaction = (messages: ScriptedCall["messages"]): { turn: number | undefined; answer: string } => {
+        const user = messages.find(({ role }) => role === "user")?.content ?? "";
+        const page = JSON.parse(slice(user, "Page:\n", "\n\nSection:\n")) as { title: string; heading: string };
+        const body = compactBody(page, slice(user, "\n\nSection:\n", null));
+        bodies.set(key(page.title, page.heading), body);
+        return { turn: patching?.turn, answer: JSON.stringify({ body }) };
+    };
+
+    const answerBatchCompaction = (
+        messages: ScriptedCall["messages"],
+    ): { turn: number | undefined; answer: string } => {
+        const user = messages.find(({ role }) => role === "user")?.content ?? "";
+        const sections = rows<{ pageId: string; title: string; heading: string; body: string }>(
+            slice(user, "Sections:\n", null),
+        );
+        const compactions = sections.map((section) => ({
+            pageId: section.pageId,
+            heading: section.heading,
+            body: compactBody(section, section.body),
+        }));
+        sections.forEach(({ title, heading }, index) => bodies.set(key(title, heading), compactions[index].body));
+        return { turn: patching?.turn, answer: JSON.stringify({ compactions }) };
     };
 
     const answerSummary = (messages: ScriptedCall["messages"]): string => {
@@ -344,6 +365,9 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
             call = { kind: "patch", ...answerPatch(messages) };
         } else if (system.startsWith(FRAMES.compaction)) {
             const { turn, answer } = answerCompaction(messages);
+            call = { kind: "compaction", ...(turn === undefined ? {} : { turn }), answer };
+        } else if (system.startsWith(FRAMES.batchCompaction)) {
+            const { turn, answer } = answerBatchCompaction(messages);
             call = { kind: "compaction", ...(turn === undefined ? {} : { turn }), answer };
         } else if (system.startsWith(FRAMES.summary)) {
             call = { kind: "summary", answer: answerSummary(messages) };

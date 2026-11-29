@@ -218,11 +218,12 @@ can commit.
 
 ### Compaction
 
-With returned patches, a dry `commitPages` supplies changed sections to `compactionTargets`. Each eligible section gets
-one default-frame call. `applyCompactions` checks that the final attempt changed the section to the body the call saw
-before applying the shorter answer via `changeSection`. Patch and compaction each get a history entry in the same write.
-The `compact.ts` header owns eligibility and answer warnings. Returned failures warn; a thrown host failure can fail the
-run.
+With returned patches, a dry `commitPages` supplies changed sections to `compactionTargets`. `compactionChunks` groups
+them in order by body length: a chunk of one gets the single-section default-frame call, a larger one a single call from
+the batch frame. Only a batch answer that cannot be read at all is followed by a single call per section.
+`applyCompactions` checks that the final attempt changed the section to the body the call saw before applying the
+shorter answer via `changeSection`. Patch and compaction each get a history entry in the same write. The `compact.ts`
+header owns eligibility and answer warnings. Returned failures warn; a thrown host failure can fail the run.
 
 ### The chapter call
 

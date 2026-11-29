@@ -4979,6 +4979,185 @@ describe("structured memory tasks", () => {
         }
     });
 
+    it("compacts overflowing sections in ordered calls bounded by 4,000 body characters", async () => {
+        const t = structuredHarness();
+        const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        const targets = [
+            { heading: "Gate", body: "g".repeat(2000), shorter: "Open gate" },
+            { heading: "Hearth", body: "h".repeat(2000), shorter: "Lit hearth" },
+            { heading: "Berth", body: "b".repeat(1201), shorter: "Empty berth" },
+            { heading: "Watch", body: "w".repeat(1201), shorter: "Watch posted" },
+        ];
+        const { terminal, patchRequest } = await beginPagePatch(t, [page]);
+        patchRequest.answer(
+            JSON.stringify({
+                patches: targets.map(({ heading, body }) => ({ pageId: page.id, heading, op: "upsert", body })),
+            }),
+        );
+        for (const [index, chunk] of [
+            [targets[0], targets[1]],
+            [targets[2], targets[3]],
+        ].entries()) {
+            const request = await nextPatch(t, patchRequest.index + 1 + index, terminal);
+            const shown = request.body.messages.find((message: OpenAIChat) => message.role === "user").content;
+            expect(
+                shown
+                    .split("\n")
+                    .slice(1)
+                    .map((line: string) => {
+                        const { pageId, heading, body } = JSON.parse(line);
+                        return { pageId, heading, body };
+                    }),
+            ).toEqual(chunk.map(({ heading, body }) => ({ pageId: page.id, heading, body })));
+            request.answer(
+                JSON.stringify({
+                    compactions: chunk.map(({ heading, shorter }) => ({ pageId: page.id, heading, body: shorter })),
+                }),
+            );
+        }
+        await finishRecording(t, terminal);
+        expect(t.provider.requests).toHaveLength(4);
+        const saved = t.store.memory.readRecord("c", "k1", "pages", page.id)!.data;
+        expect(saved.sections.map(({ heading, body }) => ({ heading, body }))).toEqual(
+            targets.map(({ heading, shorter }) => ({ heading, body: shorter })),
+        );
+        expect(runRecord(t)).toMatchObject({ result: "recorded", eventId: eventRecord(t).id });
+    });
+
+    it("retries an unreadable batch singly and records the fallback outcomes and every call's tokens", async () => {
+        const t = structuredHarness();
+        const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        const body = "x".repeat(1201);
+        const headings = ["Gate", "Hearth"];
+        const { terminal, patchRequest, analysisAnswer } = await beginPagePatch(t, [page]);
+        const patchAnswer = JSON.stringify({
+            patches: headings.map((heading) => ({ pageId: page.id, heading, op: "upsert", body })),
+        });
+        patchRequest.answer(patchAnswer);
+        const batch = await nextPatch(t, patchRequest.index + 1, terminal);
+        expect(t.provider.asked(batch)).toContain("Make each listed section shorter");
+        const batchAnswer = '{"body":"No compactions list"}';
+        batch.answer(batchAnswer);
+        const answers = [JSON.stringify({ body: "Short" }), JSON.stringify({ body })];
+        for (const [index, heading] of headings.entries()) {
+            const single = await nextPatch(t, batch.index + 1 + index, terminal);
+            expect(t.provider.asked(single)).toContain("Make one section of a page shorter");
+            expect(single.body.messages.find((message: OpenAIChat) => message.role === "user").content).toBe(
+                `Page:\n${JSON.stringify({ type: "location", title: "Harbor", heading })}\n\nSection:\n${body}`,
+            );
+            single.answer(answers[index]);
+        }
+        await finishRecording(t, terminal);
+        expect(t.provider.requests).toHaveLength(5);
+        const inputTokens = t.provider.requests.reduce(
+            (sum, request) =>
+                sum +
+                request.body.messages.reduce(
+                    (count: number, message: OpenAIChat) => count + message.content.length + CHAT_ADDITIONAL,
+                    0,
+                ),
+            0,
+        );
+        const outputTokens = [analysisAnswer, patchAnswer, batchAnswer, ...answers].reduce(
+            (sum, text) => sum + text.length,
+            0,
+        );
+        const run = runRecord(t);
+        expect(run).toMatchObject({
+            result: "recorded",
+            eventId: eventRecord(t).id,
+            inputTokens,
+            outputTokens,
+            receipt: { state: "recorded", inputTokens, outputTokens },
+        });
+        expect(eventRecord(t).summary).toBe(analysis().summary);
+        expect(
+            t.store.memory
+                .readRecord("c", "k1", "pages", page.id)!
+                .data.sections.map(({ heading, body }) => ({ heading, body })),
+        ).toEqual([
+            { heading: "Gate", body: "Short" },
+            { heading: "Hearth", body },
+        ]);
+        expect(run.receipt!.warnings).toHaveLength(2);
+        expect(run.receipt!.warnings).toEqual(
+            expect.arrayContaining([
+                { kind: "compacted", pageId: page.id, heading: "Gate", detail: "Harbor: Gate (1201 → 5)" },
+                { kind: "compactionNotSmaller", pageId: page.id, heading: "Hearth", detail: "Harbor: Hearth" },
+            ]),
+        );
+    });
+
+    it("records after a returned batch failure with one warning per target and no further call", async () => {
+        const t = structuredHarness();
+        const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        const headings = ["Gate", "Hearth"];
+        const body = "x".repeat(1201);
+        const { terminal, patchRequest } = await beginPagePatch(t, [page]);
+        patchRequest.answer(
+            JSON.stringify({
+                patches: headings.map((heading) => ({ pageId: page.id, heading, op: "upsert", body })),
+            }),
+        );
+        const request = await nextPatch(t, patchRequest.index + 1, terminal);
+        expect(t.provider.asked(request)).toContain("Make each listed section shorter");
+        request.fail("Compaction provider failed");
+        await finishRecording(t, terminal);
+        expect(t.provider.requests).toHaveLength(3);
+        expect(eventRecord(t).summary).toBe(analysis().summary);
+        expect(
+            t.store.memory
+                .readRecord("c", "k1", "pages", page.id)!
+                .data.sections.map(({ heading, body }) => ({ heading, body })),
+        ).toEqual(headings.map((heading) => ({ heading, body })));
+        expect(runRecord(t)).toMatchObject({
+            result: "recorded",
+            eventId: eventRecord(t).id,
+            receipt: {
+                state: "recorded",
+                warnings: headings.map((heading) => ({
+                    kind: "compactionFailed",
+                    pageId: page.id,
+                    heading,
+                    detail: `Harbor: ${heading}`,
+                })),
+            },
+        });
+    });
+
+    it("drops a concurrently locked batch section while applying the other page's compaction", async () => {
+        const t = structuredHarness();
+        const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+        const pier = memoryRecords(["pier"], "Pier").pages[0];
+        const body = "x".repeat(1201);
+        const { terminal, patchRequest } = await beginPagePatch(t, [harbor, pier]);
+        patchRequest.answer(
+            JSON.stringify({
+                patches: [harbor, pier].map(({ id }) => ({ pageId: id, heading: "Gate", op: "upsert", body })),
+            }),
+        );
+        const request = await nextPatch(t, patchRequest.index + 1, terminal);
+        expect(t.provider.asked(request)).toContain("Make each listed section shorter");
+        harbor.sections[0].locked = true;
+        writeMemory(t.store, "c", "k1", { pages: [harbor] });
+        request.answer(
+            JSON.stringify({
+                compactions: [harbor, pier].map(({ id }) => ({ pageId: id, heading: "Gate", body: "Short" })),
+            }),
+        );
+        await finishRecording(t, terminal);
+        expect(t.provider.requests).toHaveLength(3);
+        expect(t.store.memory.readRecord("c", "k1", "pages", harbor.id)!.data).toEqual(harbor);
+        expect(t.store.memory.readRecord("c", "k1", "pages", pier.id)!.data.sections[0].body).toBe("Short");
+        const run = runRecord(t);
+        expect(run).toMatchObject({ result: "recorded", eventId: eventRecord(t).id, receipt: { state: "recorded" } });
+        expect(run.receipt!.warnings).toEqual([
+            { kind: "lockedSection", pageId: harbor.id, heading: "Gate", detail: "Harbor: Gate" },
+            { kind: "compactionStale", pageId: harbor.id, heading: "Gate", detail: "Harbor: Gate" },
+            { kind: "compacted", pageId: pier.id, heading: "Gate", detail: "Pier: Gate (1201 → 5)" },
+        ]);
+    });
+
     it("compacts each overflowing section in the recording commit and warms only its final body", async () => {
         const t = structuredHarness();
         const page = memoryRecords(["harbor"], "Harbor").pages[0];
@@ -5006,25 +5185,36 @@ describe("structured memory tasks", () => {
         });
         t.clock.now += 20;
         patchRequest.answer(patchAnswer);
-        const answers = [analysisAnswer, patchAnswer];
-        for (const [i, target] of targets.entries()) {
-            const compactRequest = await nextPatch(t, patchRequest.index + 1 + i, terminal);
-            expect(compactRequest.body.messages.filter((message: OpenAIChat) => message.role === "user")).toEqual([
-                {
-                    role: "user",
-                    content: `Page:\n${JSON.stringify({ type: "location", title: "Harbor", heading: target.heading })}\n\nSection:\n${target.body}`,
-                },
-            ]);
-            expect(contents(t).events).toEqual([]);
-            expect(runRecord(t).result).toBe("pending");
-            expect(pageRecords(t)).toEqual([page]);
-            t.clock.now += 30;
-            const answer = JSON.stringify({ body: target.shorter });
-            answers.push(answer);
-            compactRequest.answer(answer);
-        }
+        const compactRequest = await nextPatch(t, patchRequest.index + 1, terminal);
+        const targetChars = Math.floor(MEMORY_SECTION_BUDGETS.location * 0.85);
+        expect(compactRequest.body.messages.filter((message: OpenAIChat) => message.role === "user")).toEqual([
+            {
+                role: "user",
+                content: `Sections:\n${targets
+                    .map(({ heading, body }) =>
+                        JSON.stringify({
+                            pageId: page.id,
+                            type: "location",
+                            title: "Harbor",
+                            heading,
+                            targetChars,
+                            body,
+                        }),
+                    )
+                    .join("\n")}`,
+            },
+        ]);
+        expect(contents(t).events).toEqual([]);
+        expect(runRecord(t).result).toBe("pending");
+        expect(pageRecords(t)).toEqual([page]);
+        t.clock.now += 30;
+        const compactAnswer = JSON.stringify({
+            compactions: targets.map(({ heading, shorter }) => ({ pageId: page.id, heading, body: shorter })),
+        });
+        compactRequest.answer(compactAnswer);
+        const answers = [analysisAnswer, patchAnswer, compactAnswer];
         await finishRecording(t, terminal);
-        expect(t.provider.requests).toHaveLength(4);
+        expect(t.provider.requests).toHaveLength(3);
         const saved = t.store.memory.readRecord("c", "k1", "pages", page.id)!.data;
         const run = runRecord(t);
         const recorded = eventRecord(t);
@@ -5043,7 +5233,7 @@ describe("structured memory tasks", () => {
         expect(run).toMatchObject({
             result: "recorded",
             eventId: recorded.id,
-            durationMs: 80,
+            durationMs: 50,
             inputTokens,
             outputTokens,
             receipt: { state: "recorded", inputTokens, outputTokens },
@@ -5141,29 +5331,43 @@ describe("structured memory tasks", () => {
         expect(contents(t).events).toHaveLength(1);
     });
 
-    it("records the event and gives every target one call despite failed, unusable, or non-smaller compactions", async () => {
+    it("records the event and lists every target a batch or a single call left long", async () => {
         const t = structuredHarness();
         const page = memoryRecords(["harbor"], "Harbor").pages[0];
-        const headings = ["Provider failure", "Unusable answer", "Not smaller", "Success"];
+        const headings = ["Missing item", "Not smaller", "Success", "Provider failure"];
         page.sections = headings.map((heading) => ({ ...page.sections[0], heading, body: "Old" }));
         const body = "x".repeat(MEMORY_SECTION_BUDGETS.location + 1);
         const { terminal, patchRequest } = await beginPagePatch(t, [page]);
         patchRequest.answer(
             JSON.stringify({ patches: headings.map((heading) => ({ pageId: page.id, heading, op: "upsert", body })) }),
         );
-        for (const [i, heading] of headings.entries()) {
-            const request = await nextPatch(t, patchRequest.index + 1 + i, terminal);
-            expect(request.body.messages.find((message: OpenAIChat) => message.role === "user").content).toContain(
-                JSON.stringify({ type: "location", title: "Harbor", heading }),
-            );
-            if (i === 0) request.fail("Compaction provider failed");
-            else request.answer(JSON.stringify(i === 1 ? { wrong: "No body" } : { body: i === 2 ? body : "Short" }));
-        }
+        const userText = (request: typeof patchRequest): string =>
+            request.body.messages.find((message: OpenAIChat) => message.role === "user").content;
+        const batch = await nextPatch(t, patchRequest.index + 1, terminal);
+        expect(
+            userText(batch)
+                .split("\n")
+                .slice(1)
+                .map((line) => JSON.parse(line).heading),
+        ).toEqual(headings.slice(0, 3));
+        batch.answer(
+            JSON.stringify({
+                compactions: [
+                    { pageId: page.id, heading: headings[1], body },
+                    { pageId: page.id, heading: headings[2], body: "Short" },
+                ],
+            }),
+        );
+        const single = await nextPatch(t, batch.index + 1, terminal);
+        expect(userText(single)).toBe(
+            `Page:\n${JSON.stringify({ type: "location", title: "Harbor", heading: headings[3] })}\n\nSection:\n${body}`,
+        );
+        single.fail("Compaction provider failed");
         await finishRecording(t, terminal);
-        expect(t.provider.requests).toHaveLength(6);
+        expect(t.provider.requests).toHaveLength(4);
         expect(eventRecord(t).summary).toBe(analysis().summary);
         const saved = t.store.memory.readRecord("c", "k1", "pages", page.id)!.data;
-        expect(saved.sections.map(({ body }) => body)).toEqual([body, body, body, "Short"]);
+        expect(saved.sections.map(({ body }) => body)).toEqual([body, body, "Short", body]);
         expect(saved.history.filter(({ kind }) => kind === "compact").map(({ heading }) => heading)).toEqual([
             "Success",
         ]);
@@ -5179,21 +5383,21 @@ describe("structured memory tasks", () => {
                         detail: `Harbor: ${headings[0]}`,
                     },
                     {
-                        kind: "compactionFailed",
+                        kind: "compactionNotSmaller",
                         pageId: page.id,
                         heading: headings[1],
                         detail: `Harbor: ${headings[1]}`,
                     },
                     {
-                        kind: "compactionNotSmaller",
+                        kind: "compactionFailed",
                         pageId: page.id,
-                        heading: headings[2],
-                        detail: `Harbor: ${headings[2]}`,
+                        heading: headings[3],
+                        detail: `Harbor: ${headings[3]}`,
                     },
                     {
                         kind: "compacted",
                         pageId: page.id,
-                        heading: headings[3],
+                        heading: headings[2],
                         detail: `Harbor: Success (${body.length} → 5)`,
                     },
                 ],

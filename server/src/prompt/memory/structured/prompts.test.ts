@@ -6,6 +6,7 @@ import { memoryRecords } from "../../../tests/memoryFixtures.ts";
 import { showTargets, type PatchRow } from "./patches.ts";
 import { createNodeCbsEvaluator } from "../../../tests/cbsHost.ts";
 import { parseChatML } from "../../triggers.ts";
+import type { CompactionTarget } from "./compact.ts";
 import {
     MEMORY_SECTION_BUDGETS,
     type MemoryThread,
@@ -21,11 +22,13 @@ import {
     promptThreads,
     assembleAnalysisPrompt,
     assembleCompactPrompt,
+    assembleBatchCompactPrompt,
     assembleChapterPrompt,
     assembleThreadReviewPrompt,
     threadReviewSlots,
     chapterSlots,
     compactSlots,
+    batchCompactSlots,
     type AnalysisInput,
     type AnalysisSlots,
 } from "./prompts.ts";
@@ -682,6 +685,105 @@ it("inserts the entire compaction section after CBS and ChatML parse without exp
     expect(messages[1].content).toBe(
         `Page:\n${JSON.stringify({ type: "location", title: "Harbor {{user}}", heading: "Gate" })}\n\nSection:\n${body}`,
     );
+});
+
+it("carries each batch section once with its target length, shared instructions, language, and date rules", () => {
+    const { risuChatParser } = createNodeCbsEvaluator({ characters: [], username: "Uma" } as unknown as Database, {
+        selectedCharID: -1,
+    });
+    const targets: CompactionTarget[] = [
+        { page: { id: "ada", type: "character", title: "Ada" }, heading: "knowledge", body: "The key is hidden." },
+        { page: { id: "ada", type: "character", title: "Ada" }, heading: "relationships", body: "- Bea: trusted" },
+        {
+            page: { id: "harbor", type: "location", title: "Harbor" },
+            heading: "Gate",
+            body: "The gate opened on 2025-04-03.",
+        },
+    ];
+    const slots = batchCompactSlots({ language: "Korean", ownerInstructions: "Preserve the ferry schedule.", targets });
+    const messages = assembleBatchCompactPrompt(
+        { parseChatML: (text) => parseChatML(text, risuChatParser) },
+        "Instructions for {{user}}: keep place names.",
+        slots,
+    );
+    expect(messages.map(({ role }) => role)).toEqual(["system", "user"]);
+    const [system, sections] = messages.map(({ content }) => content);
+    expect(system).toContain("Instructions for Uma: keep place names.");
+    expect(system).toContain("Preserve the ferry schedule.");
+    expect(system).toContain("language: Korean");
+    for (const rule of ["Keep the dates the section names", "never write a word that depends on the day it is read"]) {
+        expect(system.split(rule)).toHaveLength(2);
+    }
+    expect(JSON.parse(system.match(/\{[^\n]+\}/)![0])).toEqual({
+        compactions: [{ pageId: expect.any(String), heading: expect.any(String), body: expect.any(String) }],
+    });
+    expect(
+        sections
+            .split("\n")
+            .slice(1)
+            .map((line) => JSON.parse(line)),
+    ).toEqual([
+        {
+            pageId: "ada",
+            type: "character",
+            title: "Ada",
+            heading: "knowledge",
+            targetChars: 850,
+            body: "The key is hidden.",
+        },
+        {
+            pageId: "ada",
+            type: "character",
+            title: "Ada",
+            heading: "relationships",
+            targetChars: 1020,
+            body: "- Bea: trusted",
+        },
+        {
+            pageId: "harbor",
+            type: "location",
+            title: "Harbor",
+            heading: "Gate",
+            targetChars: 1020,
+            body: "The gate opened on 2025-04-03.",
+        },
+    ]);
+    for (const { body } of targets) {
+        expect(
+            messages
+                .map(({ content }) => content)
+                .join("\n")
+                .split(body),
+        ).toHaveLength(2);
+    }
+});
+
+it("includes each specialized batch rule once only when its heading is present", () => {
+    for (const headings of [
+        ["knowledge", "knowledge"],
+        ["relationships", "relationships"],
+        ["knowledge", "relationships", "knowledge", "relationships"],
+        ["goals", "condition"],
+    ]) {
+        const slots = batchCompactSlots({
+            language: "English",
+            targets: headings.map((heading, index) => ({
+                page: { id: `character-${index}`, type: "character", title: `Character ${index}` },
+                heading,
+                body: `Facts for character ${index}`,
+            })),
+        });
+        const text = assembleBatchCompactPrompt({ parseChatML: (text) => parseChatML(text, (text) => text) }, "", slots)
+            .map(({ content }) => content)
+            .join("\n");
+        for (const excerpt of ["Keep secrets", "each fact remains on the timeline", "Keep one fact per line"]) {
+            expect(text.split(excerpt), headings.join(", ")).toHaveLength(headings.includes("knowledge") ? 2 : 1);
+        }
+        for (const excerpt of ["one line per other character", "dropping how it changed and why"]) {
+            expect(text.split(excerpt), headings.join(", ")).toHaveLength(headings.includes("relationships") ? 2 : 1);
+        }
+        expect(text.includes("Keep every fact that is still true")).toBe(headings.includes("goals"));
+    }
 });
 
 it("tells the compaction model to preserve named dates and avoid day-relative wording", () => {

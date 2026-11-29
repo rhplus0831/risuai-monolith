@@ -7,9 +7,102 @@ import {
     type MemoryReceipt,
 } from "../../../../../shared/structuredMemory.ts";
 import { memoryRecords } from "../../../tests/memoryFixtures.ts";
-import { compactionTargets, readCompaction, type CompactionTarget } from "./compact.ts";
+import {
+    compactionChunks,
+    compactionTargets,
+    readBatchCompaction,
+    readCompaction,
+    type CompactionTarget,
+} from "./compact.ts";
 import { commitPages } from "./patches.ts";
 import { type PageStamp } from "./pages.ts";
+
+it("chunks targets in order with 4,000 body characters fitting and 4,001 standing apart", () => {
+    const targets: CompactionTarget[] = [
+        "😀".repeat(1000),
+        "b".repeat(2000),
+        "c".repeat(2000),
+        "d".repeat(2001),
+        "e".repeat(4001),
+        "f".repeat(1201),
+        "g".repeat(1201),
+    ].map((body, index) => ({
+        page: { id: "harbor", title: "Harbor", type: "location" },
+        heading: `Section ${index}`,
+        body,
+    }));
+    expect(compactionChunks(targets)).toEqual([
+        [targets[0], targets[1]],
+        [targets[2]],
+        [targets[3]],
+        [targets[4]],
+        [targets[5], targets[6]],
+    ]);
+});
+
+it("reads one batch outcome per target in target order using only its first named item", () => {
+    const harbor = { id: "harbor", title: "Harbor", type: "location" as const };
+    const pier = { id: "pier", title: "Pier", type: "location" as const };
+    const from = "x".repeat(1201);
+    const targets = [
+        { page: harbor, heading: "Gate", body: from },
+        { page: harbor, heading: "Hearth", body: from },
+        { page: pier, heading: "Gate", body: from },
+        { page: pier, heading: "Hearth", body: from },
+        { page: pier, heading: "Berth", body: from },
+    ];
+    const body = "  The gate is open.\n";
+    const answer = JSON.stringify({
+        compactions: [
+            { pageId: "elsewhere", heading: "Berth", body: "Unknown page" },
+            { pageId: "pier", heading: "Unknown", body: "Unknown heading" },
+            { pageId: "pier", heading: "Hearth", body: from + "x" },
+            { pageId: "pier", heading: "Gate", body: " \n\t" },
+            { pageId: "harbor", heading: "Hearth", body: from },
+            { pageId: "harbor", heading: "Gate", body },
+            { pageId: "harbor", heading: "Gate", body: from },
+            { pageId: "pier", heading: "Gate", body: "A later usable answer" },
+        ],
+    });
+    expect(readBatchCompaction(targets, answer)).toEqual({
+        ok: true,
+        outcomes: [
+            { ok: true, compaction: { pageId: "harbor", heading: "Gate", from, body } },
+            {
+                ok: false,
+                warning: {
+                    kind: "compactionNotSmaller",
+                    pageId: "harbor",
+                    heading: "Hearth",
+                    detail: "Harbor: Hearth",
+                },
+            },
+            {
+                ok: false,
+                warning: { kind: "compactionNotSmaller", pageId: "pier", heading: "Gate", detail: "Pier: Gate" },
+            },
+            {
+                ok: false,
+                warning: { kind: "compactionNotSmaller", pageId: "pier", heading: "Hearth", detail: "Pier: Hearth" },
+            },
+            {
+                ok: false,
+                warning: { kind: "compactionFailed", pageId: "pier", heading: "Berth", detail: "Pier: Berth" },
+            },
+        ],
+    });
+});
+
+it("fails an unreadable batch as a whole without per-target outcomes", () => {
+    const targets: CompactionTarget[] = ["Gate", "Hearth"].map((heading) => ({
+        page: { id: "harbor", title: "Harbor", type: "location" },
+        heading,
+        body: "x".repeat(1201),
+    }));
+    for (const answer of ["not JSON", '{"body":"A single answer"}']) {
+        expect(readBatchCompaction(targets, answer), answer).toEqual({ ok: false });
+    }
+});
 
 it("targets a changed section only when it exceeds its own page type's budget", () => {
     for (const type of ["character", "location", "faction", "item", "concept", "note"] as const) {

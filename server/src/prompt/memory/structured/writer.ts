@@ -40,7 +40,14 @@ import { MemoryHostFailure, type MemoryTaskHostDeps } from "../memoryTaskHost.ts
 import type { StructuredMemoryCommit, StructuredMemoryWriter, StructuredMemoryWriterResult } from "../memoryTasks.ts";
 import { adoptedEvents } from "./adopt.ts";
 import { admitAnalysis, type Admission, parseAnalysis } from "./analysis.ts";
-import { type Compaction, compactionTargets, readCompaction } from "./compact.ts";
+import {
+    type Compaction,
+    compactionChunks,
+    type CompactionTarget,
+    compactionTargets,
+    readBatchCompaction,
+    readCompaction,
+} from "./compact.ts";
 import {
     type AliasSeed,
     aliasSeeds,
@@ -59,8 +66,10 @@ import { commitPages, parsePatches, showTargets } from "./patches.ts";
 import {
     analysisSlots,
     assembleAnalysisPrompt,
+    assembleBatchCompactPrompt,
     assembleCompactPrompt,
     assemblePatchPrompt,
+    batchCompactSlots,
     compactSlots,
     fillSlots,
     greetingEntry,
@@ -76,7 +85,7 @@ import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWi
 
 /**
  * The Structured Memory writer: an analysis call per window unless a failed run supplies its parsed
- * analysis, a patch call when a writable target can be shown, a compaction call for each section a
+ * analysis, a patch call when a writable target can be shown, compaction calls for chunks of sections a
  * patch left past its budget, and a `memory_runs` row that shows how it went. The rows are the writer's
  * whole state: a restart loses nothing, and pausing needs no table of its own.
  *
@@ -115,11 +124,11 @@ import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWi
  *   It fails as the analysis call does, `patchFailed`, because an event committed without it would close
  *   the window for good. A page it may not touch is no such failure: that page is listed and the rest commit.
  * - Compaction: it comes before the commit, in the one run, so the event, its pages, and the recorded run
- *   stay one commit. A dry run names the sections, each gets one call, and every closing attempt
- *   recomputes the changes with stable new-page and scene ids. A compaction no longer allowed by fresh
- *   records is dropped. A returned call failure or an unusable answer is a warning and the run goes on;
- *   throws go as for the patch call. Its prompt and answer stay out of the run, whose record margin
- *   does not cover them.
+ *   stay one commit. A dry commit names the sections, grouped into calls by body length; only an
+ *   unreadable batch answer retries each section singly. Every closing attempt recomputes the changes
+ *   with stable new-page and scene ids. A compaction no longer allowed by fresh records is dropped.
+ *   Returned call failures and unusable bodies warn; throws go as for the patch call. A dry run makes
+ *   no compaction call. Prompts and answers stay out of the run, whose record margin does not cover them.
  * - Success: one commit writes the event, its threads, its pages, and the recorded run. A refusal for
  *   the revision admits the answer again against fresh records, with no call, and a new page keeps its
  *   id, which the patches name.
@@ -864,9 +873,10 @@ function historicalAnalysis(analysis: MemoryAnalysisResult): MemoryAnalysisResul
  * leaving the opening row pending for the next start, as do `staleInput` and `windowChanged`.
  * New page ids remain stable because the patches already name them.
  *
- * Compaction follows the dry commit only when patches were returned, with at most
- * `patchesPerCall` targets. Returned call failures and unusable bodies are warnings; throws still
- * propagate. Compaction prompts and answers are not stored. Each call's input is counted before it is
+ * Compaction follows the dry commit when patches were returned and this is not a dry run, grouping
+ * at most `patchesPerCall` targets by body length. An unreadable batch retries singly; returned call
+ * failures and unusable bodies warn, and throws propagate. Prompts and answers are not stored.
+ * Each call's input, including a fallback's, is counted before it is
  * sent; output tokens count nonempty successful answers, and duration ends before commit and warming.
  * Cross-module admission and compaction use `server/src/prompt/memory/structured/analysis.ts`,
  * `server/src/prompt/memory/structured/patches.ts` and `server/src/prompt/memory/structured/compact.ts`.
@@ -1062,7 +1072,7 @@ export function createStructuredWriter(
             const { targets, warnings: skipped } = compactionTargets(written.pages, written.receipts);
             compactionWarnings.push(...skipped);
             const language = writerLanguage(arg);
-            for (const target of targets) {
+            const compactSingle = async (target: CompactionTarget) => {
                 const slots = compactSlots({ language, ownerInstructions: writerOwnerInstructions(arg), target });
                 const formated = assembleCompactPrompt(host, writerSettings(host).instructions, slots);
                 for (const message of formated) {
@@ -1071,13 +1081,49 @@ export function createStructuredWriter(
                 const compactAnswer = await call(formated);
                 if ("reason" in compactAnswer) {
                     compactionWarnings.push(sectionWarning("compactionFailed", target.page, target.heading));
-                    continue;
+                    return;
                 }
                 const read = readCompaction(target, compactAnswer.text);
                 if (read.ok) {
                     compactions.push(read.compaction);
                 } else {
                     compactionWarnings.push(read.warning);
+                }
+            };
+            for (const chunk of compactionChunks(targets)) {
+                if (chunk.length === 1) {
+                    await compactSingle(chunk[0]);
+                    continue;
+                }
+                const slots = batchCompactSlots({
+                    language,
+                    ownerInstructions: writerOwnerInstructions(arg),
+                    targets: chunk,
+                });
+                const formated = assembleBatchCompactPrompt(host, writerSettings(host).instructions, slots);
+                for (const message of formated) {
+                    run = { ...run, inputTokens: run.inputTokens + (await tokenizer.tokenizeChat(message)) };
+                }
+                const compactAnswer = await call(formated);
+                if ("reason" in compactAnswer) {
+                    for (const target of chunk) {
+                        compactionWarnings.push(sectionWarning("compactionFailed", target.page, target.heading));
+                    }
+                    continue;
+                }
+                const read = readBatchCompaction(chunk, compactAnswer.text);
+                if (!read.ok) {
+                    for (const target of chunk) {
+                        await compactSingle(target);
+                    }
+                    continue;
+                }
+                for (const outcome of read.outcomes) {
+                    if (outcome.ok) {
+                        compactions.push(outcome.compaction);
+                    } else {
+                        compactionWarnings.push(outcome.warning);
+                    }
                 }
             }
         }

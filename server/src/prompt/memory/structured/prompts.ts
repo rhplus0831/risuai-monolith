@@ -52,8 +52,8 @@ import type { WriterWindow } from "./window.ts";
  * The analysis prompt's size is a cost on every recorded turn: its fixed parts stay short and everything
  * it lists is bounded. Only `messages` is not, because a quote must be found in a read message's whole text.
  * The default patch prompt holds no message and everything in it is bounded, so it needs no size check
- * of its own; a custom one is checked by the writer, since its frame can be any length. Neither needs the
- * compaction prompt: it holds one section, and no run keeps it.
+ * of its own; a custom one is checked by the writer, since its frame can be any length. Compaction prompts
+ * hold a chunk of sections bounded by body length, or one larger section, and stay out of stored runs.
  */
 
 /** The analysis prompt's slot names, in the default frame's order. */
@@ -85,6 +85,9 @@ export type PatchSlots = Record<(typeof PATCH_SLOT_NAMES)[number], string>;
 
 /** The compaction prompt's named inputs: `page` says what the section is, and `section` is its body. */
 export type CompactSlots = Record<"format" | "rules" | "language" | "page" | "section", string>;
+
+/** The batch compaction prompt lists each section with its identity, target length, and body. */
+export type BatchCompactSlots = Record<"format" | "rules" | "language" | "sections", string>;
 
 /** What the slots are written from. */
 export type AnalysisInput = {
@@ -133,6 +136,9 @@ export type CompactInput = {
     ownerInstructions?: string;
     target: CompactionTarget;
 };
+
+/** A batch shares the single call's instructions and language. */
+export type BatchCompactInput = Omit<CompactInput, "target"> & { targets: readonly CompactionTarget[] };
 
 const SLOT_TOKEN_REGEX = /{{slot::([a-z]+)}}/g;
 /** What an empty list shows, so the model does not read it as a gap in the prompt. */
@@ -296,19 +302,28 @@ function patchRulesFor(rows: readonly PatchRow[]): string {
 const COMPACT_FORMAT = `Answer with one JSON object and nothing else:
 { "body": "the section's whole shorter text" }`;
 
+const BATCH_COMPACT_FORMAT = `Answer with one JSON object and nothing else:
+{ "compactions": [{ "pageId": "the section's pageId", "heading": "the section's heading", "body": "the section's whole shorter text" }] }
+Return one item per section. Copy each section's pageId and heading exactly.`;
+
+const COMPACT_KNOWLEDGE_RULES = `- Keep secrets, facts other characters do not know, and facts that still change what the character will do, and add nothing.
+- Drop facts the story has moved past and details a broader fact already implies; each fact remains on the timeline.
+- Keep one fact per line.`;
+const COMPACT_RELATIONSHIPS_RULES = `- Keep one line per other character in the form - <name>: <current standing>.
+- Keep only the current standing, dropping how it changed and why (the timeline keeps that) and every "(was: ...)" line, and add nothing.`;
+const COMPACT_GENERAL_RULES = `- Keep every fact that is still true and each current value, and add nothing.
+- Drop repetition and superseded "(was: ...)" lines first.`;
+const COMPACT_DATE_RULE = `- Keep the dates the section names and ${RELATIVE_DAY_WORDING}`;
+
 /** Compaction aims below the section's budget, with specific rules for knowledge and relationships. */
 function compactRules(heading: string, budget: number): string {
     const rules =
         heading === "knowledge"
-            ? `- Keep secrets, facts other characters do not know, and facts that still change what the character will do, and add nothing.
-- Drop facts the story has moved past and details a broader fact already implies; each fact remains on the timeline.
-- Keep one fact per line.`
+            ? COMPACT_KNOWLEDGE_RULES
             : heading === "relationships"
-              ? `- Keep one line per other character in the form - <name>: <current standing>.
-- Keep only the current standing, dropping how it changed and why (the timeline keeps that) and every "(was: ...)" line, and add nothing.`
-              : `- Keep every fact that is still true and each current value, and add nothing.
-- Drop repetition and superseded "(was: ...)" lines first.`;
-    return `Rules:\n${rules}\n- Keep the dates the section names and ${RELATIVE_DAY_WORDING}\n- Aim for at most ${sectionTargetChars(budget)} characters.`;
+              ? COMPACT_RELATIONSHIPS_RULES
+              : COMPACT_GENERAL_RULES;
+    return `Rules:\n${rules}\n${COMPACT_DATE_RULE}\n- Aim for at most ${sectionTargetChars(budget)} characters.`;
 }
 
 /**
@@ -390,6 +405,19 @@ Write all text but ids in this language: {{slot::language}}${addedInstructions(i
 
 Section:
 {{slot::section}}<|im_end|>`;
+}
+
+/** Several sections share a call, with identities in the answer so partial results stay independent. */
+function batchCompactFrame(instructions: string): string {
+    return `<|im_start|>system<|im_sep|>You keep the pages of a long roleplay's memory. Make each listed section shorter without changing what it says.
+
+{{slot::format}}
+
+{{slot::rules}}
+
+Write all text but ids and headings in this language: {{slot::language}}${addedInstructions(instructions)}<|im_end|>
+<|im_start|>user<|im_sep|>Sections:
+{{slot::sections}}<|im_end|>`;
 }
 
 /**
@@ -537,6 +565,41 @@ export function compactSlots({ language, ownerInstructions, target }: CompactInp
         language: clampText(language, LIMITS.labelChars),
         page: JSON.stringify({ type, title, heading }),
         section: body,
+    };
+}
+
+/** Each rule set names the headings it governs and appears only when the chunk needs it. */
+export function batchCompactSlots({ language, ownerInstructions, targets }: BatchCompactInput): BatchCompactSlots {
+    const headings = new Set(targets.map(({ heading }) => heading));
+    const rules = ["Rules for every section:", COMPACT_DATE_RULE];
+    if (headings.has("knowledge")) {
+        rules.push(`For sections with heading "knowledge":\n${COMPACT_KNOWLEDGE_RULES}`);
+    }
+    if (headings.has("relationships")) {
+        rules.push(`For sections with heading "relationships":\n${COMPACT_RELATIONSHIPS_RULES}`);
+    }
+    if ([...headings].some((heading) => heading !== "knowledge" && heading !== "relationships")) {
+        rules.push(
+            `For every section with a heading other than "knowledge" or "relationships":\n${COMPACT_GENERAL_RULES}`,
+        );
+    }
+    rules.push("- For every section, aim for at most its targetChars characters.");
+    return {
+        format: BATCH_COMPACT_FORMAT,
+        rules: withOwnerInstructions(rules.join("\n"), ownerInstructions),
+        language: clampText(language, LIMITS.labelChars),
+        sections: targets
+            .map(({ page: { id, type, title }, heading, body }) =>
+                JSON.stringify({
+                    pageId: id,
+                    type,
+                    title,
+                    heading,
+                    targetChars: sectionTargetChars(memorySectionBudget(type, heading)),
+                    body,
+                }),
+            )
+            .join("\n"),
     };
 }
 
@@ -692,6 +755,15 @@ export function assembleCompactPrompt(
     slots: CompactSlots,
 ): OpenAIChat[] {
     return assemblePrompt(host, compactFrame(instructions), slots);
+}
+
+/** The code-owned batch frame is used in both default and fine-tuning modes. */
+export function assembleBatchCompactPrompt(
+    host: Pick<MemoryHost, "parseChatML">,
+    instructions: string,
+    slots: BatchCompactSlots,
+): OpenAIChat[] {
+    return assemblePrompt(host, batchCompactFrame(instructions), slots);
 }
 
 /** The chapter frame always reads the ordered events through slots, including under fine-tuning. */
