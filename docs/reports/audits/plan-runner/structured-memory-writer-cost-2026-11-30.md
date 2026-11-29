@@ -13,6 +13,9 @@
 A2 is `fixed in plan` with one sentence `narrowed`, and A1 is a `limitation` whose class was changed from `outcome`
 to `edge`. A19 stays `unverified` until the plan's manual checks.
 
+Owner's answer, 2026-11-30: the five calls were put to the owner with the plan's other departures from its source
+draft, and accepted as the plan has them. The plan records them under "Owner decisions (2026-11-30)".
+
 ## Counts
 
 | Severity   | First draft | Filed about the corrections | Open now |

@@ -2,14 +2,12 @@
 
 Status: second draft, 2026-11-30, converted from an external Korean draft (a `PLAN.md` at the repository root, since
 removed). Audited at `7a985a97f` and revised twice
-([report](../reports/audits/plan-runner/structured-memory-writer-cost-2026-11-30.md)). No P1 is open. Narrowed by
-the audit, for the owner to confirm: D5 is withdrawn (A7); a flush with no window writes no run and is not in the
-Log (A10); a compaction batch holds at most 4,000 characters of bodies and an unreadable answer falls back to single
-calls (A19); D10 adds no replay check (A2). Limitations added: a reused analysis is trusted as stored (A1), a deleted
-stage connection is not named in its refusal (A8), and a greeting-only window whose saved greeting continues the new
-one (A2). A19 stays unverified until the manual checks. The draft's eight items are all here but D5. Where the code
-at `c4510b482` disproves the draft's mechanism the decision below differs, and each such difference is listed under
-[Changes from the draft](#changes-from-the-draft) for the owner to confirm. Landed: none.
+([report](../reports/audits/plan-runner/structured-memory-writer-cost-2026-11-30.md)). No P1 is open. The audit
+narrowed four items and added three Limitations, and the owner accepted them the same day with the other calls that
+make the plan promise less than the draft ([Owner decisions](#owner-decisions-2026-11-30)). A19 stays unverified
+until the manual checks. The draft's eight items are all here but D5. Where the code at `c4510b482` disproves the
+draft's mechanism the decision below differs, and each such difference is listed under
+[Changes from the draft](#changes-from-the-draft). Landed: none.
 
 Sources: the [Structured Memory guides](../structure/structured-memory/README.md) (writer, read, records, rebuild,
 lifecycle) and the source, read at `c4510b482`; an eight-question read-only fan-out over the same commit (the retry
@@ -388,8 +386,9 @@ by a fan-out worker, its citations spot-checked).
 
 ### Changes from the draft
 
-For the owner to confirm. Each replaces a mechanism of the draft that the code does not support, or fills a case the
-draft left open.
+Each replaces a mechanism of the draft that the code does not support, or fills a case the draft left open. The
+ones that make the plan promise less than the draft, or add a Limitation, were put to the owner and accepted
+([Owner decisions](#owner-decisions-2026-11-30)); the others correct how a result is built.
 
 - D1 reverses a limitation the writer guide records with a reason (Structured Memory D3). The reuse commits nothing
   early, so the reason given there does not forbid it.
@@ -414,6 +413,23 @@ draft left open.
 - D31 writes no run for a flush without a window, so it is not in the Log.
 - D29 attributes a change to the events that named the page, not to every event of the batch.
 - The cost preview is not changed: it never counted patch calls.
+
+### Owner decisions (2026-11-30)
+
+Asked after the audit, with what each costs and protects, and accepted as the plan has them:
+
+- A retry after a failed patch call reuses the stored analysis, which reverses the limitation recorded under
+  Structured Memory D3 (D1).
+- The key-line saving is dropped whole: the patch prompt keeps every key line (D5, audit A7).
+- A flush with no window, the panel's "Apply now", leaves no run in the Log (D31, A10).
+- A compaction batch holds at most 4,000 characters of bodies and falls back to single calls when its answer cannot
+  be read; whether a batch answer comes back whole is settled by the manual check with a real model (D13, A19).
+- A stored analysis is trusted as stored, with no shape validator (D1's Limitation, A1).
+- A greeting-only window whose saved greeting continued the new one still replays, and a quote of it can end
+  unverified (D10's Limitation, A2).
+- A deleted stage connection is not named in the refusal a person reads (D19's Limitation, A8).
+- Compaction still starts over 100% of a section's budget and aims at 85%; the draft's start at 115% is not taken
+  (D12).
 
 ## Rules For Every Slice
 
