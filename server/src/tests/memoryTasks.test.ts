@@ -34,7 +34,7 @@ import {
     STRUCTURED_MEMORY_LIMITS as LIMITS,
 } from "../../../shared/structuredMemory.ts";
 import { MAX_READ_RESPONSE_BYTES } from "../../../shared/resources.ts";
-import { commitWindow } from "../prompt/memory/structured/writer.ts";
+import { commitWindow, flushPendingPatches } from "../prompt/memory/structured/writer.ts";
 import type { RunningJob } from "../jobs/generationJobs.ts";
 import type { GenerationRunnerDeps } from "../jobs/runSetup.ts";
 import { runMemoryTest } from "../prompt/memory/structured/testRun.ts";
@@ -51,7 +51,7 @@ import {
 } from "../prompt/memory/structured/reconcile.ts";
 import { retrieveLanes } from "../prompt/memory/structured/retrieve.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
-import { createResourceStore, type ChatInvalidation } from "../data/resourceStore.ts";
+import { createResourceStore, ResourceConflictError, type ChatInvalidation } from "../data/resourceStore.ts";
 import { createGenerationLock } from "../jobs/generationLock.ts";
 import { createCheckpointService } from "../data/checkpointService.ts";
 import { MaintenanceError, type MaintenanceGate } from "../data/snapshots.ts";
@@ -2912,6 +2912,459 @@ describe("structured memory tasks", () => {
             heading: "Gate",
             op: "upsert",
             body,
+        });
+
+        const flush = (t: Harness) => {
+            const scope = t.jobScope("k1");
+            const input = writerInput(t);
+            const signal = new AbortController().signal;
+            const { host, tokenizer } = createMemoryTaskHost({
+                scope,
+                input,
+                deps: t.hostDeps,
+                signal,
+                fence: () => {},
+            });
+            return flushPendingPatches(t.store, {
+                scope,
+                input,
+                host,
+                tokenizer,
+                signal,
+                commit: (baseRevision, changes) => {
+                    try {
+                        return {
+                            outcome: "committed",
+                            revision: t.store.memory.write("c", "k1", { epoch: input.epoch, baseRevision }, changes),
+                        };
+                    } catch (error) {
+                        if (error instanceof ResourceConflictError)
+                            return { outcome: "refused", reason: "revisionConflict" };
+                        throw error;
+                    }
+                },
+            });
+        };
+        const flushRequest = (t: Harness, finished: ReturnType<typeof flush>, index = t.provider.requests.length) =>
+            Promise.race([
+                t.provider.request(index),
+                finished.then((result) => {
+                    throw new Error(`Flush ended before its request: ${JSON.stringify(result)}`);
+                }),
+            ]);
+
+        it("flushes pending pages with compaction in one revision without adding a run, even if warming fails", async () => {
+            const t = structuredHarness({ embeddingFail: true });
+            stageConnections(t);
+            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            const earlier = pending(t, "arrival", [0, 1], [harbor.id]);
+            const later = pending(t, "opening", [2, 3], [harbor.id]);
+            const runs = memoryRecords(["failed-1", "failed-2"]).runs.map((run) => ({
+                ...run,
+                result: "failed" as const,
+                window: earlier.sources.map((source) => ({ ...source, index: source.index!, hash: source.hash! })),
+            }));
+            writeMemory(t.store, "c", "k1", { pages: [harbor], events: [earlier, later], runs });
+            const before = contents(t);
+            const chat = t.chat("k1");
+            const writes = vi.spyOn(t.store.memory, "write");
+            const finished = flush(t);
+            const patch = await flushRequest(t, finished, 0);
+            expect(t.provider.asked(patch)).toContain("Recorded arrival");
+            expect(t.provider.asked(patch)).toContain("Recorded opening");
+            const patchAnswer = JSON.stringify({ patches: [patchGate(harbor.id, "Long".repeat(400))] });
+            patch.answer(patchAnswer);
+            const compact = await flushRequest(t, finished, 1);
+            const compactAnswer = JSON.stringify({ body: "The gate opened." });
+            compact.answer(compactAnswer);
+            const answer = await finished;
+            expect(answer).toMatchObject({
+                outcome: "flushed",
+                result: {
+                    kind: "memoryFlush",
+                    events: [earlier.id, later.id],
+                    pages: [
+                        {
+                            pageId: harbor.id,
+                            sections: [
+                                expect.objectContaining({ heading: "Gate" }),
+                                expect.objectContaining({ heading: "Gate" }),
+                            ],
+                        },
+                    ],
+                    refused: [],
+                    warnings: [expect.objectContaining({ kind: "compacted", pageId: harbor.id, heading: "Gate" })],
+                    model: "reported-compact",
+                    outputTokens: patchAnswer.length + compactAnswer.length,
+                },
+            });
+            expect(answer.outcome === "flushed" && answer.result.inputTokens).toBeGreaterThan(0);
+            expect(writes).toHaveBeenCalledTimes(1);
+            expect(writes.mock.calls[0][2].baseRevision).toBe(before.revision);
+            expect(writes.mock.calls[0][3]).toEqual({
+                events: [expect.objectContaining({ id: earlier.id }), expect.objectContaining({ id: later.id })],
+                pages: [expect.objectContaining({ id: harbor.id })],
+            });
+            expect(Number(contents(t).revision.split(":").at(-1))).toBe(Number(before.revision.split(":").at(-1)) + 1);
+            expect(contents(t).runs).toEqual(before.runs);
+            expect(contents(t).runs.filter(({ result }) => result === "failed")).toHaveLength(2);
+            for (const row of runs) expect(t.store.memory.readRecord("c", "k1", "runs", row.id)!.data).toEqual(row);
+            for (const row of [earlier, later]) expect(readEvent(t, row.id)).not.toHaveProperty("pendingPatch");
+            expect(pageRecords(t)).toEqual([
+                expect.objectContaining({
+                    id: harbor.id,
+                    links: [],
+                    sections: [
+                        expect.objectContaining({
+                            body: "The gate opened.",
+                            provenance: [earlier.id, later.id],
+                            sources: [...earlier.sources, ...later.sources],
+                        }),
+                    ],
+                }),
+            ]);
+            expect(t.chat("k1")).toEqual(chat);
+            expect(t.embeddings.bodies.length).toBeGreaterThan(0);
+            expect(t.provider.requests).toHaveLength(2);
+        });
+
+        it("preserves the failed-run pause and the test run's window across a standalone flush", async () => {
+            const t = batched();
+            const earlier = pending(t, "arrival", [0, 1], ["gone"]);
+            const runs = memoryRecords(["f1", "f2", "f3", "f4", "f5"]).runs.map((run) => ({
+                ...run,
+                result: "failed" as const,
+                window: earlier.sources.map((source) => ({ ...source, index: source.index!, hash: source.hash! })),
+            }));
+            writeMemory(t.store, "c", "k1", { events: [earlier], runs });
+            const probe = async () => {
+                const terminal = t.nextTerminal("k1");
+                t.service.handOff(writerInput(t));
+                expect((await terminal).status).toMatchObject({ state: "skipped", reason: "writerPaused" });
+                await t.service.drain();
+                const emit = vi.fn<RunningJob["emit"]>();
+                const index = t.provider.requests.length;
+                const finished = runMemoryTest(
+                    {
+                        id: "test-memory",
+                        epoch: t.store.epoch(),
+                        context: {
+                            characterId: "c",
+                            chatId: "k1",
+                            presetId: t.ids.presetId,
+                            modelPresetId: t.ids.modelPresetId,
+                            personaId: t.ids.personaId,
+                            chatRevision: t.revision("k1")!,
+                            mode: "normal",
+                            input: "",
+                        },
+                        signal: new AbortController().signal,
+                        hooks: { providers: [] },
+                        emit,
+                    } as unknown as RunningJob,
+                    {
+                        ...t.hostDeps,
+                        store: t.store,
+                        kinds: t.kinds,
+                        memoryTasks: t.service,
+                    } as unknown as GenerationRunnerDeps,
+                );
+                const request = await Promise.race([
+                    t.provider.request(index),
+                    finished.then(() => {
+                        throw new Error("Test run ended before analysis");
+                    }),
+                ]);
+                request.answer(JSON.stringify(analysis()));
+                await finished;
+                expect(emit).toHaveBeenCalledWith(
+                    expect.objectContaining({
+                        type: "done",
+                        result: expect.objectContaining({
+                            kind: "memoryTest",
+                            messageIds: ["m1", "m2"],
+                            outcome: "recorded",
+                        }),
+                    }),
+                );
+            };
+            await probe();
+            expect(await flush(t)).toMatchObject({ outcome: "flushed", result: { events: [earlier.id] } });
+            await probe();
+            expect(contents(t).runs.filter(({ result }) => result === "failed")).toHaveLength(5);
+            expect(t.provider.requests).toHaveLength(2);
+        });
+
+        it.each(["gone", "refused"] as const)(
+            "clears pending events without a call when their targets are %s",
+            async (target) => {
+                const t = batched();
+                const page = memoryRecords(["harbor"]).pages[0];
+                page.type = "character";
+                page.sections = CHARACTER_SECTION_SLOTS.map((heading) => ({
+                    ...page.sections[0],
+                    heading,
+                    locked: true,
+                }));
+                const earlier = pending(t, "arrival", [0, 1], [page.id]);
+                writeMemory(t.store, "c", "k1", { events: [earlier], pages: target === "gone" ? [] : [page] });
+                const before = pageRecords(t);
+                const writes = vi.spyOn(t.store.memory, "write");
+                expect(await flush(t)).toEqual({
+                    outcome: "flushed",
+                    result: {
+                        kind: "memoryFlush",
+                        events: [earlier.id],
+                        pages: [],
+                        warnings: [],
+                        inputTokens: 0,
+                        outputTokens: 0,
+                        refused:
+                            target === "gone"
+                                ? []
+                                : [{ candidate: candidate(page.id, "From arrival"), refusal: "allLocked" }],
+                    },
+                });
+                expect(t.provider.requests).toEqual([]);
+                expect(writes).toHaveBeenCalledTimes(1);
+                expect(Object.keys(writes.mock.calls[0][3])).toEqual(["events"]);
+                expect(readEvent(t, earlier.id)).not.toHaveProperty("pendingPatch");
+                expect(pageRecords(t)).toEqual(before);
+                expect(contents(t).runs).toEqual([]);
+            },
+        );
+
+        it("settles only eligible pending events and writes nothing when only stale, retracted or re-record marked events remain", async () => {
+            const t = batched();
+            const stale = pending(t, "stale", [0], ["gone"]);
+            const marked = { ...pending(t, "marked", [1], ["gone"]), rerecord: true };
+            const retired = { ...pending(t, "retired", [1], ["gone"]), status: "retracted" as const };
+            const live = pending(t, "live", [1], ["gone"]);
+            writeMemory(t.store, "c", "k1", { events: [stale, marked, retired, live] });
+            t.write("k1", [{ op: "setText", id: "m1", text: "Changed source" }]);
+            const waiting = [stale, marked, retired].map(({ id }) => readEvent(t, id));
+            expect(await flush(t)).toMatchObject({ outcome: "flushed", result: { events: [live.id] } });
+            const before = contents(t);
+            const writes = vi.spyOn(t.store.memory, "write");
+            expect(await flush(t)).toMatchObject({ outcome: "flushed", result: { events: [], pages: [] } });
+            expect(writes).not.toHaveBeenCalled();
+            expect(contents(t)).toEqual(before);
+            expect(waiting.map(({ id }) => readEvent(t, id))).toEqual(waiting);
+            expect(t.provider.requests).toEqual([]);
+        });
+
+        it("answers a failed standalone patch without writing any memory", async () => {
+            const t = batched();
+            const page = memoryRecords(["harbor"]).pages[0];
+            writeMemory(t.store, "c", "k1", { pages: [page], events: [pending(t, "arrival", [0, 1], [page.id])] });
+            const before = readMemoryRecords(t.store, "c", "k1");
+            const revision = contents(t).revision;
+            const writes = vi.spyOn(t.store.memory, "write");
+            const finished = flush(t);
+            (await flushRequest(t, finished, 0)).fail("Patch unavailable");
+            expect(await finished).toMatchObject({
+                outcome: "failed",
+                error: expect.stringContaining("Patch unavailable"),
+            });
+            expect(writes).not.toHaveBeenCalled();
+            expect(contents(t).revision).toBe(revision);
+            expect(readMemoryRecords(t.store, "c", "k1")).toEqual(before);
+        });
+
+        it.each(["edited", "retracted"] as const)(
+            "refuses a standalone flush when a participating event is %s during the call",
+            async (change) => {
+                const t = batched();
+                const page = memoryRecords(["harbor"]).pages[0];
+                const earlier = pending(t, "arrival", [0, 1], [page.id]);
+                writeMemory(t.store, "c", "k1", { pages: [page], events: [earlier] });
+                const finished = flush(t);
+                const request = await flushRequest(t, finished, 0);
+                writeMemory(t.store, "c", "k1", {
+                    events: [
+                        {
+                            ...readEvent(t, earlier.id),
+                            ...(change === "edited"
+                                ? { summary: "A corrected arrival." }
+                                : { status: "retracted" as const }),
+                        },
+                    ],
+                });
+                const before = readMemoryRecords(t.store, "c", "k1");
+                const revision = contents(t).revision;
+                const writes = vi.spyOn(t.store.memory, "write");
+                request.answer(JSON.stringify({ patches: [patchGate(page.id)] }));
+                expect(await finished).toEqual({ outcome: "skipped", reason: "windowChanged" });
+                expect(writes).not.toHaveBeenCalled();
+                expect(contents(t).revision).toBe(revision);
+                expect(readMemoryRecords(t.store, "c", "k1")).toEqual(before);
+            },
+        );
+
+        it("rebuilds seven windows in batches of three and queues the final flush when its window share is spent", async () => {
+            const t = structuredHarness({
+                hypaSettings: { structured: { cadence: "everyTurn", patchBatchEvents: 3, patchFlushImportant: false } },
+                limits: { maxWriterWindows: 7 },
+            });
+            t.write(
+                "k1",
+                Array.from({ length: 8 }, (_, i): ChatOp => ({
+                    op: "append",
+                    anchor: { end: true },
+                    messages: [
+                        {
+                            chatId: `m${i + 8}`,
+                            role: i % 2 === 0 ? "char" : "user",
+                            data: `Line ${i + 8}`,
+                        },
+                    ],
+                })),
+            );
+            const page = { ...memoryRecords(["harbor"]).pages[0], contextMode: "always" as const };
+            writeMemory(t.store, "c", "k1", { pages: [page] });
+            const before = contents(t).revision;
+            const input = beginStagedRun(
+                t,
+                "rebuild",
+                Array.from({ length: 7 }, (_, i) => [`m${2 * i + 1}`, `m${2 * i + 2}`]),
+            );
+            const finished = t.nextEvent(
+                ({ status }) =>
+                    ("reason" in status && status.reason === "rebuilt") ||
+                    status.state === "failed" ||
+                    status.state === "skipped",
+            );
+            expect(t.service.rebuild(input).outcome).toBe("queued");
+            const discoveries = [
+                "The crew arrived by ferry.",
+                "Mira found a silver key inside the archive.",
+                "A storm destroyed the eastern bridge.",
+                "The baker confessed to hiding the ledger.",
+                "Two guards abandoned their posts at dawn.",
+                "Someone painted a warning on the lighthouse wall.",
+                "The captain paid every outstanding debt.",
+            ];
+            let index = 0;
+            for (let window = 1; window <= 7; window++) {
+                (await nextPatch(t, index++, finished)).answer(
+                    JSON.stringify({
+                        ...analysis({ title: `Turn ${window}`, summary: discoveries[window - 1] }),
+                        pageCandidates: [candidate(page.id)],
+                    }),
+                );
+                if (window % 3 === 0) {
+                    const patch = await nextPatch(t, index++, finished);
+                    for (let member = window - 2; member <= window; member++)
+                        expect(t.provider.asked(patch)).toContain(discoveries[member - 1]);
+                    expect(contents(t).revision).toBe(before);
+                    patch.answer(JSON.stringify({ patches: [patchGate(page.id, `Batch ${window}.`)] }));
+                }
+            }
+            const last = await nextPatch(t, index++, finished);
+            expect(t.provider.asked(last)).toContain(discoveries[6]);
+            expect(t.provider.asked(last)).not.toContain(discoveries[5]);
+            const staged = t.store.memory.rebuild.staged;
+            expect(staged.readContents("c", "k1")!.events.filter(({ pendingPatch }) => pendingPatch)).toHaveLength(1);
+            expect(
+                t.events.filter(({ status }) => "reason" in status && status.reason === "rebuildContinues"),
+            ).toHaveLength(1);
+            expect(t.events.filter(({ status }) => status.state === "queued")).toHaveLength(2);
+            expect(contents(t).revision).toBe(before);
+            last.answer(JSON.stringify({ patches: [patchGate(page.id, "Final discovery.")] }));
+            expect((await finished).status).toMatchObject({ state: "done", reason: "rebuilt", done: 7, total: 7 });
+            await t.service.drain();
+            expect(t.provider.requests).toHaveLength(10);
+            expect(contents(t).events).toHaveLength(7);
+            for (const { id } of contents(t).events) expect(readEvent(t, id)).not.toHaveProperty("pendingPatch");
+            expect(contents(t).runs).toHaveLength(7);
+            expect(t.store.memory.readRecord("c", "k1", "pages", page.id)!.data.sections[0].body).toBe(
+                "Final discovery.",
+            );
+            expect(t.store.memory.rebuild.status("c", "k1")).toBeNull();
+        });
+
+        it("keeps a disabled reply's pending event through a rebuild and drops its removed target on the next flush", async () => {
+            const t = structuredHarness({
+                hypaSettings: { structured: { patchBatchEvents: 3, patchFlushImportant: false } },
+            });
+            const page = memoryRecords(["harbor"]).pages[0];
+            const earlier = pending(t, "arrival", [1], [page.id]);
+            writeMemory(t.store, "c", "k1", { pages: [page], events: [earlier] });
+            t.write("k1", [{ op: "patchMessage", id: "m2", set: { disabled: true } }]);
+            const saved = readEvent(t, earlier.id);
+            const input = beginStagedRun(t, "rebuild", [["m3", "m4"]]);
+            const terminal = t.nextTerminal("k1");
+            t.service.rebuild(input);
+            (await nextPatch(t, 0, terminal)).answer(JSON.stringify(analysis()));
+            expect((await terminal).status).toMatchObject({ state: "done", reason: "rebuilt" });
+            await t.service.drain();
+            expect(readEvent(t, earlier.id)).toEqual(saved);
+            expect(t.store.memory.readRecord("c", "k1", "pages", page.id)).toBeNull();
+            t.write("k1", [{ op: "patchMessage", id: "m2", set: { disabled: false } }]);
+            expect(await flush(t)).toMatchObject({
+                outcome: "flushed",
+                result: { events: [earlier.id], pages: [], refused: [] },
+            });
+            expect(readEvent(t, earlier.id)).not.toHaveProperty("pendingPatch");
+            expect(t.provider.requests).toHaveLength(1);
+        });
+
+        it("keeps staging after a failed final flush and resumes the flush before swapping", async () => {
+            const t = structuredHarness({
+                hypaSettings: { structured: { patchBatchEvents: 3, patchFlushImportant: false } },
+            });
+            const page = { ...memoryRecords(["harbor"]).pages[0], contextMode: "always" as const };
+            writeMemory(t.store, "c", "k1", { pages: [page] });
+            const before = readRecordSet(t.store.memory, "c", "k1");
+            const input = beginStagedRun(t, "rebuild", [["m1", "m2"]]);
+            const terminal = t.nextTerminal("k1");
+            t.service.rebuild(input);
+            (await nextPatch(t, 0, terminal)).answer(
+                JSON.stringify({ ...analysis(), pageCandidates: [candidate(page.id)] }),
+            );
+            const patch = await nextPatch(t, 1, terminal);
+            const staged = readRecordSet(t.store.memory.rebuild.staged, "c", "k1");
+            patch.fail("Final patch unavailable");
+            expect((await terminal).status).toMatchObject({ state: "failed", done: 1, total: 1 });
+            await t.service.drain();
+            expect(readRecordSet(t.store.memory, "c", "k1")).toEqual(before);
+            expect(readRecordSet(t.store.memory.rebuild.staged, "c", "k1")).toEqual(staged);
+            expect(staged!.events[0]).toHaveProperty("pendingPatch");
+            const resumed = t.nextTerminal("k1");
+            expect(t.service.rebuild(input).outcome).toBe("queued");
+            const retry = await nextPatch(t, 2, resumed);
+            expect(retry.body.messages).toEqual(patch.body.messages);
+            retry.answer(JSON.stringify({ patches: [patchGate(page.id)] }));
+            expect((await resumed).status).toMatchObject({ state: "done", reason: "rebuilt", done: 1, total: 1 });
+            await t.service.drain();
+            expect(t.provider.requests).toHaveLength(3);
+            expect(eventRecord(t)).not.toHaveProperty("pendingPatch");
+            expect(contents(t).runs).toHaveLength(1);
+            expect(t.store.memory.rebuild.status("c", "k1")).toBeNull();
+        });
+
+        it("patches backfill windows immediately without deferring or consuming live pending events", async () => {
+            const t = structuredHarness({
+                hypaSettings: { structured: { patchBatchEvents: 3, patchFlushImportant: false } },
+            });
+            const earlier = pending(t, "waiting", [5], ["gone"]);
+            writeMemory(t.store, "c", "k1", { events: [earlier] });
+            const saved = readEvent(t, earlier.id);
+            const input = beginStagedRun(t, "backfill", [["m1", "m2"]]);
+            const terminal = t.nextTerminal("k1");
+            t.service.rebuild(input);
+            (await nextPatch(t, 0, terminal)).answer(JSON.stringify({ ...analysis(), pageCandidates: [create] }));
+            const patch = await nextPatch(t, 1, terminal);
+            expect(t.store.memory.rebuild.status("c", "k1")).toMatchObject({ done: 0 });
+            expect(t.provider.asked(patch)).toContain("Archive");
+            patch.answer(JSON.stringify({ patches: [] }));
+            expect((await terminal).status).toMatchObject({ state: "done", reason: "rebuilt" });
+            await t.service.drain();
+            expect(t.provider.requests).toHaveLength(2);
+            expect(readEvent(t, earlier.id)).toEqual(saved);
+            const recorded = contents(t).events.find(({ id }) => id !== earlier.id)!;
+            expect(readEvent(t, recorded.id)).not.toHaveProperty("pendingPatch");
+            expect(runRecord(t).receipt).not.toHaveProperty("patchDeferred");
         });
 
         it("defers two windows with their records and settles the third with one atomic patch write", async () => {

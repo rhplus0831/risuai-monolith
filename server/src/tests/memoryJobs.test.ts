@@ -4607,6 +4607,119 @@ describe("structured memory job hand-offs", () => {
         const testJob = (chaId: string) =>
             job("command", chaId, { mode: "manual" }, { command: { type: "memoryTest" } });
 
+        const pendingFlush = async () => {
+            const chaId = await seedCharacter({ messages });
+            const store = testStore();
+            onTestFinished(() => store.close());
+            const page = memoryRecords(["harbor"], "Harbor").pages[0];
+            const event = {
+                ...memoryRecords(["arrival"], "The crew arrived.").events[0],
+                sources: messages.slice(0, 2).map((message, index) => ({
+                    messageId: message.chatId,
+                    index,
+                    hash: messageSourceHash(message as Message),
+                })),
+                pendingPatch: { targets: [{ pageId: page.id, reason: "Arrival" }] },
+            };
+            writeMemory(store, chaId, "k", { pages: [page], events: [event] });
+            return { chaId, store, page, event };
+        };
+        const flushJob = (chaId: string) =>
+            job("command", chaId, { mode: "manual" }, { command: { type: "memoryFlush" }, hooks: pluginHooks });
+
+        it("returns a flush result in done after writing the pages and settled events on the writer lease", async () => {
+            const { chaId, store, page, event } = await pendingFlush();
+            const before = await readChat(chaId);
+            const source = store.readChatSource(chaId, "k");
+            state.summaries = [
+                JSON.stringify({
+                    patches: [{ pageId: page.id, heading: "Gate", op: "upsert", body: "The gate opened." }],
+                }),
+            ];
+            state.embedMode = "leak";
+            const result = await flushJob(chaId);
+            expect(result.terminal).toMatchObject({
+                type: "done",
+                revision: before.revision,
+                result: {
+                    kind: "memoryFlush",
+                    events: [event.id],
+                    pages: [{ pageId: page.id, sections: [expect.objectContaining({ heading: "Gate" })] }],
+                    refused: [],
+                    warnings: [],
+                },
+            });
+            const answer =
+                result.terminal?.type === "done"
+                    ? (result.terminal.result as { inputTokens: number; outputTokens: number })
+                    : undefined;
+            expect(answer?.inputTokens).toBeGreaterThan(0);
+            expect(answer?.outputTokens).toBeGreaterThan(0);
+            expect(store.memory.readRecord(chaId, "k", "events", event.id)!.data).not.toHaveProperty("pendingPatch");
+            expect(store.memory.readRecord(chaId, "k", "pages", page.id)!.data.sections).toEqual([
+                expect.objectContaining({ body: "The gate opened.", provenance: [event.id], sources: event.sources }),
+            ]);
+            expect(store.memory.readContents(chaId, "k")!.runs).toEqual([]);
+            expect(store.readChatSource(chaId, "k")).toEqual(source);
+            expect(summaries()).toHaveLength(1);
+            expect(fake.leases).toEqual([{ chatRef: { chaId, chatId: "k" }, ownerId: currentJobId, released: true }]);
+        });
+
+        it.each(["patch", "compact"] as const)(
+            "refuses a flush with a Plugin %s stage before making a call",
+            async (stage) => {
+                const { chaId, store } = await pendingFlush();
+                await patchHypaV3({ structured: { stageProfiles: { [stage]: "receipt-plugin" } } });
+                const before = readRecordSet(store.memory, chaId, "k");
+                const result = await flushJob(chaId);
+                expect(result.terminal).toMatchObject({
+                    type: "error",
+                    message: expect.stringMatching(/plugin model/i),
+                });
+                expect(upstream).toEqual([]);
+                expect(fake.leases).toEqual([]);
+                expect(readRecordSet(store.memory, chaId, "k")).toEqual(before);
+            },
+        );
+
+        it("refuses a flush write when the stored memory algorithm changes during its call", async () => {
+            const { chaId, store, page } = await pendingFlush();
+            const before = readRecordSet(store.memory, chaId, "k");
+            const revision = store.memory.readContents(chaId, "k")!.revision;
+            let entered!: () => void;
+            const arrived = new Promise<void>((resolve) => {
+                entered = resolve;
+            });
+            let release!: () => void;
+            const held = new Promise<void>((resolve) => {
+                release = resolve;
+            });
+            onTestFinished(release);
+            state.holdSummary = async () => {
+                entered();
+                await held;
+            };
+            state.summaries = [
+                JSON.stringify({
+                    patches: [{ pageId: page.id, heading: "Gate", op: "upsert", body: "Must not land." }],
+                }),
+            ];
+            const finished = flushJob(chaId);
+            await Promise.race([
+                arrived,
+                finished.then(() => {
+                    throw new Error("Flush ended before the provider call");
+                }),
+            ]);
+            await patchSettings({ memoryAlgorithmType: "none" });
+            release();
+            const result = await finished;
+            expect(result.terminal).toMatchObject({ type: "error" });
+            expect(store.memory.readContents(chaId, "k")!.revision).toBe(revision);
+            expect(readRecordSet(store.memory, chaId, "k")).toEqual(before);
+            expect(fake.leases).toEqual([{ chatRef: { chaId, chatId: "k" }, ownerId: currentJobId, released: true }]);
+        });
+
         it("delivers the thread review in done.result without changing the chat or its memory", async () => {
             const chaId = await seedCharacter({ messages });
             const store = testStore();
@@ -5098,7 +5211,11 @@ describe("structured memory job hand-offs", () => {
             }
         });
 
-        const commands = [{ type: "memoryTest" }, { type: "memoryThreadReview", threadIds: ["promise"] }];
+        const commands = [
+            { type: "memoryTest" },
+            { type: "memoryThreadReview", threadIds: ["promise"] },
+            { type: "memoryFlush" },
+        ];
         it.each(commands)("refuses $type during a rebuild or when the memory writer cannot run", async (command) => {
             for (const reason of [
                 "plugin",

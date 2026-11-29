@@ -3,6 +3,7 @@ import type { GenerationCommand } from "../../../shared/jobs.ts";
 import type { triggerscript } from "../../../shared/triggers.ts";
 import { LuaJobFatalError } from "../lua/bindings.ts";
 import { runMemoryChapters } from "../prompt/memory/structured/chapters.ts";
+import { runMemoryFlush } from "../prompt/memory/structured/flushJob.ts";
 import { runMemoryRebuild } from "../prompt/memory/structured/rebuild.ts";
 import { runMemoryRecord } from "../prompt/memory/structured/recordJob.ts";
 import { runMemoryTest } from "../prompt/memory/structured/testRun.ts";
@@ -30,9 +31,9 @@ import {
 export type { GenerationRunnerDeps } from "./runSetup.ts";
 
 /**
- * The generation runner dispatches memory commands to the writer, test run, chapter, thread review,
- * or rebuild handler. Lua buttons, forms, and manual triggers run here. Sends, continues, rerolls,
- * group sends, and previews use `runPromptJob`.
+ * The generation runner dispatches memory commands to the writer, pending page flush, test run,
+ * chapter, thread review, or rebuild handler. Lua buttons, forms, and manual triggers run here.
+ * Sends, continues, rerolls, group sends, and previews use `runPromptJob`.
  */
 export function createGenerationRunner(services: GenerationRunnerDeps): GenerationRunner {
     return async (job) => {
@@ -40,6 +41,10 @@ export function createGenerationRunner(services: GenerationRunnerDeps): Generati
         const deps = meteredDeps(services, job);
         if (job.command?.type === "memoryRecord") {
             await runMemoryRecord(job, job.command.messageId, deps);
+            return;
+        }
+        if (job.command?.type === "memoryFlush") {
+            await runMemoryFlush(job, deps);
             return;
         }
         if (job.command?.type === "memoryTest") {

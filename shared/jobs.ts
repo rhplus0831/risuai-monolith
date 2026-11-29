@@ -117,7 +117,8 @@ export const MAX_TRIGGER_NAME_BYTES = 4096;
  * `/trigger`) by name (its `risu-id` is `context.triggerId`), a person's start of Structured
  * Memory's writer: "record now" through the message `messageId`, which that press confirms, or resume
  * without one, a test run of that writer over the chat's last window, which saves nothing and answers
- * on `done.result` (`StructuredMemoryTestResult`), chapter synopses (up to `limit` requests or a
+ * on `done.result` (`StructuredMemoryTestResult`), pending page updates without a window or run
+ * (returning `StructuredMemoryFlushResult`), chapter synopses (up to `limit` requests or a
  * remake of one chapter by id, returning `StructuredMemoryChaptersResult`), a read-only review of
  * selected unresolved threads (returning `StructuredMemoryThreadReviewResult`), or a rebuild of the
  * chat's records from its transcript: a start in windows of `turns` turns, or a resume of the run
@@ -130,6 +131,7 @@ export type GenerationCommand =
     | { type: "manual"; name: string }
     | { type: "memoryRecord"; messageId?: string }
     | { type: "memoryTest" }
+    | { type: "memoryFlush" }
     | { type: "memoryChapters"; limit: number }
     | { type: "memoryChapters"; remake: string }
     | { type: "memoryThreadReview"; threadIds: string[] }

@@ -1,9 +1,4 @@
-import {
-    chatMemoryAlgorithm,
-    chatMemoryEnabled,
-    type ChatMemoryInput,
-    type ChatMemorySettings,
-} from "../../../../shared/chatMemory.ts";
+import { chatMemoryAlgorithm, chatMemoryEnabled, type ChatMemoryInput } from "../../../../shared/chatMemory.ts";
 import { randomUUID } from "node:crypto";
 import type { Chat, character, groupChat } from "../../../../shared/database.ts";
 import { greetingText } from "../../../../shared/greetings.ts";
@@ -23,7 +18,7 @@ import type {
 } from "../../../../shared/jobs.ts";
 import { LLMFormat } from "../../../../shared/llm.ts";
 import type { SerializableHypaV3Data } from "../../../../shared/memory.ts";
-import { RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../../shared/resources.ts";
+import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import {
     type MemoryEvent,
     memoryChatGreeting,
@@ -37,6 +32,7 @@ import type { MemoryChanges } from "../../data/memoryStore.ts";
 import {
     type ChatInvalidation,
     ResourceBatchConflictError,
+    ResourceConflictError,
     ResourceEpochError,
     type ResourceStore,
 } from "../../data/resourceStore.ts";
@@ -70,6 +66,7 @@ import {
     warmHypaV3Vectors,
 } from "./hypav3.ts";
 import { createMemoryTaskHost, MemoryHostFailure, type MemoryTaskHostDeps } from "./memoryTaskHost.ts";
+import { storedMemoryAlgorithm } from "./storedAlgorithm.ts";
 import { makeChapters } from "./structured/chapters.ts";
 import {
     backfillFolds,
@@ -96,6 +93,8 @@ import {
     chatSeeds,
     commitWindow,
     createStructuredWriter,
+    flushPendingPatches,
+    pendingBatch,
     writerHostDeps,
     writerSettings,
 } from "./structured/writer.ts";
@@ -415,11 +414,7 @@ export function createMemoryTasks(deps: {
         throw new Error(`Unknown resource kind ${RESOURCE_KIND.characters}`);
     }
 
-    const memorySettingRefs = [RESOURCE_KIND.ui, RESOURCE_KIND.memoryTranslateMedia].map((name) => {
-        const kind = kinds.get(name);
-        if (!kind) throw new Error(`Unknown resource kind ${name}`);
-        return { kind, id: SINGLETON_RESOURCE_ID };
-    });
+    const storedAlgorithm = storedMemoryAlgorithm(store, kinds);
 
     let registryEpoch = store.epoch();
     let entries = new Map<string, ChatEntry>();
@@ -875,18 +870,6 @@ export function createMemoryTasks(deps: {
         if (task.ended) {
             throw task.controller.signal.reason;
         }
-    };
-
-    /** The current algorithm: stored metadata and the same stored sections loadJobScope projects, no messages. */
-    const storedAlgorithm = (
-        input: MemoryTaskBase,
-        chat: ChatMemoryInput | undefined = store.chatMeta(input.chatRef.chaId, input.chatRef.chatId)?.data,
-    ) => {
-        const settings = Object.assign(
-            {},
-            ...store.readRefs(memorySettingRefs).items.map(({ data }) => data),
-        ) as ChatMemorySettings;
-        return chatMemoryAlgorithm(settings, chat);
     };
 
     /** Sequential writers can end at a window or commit boundary without aborting another provider call. */
@@ -1347,6 +1330,28 @@ export function createMemoryTasks(deps: {
             });
         };
 
+    /** A flush of staged events has the rebuild fence and live adoption hold, but no window or cursor. */
+    const commitRebuildFlush =
+        (task: Task, input: StructuredMemoryTaskInput) =>
+        (baseRevision: string, changes: MemoryChanges): StructuredMemoryCommit => {
+            const { chaId, chatId } = input.chatRef;
+            if (!rebuildOpen(task, input)) return { outcome: "refused", reason: "staleInput" };
+            const contents = store.memory.readContents(chaId, chatId);
+            if (
+                !store.readChatSource(chaId, chatId).data ||
+                (contents && chatAdoptionHold(store, chaId, chatId, contents) > 0)
+            ) {
+                return { outcome: "refused", reason: "windowChanged" };
+            }
+            try {
+                const revision = stagedStore.memory.write(chaId, chatId, { epoch: input.epoch, baseRevision }, changes);
+                return { outcome: "committed", revision };
+            } catch (error) {
+                if (error instanceof ResourceConflictError) return { outcome: "refused", reason: "revisionConflict" };
+                throw error;
+            }
+        };
+
     /**
      * Ends a run whose every window is done, in one synchronous step: the same fence, the hold on the live
      * records, then one atomic change of them. Whatever refuses leaves the run stopped and them as they are.
@@ -1408,10 +1413,10 @@ export function createMemoryTasks(deps: {
     };
 
     /**
-     * A rebuild's work on its checked scope: the chat's run from its cursor, a window at a time, then its
-     * swap. A task runs the writer on at most `maxWriterWindows` windows (one moved past with no call does
-     * not count) and half of its deadline, and queues its input again for the rest, so a long chat's run
-     * stays under the deadline however many windows it holds.
+     * A rebuild's work on its checked scope: windows from its cursor, a flush of eligible staged page
+     * updates, then the swap. A task records at most `maxWriterWindows` windows (one moved past with no
+     * call does not count) and uses half its deadline, queuing its input again for remaining windows or
+     * a final flush. The flush advances no cursor; a failure keeps staging for another try on resume.
      */
     async function rebuildWork(
         task: Task,
@@ -1436,6 +1441,14 @@ export function createMemoryTasks(deps: {
         let windows = 0;
         let { done } = started;
         task.total = total;
+        const continueRebuild = () => {
+            const answer = service.rebuild(input);
+            if (answer.outcome === "refused") {
+                endRunning(task, "skipped", { reason: answer.reason });
+            } else {
+                endRunning(task, "done", { reason: "rebuildContinues" });
+            }
+        };
         while (done < total) {
             task.done = done;
             publishRunning(task);
@@ -1444,12 +1457,7 @@ export function createMemoryTasks(deps: {
                 return;
             }
             if (windows >= limits.maxWriterWindows || now() >= chainAt) {
-                const answer = service.rebuild(input);
-                if (answer.outcome === "refused") {
-                    endRunning(task, "skipped", { reason: answer.reason });
-                } else {
-                    endRunning(task, "done", { reason: "rebuildContinues" });
-                }
+                continueRebuild();
                 return;
             }
             live(task);
@@ -1504,6 +1512,42 @@ export function createMemoryTasks(deps: {
         }
         task.done = total;
         publishRunning(task);
+        if (!rebuildOpen(task, input)) {
+            endRunning(task, "skipped", { reason: "staleInput" });
+            return;
+        }
+        const staged = stagedStore.memory.readContents(chaId, chatId);
+        if (!staged) {
+            endRunning(task, "skipped", { reason: "rebuildGone" });
+            return;
+        }
+        if (pendingBatch(stagedStore, input.chatRef, staged).length > 0) {
+            if (windows >= limits.maxWriterWindows || now() >= chainAt) {
+                continueRebuild();
+                return;
+            }
+            const result = await flushPendingPatches(
+                stagedStore,
+                {
+                    scope,
+                    input,
+                    host,
+                    tokenizer,
+                    signal: task.controller.signal,
+                    commit: commitRebuildFlush(task, input),
+                },
+                { now },
+            );
+            live(task);
+            if (result.outcome === "skipped") {
+                endRunning(task, "skipped", { reason: result.reason });
+                return;
+            }
+            if (result.outcome === "failed") {
+                endRunning(task, "failed", { error: host.redact(result.error) });
+                return;
+            }
+        }
         swapRebuild(task, input, mode, scope);
     }
 

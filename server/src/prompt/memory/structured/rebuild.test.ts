@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { createResourceStore } from "../../../data/resourceStore.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../../../data/kinds.ts";
 import { createHypaV3Preset } from "../../../../../shared/hypaV3Presets.ts";
@@ -12,10 +12,19 @@ import {
     type MemoryEvent,
     type MemoryPage,
 } from "../../../../../shared/structuredMemory.ts";
-import { greetingSourceHash, messageSourceHash } from "../../../data/memoryStore.ts";
+import { greetingSourceHash, messageSourceHash, type MemoryChanges } from "../../../data/memoryStore.ts";
 import { memoryRecords, writeMemory } from "../../../tests/memoryFixtures.ts";
 import { applyPageTool } from "./pages.ts";
-import { backfillFolds, memoryWorkCost, rebuildChanges, rebuildPlan, rebuildSeed, rebuildWindow } from "./rebuild.ts";
+import {
+    backfillFolds,
+    memoryWorkCost,
+    readRecordSet,
+    rebuildChanges,
+    rebuildPlan,
+    rebuildSeed,
+    rebuildWindow,
+} from "./rebuild.ts";
+import { flushPendingPatches } from "./writer.ts";
 import { writerGreeting } from "./window.ts";
 
 const messages: Message[] = ["u1", "a1", "u2", "a2", "u3", "a3", "u4"].map((id) => ({
@@ -187,6 +196,71 @@ it("writes folds in a backfill with or without staged events and returns null on
         events: [writtenStaged, writtenFold],
     });
     expect(rebuildChanges("backfill", live, empty, [])).toBeNull();
+});
+
+it("swaps flushed staged events without pending targets while preserving events that cannot participate", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+        vi.useRealTimers();
+    });
+    const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+    const store = createResourceStore({ file: ":memory:", kinds });
+    onTestFinished(() => store.close());
+    store.put(kinds.get("characters")!, "c", { chaId: "c" }, null);
+    store.applyChanges({
+        chats: [
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: null,
+                ops: [{ op: "create", chat: { id: "k", message: messages } }],
+            },
+        ],
+    });
+    store.memory.rebuild.begin(
+        "c",
+        "k",
+        { epoch: store.epoch(), mode: "rebuild", plan: [["u1", "a1"]] },
+        { pages: [], threads: [] },
+    );
+    const staged = store.memory.rebuild.staged;
+    const pending = { targets: [{ pageId: "removed-page", reason: "Arrival" }] };
+    const eligible = event("eligible", [], { sources: [anchor(messages[1], 1)], pendingPatch: pending });
+    const marked = event("marked", [], { sources: [anchor(messages[3], 3)], pendingPatch: pending, rerecord: true });
+    staged.write(
+        "c",
+        "k",
+        { epoch: store.epoch(), baseRevision: staged.readContents("c", "k")!.revision },
+        { events: [eligible, marked] },
+    );
+    const arg = {
+        input: { chatRef: { chaId: "c", chatId: "k" }, rebuild: true },
+        host: {
+            db: {},
+            fence: () => {},
+            request: () => {
+                throw new Error("A missing target must not call the model");
+            },
+        },
+        signal: new AbortController().signal,
+        commit: (baseRevision: string, changes: MemoryChanges) => ({
+            outcome: "committed" as const,
+            revision: staged.write("c", "k", { epoch: store.epoch(), baseRevision }, changes),
+        }),
+    } as unknown as Parameters<typeof flushPendingPatches>[1];
+    expect(await flushPendingPatches({ ...store, memory: staged }, arg)).toMatchObject({
+        outcome: "flushed",
+        result: { events: [eligible.id] },
+    });
+    const changes = rebuildChanges(
+        "rebuild",
+        readRecordSet(store.memory, "c", "k")!,
+        readRecordSet(staged, "c", "k")!,
+    )!;
+    expect(changes.events).toHaveLength(2);
+    expect(changes.events!.find(({ id }) => id === eligible.id)).not.toHaveProperty("pendingPatch");
+    expect(changes.events!.find(({ id }) => id === marked.id)).toMatchObject({ pendingPatch: pending, rerecord: true });
+    expect(store.memory.readContents("c", "k")!.events).toEqual([]);
 });
 
 it("ignores folds in rebuild and fresh swaps even when nothing was staged", () => {

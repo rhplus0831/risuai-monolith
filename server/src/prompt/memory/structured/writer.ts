@@ -11,6 +11,8 @@ import {
     type MemoryAnalysisResult,
     type MemoryEvent,
     type MemoryPage,
+    type MemoryPatch,
+    type StructuredMemoryFlushResult,
     type MemoryReceipt,
     type MemoryRun,
     type MemoryThread,
@@ -46,6 +48,7 @@ import type { StructuredMemoryCommit, StructuredMemoryWriter, StructuredMemoryWr
 import { adoptedEvents } from "./adopt.ts";
 import { admitAnalysis, type Admission, parseAnalysis } from "./analysis.ts";
 import {
+    applyCompactions,
     type Compaction,
     compactionChunks,
     type CompactionTarget,
@@ -57,10 +60,13 @@ import {
     type AliasSeed,
     aliasSeeds,
     castSlice,
+    changedSectionTexts,
     type HighlightRule,
     type PagePlan,
+    type PageChanges,
     type PageStamp,
     planPages,
+    receiptPages,
     sectionWarning,
     storedText,
     updateHeldCandidates,
@@ -68,7 +74,7 @@ import {
     windowSpeaker,
     withoutFrozenTargets,
 } from "./pages.ts";
-import { commitPages, mergePatchTargets, parsePatches, showTargets } from "./patches.ts";
+import { applyPatches, commitPages, mergePatchTargets, parsePatches, showTargets } from "./patches.ts";
 import {
     analysisSlots,
     assembleAnalysisPrompt,
@@ -92,10 +98,11 @@ import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWi
 
 /**
  * The Structured Memory writer: an analysis call per window unless a failed run supplies its parsed
- * analysis, a patch call when due and a writable target can be shown, compaction calls for chunks of
- * sections a patch left past its budget, and a `memory_runs` row that shows how it went. The rows are
- * the writer's whole state: a restart loses nothing, and pausing needs no table of its own. Analysis uses the chat's
- * memory connection; patch and compaction can name their own connections in the captured preset.
+ * analysis, a patch call when due and a writable target can be shown, and compaction calls for chunks
+ * of sections a patch left past its budget. A window has a `memory_runs` row; a flush without a window
+ * returns its result directly. The records are the writer's whole state: a restart loses nothing,
+ * and pausing needs no table of its own. Analysis uses the chat's memory connection; patch and
+ * compaction can name their own connections in the captured preset.
  *
  * - Hold: a chat with HypaV3 summaries and no records waits for a person to adopt or decline them in the
  *   memory panel (`adoptionHold`), which keeps one owner per chat. No run opens, a manual one included,
@@ -138,6 +145,10 @@ import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWi
  *   analysis and builds new targets against fresh records, and the closing write keeps what it sent.
  *   A failed call ends the run `patchFailed` and leaves pending events waiting. A page it may not touch
  *   is no such failure: that page is listed and the rest commit, clearing even targets that were refused or gone.
+ * - Flush without a window: `flushPendingPatches` patches eligible pending events and clears their
+ *   fields in one write, with no run, scene rewrite, links, threads, or held-candidate changes. Its
+ *   result reports the settled events, pages, refusals, warnings, model and tokens. A failed call writes
+ *   nothing. It warms only changed sections after commit and keeps the result if warming fails.
  * - Compaction: it comes before the commit, in the one run, so the event, its pages, and the recorded run
  *   stay one commit. A dry commit names the sections, grouped into calls by body length; only an
  *   unreadable batch answer retries each section singly. Every closing attempt recomputes the changes
@@ -173,6 +184,14 @@ import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWi
 export { writerPaused };
 
 type WriterArg = Parameters<StructuredMemoryWriter>[0];
+type WriterContext = Pick<WriterArg, "host" | "scope"> & {
+    input: Pick<WriterArg["input"], "chatRef" | "rebuild">;
+};
+type FlushArg = WriterContext &
+    Pick<WriterArg, "tokenizer" | "commit"> & {
+        /** The caller's abort, separate from a host failure that can end vector warming. */
+        signal: AbortSignal;
+    };
 
 /** What a run reads and writes of a chat's memory: its live records or a rebuild's staged set. */
 export type WriterMemory = Pick<ResourceStore["memory"], "readContents" | "readRecord" | "write">;
@@ -278,7 +297,7 @@ export const writerSettings = (host: MemoryHost) => writerSettingsForDb(host.db)
  * How a run highlights what it writes: the chat's mode, else the preset's. A rebuild or a backfill writes
  * a chat's past over again, so it asks nobody to look at each change.
  */
-function highlightRule({ host, input, scope }: WriterArg): HighlightRule {
+function highlightRule({ host, input, scope }: WriterContext): HighlightRule {
     const { highlightMode, highlightKinds, highlightChangeGrade } = writerSettings(host);
     return {
         mode: input.rebuild ? "none" : (structuredMemoryHighlightOverride(scopeChat(scope)) ?? highlightMode),
@@ -328,7 +347,11 @@ function speakerLabels(arg: WriterArg, ownerName: string) {
 }
 
 /** Every page `contents` lists, whole: the store has no bulk read. */
-function readPages(store: Pick<WriterStore, "memory">, arg: WriterArg, contents: MemoryContents): MemoryPage[] {
+function readPages(
+    store: Pick<WriterStore, "memory">,
+    arg: Pick<WriterContext, "input">,
+    contents: MemoryContents,
+): MemoryPage[] {
     const { chaId, chatId } = arg.input.chatRef;
     return contents.pages.flatMap(({ id }) => store.memory.readRecord(chaId, chatId, "pages", id)?.data ?? []);
 }
@@ -384,7 +407,7 @@ export function writerLanguage({
 }
 
 /** The chat owner's own instructions for the analysis, patch, and compaction calls, when it has any. */
-function writerOwnerInstructions({ scope, input }: Pick<WriterArg, "scope" | "input">): string | undefined {
+function writerOwnerInstructions({ scope, input }: Pick<WriterContext, "scope" | "input">): string | undefined {
     return structuredMemoryInstructionsOverride(
         scope.db.characters.find((entry) => entry?.chaId === input.chatRef.chaId),
     );
@@ -738,7 +761,7 @@ async function openRun(store: WriterStore, arg: WriterArg): Promise<OpenedRun | 
  */
 function commitFresh(
     store: Pick<WriterStore, "memory">,
-    arg: WriterArg,
+    arg: Pick<FlushArg, "input" | "commit">,
     revision: string,
     changes: (contents: MemoryContents) => MemoryChanges | { outcome: "skipped"; reason: string },
 ): { outcome: "committed" } | { outcome: "skipped"; reason: string } {
@@ -884,9 +907,9 @@ function admitRecording(
  * preset turns their lane off with a manual target or an auto share of 0. Answers the text of a
  * failure, which keeps the records; an ended task or a host failure is thrown.
  */
-async function warmRecords(host: MemoryHost, event: MemoryEventWrite, sectionTexts: readonly string[]) {
+async function warmRecords(host: MemoryHost, event: MemoryEventWrite | undefined, sectionTexts: readonly string[]) {
     const lanes = structuredMemoryEmbeddingLanes(writerSettings(host));
-    const texts = [...(lanes.events ? eventVectorTexts(event) : []), ...(lanes.pages ? sectionTexts : [])];
+    const texts = [...(lanes.events && event ? eventVectorTexts(event) : []), ...(lanes.pages ? sectionTexts : [])];
     if (texts.length === 0) {
         return undefined;
     }
@@ -902,6 +925,112 @@ async function warmRecords(host: MemoryHost, event: MemoryEventWrite, sectionTex
         console.warn("[memory] warming the new records failed");
         return host.redact(error instanceof Error ? error.message : String(error));
     }
+}
+
+/** Compacts changed sections, leaving request accounting and failure handling with the caller. */
+async function compactChanges(
+    arg: WriterContext,
+    written: Pick<ReturnType<typeof commitPages>, "pages" | "receipts">,
+    call: (messages: OpenAIChat[]) => Promise<{ text: string } | { reason: string; error: string }>,
+): Promise<{ compactions: Compaction[]; warnings: Warning[] }> {
+    const { host } = arg;
+    const language = writerLanguage(arg);
+    const compactions: Compaction[] = [];
+    const compactionWarnings: Warning[] = [];
+    const { targets, warnings: skipped } = compactionTargets(written.pages, written.receipts);
+    compactionWarnings.push(...skipped);
+    const compactSingle = async (target: CompactionTarget) => {
+        const slots = compactSlots({ language, ownerInstructions: writerOwnerInstructions(arg), target });
+        const formated = assembleCompactPrompt(host, writerSettings(host).instructions, slots);
+        const compactAnswer = await call(formated);
+        if ("reason" in compactAnswer) {
+            compactionWarnings.push(sectionWarning("compactionFailed", target.page, target.heading));
+            return;
+        }
+        const read = readCompaction(target, compactAnswer.text);
+        if (read.ok) {
+            compactions.push(read.compaction);
+        } else {
+            compactionWarnings.push(read.warning);
+        }
+    };
+    for (const chunk of compactionChunks(targets)) {
+        if (chunk.length === 1) {
+            await compactSingle(chunk[0]);
+            continue;
+        }
+        const slots = batchCompactSlots({
+            language,
+            ownerInstructions: writerOwnerInstructions(arg),
+            targets: chunk,
+        });
+        const formated = assembleBatchCompactPrompt(host, writerSettings(host).instructions, slots);
+        const compactAnswer = await call(formated);
+        if ("reason" in compactAnswer) {
+            for (const target of chunk) {
+                compactionWarnings.push(sectionWarning("compactionFailed", target.page, target.heading));
+            }
+            continue;
+        }
+        const read = readBatchCompaction(chunk, compactAnswer.text);
+        if (!read.ok) {
+            for (const target of chunk) {
+                await compactSingle(target);
+            }
+            continue;
+        }
+        for (const outcome of read.outcomes) {
+            if (outcome.ok) {
+                compactions.push(outcome.compaction);
+            } else {
+                compactionWarnings.push(outcome.warning);
+            }
+        }
+    }
+    return { compactions, warnings: compactionWarnings };
+}
+
+/** Per-page evidence from events in oldest-first order. */
+function patchEvidence(
+    batch: readonly {
+        event: Pick<MemoryEventWrite, "id" | "grade">;
+        targets: readonly string[];
+        sources: PageStamp["sources"];
+    }[],
+): PageStamp["byPage"] {
+    const byPage = new Map<string, Pick<PageStamp, "eventId" | "sources" | "provenance" | "grade">>();
+    for (const { event, targets, sources } of batch) {
+        for (const pageId of new Set(targets)) {
+            const previous = byPage.get(pageId);
+            byPage.set(pageId, {
+                eventId: event.id,
+                provenance: [...(previous?.provenance ?? []), event.id],
+                sources: [...(previous?.sources ?? []), ...sources],
+                grade: Math.max(previous?.grade ?? -1, event.grade ?? -1),
+            });
+        }
+    }
+    return byPage;
+}
+
+/** The patch frame and slots shared by a window and a flush with no window. */
+function buildPatchPrompt(
+    arg: WriterContext,
+    patch: Pick<Parameters<typeof patchSlots>[0], "rows" | "event" | "earlier">,
+    customFrame: typeof parseCustomFrame = parseCustomFrame,
+): { formated: OpenAIChat[] } | { error: string } {
+    const { host } = arg;
+    const settings = writerSettings(host);
+    const slots = patchSlots({
+        language: writerLanguage(arg),
+        ownerInstructions: writerOwnerInstructions(arg),
+        ...patch,
+    });
+    if (settings.fineTuning) {
+        const frame = customFrame(host, settings.patchPrompt, "patch");
+        return frame.ok ? { formated: fillSlots(frame.messages, slots) } : { error: frame.error };
+    }
+    return { formated: assemblePatchPrompt(host, settings.instructions, slots) };
 }
 
 /** What a historical write takes of a model's answer: nothing that moves a thread or the scene. */
@@ -1093,32 +1222,24 @@ export function createStructuredWriter(
         );
         let patchWarnings: Warning[] = [];
         if (shown.rows.length > 0) {
-            const language = writerLanguage(arg);
-            const slots = patchSlots({
-                language,
-                ownerInstructions: writerOwnerInstructions(arg),
-                rows: shown.rows,
-                event: first.admission.event,
-                earlier,
-            });
-            let formated: OpenAIChat[];
-            if (settings.fineTuning) {
-                let frame: ReturnType<typeof parseCustomFrame>;
-                try {
-                    frame = parseCustomFrame(host, settings.patchPrompt, "patch");
-                } catch (error) {
-                    if (error instanceof MemoryHostFailure) {
-                        fail("hostFailure", error.message);
+            const prompt = buildPatchPrompt(
+                arg,
+                { rows: shown.rows, event: first.admission.event, earlier },
+                (...args) => {
+                    try {
+                        return parseCustomFrame(...args);
+                    } catch (error) {
+                        if (error instanceof MemoryHostFailure) {
+                            fail("hostFailure", error.message);
+                        }
+                        throw error;
                     }
-                    throw error;
-                }
-                if (!frame.ok) {
-                    return fail("customPromptInvalid", frame.error);
-                }
-                formated = fillSlots(frame.messages, slots);
-            } else {
-                formated = assemblePatchPrompt(host, settings.instructions, slots);
+                },
+            );
+            if ("error" in prompt) {
+                return fail("customPromptInvalid", prompt.error);
             }
+            const { formated } = prompt;
             run = { ...run, patchInput: JSON.stringify(formated) };
             // The margin covers one event in a default frame, not a custom frame or a pending batch.
             const bytes =
@@ -1158,8 +1279,7 @@ export function createStructuredWriter(
                 grade: admission.event.grade,
             };
             if (earlier.length > 0) {
-                const byPage = new Map<string, Pick<PageStamp, "eventId" | "sources" | "provenance" | "grade">>();
-                const batch = [
+                stamp.byPage = patchEvidence([
                     ...earlier.map((event) => ({
                         event,
                         targets: event.pendingPatch.targets.map(({ pageId }) => pageId),
@@ -1170,19 +1290,7 @@ export function createStructuredWriter(
                         targets: plan.targets.map(({ page }) => page.id),
                         sources: window.sources,
                     },
-                ];
-                for (const { event, targets, sources } of batch) {
-                    for (const pageId of new Set(targets)) {
-                        const previous = byPage.get(pageId);
-                        byPage.set(pageId, {
-                            eventId: event.id,
-                            provenance: [...(previous?.provenance ?? []), event.id],
-                            sources: [...(previous?.sources ?? []), ...sources],
-                            grade: Math.max(previous?.grade ?? -1, event.grade ?? -1),
-                        });
-                    }
-                }
-                stamp.byPage = byPage;
+                ]);
             }
             const written = commitPages({
                 pages,
@@ -1206,63 +1314,14 @@ export function createStructuredWriter(
                 return { outcome: "skipped", reason: "chatGone" };
             }
             const { written } = attempt(fresh, []);
-            const { targets, warnings: skipped } = compactionTargets(written.pages, written.receipts);
-            compactionWarnings.push(...skipped);
-            const language = writerLanguage(arg);
-            const compactSingle = async (target: CompactionTarget) => {
-                const slots = compactSlots({ language, ownerInstructions: writerOwnerInstructions(arg), target });
-                const formated = assembleCompactPrompt(host, writerSettings(host).instructions, slots);
+            const compacted = await compactChanges(arg, written, async (formated) => {
                 for (const message of formated) {
                     run = { ...run, inputTokens: run.inputTokens + (await tokenizer.tokenizeChat(message)) };
                 }
-                const compactAnswer = await call(formated, "compact");
-                if ("reason" in compactAnswer) {
-                    compactionWarnings.push(sectionWarning("compactionFailed", target.page, target.heading));
-                    return;
-                }
-                const read = readCompaction(target, compactAnswer.text);
-                if (read.ok) {
-                    compactions.push(read.compaction);
-                } else {
-                    compactionWarnings.push(read.warning);
-                }
-            };
-            for (const chunk of compactionChunks(targets)) {
-                if (chunk.length === 1) {
-                    await compactSingle(chunk[0]);
-                    continue;
-                }
-                const slots = batchCompactSlots({
-                    language,
-                    ownerInstructions: writerOwnerInstructions(arg),
-                    targets: chunk,
-                });
-                const formated = assembleBatchCompactPrompt(host, writerSettings(host).instructions, slots);
-                for (const message of formated) {
-                    run = { ...run, inputTokens: run.inputTokens + (await tokenizer.tokenizeChat(message)) };
-                }
-                const compactAnswer = await call(formated, "compact");
-                if ("reason" in compactAnswer) {
-                    for (const target of chunk) {
-                        compactionWarnings.push(sectionWarning("compactionFailed", target.page, target.heading));
-                    }
-                    continue;
-                }
-                const read = readBatchCompaction(chunk, compactAnswer.text);
-                if (!read.ok) {
-                    for (const target of chunk) {
-                        await compactSingle(target);
-                    }
-                    continue;
-                }
-                for (const outcome of read.outcomes) {
-                    if (outcome.ok) {
-                        compactions.push(outcome.compaction);
-                    } else {
-                        compactionWarnings.push(outcome.warning);
-                    }
-                }
-            }
+                return call(formated, "compact");
+            });
+            compactions.push(...compacted.compactions);
+            compactionWarnings.push(...compacted.warnings);
         }
 
         const durationMs = now() - startedAt;
@@ -1341,4 +1400,141 @@ export function createStructuredWriter(
         const warmingError = await warmRecords(host, event!, sectionTexts);
         return warmingError === undefined ? { outcome: "recorded" } : { outcome: "recorded", warmingError };
     };
+}
+
+/**
+ * Applies pending page updates without recording a window or a run. Every closing attempt verifies
+ * the participating events against fresh records and messages; revision retries reuse the answers.
+ * Only changed pages and settled events enter the one write. Call failures leave all records intact,
+ * and host failures propagate to the caller. Warming after commit cannot discard the result, except
+ * when the caller aborts. The caller owns admission, the writer lease, and the synchronous write fence.
+ */
+export async function flushPendingPatches(
+    store: WriterStore,
+    arg: FlushArg,
+    options: { now?: () => number } = {},
+): Promise<
+    | { outcome: "flushed"; result: StructuredMemoryFlushResult }
+    | { outcome: "failed"; error: string }
+    | { outcome: "skipped"; reason: string }
+> {
+    const { host, input, tokenizer, signal } = arg;
+    const { chaId, chatId } = input.chatRef;
+    const now = options.now ?? Date.now;
+    host.fence();
+    const contents = store.memory.readContents(chaId, chatId);
+    if (!contents) return { outcome: "skipped", reason: "chatGone" };
+    const events = pendingBatch(store, input.chatRef, contents);
+    const result: StructuredMemoryFlushResult = {
+        kind: "memoryFlush",
+        events: [],
+        pages: [],
+        refused: [],
+        warnings: [],
+        inputTokens: 0,
+        outputTokens: 0,
+    };
+    const newest = events.at(-1);
+    if (!newest) return { outcome: "flushed", result };
+    const shown = showTargets(
+        mergePatchTargets(
+            events.map((event) => event.pendingPatch),
+            readPages(store, arg, contents),
+        ),
+    );
+    const { stageProfiles } = writerSettings(host);
+    const call = async (
+        formated: OpenAIChat[],
+        stage: "patch" | "compact",
+    ): Promise<{ text: string } | { reason: string; error: string }> => {
+        for (const message of formated) {
+            result.inputTokens += await tokenizer.tokenizeChat(message);
+        }
+        const response = await host.request(formated, { profileId: stageProfiles[stage] });
+        result.model = response.model ?? result.model;
+        if (response.type === "fail") return { reason: "requestFailed", error: response.result };
+        if (response.type !== "success") {
+            return { reason: "unexpectedResponse", error: `Unexpected response type: ${response.type}` };
+        }
+        if (typeof response.result !== "string" || response.result.trim() === "") {
+            return { reason: "emptyResponse", error: "The model's answer is empty" };
+        }
+        result.outputTokens += await host.tokenize(response.result);
+        return { text: response.result };
+    };
+    let patches: MemoryPatch[] = [];
+    let patchWarnings: Warning[] = [];
+    if (shown.rows.length > 0) {
+        const prompt = buildPatchPrompt(arg, { rows: shown.rows, event: newest, earlier: events.slice(0, -1) });
+        if ("error" in prompt) return { outcome: "failed", error: prompt.error };
+        const answer = await call(prompt.formated, "patch");
+        if ("error" in answer) return { outcome: "failed", error: answer.error };
+        const parsed = parsePatches(answer.text);
+        if (!parsed.ok) return { outcome: "failed", error: parsed.error };
+        patches = parsed.patches;
+        patchWarnings = parsed.warnings;
+    }
+    const byPage = patchEvidence(
+        events.map((event) => ({
+            event,
+            targets: event.pendingPatch.targets.map(({ pageId }) => pageId),
+            sources: storedMemorySources(event.sources),
+        })),
+    );
+    const attempt = (fresh: MemoryContents, compactions: readonly Compaction[]) => {
+        const pages = new Map(readPages(store, arg, fresh).map((page) => [page.id, page]));
+        const changes: PageChanges = new Map();
+        const stamp: PageStamp = {
+            eventId: newest.id,
+            sources: storedMemorySources(newest.sources),
+            grade: newest.grade,
+            byPage,
+            at: now(),
+            newId: randomUUID,
+            highlight: highlightRule(arg),
+        };
+        const warnings = applyPatches({ changes, pages, patches, seen: shown.seen, stamp });
+        warnings.push(...applyCompactions({ changes, pages, compactions, stamp }));
+        return {
+            pages: [...changes.values()].map(({ page }) => page),
+            receipts: receiptPages(changes),
+            warnings,
+            vectorTexts: changedSectionTexts(changes),
+        };
+    };
+    let compactions: Compaction[] = [];
+    let compactionWarnings: Warning[] = [];
+    if (patches.length > 0) {
+        const fresh = store.memory.readContents(chaId, chatId);
+        if (!fresh) return { outcome: "skipped", reason: "chatGone" };
+        const compacted = await compactChanges(arg, attempt(fresh, []), (messages) => call(messages, "compact"));
+        compactions = compacted.compactions;
+        compactionWarnings = compacted.warnings;
+    }
+    let sectionTexts: string[] = [];
+    const answer = commitFresh(store, arg, contents.revision, (fresh) => {
+        const current = new Map(pendingBatch(store, input.chatRef, fresh).map((event) => [event.id, event]));
+        if (events.some((event) => !isDeepStrictEqual(event, current.get(event.id)))) {
+            return { outcome: "skipped", reason: "windowChanged" };
+        }
+        const written = attempt(fresh, compactions);
+        result.events = events.map(({ id }) => id);
+        result.pages = written.receipts;
+        result.refused = shown.refused;
+        result.warnings = [...patchWarnings, ...compactionWarnings, ...written.warnings];
+        sectionTexts = written.vectorTexts;
+        return {
+            events: events.map(({ pendingPatch, ...event }) => event),
+            ...(written.pages.length > 0 ? { pages: written.pages } : {}),
+        };
+    });
+    if (answer.outcome !== "committed") return answer;
+    try {
+        await warmRecords(host, undefined, sectionTexts);
+    } catch (error) {
+        if (signal.aborted) throw signal.reason ?? error;
+        if (!(error instanceof MemoryHostFailure)) throw error;
+    }
+    if (signal.aborted) throw signal.reason;
+    return { outcome: "flushed", result };
 }

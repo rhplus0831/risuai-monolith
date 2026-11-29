@@ -1303,6 +1303,18 @@ export type StructuredMemoryTestResult = {
     outputTokens: number;
 };
 
+/** A flush command's answer: settled events and page changes, without a writer run. */
+export type StructuredMemoryFlushResult = {
+    kind: "memoryFlush";
+    events: string[];
+    pages: MemoryReceipt["pages"];
+    refused: MemoryReceipt["refused"];
+    warnings: MemoryReceipt["warnings"];
+    model?: string;
+    inputTokens: number;
+    outputTokens: number;
+};
+
 /** The chapter cost route counts currently eligible units. */
 export type StructuredMemoryChapterCostAnswer = { units: number };
 

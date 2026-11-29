@@ -1495,6 +1495,21 @@ describe("generation jobs over HTTP and WebSocket", () => {
         expect(await post(["t0"])).toEqual({ status: 409, body: { error: "chatBusy", jobId: created.body.jobId } });
     });
 
+    it("accepts exactly the memoryFlush command and refuses an extra key", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        await listen();
+        const body = { kind: "command", clientId: "tab", context: await context() };
+        expect((await create({ ...body, command: { type: "memoryFlush", limit: 1 } })).status).toBe(400);
+        const received = withResolvers<RunningJob["command"]>();
+        step((job) => {
+            received.resolve(job.command);
+            job.emit({ type: "done", revision: job.context.chatRevision });
+            return "end" as never;
+        });
+        expect((await create({ ...body, command: { type: "memoryFlush" } })).status).toBe(200);
+        expect(await received.promise).toEqual({ type: "memoryFlush" });
+    });
+
     it("validates form commands and preserves an own __proto__ field as runner data", async () => {
         await listen();
         const body = { kind: "command", clientId: "tab", context: await context() };
