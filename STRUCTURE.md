@@ -113,9 +113,10 @@ server.
 
 ### Release
 
-- R1. Update `version.json` and `appVer` together when the
+- R1. Update `version.json` `version` and `appVer` together when the
   [upstream compatibility release](docs/backlog/upstream-ledger.md) advances. See
-  [release identifiers](docs/structure/build-test-platforms.md#state).
+  [release identifiers](docs/structure/build-test-platforms.md#state). `metatron` is the fork version: the owner raises
+  it by hand before `dev` goes to `main`.
 
 ## Choose By Task
 

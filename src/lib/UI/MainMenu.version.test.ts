@@ -1,0 +1,80 @@
+import { flushSync, mount, tick, unmount } from "svelte";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+// The home screen's version line and what it copies, over fixed versions. The Realm screen, the logo, asset loading
+// and the application-wide stores are isolated.
+const COMMIT = "a9fa6f8c5d0e1f2a3b4c5d6e7f8091a2b3c4d5e6";
+const build = vi.hoisted(() => ({ info: { commit: null as string | null }, id: "unknown" }));
+
+vi.mock("../../../version.json", () => ({ default: { version: "not shown", metatron: "9.8" } }));
+vi.mock("src/ts/buildInfo", () => ({
+    get buildInfo() {
+        return build.info;
+    },
+    get buildId() {
+        return build.id;
+    },
+}));
+vi.mock("./Realm/RealmMain.svelte", () => ({ default: () => {} }));
+vi.mock("./Title.svelte", () => ({ default: () => {} }));
+vi.mock("src/ts/characters", () => ({ getCharImage: vi.fn(async () => "/avatar.png"), changeChar: vi.fn() }));
+vi.mock("src/ts/globalApi.svelte", async () =>
+    (await import("src/ts/tests/globalApiMock")).createGlobalApiMock({ getVersionString: () => "1234.5.67" }),
+);
+vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
+vi.mock("src/ts/util", () => ({ sleep: vi.fn() }));
+vi.mock("src/ts/stores.svelte", async () => {
+    const { writable } = await import("svelte/store");
+    return (await import("src/ts/tests/storesMock")).createStoresMock({
+        gridOpenStore: writable(false),
+        OpenRealmStore: writable(false),
+    });
+});
+
+import { language } from "src/lang";
+import { alertNormal } from "src/ts/alert";
+import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
+import MainMenu from "./MainMenu.svelte";
+
+let instance: ReturnType<typeof mount> | undefined;
+let target: HTMLDivElement;
+
+beforeEach(() => {
+    build.info = { commit: COMMIT };
+    build.id = "2026.10.26 · a9fa6f8c5";
+    target = document.createElement("div");
+    document.body.appendChild(target);
+    installFlatDatabaseWithChats({ characters: [] });
+});
+
+afterEach(async () => {
+    if (instance) await unmount(instance);
+    instance = undefined;
+    target.remove();
+    vi.restoreAllMocks();
+});
+
+async function versionButton() {
+    instance = mount(MainMenu, { target });
+    flushSync();
+    await tick();
+    return target.querySelector<HTMLButtonElement>(`button[title="${language.versionCopy}"]`)!;
+}
+
+it("shows the upstream and fork versions on one line, without the build id", async () => {
+    const button = await versionButton();
+    expect(button.textContent?.trim()).toBe("v1234.5.67/Metatron-9.8");
+    expect(target.textContent).not.toContain(build.id);
+});
+
+it.each([
+    ["the build id and the full commit", COMMIT, "2026.10.26 · a9fa6f8c5", `(2026.10.26 · a9fa6f8c5, ${COMMIT})`],
+    ["an unknown build", null, "unknown", "(unknown)"],
+])("copies the version line with %s", async (_name, commit, id, suffix) => {
+    build.info = { commit };
+    build.id = id;
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    (await versionButton()).click();
+    await vi.waitFor(() => expect(alertNormal).toHaveBeenCalledWith(language.clipboardSuccess));
+    expect(writeText).toHaveBeenCalledWith(`v1234.5.67/Metatron-9.8 ${suffix}`);
+});

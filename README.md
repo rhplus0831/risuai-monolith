@@ -135,7 +135,7 @@ The server makes every provider request itself, so inside the container `localho
 
 ## Upstream and license
 
-Risuai Metatron is based on [Risuai](https://github.com/kwaroran/Risuai) by Kwaroran and keeps its license, [GPL-3.0](LICENSE). The version in `version.json` is the Risuai release this fork is compatible with. The home menu shows the fork's own build ID (commit date and hash) above it.
+Risuai Metatron is based on [Risuai](https://github.com/kwaroran/Risuai) by Kwaroran and keeps its license, [GPL-3.0](LICENSE). The version in `version.json` is the Risuai release this fork is compatible with. The home menu shows it with the fork's own version (`metatron` in the same file), as in `v2026.10.295/Metatron-0.1`; clicking that line copies it with the build ID (commit date and hash).
 
 ## Acknowledgements
 

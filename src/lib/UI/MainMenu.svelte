@@ -1,4 +1,5 @@
 <script lang="ts">
+    import versionData from "../../../version.json";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { characterList } from "src/ts/storage/characterStore.svelte";
     import { activeChatList } from "src/ts/storage/chatStore.svelte";
@@ -51,12 +52,12 @@
      *   (`src/ts/network/remoteHost.ts`), whose lock screen then covers the app and holds the control that leaves it.
      */
 
-    const compatVersion = getVersionString();
+    const versionLine = `v${getVersionString()}/Metatron-${versionData.metatron}`;
 
-    // The full commit goes with the copy, so a bug report names the exact build.
+    // The screen shows no build id; the copy carries it and the full commit, so a bug report names the exact build.
     async function copyVersion() {
-        const commit = buildInfo.commit ? ` (${buildInfo.commit})` : "";
-        await navigator.clipboard.writeText(`Metatron ${buildId}${commit}, RisuAI ${compatVersion}`);
+        const commit = buildInfo.commit ? `, ${buildInfo.commit}` : "";
+        await navigator.clipboard.writeText(`${versionLine} (${buildId}${commit})`);
         alertNormal(language.clipboardSuccess);
     }
 
@@ -138,8 +139,7 @@
             title={language.versionCopy}
             onclick={copyVersion}
         >
-            <span class="text-lg font-bold">{language.versionLabel.replace("{{build}}", buildId)}</span>
-            <span class="text-xs">{language.versionBasedOn.replace("{{version}}", compatVersion)}</span>
+            <span class="text-lg font-bold">{versionLine}</span>
         </button>
     {/if}
     <div class="w-full flex p-4 pb-8 flex-col text-textcolor max-w-4xl">

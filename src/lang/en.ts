@@ -4429,8 +4429,6 @@ export const languageEnglish = {
     stackTraceTranslationFailed: "Stack trace translation failed. Showing original obfuscated stack trace below.",
     apply: "Apply",
     add: "Add",
-    versionLabel: "Version {{build}}",
-    versionBasedOn: "Based on RisuAI {{version}}",
     versionCopy: "Copy the version",
     nodeServerRequiredTitle: "Risuai self-host server required",
     nodeServerRequiredDesc:

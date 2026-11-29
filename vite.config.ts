@@ -16,7 +16,7 @@ const cacheDir = process.env.RISU_VITE_CACHE_DIR || undefined;
 
 // https://vitejs.dev/config/
 export default defineConfig(({ command, mode }) => {
-    // The build id the menu and the diagnostics show (`shared/buildInfo.ts`), resolved once per start.
+    // The build id the home screen's version copy and the diagnostics carry (`shared/buildInfo.ts`), resolved once per start.
     const buildInfo = resolveBuildInfo(fileURLToPath(new URL(".", import.meta.url)));
     return {
         cacheDir,

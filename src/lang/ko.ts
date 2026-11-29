@@ -3844,8 +3844,6 @@ export const languageKorean = {
     translate: "원본 코드 위치로 변환",
     apply: "적용",
     add: "추가",
-    versionLabel: "버전 {{build}}",
-    versionBasedOn: "RisuAI {{version}} 기반",
     versionCopy: "버전 정보 복사",
     nodeServerRequiredTitle: "Risuai 자체 호스팅 서버가 필요합니다",
     nodeServerRequiredDesc:

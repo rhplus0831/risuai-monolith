@@ -254,9 +254,11 @@ the import before starting the router, which rewrites the URL. For module shares
   the upstream RisuAI release the [upstream ledger](../backlog/upstream-ledger.md) has triaged through. CBS
   `{{metadata::version}}` and `{{metadata::majorver}}`, the boot cache, and the server's `serverAppVersion` read it.
   `getVersionString` appends `appSubVer` when set.
-- Build id: `shared/buildInfo.ts` `formatBuildId` formats the date, short commit and dirty flag. `MainMenu.svelte` shows
-  the client id above the compatibility version and copies both with the recorded commit. The client diagnostics report
-  and the server's `state.json` carry build ids.
+- Fork version: `version.json` `metatron`, raised by hand before a release to `main` and independent of the upstream
+  release. `MainMenu.svelte` shows it after the compatibility version (`v<version>/Metatron-<metatron>`).
+- Build id: `shared/buildInfo.ts` `formatBuildId` formats the date, short commit and dirty flag. `MainMenu.svelte` does
+  not show it; its version copy carries the client id and the recorded commit. The client diagnostics report and the
+  server's `state.json` carry build ids.
 - For server diagnostics, `readServerBuildInfo` prefers the served client's `dist/build-info.json`. It falls back to the
   checkout on a read error. Resource normalization uses `resolveNormalizationIdentity`, which prefers the running server
   checkout so a stale `dist/` does not mislabel the normalization stamp. It uses the served build only when the checkout
@@ -313,7 +315,8 @@ the import before starting the router, which rewrites the URL. For module shares
     loads.
   - For a test-environment bump (happy-dom, Vitest), compare the wrapper's held-stderr line count before and after. See
     [deferred upgrades](../backlog/deferred-work.md#dependency-upgrades).
-- After an upstream intake, set `version.json` and `appVer` to the triaged upstream release.
+- After an upstream intake, set `version.json` `version` and `appVer` to the triaged upstream release.
+- Raise `version.json` `metatron` only when the owner asks: they do it by hand before `dev` goes to `main`.
 
 ## Tests
 
