@@ -4773,6 +4773,76 @@ describe("structured memory job hand-offs", () => {
             }
         });
 
+        it("asks for fresh analysis in a writer test run even when a failed patch run can be reused", async () => {
+            // The trigger selects the real writer over this harness's fake service; memoryTest requires its removal.
+            const chaId = await seedCharacter({
+                messages: messages.slice(0, 3),
+                extra: {
+                    lowLevelAccess: true,
+                    triggerscript: [
+                        {
+                            ...requestTrigger,
+                            effect: [
+                                {
+                                    type: "v2SetVar",
+                                    indent: 0,
+                                    var: "seen",
+                                    operator: "=",
+                                    value: "1",
+                                    valueType: "value",
+                                },
+                            ],
+                        },
+                    ],
+                },
+            });
+            const store = testStore();
+            onTestFinished(() => store.close());
+            const page = memoryRecords(["harbor"], "Harbor").pages[0];
+            writeMemory(store, chaId, "k", { pages: [page] });
+            state.summaries = [
+                JSON.stringify({
+                    ...JSON.parse(analysis(0)),
+                    pageCandidates: [{ targetId: page.id, reason: "Arrival", confidence: 1 }],
+                }),
+                '{"wrong": []}',
+            ];
+            const failed = await job(
+                "command",
+                chaId,
+                { mode: "manual" },
+                { command: { type: "memoryRecord", messageId: "a1" } },
+            );
+            expect(failed.terminal).toMatchObject({ type: "error" });
+            const contents = store.memory.readContents(chaId, "k")!;
+            const run = store.memory.readRecord(chaId, "k", "runs", contents.runs.at(-1)!.id)!.data;
+            expect(run).toMatchObject({
+                result: "failed",
+                analysis: { event: { summary: "Cara promises to return." } },
+                receipt: { reason: "patchFailed" },
+            });
+            expect(summaries()).toHaveLength(2);
+            await patchCharacter(chaId, { triggerscript: [] });
+            const beforeChat = await readChat(chaId);
+            const beforeMemory = readRecordSet(store.memory, chaId, "k");
+            state.summaries.push(analysis(1));
+            const tested = await testJob(chaId);
+            expect(tested.terminal).toMatchObject({
+                type: "done",
+                result: {
+                    kind: "memoryTest",
+                    outcome: "recorded",
+                    messageIds: ["u1", "a1"],
+                    analysis: { event: { summary: "Lightning destroys the harbor." } },
+                    patchCalled: false,
+                },
+            });
+            expect(summaries()).toHaveLength(3);
+            expect(summaries()[2].body.messages).toEqual(summaries()[0].body.messages);
+            expect(await readChat(chaId)).toEqual(beforeChat);
+            expect(readRecordSet(store.memory, chaId, "k")).toEqual(beforeMemory);
+        });
+
         it("uses the chat's named connection for the writer test run", async () => {
             await installChatMemoryConnection();
             const chaId = await seedCharacter({ messages: messages.slice(0, 3) });

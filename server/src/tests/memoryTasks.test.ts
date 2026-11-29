@@ -3896,7 +3896,7 @@ describe("structured memory tasks", () => {
         expect(runRecord(t).customPrompt).toBe(true);
     });
 
-    it("refuses an oversized custom patch input before making its model call", async () => {
+    it("reuses analysis after an oversized custom patch input and builds the retry from fresh pages", async () => {
         const t = structuredHarness({
             hypaSettings: {
                 structured: {
@@ -3939,6 +3939,19 @@ describe("structured memory tasks", () => {
             receipt: { state: "failed", customPrompt: true, reason: "inputTooLarge" },
         });
         expect(contents(t).events).toEqual([]);
+        const failed = runRecord(t);
+        expect(failed.analysis?.event).toEqual(analysis());
+        page.sections[0].body = "The gate is open.";
+        writeMemory(t.store, "c", "k1", { pages: [page] });
+        const retryTerminal = t.nextTerminal("k1");
+        t.service.handOff(writerInput(t, "m3"));
+        const patch = await nextPatch(t, 1, retryTerminal);
+        expect(t.provider.asked(patch)).toContain("The gate is open.");
+        expect(runRecord(t)).toMatchObject({ input: failed.input, inputTokens: 0, outputTokens: 0 });
+        patch.answer(JSON.stringify({ patches: [] }));
+        await finishRecording(t, retryTerminal);
+        expect(t.provider.requests).toHaveLength(2);
+        expect(runRecord(t)).toMatchObject({ result: "recorded", analysis: failed.analysis });
     });
 
     it("uses the chat highlight override before the preset and suppresses rule highlights in rebuilds and backfills", async () => {
@@ -5807,17 +5820,20 @@ describe("structured memory tasks", () => {
                 ],
             };
             let firstInput: string | undefined;
-            let firstBody: unknown;
+            let firstAnalysis: ReturnType<typeof runRecord>["analysis"];
             for (let attempt = 0; attempt < LIMITS.consecutiveFailures; attempt++) {
-                const { request, terminal } = await beginAnalysis(t);
+                const terminal = t.nextTerminal("k1");
+                t.service.handOff(writerInput(t, "m3"));
                 if (attempt === 0) {
+                    const request = await nextPatch(t, 0, terminal);
                     firstInput = runRecord(t).input;
-                    firstBody = request.body;
+                    request.answer(JSON.stringify(answer));
                 }
+                // Only the first attempt asks for an analysis; a retry goes straight to its patch call.
+                const patchRequest = await nextPatch(t, attempt + 1, terminal);
                 expect(runRecord(t).input).toBe(firstInput);
-                expect(request.body).toEqual(firstBody);
-                request.answer(JSON.stringify(answer));
-                const patchRequest = await nextPatch(t, request.index + 1, terminal);
+                expect(t.provider.asked(patchRequest)).toContain('"title":"Harbor"');
+                expect(t.provider.asked(patchRequest)).toContain(answer.summary);
                 // An unusable answer past `runAnswerChars`, so the kept copy shows the cut.
                 const unusable = '{"wrong": []}' + "x".repeat(LIMITS.runAnswerChars);
                 if (failure === "provider failure") patchRequest.fail("Patch provider failed");
@@ -5828,6 +5844,9 @@ describe("structured memory tasks", () => {
                     result: "failed",
                     receipt: { state: "failed", reason: "patchFailed" },
                 });
+                firstAnalysis ??= runRecord(t).analysis;
+                expect(firstAnalysis?.event.summary).toBe(answer.summary);
+                expect(runRecord(t).analysis).toEqual(firstAnalysis);
                 if (failure === "unusable JSON") {
                     expect(runRecord(t).error).toContain('no valid "patches" list');
                     expect(runRecord(t).answer).toBe(unusable.slice(0, LIMITS.runAnswerChars));
@@ -5851,7 +5870,7 @@ describe("structured memory tasks", () => {
             ]);
             expect(ended.status).toMatchObject({ state: "skipped", reason: "writerPaused" });
             expect(contents(t).runs).toHaveLength(LIMITS.consecutiveFailures);
-            expect(t.provider.requests).toHaveLength(2 * LIMITS.consecutiveFailures);
+            expect(t.provider.requests).toHaveLength(1 + LIMITS.consecutiveFailures);
         },
     );
 
@@ -6650,7 +6669,9 @@ describe("structured memory tasks", () => {
         for (const run of historical) expect(read(run.id)).toEqual(withoutPrompts(run));
         expect(Number(contents(t).revision.split(":").at(-1))).toBe(Number(openedRevision.split(":").at(-1)) + 1);
 
-        const second = await beginPagePatch(t, [page]);
+        const secondTerminal = t.nextTerminal("k1");
+        t.service.handOff(writerInput(t, "m3"));
+        const secondPatch = await nextPatch(t, 2, secondTerminal);
         expect(read(failed.id)).toEqual(failed);
         const secondId = runRecord(t).id;
         // A pending row is protected even when it follows the newest failed row in storage order.
@@ -6660,8 +6681,8 @@ describe("structured memory tasks", () => {
             patchInput: "Pending patch",
         };
         writeMemory(t.store, "c", "k1", { runs: [pending] });
-        second.patchRequest.fail("Another patch failure");
-        expect((await second.terminal).status.state).toBe("failed");
+        secondPatch.fail("Another patch failure");
+        expect((await secondTerminal).status.state).toBe("failed");
         await t.service.drain();
         expect(read(failed.id)).toEqual(withoutPrompts(failed));
         const newerFailure = read(secondId);
@@ -6816,9 +6837,8 @@ describe("structured memory tasks", () => {
         expect(t.service.rebuild(input).outcome).toBe("queued");
         const retry = await nextPatch(t, 2, terminal);
         expect(stagedRuns()[0]).toEqual(failed);
-        retry.answer(JSON.stringify(draft));
-        (await nextPatch(t, 3, terminal)).answer(JSON.stringify({ patches: [] }));
-        const last = await nextPatch(t, 4, terminal);
+        retry.answer(JSON.stringify({ patches: [] }));
+        const last = await nextPatch(t, 3, terminal);
         const [retained, recorded, pending] = stagedRuns();
         expect(retained).toEqual(failed);
         expect(recorded.result).toBe("recorded");
@@ -6848,6 +6868,227 @@ describe("structured memory tasks", () => {
                 expect(run).not.toHaveProperty("patchInput");
             }
         }
+    });
+
+    it("keeps replayed input and analysis through another patch failure and charges only patch calls", async () => {
+        const t = structuredHarness();
+        const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        writeMemory(t.store, "c", "k1", {
+            threads: [{ id: "promise", title: "Return", who: [], state: "open" }],
+        });
+        const first = await beginPagePatch(
+            t,
+            [page],
+            analysis({ openThreads: { add: [], close: ["promise"], transitions: [] } }),
+        );
+        first.patchRequest.answer('{"wrong": []}');
+        expect((await first.terminal).status.state).toBe("failed");
+        await t.service.drain();
+        const failed = runRecord(t);
+        expect(failed).toMatchObject({ result: "failed", receipt: { reason: "patchFailed" } });
+        expect(failed.analysis?.event.openThreads.close).toEqual(["promise"]);
+
+        page.sections[0].body = "The freshly repaired gate.";
+        writeMemory(t.store, "c", "k1", {
+            pages: [page],
+            threads: [{ id: "promise", title: "Return", who: [], state: "done", closedBy: "elsewhere" }],
+        });
+        for (const fails of [true, false]) {
+            const index = t.provider.requests.length;
+            const terminal = t.nextTerminal("k1");
+            t.service.handOff(writerInput(t, "m3"));
+            const patch = await nextPatch(t, index, terminal);
+            expect(t.provider.asked(patch)).toContain("The freshly repaired gate.");
+            expect(runRecord(t)).toMatchObject({ input: failed.input, inputTokens: 0, outputTokens: 0 });
+            const answer = JSON.stringify({ patches: [] });
+            if (fails) patch.fail("Patch unavailable again");
+            else patch.answer(answer);
+            if (fails) {
+                expect((await terminal).status.state).toBe("failed");
+                await t.service.drain();
+                expect(runRecord(t).input).toBe(failed.input);
+                expect(contents(t).events).toEqual([]);
+            } else await finishRecording(t, terminal);
+            const inputTokens = patch.body.messages.reduce(
+                (sum: number, message: OpenAIChat) => sum + message.content.length + CHAT_ADDITIONAL,
+                0,
+            );
+            const outputTokens = fails ? 0 : answer.length;
+            expect(runRecord(t)).toMatchObject({
+                result: fails ? "failed" : "recorded",
+                analysis: failed.analysis,
+                inputTokens,
+                outputTokens,
+                receipt: { inputTokens, outputTokens },
+            });
+        }
+        expect(t.provider.requests).toHaveLength(4);
+        expect(eventRecord(t).openThreads.close).toEqual([]);
+        expect(runRecord(t).receipt!.warnings).toEqual([{ kind: "endedThread", detail: "promise" }]);
+        expect(t.store.memory.readRecord("c", "k1", "threads", "promise")!.data.closedBy).toBe("elsewhere");
+    });
+
+    it("records the same event and parsed story date from reused analysis as a fresh answer, without parser warnings", async () => {
+        const fresh = structuredHarness();
+        const retry = structuredHarness();
+        const answer = JSON.stringify({
+            ...analysis(),
+            storyTime: { text: "At dawn", date: "2025/4/3" },
+            keyLines: [null],
+            pageCandidates: [
+                { create: { type: "location", title: "Harbor", aliases: [] }, reason: "Arrival", confidence: 1 },
+            ],
+        });
+        for (const t of [fresh, retry]) {
+            const first = await beginAnalysis(t);
+            first.request.answer(answer);
+            const patch = await nextPatch(t, first.request.index + 1, first.terminal);
+            if (t === retry) {
+                patch.answer('{"wrong": []}');
+                expect((await first.terminal).status.state).toBe("failed");
+                await t.service.drain();
+                const terminal = t.nextTerminal("k1");
+                t.service.handOff(writerInput(t, "m3"));
+                const reused = await nextPatch(t, 2, terminal);
+                expect(runRecord(t).inputTokens).toBe(0);
+                reused.answer(JSON.stringify({ patches: [] }));
+                await finishRecording(t, terminal);
+            } else {
+                patch.answer(JSON.stringify({ patches: [] }));
+                await finishRecording(t, first.terminal);
+            }
+            expect(eventRecord(t).storyTime).toEqual({
+                text: "At dawn",
+                date: { year: 2025, month: 4, day: 3 },
+            });
+        }
+        const comparable = (t: Harness) => {
+            const { id, writerRun, createdRevision, ...event } = eventRecord(t);
+            return event;
+        };
+        expect(comparable(retry)).toEqual(comparable(fresh));
+        expect(eventRecord(retry).id).not.toBe(eventRecord(fresh).id);
+        expect(runRecord(fresh).receipt!.warnings).toEqual([{ kind: "malformed", detail: "keyLines: 1" }]);
+        expect(runRecord(retry).receipt!.warnings).toEqual([]);
+        expect(retry.provider.requests).toHaveLength(3);
+    });
+
+    it.each(["window", "settings fingerprint", "prompt mode", "taken-back scene line"] as const)(
+        "asks for analysis again after a patch failure when the %s changes",
+        async (change) => {
+            const t = structuredHarness();
+            const page = memoryRecords(["harbor"], "Harbor").pages[0];
+            const first = await beginPagePatch(t, [page]);
+            first.patchRequest.fail("Patch unavailable");
+            expect((await first.terminal).status.state).toBe("failed");
+            await t.service.drain();
+            const failed = runRecord(t);
+            expect(failed.analysis?.event).toEqual(analysis());
+            if (change === "window") {
+                t.write("k1", [{ op: "patchMessage", id: "m2", set: { data: "A newly edited reply." } }]);
+            } else if (change === "taken-back scene line") {
+                writeMemory(t.store, "c", "k1", {
+                    pages: [
+                        {
+                            ...memoryRecords(["scene"], "Scene").pages[0],
+                            type: "scene",
+                            sections: [],
+                            history: [
+                                {
+                                    id: "undo-place",
+                                    kind: "revert",
+                                    heading: "place",
+                                    highlighted: false,
+                                    at: 1,
+                                    before: { body: "Harbor", provenance: [], sources: [] },
+                                },
+                            ],
+                        },
+                    ],
+                });
+            } else {
+                t.replace("hypaV3Presets", (data) => ({
+                    ...data,
+                    items: data.items.map((item: any) => ({
+                        ...item,
+                        settings: {
+                            ...item.settings,
+                            structured:
+                                change === "prompt mode"
+                                    ? customFrames
+                                    : { ...item.settings.structured, instructions: "Record the new details." },
+                        },
+                    })),
+                }));
+            }
+            const input = writerInput(t, "m3");
+            if (change === "prompt mode") {
+                writeMemory(t.store, "c", "k1", {
+                    runs: [{ ...failed, settingsFingerprint: input.settingsFingerprint }],
+                });
+            }
+            const prior = runRecord(t);
+            const retry = await beginAnalysis(t, input);
+            expect(runRecord(t).input).not.toBe(prior.input);
+            expect(runRecord(t).inputTokens).toBeGreaterThan(0);
+            const expectedText = {
+                window: "A newly edited reply.",
+                "settings fingerprint": "Record the new details.",
+                "prompt mode": "CUSTOM ANALYSIS Uma",
+                "taken-back scene line": "taken back from place: Harbor",
+            }[change];
+            expect(t.provider.asked(retry.request)).toContain(expectedText);
+            if (change === "settings fingerprint")
+                expect(input.settingsFingerprint).not.toBe(prior.settingsFingerprint);
+            else expect(input.settingsFingerprint).toBe(prior.settingsFingerprint);
+            retry.request.answer(JSON.stringify(analysis({ summary: "The new analysis was recorded." })));
+            await finishRecording(t, retry.terminal);
+            expect(eventRecord(t).summary).toBe("The new analysis was recorded.");
+            expect(t.provider.requests).toHaveLength(3);
+        },
+    );
+
+    it("leaves malformed reused analysis pending on a task error and asks again after closing it interrupted", async () => {
+        const t = structuredHarness();
+        const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        const first = await beginPagePatch(t, [page]);
+        first.patchRequest.fail("Patch unavailable");
+        expect((await first.terminal).status.state).toBe("failed");
+        await t.service.drain();
+        const failed = runRecord(t);
+        // A malformed stored record bypasses the model-answer parser on reuse.
+        writeMemory(t.store, "c", "k1", {
+            runs: [{ ...failed, analysis: {} as NonNullable<typeof failed.analysis> }],
+            remove: { pages: [page.id] },
+        });
+        const terminal = t.nextTerminal("k1");
+        t.service.handOff(writerInput(t, "m3"));
+        const ended = await Promise.race([
+            terminal,
+            t.provider.request(2).then(() => {
+                throw new Error("Malformed stored analysis made a model call");
+            }),
+        ]);
+        expect(ended.status).toMatchObject({ state: "failed", error: expect.any(String) });
+        await t.service.drain();
+        const pending = runRecord(t);
+        expect(pending).toMatchObject({ result: "pending", input: failed.input, inputTokens: 0, outputTokens: 0 });
+        expect(contents(t)).toMatchObject({ events: [], threads: [], pages: [] });
+        expect(failed.analysis).toBeDefined();
+        writeMemory(t.store, "c", "k1", { runs: [{ ...pending, analysis: failed.analysis }] });
+        const retry = await beginAnalysis(t);
+        expect(t.store.memory.readRecord("c", "k1", "runs", pending.id)!.data).toMatchObject({
+            result: "skipped",
+            reason: "interrupted",
+            input: failed.input,
+            analysis: failed.analysis,
+        });
+        expect(retry.request.rawBody).toBe(first.request.rawBody);
+        retry.request.answer(JSON.stringify(analysis()));
+        await finishRecording(t, retry.terminal);
+        expect(eventRecord(t).summary).toBe(analysis().summary);
+        expect(contents(t).runs.map(({ result }) => result)).toEqual(["failed", "skipped", "recorded"]);
+        expect(t.provider.requests).toHaveLength(3);
     });
 
     it("rebuilds a failed input after omitUserMessages changes the settings fingerprint", async () => {

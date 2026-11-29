@@ -131,10 +131,13 @@ patch, compaction and chapter requests use the connection captured by `loadJobSc
 without slot fallback. Detached callers apply `writerHostDeps`; `recordInJob` and `recordGapInJob` apply
 `writerRequestDb` to the job request. See that function for the writer's temperature and JSON schema policy.
 
-Each window saves a `pending` run with its exact analysis input before the model call. Analysis admission supplies the
-event for patches. Event, threads, pages and the recorded run close in one memory write. `createStructuredWriter` owns
-closing retries, including stable page IDs and admission against fresh records without another model call. A recorded
-commit warms the same event and section texts retrieval embeds for [enabled lanes](read.md#the-read-path).
+Each window saves a `pending` run with its exact analysis input before the model call. A retry that replays a `failed`
+run holding its parsed `analysis` takes that analysis as stored and makes no analysis call; every other replay sends the
+saved input again, and a dry run does neither. The opening row leaves the reused analysis out, so the opening size check
+keeps its margin. Analysis admission supplies the event for patches. Event, threads, pages and the recorded run close in
+one memory write. `createStructuredWriter` owns closing retries, including stable page IDs and admission against fresh
+records without another model call. A recorded commit warms the same event and section texts retrieval embeds for
+[enabled lanes](read.md#the-read-path).
 
 A settling write passes `pruneRunPrompts` from `commitWindow` to the store. `keptPromptRunIds` in
 `server/src/data/memoryStore.ts` retains `input` and `patchInput` on pending runs and the newest failed or skipped run.
@@ -335,8 +338,15 @@ admits its title and synopsis. The call reads the captured scope's language and 
 - `due` is captured before the reply, so an edit alone cannot make that send hand off a writer. A hand-off already due
   or satisfying a waiting manual start plans from fresh stored messages and can take the new repair mark. Decision:
   Structured Memory slice 5b, archive.
-- A failed patch call costs the retry its analysis call again: the window replays from the start, because one page
-  refresh must not close a window. Decision: Structured Memory D3, archive.
+- A reused analysis lists no parser warnings, because a run does not store them, and its scene fields were cut against
+  the scene of the first try. Decision: Structured Memory Writer Cost D2 (owner, 2026-11-30).
+- A reused analysis is trusted as stored: run rows are not checked for its shape. A failed run whose `analysis` was
+  changed outside the writer records what it says, or ends its retry with the task's error and no write past the opening
+  row when a field the writer reads is missing. That row stays `pending`; the next admitted start closes it
+  `interrupted` and asks the model again. Decision: Structured Memory Writer Cost D1 (owner, 2026-11-30).
+- A failed patch call ends the run and the window stays open, because one page refresh must not close a window; only its
+  analysis is reused. An interrupted retry asks for the analysis again. Decision: Structured Memory D3, archive, and
+  Structured Memory Writer Cost D1 (owner, 2026-11-30).
 - A page locked or changed in a way a patch cannot apply is refused whole, so one bad patch delays that page's other
   changes to a later window. Decision: Structured Memory D3, archive.
 - A section whose text is retained by an identical upsert, disputed join, or compaction keeps only the newest

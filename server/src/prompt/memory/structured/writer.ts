@@ -74,10 +74,10 @@ import { eventVectorTexts } from "./retrieve.ts";
 import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWindow } from "./window.ts";
 
 /**
- * The Structured Memory writer: an analysis call per window, a patch call when a writable target can
- * be shown, a compaction call for each section a patch left past its budget, and a `memory_runs` row
- * that shows how it went. The rows are the writer's whole state: a restart loses nothing, and pausing
- * needs no table of its own.
+ * The Structured Memory writer: an analysis call per window unless a failed run supplies its parsed
+ * analysis, a patch call when a writable target can be shown, a compaction call for each section a
+ * patch left past its budget, and a `memory_runs` row that shows how it went. The rows are the writer's
+ * whole state: a restart loses nothing, and pausing needs no table of its own.
  *
  * - Hold: a chat with HypaV3 summaries and no records waits for a person to adopt or decline them in the
  *   memory panel (`adoptionHold`), which keeps one owner per chat. No run opens, a manual one included,
@@ -89,26 +89,29 @@ import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWi
  * - Pause: `consecutiveFailures` failed rows at the end of the runs, with skipped rows neither counting
  *   nor resetting and a recorded one resetting, stop an automatic run with no call and no row
  *   (`writerPaused`). A manual start runs past it.
- * - Replay: the newest row that did not record is the only one read. Its input is sent again, exactly,
+ * - Replay: the newest row that did not record is the only one read. Its input is kept, exactly,
  *   when its window (message anchors and greeting citation) and settings are still this run's, its
  *   parsed text contains the greeting expanded once at this run's start, and it lists all a
  *   person took back of the scene since; otherwise, so that fixed instructions take effect, a regrouped
- *   window rebuilds, and a reverted scene stays reverted, the prompt is built anew. A row keeps its
- *   `input` and `patchInput` only while a retry can use them: every commit that settles a run has the
- *   store strip both from every run but the newest failed or skipped one and any pending one
- *   (`commitWindow`), so a failed window still replays after a newer run opened and recorded, and a
- *   recorded run's prompts leave the checkpoint and snapshot bytes.
- * - Snapshot: no analysis call is made before its exact input is stored in a `pending` row. An input too
- *   large for a record fails the run with no call.
+ *   window rebuilds, and a reverted scene stays reverted, the prompt is built anew. An accepted failed
+ *   row with `analysis` supplies it as stored, without parsing, validation, or an analysis call; otherwise
+ *   its input is sent again. Reused analysis has no parser warnings, which are not stored, and is admitted
+ *   against fresh records. A row keeps its `input` and `patchInput` only while a retry can use them:
+ *   every commit that settles a run has the store strip both from every run but the newest failed or
+ *   skipped one and any pending one (`commitWindow`), so a failed window still replays after a newer run
+ *   opened and recorded, and a recorded run's prompts leave the checkpoint and snapshot bytes.
+ * - Snapshot: the exact input is stored in a `pending` row before an analysis call or reuse. Reused
+ *   analysis joins the in-memory run after that write, so the opening size check still reserves its
+ *   space in the record margin. An input too large for a record fails the run with no call.
  * - Before the closing commit, a provider failure, an empty or unexpected answer, or an answer
  *   `parseAnalysis` refuses ends the run `failed`, with a redacted error and no event. During a model
  *   call a `MemoryHostFailure` attempts that failed write and propagates; other throws leave the row
  *   `pending` for the next start. `commit` throws once the task ended, discarding late output.
  * - Patch call: it comes after admission, so it holds the admitted event and everything on a page traces
- *   to that event. It has no snapshot of its own: a retry replays the analysis, and the closing write
- *   keeps what it sent. It fails as the analysis call does, `patchFailed`, because an event committed
- *   without it would close the window for good. A page it may not touch is no such failure: that page is
- *   listed and the rest commit.
+ *   to that event. It has no snapshot of its own: an eligible retry reuses the failed run's parsed
+ *   analysis and builds new targets against fresh records, and the closing write keeps what it sent.
+ *   It fails as the analysis call does, `patchFailed`, because an event committed without it would close
+ *   the window for good. A page it may not touch is no such failure: that page is listed and the rest commit.
  * - Compaction: it comes before the commit, in the one run, so the event, its pages, and the recorded run
  *   stay one commit. A dry run names the sections, each gets one call, and every closing attempt
  *   recomputes the changes with stable new-page and scene ids. A compaction no longer allowed by fresh
@@ -151,7 +154,7 @@ export type WriterMemory = Pick<ResourceStore["memory"], "readContents" | "readR
 type WriterStore = { memory: WriterMemory } & Pick<ResourceStore, "chatMeta">;
 
 /** A run whose snapshot is stored: what the call and the later commits work from. */
-type OpenedRun = { run: MemoryRun; formated: OpenAIChat[]; revision: string };
+type OpenedRun = { run: MemoryRun; formated: OpenAIChat[]; revision: string; analysis?: MemoryAnalysisResult };
 
 /** What every admission of one run's answer works from. */
 type Recording = {
@@ -366,8 +369,9 @@ function buildPrompt(
 }
 
 /**
- * The input to send again, from the newest run that did not record, when it is still this run's. An input
- * must hold every line the scene now lists as taken back: compared with its parsed text, so that JSON's
+ * The input to keep, from the newest run that did not record, when it is still this run's, with its
+ * stored analysis only if it failed. That analysis replaces the call; otherwise the input is sent again.
+ * An input must hold every line the scene now lists as taken back: compared with its parsed text, so that JSON's
  * escapes cannot hide one. Its scene slot quoting the same text as the scene does not count. A stored
  * input is also one of this run's prompt mode: a fingerprint that matches does not say which frame built
  * it, and a custom frame must not replay a default input or the other way round. A greeting's citation is
@@ -380,7 +384,7 @@ function replayedInput(
     store: Pick<WriterStore, "memory">,
     arg: WriterArg,
     contents: MemoryContents,
-): { text: string; formated: OpenAIChat[] } | null {
+): { text: string; formated: OpenAIChat[]; analysis?: MemoryAnalysisResult } | null {
     const { chaId, chatId } = arg.input.chatRef;
     const newest = contents.runs.findLast(({ result }) => result !== "recorded");
     const run = newest && store.memory.readRecord(chaId, chatId, "runs", newest.id)?.data;
@@ -407,7 +411,7 @@ function replayedInput(
                 greetingEntry(owner?.name ?? "", greeting.text) +
                     (next < 0 ? "" : `\n\n${messageEntryLabel(sources[next].messageId)}`),
             ))
-        ? { text: run.input, formated }
+        ? { text: run.input, formated, analysis: run.result === "failed" ? run.analysis : undefined }
         : null;
 }
 
@@ -632,12 +636,14 @@ async function openRun(store: WriterStore, arg: WriterArg): Promise<OpenedRun | 
             }
             continue;
         }
-        for (const message of formated) {
-            run.inputTokens += await tokenizer.tokenizeChat(message);
+        if (replayed?.analysis === undefined) {
+            for (const message of formated) {
+                run.inputTokens += await tokenizer.tokenizeChat(message);
+            }
         }
         const answer = commit(contents.revision, { runs: [...interrupted, run] });
         if (answer.outcome === "committed") {
-            return { run, formated, revision: answer.revision };
+            return { run, formated, revision: answer.revision, analysis: replayed?.analysis };
         }
         if (answer.reason !== "revisionConflict") {
             return { outcome: "skipped", reason: answer.reason };
@@ -829,10 +835,14 @@ function historicalAnalysis(analysis: MemoryAnalysisResult): MemoryAnalysisResul
  * The production writer, over the live or staged records `store` holds. `now` times the runs.
  *
  * Replay compares message ids and hashes, the greeting citation and freshly expanded text,
- * `settingsFingerprint`, prompt mode and the scene's current
- * taken-back lines. The opening write stores the exact input and language, or an `inputTooLarge`
- * failure without a call. Failed patch rows keep `analysis` and any built `patchInput` that fits;
- * oversized custom patch input is cleared before the `inputTooLarge` failure.
+ * `settingsFingerprint`, prompt mode and the scene's current taken-back lines. An accepted failed run's
+ * stored `analysis` skips the analysis call and its tokens, without parsing or validation. Other accepted
+ * runs resend their input; a dry run always builds and sends a new prompt. Reused analysis has no parser
+ * warnings, and both paths admit against fresh records. The opening write stores the exact input and
+ * language, or an `inputTooLarge` failure without a call. Reused analysis joins the in-memory run only
+ * after that write, keeping the opening size check's record margin available for it. Failures from the
+ * patch stage onward keep `analysis` for another retry and any built `patchInput` that fits; oversized
+ * custom patch input is cleared before the `inputTooLarge` failure.
  *
  * Closing writes use the opening revision first, then fresh records on `revisionConflict`, at most
  * three attempts without more calls. Three conflicting closing attempts return `skipped revisionConflict`,
@@ -862,7 +872,7 @@ export function createStructuredWriter(
             return opened;
         }
         const startedAt = now();
-        let run = opened.run;
+        let run: MemoryRun = { ...opened.run, analysis: opened.analysis };
         /** Ends the run `failed`; `answer` is the model's answer when reading it is what failed. */
         const fail = (reason: string, text: string, answer?: string): StructuredMemoryWriterResult => {
             const error = clampText(host.redact(text), LIMITS.runErrorChars);
@@ -903,7 +913,10 @@ export function createStructuredWriter(
             return "reason" in answer ? { ended: fail(failure ?? answer.reason, answer.error) } : answer;
         };
 
-        const answered = await ask(opened.formated);
+        const answered =
+            opened.analysis === undefined
+                ? await ask(opened.formated)
+                : { ok: true as const, analysis: opened.analysis, warnings: [] };
         if ("ended" in answered) {
             return answered.ended;
         }
@@ -912,11 +925,14 @@ export function createStructuredWriter(
             return { outcome: "skipped", reason: "chatGone" };
         }
         const pages = readPages(store, arg, contents);
-        const parsed = parseAnalysis(answered.text, pages.find(({ type }) => type === "scene") ?? null, {
-            pageCandidatesLimit: writerSettings(host).pageCandidates,
-        });
+        const parsed =
+            "analysis" in answered
+                ? answered
+                : parseAnalysis(answered.text, pages.find(({ type }) => type === "scene") ?? null, {
+                      pageCandidatesLimit: writerSettings(host).pageCandidates,
+                  });
         if (!parsed.ok) {
-            return fail(parsed.reason, parsed.error, answered.text);
+            return fail(parsed.reason, parsed.error, "text" in answered ? answered.text : undefined);
         }
         const { warnings } = parsed;
         run = { ...run, analysis: parsed.analysis };
