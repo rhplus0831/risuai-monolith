@@ -3898,10 +3898,11 @@ it("serves default frames and format and rules only to authenticated requests in
         expect(body[call].frame).toContain("<|im_start|>system");
         for (const name of Object.keys(slots[call])) expect(body[call].frame).toContain(`{{slot::${name}}}`);
         expect(body[call].format).toBe(slots[call].format);
-        expect(body[call].rules).toBe(slots[call].rules);
+        expect(body[call].rules).toBe(defaultPrompts()[call].rules);
         expect(body[call].format).toContain("JSON");
         expect(body[call].rules).toContain("Rules:");
     }
+    expect(body.analysis.rules).toBe(slots.analysis.rules);
 });
 
 it("persists renamed titles and replacement aliases through page tools and record reads", async () => {

@@ -3643,8 +3643,11 @@ describe("structured memory tasks", () => {
                 maxResponse: 2000,
             });
             const prompt = t.provider.asked(request);
-            expect.soft(prompt.split("Scene:\n")[1].split("\n\nOpen threads:")[0]).toBe(`state: ${stored}`);
-            expect.soft(prompt).toContain(`place 600, time 600, state ${limit}`);
+            expect
+                .soft(prompt.split("Scene:\n")[1].split("\n\nOpen threads:")[0])
+                .toBe(
+                    `Scene field limits in characters: place 600, time 600, state ${limit}. A longer existing field may stay that long.\nstate: ${stored}`,
+                );
             request.answer(
                 JSON.stringify({
                     ...analysis(),

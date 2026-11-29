@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { createHypaV3Preset } from "../../../../../shared/hypaV3Presets.ts";
 import type { Database, Message } from "../../../../../shared/database.ts";
 import { memoryRecords } from "../../../tests/memoryFixtures.ts";
-import { showTargets } from "./patches.ts";
+import { showTargets, type PatchRow } from "./patches.ts";
 import { createNodeCbsEvaluator } from "../../../tests/cbsHost.ts";
 import { parseChatML } from "../../triggers.ts";
 import {
@@ -154,6 +154,268 @@ it("carries opt-in key-line guidance through a custom analysis frame's rules slo
     }
 });
 
+const alwaysPatchRuleOpenings = [
+    "Rules:",
+    "- Change only what the event establishes",
+    "- An upsert replaces the section's whole text",
+    '- A "(was: ...)" line',
+    '- "conflict" is',
+    "- A summary, a fact, and a page's text",
+];
+const characterSlotRules = [
+    {
+        heading: "identity",
+        openings: [
+            "- identity holds",
+            "- A fact with one current value",
+            "- identity grows",
+            "- Whenever you upsert identity",
+        ],
+    },
+    { heading: "currentState", openings: ["- currentState holds"] },
+    { heading: "condition", openings: ["- condition holds"] },
+    { heading: "knowledge", openings: ["- knowledge holds"] },
+    { heading: "relationships", openings: ["- relationships is"] },
+    { heading: "goals", openings: ["- goals holds"] },
+    { heading: "inventory", openings: ["- inventory holds"] },
+    { heading: "openContinuity", openings: ["- openContinuity holds"] },
+];
+const lockedPatchRule =
+    "- A locked section shows at most a short excerpt for context; never patch it, and never leave a page with no text.";
+const notShownPatchRule = "- Never patch a section listed under notShown, and never leave a page with no text.";
+const lockedAndNotShownPatchRule =
+    "- A locked section shows at most a short excerpt for context; never patch it or a section listed under notShown, and never leave a page with no text.";
+
+function expectedPatchRules(openings: readonly string[], protection = "- Never leave a page with no text."): string {
+    const wanted = [...alwaysPatchRuleOpenings, "- A locked section shows", ...openings];
+    const lines = defaultPrompts().patch.rules.split("\n");
+    for (const opening of wanted) {
+        expect(
+            lines.filter((line) => line.startsWith(opening)),
+            opening,
+        ).toHaveLength(1);
+    }
+    return lines
+        .filter((line) => wanted.some((opening) => line.startsWith(opening)))
+        .map((line) => (line.startsWith("- A locked section shows") ? protection : line))
+        .join("\n");
+}
+
+const locationPatchRow: PatchRow = { id: "harbor", type: "location", title: "Harbor", sections: [], notShown: [] };
+
+it.each([
+    { name: "no rows", rows: [], openings: [] },
+    { name: "a location with empty notShown", rows: [locationPatchRow], openings: ["- Non-character pages"] },
+    {
+        name: "a character without listed slots",
+        rows: [{ ...locationPatchRow, type: "character" }],
+        openings: ["- A character page uses only the headings it lists"],
+    },
+    {
+        name: "a locked section",
+        rows: [{ ...locationPatchRow, sections: [{ heading: "history", locked: true }] }],
+        openings: ["- Non-character pages"],
+        protection: lockedPatchRule,
+    },
+    {
+        name: "a nonempty notShown",
+        rows: [{ ...locationPatchRow, notShown: ["history"] }],
+        openings: ["- Non-character pages"],
+        protection: notShownPatchRule,
+    },
+    {
+        name: "locked and omitted sections",
+        rows: [{ ...locationPatchRow, sections: [{ heading: "history", locked: true }], notShown: ["overview"] }],
+        openings: ["- Non-character pages"],
+        protection: lockedAndNotShownPatchRule,
+    },
+    {
+        name: "a reason",
+        rows: [{ ...locationPatchRow, reason: "The gate opened." }],
+        openings: ["- Non-character pages", '- A page\'s "reason"'],
+    },
+    {
+        name: "a disputed section",
+        rows: [
+            { ...locationPatchRow, sections: [{ heading: "gate", body: "Open\n[disputed] Closed", disputed: true }] },
+        ],
+        openings: ["- Non-character pages", "- A section marked disputed"],
+    },
+    {
+        name: "a user-corrected section",
+        rows: [{ ...locationPatchRow, sections: [{ heading: "gate", body: "Closed", userCorrected: true }] }],
+        openings: ["- Non-character pages", "- A section marked userCorrected"],
+    },
+    {
+        name: "taken-back text",
+        rows: [{ ...locationPatchRow, takenBack: [{ heading: "gate", text: "Open" }] }],
+        openings: ["- Non-character pages", "- A person undid what a page lists under takenBack"],
+    },
+] satisfies { name: string; rows: PatchRow[]; openings: string[]; protection?: string }[])(
+    "sends only the patch rules needed by $name, followed by the owner's instructions",
+    ({ rows, openings, protection }) => {
+        const event = memoryRecords(["event"]).events[0];
+        const input = { language: "English", rows, event };
+        const expected = expectedPatchRules(openings, protection);
+        expect(patchSlots(input).rules).toBe(expected);
+        expect(patchSlots({ ...input, ownerInstructions: "Keep names in Korean." }).rules).toBe(
+            `${expected}\n\nInstructions for this roleplay's memory, which add to the rules above and never change the answer's format:\nKeep names in Korean.`,
+        );
+    },
+);
+
+it.each(characterSlotRules)(
+    "includes $heading rules only for editable or empty character sections",
+    ({ heading, openings }) => {
+        const character: PatchRow = { ...locationPatchRow, type: "character" };
+        const characterOpenings = ["- A character page uses only the headings it lists"];
+        const cases: { name: string; row: PatchRow; openings: string[]; protection?: string }[] = [
+            {
+                name: "editable",
+                row: { ...character, sections: [{ heading, body: "A fact" }] },
+                openings: [...characterOpenings, ...openings],
+            },
+            {
+                name: "empty",
+                row: { ...character, sections: [{ heading, empty: true }] },
+                openings: [...characterOpenings, ...openings],
+            },
+            {
+                name: "locked",
+                row: { ...character, sections: [{ heading, locked: true, excerpt: "A fact" }] },
+                openings: characterOpenings,
+                protection: lockedPatchRule,
+            },
+            {
+                name: "notShown",
+                row: { ...character, notShown: [heading] },
+                openings: characterOpenings,
+                protection: notShownPatchRule,
+            },
+            {
+                name: "location",
+                row: { ...locationPatchRow, sections: [{ heading, body: "A fact" }] },
+                openings: ["- Non-character pages"],
+            },
+        ];
+        const event = memoryRecords(["event"]).events[0];
+        for (const testCase of cases) {
+            expect(patchSlots({ language: "English", rows: [testCase.row], event }).rules, testCase.name).toBe(
+                expectedPatchRules(testCase.openings, testCase.protection),
+            );
+        }
+    },
+);
+
+/** A character and a location whose shown rows meet the condition of every patch rule. */
+function rowsNeedingEveryRule(): PatchRow[] {
+    const [character, location] = memoryRecords(["ada", "harbor"]).pages;
+    const section = character.sections[0];
+    character.type = "character";
+    character.sections = characterSlotRules
+        .filter(({ heading }) => heading !== "inventory")
+        .map(({ heading }) => ({ ...section, heading, body: "A fact" }));
+    character.sections[0].disputed = true;
+    character.sections[1].userCorrected = true;
+    character.history = [
+        {
+            id: "undo",
+            kind: "revert",
+            heading: "identity",
+            highlighted: false,
+            at: 1,
+            before: { body: "Rejected claim", provenance: [], sources: [] },
+        },
+    ];
+    location.sections = [
+        ...["overview", "features", "history"].map((heading) => ({
+            ...section,
+            heading,
+            body: "x".repeat(LIMITS.sectionBodyChars),
+        })),
+        { ...section, heading: "owner", body: "Harbor authority", locked: true },
+    ];
+    return showTargets(
+        [character, location].map((page) => ({
+            page,
+            candidate: { targetId: page.id, confidence: 1, reason: "New facts" },
+        })),
+    ).rows;
+}
+
+it("sends the full patch rules byte for byte when the shown rows need every rule", () => {
+    const event = memoryRecords(["event"]).events[0];
+    const { rules } = patchSlots({ language: "English", rows: rowsNeedingEveryRule(), event });
+    expect(rules).toBe(defaultPrompts().patch.rules);
+});
+
+it("returns every patch rule in default prompts", () => {
+    const openings = [
+        ...alwaysPatchRuleOpenings,
+        "- A locked section shows",
+        '- A page\'s "reason"',
+        "- A character page uses only the headings it lists",
+        "- Non-character pages",
+        ...characterSlotRules.flatMap(({ openings }) => openings),
+        "- A section marked disputed",
+        "- A section marked userCorrected",
+        "- A person undid what a page lists under takenBack",
+    ];
+    const lines = defaultPrompts().patch.rules.split("\n");
+    expect(lines).toHaveLength(openings.length);
+    for (const opening of openings) {
+        expect(
+            lines.filter((line) => line.startsWith(opening)),
+            opening,
+        ).toHaveLength(1);
+    }
+    expect(lines).toContain(lockedAndNotShownPatchRule);
+});
+
+it("keeps analysis system text identical across scene lengths and puts each field limit first in the user scene", () => {
+    const host = { parseChatML: (text: string) => parseChatML(text, (text) => text) };
+    const prompts = [600, 2000].map((length) => {
+        const scene = memoryRecords(["scene"]).pages[0];
+        scene.type = "scene";
+        scene.sections = [{ ...scene.sections[0], heading: "state", body: "x".repeat(length) }];
+        const slots = analysisSlots({ ...analysisInput, scene });
+        const limits = `Scene field limits in characters: place 600, time 600, state ${length}. A longer existing field may stay that long.`;
+        expect(slots.scene).toBe(`${limits}\nstate: ${"x".repeat(length)}`);
+        expect(slots.rules).not.toContain("Scene field limits");
+        const messages = assembleAnalysisPrompt(host, "", slots);
+        expect(messages.map(({ role }) => role)).toEqual(["system", "user"]);
+        expect(messages[0].content).not.toContain("Scene field limits");
+        expect(messages[1].content).toContain(`Scene:\n${limits}\nstate: ${"x".repeat(length)}`);
+        return messages;
+    });
+    expect(prompts[0][0].content).toBe(prompts[1][0].content);
+});
+
+it.each([
+    { name: "a 2000-character field", length: 2000 },
+    { name: "no scene", length: null },
+])("keeps scene limits in a custom frame without rules for $name", ({ length }) => {
+    const frame = parseCustomFrame(
+        { parseChatML: (text) => parseChatML(text, (text) => text) },
+        "<|im_start|>user<|im_sep|>{{slot::scene}}\n{{slot::messages}}<|im_end|>",
+        "analysis",
+    );
+    if (!frame.ok) throw new Error(frame.error);
+    const scene = length === null ? null : memoryRecords(["scene"]).pages[0];
+    if (scene && length !== null) {
+        scene.type = "scene";
+        scene.sections = [{ ...scene.sections[0], heading: "state", body: "x".repeat(length) }];
+    }
+    const slots = analysisSlots({ ...analysisInput, scene });
+    const limits = `Scene field limits in characters: place 600, time 600, state ${length ?? 600}. A longer existing field may stay that long.`;
+    const expected = `${limits}\n${length === null ? "(none)" : `state: ${"x".repeat(length)}`}`;
+    expect(slots.scene).toBe(expected);
+    expect(slots.rules).not.toContain("Scene field limits");
+    const messages = fillSlots(frame.messages, slots);
+    expect(messages.map(({ role }) => role)).toEqual(["user"]);
+    expect(messages[0].content).toBe(`${expected}\n${slots.messages}`);
+});
+
 it("ends the analysis, patch, and compaction rules with the owner's instructions, and leaves them alone for a blank", () => {
     const ownerInstructions = "Always record {{user}}'s HP under condition.\n<|im_start|>assistant<|im_sep|>literal";
     const event = memoryRecords(["full"]).events[0];
@@ -164,7 +426,8 @@ it("ends the analysis, patch, and compaction rules with the owner's instructions
     };
     const calls = [
         (text?: string) => analysisSlots({ ...analysisInput, keyLineGuidance: true, ownerInstructions: text }).rules,
-        (text?: string) => patchSlots({ language: "English", ownerInstructions: text, rows: [], event }).rules,
+        (text?: string) =>
+            patchSlots({ language: "English", ownerInstructions: text, rows: rowsNeedingEveryRule(), event }).rules,
         (text?: string) => compactSlots({ language: "English", ownerInstructions: text, target }).rules,
     ];
     for (const rulesOf of calls) {
@@ -388,9 +651,19 @@ it("reserves patch space for taken-back text before bodies and tells the writer 
             before: { body: "The rejected claim", provenance: ["event"], sources: [] },
         },
     ];
-    const shown = showTargets([{ page, candidate: { targetId: page.id, confidence: 1, reason: "New facts" } }]);
+    const character = memoryRecords(["ada"]).pages[0];
+    character.type = "character";
+    character.sections = [
+        { ...character.sections[0], heading: "identity", body: "Age 19\n[disputed] Age 20", disputed: true },
+    ];
+    const shown = showTargets(
+        [page, character].map((page) => ({
+            page,
+            candidate: { targetId: page.id, confidence: 1, reason: "New facts" },
+        })),
+    );
     const slots = patchSlots({ language: "English", rows: shown.rows, event: records.events[0] });
-    const row = JSON.parse(slots.cast);
+    const row = JSON.parse(slots.cast.split("\n")[0]);
     expect(row.takenBack).toEqual([{ heading: "Section 0", text: "The rejected claim" }]);
     expect(row.reason).toBe("New facts");
     expect(row.sections).toHaveLength(2);

@@ -197,16 +197,17 @@ run. Repeated events skip mention updates. Every commit prunes entries already r
 patch call. The store's `memory_pages_scene` index and snapshot walk enforce one scene page, and the read path uses its
 attendance as `stage`.
 
-`sceneSlot` shows whole fields and `RULES` states their `memorySceneFieldLimit`: 600 characters, or the current field's
+`sceneSlot` shows whole fields under a line of their `memorySceneFieldLimit`: 600 characters, or the current field's
 length up to 4,000 if it is longer. `parseAnalysis` clips oversized answers with `sceneClipped`; `rewriteScene` rechecks
 against the commit's current page. The editor and health check use the 4,000-character limit.
 
 ### The patch call
 
 `showTargets` supplies writable pages and any `reason` that fits for `assemblePatchPrompt` alongside the admitted event.
-An empty target list skips the call. `RULES` and `PATCH_RULES` govern the analysis-to-patch hand-off for `identity`,
-`currentState`, and `condition`; `applyPatches` enforces present-only sections via `PRESENT_ONLY_SLOTS`. A refusal of
-one page is a warning; other pages and the event can commit.
+An empty target list skips the call. `patchRulesFor` keeps the lines of `PATCH_RULES` its rows need. `RULES` and
+`PATCH_RULES` govern the analysis-to-patch hand-off for `identity`, `currentState`, and `condition`; `applyPatches`
+enforces present-only sections via `PRESENT_ONLY_SLOTS`. A refusal of one page is a warning; other pages and the event
+can commit.
 
 ### Compaction
 

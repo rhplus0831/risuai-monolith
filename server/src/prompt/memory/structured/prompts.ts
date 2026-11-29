@@ -8,6 +8,7 @@ import {
     MEMORY_PATCH_CONFLICTS,
     MEMORY_PATCH_OPS,
     MEMORY_THREAD_STATES,
+    type CharacterSectionSlot,
     type MemoryPage,
     type MemoryStoryDate,
     type MemoryThread,
@@ -40,7 +41,8 @@ import type { WriterWindow } from "./window.ts";
  * its pages has nothing to validate against. Code owns the compaction, chapter, and review frames in both modes
  * and defines what the slots hold, so the answer's validation is the same whatever the frame.
  * The preset's `keyLineGuidance` adds one rule to the analysis `rules` slot, including in a custom frame
- * that quotes it; default-prompts answers, patch calls, and compaction calls keep their rules.
+ * that quotes it. Patch rules follow the listed rows; default-prompts answers keep the full rules.
+ * Scene field limits start the analysis `scene` slot, so the analysis rules do not depend on the scene.
  * The owner's own instructions (`structuredMemoryInstructionsOverride`) end the `rules` slot of the
  * analysis, patch, and compaction calls (`withOwnerInstructions`), so a custom frame that quotes the slot
  * carries them too. They are a slot value: filled after parsing, bounded, and never read as CBS or ChatML.
@@ -168,14 +170,13 @@ const RELATIVE_DAY_WORDING =
     "never write a word that depends on the day it is read (today, yesterday, tomorrow, tonight, this morning, last night).";
 const RELATIVE_DAY_RULE = `- A summary, a fact, and a page's text are read long after they are written: ${RELATIVE_DAY_WORDING} Name the date when the event has one, otherwise the time of day or what it followed.`;
 
-const RULES = (scene: MemoryPage | null) => `Rules:
+const RULES = `Rules:
 - A quote (a key line's text and every "quote") is copied verbatim from one message under "Messages to record", at most ${LIMITS.keyLineChars} characters: never reworded, never joined across messages or across an [Image] mark, never taken from the context.
 - Page and thread ids come only from the lists shown. Never invent an id: a lasting subject with no listed page gets a "create" in pageCandidates, and its exact title stands in for its id in this answer. Leave out the rest.
 - pageCandidates name the pages whose facts these messages establish or change: a listed page by "targetId", a new one by "create". Confidence runs from 0 to 1 and reflects how clearly these messages establish lasting facts worth keeping on a page (use 0.8+ when the criteria below are clearly met, lower for passing mentions).
 - Also create or update non-character pages when these messages establish or change lasting facts about them, even when no character field references their id: "location" for a named, recurring, or detailed place with features or state changes (leave generic passing places such as a hallway or street in scene.place alone); "item" for a unique or story-significant object, artifact, clue, or key gear whose properties, owner, or state matter (leave ordinary belongings, consumables, and money in a character's inventory); "faction" for an active organization, group, family, or guild with goals, members, or standing in the story. Keep "concept" conservative: only for a new story rule, pact, or phenomenon established in play that later scenes must respect, not static world lore.
 - When these messages establish new facts or change the state, features, owner, or members of a listed location, item, faction, or concept page, name that page by "targetId" in pageCandidates and note what changed in "reason".
 - Each axis is an integer from 0 to ${LIMITS.axisMax}.
-- Scene field limits in characters: ${SCENE_SECTIONS.map((heading) => `${heading} ${memorySceneFieldLimit(scene?.sections.find((section) => section.heading === heading)?.body.length ?? 0)}`).join(", ")}. A longer existing field may stay that long.
 - A scene field never repeats a text listed as taken back unless the messages establish it again.
 - When these messages newly establish a lasting fact about a listed character (age, family, occupation, real name, origin, nature, who now owns or is responsible for them, where they now live, or that a situational role such as customer, visitor or patient has ended) that the page's identity summary lacks or contradicts, report it in stateChanges with section "identity", the quote that establishes it, and name that page in pageCandidates.
 - Read each sentence of a listed page's identity against these messages: when a sentence describes a situation, condition or role that these messages show has ended or been resolved, report it in stateChanges with section "identity", a quote that establishes the end, and name that page in pageCandidates.
@@ -190,30 +191,100 @@ const PATCH_FORMAT = `Answer with one JSON object and nothing else:
 { "patches": [{ "pageId": "page id", "heading": "section heading", "op": "${MEMORY_PATCH_OPS.join(" or ")}", "body": "the section's whole new text, on an upsert", "conflict": "${MEMORY_PATCH_CONFLICTS.join(" or ")}, when it replaces a value", "was": "the value it replaces, without its \\"(was: ...)\\" line", "confidence": 0.9 }] }
 At most ${LIMITS.patchesPerCall} patches, each body at most ${LIMITS.sectionBodyChars} characters. With nothing to change, answer { "patches": [] }.`;
 
-const PATCH_RULES = `Rules:
-- Change only what the event establishes, on the pages listed. A section you do not name stays as it is.
-- An upsert replaces the section's whole text, so repeat what stays true in it.
-- A locked section shows at most a short excerpt for context; never patch it or a section listed under notShown, and never leave a page with no text.
-- A page's "reason" is the analysis call's note of what changes on it: a lead to check against the event, not itself evidence.
-- A character page uses only the headings it lists, and a heading marked empty has no text yet.
-- Non-character pages (location, item, faction, concept, note) use free headings: keep a small set of reusable headings (such as overview, current state, features, owner, or members) and update them in place instead of creating a new heading every turn.
-- identity holds what lasts about the character: name, what they are (species, occupation, nature, standing in the world), appearance, background, and defining traits. A role that comes from the situation (a customer, a visitor, a guest, someone at the shop today) is currentState, not identity. When the event shows such a role has ended, upsert identity without it, keeping every other fact; mention the past role only as background when it still matters.
+type PatchRuleCondition =
+    | CharacterSectionSlot
+    | "locked"
+    | "notShown"
+    | "reason"
+    | "character"
+    | "nonCharacter"
+    | "disputed"
+    | "userCorrected"
+    | "takenBack";
+
+/** The full rules and each call's selection share this order and wording. */
+function renderPatchRules(keep: (condition: PatchRuleCondition) => boolean): string {
+    return [
+        `Rules:`,
+        `- Change only what the event establishes, on the pages listed. A section you do not name stays as it is.`,
+        `- An upsert replaces the section's whole text, so repeat what stays true in it.`,
+        keep("locked")
+            ? keep("notShown")
+                ? `- A locked section shows at most a short excerpt for context; never patch it or a section listed under notShown, and never leave a page with no text.`
+                : "- A locked section shows at most a short excerpt for context; never patch it, and never leave a page with no text."
+            : keep("notShown")
+              ? "- Never patch a section listed under notShown, and never leave a page with no text."
+              : "- Never leave a page with no text.",
+        keep("reason") &&
+            `- A page's "reason" is the analysis call's note of what changes on it: a lead to check against the event, not itself evidence.`,
+        keep("character") &&
+            `- A character page uses only the headings it lists, and a heading marked empty has no text yet.`,
+        keep("nonCharacter") &&
+            `- Non-character pages (location, item, faction, concept, note) use free headings: keep a small set of reusable headings (such as overview, current state, features, owner, or members) and update them in place instead of creating a new heading every turn.`,
+        keep("identity") &&
+            `- identity holds what lasts about the character: name, what they are (species, occupation, nature, standing in the world), appearance, background, and defining traits. A role that comes from the situation (a customer, a visitor, a guest, someone at the shop today) is currentState, not identity. When the event shows such a role has ended, upsert identity without it, keeping every other fact; mention the past role only as background when it still matters.
 - A fact with one current value (a version number, a rank or title, an affiliation, an age) is replaced by the new value, with conflict "change", when the event establishes that the same character's own value moved on. A recollection of an old value, another character's value, or a plan establishes nothing and changes identity nothing.
 - identity grows: when the event establishes a lasting fact about the character that identity lacks (age, family, occupation, real name, origin, nature, who now owns or is responsible for them, where they now live), upsert identity with that fact added and every existing sentence kept, in at most a few sentences; it loses a sentence only when the event shows it is no longer true, such as a customer, visitor or patient role that has ended, or a place they have left for good.
-- Whenever you upsert identity, re-read each existing sentence against the event and the page's currentState: keep every lasting fact, and leave out a sentence that describes a situation, condition or role the event shows has ended or been resolved, with conflict "change"; a past situation stays only as background when it still explains who the character is.
-- currentState holds what is true of the character right now: where they are, what they are doing, how they feel. An upsert replaces it with the present state and keeps nothing that has passed. The state of their body and the values the story tracks for them are condition, not currentState.
-- condition holds the state of the character's body (health, injuries, fatigue, a lasting physical change) and the values the story tracks for them (HP, MP, a level, a stat, a gauge, a counter), one short line each, - <name>: <current value>. It outlasts the scene: an upsert repeats every line the event leaves unchanged, replaces a changed line with its present value, and removes a line only when the event shows it no longer applies. What the character carries or owns, money included, is inventory, and a debt or a promise is openContinuity, not condition.
-- knowledge holds only facts the character will act on later, one short line each, and need not repeat the event's knowledge items, which are already recorded.
-- relationships is one line per other character, - <name>: <current standing>, and a change replaces that character's line instead of adding another.
-- goals holds what the character is pursuing, one short line each; remove a goal once it is reached or given up.
-- inventory holds what the character carries or owns, one short line each; remove what is lost, spent, or given away. Keep a notable item's ownership as one line here while its detailed properties, history, and state live on its own item page.
-- openContinuity holds unresolved details later scenes must stay consistent with (a debt, a promise, a thing left behind), one short line each; remove one once it is resolved.
-- A "(was: ...)" line is code's record of the value a change replaced: never write one into a body, which holds only what is true now.
-- A section marked disputed holds two values, the second on a "[disputed]" line, because an earlier event contradicted the first without settling it. When the event shows which is true, upsert the section with that one value and no "[disputed]" line; otherwise leave the section as it is.
-- A section marked userCorrected holds a person's words: change it only when the event contradicts them.
-- A person undid what a page lists under takenBack: do not write that text again, and do not delete a section marked deleted there.
-- "conflict" is "change" when the story moved on from the old value, and "contradiction" when both cannot be true and the story does not say why, with "confidence" from 0 to 1 that the new value is right.
-${RELATIVE_DAY_RULE}`;
+- Whenever you upsert identity, re-read each existing sentence against the event and the page's currentState: keep every lasting fact, and leave out a sentence that describes a situation, condition or role the event shows has ended or been resolved, with conflict "change"; a past situation stays only as background when it still explains who the character is.`,
+        keep("currentState") &&
+            `- currentState holds what is true of the character right now: where they are, what they are doing, how they feel. An upsert replaces it with the present state and keeps nothing that has passed. The state of their body and the values the story tracks for them are condition, not currentState.`,
+        keep("condition") &&
+            `- condition holds the state of the character's body (health, injuries, fatigue, a lasting physical change) and the values the story tracks for them (HP, MP, a level, a stat, a gauge, a counter), one short line each, - <name>: <current value>. It outlasts the scene: an upsert repeats every line the event leaves unchanged, replaces a changed line with its present value, and removes a line only when the event shows it no longer applies. What the character carries or owns, money included, is inventory, and a debt or a promise is openContinuity, not condition.`,
+        keep("knowledge") &&
+            `- knowledge holds only facts the character will act on later, one short line each, and need not repeat the event's knowledge items, which are already recorded.`,
+        keep("relationships") &&
+            `- relationships is one line per other character, - <name>: <current standing>, and a change replaces that character's line instead of adding another.`,
+        keep("goals") &&
+            `- goals holds what the character is pursuing, one short line each; remove a goal once it is reached or given up.`,
+        keep("inventory") &&
+            `- inventory holds what the character carries or owns, one short line each; remove what is lost, spent, or given away. Keep a notable item's ownership as one line here while its detailed properties, history, and state live on its own item page.`,
+        keep("openContinuity") &&
+            `- openContinuity holds unresolved details later scenes must stay consistent with (a debt, a promise, a thing left behind), one short line each; remove one once it is resolved.`,
+        `- A "(was: ...)" line is code's record of the value a change replaced: never write one into a body, which holds only what is true now.`,
+        keep("disputed") &&
+            `- A section marked disputed holds two values, the second on a "[disputed]" line, because an earlier event contradicted the first without settling it. When the event shows which is true, upsert the section with that one value and no "[disputed]" line; otherwise leave the section as it is.`,
+        keep("userCorrected") &&
+            `- A section marked userCorrected holds a person's words: change it only when the event contradicts them.`,
+        keep("takenBack") &&
+            `- A person undid what a page lists under takenBack: do not write that text again, and do not delete a section marked deleted there.`,
+        `- "conflict" is "change" when the story moved on from the old value, and "contradiction" when both cannot be true and the story does not say why, with "confidence" from 0 to 1 that the new value is right.`,
+        RELATIVE_DAY_RULE,
+    ]
+        .filter((line) => line !== false)
+        .join("\n");
+}
+
+const PATCH_RULES = renderPatchRules(() => true);
+
+/** Only listed editable or empty character slots need their slot rules. */
+function patchRulesFor(rows: readonly PatchRow[]): string {
+    const characters = rows.filter((row) => row.type === "character");
+    const sections = rows.flatMap((row) => row.sections);
+    const editable = new Set(
+        characters.flatMap((row) =>
+            row.sections.flatMap((section) => ("body" in section || "empty" in section ? [section.heading] : [])),
+        ),
+    );
+    const conditions: Record<PatchRuleCondition, boolean> = {
+        locked: sections.some((section) => "locked" in section),
+        notShown: rows.some((row) => row.notShown.length > 0),
+        reason: rows.some((row) => row.reason !== undefined),
+        character: characters.length > 0,
+        nonCharacter: rows.some((row) => row.type !== "character"),
+        identity: editable.has("identity"),
+        currentState: editable.has("currentState"),
+        condition: editable.has("condition"),
+        knowledge: editable.has("knowledge"),
+        relationships: editable.has("relationships"),
+        goals: editable.has("goals"),
+        inventory: editable.has("inventory"),
+        openContinuity: editable.has("openContinuity"),
+        disputed: sections.some((section) => "disputed" in section && section.disputed === true),
+        userCorrected: sections.some((section) => "userCorrected" in section && section.userCorrected === true),
+        takenBack: rows.some((row) => row.takenBack !== undefined),
+    };
+    return renderPatchRules((condition) => conditions[condition]);
+}
 
 const COMPACT_FORMAT = `Answer with one JSON object and nothing else:
 { "body": "the section's whole shorter text" }`;
@@ -358,9 +429,10 @@ export function sceneTakenBackLines(scene: MemoryPage | null): string[] {
 }
 
 /**
- * Whole scene fields let the writer preserve handwritten detail; taken-back text follows them.
+ * Rewrite limits come first, then whole scene fields to preserve handwritten detail, then taken-back text.
  */
 function sceneSlot(scene: MemoryPage | null): string {
+    const limits = `Scene field limits in characters: ${SCENE_SECTIONS.map((heading) => `${heading} ${memorySceneFieldLimit(scene?.sections.find((section) => section.heading === heading)?.body.length ?? 0)}`).join(", ")}. A longer existing field may stay that long.`;
     const lines = SCENE_SECTIONS.flatMap((heading) => {
         const body = scene?.sections.find((section) => section.heading === heading)?.body;
         return body ? [`${heading}: ${body}`] : [];
@@ -368,7 +440,7 @@ function sceneSlot(scene: MemoryPage | null): string {
     if (scene?.participants?.length) {
         lines.push(`participants: ${JSON.stringify(scene.participants)}`);
     }
-    return [...lines, ...sceneTakenBackLines(scene)].join("\n") || NONE;
+    return `${limits}\n${[...lines, ...sceneTakenBackLines(scene)].join("\n") || NONE}`;
 }
 
 /**
@@ -401,15 +473,14 @@ export const messageEntryLabel = (messageId: string) => `[m:${messageId}] `;
  * each window message keeps its own source id. A greeting is listed first with its solo owner's name. Text is `memorySourceText`, display markup removed, as
  * quote verification reads it, except that inlays show as `[Image]`; filling after ChatML and CBS parsing
  * prevents that text becoming prompt syntax.
- * The rules state each scene field's rewrite limit, optionally guide key-line selection, and end with the
- * owner's own instructions.
+ * The scene slot starts with each field's rewrite limit. The rules optionally guide key-line selection
+ * and end with the owner's own instructions.
  */
 export function analysisSlots(input: AnalysisInput): AnalysisSlots {
-    const rules = RULES(input.scene);
     return {
         format: FORMAT(input.pageCandidatesLimit),
         rules: withOwnerInstructions(
-            input.keyLineGuidance ? [rules, KEY_LINE_GUIDANCE_RULE].join("\n") : rules,
+            input.keyLineGuidance ? [RULES, KEY_LINE_GUIDANCE_RULE].join("\n") : RULES,
             input.ownerInstructions,
         ),
         language: input.language,
@@ -439,7 +510,7 @@ export function patchSlots({ language, ownerInstructions, rows, event }: PatchIn
     const { title, summary, participants, storyTime, keyLines, stateChanges, knowledge, relationshipShifts } = event;
     return {
         format: PATCH_FORMAT,
-        rules: withOwnerInstructions(PATCH_RULES, ownerInstructions),
+        rules: withOwnerInstructions(patchRulesFor(rows), ownerInstructions),
         language: clampText(language, LIMITS.labelChars),
         cast: rows.map((row) => JSON.stringify(row)).join("\n"),
         previous: JSON.stringify({
@@ -590,7 +661,7 @@ export function parseCustomFrame(
 /** Each call's default frame as stored text, with no preset text, and the slot texts the validator reads. */
 export function defaultPrompts(): StructuredMemoryDefaultPromptsAnswer {
     return {
-        analysis: { frame: analysisFrame(""), format: FORMAT(), rules: RULES(null) },
+        analysis: { frame: analysisFrame(""), format: FORMAT(), rules: RULES },
         patch: { frame: patchFrame(""), format: PATCH_FORMAT, rules: PATCH_RULES },
     };
 }
