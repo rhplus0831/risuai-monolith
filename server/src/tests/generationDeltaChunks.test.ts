@@ -11,7 +11,7 @@ import { allowListenerOrigin, createSigner, createTestServer, json, waitFor } fr
 // The generation job routes and the owner socket (`server/src/routes/generations.ts`,
 // `generationJobs.handleUpgrade`) on a real listening server, with a fake runner driven by the test,
 // beside the live-update socket on the same upgrade dispatcher. The registry's in-process contracts
-// are in `generationJobs.test.ts`; the client transport in `src/ts/network/generationJobs.test.ts`.
+// are in `generationJobs*.test.ts`; the client transport in `src/ts/network/generationJobs.test.ts`.
 
 type Step = (job: RunningJob) => void | Promise<void>;
 const ref = { characterId: "c", chatId: "k" };

@@ -17,7 +17,7 @@ import {
 
 // The context report's reader side (`shared/contextReport.ts`): what `parseContextReport` accepts
 // and refuses, the history digest's sensitivity, and the pure meter helpers. The server's writer is
-// covered by `server/src/tests/assemble.test.ts`.
+// covered by `server/src/tests/assemble*.test.ts`.
 
 /** A complete valid report with every optional part; tests change one field at a time. */
 function report(): ContextReport {

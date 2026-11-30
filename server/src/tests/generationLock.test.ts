@@ -19,7 +19,7 @@ import { deleteChatThroughTrash } from "./chatDeletion.ts";
 // removes a message a job owns, or deletes its chat or character, is refused with
 // `reason: "generating"` before any revision check, unless it carries the owner's job token. The
 // lock itself is in memory (`createGenerationLock`); the jobs registry is covered by
-// `generationJobs.test.ts` and `generations.test.ts`.
+// `generationJobs*.test.ts` and `generations.test.ts`.
 
 const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
 const characters = kinds.get("characters")!;

@@ -1,0 +1,1218 @@
+// @vitest-environment node
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { type GenerationTerminalEvent, NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
+import type { Chat } from "../../../shared/database.ts";
+import type { EventFeedFrame } from "../../../shared/events.ts";
+import { translationSourceHash } from "../../../shared/translation/hash.ts";
+import { storedTranslation } from "../../../shared/translation/messageTranslation.ts";
+import { createTokenizers } from "../prompt/tokenizers/index.ts";
+import * as tokenCounters from "../prompt/tokens.ts";
+import type { triggerscript } from "../../../shared/triggers.ts";
+import type { RunningJob } from "../jobs/generationJobs.ts";
+import { loadJobScope, scopeHistoryChat } from "../jobs/jobScope.ts";
+import { createJobRunState, createRunSetup } from "../jobs/runSetup.ts";
+import { waitFor } from "./testSupport.ts";
+import {
+    REPO_ROOT,
+    SLOW,
+    deferred,
+    cleanupOnce,
+    providerState,
+    bodies,
+    runnerStore,
+    runnerTokens,
+    runnerStoreOptions,
+    rootDir,
+    server,
+    transformers,
+    base,
+    epoch,
+    signer,
+    presetId,
+    modelPresetId,
+    profileId,
+    personaId,
+    api,
+    single,
+    batch,
+    patchSection,
+    patchProviders,
+    patchPreset,
+    v,
+    ef,
+    trig,
+    prepareLoreBudgetJob,
+    seedCharacter,
+    readChat,
+    texts,
+    job,
+    notices,
+} from "./promptRunnerHarness.ts";
+
+// A send as a server job end to end (`server/src/prompt/runner.ts`): trigger stage chat copies,
+// stored trigger command jobs, input trigger grants, automatic translation of a send's messages,
+// chat activity without character writes, buffered output hooks, and OOC previews.
+
+describe("trigger stage chat copies", () => {
+    it("runOnCopy returns null without chat copies only when neither the character nor its modules have triggers", async () => {
+        const unusedModelService = () => {
+            throw new Error("A trigger without effects must not use model services");
+        };
+        for (const source of ["none", "character", "module"] as const) {
+            const trigger = trig("manual", []) as triggerscript;
+            const chaId = await seedCharacter({
+                name: "Ann",
+                triggerscript: source === "character" ? [trigger] : [],
+                messages: [
+                    { role: "char", data: "hello", chatId: "c1" },
+                    { role: "user", data: "hi", chatId: "u1" },
+                ],
+            });
+            const runJob: RunningJob = {
+                id: `trigger-copies-${chaId}`,
+                kind: "send",
+                context: {
+                    characterId: chaId,
+                    chatId: "k",
+                    presetId,
+                    modelPresetId,
+                    personaId,
+                    mode: "send",
+                    input: "",
+                    chatRevision: runnerStore.chatRevision(chaId, "k")!,
+                },
+                command: null,
+                hooks: NO_GENERATION_HOOKS,
+                epoch,
+                signal: new AbortController().signal,
+                ownerAttached: () => false,
+                channel: {
+                    notice() {},
+                    ask: async () => ({ outcome: "aborted" }),
+                    callback: async () => ({ outcome: "refused", refusal: "unregistered", error: "none" }),
+                },
+                emit() {},
+                emitRecords: () => [],
+                onClientMessage: () => () => {},
+                write() {
+                    throw new Error("A trigger without effects must not write");
+                },
+            };
+            const scope = loadJobScope(runnerStore, runnerStoreOptions.kinds, runJob.context);
+            if (source === "module") {
+                scope.db.modules = [
+                    { id: "trigger-module", name: "Trigger module", description: "", trigger: [trigger] },
+                ];
+                scope.db.enabledModules = ["trigger-module"];
+            }
+            const char = scope.db.characters.find((entry) => entry.chaId === chaId);
+            if (!char || char.type === "group") throw new Error("Expected the seeded character");
+            const setup = createRunSetup(
+                runJob,
+                {
+                    store: runnerStore,
+                    kinds: runnerStoreOptions.kinds,
+                    lock: runnerStoreOptions.guard!,
+                    rootDir,
+                    savePath: server.savePath,
+                    scriptWorkers: server.context.scriptWorkers,
+                    llm: server.context.llmRequests,
+                    tokens: { count: unusedModelService, encode: unusedModelService, countLocal: unusedModelService },
+                    embeddings: { forJob: unusedModelService },
+                    transformers,
+                },
+                createJobRunState(runJob),
+                scope,
+                { runCharacterId: chaId, engineCharacterId: chaId },
+            );
+            const chat = scopeHistoryChat(scope)!;
+            const clone = vi.spyOn(globalThis, "structuredClone");
+            try {
+                for (const mode of ["start", "input", "output", "manual"] as const) {
+                    clone.mockClear();
+                    const result = await setup.runOnCopy(char, mode, { manualName: "manual" });
+                    const label = `${source} triggers, ${mode} stage`;
+                    if (source === "none") {
+                        expect(result, label).toBeNull();
+                        expect(
+                            clone.mock.calls.filter(
+                                ([value]) =>
+                                    typeof value === "object" &&
+                                    value !== null &&
+                                    "id" in value &&
+                                    value.id === chat.id &&
+                                    "message" in value &&
+                                    Array.isArray(value.message),
+                            ),
+                            label,
+                        ).toHaveLength(0);
+                    } else {
+                        expect(result, label).toMatchObject({ chat });
+                        const baselines = clone.mock.calls.flatMap(([value], index) =>
+                            value === chat ? [clone.mock.results[index].value as typeof chat] : [],
+                        );
+                        expect(baselines, label).toHaveLength(1);
+                        expect(
+                            clone.mock.calls.filter(([value]) => value === baselines[0]),
+                            label,
+                        ).toHaveLength(1);
+                        expect(result?.chat, label).not.toBe(baselines[0]);
+                        expect(result?.chat.message[0], label).not.toBe(baselines[0].message[0]);
+                    }
+                }
+            } finally {
+                clone.mockRestore();
+            }
+        }
+    });
+});
+
+describe("stored trigger command jobs", () => {
+    it("finishes after the handler following /multisend without a provider request or chat write", async () => {
+        const chaId = await seedCharacter({
+            name: "Ann",
+            messages: [{ role: "user", chatId: "u", data: "keep this message" }],
+            triggerscript: [
+                trig("manual", [ef("v2Command", v("/multisend a|||b"))]),
+                trig("manual", [ef("v2Command", v("/echo finished|/multisend c|/echo leaked"))]),
+            ],
+        });
+        const before = await readChat(chaId);
+        const requests = bodies.length;
+        const logs = (["log", "warn", "error"] as const).map((level) => vi.spyOn(console, level).mockClear());
+        const { terminal, events } = await job("command", chaId, {}, { command: { type: "manual", name: "manual" } });
+        expect(events.filter((event) => event.type === "notice").map(({ kind, payload }) => [kind, payload])).toEqual([
+            ["alertNormal", { message: "finished" }],
+        ]);
+        expect(bodies).toHaveLength(requests);
+        expect(terminal).toMatchObject({ type: "done", revision: before.revision });
+        expect(terminal).not.toHaveProperty("sequence");
+        expect(await readChat(chaId)).toEqual(before);
+        for (const log of logs) expect(log.mock.calls.flat().join(" ")).not.toMatch(/multisend/i);
+    });
+
+    it.each([undefined, false, true])("uses the trigger owner's /speak grant (%s)", async (lowLevelAccess) => {
+        const chaId = await seedCharacter({
+            name: "Ann",
+            extra: { lowLevelAccess },
+            triggerscript: [{ ...trig("manual", [ef("v2Command", v("/speak aloud"))]), lowLevelAccess: true }],
+        });
+        const { events, terminal } = await job("command", chaId, {}, { command: { type: "manual", name: "manual" } });
+        expect(terminal?.type).toBe("done");
+        expect(
+            events.filter((event) => event.type === "notice" && event.kind === "tts").map(({ payload }) => payload),
+        ).toEqual(lowLevelAccess ? [{ chaId, text: "aloud" }] : []);
+    });
+
+    it.each([undefined, false, true])(
+        "uses the trigger owner's grant (%s) for provider token counts",
+        async (lowLevelAccess) => {
+            vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+            onTestFinished(() => {
+                vi.useRealTimers();
+            });
+            const tokenizers = createTokenizers({ rootDir: REPO_ROOT });
+            const local = vi.spyOn(tokenizers, "encode").mockResolvedValue([1, 2, 3, 4, 5]);
+            const remote = vi.fn<typeof fetch>(async () => Response.json({ totalTokens: 7 }));
+            const counter = tokenCounters.createTokenCounter({ tokenizers, fetchImpl: remote });
+            const count = vi.spyOn(runnerTokens, "count").mockImplementation(counter.count);
+            const providers = (await single("providers")).data;
+            const profile = (await single("modelProfiles")).data.find((item: any) => item.id === profileId);
+            const secrets = runnerStoreOptions.kinds.get("llmSecrets")!;
+            const original = runnerStore.get(secrets, "main")!;
+            try {
+                runnerStore.put(
+                    secrets,
+                    "main",
+                    { ...(original.data as object), google: { accessToken: "test-key" } },
+                    original.revision,
+                );
+                await patchPreset("modelProfiles", profileId, { modelId: "gemini-2.5-flash" });
+                await patchProviders({ googleClaudeTokenizing: true, useTokenizerCaching: false });
+                const enabled = await single("providers");
+                const chaId = await seedCharacter({
+                    name: "Ann",
+                    extra: {
+                        lowLevelAccess,
+                        globalLore: [
+                            {
+                                key: "",
+                                secondkey: "",
+                                content: "lore count",
+                                comment: "Lore",
+                                insertorder: 100,
+                                mode: "normal",
+                                alwaysActive: true,
+                                selective: false,
+                            },
+                        ],
+                    },
+                    triggerscript: [
+                        {
+                            ...trig("manual", [
+                                ef("v2Tokenize", { ...v("native count"), outputVar: "nativeTokens" }),
+                                ef("v2SystemPrompt", { ...v("system count"), location: "promptend" }),
+                                ef("triggerlua", {
+                                    code: 'manual = async(function(id) local n = getTokens(id, "lua count"):await() setChatVar(id, "luaTokens", n) end)',
+                                }),
+                                ef("v2Command", v("/test_lorebook")),
+                            ]),
+                            lowLevelAccess: true,
+                        },
+                    ],
+                });
+                const { terminal } = await job("command", chaId, {}, { command: { type: "manual", name: "manual" } });
+                expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+                expect((await readChat(chaId)).data.scriptstate).toMatchObject({
+                    $nativeTokens: lowLevelAccess ? "7" : "5",
+                    $luaTokens: lowLevelAccess ? 7 : 5,
+                });
+                const texts = ["native count", "system count\n\n", "lua count", "lore count"].sort();
+                expect(local.mock.calls.map(([, text]) => text).sort()).toEqual(lowLevelAccess ? [] : texts);
+                expect(
+                    remote.mock.calls
+                        .map(([url, init]) => {
+                            expect(String(url)).toBe(
+                                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:countTokens?key=test-key",
+                            );
+                            return JSON.parse(String(init?.body)).contents[0].parts[0].text;
+                        })
+                        .sort(),
+                ).toEqual(lowLevelAccess ? texts : []);
+                expect(await single("providers")).toEqual(enabled);
+            } finally {
+                count.mockRestore();
+                await tokenizers.dispose();
+                runnerStore.put(secrets, "main", original.data, runnerStore.get(secrets, "main")!.revision);
+                await patchPreset("modelProfiles", profileId, profile);
+                await patchProviders(providers);
+            }
+        },
+    );
+});
+
+it.each([undefined, false, true])(
+    "uses the input trigger owner's grant (%s) to write the chat's bound persona during a send",
+    async (lowLevelAccess) => {
+        await prepareLoreBudgetJob();
+        const original = await single("personas");
+        const bound = { ...original.data[0], id: "other-persona", personaPrompt: "original prompt" };
+        const put = async (data: unknown, baseRevision: string) => {
+            expect((await batch({ ops: [{ kind: "personas", id: "main", data, baseRevision }] })).status).toBe(200);
+        };
+        await put([...original.data, bound], original.revision);
+        try {
+            const seeded = await single("personas");
+            const chaId = await seedCharacter({
+                name: "Ann",
+                extra: { lowLevelAccess },
+                chat: { bindedPersona: bound.id },
+                triggerscript: [
+                    { ...trig("input", [ef("v2SetPersonaDesc", v("updated prompt"))]), lowLevelAccess: true },
+                ],
+            });
+            const requests = bodies.length;
+            const { terminal } = await job("send", chaId, { input: "hello", personaId: bound.id });
+            expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+            expect(bodies).toHaveLength(requests + 1);
+            const after = await single("personas");
+            expect(after.data).toEqual(
+                seeded.data.map((persona: { id: string }) =>
+                    lowLevelAccess && persona.id === bound.id
+                        ? { ...persona, personaPrompt: "updated prompt" }
+                        : persona,
+                ),
+            );
+            if (!lowLevelAccess) expect(after.revision).toBe(seeded.revision);
+        } finally {
+            await put(original.data, (await single("personas")).revision);
+        }
+    },
+);
+
+describe("automatic translation of a send's messages", () => {
+    /** Polls the chat until `condition` holds on it. */
+    async function chatUntil(chaId: string, condition: (chat: any) => boolean) {
+        let chat!: Awaited<ReturnType<typeof readChat>>;
+        await waitFor(async () => condition((chat = await readChat(chaId)).data), undefined, 25);
+        return chat;
+    }
+    const translations = (chat: { data: any }) =>
+        chat.data.message.map((m: any) => [m.chatId, m.translation?.text ?? null]);
+    const translating = (events: any[]) => notices(events, "translating").map((event) => event.payload);
+    /** A deferred hold for the translation requests (the non-streaming ones); the sends run on. */
+    function holdTranslations() {
+        let release!: () => void;
+        const released = new Promise<void>((resolve) => (release = resolve));
+        providerState.onRequest = async () => {
+            if (!bodies.at(-1).stream) {
+                await released;
+            }
+        };
+        return release;
+    }
+
+    beforeAll(async () => {
+        await patchSection("memoryTranslateMedia", {
+            translator: "ko",
+            translatorType: "llm",
+            llmTranslationTarget: "message",
+        });
+        providerState.plainAnswer = (body) => `번역: ${body.messages.at(-1).content}`;
+    });
+    afterAll(async () => {
+        providerState.onRequest = null;
+        providerState.plainAnswer = null;
+        await patchSection("memoryTranslateMedia", { translator: "", translatorType: "google" });
+    });
+    afterEach(() => {
+        providerState.onRequest = null;
+    });
+
+    it.each([false, true])(
+        "keeps the stored original and translates only the reply with translateBotOnly=%s",
+        async (translateBotOnly) => {
+            await prepareLoreBudgetJob();
+            const appendedAt = Date.now();
+            const chaId = await seedCharacter({ name: "Ann", chat: { autoTranslate: true, translateBotOnly } });
+            const released = deferred<void>();
+            let requests = 0;
+            providerState.onRequest = async () => {
+                if (++requests > 1) await released.promise;
+            };
+            const before = bodies.length;
+            const cleanup = cleanupOnce(() => released.resolve());
+            try {
+                const result = await job("send", chaId, {
+                    input: "hi you",
+                    userMessageId: "draft-user",
+                    inputOriginal: "Original words",
+                });
+                expect(result.terminal?.type, JSON.stringify(result.terminal)).toBe("done");
+                const replyId = (result.terminal as Extract<GenerationTerminalEvent, { type: "done" }>).messageId;
+                expect(translating(result.events)).toEqual([{ chaId, chatId: "k", messageIds: [replyId] }]);
+                expect(server.context.translationRunner.runningCount()).toBe(1);
+            } finally {
+                cleanup();
+                await server.context.translationRunner.drain();
+            }
+            // Draining under the frozen clock waits for the actual translation work, not a deadline.
+            expect(bodies).toHaveLength(before + 2);
+            const [user, reply] = (await readChat(chaId)).data.message;
+            expect(user.translation).toEqual({
+                text: "Original words",
+                sourceHash: translationSourceHash("hello you"),
+                targetLanguage: "original",
+                translatedAt: appendedAt,
+            });
+            expect(storedTranslation(user)).toBe("Original words");
+            expect(storedTranslation(reply)).not.toBeNull();
+        },
+    );
+
+    it(
+        "hands the reply and the user message over before done and tells the tab, without waiting: a second send runs while the translations are held, then they land",
+        async () => {
+            const chaId = await seedCharacter({ name: "Ann", chat: { autoTranslate: true } });
+            providerState.mode = { chunks: ["Reply one."], delayMs: 0 };
+            const before = bodies.length;
+            const release = holdTranslations();
+            try {
+                const { events, terminal } = await job("send", chaId, { input: "hi you", userMessageId: "user-1" });
+                expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+                const chat = await readChat(chaId);
+                const replyId = chat.data.message[1].chatId;
+                // The notice names the replies first, then the user message, and precedes `done`.
+                expect(translating(events)).toEqual([{ chaId, chatId: "k", messageIds: [replyId, "user-1"] }]);
+                expect(
+                    events.findIndex((event) => event.type === "notice" && event.kind === "translating"),
+                ).toBeLessThan(events.findIndex((event) => event.type === "done"));
+                expect(translations(chat)).toEqual([
+                    ["user-1", null],
+                    [replyId, null],
+                ]);
+                // The two translation requests reach the provider (non-streaming, the source text in each) and are held.
+                await waitFor(() => bodies.length === before + 3);
+                const held = bodies.slice(before + 1);
+                expect(held.map((body) => body.stream ?? false)).toEqual([false, false]);
+                expect(held.map((body) => body.messages.at(-1).content).sort()).toEqual(["Reply one.", "hello you"]);
+                expect(server.context.translationRunner.runningCount()).toBe(2);
+
+                // The send did not wait: another send on the same chat runs to its end meanwhile.
+                providerState.mode = { chunks: ["Reply two."], delayMs: 0 };
+                const second = await job("send", chaId, { input: "again", userMessageId: "user-2" });
+                expect(second.terminal?.type, JSON.stringify(second.terminal)).toBe("done");
+                expect(server.context.translationRunner.runningCount()).toBe(4);
+                const secondReply = (second.terminal as any).messageId as string;
+                expect(translating(second.events)).toEqual([
+                    { chaId, chatId: "k", messageIds: [secondReply, "user-2"] },
+                ]);
+                expect(translations(await readChat(chaId))).toEqual([
+                    ["user-1", null],
+                    [replyId, null],
+                    ["user-2", null],
+                    [secondReply, null],
+                ]);
+
+                release();
+                const done = await chatUntil(chaId, (data) => data.message.every((m: any) => m.translation));
+                expect(translations(done)).toEqual([
+                    ["user-1", "번역: hello you"],
+                    [replyId, "번역: Reply one."],
+                    ["user-2", "번역: again"],
+                    [secondReply, "번역: Reply two."],
+                ]);
+                expect(done.data.message[1].translation).toMatchObject({
+                    sourceHash: translationSourceHash("Reply one."),
+                    targetLanguage: "ko",
+                });
+                await waitFor(() => server.context.translationRunner.runningCount() === 0);
+                // A reply with a fresh translation is not handed over again (the user message's text is new).
+                providerState.mode = { chunks: ["Reply three."], delayMs: 0 };
+                const third = await job("continue", chaId);
+                expect(third.terminal?.type).toBe("done");
+                expect(translating(third.events)).toEqual([{ chaId, chatId: "k", messageIds: [secondReply] }]);
+                const continued = await chatUntil(
+                    chaId,
+                    (data) => data.message.at(-1).translation?.text !== "번역: Reply two.",
+                );
+                expect(continued.data.message.at(-1).translation.text).toBe("번역: Reply two.Reply three.");
+            } finally {
+                release();
+            }
+        },
+        SLOW,
+    );
+
+    it(
+        "a bot-only send hands only the reply; a chat that does not auto-translate hands nothing",
+        async () => {
+            providerState.mode = { chunks: ["Reply."], delayMs: 0 };
+            const botOnly = await seedCharacter({ name: "Ann", chat: { autoTranslate: true, translateBotOnly: true } });
+            const only = await job("send", botOnly, { input: "hi", userMessageId: "u1" });
+            expect(only.terminal?.type).toBe("done");
+            const onlyReply = (only.terminal as any).messageId as string;
+            expect(translating(only.events)).toEqual([{ chaId: botOnly, chatId: "k", messageIds: [onlyReply] }]);
+            await chatUntil(botOnly, (data) => data.message[1].translation);
+            expect(translations(await readChat(botOnly))).toEqual([
+                ["u1", null],
+                [onlyReply, "번역: Reply."],
+            ]);
+
+            const plain = await seedCharacter({ name: "Ann" });
+            await waitFor(() => server.context.translationRunner.runningCount() === 0);
+            const before = bodies.length;
+            // The handover is decided by the runner before `done`, and a run it starts counts at once.
+            const handOff = vi.spyOn(server.context.translationRunner, "handOff");
+            try {
+                const off = await job("send", plain, { input: "hi", userMessageId: "u1" });
+                expect(off.terminal?.type).toBe("done");
+                expect(translating(off.events)).toEqual([]);
+                expect(handOff).toHaveBeenCalledTimes(1);
+                expect(handOff.mock.results[0]).toEqual({ type: "return", value: [] });
+                expect(server.context.translationRunner.runningCount()).toBe(0);
+                expect(bodies.length).toBe(before + 1);
+                expect(translations(await readChat(plain))).toEqual([
+                    ["u1", null],
+                    [(off.terminal as any).messageId, null],
+                ]);
+            } finally {
+                handOff.mockRestore();
+            }
+        },
+        SLOW,
+    );
+
+    it(
+        "an aborted send hands nothing over: no notice, and neither its partial reply nor its user message is translated",
+        async () => {
+            const chaId = await seedCharacter({ name: "Ann", chat: { autoTranslate: true } });
+            const stalled = deferred<void>();
+            providerState.mode = {
+                chunks: ["First.", " Never."],
+                delayMs: 0,
+                holdBeforeChunk: { index: 1, until: stalled.promise },
+            };
+            const before = bodies.length;
+            // The handover is decided by the runner before it returns, and the job ends only then.
+            const handOff = vi.spyOn(server.context.translationRunner, "handOff");
+            const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+            const cleanup = cleanupOnce(() => {
+                clock.mockRestore();
+                handOff.mockRestore();
+                stalled.resolve();
+            });
+            try {
+                const { events, terminal } = await job(
+                    "send",
+                    chaId,
+                    { input: "hi", userMessageId: "u1" },
+                    { abortAfterChunks: 1 },
+                );
+                expect(terminal).toMatchObject({ type: "error", status: 499, reason: "aborted" });
+                expect(translating(events)).toEqual([]);
+                expect(handOff).not.toHaveBeenCalled();
+                expect(bodies.length).toBe(before + 1);
+                expect(server.context.translationRunner.runningCount()).toBe(0);
+                expect(translations(await readChat(chaId))).toEqual([
+                    ["u1", null],
+                    [expect.any(String), null],
+                ]);
+                expect(texts(await readChat(chaId))).toEqual(["user:hello", "char:First."]);
+            } finally {
+                cleanup();
+            }
+        },
+        SLOW,
+    );
+});
+
+describe("chat activity without character writes", () => {
+    const replyTime = Date.parse("2026-10-29T00:00:00Z");
+    const readOwner = async (id: string) => (await api(`/api/resources/characters/${id}`)).body;
+    const readSummary = async (id: string) =>
+        (await api("/api/resources/read", { method: "POST", body: JSON.stringify({ chatSummaryCollections: [id] }) }))
+            .body.chatSummaryCollections[0].chats[0];
+
+    /** Observes the actual feed; a later seed is a barrier for all preceding publications. */
+    async function activityFeed() {
+        const ws = new WebSocket(
+            `${base.replace("http", "ws")}/api/events/ws?risu-auth=${encodeURIComponent(await signer.jwt())}`,
+        );
+        const close = cleanupOnce(() => ws.close());
+        const frames: EventFeedFrame[] = [];
+        const listeners = new Set<() => void>();
+        ws.onmessage = (message) => {
+            frames.push(JSON.parse(String(message.data)));
+            for (const listener of listeners) listener();
+        };
+        const until = (matches: (frame: EventFeedFrame) => boolean) =>
+            new Promise<void>((resolve) => {
+                const check = () => {
+                    if (frames.some(matches)) {
+                        listeners.delete(check);
+                        resolve();
+                    }
+                };
+                listeners.add(check);
+                check();
+            });
+        await until((frame) => frame.type === "hello");
+        return {
+            frames,
+            close,
+            async drain() {
+                const marker = await seedCharacter({ name: "Feed barrier" });
+                await until(
+                    (frame) =>
+                        frame.type === "change" &&
+                        frame.changes.resources.some((entry) => entry.kind === "characters" && entry.id === marker),
+                );
+            },
+        };
+    }
+
+    it.each([
+        { label: "send", kind: "send", streaming: true },
+        { label: "streamed continue", kind: "continue", streaming: true },
+        { label: "non-streamed continue", kind: "continue", streaming: false },
+        { label: "reroll", kind: "reroll", streaming: true },
+        { label: "preview", kind: "preview", streaming: true },
+        { label: "previewPrompt", kind: "previewPrompt", streaming: true },
+    ])(
+        "$label keeps owner revisions and character feed entries unchanged while recording only written replies as activity",
+        async ({ kind, streaming }) => {
+            vi.useFakeTimers({ toFake: ["Date"] });
+            vi.setSystemTime(replyTime);
+            const restoreClock = cleanupOnce(() => vi.useRealTimers());
+            const providers = (await single("providers")).data;
+            const cleanup = cleanupOnce(() => {
+                providerState.onRequest = null;
+                providerState.plainAnswer = null;
+                restoreClock();
+            });
+            let feed: Awaited<ReturnType<typeof activityFeed>> | undefined;
+            try {
+                await patchProviders({ useStreaming: streaming });
+                providerState.mode = { chunks: ["Reply."], delayMs: 0 };
+                const owner = await seedCharacter({
+                    name: "Owner",
+                    extra: { lastInteraction: replyTime + 86_400_000 },
+                    messages: [
+                        { role: "user", data: "earlier", chatId: "u0", time: 900 },
+                        { role: kind === "continue" ? "char" : "user", data: "Before.", chatId: "tail", time: 100 },
+                    ],
+                });
+                const before = await readOwner(owner);
+                const chatBefore = await readChat(owner);
+                expect((await readSummary(owner)).lastMessageAt).toBe(100);
+                feed = await activityFeed();
+                const result = await job(kind, owner, kind === "send" ? { input: "hello", userMessageId: "u1" } : {});
+                expect(result.terminal?.type, JSON.stringify(result.terminal)).toBe("done");
+                expect(await readOwner(owner)).toEqual(before);
+                const after = await readChat(owner);
+                if (kind === "preview" || kind === "previewPrompt") {
+                    expect(after.data.message).toEqual(chatBefore.data.message);
+                    expect((await readSummary(owner)).lastMessageAt).toBe(100);
+                } else {
+                    expect(after.data.message.at(-1)).toMatchObject({ role: "char", time: replyTime });
+                    expect(after.data.message.at(-1).data).toContain("Reply.");
+                    if (kind === "continue") expect(after.data.message.at(-1).chatId).toBe("tail");
+                    expect((await readSummary(owner)).lastMessageAt).toBe(replyTime);
+                }
+                await feed.drain();
+                expect(
+                    feed.frames
+                        .flatMap((frame) => (frame.type === "change" ? frame.changes.resources : []))
+                        .filter((entry) => entry.kind === "characters" && entry.id === owner),
+                ).toEqual([]);
+            } finally {
+                feed?.close();
+                cleanup();
+                await patchProviders({ useStreaming: providers.useStreaming });
+            }
+        },
+        SLOW,
+    );
+
+    it(
+        "saves a concurrent character edit on the tab's original revision while a send is waiting for its provider",
+        async () => {
+            vi.useFakeTimers({ toFake: ["Date"] });
+            vi.setSystemTime(replyTime);
+            const entered = deferred<void>();
+            const release = deferred<void>();
+            const cleanup = cleanupOnce(() => {
+                release.resolve();
+                providerState.onRequest = null;
+                vi.useRealTimers();
+            });
+            let running: ReturnType<typeof job> | undefined;
+            try {
+                providerState.mode = { chunks: ["Reply."], delayMs: 0 };
+                const owner = await seedCharacter({ name: "Editable", extra: { lastInteraction: 500 } });
+                const held = await readOwner(owner);
+                providerState.onRequest = async () => {
+                    entered.resolve();
+                    await release.promise;
+                };
+                running = job("send", owner, { input: "hello", userMessageId: "u1" });
+                await entered.promise;
+                const saved = await batch({
+                    ops: [
+                        {
+                            kind: "characters",
+                            id: owner,
+                            baseRevision: held.revision,
+                            patch: { set: { desc: "edited while sending" } },
+                        },
+                    ],
+                });
+                expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+                release.resolve();
+                const result = await running;
+                expect(result.terminal?.type, JSON.stringify(result.terminal)).toBe("done");
+                const after = await readOwner(owner);
+                expect(after.revision).toBe(saved.body.results[0].revision);
+                expect(after.data).toMatchObject({ desc: "edited while sending", lastInteraction: 500 });
+                expect((await readSummary(owner)).lastMessageAt).toBe(replyTime);
+            } finally {
+                cleanup();
+                await running;
+            }
+        },
+        SLOW,
+    );
+});
+
+describe("buffered output hooks", () => {
+    const raw = "Buffered provider answer.";
+    const previous = {
+        chatId: "r",
+        role: "char",
+        data: "Previous reply.",
+        candidates: [
+            { id: "first", data: "First reply." },
+            { id: "previous", data: "Previous reply." },
+        ],
+        selected: 1,
+        candidatesRevision: 3,
+    };
+    let providers: Record<string, unknown>;
+    let previousMode: typeof providerState.mode;
+    beforeEach(async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+        providers = (await single("providers")).data;
+        previousMode = providerState.mode;
+        await patchProviders({
+            useStreaming: false,
+            halfStreaming: false,
+            autoContinueChat: false,
+            inlayErrorResponse: false,
+            presetChain: "",
+            requestRetrys: 0,
+        });
+        providerState.mode = { chunks: [raw], delayMs: 0 };
+    });
+    afterEach(async () => {
+        await patchProviders(providers);
+        providerState.mode = previousMode;
+        vi.useRealTimers();
+    });
+
+    async function runHook(kind: "send" | "reroll", fail: boolean) {
+        const chaId = await seedCharacter({
+            name: "Output hook",
+            messages: [{ chatId: "u", role: "user", data: "Question." }, ...(kind === "reroll" ? [previous] : [])],
+        });
+        let during: Chat["message"] = [];
+        const result = await job(kind, chaId, kind === "reroll" ? { rerollMessageId: "r" } : {}, {
+            hooks: { ...NO_GENERATION_HOOKS, scripts: ["editoutput"] },
+            answerCallback: async () => {
+                during = (await readChat(chaId)).data.message.filter(
+                    (message: Chat["message"][number]) => message.role === "char",
+                );
+                return fail
+                    ? { outcome: "failed", failure: "hook", error: "output hook broke" }
+                    : { outcome: "answered", value: "Processed reply." };
+            },
+        });
+        expect(result.events.filter((event) => event.type === "callback")).toMatchObject([
+            { name: "editoutput", payload: { text: raw } },
+        ]);
+        const stored: Chat["message"] = (await readChat(chaId)).data.message;
+        expect(stored[0]).toEqual({ chatId: "u", role: "user", data: "Question." });
+        return { ...result, during, replies: stored.filter((message) => message.role === "char") };
+    }
+
+    it("retains the raw buffered reply when an output hook fails with a script error", async () => {
+        const result = await runHook("send", true);
+        expect(result.terminal).toMatchObject({
+            type: "error",
+            status: 500,
+            stage: "script",
+            message: "The editoutput plugin hook failed: output hook broke",
+        });
+        expect(result.replies).toMatchObject([{ data: raw, generationInfo: { generationId: expect.any(String) } }]);
+        expect(result.during).toMatchObject([
+            {
+                chatId: result.replies[0].chatId,
+                data: raw,
+                generationInfo: { generationId: result.replies[0].generationInfo!.generationId },
+            },
+        ]);
+    });
+
+    it("processes the one buffered reply already stored when the output hook starts", async () => {
+        const result = await runHook("send", false);
+        expect(result.terminal).toMatchObject({ type: "done" });
+        expect(result.during).toMatchObject([{ data: raw, generationInfo: { generationId: expect.any(String) } }]);
+        expect(result.replies).toMatchObject([
+            {
+                chatId: result.during[0].chatId,
+                data: "Processed reply.",
+                generationInfo: { generationId: result.during[0].generationInfo!.generationId },
+            },
+        ]);
+    });
+
+    it("stores a buffered in-place reroll before its hook and restores the previous candidate on failure", async () => {
+        const result = await runHook("reroll", true);
+        expect(result.terminal).toMatchObject({ type: "error", status: 500, stage: "script" });
+        expect(result.during).toMatchObject([
+            { chatId: "r", data: raw, generationInfo: { generationId: expect.any(String) } },
+        ]);
+        expect(result.replies).toMatchObject([{ ...previous, candidatesRevision: expect.any(Number) }]);
+    });
+});
+
+describe("OOC previews", () => {
+    const history = { type: "chat", rangeStart: 0, rangeEnd: "end" };
+    const plain = (text: string) => ({ type: "plain", type2: "normal", role: "system", text });
+    const log = (anchorMessageId: string | null = "anchor") => ({
+        earlier: {
+            id: "earlier",
+            segment: "discussion",
+            anchorMessageId,
+            question: "Earlier question",
+            answer: "Earlier answer",
+            time: 1,
+        },
+        target: { id: "target", segment: "discussion", anchorMessageId, question: "Current question", time: 2 },
+    });
+    const messages = [
+        { role: "user", chatId: "anchor", data: "Story at anchor" },
+        { role: "char", chatId: "after", data: "STORY AFTER ANCHOR" },
+    ];
+    const tail = [
+        { role: "user", content: "Earlier question" },
+        { role: "assistant", content: "Earlier answer" },
+        { role: "user", content: "Current question" },
+    ];
+    const previewResult = (result: Awaited<ReturnType<typeof job>>) => {
+        expect(result.terminal, JSON.stringify(result.terminal)).toMatchObject({ type: "done" });
+        if (result.terminal?.type !== "done") throw new Error(JSON.stringify(result.terminal));
+        return result.terminal.result as import("../../../shared/jobs.ts").GenerationPreviewResult;
+    };
+    const contents = (result: import("../../../shared/jobs.ts").GenerationPreviewResult) =>
+        result.messages.map(({ role, content }) => ({ role, content }));
+    let preset: any;
+    let profile: any;
+    let providers: any;
+    let memory: any;
+    beforeEach(async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+        vi.setSystemTime(new Date("2026-11-01T00:00:00Z"));
+        preset = (await single("presets")).data.find((entry: any) => entry.id === presetId);
+        profile = (await single("modelProfiles")).data.find((entry: any) => entry.id === profileId);
+        providers = (await single("providers")).data;
+        memory = (await single("memoryTranslateMedia")).data;
+        await patchProviders({ presetChain: "", useStreaming: false, inlayErrorResponse: false, requestRetrys: 0 });
+        await patchPreset("modelProfiles", profileId, { maxContext: 4000 });
+        await patchPreset("presets", presetId, {
+            regex: [],
+            maxResponse: 100,
+            promptTemplate: [history],
+            oocToggles: { flag: "1", other: "1" },
+            customToggle: "flag=Flag\nother=Other",
+            promptSettings: { ...preset.promptSettings, trimStartNewChat: true, sendName: false },
+        });
+        providerState.onRequest = null;
+        providerState.plainAnswer = null;
+    });
+    afterEach(async () => {
+        providerState.onRequest = null;
+        providerState.plainAnswer = null;
+        await patchPreset("presets", presetId, preset);
+        await patchPreset("modelProfiles", profileId, profile);
+        await patchProviders(providers);
+        await patchSection("memoryTranslateMedia", memory);
+        vi.useRealTimers();
+    });
+
+    it("keeps ordinary preview messages and result shape when the chat has OOC data", async () => {
+        const seed = (chat: Record<string, unknown>) =>
+            seedCharacter({ name: "Ann", extra: { firstMessage: "" }, messages, chat });
+        const baseline = previewResult(await job("preview", await seed({})));
+        const withOoc = previewResult(await job("preview", await seed({ oocLog: log(), oocToggles: { flag: "1" } })));
+        expect(withOoc.messages).toEqual(baseline.messages);
+        expect(contents(withOoc)).toEqual(
+            messages.map(({ role, data }) => ({ role: role === "char" ? "assistant" : role, content: data })),
+        );
+        expect(withOoc).not.toHaveProperty("ooc");
+    });
+
+    it.each([
+        { label: "preset toggles", anchor: "anchor", chatToggles: undefined, expected: "ON/1/1" },
+        {
+            label: "chat toggles replacing the preset",
+            anchor: "anchor",
+            chatToggles: { flag: "0" },
+            expected: "OFF/0/0",
+        },
+        { label: "a null anchor", anchor: null, chatToggles: undefined, expected: "ON/1/1" },
+    ])("uses the anchored history and OOC tail with $label", async ({ anchor, chatToggles, expected }) => {
+        await patchPreset("presets", presetId, {
+            promptTemplate: [
+                plain(
+                    "{{#when::toggle::flag}}ON{{:else}}OFF{{/when}}/{{getglobalvar::toggle_flag}}/{{getglobalvar::toggle_other}}",
+                ),
+                history,
+            ],
+        });
+        const chaId = await seedCharacter({
+            name: "Ann",
+            extra: { firstMessage: "" },
+            messages,
+            chat: {
+                oocLog: log(anchor),
+                GLGlobalVariables: { toggle_flag: "0", toggle_other: "0" },
+                ...(chatToggles ? { oocToggles: chatToggles } : {}),
+            },
+        });
+        const before = JSON.stringify(await readChat(chaId));
+        const result = previewResult(await job("preview", chaId, { oocExchangeId: "target" }));
+        expect(result.ooc).toBe(true);
+        expect(contents(result)).toEqual([
+            { role: "system", content: expected },
+            ...(anchor === null ? [] : [{ role: "user", content: "Story at anchor" }]),
+            ...tail,
+        ]);
+        const tailIds = result.messages.slice(-tail.length).map((row) => row.memo);
+        expect(
+            tailIds.every((id) => typeof id === "string" && id.length > 0 && !messages.some((m) => m.chatId === id)),
+        ).toBe(true);
+        expect(new Set(tailIds).size).toBe(tail.length);
+        expect(JSON.stringify(await readChat(chaId))).toBe(before);
+    });
+
+    it.each([false, true])(
+        "keeps CBS, regex, variables and trimming on the copy when assembly fails: %s",
+        async (fail) => {
+            await patchPreset("modelProfiles", profileId, { maxContext: 600 });
+            await patchPreset("presets", presetId, { promptTemplate: [plain("Variable={{getvar::local}}"), history] });
+            const chaId = await seedCharacter({
+                name: "Ann",
+                extra: { firstMessage: "" },
+                chat: { oocLog: log(), GLGlobalVariables: { toggle_flag: "0" }, scriptstate: { $local: "stored" } },
+                messages: [
+                    { role: "user", chatId: "old", data: "TRIM THIS HISTORY ".repeat(400) },
+                    {
+                        role: "char",
+                        chatId: "cbs",
+                        data: "{{setvar::local::copy}}{{#when::toggle::flag}}Forced history{{:else}}Stored history{{/when}}",
+                    },
+                    { role: "user", chatId: "anchor", data: "raw INJECT" },
+                    messages[1],
+                ],
+                customscript: [
+                    { comment: "rewrite", in: "raw", out: "rewritten", type: "editprocess", flag: "g", ableFlag: true },
+                    {
+                        comment: "save processed text",
+                        in: "INJECT",
+                        out: "@@inject",
+                        type: "editprocess",
+                        flag: "g",
+                        ableFlag: true,
+                    },
+                ],
+                triggerscript: [
+                    trig("start", [ef("v2Impersonate", { role: "user", ...v("START MUST NOT RUN") })]),
+                    ...(fail
+                        ? [
+                              trig("manual", [
+                                  {
+                                      type: "triggerlua",
+                                      code: `listenEdit("editRequest", function(id, data) return {{role="system", content=string.rep("Overfull request ", 1000)}} end)`,
+                                  },
+                              ]),
+                          ]
+                        : []),
+                ],
+            });
+            const before = JSON.stringify(await readChat(chaId));
+            const result = await job("preview", chaId, { oocExchangeId: "target" });
+            expect(JSON.stringify(await readChat(chaId))).toBe(before);
+            if (fail) {
+                expect(result.terminal).toMatchObject({
+                    type: "error",
+                    message: expect.stringContaining("At token rechecking"),
+                });
+            } else {
+                expect(contents(previewResult(result))).toEqual([
+                    { role: "system", content: "Variable=copy" },
+                    { role: "assistant", content: "Forced history" },
+                    { role: "user", content: "rewritten" },
+                    ...tail,
+                ]);
+            }
+        },
+    );
+
+    it("keeps an interleaved writer's stored edit and lets editRequest read and edit only the preview copy", async () => {
+        const chaId = await seedCharacter({
+            name: "Ann",
+            extra: { firstMessage: "", desc: "Stored description" },
+            messages,
+            chat: { oocLog: log() },
+            triggerscript: [
+                trig("manual", [
+                    {
+                        type: "triggerlua",
+                        code: `listenEdit("editRequest", function(id, data)
+                local prior = getChatData(id, 0)
+                setChat(id, 0, prior .. " edited locally")
+                setDescription(id, "PREVIEW DESCRIPTION")
+                data[1].content = getChatData(id, 0) .. " / " .. getDescription(id)
+                return data
+            end)`,
+                    },
+                ]),
+            ],
+        });
+        const before = await readChat(chaId);
+        const characterBefore = JSON.stringify((await api(`/api/resources/characters/${chaId}`)).body);
+        let wrote = false;
+        const result = previewResult(
+            await job(
+                "preview",
+                chaId,
+                { oocExchangeId: "target" },
+                {
+                    hooks: { ...NO_GENERATION_HOOKS, scripts: ["editprocess"] },
+                    answerCallback: (event) => {
+                        if (!wrote) {
+                            wrote = true;
+                            runnerStore.applyChanges({
+                                chats: [
+                                    {
+                                        characterId: chaId,
+                                        chatId: "k",
+                                        baseRevision: before.revision,
+                                        ops: [{ op: "setText", id: "anchor", text: "Other writer" }],
+                                    },
+                                ],
+                            });
+                        }
+                        return { outcome: "answered", value: event.payload.text };
+                    },
+                },
+            ),
+        );
+        expect(wrote).toBe(true);
+        expect(contents(result)).toEqual([
+            { role: "user", content: "Story at anchor edited locally / Stored description" },
+            ...tail,
+        ]);
+        const expected = structuredClone(before.data);
+        expected.message[0].data = "Other writer";
+        expect(JSON.stringify((await readChat(chaId)).data)).toBe(JSON.stringify(expected));
+        expect(JSON.stringify((await api(`/api/resources/characters/${chaId}`)).body)).toBe(characterBefore);
+    });
+
+    it.each([false, true])(
+        "keeps SupaMemory writes on the copy and its requests tool-free when assembly fails: %s",
+        async (fail) => {
+            await patchSection("memoryTranslateMedia", {
+                supaModelType: "subModel",
+                hypaV3: false,
+                hypav2: false,
+                hanuraiEnable: false,
+                hypaMemory: false,
+            });
+            await patchPreset("modelProfiles", profileId, { maxContext: 600 });
+            const modules = await single("modules");
+            const moduleData = modules.data ?? [];
+            expect(
+                (
+                    await batch({
+                        ops: [
+                            {
+                                kind: "modules",
+                                id: "main",
+                                baseRevision: modules.revision ?? null,
+                                data: [...moduleData, { id: "ooc-dice", name: "Dice", mcp: { url: "internal:dice" } }],
+                            },
+                        ],
+                    })
+                ).status,
+            ).toBe(200);
+            try {
+                const chaId = await seedCharacter({
+                    name: "Ann",
+                    extra: { firstMessage: "", supaMemory: true },
+                    messages: [
+                        ...Array.from({ length: 8 }, (_, i) => ({
+                            role: i % 2 ? "char" : "user",
+                            chatId: `old-${i}`,
+                            data:
+                                `History ${i}: ` +
+                                "The party explored the forest and discussed the journey. ".repeat(12),
+                        })),
+                        ...messages,
+                    ],
+                    chat: { oocLog: log(), modules: ["ooc-dice"] },
+                    triggerscript: fail
+                        ? [
+                              trig("manual", [
+                                  {
+                                      type: "triggerlua",
+                                      code: `listenEdit("editRequest", function(id, data) return {{role="system", content=string.rep("Overfull request ", 1000)}} end)`,
+                                  },
+                              ]),
+                          ]
+                        : [],
+                });
+                const before = JSON.stringify(await readChat(chaId));
+                const requestsBefore = bodies.length;
+                providerState.plainAnswer = () => "The party explored a forest.";
+                const result = await job("preview", chaId, { oocExchangeId: "target" });
+                expect(JSON.stringify(await readChat(chaId))).toBe(before);
+                const requests = bodies.slice(requestsBefore);
+                expect(requests.length).toBeGreaterThan(0);
+                expect(JSON.stringify(requests)).toContain("History 0");
+                expect(JSON.stringify(requests)).not.toContain("STORY AFTER ANCHOR");
+                for (const request of requests) expect(request.tools ?? []).toEqual([]);
+                if (fail) {
+                    expect(result.terminal).toMatchObject({
+                        type: "error",
+                        message: expect.stringContaining("At token rechecking"),
+                    });
+                } else {
+                    expect(JSON.stringify(contents(previewResult(result)))).toContain("The party explored a forest.");
+                }
+            } finally {
+                const current = await single("modules");
+                expect(
+                    (
+                        await batch({
+                            ops: [{ kind: "modules", id: "main", baseRevision: current.revision, data: moduleData }],
+                        })
+                    ).status,
+                ).toBe(200);
+            }
+        },
+    );
+
+    it.each([
+        {
+            label: "a missing exchange",
+            code: "oocExchangeGone",
+            chat: { oocLog: {} },
+            memoryAhead: false,
+        },
+        {
+            label: "a missing anchor",
+            code: "oocAnchorGone",
+            chat: { oocLog: log("gone") },
+            memoryAhead: false,
+        },
+        {
+            label: "memory beyond the anchor",
+            code: "oocMemoryAhead",
+            chat: { oocLog: log(), supaMemoryData: "after\nSummary beyond the anchor" },
+            memoryAhead: true,
+        },
+    ])("refuses an OOC preview with $label without changing the chat", async ({ code, chat, memoryAhead }) => {
+        if (memoryAhead) {
+            await patchPreset("modelProfiles", profileId, { maxContext: 600 });
+            await patchSection("memoryTranslateMedia", {
+                supaModelType: "subModel",
+                hypaV3: false,
+                hypav2: false,
+                hanuraiEnable: false,
+                hypaMemory: false,
+            });
+        }
+        const chaId = await seedCharacter({
+            name: "Ann",
+            extra: { firstMessage: "", supaMemory: memoryAhead },
+            chat,
+            messages: [
+                { ...messages[0], data: memoryAhead ? "Old history ".repeat(800) : messages[0].data },
+                messages[1],
+            ],
+        });
+        const before = JSON.stringify(await readChat(chaId));
+        const result = await job("preview", chaId, { oocExchangeId: "target" });
+        expect(result.terminal).toMatchObject({ type: "error", code });
+        expect(JSON.stringify(await readChat(chaId))).toBe(before);
+    });
+
+    it("refuses an OOC preview on a group chat at admission with groupArchived without changing the chat", async () => {
+        const chaId = await seedCharacter({
+            name: "Ann",
+            type: "group",
+            members: [],
+            extra: { firstMessage: "" },
+            chat: { oocLog: log() },
+            messages,
+        });
+        const before = JSON.stringify(await readChat(chaId));
+        const result = await job("preview", chaId, { oocExchangeId: "target" });
+        expect(result.status).toBe(409);
+        expect(result.body).toEqual({ error: "groupArchived" });
+        expect(result.terminal).toBeUndefined();
+        expect(JSON.stringify(await readChat(chaId))).toBe(before);
+    });
+});
