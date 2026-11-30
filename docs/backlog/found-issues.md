@@ -37,7 +37,7 @@ Sources the entries name (drop a line when no entry names it any more):
 - [Backups](#backups): 3
 - [Characters and modules](#characters-and-modules): 2
 - [Chat pipeline](#chat-pipeline): 2
-- [Docs](#docs): 3
+- [Docs](#docs): 4
 - [Memory](#memory): 2
 - [Models and tools](#models-and-tools): 5
 - [Network and diagnostics](#network-and-diagnostics): 1
@@ -45,8 +45,8 @@ Sources the entries name (drop a line when no entry names it any more):
 - [Rendering](#rendering): 2
 - [Scripts and triggers](#scripts-and-triggers): 1
 - [Server](#server): 5
-- [Settings](#settings): 1
-- [Structured Memory](#structured-memory): 7
+- [Settings](#settings): 2
+- [Structured Memory](#structured-memory): 13
 - [Sync and recovery](#sync-and-recovery): 1
 - [Tests and tooling](#tests-and-tooling): 4
 - [Translation and media](#translation-and-media): 2
@@ -198,6 +198,17 @@ re-checking it against the host.
 
 **Suggested handling:** check each sentence against `docs/structure/plugin-chat-instances.md` and
 `docs/structure/plugin-data-access.md`, which the audit verified, and correct the two pages.
+
+### Two source comments of the Structured Memory writer are behind the code
+
+The header of `server/src/prompt/memory/structured/prompts.ts` says the default patch prompt needs no size check, but
+`createStructuredWriter` checks a default frame that holds pending events. `MemoryRun.input` in
+`shared/structuredMemory.ts` says the input is absent when no model call was made, but a retry that reuses a stored
+analysis keeps the replayed input. Read on 2026-11-30.
+
+**Why it matters:** an editor who trusts the first could drop or misplace the check.
+
+**Suggested handling:** reword both when next editing those files.
 
 ## Memory
 
@@ -496,6 +507,17 @@ prompt or rule list.
 **Suggested handling:** Clear the drag when its source no longer resolves, and validate the source against the current
 list in both preview and drop handling.
 
+### The model profile delete confirm names no memory use
+
+`remove` in `src/lib/Setting/Pages/ModelProfilesSettings.svelte` asks for the model presets and translator presets that use
+a profile. A chat's memory connection (`memoryProfileId`) and a memory preset's `structured.stageProfiles` are not listed.
+After the deletion a patch connection fails each recording run `patchFailed`, and a compaction, chapter or review
+connection fails its own calls. Read on 2026-11-30, not run in the app.
+
+**Why it matters:** a person can break memory recording without being told the profile was in use.
+
+**Suggested handling:** add both uses to the confirm text.
+
 ## Structured Memory
 
 ### Branch inheritance can restore a retracted event's thread closure
@@ -595,6 +617,74 @@ readers of `sources` already skip a malformed element.
 **Suggested handling:** make each reader tolerate an absent list and a non-object member, as `storedMemorySources` does
 for sources. Leave admission as it is: the owner decided on 2026-11-27 that a native row with such a field is admitted,
 because one refused row refuses the whole snapshot or checkpoint.
+
+### Compaction gives a non-character page's `knowledge` or `relationships` section the character slot's rules
+
+`compactRules` in `server/src/prompt/memory/structured/prompts.ts` picks the knowledge and relationships rules by heading
+alone, and `batchCompactSlots` does the same from its set of headings. A location, item, faction or concept page can hold
+a free section of that name, and when it passes its type's budget the call tells the model to keep one line per other
+character, or only facts a character will act on. `memorySectionBudget` already checks the page type. Read and probed on
+2026-11-30 (the patch is admitted), not seen in a real chat.
+
+**Why it matters:** such a section can lose true facts to rules meant for a character slot.
+
+**Suggested handling:** pass the page type and use the slot rules for a character page only, in both frames.
+
+### An upsert keeps the tail lines of a multi-line `(was: ...)` record as current text
+
+`withoutWasLines` in `server/src/prompt/memory/structured/patches.ts` drops only the line that begins `(was:`, while
+`upsertOver` writes `(was: ${was})` with newlines as answered, and a model often answers the whole old list as `was`. An
+upsert body that repeats such a record keeps its tail lines as current facts. The delta path strips the whole record
+(`currentSectionLines`). Read on 2026-11-30, not reproduced with a model.
+
+**Why it matters:** a superseded fact can come back as a current one.
+
+**Suggested handling:** use `currentSectionLines` in `withoutWasLines`, or collapse newlines in the value `upsertOver`
+writes.
+
+### The health count of pending re-records throws on event text SQLite's JSON rejects
+
+`countPendingRepairs` in `server/src/data/memoryStore.ts` calls `json_extract(data, '$.rerecord')` without the
+`json_valid` guard the pending-patch mark uses. A native snapshot or checkpoint keeps the original text, and one with a
+duplicate key whose first value nests past SQLite's 1,000 levels passes admission, so the contents and health routes fail
+for that chat. Reproduced by a probe on 2026-11-30.
+
+**Why it matters:** one crafted row takes down its chat's memory panel and badge. Only a hand-crafted file reaches it.
+
+**Suggested handling:** use the same `CASE WHEN json_valid` guard.
+
+### The quote tags' inlay regex is quadratic on repeated unclosed inlay openers
+
+`INLAY_TOKEN_REGEX` in `server/src/prompt/memory/structured/quoteTags.ts`, a copy of `inlayTokenRegex` in
+`src/ts/util/inlayTokens.ts`, uses `(.+?)}}`. A one-line message of N repeated `{{inlay::` with no `}}` costs O(N²):
+measured on 2026-11-30 at 47, 189 and 757 ms for 4,000, 8,000 and 16,000 repetitions, on the server's thread for each
+window and context message.
+
+**Why it matters:** an imported chat can hold such text, though it is unlikely and under a second at 160 KB.
+
+**Suggested handling:** stop once an opener finds no `}}` in its line.
+
+### A page-update flush or a chapter command can end with 409 after its write
+
+`runMemoryFlush` in `server/src/prompt/memory/structured/flushJob.ts` runs `guard()` after `flushPendingPatches`, whose
+committed write is followed by warming; `runMemoryChapters` in `chapters.ts` has the same last `guard()`. A change of the
+chat between the commit and that check ends the job with 409 `The chat changed while ...`, though the pages were written.
+Read on 2026-11-30, not run.
+
+**Why it matters:** the person is told the action failed and loses its result. The records are correct, and a repeated
+press applies to nothing that is left.
+
+**Suggested handling:** answer `done` with the result once the write has committed, and refuse only before it.
+
+### A memory press that followed another job says to wait for it after it ended
+
+`runServerJob` in `src/ts/process/serverCommands.ts` waits for the followed job to end before it answers `followed`. Every
+press in `src/lib/Others/StructuredMemory/memoryRecordPress.ts` then shows `structuredMemory.receipt.busy` (“Try again
+when the running job ends.”), when that job is over. Read on 2026-11-30.
+
+**Why it matters:** the text is false when shown. The press did not run and can be repeated at once.
+
+**Suggested handling:** reword the shared string in `en.ts` and `ko.ts`.
 
 ## Sync and recovery
 
