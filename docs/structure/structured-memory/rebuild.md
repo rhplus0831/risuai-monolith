@@ -244,11 +244,11 @@ beside the rebuild buttons. The comparison starts no work; a person must press. 
 
 - `structured/rebuild.test.ts` drives planning, preservation, folds, and cost calculations on plain records.
 - `memoryStore.test.ts` uses a real temporary SQLite file for staging, rollback, reopen, and snapshot reads.
-- `memoryTasks.test.ts` uses the real store with a scripted provider. A new service over the same store stands in for a
+- `memoryTasks*.test.ts` uses the real store with a scripted provider. A new service over the same store stands in for a
   restart.
-- `structuredMemoryRoutes.test.ts` drives the routes, the lock, the fence, the command's admission, and the reaction to
+- `structuredMemoryRoutes*.test.ts` drives the routes, the lock, the fence, the command's admission, and the reaction to
   a chat write on a real app.
-- `StructuredMemoryPanel.test.ts` and `MemoryReceiptLine.svelte.test.ts` drive the controls and presses.
+- `StructuredMemoryPanel*.test.ts` and `MemoryReceiptLine.svelte.test.ts` drive the controls and presses.
   `src/ts/process/structuredMemory.test.ts` scripts `authFetch` at the client transport boundary.
 - Focused command
   `pnpm --silent test:agent rebuild memoryStore memoryTasks structuredMemoryRoutes StructuredMemoryPanel MemoryReceiptLine src/ts/process/structuredMemory.test.ts`.

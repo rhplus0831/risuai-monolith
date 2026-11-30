@@ -327,14 +327,14 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
 - `structured/lanes.test.ts` and `card.test.ts` use plain values and a fake tokenizer. `structured/retrieve.test.ts`
   uses a vector cache with a scripted embedding provider and covers unreadable event fields and non-object sources.
   `lore.test.ts` owns `searchMatch`.
-- `assemble.test.ts` fakes `memoryJob.structuredMemory`. `memoryJobs.test.ts` and `promptRunner.test.ts` cover the send,
-  preview and command boundary on a real stack. `contextReport.test.ts` checks the stored report parser.
-- `structuredMemoryRoutes.test.ts` uses a second connection to poison a stored run body that a route must skip.
-  `structuredMemory.test.ts` covers tab adapters and revision restarts. `StructuredMemoryPanel.test.ts` mounts the panel
-  and App with fake timers and scripted `authFetch`; `TimelineTab.test.ts` drives the Timeline request bounds.
-- Receipt and meter coverage is in `memoryTasks.test.ts`, `MemoryReceiptLine.svelte.test.ts`,
+- `assemble*.test.ts` fakes `memoryJob.structuredMemory`. `memoryJobs*.test.ts` and `promptRunner*.test.ts` cover the
+  send, preview and command boundary on a real stack. `contextReport.test.ts` checks the stored report parser.
+- `structuredMemoryRoutes*.test.ts` uses a second connection to poison a stored run body that a route must skip.
+  `structuredMemory.test.ts` covers tab adapters and revision restarts. `StructuredMemoryPanel*.test.ts` mounts the
+  panel and App with fake timers and scripted `authFetch`; `TimelineTab.test.ts` drives the Timeline request bounds.
+- Receipt and meter coverage is in `memoryTasks*.test.ts`, `MemoryReceiptLine.svelte.test.ts`,
   `Chat.interactions.svelte.test.ts` and `ContextMeter.svelte.test.ts`. Health coverage is in `memoryStore.test.ts`,
-  `structuredMemoryRoutes.test.ts` and `src/ts/process/chatStatus.test.ts`.
+  `structuredMemoryRoutes*.test.ts` and `src/ts/process/chatStatus.test.ts`.
 - `MemorySettings.structuredMemory.test.ts` checks the preset control allowlist. Selection and openers are covered in
   `shared/tests/chatMemory.test.ts`, `ChatMemoryPanel.test.ts`, `DefaultChatScreen.drafts.test.ts` and
   `CharConfig.emotions.test.ts`. Fine-tuning uses `prompts.test.ts` and `StructuredMemoryPrompts.test.ts`;
@@ -347,7 +347,7 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
 - Focused tab:
   `pnpm --silent test:agent structuredMemory StructuredMemory MemoryReceiptLine ContextMeter ChatMemoryPanel Chat.interactions DefaultChatScreen.drafts CharConfig.emotions src/ts/process/chatStatus.test.ts`.
   The read path has no slow or browser spec of its own. The [slow-test table](../test-harness.md#slow-test-table) lists
-  shared-file cases in `promptRunner.test.ts` and `lore.test.ts`.
+  shared-file cases in `promptRunner*.test.ts` and `lore.test.ts`.
 
 ## Known Hazards
 

@@ -176,7 +176,7 @@ chat changes. A new review replaces proposals for the ids it sent.
 - Its fake emitter captures the job result.
 - `chatStatus.test.ts` scripts the thread and health route replies and holds responses to control read ordering.
 - Its fake clock controls when a page return qualifies for a refresh.
-- `StructuredMemoryPanel.test.ts` mounts the real panel with scripted memory route responses.
+- `StructuredMemoryPanel*.test.ts` mounts the real panel with scripted memory route responses.
 - Its job follower stub supplies review results.
 - `MemoryThreadReminder.svelte.test.ts` scripts the thread read and edit transport.
 - Its trigger rectangle stub supplies layout for the popover in happy-dom.

@@ -163,18 +163,18 @@ would move the revision and could delete a newer value because a `meta` op can a
 ## Tests
 
 - `shared/structuredMemory.test.ts` drives `projectHypaV3Data` and the seal with plain records; it needs no fakes.
-- `server/src/tests/structuredMemoryRoutes.test.ts` uses a real app and feed for projection reads and reset.
+- `server/src/tests/structuredMemoryRoutes*.test.ts` uses a real app and feed for projection reads and reset.
 - `server/src/tests/memoryStore.test.ts` covers writes and the resource-read budget.
 - `server/src/tests/upstreamExport.test.ts` covers the unsealed export.
 - `projectionHistory` in `server/src/tests/memoryFixtures.ts` supplies stored evidence and expected chronological
   projection to route and export tests.
-- The tab: `src/ts/storage/tests/chatStore.test.ts`, `hostApi.test.ts`, `chatMemoryInherit.test.ts`, and
+- The tab: `src/ts/storage/tests/chatStore*.test.ts`, `hostApi.test.ts`, `chatMemoryInherit.test.ts`, and
   `HypaV3Modal.fence.test.ts`; `hostApiMemory.test.ts` for a plugin read's refresh, on a scripted `authFetch`, and for a
   read after the reset; `getDatabaseDetached.test.ts` for full, summary-only, paged and cached reads across mode
-  changes; `StructuredMemoryPanel.test.ts` for the reset control.
+  changes; `StructuredMemoryPanel*.test.ts` for the reset control.
 - Focused command:
-  `pnpm --silent test:agent structuredMemory hostApiMemory getDatabaseDetached upstreamExport.test.ts src/ts/storage/tests/chatStore.test.ts hostApi.test.ts chatMemoryInherit HypaV3Modal.fence`.
-  No named projection cases run under `slow` or `e2e`. The chat-store file also holds a `slow` chat-create benchmark.
+  `pnpm --silent test:agent structuredMemory hostApiMemory getDatabaseDetached upstreamExport.test.ts src/ts/storage/tests/chatStore*.test.ts hostApi.test.ts chatMemoryInherit HypaV3Modal.fence`.
+  No named projection cases run under `slow` or `e2e`. The chat-store group also holds a `slow` chat-create benchmark.
 - Not tested: the resource whole-read overlay returning the stored chat and warning once when projection throws.
 
 ## Known Hazards

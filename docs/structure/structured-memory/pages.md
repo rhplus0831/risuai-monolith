@@ -135,8 +135,8 @@ revision outside the memory fence.
 
 ## Tests
 
-- `server/src/tests/structuredMemoryRoutes.test.ts` drives both routes, including the synchronous write fence, on a real
-  app.
+- `server/src/tests/structuredMemoryRoutes*.test.ts` drives both routes, including the synchronous write fence, on a
+  real app.
 - `structured/importPackage.test.ts` reads `server/src/tests/fixtures/memoryPackage.json`, literal rendered files with
   bodies that hold the grammar's own delimiters. A server test cannot import the tab's renderers, so
   `src/ts/process/structuredMemory.test.ts` keeps the fixture true to them and reads their output back through
@@ -144,7 +144,7 @@ revision outside the memory fence.
 - `structured/rebuild.test.ts` and `structured/inherit.test.ts` drive a `reshaped` page through a seed and a branch.
 - `memoryStore.test.ts` and `restoreStage.test.ts` drive trash through a checkpoint, a snapshot, and a swap.
 - `src/ts/process/structuredMemory.test.ts` drives the client with `authFetch` scripted, and
-  `StructuredMemoryPanel.test.ts` the controls, with `activateLore` proving the exported entry stays inactive.
+  `StructuredMemoryPanel*.test.ts` the controls, with `activateLore` proving the exported entry stays inactive.
 - Focused command:
   `pnpm --silent test:agent structuredMemory memoryStore restoreStage structured/pages.test.ts structured/importPackage.test.ts structured/rebuild.test.ts structured/inherit.test.ts`.
   No matching page-tool or package tests are tagged `slow` or run under `e2e`.

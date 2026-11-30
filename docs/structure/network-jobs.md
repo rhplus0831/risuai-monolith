@@ -276,7 +276,7 @@ browser to start the send and provide those callbacks.
 ## Tests
 
 - Vitest:
-  `pnpm --silent test:agent src/ts/network src/ts/globalApiNativeFetch.test.ts src/ts/process/serverCommands.test.ts shared/tests/notifications.test.ts`.
+  `pnpm --silent test:agent src/ts/network src/ts/globalApiNativeFetch.test.ts src/ts/process/serverCommands*.test.ts shared/tests/notifications.test.ts`.
   Slow: none in this selection.
 - Tab request-log retention: run `src/ts/globalApiRetention.test.ts`, included in the
   [assets test command](assets.md#tests).

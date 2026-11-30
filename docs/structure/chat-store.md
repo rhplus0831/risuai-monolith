@@ -321,13 +321,12 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 - Loading and editor drafts:
   `pnpm --silent test:agent chatLazyLoading resourceSyncLazyChats loreOverridesDraft.fence Chat.draft.test.ts`. The
   [memory tests](memory.md#tests) cover the local lore fence.
-- `src/ts/storage/tests/{chatStore.test.ts,resourceSyncChats.test.ts}` use
-  [`StoreBackedServer`](resource-sync.md#tests).
+- `src/ts/storage/tests/{chatStore*,resourceSyncChats}.test.ts` use [`StoreBackedServer`](resource-sync.md#tests).
 - `src/ts/storage/tests/chatStoreMock.ts` provides the empty store for UI tests through `createChatStoreMock`.
 - `src/ts/checkpoints/tests/checkpointServer.ts` wraps that store with the real checkpoint service and controls load
   admission, commit, and lost answers; its policy routes are real too.
 - `src/lib/Others/ChatCheckpointsDialog.test.ts` mocks the checkpoint client to check dialog actions.
-- Slow: `pnpm --silent test:agent --tags-filter=slow src/ts/storage/tests/chatStore.test.ts resourceSyncHydration`. See
+- Slow: `pnpm --silent test:agent --tags-filter=slow src/ts/storage/tests/chatStore*.test.ts resourceSyncHydration`. See
   the [slow-test table](test-harness.md#slow-test-table).
 - `e2e`: `e2e/lazyChats.spec.ts`, lazy loading; `e2e/multiClient.spec.ts`, two clients;
   `e2e/multiClientGeneration.spec.ts`, lock readers.

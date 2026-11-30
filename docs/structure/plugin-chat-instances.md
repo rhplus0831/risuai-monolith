@@ -134,11 +134,11 @@
 ## Tests
 
 - Focused:
-  `pnpm --silent test:agent src/ts/plugins src/ts/network/jobChannel.test.ts src/ts/process/serverCommands.test.ts src/ts/network/remoteSend.test.ts shared/plugins.test.ts src/ts/storage/tests/collectionStore.test.ts src/lib/Setting/Pages/PluginSettings.instances.test.ts`.
+  `pnpm --silent test:agent src/ts/plugins src/ts/network/jobChannel.test.ts src/ts/process/serverCommands*.test.ts src/ts/network/remoteSend.test.ts shared/plugins.test.ts src/ts/storage/tests/collectionStore.test.ts src/lib/Setting/Pages/PluginSettings.instances.test.ts`.
 - `slow`: none. The browser probe is outside the e2e gate.
 - `src/ts/plugins/apiV3/tests/controlledSandbox.ts` controls startup and idle state in `chatInstances.test.ts`.
 - `src/ts/process/tests/jobChatInstanceSource.ts` records ensure, bind and release through the job seam for
-  `serverCommands.test.ts` and `remoteSend.test.ts`.
+  `serverCommands*.test.ts` and `remoteSend.test.ts`.
 - `util/playwright/checkChatInstances.mjs` runs a fixture plugin in Chrome. See the
   [browser probe and measurements](../reports/measurements/client/chat-instances-2026-11-25.md).
 - Not tested: an installed third-party plugin bundle in a chat instance and timer throttling of a hidden chat instance.

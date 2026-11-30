@@ -46,8 +46,13 @@ codes; the entries name the role and the identifiers to look up.
 ### Test inventory
 
 - `pnpm check:tests` (`util/testInventory.mjs`, plain Node: no test run, so no human gate): runner patterns, the
-  [slow-test table](#slow-test-table) against the tags (`readSlowTable`, `checkSlowTable`), and test imports from
-  product code. Run it after adding, moving, or tagging a test; teach the script a config shape before using one.
+  [slow-test table](#slow-test-table) against the tags (`readSlowTable`, `checkSlowTable`), test imports from product
+  code, and the [line budget](#test-file-size) of Vitest files (`checkFileBudgets`). Run it after adding, moving, or
+  tagging a test; teach the script a config shape before using one.
+- `util/testFileBudgets.json`: the line ceilings of files over the budget. A file may shrink under its ceiling but not
+  grow over it. An entry whose file is gone or within the budget fails the check, so delete it with the split.
+- `pnpm check:tests --report` prints runner and line totals, the size bands, the files over the target, and the small
+  files. It always exits 0.
 
 ### Fixtures
 
@@ -114,16 +119,17 @@ overrides it. The runner needs Linux `taskset` from util-linux.
 
 ## Recipes
 
-| Need                                 | Agent command                                                                         |
-| ------------------------------------ | ------------------------------------------------------------------------------------- |
-| Default gate / focused files         | `pnpm --silent test:agent [files or directories]`                                     |
-| Every gate test, whatever changed    | `pnpm --silent test:agent --whole`                                                    |
-| Affected slow tests                  | `pnpm --silent test:agent --tags-filter=slow <files>`                                 |
-| Fast and slow tests together         | `pnpm --silent test:agent --all [files]`                                              |
-| Install a fresh worktree             | `pnpm install --frozen-lockfile --offline --ignore-scripts` (enough for `test:agent`) |
-| Browser specs                        | See [browser commands](playwright-harness.md#recipes).                                |
-| Reproduce under CPU load             | `pnpm --silent test:overload <files>` (Linux).                                        |
-| Runner, slow-table, and import rules | `pnpm check:tests` (static inventory).                                                |
+| Need                                  | Agent command                                                                         |
+| ------------------------------------- | ------------------------------------------------------------------------------------- |
+| Default gate / focused files          | `pnpm --silent test:agent [files or directories]`                                     |
+| Every gate test, whatever changed     | `pnpm --silent test:agent --whole`                                                    |
+| Affected slow tests                   | `pnpm --silent test:agent --tags-filter=slow <files>`                                 |
+| Fast and slow tests together          | `pnpm --silent test:agent --all [files]`                                              |
+| Install a fresh worktree              | `pnpm install --frozen-lockfile --offline --ignore-scripts` (enough for `test:agent`) |
+| Browser specs                         | See [browser commands](playwright-harness.md#recipes).                                |
+| Reproduce under CPU load              | `pnpm --silent test:overload <files>` (Linux).                                        |
+| Runner, table, import, and size rules | `pnpm check:tests` (static inventory).                                                |
+| Test file sizes                       | `pnpm check:tests --report`                                                           |
 
 See [Human gate](#human-gate) for direct runner access. `--force` bypasses replay. `--verbose` includes held stderr.
 
@@ -173,8 +179,27 @@ and survive behavior-preserving refactors; add them only for code the task chang
 - Test cross-layer changes in one round trip: persisted shapes, normalizers, acknowledgement rules, revisions, and cache
   keys need the client/server pair or real `app.request`/e2e stack. Separate unit tests that mock the opposite side can
   both pass while the integration is wrong.
+- Add a regression case to an existing related file where [file size](#test-file-size) allows.
 - If a behavior-preserving refactor breaks a test, delete it or rewrite it against the outcome. An intended behavior
   change updates the expectation and explains the change in the commit message.
+
+### Test file size
+
+Aim for about 300–1,500 lines per Vitest file. `pnpm check:tests` prints a `near` line for a file over
+`TEST_LINES_TARGET` (1,800) and fails on a file over `TEST_LINES_BUDGET` (2,500) that has no [ceiling](#test-inventory).
+Playwright specs and helper modules are not measured.
+
+- Extend an existing related file before creating one under `TEST_LINES_SMALL` (80) lines. A separate small file fits
+  when its `vi.mock()` setup, environment (`node` or `happy-dom`), or one-sided gate scope (`util/agentTestScope.mjs`)
+  has to differ. `--report` lists the files under 80 lines as advice; their count never fails the check.
+- Split a file near the target by cohesive topic, before it reaches the budget: keep the core and every `slow` case in
+  `<base>.test.ts` and move topics to `<base>.<topic>.test.ts`. A part repeats its environment directive, its hoisted
+  mocks, and the enclosing `describe` titles.
+- Put setup and fakes the parts share in a helper in a sibling `tests/` directory (STRUCTURE V7 and V8), such as
+  `<base>Harness.ts`. Never import one `*.test.ts` from another. Keep browser and server helpers apart, so that no part
+  widens its gate scope.
+- A Vitest filter is a substring match, so `<base>.test.ts` skips the other parts. Guides and commands name a split
+  group by a directory-qualified prefix or a glob, such as `server/src/tests/memoryTasks*.test.ts`.
 
 ### Mock factories
 
@@ -293,7 +318,7 @@ effect-limit case stays in `triggerRuntime.test.ts` ("ends an endless loop with 
 - Package and `shared/` product state can survive `vi.resetModules()`. Read the `vitest.resetModules.ts` header for the
   mock and test-helper exceptions and the dependency on Vitest's worker state before changing reset behavior.
 - Compare large buffers with `Buffer.equals` or as strings. Build large tokenizer fixtures from spaced words. See
-  `server/src/tests/snapshots.test.ts` and `server/src/tests/promptRunner.test.ts` for the costs those choices avoid.
+  `server/src/tests/snapshots.test.ts` and `server/src/tests/promptRunner*.test.ts` for the costs those choices avoid.
 - A Vitest file that reaches the settings views or the records needs the client environment (happy-dom): the records use
   Svelte's client `$state`, so `@vitest-environment node` fits only pure schema tests. Install a flat fixture with
   `src/ts/storage/tests/installFlatDatabase.ts`.

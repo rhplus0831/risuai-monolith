@@ -194,9 +194,9 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
 - Request history tests use real SQLite.
 - Journal tests use temporary directories and injected filesystem and writer behavior to control I/O failures and
   ordering.
-- `server/src/tests/promptRunner.test.ts` checks timing through the real send runner.
+- `server/src/tests/promptRunner*.test.ts` checks timing through the real send runner.
 - Browser Vitest:
-  `pnpm --silent test:agent src/ts/diagnostics src/ts/network/{pushNotifications,generationJobs}.test.ts src/ts/process/serverCommands.test.ts src/ts/storage/tests/resourceSyncDiagnostics.test.ts`.
+  `pnpm --silent test:agent src/ts/diagnostics src/ts/network/{pushNotifications,generationJobs}.test.ts src/ts/process/serverCommands*.test.ts src/ts/storage/tests/resourceSyncDiagnostics.test.ts`.
 - Worker reads and the push records in `src/ts/sw.share.test.ts` use fake IndexedDB, as does
   `src/ts/diagnostics/browserLog.test.ts`. `src/ts/alertBrowserLog.test.ts` covers the alert helpers' entries.
 - `src/ts/diagnostics/trafficMeter.test.ts` uses fake IndexedDB, a stubbed `PerformanceObserver`, and a fake worker

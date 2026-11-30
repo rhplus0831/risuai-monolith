@@ -154,10 +154,10 @@ the live lease and [the swap](rebuild.md#the-swap) for its staged caller. The
 
 - `patches.test.ts` and `compact.test.ts` exercise row selection, admission and compaction using in-memory records.
   `prompts.test.ts` uses the real CBS evaluator for prompt and slot contracts.
-- `server/src/tests/memoryTasks.test.ts` uses the real writer with scripted provider results for batching and commit
-  behavior. `memoryJobs.test.ts` exercises command admission and the result wire.
+- `server/src/tests/memoryTasks*.test.ts` uses the real writer with scripted provider results for batching and commit
+  behavior. `memoryJobs*.test.ts` exercises command admission and the result wire.
 - Focused command:
-  `pnpm --silent test:agent patches.test.ts compact.test.ts prompts.test.ts server/src/tests/memoryTasks.test.ts memoryJobs`.
+  `pnpm --silent test:agent patches.test.ts compact.test.ts prompts.test.ts server/src/tests/memoryTasks*.test.ts memoryJobs`.
   Not tested there: provider behavior with real batched answers.
 
 ## Known Hazards

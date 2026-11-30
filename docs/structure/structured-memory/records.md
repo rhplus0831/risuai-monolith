@@ -385,14 +385,14 @@ of the group: no walk reads them.
   to see the rows, a SQLite trigger to fail a write midway, and `installSnapshot` for restores.
 - `server/src/tests/restoreStage.test.ts` drives a crafted source through the real staging and install;
   `backups.test.ts` the snapshot and archive routes. Both take their records from `tests/memoryFixtures.ts`.
-- `server/src/tests/structuredMemoryRoutes.test.ts` drives the routes on a real app, seeded through a second store on
+- `server/src/tests/structuredMemoryRoutes*.test.ts` drives the routes on a real app, seeded through a second store on
   the same file, since the app does not export its own. A frozen `Date` holds the rate limit window.
 - `src/ts/process/structuredMemory.test.ts` runs in Node with `authFetch` scripted. It dynamically imports
   `parseMemoryPackage` by computed path, keeping the server module graph out of the client type check, and round-trips
   the tab's rendered files through that parser. It cannot use `testSupport.ts`: a `src/` test puts its imports under the
   root `tsconfig.json`, where the server routes do not type-check.
 - `server/src/prompt/memory/structured/edits.test.ts` drives the edit rules with plain records. See
-  `structuredMemoryRoutes.test.ts` for the real fence and restore maintenance harnesses.
+  `structuredMemoryRoutes*.test.ts` for the real fence and restore maintenance harnesses.
 - `src/lib/Others/StructuredMemory/TimelineTab.test.ts` controls edit and reread timing with scripted route replies and
   fake timers. See [read](read.md#tests) for the panel and [lifecycle](lifecycle.md#tests) for the adoption flow.
 - Focused command: `pnpm --silent test:agent structuredMemory memoryStore restoreStage backups edits TimelineTab`. No

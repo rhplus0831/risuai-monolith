@@ -210,12 +210,12 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   `pnpm --silent test:agent server/src/tests/{triggerRuntime,luaRuntime,luaRuntimeCharge,luaBindings,luaBindingsFences,commandExecutor,manualTriggers,commandRunner}.test.ts`.
   For form admission use `server/src/tests/generations.test.ts`.
 - For trigger writes use `server/src/tests/{manualTriggerMetadata,chatMetadataCoalescing,chatResult}.test.ts`.
-  `server/src/tests/promptRunner.test.ts` runs an end-to-end send through real Lua and regex workers with a fake
+  `server/src/tests/promptRunner*.test.ts` runs an end-to-end send through real Lua and regex workers with a fake
   provider and a plugin hook.
 - Lua dialog defaults and image inlay names cross the job channel. `src/ts/network/jobChannel.test.ts` covers the tab
   side, and `server/src/tests/luaBindings.test.ts` exercises the bindings.
 - For the editors and tab dispatch run
-  `pnpm --silent test:agent src/lib/SideBars/Scripts src/ts/process/{command,serverCommands}.test.ts src/lib/ChatScreens/Chat.test.ts`.
+  `pnpm --silent test:agent src/lib/SideBars/Scripts src/ts/process/{command,serverCommands*}.test.ts src/lib/ChatScreens/Chat.test.ts`.
   The rendered display integration runs in `e2e/transformGolden.spec.ts` and `e2e/serverTransform.spec.ts`.
 - Some worker, Lua, trigger and prompt cases are slow. Use `pnpm --silent test:agent --all <file>` for an affected file
   and see the [slow-test table](test-harness.md#slow-test-table) for membership.

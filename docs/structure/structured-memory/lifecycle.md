@@ -256,15 +256,15 @@ import with adoptable summaries and no records asks for a choice. The restore ro
 
 - Pure record cases are in `structured/{reconcile,inherit,restore,adopt}.test.ts` and `shared/structuredMemory.test.ts`.
   The reconciliation tests also use a real store for live and staged reactions.
-- `structuredMemoryRoutes.test.ts` uses real apps and stores for the lifecycle routes, including round trips between
-  stores. `memoryStore.test.ts`, `memoryTasks.test.ts` and `memoryJobs.test.ts` cover notices and writer repairs.
+- `structuredMemoryRoutes*.test.ts` uses real apps and stores for the lifecycle routes, including round trips between
+  stores. `memoryStore.test.ts`, `memoryTasks*.test.ts` and `memoryJobs*.test.ts` cover notices and writer repairs.
 - `chatCheckpoints.test.ts` and `chatCheckpointRoutes.test.ts` exercise the checkpoint service. `restoreStage.test.ts`
   supplies crafted manifests and chunks.
 - `src/ts/process/structuredMemory.test.ts` checks client hashes and scripts `authFetch` for file reads and write
   deadlines. `chatMemoryInherit.test.ts` scripts the save loop and requests and uses fake timers for the waits.
-- `Chat.test.ts` and `SideChatList.test.ts` cover the branch and copy entrypoints. `StructuredMemoryPanel.test.ts`
+- `Chat.test.ts` and `SideChatList.test.ts` cover the branch and copy entrypoints. `StructuredMemoryPanel*.test.ts`
   covers the adoption choice.
-- `src/ts/storage/tests/chatStore.test.ts`, `command.test.ts` and `RecoveryDrafts.test.ts` cover the tab's question and
+- `src/ts/storage/tests/chatStore*.test.ts`, `command.test.ts` and `RecoveryDrafts.test.ts` cover the tab's question and
   retraction mark.
 - `charactersCapture.test.ts` and `charactersImportChat.test.ts` run the export and the import on
   `storeBackedServer.ts`, which has no memory route: its 500 reads as a failed memory read, so an export there takes the

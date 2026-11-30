@@ -365,13 +365,13 @@ lore.
   for the tab. `pnpm --silent test:agent shared/contextReport.test.ts shared/tests/inputHooks.test.ts` for report and
   hook shapes. `pnpm --silent test:agent src/ts/ooc shared/ooc.test.ts` for OOC.
 - Server:
-  `pnpm --silent test:agent server/src/tests/{promptRunner,assemble,promptTail,lore,chatTemplate,postProcess}.test.ts`.
+  `pnpm --silent test:agent server/src/tests/{promptRunner*,assemble*,promptTail,lore,chatTemplate,postProcess}.test.ts`.
   See [memory](memory.md) for memory jobs.
-- `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/{promptRunner,lore}.test.ts`
+- `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/{promptRunner*,lore}.test.ts`
   ([slow-test table](test-harness.md#slow-test-table)).
 - `e2e`: `e2e/perChatSends.spec.ts`, `e2e/rerollCandidates.spec.ts`, `e2e/chatLoreOverrides.spec.ts`,
   `e2e/chatBinding.spec.ts`.
-- `promptRunner.test.ts` runs the send with real Lua/regex workers, a plugin hook, and a fake provider.
+- `promptRunner*.test.ts` runs the send with real Lua/regex workers, a plugin hook, and a fake provider.
 - `DefaultChatScreen.drafts.test.ts`: real stores; `mountComposer` controls the clock, job creation, and resource I/O
   (`FakeResourceServer`), with fake IndexedDB and Web Locks and stubbed children.
 - `src/ts/ooc/oocSession.test.ts` uses the real chat store with the preview job and answer request mocked.

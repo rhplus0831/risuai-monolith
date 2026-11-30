@@ -317,7 +317,7 @@ and `credentialId` stay on the profile record.
   4. Add a `requestChatDataMain` case.
   5. Call `applyParameters` and `applyAdditionalParameters`.
   6. Implement streaming, tools, reasoning, and images, plus a tokenizer mapping.
-  7. Add tests next to `server/src/tests/llmProviderAdapters.test.ts` (the adapter's whole request and answer) and
+  7. Add tests next to `server/src/tests/llmProviderAdapters*.test.ts` (the adapter's whole request and answer) and
      `llmResponsesApi.test.ts` (the Responses API helpers).
 
 ## Tests
@@ -327,9 +327,10 @@ and `credentialId` stay on the profile record.
   `pnpm --silent test:agent server/src/tests/{llm*,toolSchemas,sseLines,auxOps,providerFetch,providerModels}.test.ts`
   for the server.
 - Interception coverage crosses `shared/llm/tests/interception.test.ts`, `requestPresetScope.test.ts`,
-  `llmRequests.test.ts`, and `server/src/tests/promptRunner.test.ts`.
+  `llmRequests*.test.ts`, and `server/src/tests/promptRunner*.test.ts`.
 - Response-check coverage crosses `shared/llm/tests/responseChecks.test.ts`, `llmCharsetRetries.test.ts`,
-  `src/ts/process/request/tests/responseRetries.test.ts`, `promptRunner.test.ts`, and `generationJobs.test.ts`.
+  `src/ts/process/request/tests/responseRetries.test.ts`, `promptRunner*.test.ts`, and
+  `src/ts/network/generationJobs.test.ts`.
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/llmCharsetRetries.test.ts`
   ([test-harness](test-harness.md) `Slow-test table`).
 - `e2e`: `e2e/apiKeys.spec.ts` (key editing and profile binding through the real server); `e2e/chatBinding.spec.ts` (two

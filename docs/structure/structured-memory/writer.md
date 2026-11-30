@@ -342,14 +342,14 @@ captured scope's language and preset instructions.
 - The tests beside `window.ts` use a fake tokenizer. `prompts.test.ts` parses with the real CBS evaluator;
   `chapters.test.ts` uses a scripted host and a real store. Analysis, quotes and pages have focused tests beside their
   implementations. See [page updates tests](page-updates.md#tests) for patches and compaction.
-- `server/src/tests/memoryTasks.test.ts` covers the writer lifecycle. It uses an injected `structuredWriter` to control
-  window outcomes and the real writer with a scripted provider to check stored results. `memoryJobs.test.ts` uses
-  `createFakeMemoryTasks` for the hand-off and a real stack for command jobs. `assemble.test.ts` covers send selection
+- `server/src/tests/memoryTasks*.test.ts` covers the writer lifecycle. It uses an injected `structuredWriter` to control
+  window outcomes and the real writer with a scripted provider to check stored results. `memoryJobs*.test.ts` uses
+  `createFakeMemoryTasks` for the hand-off and a real stack for command jobs. `assemble*.test.ts` covers send selection
   and the gap.
-- `structuredMemoryRoutes.test.ts` checks chapter command admission and `/chapters/cost`. Client task frames and wording
-  are covered by `src/ts/process/memoryTasks.test.ts` and `ContextMeter.svelte.test.ts`.
+- `structuredMemoryRoutes*.test.ts` checks chapter command admission and `/chapters/cost`. Client task frames and
+  wording are covered by `src/ts/process/memoryTasks.test.ts` and `ContextMeter.svelte.test.ts`.
 - Focused server command:
-  `pnpm --silent test:agent server/src/prompt/memory/structured/ normalizeCollections memoryTaskHost upstreamExport memoryStore restoreStage server/src/tests/memoryTasks.test.ts memoryJobs assemble structuredMemoryRoutes`.
+  `pnpm --silent test:agent server/src/prompt/memory/structured/ normalizeCollections memoryTaskHost upstreamExport memoryStore restoreStage server/src/tests/memoryTasks*.test.ts memoryJobs assemble structuredMemoryRoutes`.
 - Focused tab command: `pnpm --silent test:agent src/ts/process/memoryTasks.test.ts ContextMeter.svelte.test.ts`. The
   writer has no dedicated `slow` or `e2e` cases.
 
