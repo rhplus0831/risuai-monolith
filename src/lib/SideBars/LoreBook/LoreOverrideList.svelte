@@ -366,7 +366,7 @@
     {/each}
     {@render rows(tree)}
     {#if tree.length === 0 && orphans.length === 0}
-        <p class="text-textcolor2">{language.chatLoreOverrides.empty}</p>
+        <p class="text-xs text-textcolor2">{language.chatLoreOverrides.empty}</p>
     {/if}
 </div>
 

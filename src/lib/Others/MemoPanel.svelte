@@ -266,7 +266,7 @@
         <div class="flex flex-wrap items-start gap-3">
             <div class="min-w-0 flex-1 basis-40">
                 <h2 class="text-xl font-bold">{language.chatMemos.title}</h2>
-                <p class="text-sm text-textcolor2">{language.chatMemos.notInPrompt}</p>
+                <p class="text-xs text-textcolor2">{language.chatMemos.notInPrompt}</p>
             </div>
             <CheckInput
                 bind:check={settings.ui.memoMarkdown}
@@ -297,7 +297,7 @@
         </div>
 
         {#if memos.length === 0 && !draft}
-            <p class="text-textcolor2">{language.chatMemos.empty}</p>
+            <p class="text-xs text-textcolor2">{language.chatMemos.empty}</p>
         {:else}
             <div class="flex min-w-0 flex-col gap-3">
                 {#if draftAtTop && draft}

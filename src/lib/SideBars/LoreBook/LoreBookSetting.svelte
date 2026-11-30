@@ -137,7 +137,7 @@
     </button>
 </div>
 {#if submenu !== 2}
-    <span class="text-textcolor2 mt-2 mb-6 text-sm"
+    <span class="text-textcolor2 mt-2 mb-6 text-xs"
         >{submenu === 0
             ? currentCharacter.type === "group"
                 ? language.groupLoreInfo
@@ -145,7 +145,7 @@
             : language.localLoreInfo}</span
     >
     {#if listLocked}
-        <p class="text-sm text-textcolor2 mb-2" role="status">{language.chatGenerating}</p>
+        <p class="text-xs text-textcolor2 mb-2" role="status">{language.chatGenerating}</p>
     {/if}
     <LoreBookList {submenu} lorePlus={currentCharacter?.lorePlus} locked={listLocked} />
 {:else}

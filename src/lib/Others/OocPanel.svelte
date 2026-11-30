@@ -238,7 +238,7 @@
                                         {/key}
                                     </div>
                                 {:else}
-                                    <p class="mt-3 text-sm text-textcolor2">
+                                    <p class="mt-3 text-xs text-textcolor2">
                                         {language.oocToggles.presetApplies(Object.keys(presetToggles.map).length)}
                                     </p>
                                 {/if}
@@ -292,9 +292,9 @@
                     </div>
                 {/if}
                 {#if notice}
-                    <p class="mt-2 text-sm text-textcolor2" role="status" data-ooc-notice>{notice}</p>
+                    <p class="mt-2 text-xs text-textcolor2" role="status" data-ooc-notice>{notice}</p>
                 {:else if chat.oocSegment}
-                    <p class="mt-2 text-sm text-textcolor2" data-ooc-refresh-count>
+                    <p class="mt-2 text-xs text-textcolor2" data-ooc-refresh-count>
                         {language.oocPanel.newMessages(oocMessagesAfterAnchor(target))}
                     </p>
                 {/if}
@@ -302,9 +302,9 @@
         </header>
 
         {#if !ref || !chat || !character || !session}
-            <p class="p-3 text-sm text-textcolor2">{language.oocPanel.noChat}</p>
+            <p class="p-3 text-xs text-textcolor2">{language.oocPanel.noChat}</p>
         {:else if character.type === "group"}
-            <p class="p-3 text-sm text-textcolor2">{language.ooc.group}</p>
+            <p class="p-3 text-xs text-textcolor2">{language.ooc.group}</p>
         {:else}
             {@const target = ref}
             <div class="min-h-0 flex-1 overflow-y-auto p-3">
