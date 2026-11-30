@@ -346,7 +346,7 @@ lookahead starts at stored coverage and does not defer summaries.
   the server ports over a fake host (`hostOf`).
 - `createServerContext` overrides: `generationHypaV3SeparatorLimits` replaces the separator limits for jobs and tasks.
   `memoryTasks: "disabled"` removes the runner's task integration and disables manual task requests.
-- `createFakeMemoryTasks` (`server/src/tests/memoryJobs.test.ts`) stands in for the service: hand-offs and leases
+- `createFakeMemoryTasks` (`server/src/tests/memoryJobsHarness.ts`) stands in for the service: hand-offs and leases
   recorded, status and `pendingManual` set by the test.
 - Fences: `src/lib/Others/HypaV3Modal.fence.test.ts` and `src/ts/storage/tests/localLoreDraft.fence.test.ts`. Legacy
   editors use `src/lib/Others/AlertComp.test.ts` and `src/lib/SideBars/CharConfig.popupEditor.test.ts`.

@@ -6,7 +6,6 @@
   "server/src/tests/llmProviderAdapters.test.ts": 3249,
   "server/src/tests/llmRequests.test.ts": 3055,
   "server/src/tests/mcp.test.ts": 2728,
-  "server/src/tests/memoryJobs.test.ts": 5615,
   "server/src/tests/promptRunner.test.ts": 4880,
   "server/src/tests/structuredMemoryRoutes.test.ts": 5194,
   "src/lib/ChatScreens/DefaultChatScreen.drafts.test.ts": 2790,
