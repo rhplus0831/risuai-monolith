@@ -1,0 +1,1017 @@
+// @vitest-environment happy-dom
+import { flushSync, unmount } from "svelte";
+import { expect, it, vi } from "vitest";
+import type { Chat } from "../../../../shared/database.ts";
+import { language } from "src/lang";
+import { characterList } from "src/ts/storage/characterStore.svelte";
+import {
+    findChat,
+    loadChat,
+    seedChats,
+    selectChat,
+    setChatMeta,
+    patchMessage,
+    hasChatWork,
+    takeChatWork,
+    ackChatWork,
+} from "src/ts/storage/chatStore.svelte";
+import { settings } from "src/ts/storage/settingsViews.svelte";
+import { chatStatusKey } from "src/ts/process/chatStatus.svelte";
+import { beginLocalSend } from "src/ts/process/localSends";
+import { noteGenerationFrame } from "src/ts/process/generationProgress.svelte";
+import { followedJobs } from "src/ts/process/serverCommands";
+import { noteMemoryTaskFrame, resetMemoryTasks } from "src/ts/process/memoryTasks.svelte";
+import { alertConfirm, alertError, alertToast } from "src/ts/alert";
+import {
+    ADOPTED_WRITER_RUN,
+    sealHypaV3Data,
+    type StructuredMemoryContentsAnswer,
+    type StructuredMemoryFlushResult,
+} from "../../../../shared/structuredMemory.ts";
+import {
+    chooseTab,
+    chooseTimelineView,
+    click,
+    deferred,
+    epoch,
+    install,
+    instance,
+    logRound,
+    mountedPanel,
+    open,
+    press,
+    previewAnswer,
+    query,
+    reads,
+    ref,
+    releases,
+    revision,
+    serveAdoptionContents,
+    serveAnchoredEvent,
+    settle,
+    setupStructuredMemoryPanel,
+    target,
+} from "./tests/panelHarness";
+
+const io = vi.hoisted(() => ({
+    selectSingleFileHandle: vi.fn<typeof import("src/ts/util").selectSingleFileHandle>(),
+    runServerJob: vi.fn<typeof import("src/ts/process/serverCommands").runServerJob>(),
+    authFetch: vi.fn<typeof import("src/ts/storage/serverAuth").authFetch>(),
+    downloadFile: vi.fn<typeof import("src/ts/globalApi.svelte").downloadFile>(),
+}));
+vi.mock("src/ts/util", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("src/ts/util")>()),
+    selectSingleFileHandle: io.selectSingleFileHandle,
+}));
+vi.mock("src/ts/process/serverCommands", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("src/ts/process/serverCommands")>()),
+    runServerJob: io.runServerJob,
+}));
+vi.mock("src/ts/storage/serverAuth", async () =>
+    (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({ authFetch: io.authFetch }),
+);
+vi.mock("src/ts/globalApi.svelte", async () =>
+    (await import("src/ts/tests/globalApiMock")).createGlobalApiMock({ downloadFile: io.downloadFile }),
+);
+vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
+
+setupStructuredMemoryPanel(io);
+
+const heldSummaries = () => ({
+    summaries: [{ text: "The gate opened.", chatMemos: ["u0", "a0"], isImportant: true }],
+});
+function holdHypaV3Data(hypaV3Data: Chat["hypaV3Data"]) {
+    install(undefined, hypaV3Data);
+    flushSync();
+}
+
+function serveRebuildContents() {
+    const state: StructuredMemoryContentsAnswer = {
+        revision: "r1",
+        pages: [],
+        trash: [],
+        events: [],
+        threads: [],
+        runs: [],
+        adoption: { adoptable: 0, declined: false, resettable: false },
+        rebuild: null,
+        recordedLanguage: "English",
+        health: {
+            paused: false,
+            lastRunFailed: false,
+            storedStale: 0,
+            pendingRepairs: 0,
+            unsupportedSections: 0,
+            overBudgetSections: 0,
+        },
+        unsupportedPages: [],
+    };
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (url === "/api/memory/structured/c/k") return Response.json(state);
+        if (url.includes("/cost?")) return Response.json({ calls: 1, messages: 2, estimatedTokens: 1700 });
+        if (url === "/api/memory/tasks/c/k" && init?.method === "DELETE") return Response.json({ cancelled: true });
+        if (url.endsWith("/rebuild/abandon")) {
+            state.rebuild = null;
+            return Response.json({ revision: "r1", abandoned: true });
+        }
+        return fetch(url, init, options);
+    });
+    return state;
+}
+
+it("rereads contents and the active tab when the open chat is installed, and when switching chats", async () => {
+    // As with an idle checkpoint load, the fixture's local work has already been saved.
+    const pending = takeChatWork(new Set());
+    ackChatWork(
+        pending,
+        pending.groups.map(({ characterId, chatId }) => ({ characterId, id: chatId, revision: revision(1) })),
+        [],
+    );
+    seedChats(
+        [{ characterId: "c", id: "k", revision: revision(1) }],
+        [{ characterId: "c", revision: revision(1), ids: ["k", "other"] }],
+    );
+    const contents = serveAdoptionContents();
+    const contentsPath = "/api/memory/structured/c/k";
+    const contentsRequests = (path = contentsPath) => io.authFetch.mock.calls.filter(([url]) => url === path);
+    let runId = "before-load";
+    const loadedChat = { ...JSON.parse(JSON.stringify(findChat(ref))), note: "Loaded checkpoint" };
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation((url, init, options) => {
+        if (url.includes("/runs")) return Promise.resolve(Response.json(logRound(runId)));
+        if (url === "/api/memory/structured/c/other") return Promise.resolve(Response.json(contents));
+        if (url === "/api/resources/read")
+            return Promise.resolve(
+                Response.json({
+                    epoch,
+                    items: [],
+                    chats: [{ characterId: "c", id: "k", revision: revision(2), trashedAt: null, data: loadedChat }],
+                }),
+            );
+        return fetch(url, init, options);
+    });
+    await open();
+    await chooseTab("coverage");
+    expect(contentsRequests()).toHaveLength(1);
+    expect(reads("coverage")).toHaveLength(1);
+    await chooseTab("log");
+    expect(contentsRequests()).toHaveLength(1);
+    expect(reads("runs")).toHaveLength(1);
+    expect(query('[data-memory-panel="log"]')?.textContent).toContain("before-load");
+    expect(query("[data-memory-adopt]")).not.toBeNull();
+
+    runId = "loaded-record";
+    contents.revision = revision(2);
+    contents.adoption.adoptable = 0;
+    await loadChat(ref);
+    await settle();
+    expect(findChat(ref)?.note).toBe("Loaded checkpoint");
+    expect(contentsRequests()).toHaveLength(2);
+    expect(reads("runs")).toHaveLength(2);
+    expect(query('[data-memory-panel="log"]')?.textContent).toContain("loaded-record");
+    expect(target.textContent).not.toContain("before-load");
+    expect(query("[data-memory-adopt]")).toBeNull();
+
+    runId = "other-chat-record";
+    selectChat("c", "other");
+    await settle();
+    expect(contentsRequests("/api/memory/structured/c/other")).toHaveLength(1);
+    expect(reads("runs")).toHaveLength(3);
+    expect(query('[data-memory-panel="log"]')?.textContent).toContain("other-chat-record");
+    expect(target.textContent).not.toContain("loaded-record");
+});
+
+it("offers adoption only after the contents are read and only while the server says the chat waits, whatever the tab holds", async () => {
+    holdHypaV3Data(heldSummaries());
+    const contents = serveAdoptionContents();
+    const pending = deferred<Response>();
+    const fetch = io.authFetch.getMockImplementation()!;
+    let contentsPending = true;
+    io.authFetch.mockImplementation((url, init, options) => {
+        if (url === "/api/memory/structured/c/k" && contentsPending) {
+            contentsPending = false;
+            return pending.promise;
+        }
+        return fetch(url, init, options);
+    });
+    await open();
+    expect(query("[data-memory-adopt]")).toBeNull();
+    pending.resolve(Response.json(contents));
+    await settle();
+    expect(query("[data-memory-adopt]")?.textContent).toContain("No model is called");
+    io.authFetch.mockImplementation(fetch);
+    contents.adoption.adoptable = 0;
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(query("[data-memory-adopt]")).toBeNull();
+    contents.adoption.adoptable = 1;
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(query("[data-memory-adopt]")).not.toBeNull();
+    for (const data of [sealHypaV3Data(heldSummaries()), { summaries: [] }, undefined]) {
+        holdHypaV3Data(data);
+        await settle();
+        expect(query("[data-memory-adopt]")).not.toBeNull();
+    }
+});
+
+it("disables adoption while read-only, posts once without a body, then toasts and rereads so the offer disappears", async () => {
+    holdHypaV3Data(heldSummaries());
+    const contents = serveAdoptionContents();
+    const response = deferred<Response>();
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation((url, init, options) =>
+        url.endsWith("/adopt") ? response.promise : fetch(url, init, options),
+    );
+    await open();
+    await chooseTab("coverage");
+    const held = JSON.parse(JSON.stringify(findChat(ref)));
+    const button = () => query("[data-memory-adopt-action]")!.closest("button")!;
+    const release = beginLocalSend(ref)!;
+    releases.push(release);
+    flushSync();
+    expect(button().disabled).toBe(true);
+    button().click();
+    await settle();
+    expect(reads("adopt")).toHaveLength(0);
+    release();
+    await settle();
+    expect(button().disabled).toBe(false);
+    button().click();
+    button().click();
+    await settle();
+    expect(button().disabled).toBe(true);
+    expect(reads("adopt")).toHaveLength(1);
+    const [url, init] = reads("adopt")[0];
+    expect(url).toBe("/api/memory/structured/c/k/adopt");
+    expect(init?.method).toBe("POST");
+    expect(init?.body).toBeUndefined();
+    const coverageReads = reads().length;
+    const contentsReads = io.authFetch.mock.calls.filter(([url]) => url === "/api/memory/structured/c/k").length;
+    contents.events = [{ id: "adopted", title: "The gate opened.", status: "active", bytes: 100 }];
+    contents.revision = revision(2);
+    contents.adoption.adoptable = 0;
+    response.resolve(Response.json({ revision: revision(2), adopted: 1, stale: 0 }));
+    await settle();
+    expect(alertToast).toHaveBeenCalledWith(language.structuredMemory.adopt.done(1, 0));
+    expect(reads()).toHaveLength(coverageReads + 1);
+    expect(io.authFetch.mock.calls.filter(([url]) => url === "/api/memory/structured/c/k")).toHaveLength(
+        contentsReads + 1,
+    );
+    expect(query("[data-memory-adopt]")).toBeNull();
+    expect(findChat(ref)).toEqual(held);
+    expect(io.runServerJob).not.toHaveBeenCalled();
+});
+
+it("shows an adoption refusal without changing the held chat or showing a success toast", async () => {
+    holdHypaV3Data(heldSummaries());
+    serveAdoptionContents();
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation((url, init, options) =>
+        url.endsWith("/adopt")
+            ? Promise.resolve(Response.json({ reason: "fenced", error: "Writer holds the chat" }, { status: 409 }))
+            : fetch(url, init, options),
+    );
+    await open();
+    const held = JSON.parse(JSON.stringify(findChat(ref)));
+    press("[data-memory-adopt-action]");
+    await settle();
+    expect(reads("adopt")).toHaveLength(1);
+    expect(alertError).toHaveBeenCalledWith(language.structuredMemory.panel.readRefused.fenced);
+    expect(alertToast).not.toHaveBeenCalled();
+    expect(findChat(ref)).toEqual(held);
+    expect(query("[data-memory-adopt]")).not.toBeNull();
+    expect(query("[data-memory-adopt-action]")?.closest("button")?.disabled).toBe(false);
+    expect(io.runServerJob).not.toHaveBeenCalled();
+});
+
+it("shows Originally adopted only in an open event whose writer run is the adoption marker", async () => {
+    const state = serveAnchoredEvent();
+    state.event.writerRun = ADOPTED_WRITER_RUN;
+    await open();
+    await chooseTab("timeline");
+    await chooseTimelineView("manage");
+    expect(query("[data-memory-event-adopted]")).toBeNull();
+    click('[data-memory-event="e"] > button');
+    await settle();
+    expect(query("[data-memory-event-adopted]")?.textContent).toBe(language.structuredMemory.adopt.adoptedEvent);
+    state.event.writerRun = "ordinary-writer-run";
+    click('[data-memory-event="e"] > button');
+    click('[data-memory-event="e"] > button');
+    await settle();
+    expect(query("[data-memory-event-adopted]")).toBeNull();
+    expect(query('[data-memory-event="e"]')?.textContent).toContain("The gate opened");
+});
+
+it("places the adoption choice above the writer line and confirms decline before restoring Record now", async () => {
+    holdHypaV3Data(heldSummaries());
+    const contents = serveAdoptionContents();
+    contents.runs = Array.from({ length: 5 }, (_, index) => ({ id: `failed-${index}`, result: "failed", bytes: 100 }));
+    settings.hypaV3Presets.items[0].settings.structured!.cadence = "manual";
+    patchMessage(ref, "a1", { generationInfo: { memory: { state: "notAutomatic", reason: "awaitingAdoption" } } });
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation((url, init, options) => {
+        if (url.endsWith("/decline")) {
+            contents.adoption = { adoptable: 0, declined: true, resettable: false };
+            contents.runs = [];
+            return Promise.resolve(Response.json({ revision: revision(2), declined: true }));
+        }
+        return fetch(url, init, options);
+    });
+    await open();
+    expect(
+        query("[data-memory-adopt]")!.compareDocumentPosition(query("[data-memory-writer-line]")!) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(query("[data-memory-writer-line]")?.textContent).toContain(
+        language.structuredMemory.notAutomaticReasons.awaitingAdoption,
+    );
+    expect(query("[data-memory-writer-action]")).toBeNull();
+    vi.mocked(alertConfirm).mockResolvedValueOnce(false);
+    press("[data-memory-decline-action]");
+    await settle();
+    expect(alertConfirm).toHaveBeenLastCalledWith(language.structuredMemory.adopt.declineConfirm);
+    expect(reads("decline")).toHaveLength(0);
+    expect(query("[data-memory-adopt]")).not.toBeNull();
+    vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+    press("[data-memory-decline-action]");
+    await settle();
+    expect(reads("decline")).toHaveLength(1);
+    expect(reads("decline")[0][1]).toMatchObject({ method: "POST" });
+    expect(reads("decline")[0][1]?.body).toBeUndefined();
+    expect(query("[data-memory-adopt]")).toBeNull();
+    expect(query("[data-memory-writer-action]")?.dataset.memoryWriterAction).toBe("record");
+    expect(query("[data-memory-writer-line]")?.textContent).toContain(
+        language.structuredMemory.notAutomaticReasons.manual,
+    );
+    expect(findChat(ref)?.hypaV3Data).toEqual(heldSummaries());
+});
+
+it("shows Reset only on the server's offer, confirms it and rereads held summaries after every successful answer without a chat write", async () => {
+    for (const [reset, newerSummary] of [
+        [true, false],
+        [true, true],
+        [false, false],
+    ]) {
+        holdHypaV3Data(heldSummaries());
+        // Settle the fixture's previous edits as a completed server save before testing an idle refresh.
+        const pending = takeChatWork(new Set());
+        ackChatWork(
+            pending,
+            pending.groups.map(({ characterId, chatId }) => ({ characterId, id: chatId, revision: revision(1) })),
+            [],
+        );
+        seedChats(
+            [{ characterId: "c", id: "k", revision: revision(1) }],
+            [{ characterId: "c", revision: revision(1), ids: ["k", "other"] }],
+        );
+        const original = JSON.parse(JSON.stringify(findChat(ref))) as Chat;
+        const contents = serveAdoptionContents();
+        contents.adoption = { adoptable: 0, declined: false, resettable: false };
+        const replacement = newerSummary
+            ? { summaries: [{ text: "Written after reset", chatMemos: ["a1"], isImportant: false }] }
+            : sealHypaV3Data(heldSummaries(), revision(1));
+        const fetch = io.authFetch.getMockImplementation()!;
+        io.authFetch.mockImplementation((url, init, options) => {
+            if (url.endsWith("/reset-summaries")) {
+                contents.adoption.resettable = false;
+                return Promise.resolve(Response.json({ chatRevision: revision(2), reset }));
+            }
+            if (url === "/api/resources/read")
+                return Promise.resolve(
+                    Response.json({
+                        epoch,
+                        items: [],
+                        chats: [
+                            {
+                                characterId: "c",
+                                id: "k",
+                                revision: revision(newerSummary ? 3 : 2),
+                                trashedAt: null,
+                                data: { ...original, hypaV3Data: replacement },
+                            },
+                        ],
+                    }),
+                );
+            return fetch(url, init, options);
+        });
+        await open();
+        expect(query("[data-memory-reset]")).toBeNull();
+        contents.adoption.resettable = true;
+        click("[data-memory-panel-refresh]");
+        await settle();
+        expect(query("[data-memory-reset]")).not.toBeNull();
+        const requests = reads("reset-summaries").length;
+        vi.mocked(alertConfirm).mockResolvedValueOnce(false);
+        press("[data-memory-reset-action]");
+        await settle();
+        expect(alertConfirm).toHaveBeenLastCalledWith(language.structuredMemory.adopt.resetConfirm);
+        expect(reads("reset-summaries")).toHaveLength(requests);
+        expect(findChat(ref)?.hypaV3Data).toEqual(heldSummaries());
+        expect(hasChatWork()).toBe(false);
+        const chatReads = reads("resources/read").length;
+        vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+        press("[data-memory-reset-action]");
+        await settle();
+        expect(reads("reset-summaries")).toHaveLength(requests + 1);
+        expect(reads("reset-summaries").at(-1)![1]).toMatchObject({ method: "POST" });
+        expect(reads("reset-summaries").at(-1)![1]?.body).toBeUndefined();
+        expect(reads("resources/read")).toHaveLength(chatReads + 1);
+        expect(findChat(ref)?.hypaV3Data).toEqual(replacement);
+        expect(hasChatWork()).toBe(false);
+        expect(io.authFetch.mock.calls.filter(([url]) => url === "/api/resources/batch")).toEqual([]);
+        expect(query("[data-memory-reset]")).toBeNull();
+        await unmount(instance!);
+        mountedPanel.instance = undefined;
+    }
+});
+
+it("shows nothing to record only when a backfill has neither calls nor folds", async () => {
+    serveRebuildContents();
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) =>
+        url.includes("/cost?")
+            ? Response.json({ calls: 0, messages: 0, estimatedTokens: 0, folds: 0 })
+            : fetch(url, init, options),
+    );
+    vi.mocked(alertConfirm).mockReset().mockResolvedValue(true);
+    await open();
+    press('[data-memory-rebuild-action="backfill"]');
+    await settle();
+    expect(alertToast).toHaveBeenCalledExactlyOnceWith(language.structuredMemory.rebuild.nothing);
+    expect(alertConfirm).not.toHaveBeenCalled();
+    expect(io.runServerJob).not.toHaveBeenCalled();
+});
+
+it("confirms a fold-only backfill without a model cost and starts it only on yes", async () => {
+    serveRebuildContents();
+    settings.hypaV3Presets.items[0].settings.structured!.cadence = "everyTurn";
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) =>
+        url.includes("/cost?")
+            ? Response.json({ calls: 0, messages: 0, estimatedTokens: 0, folds: 3 })
+            : fetch(url, init, options),
+    );
+    io.runServerJob.mockResolvedValue(previewAnswer({}));
+    const confirm = vi.mocked(alertConfirm).mockReset().mockResolvedValue(false);
+    await open();
+    press('[data-memory-rebuild-action="backfill"]');
+    await settle();
+    const text = language.structuredMemory.rebuild;
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(text.confirmBackfillFolds(3));
+    expect(confirm.mock.calls[0][0]).toContain("No model is called.");
+    expect(alertToast).not.toHaveBeenCalled();
+    expect(io.runServerJob).not.toHaveBeenCalled();
+    confirm.mockResolvedValue(true);
+    press('[data-memory-rebuild-action="backfill"]');
+    await settle();
+    expect(io.runServerJob).toHaveBeenCalledExactlyOnceWith(
+        characterList().find(({ chaId }) => chaId === "c"),
+        ref,
+        {
+            kind: "command",
+            command: { type: "memoryRebuild", mode: "backfill", turns: 1 },
+            label: "memoryRebuild",
+            context: { mode: "manual" },
+        },
+    );
+    expect(alertToast).not.toHaveBeenCalledWith(text.nothing);
+});
+
+it("includes both model cost and folds in a mixed backfill confirmation", async () => {
+    serveRebuildContents();
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) =>
+        url.includes("/cost?")
+            ? Response.json({ calls: 2, messages: 4, estimatedTokens: 6400, folds: 3 })
+            : fetch(url, init, options),
+    );
+    const confirm = vi.mocked(alertConfirm).mockReset().mockResolvedValue(false);
+    await open();
+    press('[data-memory-rebuild-action="backfill"]');
+    await settle();
+    const text = language.structuredMemory.rebuild;
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(text.confirmBackfill(`${text.cost(2, 6400)} ${text.folds(3)}`));
+    expect(alertToast).not.toHaveBeenCalled();
+    expect(io.runServerJob).not.toHaveBeenCalled();
+});
+
+it("starts over a chat with no turn to record by clearing its records, asking first and starting no job", async () => {
+    const state = serveRebuildContents();
+    state.events = [{ id: "e", title: "Left behind", status: "retracted", bytes: 10 }];
+    const cleared: unknown[] = [];
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (url.includes("/cost?")) return Response.json({ calls: 0, messages: 0, estimatedTokens: 0 });
+        if (url.endsWith("/clear")) {
+            cleared.push(JSON.parse(String(init?.body)));
+            state.events = [];
+            state.revision = "r2";
+            return Response.json({ revision: "r2", cleared: true });
+        }
+        return fetch(url, init, options);
+    });
+    const confirm = vi.mocked(alertConfirm).mockReset().mockResolvedValue(false);
+    const text = language.structuredMemory.rebuild;
+    await open();
+    press('[data-memory-rebuild-action="fresh"]');
+    await settle();
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(text.confirmFreshEmpty);
+    expect(cleared).toEqual([]);
+    confirm.mockResolvedValue(true);
+    press('[data-memory-rebuild-action="fresh"]');
+    await settle();
+    expect(cleared).toEqual([{ revision: "r1" }]);
+    expect(alertToast).toHaveBeenLastCalledWith(text.cleared);
+    // A rebuild of the same chat still has nothing to do, and so has a start over once no record is left.
+    for (const mode of ["rebuild", "fresh"] as const) {
+        vi.mocked(alertToast).mockClear();
+        press(`[data-memory-rebuild-action="${mode}"]`);
+        await settle();
+        expect(alertToast).toHaveBeenCalledExactlyOnceWith(text.nothing);
+    }
+    expect(cleared).toHaveLength(1);
+    expect(io.runServerJob).not.toHaveBeenCalled();
+});
+
+it("offers a language rebuild without starting it and confirms rebuild, start over, and fill gaps even for one call, hiding them while held", async () => {
+    const state = serveRebuildContents();
+    settings.hypaV3Presets.items[0].settings.structured!.language = "Korean";
+    settings.hypaV3Presets.items[0].settings.structured!.cadence = "everyTurn";
+    io.runServerJob.mockResolvedValue(previewAnswer({}));
+    const confirm = vi.mocked(alertConfirm).mockReset().mockResolvedValue(false);
+    await open();
+    expect(query("[data-memory-rebuild-language]")?.textContent).toContain("English");
+    expect(query("[data-memory-rebuild-language]")?.textContent).toContain("Korean");
+    expect(io.runServerJob).not.toHaveBeenCalled();
+    const text = language.structuredMemory.rebuild;
+    const questions = { rebuild: text.confirmRebuild, fresh: text.confirmFresh, backfill: text.confirmBackfill };
+    for (const mode of ["rebuild", "fresh", "backfill"] as const) {
+        confirm.mockResolvedValue(false);
+        const prior = io.runServerJob.mock.calls.length;
+        press(`[data-memory-rebuild-action="${mode}"]`);
+        await settle();
+        expect(confirm).toHaveBeenLastCalledWith(questions[mode](text.cost(1, 1700)));
+        expect(io.runServerJob).toHaveBeenCalledTimes(prior);
+        confirm.mockResolvedValue(true);
+        press(`[data-memory-rebuild-action="${mode}"]`);
+        await settle();
+        expect(io.runServerJob).toHaveBeenLastCalledWith(
+            characterList().find(({ chaId }) => chaId === "c"),
+            ref,
+            {
+                kind: "command",
+                command: { type: "memoryRebuild", mode, turns: 1 },
+                label: "memoryRebuild",
+                context: { mode: "manual" },
+            },
+        );
+        expect(alertToast).toHaveBeenLastCalledWith(text.started[mode]);
+    }
+    state.adoption.adoptable = 1;
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(query("[data-memory-rebuild-offer]")).toBeNull();
+});
+
+it("shows run progress and pause or resumable controls and always permits abandon while read-only", async () => {
+    const state = serveRebuildContents();
+    state.rebuild = { mode: "rebuild", done: 1, total: 5, resumable: true, reason: "cancelled" };
+    io.runServerJob.mockResolvedValue(previewAnswer({}));
+    vi.mocked(alertConfirm).mockReset().mockResolvedValue(true);
+    await open();
+    expect(query("[data-memory-panel-read-only]")?.textContent?.trim()).toBe(
+        language.structuredMemory.rebuild.readOnly.rebuild,
+    );
+    expect(query("[data-memory-rebuild-progress]")?.textContent).toBe(language.structuredMemory.rebuild.progress(1, 5));
+    state.rebuild = { ...state.rebuild, mode: "fresh" };
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(query("[data-memory-rebuild-progress]")?.textContent).toBe(
+        language.structuredMemory.rebuild.freshProgress(1, 5),
+    );
+    expect(query("[data-memory-panel-read-only]")?.textContent?.trim()).toBe(
+        language.structuredMemory.rebuild.readOnly.fresh,
+    );
+    state.rebuild = { ...state.rebuild, mode: "rebuild" };
+    press("[data-memory-rebuild-resume]");
+    await settle();
+    expect(io.runServerJob).toHaveBeenLastCalledWith(
+        characterList().find(({ chaId }) => chaId === "c"),
+        ref,
+        {
+            kind: "command",
+            command: { type: "memoryRebuild", resume: true },
+            label: "memoryRebuild",
+            context: { mode: "manual" },
+        },
+    );
+    noteMemoryTaskFrame({
+        type: "memoryTask",
+        epoch,
+        characterId: "c",
+        chatId: "k",
+        status: { taskId: "rebuild", kind: "structuredMemory", state: "running", done: 3, total: 5 },
+    });
+    await settle();
+    expect(query("[data-memory-rebuild-progress]")?.textContent).toBe(language.structuredMemory.rebuild.progress(3, 5));
+    expect(query("[data-memory-rebuild-resume]")).toBeNull();
+    press("[data-memory-rebuild-pause]");
+    await settle();
+    expect(io.authFetch.mock.calls).toContainEqual([
+        "/api/memory/tasks/c/k",
+        expect.objectContaining({ method: "DELETE" }),
+    ]);
+    expect(query("[data-memory-rebuild-abandon]")!.closest("button")!.disabled).toBe(false);
+    state.rebuild = { mode: "backfill", done: 3, total: 5, resumable: false };
+    noteMemoryTaskFrame({
+        type: "memoryTask",
+        epoch,
+        characterId: "c",
+        chatId: "k",
+        status: {
+            taskId: "rebuild",
+            kind: "structuredMemory",
+            state: "cancelled",
+            done: 3,
+            total: 5,
+            terminalRevision: null,
+        },
+    });
+    await settle();
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(query("[data-memory-rebuild-resume]")).toBeNull();
+    expect(query("[data-memory-rebuild-pause]")).toBeNull();
+    expect(query("[data-memory-rebuild-progress]")?.textContent).toBe(
+        language.structuredMemory.rebuild.backfillProgress(3, 5),
+    );
+    // A fill gaps is named as one wherever the run is: the same words under a rebuild's name read as a
+    // rebuild being abandoned.
+    expect(query("[data-memory-panel-read-only]")?.textContent?.trim()).toBe(
+        language.structuredMemory.rebuild.readOnly.backfill,
+    );
+    expect(query("[data-memory-rebuild-stop]")?.textContent).toBe(language.structuredMemory.rebuild.replaced.backfill);
+    press("[data-memory-rebuild-abandon]");
+    await settle();
+    expect(alertConfirm).toHaveBeenLastCalledWith(language.structuredMemory.rebuild.abandonConfirm.backfill);
+    expect(alertToast).toHaveBeenLastCalledWith(language.structuredMemory.rebuild.abandoned.backfill);
+    expect(query("[data-memory-rebuild]")).toBeNull();
+    expect(query("[data-memory-panel-read-only]")).toBeNull();
+});
+
+it("shows held candidate count badge and supports dismiss, restore, and promote in HeldTab", async () => {
+    let revision = "r1";
+    let heldCandidates: {
+        id: string;
+        type: "location";
+        title: string;
+        aliases: string[];
+        reason: string;
+        bestConfidence: number;
+        lastConfidence: number;
+        mentions: number;
+        firstAt: number;
+        lastAt: number;
+        dismissed?: true;
+    }[] = [
+        {
+            id: "h1",
+            type: "location" as const,
+            title: "Mossy Shrine",
+            aliases: ["Old Shrine"],
+            reason: "Hidden shrine behind the falls",
+            bestConfidence: 0.7,
+            lastConfidence: 0.65,
+            mentions: 2,
+            firstAt: 10,
+            lastAt: 20,
+        },
+    ];
+    const promotedPage = {
+        id: "promoted-1",
+        type: "location" as const,
+        title: "Mossy Shrine",
+        aliases: ["Old Shrine"],
+        contextMode: "auto" as const,
+        namedByUser: true as const,
+        sections: [
+            {
+                heading: "overview",
+                body: "Hidden shrine behind the falls",
+                provenance: [],
+                sources: [],
+                locked: false,
+                updatedAt: 30,
+            },
+        ],
+        links: [],
+        retrieval: { keywords: [] },
+        history: [],
+    };
+    const pages: (typeof promotedPage)[] = [];
+    const baseFetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (url === "/api/memory/structured/c/k") {
+            return Response.json({
+                revision,
+                heldCandidates,
+                pages: pages.map(({ id, type, title }) => ({ id, type, title, bytes: 100 })),
+                trash: [],
+                events: [],
+                threads: [],
+                runs: [],
+                adoption: { adoptable: 0, declined: false, resettable: false },
+                rebuild: null,
+                recordedLanguage: null,
+                health: {
+                    paused: false,
+                    lastRunFailed: false,
+                    storedStale: 0,
+                    pendingRepairs: 0,
+                    unsupportedSections: 0,
+                    overBudgetSections: 0,
+                },
+                unsupportedPages: [],
+            });
+        }
+        if (url === "/api/memory/structured/c/k/held") {
+            const body = JSON.parse(init!.body as string);
+            revision = revision === "r1" ? "r2" : revision === "r2" ? "r3" : "r4";
+            if (body.action === "dismiss") {
+                heldCandidates = heldCandidates.map((entry) => ({ ...entry, dismissed: true as const }));
+                return Response.json({ revision, heldCandidates });
+            }
+            if (body.action === "restore") {
+                heldCandidates = heldCandidates.map(({ dismissed: _, ...rest }) => rest);
+                return Response.json({ revision, heldCandidates });
+            }
+            if (body.action === "promote") {
+                heldCandidates = [];
+                pages.push(promotedPage);
+                return Response.json({ revision, heldCandidates, page: promotedPage });
+            }
+        }
+        if (url === `/api/memory/structured/c/k/records/pages/${promotedPage.id}`) {
+            return Response.json({ revision, data: promotedPage });
+        }
+        return baseFetch(url, init, options);
+    });
+
+    await open();
+    const heldLabel = () =>
+        [
+            ...target.querySelectorAll(
+                `[role="group"][aria-label="${language.structuredMemory.panel.sections}"] [data-segment-btn]`,
+            ),
+        ]
+            .map((button) => button.textContent?.trim())
+            .find((label) => label?.startsWith(language.structuredMemory.panel.held));
+
+    expect(heldLabel()).toBe(`${language.structuredMemory.panel.held} (1)`);
+    await chooseTab("held");
+    expect(query('[data-memory-held-candidate="h1"]')?.textContent).toContain("Mossy Shrine");
+
+    // Dismiss hides it from active count and moves it to the dismissed section.
+    const buttonNamed = (label: string) =>
+        [...target.querySelectorAll<HTMLButtonElement>("[data-memory-held] button")].find(
+            (button) => button.textContent?.trim() === label,
+        )!;
+    buttonNamed(language.structuredMemory.held.dismiss).click();
+    await settle();
+    expect(heldLabel()).toBe(language.structuredMemory.panel.held);
+
+    // Restore brings it back, then Promote creates the page and opens Pages tab.
+    buttonNamed(language.structuredMemory.held.restore).click();
+    await settle();
+    expect(heldLabel()).toBe(`${language.structuredMemory.panel.held} (1)`);
+
+    buttonNamed(language.structuredMemory.held.promote).click();
+    await settle();
+    expect(query('[data-memory-panel="pages"]')).not.toBeNull();
+    expect(query("[data-memory-page-detail] h2")?.textContent).toBe("Mossy Shrine");
+});
+
+it("shows the waiting event count from health and hides the line for zero or absent counts", async () => {
+    const contents = serveRebuildContents();
+    const health = contents.health as Exclude<StructuredMemoryContentsAnswer["health"], "unavailable">;
+    // Available health is authoritative even if the event index contains a pending row.
+    contents.events = [{ id: "waiting", title: "", status: "active", pendingPatch: true, bytes: 1 }];
+    await open();
+    expect(query("[data-memory-pending-patches]")).toBeNull();
+    expect(query("[data-memory-pending-patches-action]")).toBeNull();
+    for (const count of [3, 0]) {
+        health.pendingPatches = count;
+        click("[data-memory-panel-refresh]");
+        await settle();
+        const line = query("[data-memory-pending-patches]");
+        if (count === 0) {
+            expect(line).toBeNull();
+            expect(query("[data-memory-pending-patches-action]")).toBeNull();
+        } else {
+            expect(line?.dataset.memoryPendingPatches).toBe("3");
+            expect(line?.textContent).toContain(language.structuredMemory.flush.pending(3));
+            expect(query("[data-memory-pending-patches-action]")?.textContent).toBe(
+                language.structuredMemory.flush.button,
+            );
+        }
+    }
+});
+
+it("counts only active events marked pending when health is unavailable", async () => {
+    const contents = serveRebuildContents();
+    contents.health = "unavailable";
+    contents.events = [
+        { id: "waiting-1", title: "", status: "active", pendingPatch: true, bytes: 1 },
+        { id: "waiting-2", title: "", status: "active", pendingPatch: true, bytes: 1 },
+        { id: "retracted", title: "", status: "retracted", pendingPatch: true, bytes: 1 },
+        { id: "older", title: "", status: "active", bytes: 1 },
+    ];
+    await open();
+    expect(query("[data-memory-pending-patches]")?.dataset.memoryPendingPatches).toBe("2");
+    expect(query("[data-memory-pending-patches]")?.textContent).toContain(language.structuredMemory.flush.pending(2));
+});
+
+it("applies waiting updates once per press, reports every result count, and rereads contents afterwards", async () => {
+    const contents = serveRebuildContents();
+    const health = contents.health as Exclude<StructuredMemoryContentsAnswer["health"], "unavailable">;
+    health.pendingPatches = 3;
+    const pending = deferred<Awaited<ReturnType<typeof io.runServerJob>>>();
+    const result: StructuredMemoryFlushResult = {
+        kind: "memoryFlush",
+        events: ["event-1", "event-2"],
+        pages: [{ pageId: "page-1", created: false, sections: [] }],
+        refused: Array.from({ length: 3 }, (_, index) => ({
+            candidate: {
+                create: { type: "note" as const, title: `Candidate ${index}`, aliases: [] },
+                reason: "New subject",
+                confidence: 0.2,
+            },
+            refusal: "lowConfidence",
+        })),
+        warnings: Array.from({ length: 4 }, () => ({ kind: "unknown" as const })),
+        inputTokens: 100,
+        outputTokens: 20,
+    };
+    releases.push(() => pending.resolve(previewAnswer(result)));
+    io.runServerJob.mockReturnValueOnce(pending.promise);
+    await open();
+    press("[data-memory-pending-patches-action]");
+    await settle();
+    expect(io.runServerJob).toHaveBeenCalledExactlyOnceWith(
+        characterList().find(({ chaId }) => chaId === "c"),
+        ref,
+        {
+            kind: "command",
+            command: { type: "memoryFlush" },
+            label: "memoryFlush",
+            context: { mode: "manual" },
+        },
+    );
+    const button = query("[data-memory-pending-patches-action]")!.closest("button")!;
+    expect(button.disabled).toBe(true);
+    button.click();
+    await settle();
+    expect(io.runServerJob).toHaveBeenCalledTimes(1);
+    expect(alertToast).not.toHaveBeenCalled();
+    health.pendingPatches = 1;
+    pending.resolve(previewAnswer(result));
+    await settle();
+    expect(alertToast).toHaveBeenCalledExactlyOnceWith(
+        language.structuredMemory.flush.result({ events: 2, pages: 1, refused: 3, warnings: 4 }),
+    );
+    expect(query("[data-memory-pending-patches]")?.textContent).toContain(language.structuredMemory.flush.pending(1));
+    expect(query("[data-memory-pending-patches-action]")!.closest("button")!.disabled).toBe(false);
+});
+
+it("disables applying waiting updates while read-only, a memory task is live, or a followed job runs", async () => {
+    const contents = serveRebuildContents();
+    (contents.health as Exclude<StructuredMemoryContentsAnswer["health"], "unavailable">).pendingPatches = 2;
+    await open();
+    const button = () => query("[data-memory-pending-patches-action]")!.closest("button")!;
+    const assertDisabled = async () => {
+        flushSync();
+        expect(button().disabled).toBe(true);
+        button().click();
+        await settle();
+        expect(io.runServerJob).not.toHaveBeenCalled();
+    };
+    const release = beginLocalSend(ref)!;
+    releases.push(release);
+    await assertDisabled();
+    release();
+    await settle();
+    expect(button().disabled).toBe(false);
+    for (const state of ["queued", "running"] as const) {
+        noteMemoryTaskFrame({
+            characterId: "c",
+            chatId: "k",
+            status: { kind: "structuredMemory", taskId: "writer", state, done: 0, total: 1 },
+        });
+        await assertDisabled();
+    }
+    resetMemoryTasks();
+    await settle();
+    expect(button().disabled).toBe(false);
+    followedJobs.set(new Map([["job", chatStatusKey(ref)]]));
+    await assertDisabled();
+    followedJobs.set(new Map());
+    await settle();
+    expect(button().disabled).toBe(false);
+});
+
+it.each(["command", "preview", "previewPrompt"] as const)(
+    "disables applying updates for a feed-only %s job and rereads contents when it ends",
+    async (kind) => {
+        const contents = serveRebuildContents();
+        const health = contents.health as Exclude<StructuredMemoryContentsAnswer["health"], "unavailable">;
+        health.pendingPatches = 2;
+        await open();
+        const frame = {
+            type: "generation",
+            epoch,
+            state: "running",
+            jobId: "foreign",
+            characterId: "c",
+            chatId: "other",
+            clientId: "another-device",
+            kind,
+            startedAt: Date.now(),
+            at: Date.now(),
+        };
+        noteGenerationFrame(frame);
+        await settle();
+        const button = () => query("[data-memory-pending-patches-action]")!.closest("button")!;
+        expect(button().disabled).toBe(false);
+        noteGenerationFrame({ ...frame, chatId: "k" });
+        await settle();
+        expect(query("[data-memory-panel-read-only]")).toBeNull();
+        expect.soft(button().disabled).toBe(true);
+        health.pendingPatches = 1;
+        noteGenerationFrame({ ...frame, chatId: "k", state: "ended" });
+        await settle();
+        expect(button().disabled).toBe(false);
+        expect(query("[data-memory-pending-patches]")?.textContent).toContain(
+            language.structuredMemory.flush.pending(1),
+        );
+    },
+);
+
+it("shows the command's refusal text once without a success or lost-result notice", async () => {
+    const contents = serveRebuildContents();
+    (contents.health as Exclude<StructuredMemoryContentsAnswer["health"], "unavailable">).pendingPatches = 1;
+    // An incomplete chat binding is refused by the real command entrypoint before transport.
+    setChatMeta(ref, { modelPresetId: null, promptPresetId: null, bindedPersona: null });
+    const actual = await vi.importActual<typeof import("src/ts/process/serverCommands")>(
+        "src/ts/process/serverCommands",
+    );
+    io.runServerJob.mockImplementation(actual.runServerJob);
+    await open();
+    press("[data-memory-pending-patches-action]");
+    await settle();
+    expect(alertError).toHaveBeenCalledExactlyOnceWith(
+        [
+            language.chatBinding.refused,
+            `${language.chatBinding.fields.modelPresetId}: ${language.chatBinding.unset}`,
+            `${language.chatBinding.fields.promptPresetId}: ${language.chatBinding.unset}`,
+            `${language.chatBinding.fields.personaId}: ${language.chatBinding.unset}`,
+        ].join("\n"),
+    );
+    expect(alertToast).not.toHaveBeenCalled();
+    expect(query("[data-memory-pending-patches-action]")!.closest("button")!.disabled).toBe(false);
+});
+
+it("distinguishes settled events with no page changes, no settled events, and lost flush results", async () => {
+    const contents = serveRebuildContents();
+    (contents.health as Exclude<StructuredMemoryContentsAnswer["health"], "unavailable">).pendingPatches = 1;
+    await open();
+    const empty: StructuredMemoryFlushResult = {
+        kind: "memoryFlush",
+        events: [],
+        pages: [],
+        refused: [],
+        warnings: [],
+        inputTokens: 0,
+        outputTokens: 0,
+    };
+    const cases: [Awaited<ReturnType<typeof io.runServerJob>>, string][] = [
+        [
+            previewAnswer({ ...empty, events: ["event"] }),
+            language.structuredMemory.flush.result({ events: 1, pages: 0, refused: 0, warnings: 0 }),
+        ],
+        [
+            previewAnswer(empty),
+            language.structuredMemory.flush.result({ events: 0, pages: 0, refused: 0, warnings: 0 }),
+        ],
+        [{ outcome: "started", terminal: "lost" }, language.structuredMemory.flush.lost],
+        [previewAnswer(undefined), language.structuredMemory.flush.lost],
+    ];
+    for (const [answer, text] of cases) {
+        io.runServerJob.mockResolvedValueOnce(answer);
+        vi.mocked(alertToast).mockClear();
+        press("[data-memory-pending-patches-action]");
+        await settle();
+        expect(alertToast).toHaveBeenCalledExactlyOnceWith(text);
+    }
+});

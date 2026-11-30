@@ -11,7 +11,6 @@
   "server/src/tests/promptRunner.test.ts": 4880,
   "server/src/tests/structuredMemoryRoutes.test.ts": 5194,
   "src/lib/ChatScreens/DefaultChatScreen.drafts.test.ts": 2790,
-  "src/lib/Others/StructuredMemory/StructuredMemoryPanel.test.ts": 6711,
   "src/ts/network/jobChannel.test.ts": 2662,
   "src/ts/process/serverCommands.test.ts": 3394,
   "src/ts/storage/tests/chatStore.test.ts": 3962,
