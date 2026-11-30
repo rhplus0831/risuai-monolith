@@ -171,7 +171,10 @@ export const languageEnglish = {
             "If one of the activation key exists in context, the lore will be activated and prompt will go in. Separated by commas.",
         loreorder:
             "If insert Order is higher, it will effect the model more, and it is less likely to be cut when many lores are activated.",
-        bias: "Bias is a key-value data which modifies the likelihood of string appearing.\nIt can be -100 to 100, higher values will be more likely to appear, and lower values will be more unlikely to appear. \nAdditionaly, if its set to -101, it would work as 'strong ban word' for some models. \nWarning: if the tokenizer is wrong, it not work properly.",
+        bias:
+            "Adjusts how likely specific text is to appear in responses (-100 to 100).\n\n" +
+            "Higher values make it more likely; lower values make it less likely. Setting -101 strongly bans the text on supported models.\n\n" +
+            "Note: Bias will not work properly if the selected tokenizer does not match the model.",
         emotion:
             "Emotion Images option shows image depending at character's emotion which is analyzed by character's response. You must input emotion name as words *(like joy, happy, fear and etc.)*. The emotion named **neutral** will be the default emotion if it exists. There must be more than 3 images to work properly.",
         imggen: "After analyzing the chat, apply the prompt to {{slot}}.",
@@ -222,9 +225,9 @@ export const languageEnglish = {
         additionalAssets:
             "Additional assets to display in your chat. \n\n - use `{{raw::<asset name>}}` to use as path.\n - use `{{image::<asset name>}}` to use as image\n - use `{{video::<asset name>}}` to use as video\n - use `{{audio::<asset name>}}` to use as audio\n    - recommended to put in Background HTML",
         superMemory:
-            "SuperMemory makes your character memorize more by giving summarized data to AI.\n\n" +
-            "SuperMemory model is a model that summarizes that text. davinci is recommended, and Auxiliary models are not recommended unless it is an unfiltered model with over 2000 tokens with great summarizing skill.\n\n" +
-            "SuperMemory Prompt decides what prompt should be sent to summarize. If you leave it blank, it will use the default prompt. leaving blank is recommended.\n\n" +
+            "SupaMemory summarizes older messages so the model can keep track of longer conversations.\n\n" +
+            "- **Model**: Summarizes the conversation. Avoid Auxiliary models unless they are unfiltered, support 2,000+ tokens, and summarize reliably.\n" +
+            "- **Prompt**: Custom instruction sent for summarization. Leaving it blank uses the default prompt (recommended).\n\n" +
             "After setup, turn memory on in Chat settings or the open chat sidebar.",
         replaceGlobalNote: "If it's not blank, it replaces current global note to this.",
         backgroundHTML:
@@ -246,11 +249,11 @@ export const languageEnglish = {
         showUnrecommended:
             "If enabled, it will show unrecommended, deprecated settings. It is NOT RECOMMENDED to use these settings.",
         streamingDisplayOptimizationMode:
-            "Changes how a response is shown while it streams. In every mode the streaming message is redrawn at most once per frame, not once per token, and display scripts (regex and Lua) run on it once, after the stream finishes.\n\n" +
-            "Off renders the streaming text on each redraw like any other message (markdown and so on).\n\n" +
-            "Balanced renders it the same way as Off, and hides its edit and translation buttons until the stream finishes.\n\n" +
-            "Strong shows the streaming text raw, without rendering it, then renders the message normally once the stream finishes. It lowers the load the most and can help on mobile or low-end devices.\n\n" +
-            "This is an experimental feature, and some features may behave unexpectedly because of it.",
+            "Controls how a response renders while it streams. Streaming messages redraw at most once per frame, and display scripts (regex and Lua) run once after streaming finishes.\n\n" +
+            "- **Off**: Renders markdown normally on each redraw.\n" +
+            "- **Balanced**: Renders like Off, but hides edit and translation buttons until streaming finishes.\n" +
+            "- **Strong**: Shows plain raw text while streaming, then renders normally when done. Best for reducing load on mobile or low-end devices.\n\n" +
+            "Experimental: some features may behave unexpectedly.",
         imageCompression:
             "Compress images when exporting characters and modules. If animated images do not work, try disabling this option.",
         useExperimental: "If enabled, it will show some experimental features.",
@@ -258,16 +261,10 @@ export const languageEnglish = {
             "If enabled, it will use browser fetch api instead of native http request. this can cause CORS errors.",
         autoFillRequestURL: "If enabled, it will autofill request url to match the current model.",
         localNetworkModeDesc:
-            "Routes private/LAN model URLs through the local runtime path instead of browser direct fetch.\n\n" +
-            "**Purpose**\n" +
-            "- Avoid browser private-network/CORS restrictions for `192.168.x.x`, `10.x.x.x`, `localhost`, `.local`, and similar local hosts.\n" +
-            "- Mitigate timeout risk for slow first-token local inference.\n\n" +
-            "**How it works**\n" +
-            "- Applies only when Local Network Mode is enabled and the target URL is detected as local/private.\n" +
-            "- Streaming uses experimental Job+WebSocket relay first (fallback to `/proxy2` on failure); non-streaming uses `/proxy2`.\n\n" +
-            "**Constraints**\n" +
-            "- Scope is OpenAI-compatible request paths only.\n" +
-            "- This does not bypass Cloudflare origin limits between two public domains.",
+            "Routes requests to local/LAN model URLs (such as `localhost`, `.local`, `192.168.x.x`, or `10.x.x.x`) through the server runtime instead of browser direct fetch.\n\n" +
+            "- Avoids browser private-network and CORS restrictions for local hosts.\n" +
+            "- Reduces timeout risk during slow first-token local inference.\n" +
+            "- Applies only to OpenAI-compatible requests to detected local/private URLs, and does not bypass Cloudflare origin limits between public domains.",
         chainOfThought: "If enabled, it will add chain of thought prompt to the prompt.",
         gptVisionQuality:
             "This option is used to set the quality of the image detection model. The higher the quality, the more accurate the detection, but more tokens are used.",
@@ -282,15 +279,18 @@ export const languageEnglish = {
             "This option is used to set the prompt that is used to detect emotion. If it is blank, it will use the default prompt.",
         removePunctuationHypa: "If enabled, it will remove punctuation before executing HypaMemory.",
         additionalParams:
-            'Additional parameters that would be added to the request body. If you want to exclude some parameters, you can put `{{none}}` to the value. If you want to add a header instead of body, you can put `header::` in front of the key like `header::Authorization`. If you want value as json, you can put `json::` in front of the value like `json::{"key":"value"}`. otherwise, type of the value would be determined automatically.',
+            "Adds extra parameters or headers to the request body. Value types are detected automatically unless prefixed:\n\n" +
+            "- Exclude a default parameter: set value to `{{none}}`\n" +
+            "- Add an HTTP header instead of a body field: prefix the key with `header::` (e.g. `header::Authorization`)\n" +
+            '- Force JSON value: prefix the value with `json::` (e.g. `json::{"key":"value"}`)',
         antiClaudeOverload:
             "If Claude overload happens, Risuai would try to prevent it by continuing with same prompt, making it less likely to happen. Works only for streamed responses. This could not work for non-official api endpoints.",
         triggerScript:
             'Trigger Script is a custom script that runs when a condition is met. It can be used to modify the chat data, run a command, change variable, and etc. the type depends when it is triggered. It can also be run by buttons, which can be used with {{button::Display::TriggerName}}, or HTML buttons with `risu-trigger="<TriggerName>"` attribute.',
         autoContinueChat:
-            "If enabled, it will try to continue the chat if it doesn't ends with a punctuation. DONT USE THIS WITH LANGUAGES THAT DOESN'T USE PUNCTUATION.",
+            "Automatically continues the response when it ends without punctuation. Do not enable for languages that do not end sentences with standard punctuation.",
         combineTranslation:
-            "If enabled, text that is one sentence but separated by HTML tags will be combined together and translated, then Modify Display script will be reapplied to the translated output.\nThis helps the translator to make the correct translation.\nIf the UI becomes weird when you enable this option, please turn off the option and report it.",
+            "Combines text split across HTML tags into a single sentence before translating, then reapplies Modify Display scripts to the result for more natural translations. Turn this off if it breaks your UI.",
         dynamicAssets:
             "If enabled, if the asset name is not found when processing data, it will try to find the closest asset name by using vector search and replace it with the closest asset name.",
         dynamicAssetsEditDisplay:
@@ -358,21 +358,32 @@ export const languageEnglish = {
         summarizationPrompt:
             "The prompt that is used for summarization. If it is blank, it will use the default prompt. You can also use ChatML formating with {{slot}} for the chat data.",
         translatorSteps:
-            "A preset runs its enabled steps in order (at most 5), each one a request; when no step is enabled, the first step runs. Each step runs on the translation slot of the model preset, or on a connection of its own. A step's prompt can use {{slot::prev}} for the previous step's output (the content for the first step) and {{slot::out::KEY}} for the output of an earlier step whose output key is KEY. The last step's output is the translation.",
+            "Runs up to 5 enabled steps in order, one request per step (or the first step if none are enabled). Each step uses the model preset's translation slot or its own connection, and the last step's output becomes the translation.\n\n" +
+            "- `{{slot::prev}}`: previous step's output (or the original content on step 1)\n" +
+            "- `{{slot::out::KEY}}`: output of an earlier step with output key `KEY`",
         translatorSendTextAsIs:
-            "When on, the LLM translator sends the whole text through the preset's steps once (one request per step) and keeps the reply as it is. When off, a message's stored translation is made paragraph by paragraph: the text is cut at empty lines and at asset lines ({{img, {{raw, {{video, {{audio}}), which are kept untranslated, and each part is translated on its own; two kept lines in a row get an extra blank line between them, and the text is trimmed. The input, suggestion, and TTS translations then also go part by part, and the translation of the rendered output and of summaries keeps <risu-style> blocks out of the request. The reasoning blocks are removed from the reply and the translation display scripts apply either way.",
+            "When on, sends the full text as one request per step and keeps the reply as returned.\n\n" +
+            "When off, translates paragraph by paragraph while keeping media asset lines (`{{img`, `{{raw`, `{{video`, `{{audio}}`) and `<risu-style>` blocks out of the request. Reasoning blocks are stripped from replies and translation display scripts run either way.",
         translatorExcludeThoughts:
-            "When on, `<Thoughts>` and `<think>` blocks (any case, with attributes, nested ones counted; an unclosed block runs to the end of the text) are removed from the text before it is sent, and from the history slots. When a block is removed, the text is trimmed; a text left empty is not sent, and its translation is empty. Replies have these blocks removed either way. Translating the rendered output: the message's formatting has already turned `<Thoughts>` blocks into foldable sections, so their text is still translated (with Translate Before HTML Formatting on, they are removed). In the playground's bulk mode, each part is handled on its own, and Keep Context includes the earlier parts exactly as entered, thought blocks included.",
+            "Strips `<Thoughts>` and `<think>` blocks from source text and history slots before sending (replies always strip them regardless of this setting). Messages with nothing left after stripping are skipped.\n\n" +
+            "Note: When translating rendered output, `<Thoughts>` blocks are already folded into UI sections and remain translated unless Translate Before HTML Formatting is on.",
         translatorPrompt:
-            "The prompt that is used for translation. If it is blank, it will use the default prompt. Slots: {{slot}} for the dest language, {{slot::from}} for the source language, {{slot::content}} for the content, and {{slot::tnote}} for the translator note. {{slot::history::N}} and {{slot::historytrans::N}} (N from 1 to 50) hold the N messages before the translated one (disabled and comment messages skipped, stopping at a message marked with Cut Messages for AI) as `user:`/`char:` blocks: their text, and their stored translations (an empty block for a message without a current one). They are filled only when the server translates a message to store its translation, within the Translation History Max Tokens budget, and are empty elsewhere. You can also use ChatML formating, which sets every message itself. Without ChatML, the prompt is the system message and the content follows as the user message, unless the prompt holds {{slot::content}} (or {{slot::prev}}, or {{slot::out::KEY}}). CBS is not evaluated in this prompt, and `<Thoughts>` and `<think>` blocks are removed from the reply.",
+            "Custom prompt used for translation (leave blank for the default). CBS is not evaluated here, and `<Thoughts>`/`<think>` blocks are stripped from replies.\n\n" +
+            "**Slots**\n" +
+            "- `{{slot}}` / `{{slot::from}}`: target / source language\n" +
+            "- `{{slot::content}}`: text to translate (`{{slot::prev}}` and `{{slot::out::KEY}}` also work in multi-step presets)\n" +
+            "- `{{slot::tnote}}`: character's translator note\n" +
+            "- `{{slot::history::N}}` / `{{slot::historytrans::N}}` (`N` = 1–50): up to N preceding messages and their stored translations as `user:`/`char:` blocks (filled only for message-stored translations within Translation History Max Tokens)\n\n" +
+            "Supports ChatML formatting. Without ChatML, this prompt is sent as the system message and the content as the user message unless `{{slot::content}}` (or `{{slot::prev}}`/`{{slot::out::KEY}}`) is included.",
         translateBeforeHTMLFormatting:
-            "If enabled, it will translate the text before Regex scripts and HTML formatting. This could make the token lesser but could break the formatting.",
+            "Translates text before regex scripts and HTML formatting. May use fewer tokens, but can break HTML or markdown formatting.",
         autoTranslateCachedOnly:
-            "If enabled with Auto Translation option on, it will automatically translate only the messages that the user has translated previously.",
+            "With Auto Translation on, automatically translates only messages that were previously translated.",
         translatorHistoryMaxTokens:
-            "The token budget of each {{slot::history::N}} and {{slot::historytrans::N}} slot in a translation prompt, counted with the main model's tokenizer: while a slot's messages (their text and translation blocks together) pass it, the oldest whole messages are left out. It does not cover the rest of the request. Used only when the server translates a message to store it.",
+            "Maximum token budget for each `{{slot::history::N}}` and `{{slot::historytrans::N}}` slot (counted with the main model's tokenizer). When exceeded, the oldest messages are dropped first. Applies only to message-stored translations.",
         llmTranslationTarget:
-            "Stored on the message: the model translates the message's own text on the server, and the translation is saved with the message, so every device sees it. Text that display scripts add (for example a status panel) is not translated. Editing the message makes its translation stale; translate it again. With Auto Translation on, messages show their stored translation when they have one; nothing is translated automatically yet.\n\nRendered output: the model translates the message as it is shown, in this browser, and the result is cached in this browser only.",
+            "- **Stored on the message**: Translates the raw message on the server and saves it with the message so all devices see it. Display-script additions (such as status panels) are not translated, and editing the message marks its translation stale.\n" +
+            "- **Rendered output**: Translates the rendered message in this browser and caches it locally on this browser only.",
         presetChain:
             "If it is not blank, the preset will be changed and applied randomly every time when user sends a message in the preset list in this input. Preset list should be seperated by comma, for example, `preset1,preset2`.",
         requestHistoryContent:
@@ -388,9 +399,10 @@ export const languageEnglish = {
         loreBudgetStop:
             "Pauses chat-screen sends, continues, and rerolls before calling the model if the lorebook token limit drops activated entries. Plugins, auto mode, commands, and `@@ignore_on_max_context` entries are never paused.",
         generationProgressWindow:
-            "A small window at the top right lists every reply being generated on the server, with its stage, the time elapsed, and, while the model streams, the tokens generated and the speed.",
+            "Shows a small floating window at the top right listing replies currently generating on the server, including stage, elapsed time, and streaming token count/speed.",
         halfStreaming:
-            "With Response Streaming off, still ask models that support it to stream, so the progress window can show the tokens generated and the speed. A streamed reply appears when it is complete. Plugins' after-request replacers do not run for it, as with Response Streaming on, but it is still checked before it is shown: a reply that contains a banned script or is shorter than its minimum is requested again within the retry count. A model that answers without streaming is handled as usual.",
+            "Requests streaming in the background even when Response Streaming is off, so the progress window can show token count and speed while still revealing the reply only once complete.\n\n" +
+            "Like Response Streaming, plugin after-request replacers do not run, but banned-script and minimum-length checks still retry within your retry count. Non-streaming models work as usual.",
         legacyMediaFindings:
             "If enabled, it will use the old method to find media assets, without using the additional search algorithm.",
         comfyWorkflow:
@@ -405,7 +417,7 @@ export const languageEnglish = {
         dynamicMessages:
             "When enabled, it will allow the assistant to send multiple messages in a row, instead of one at a time.",
         dynamicMemory:
-            "When enabled, assistant will make memory notes on response time. Additional prompting is required to utilize this feature.",
+            "When enabled, the assistant writes memory notes while responding. Requires additional prompting to use.",
         dynamicResponseTiming: "When enabled, it will adjust the response timing dynamically.",
         dynamicRequest: "When enabled, it will request to model at random timing without waiting for user input.",
         settingsCloseButtonSize:
@@ -413,22 +425,22 @@ export const languageEnglish = {
         showTypingEffect: "When enabled, it will show a typing indicator while the assistant is generating a response.",
         dynamicOutputPrompt: "When enabled, the schema information will be included in the request.",
         openRouterProviderOrder:
-            "The order of providers to use, the first provider will be used first, if the provider is not available, it will use the next provider. See datail on https://openrouter.ai/docs/guides/routing/provider-selection#ordering-specific-providers",
+            "Preferred provider order. Tries the first provider and falls back to the next if unavailable. Details: https://openrouter.ai/docs/guides/routing/provider-selection#ordering-specific-providers",
         openRouterProviderOnly:
-            "Only use the providers in this list, if all the provider is not available, the request will failed. See detail on https://openrouter.ai/docs/guides/routing/provider-selection#allowing-only-specific-providers",
+            "Use only the providers in this list. If none are available, the request fails. Details: https://openrouter.ai/docs/guides/routing/provider-selection#allowing-only-specific-providers",
         openRouterProviderIgnore:
-            "Ignore the providers in this list, if all the provider is ingored, the request will failed. See detail on https://openrouter.ai/docs/guides/routing/provider-selection#ignoring-providers",
+            "Exclude the providers in this list. If all available providers are ignored, the request fails. Details: https://openrouter.ai/docs/guides/routing/provider-selection#ignoring-providers",
         additionalPrompt:
             "Text that gets appended to the Main Prompt when Prompt Preprocess is enabled. Default is 'The assistant must act as {{char}}. user is {{user}}.' This helps set up basic roleplay context.",
         hideAllImagesDesc: "Hides bot icons, bot image assets, and RisuRealm cover images.",
         embedding:
-            "Embedding model is used for similarity search across multiple features:\n\n" +
-            "- **Long Term Memory**: HypaV2, HypaV3, Hanurai Memory, and SupaMemory (with HypaMemory enabled)\n" +
-            "- **Additional Text**: Matching character additional info based on context\n" +
-            "- **Dynamic Assets**: Finding similar asset names when exact match is not found\n" +
-            "- **Trigger Scripts**: Similarity conditions in trigger scripts\n" +
+            "Used for similarity search across multiple features:\n\n" +
+            "- **Memory**: HypaV2, HypaV3, Hanurai, and SupaMemory (with HypaMemory enabled)\n" +
+            "- **Additional Text**: Matching character additional info by context\n" +
+            "- **Dynamic Assets**: Finding the closest asset name when no exact match exists\n" +
+            "- **Trigger Scripts**: Similarity conditions\n" +
             "- **File Attachments**: Searching within PDF/TXT/XML attachments\n" +
-            "- **Playground**: Embedding testing in Playground",
+            "- **Playground**: Embedding tests",
         /** Keep this help and its `src/lang/ko.ts` override aligned with `src/ts/keepAliveAudio.ts`. */
         keepSessionAlive:
             "Helps keep the tab active in the background. Refresh the page if changes do not take effect.\n\n" +
@@ -440,16 +452,12 @@ export const languageEnglish = {
         hypaV3ExtraSummarizationRatio:
             "Lowers the threshold at which summarization stops. At 0, summarization stops as soon as tokens fall below the max context. Higher values cause more summarization before stopping.",
         hypaV3LookaheadHeadroomRatio:
-            "With background summaries, how far ahead of the max context they are made: a summary is prepared once the count the background planner keeps passes the max context less this share of it. " +
-            "That count already holds the whole memory budget, so even at 0 a summary can be prepared before a send needs it. " +
-            "A prepared summary takes the place of its messages only when the prompt reaches the max context, as without background summaries.",
+            "How far ahead of the max context background summaries start (as a share of max context). Even at 0, summaries can be prepared early because the memory budget is counted ahead of time. Prepared summaries only replace original messages once the prompt actually reaches max context.",
         hypaV3MemoryBudgetTokens:
             "The total space, in tokens, for the long-term memory block {{slot}} in the prompt. " +
             "When it does not fit the current max context, at most half of the prompt budget (the max context minus the reply) is used.",
         hypaV3LookaheadHeadroomTokens:
-            "How many tokens before the max context the background summaries begin, which sets how many turns ahead of need a summary is made. " +
-            "A summary made early takes the place of its messages only when the prompt reaches the max context. " +
-            "Together with the extra tokens, it is reduced to fit at most half of the prompt budget (the max context minus the reply).",
+            "How many tokens before the max context background summaries start. Prepared summaries only replace original messages once the prompt actually reaches max context. Combined with extra summarization tokens, this is capped at half of the prompt budget.",
         hypaV3ExtraSummarizationTokens:
             "How many tokens below the max context summarization goes before it stops. At 0, it stops as soon as the prompt fits. " +
             "Larger values summarize less often, but more at once.",
@@ -466,15 +474,15 @@ export const languageEnglish = {
         hypaV3DoNotSummarizeUserMessage:
             "If enabled, user messages are excluded from the max messages per summary count.",
         hypaV3EnableSimilarityCorrection:
-            "If enabled, a summary of recent chats is additionally used as a query. Does not work with the experimental HypaMemory V3.",
+            "Also uses a summary of recent messages as a similarity query. Does not apply to experimental HypaV3.",
         hypaV3UseExperimentalImpl:
-            "Switches to the experimental HypaMemory V3 implementation. Enables rate limit settings and changes the query method.",
+            "Switches to the experimental HypaV3 implementation, enabling rate-limit settings and an updated query method.",
         hypaV3AlwaysToggleOn:
             "Defaults memory to on for chats using HypaV3 or Structured Memory that have not chosen a memory switch. A chat explicitly turned off stays off.",
         hypaV3SummarizationRequestsPerMinute:
-            "Maximum SuperMemory model requests per minute for summarization. Only applies when the SuperMemory model is set to Auxiliary Model.",
+            "Maximum SupaMemory model requests per minute for summarization (applies only when using Auxiliary Model).",
         hypaV3SummarizationMaxConcurrent:
-            "Maximum concurrent SuperMemory model requests for summarization. Only applies when the SuperMemory model is set to Auxiliary Model.",
+            "Maximum concurrent SupaMemory model requests for summarization (applies only when using Auxiliary Model).",
         hypaV3EmbeddingRequestsPerMinute: "Maximum embedding model requests per minute for similarity search.",
         hypaV3EmbeddingMaxConcurrent: "Maximum concurrent embedding model requests for similarity search.",
         hypaV3QueryChatCount:
