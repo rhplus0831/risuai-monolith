@@ -296,3 +296,8 @@ Not planned (the plan's Outside this plan list).
 - An answer length of its own for a stage or a batch.
 - Putting a rewound batch's surviving events back to pending.
 - A custom frame for compaction.
+
+## Test File Budgets
+
+- Split the six remaining files in `util/testFileBudgets.json` (`DefaultChatScreen.drafts.test.ts`, `mcp.test.ts`, `resourceSyncChats.test.ts`, `jobChannel.test.ts`, `resourceSyncHydration.test.ts`, `backups.test.ts`) when one is next touched, then delete the file once it is empty.
+- If the whole gate grows past about two minutes, evaluate the two-project `isolate: false` split left open in [Where the gate's time goes](../reports/measurements/toolchain/test-gate-cpu-profile-2026-11-12.md).
