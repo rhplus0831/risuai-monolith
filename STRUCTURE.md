@@ -104,7 +104,8 @@ server.
 
 - U1. Use [theme tokens](docs/structure/ui-theming.md#theme) in `src/styles.css` for backgrounds, text, and borders.
   They support opacity modifiers.
-- U2. Add user-visible strings to `src/lang/en.ts` and import `{ language }` from `src/lang`. See
+- U2. Add user-visible strings to `src/lang/en.ts` and import `{ language }` from `src/lang`. Follow
+  [UX copy and glossary](docs/ux-copy.md) for outcome-first wording, slot budgets, and Korean terms; see
   [languages](docs/structure/settings-i18n.md#languages).
 - U3. Use `src/ts/alert.ts` helpers for errors and confirmations.
 - U4. Screen actions change stores. The router applies URLs and mirrors settled state into history. Resolve characters

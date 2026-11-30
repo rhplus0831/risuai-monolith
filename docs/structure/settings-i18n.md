@@ -152,7 +152,8 @@ Pages live in `src/lib/Setting/Pages/`.
 ### Languages
 
 - `src/lang/index.ts` exports `language` and `changeLanguage`. `src/lang/en.ts` exports `languageEnglish`, the full key
-  set and type. Locale files provide `DeepPartial` overrides. See [Recipes](#recipes).
+  set and type. Locale files provide `DeepPartial` overrides. Follow [UX copy and glossary](../ux-copy.md) for wording,
+  slot budgets, and Korean terminology. See [Recipes](#recipes).
 
 ## Flows
 
@@ -285,7 +286,9 @@ Pages live in `src/lib/Setting/Pages/`.
 - Add a preset field: give it a default in `shared/presets.ts` and use that module's field ownership contract. Edit
   connection and capacity fields on Connections, slot choices in Model, and prompt fields in Prompt. Verify switching,
   hotkeys, and export/import.
-- Add a string: add it to `en.ts`, use it as `language.<path>`, and optionally add partial locale entries.
+- Add a string: add it to `en.ts`, use it as `language.<path>`, and optionally add partial locale entries. Keep wording
+  and Korean terms aligned with [UX copy and glossary](../ux-copy.md) and edit strings alongside their rendering
+  components rather than bulk-paraphrasing a locale file in isolation.
 - Expose a UI locale using the module header in `src/lang/index.ts`. First-boot browser matching is separate from manual
   selection. The `translang` picker action has its own export-only `langs` list in
   `src/ts/setting/languageSettingsData.svelte.ts`.
