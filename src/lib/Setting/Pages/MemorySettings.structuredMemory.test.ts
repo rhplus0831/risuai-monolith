@@ -271,6 +271,7 @@ it("edits only consumed settings in the Structured Memory section and shares the
 
 it.each([
     ["omitUserMessages", "omit-user-messages", "omitUserMessagesHelp"],
+    ["volatileBeforeLastUser", "volatile-before-last-user", "volatileBeforeLastUserHelp"],
     ["chapterAuto", "chapter-auto", "chapterAutoHelp"],
 ] as const)("writes %s only in the selected preset when its checkbox is toggled", (key, attribute, help) => {
     settings.ui.memoryAlgorithmType = "structuredMemory";
@@ -418,12 +419,18 @@ it("edits shares in auto and counts in manual, preserving both across switches",
                 String(row[column]),
             ]);
         }
-        expect(target.textContent).toContain(text.laneSharesHelp(total));
+        const shares = target.querySelector("[data-structured-memory-lane-shares]")!;
+        expect(shares.textContent).toBe(total > 100 ? text.laneSharesOver(total) : text.laneSharesTotal(total));
+        expect(shares.hasAttribute("data-structured-memory-lane-shares-over")).toBe(total > 100);
+        expect(target.querySelector("[data-structured-memory-lane-carryover]")?.textContent).toBe(
+            text.laneCarryoverHelp,
+        );
         for (const label of [text.flowEvents, text.flowKeyLineEvents, text.requiredCap]) {
             expect(control(label).isConnected).toBe(true);
         }
     };
     assertAuto(1, 100);
+    expect(target.querySelector("[data-structured-memory-lane-status]")).toBeNull();
     for (const [label, , value] of shareInputs) change(control(label) as HTMLInputElement, String(value));
     // Out of range or fractional percents leave the stored share as it was.
     const laneShares = { flow: 30, pages: 100, events: 0, evidence: 20, threads: 7 };
@@ -433,9 +440,11 @@ it("edits shares in auto and counts in manual, preserving both across switches",
     }
     change(control(text.threadsShare) as HTMLInputElement, "7");
     assertAuto(2, 157);
+    expect(target.querySelector('[data-structured-memory-lane-status="events"]')?.textContent).toBe(text.laneStatusOff);
     change(split, "manual");
     for (const [label] of shareInputs) expect(visible(label)).toBe(false);
     expect(target.querySelector("[data-structured-memory-lane-shares]")).toBeNull();
+    expect(target.querySelector("[data-structured-memory-lane-carryover]")?.textContent).toBe(text.laneCarryoverHelp);
     for (const [label, value] of laneInputs) {
         const input = control(label) as HTMLInputElement;
         expect(split.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -604,6 +613,10 @@ it("keeps a deleted stage connection selected when another stage changes", () =>
         const patch = stageSelect("patch");
         expect(patch.value).toBe("profile:retired-writer");
         expect(patch.options[patch.selectedIndex]?.text).toBe(text.stageProfiles.deletedConnection("retired-writer"));
+        expect(target.querySelector('[data-structured-memory-stage-deleted="patch"]')?.textContent).toBe(
+            text.stageProfiles.deletedWarning,
+        );
+        expect(target.querySelector('[data-structured-memory-stage-deleted="compact"]')).toBeNull();
     };
     expectDeletedSelection();
     change(stageSelect("compact"), "profile:compactor");
@@ -614,6 +627,8 @@ it("keeps a deleted stage connection selected when another stage changes", () =>
         review: "",
     });
     expectDeletedSelection();
+    change(stageSelect("patch"), "");
+    expect(target.querySelector('[data-structured-memory-stage-deleted="patch"]')).toBeNull();
 });
 
 it("shows each lane's target against the maximum a send applies, following the shares, the split and a reduced budget", () => {
@@ -672,8 +687,12 @@ it("draws the recent timeline from the window, the flow target and both event co
     change(control(text.flowKeyLineEvents) as HTMLInputElement, "4");
     change(control(text.flowShare) as HTMLInputElement, "0");
     expect(part("full")).toEqual([strip.full, strip.fullOff]);
+    expect(target.querySelector('[data-structured-memory-lane-status="flow"]')?.textContent).toBe(
+        text.laneStatusTitlesOnly,
+    );
     change(control(text.laneSplit) as HTMLSelectElement, "manual");
     expect(part("full")).toEqual([strip.full, strip.fullValue(tokens(1500)), strip.keyLines(4)]);
+    expect(target.querySelector('[data-structured-memory-lane-status="flow"]')).toBeNull();
 });
 
 it.each(["supaMemory", "structuredMemory"])(
@@ -795,7 +814,9 @@ it("edits advanced writer settings with temperature warning and normalization", 
     open();
     const box = target.querySelector("[data-structured-memory-advanced-writer]")!;
     expect(box).not.toBeNull();
-    expect(box.textContent).toContain(text.advancedWriter.writerTemperatureWarning);
+    const warning = () => box.querySelector("[data-structured-memory-temperature-warning]")!;
+    expect(warning().getAttribute("data-structured-memory-temperature-warning")).toBe("idle");
+    expect(warning().textContent).toContain(text.advancedWriter.writerTemperatureWarning);
 
     const read = () => settings.hypaV3Presets.items.find(({ id }) => id === "first")!.settings.structured;
     const input = (field: string) => target.querySelector<HTMLInputElement>(`#structured-memory-${field}`)!;
@@ -806,6 +827,8 @@ it("edits advanced writer settings with temperature warning and normalization", 
         flushSync();
     };
     change(input("writerTemperature"), "0.35");
+    expect(warning().getAttribute("data-structured-memory-temperature-warning")).toBe("active");
+    expect(warning().textContent).toContain(text.advancedWriter.warning);
     change(input("createConfidence"), "0.65");
     change(input("pageCandidates"), "12");
     commit(input("heldAutoPromote"), "1");

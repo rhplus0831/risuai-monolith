@@ -657,6 +657,7 @@
     <!-- Keyed by the split, so an entry the other unit refused does not stay in the box. -->
     {#key manual}
         {#each STRUCTURED_LANES as lane (lane)}
+            {@const value = manual ? structured.laneTargets[lane] : structured.laneShares[lane]}
             <div
                 class="mb-3 grid grid-cols-[auto_minmax(0,1fr)_4rem_auto] items-center gap-x-2 gap-y-1"
                 data-structured-memory-lane={lane}
@@ -681,10 +682,18 @@
                             )
                     }
                 />
-                <span
-                    class="min-w-14 text-right text-xs text-textcolor2 tabular-nums"
-                    data-structured-memory-lane-amount>{laneAmount(structured, targets[lane])}</span
-                >
+                {#if value === 0}
+                    <span
+                        class="rounded bg-darkbutton px-1.5 py-0.5 text-right text-xs text-textcolor2"
+                        data-structured-memory-lane-status={lane}
+                        >{lane === "flow" ? text.laneStatusTitlesOnly : text.laneStatusOff}</span
+                    >
+                {:else}
+                    <span
+                        class="min-w-14 text-right text-xs text-textcolor2 tabular-nums"
+                        data-structured-memory-lane-amount>{laneAmount(structured, targets[lane])}</span
+                    >
+                {/if}
                 <span class="col-span-3 col-start-2 text-xs text-textcolor2">{text.laneHelp[lane]}</span>
             </div>
         {/each}
@@ -919,10 +928,19 @@
                 STRUCTURED_MEMORY_LIMITS.writerTemperatureMax,
                 0.05,
             )}
-            <div class="rounded-md border border-warning-500/60 bg-warning-500/10 p-3 text-sm text-textcolor">
-                <p class="font-semibold">{text.advancedWriter.warning}</p>
-                <p class="mt-1">{text.advancedWriter.writerTemperatureWarning}</p>
-            </div>
+            {#if structured.writerTemperature > 0}
+                <div
+                    class="rounded-md border border-warning-500/60 bg-warning-500/10 p-3 text-sm text-textcolor"
+                    data-structured-memory-temperature-warning="active"
+                >
+                    <p class="font-semibold">{text.advancedWriter.warning}</p>
+                    <p class="mt-1">{text.advancedWriter.writerTemperatureWarning}</p>
+                </div>
+            {:else}
+                <p class="text-xs text-textcolor2" data-structured-memory-temperature-warning="idle">
+                    {text.advancedWriter.writerTemperatureWarning}
+                </p>
+            {/if}
             {@render advancedWriterInput(
                 preset,
                 structured,
@@ -984,6 +1002,7 @@
             {#each connectionStages as stage (stage)}
                 {@const id = `structured-memory-stage-${stage}`}
                 {@const profileId = structured.stageProfiles[stage]}
+                {@const isDeleted = profileId !== "" && !profiles.some((profile) => profile.id === profileId)}
                 <div class="flex min-w-0 flex-col gap-1">
                     <label for={id} class="text-textcolor">{text.stageProfiles.stages[stage]}</label>
                     <SelectInput
@@ -997,7 +1016,7 @@
                             })}
                     >
                         <OptionInput value="">{text.stageProfiles.defaultConnection}</OptionInput>
-                        {#if profileId !== "" && !profiles.some((profile) => profile.id === profileId)}
+                        {#if isDeleted}
                             <OptionInput value={`profile:${profileId}`}
                                 >{text.stageProfiles.deletedConnection(profileId)}</OptionInput
                             >
@@ -1006,6 +1025,11 @@
                             <OptionInput value={`profile:${profile.id}`}>{profile.name}</OptionInput>
                         {/each}
                     </SelectInput>
+                    {#if isDeleted}
+                        <p class="text-xs text-draculared" data-structured-memory-stage-deleted={stage}>
+                            {text.stageProfiles.deletedWarning}
+                        </p>
+                    {/if}
                 </div>
             {/each}
         </div>
@@ -1028,11 +1052,18 @@
         >
     {/if}
     {@render laneBudget(preset, structured)}
-    {#if structured.laneSplit !== "manual"}
-        <span class="mb-4 text-xs text-textcolor2" data-structured-memory-lane-shares
-            >{text.laneSharesHelp(laneTotal(structured.laneShares))}</span
-        >
-    {/if}
+    <div class="mb-4 flex flex-col gap-1">
+        {#if structured.laneSplit !== "manual"}
+            {@const total = laneTotal(structured.laneShares)}
+            <span
+                class={total > 100 ? "text-xs font-medium text-warning-500" : "text-xs text-textcolor2"}
+                data-structured-memory-lane-shares
+                data-structured-memory-lane-shares-over={total > 100 ? "true" : undefined}
+                >{total > 100 ? text.laneSharesOver(total) : text.laneSharesTotal(total)}</span
+            >
+        {/if}
+        <span class="text-xs text-textcolor2" data-structured-memory-lane-carryover>{text.laneCarryoverHelp}</span>
+    </div>
     {@render structuredCount(
         preset,
         text.requiredCap,
@@ -1138,7 +1169,7 @@
         setStructured={(change) => setStructured(preset, change)}
     />
     {@render sectionTitle("display", text.sections.display)}
-    <div class="mb-2 flex items-center">
+    <div class="mb-2 flex items-center" data-structured-memory-volatile-before-last-user>
         <Check
             name={text.volatileBeforeLastUser}
             bind:check={
@@ -1147,6 +1178,9 @@
             }
         />
     </div>
+    <span class="mb-4 text-xs text-textcolor2" data-structured-memory-volatile-before-last-user-help
+        >{text.volatileBeforeLastUserHelp}</span
+    >
     <span class="text-textcolor">{text.highlightMode}</span>
     <SelectInput
         className="mb-2"

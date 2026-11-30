@@ -90,11 +90,14 @@ afterEach(async () => {
 
 it("warns before enabling, seeds only blank prompts, and keeps edited text when disabled", async () => {
     const props = open({ analysisPrompt: " ", patchPrompt: "Keep my patch" });
+    const guide = () => target.querySelector<HTMLDetailsElement>("[data-structured-memory-prompt-guide]")!;
+    expect(guide().open).toBe(false);
     checkbox().click();
     await settle();
     expect(alertConfirm).toHaveBeenCalledWith(text.fineTuningConfirm);
     expect(props.structured.fineTuning).toBe(false);
     expect(checkbox().checked).toBe(false);
+    expect(guide().open).toBe(false);
     expect(authFetch).not.toHaveBeenCalled();
     expect(target.querySelectorAll("textarea")).toHaveLength(0);
     vi.mocked(alertConfirm).mockResolvedValue(true);
@@ -105,6 +108,7 @@ it("warns before enabling, seeds only blank prompts, and keeps edited text when 
         analysisPrompt: defaults.analysis.frame,
         patchPrompt: "Keep my patch",
     });
+    expect(guide().open).toBe(true);
     const areas = [...target.querySelectorAll("textarea")];
     expect(areas.map((area) => area.value)).toEqual([defaults.analysis.frame, "Keep my patch"]);
     areas[0].value = "Edited analysis";
@@ -117,6 +121,7 @@ it("warns before enabling, seeds only blank prompts, and keeps edited text when 
         analysisPrompt: "Edited analysis",
         patchPrompt: "Keep my patch",
     });
+    expect(guide().open).toBe(false);
     expect(target.querySelectorAll("textarea")).toHaveLength(0);
     // The other blank field is seeded too, while non-blank analysis survives re-enabling.
     props.setStructured((next) => {

@@ -175,11 +175,18 @@
             {defaultsFailure}
         </span>
     {/if}
-    <ul class="list-disc pl-5 text-xs text-textcolor2" data-structured-memory-prompt-guide>
-        {#each text.promptGuide as line}
-            <li>{line}</li>
-        {/each}
-    </ul>
+    <details
+        class="rounded-md border border-darkborderc p-2 text-xs text-textcolor2"
+        open={structured.fineTuning}
+        data-structured-memory-prompt-guide
+    >
+        <summary class="cursor-pointer font-medium text-textcolor">{text.promptGuideTitle}</summary>
+        <ul class="mt-2 list-disc space-y-1 pl-5">
+            {#each text.promptGuide as line}
+                <li>{line}</li>
+            {/each}
+        </ul>
+    </details>
     {#if structured.fineTuning}
         <span class="text-textcolor">{text.analysisPrompt}</span>
         <div>
