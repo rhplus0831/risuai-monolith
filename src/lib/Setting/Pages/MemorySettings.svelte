@@ -731,7 +731,7 @@
 <h2 class="mb-2 text-2xl font-bold mt-2">{language.memorySettings}</h2>
 
 <span class="text-textcolor mt-4">{language.chatMemory.legacyAlgorithm}</span>
-<span class="mb-2 text-sm text-textcolor2">{language.chatMemory.legacyAlgorithmHelp}</span>
+<span class="mb-2 text-xs text-textcolor2">{language.chatMemory.legacyAlgorithmHelp}</span>
 
 <SelectInput
     className="mb-4"
@@ -849,7 +849,7 @@
     <SettingRenderer items={memorySupaMemoryItems} />
 {/if}
 <h3 class="mb-2 mt-6 text-xl font-bold">{language.chatMemory.sharedPreset}</h3>
-<span class="mb-4 text-sm text-textcolor2">{language.chatMemory.sharedPresetHelp}</span>
+<span class="mb-4 text-xs text-textcolor2">{language.chatMemory.sharedPresetHelp}</span>
 {@render presetPicker()}
 {#if currentHypaV3?.settings}
     <h4 class="mb-2 text-lg font-semibold">{language.chatMemory.sharedBudget}</h4>
@@ -1249,7 +1249,7 @@
 
 <div class="mb-8"></div>
 <h3 class="mb-2 mt-6 text-xl font-bold">{language.chatMemory.hypaV3}</h3>
-<span class="max-w-full mb-6 text-sm text-wrap wrap-break-word text-textcolor2"
+<span class="max-w-full mb-6 text-xs text-wrap wrap-break-word text-textcolor2"
     >{language.hypaV3Settings.descriptionLabel}</span
 >
 

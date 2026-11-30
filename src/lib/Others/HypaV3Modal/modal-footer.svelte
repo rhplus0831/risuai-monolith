@@ -86,7 +86,7 @@
 </div>
 
 <div class="mt-2 sm:mt-4">
-    <div class="mb-2 text-sm sm:mb-4 text-zinc-400">
+    <div class="mb-2 text-xs sm:mb-4 text-zinc-400">
         {language.hypaV3Modal.summarizationConditionLabel}
     </div>
 

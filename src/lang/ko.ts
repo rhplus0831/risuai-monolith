@@ -794,7 +794,7 @@ export const languageKorean = {
     settingsSectionChatNavigation: "채팅 및 탐색",
     settingsSectionContextMeter: "컨텍스트 사용량 미터",
     settingsSectionContextMeterDesc:
-        "입력창 상단에 표시되며, 모델이 기억하는 이전 대화 범위와 최근 컨텍스트 사용 내역을 보여 줍니다.",
+        "입력창 위에 모델에 전달되는 이전 대화 범위와 최근 컨텍스트 사용 내역을 표시합니다. 그룹 채팅에서는 숨겨집니다.",
     settingsSectionScrolling: "스크롤",
     settingsSectionReachability: "한손 조작 및 배치",
     accessibilityDisplaySizesLink:
@@ -1215,7 +1215,7 @@ export const languageKorean = {
     Speech: "음성",
     SuperMemory: "SupaMemory",
     useExperimental: "실험적 요소 보이기",
-    showMemoryLimit: "기억 한계선 표시",
+    showMemoryLimit: "컨텍스트 한계선 표시",
     showFirstMessagePages: "첫 메시지 페이지 표시",
     roundIcons: "둥근 아이콘",
     streaming: "스트리밍",
@@ -1951,7 +1951,7 @@ export const languageKorean = {
     innerFormat: "내부 포맷",
     HypaMemory: "HypaMemory",
     memoryTrimWarning:
-        "메모리가 설정되어 있지만 이 채팅에서는 꺼져 있습니다. 프롬프트가 최대 컨텍스트 크기를 초과하여 가장 오래된 메시지부터 모델에 전달되지 않습니다.",
+        "메모리가 설정되어 있지만 이 채팅에서는 꺼져 있습니다. 컨텍스트 한도를 초과해 가장 오래된 메시지부터 제외됩니다.",
     chatMemory: {
         connection: "메모리 연결",
         defaultConnection: "기본값 (모델 프리셋의 메모리 슬롯)",
@@ -1967,10 +1967,10 @@ export const languageKorean = {
         hypaV3: "HypaV3",
         legacyAlgorithm: "레거시 채팅의 알고리즘",
         legacyAlgorithmHelp:
-            "레거시로 설정된 채팅은 이 알고리즘을 사용합니다. 각 채팅의 메모리 설정에서 HypaV3 또는 구조화 메모리를 선택할 수 있습니다.",
+            "레거시로 설정된 채팅에 적용됩니다. 각 채팅의 메모리 설정에서 HypaV3나 구조화 메모리를 선택할 수 있습니다.",
         sharedPreset: "HypaV3 및 구조화 메모리 프리셋",
         sharedPresetHelp:
-            "두 모드 모두 메모리 프리셋을 사용합니다. 각 채팅은 별도의 프리셋을 선택하거나 기본 프리셋을 따를 수 있습니다.",
+            "HypaV3와 구조화 메모리가 함께 사용합니다. 각 채팅은 기본 프리셋을 따르거나 별도 프리셋을 고를 수 있습니다.",
         sharedBudget: "공유 메모리 예산",
     },
     memoryTrimEnable: "이 채팅의 메모리 켜고 전송",
@@ -2053,7 +2053,7 @@ export const languageKorean = {
     openRouterSortDesc: "내림차순",
     geminiApiKey: "Gemini API 키",
     removePunctuationHypa: "메모리 실행 전 문장부호 제거",
-    memoryLimitThickness: "기억 한계선 두께",
+    memoryLimitThickness: "컨텍스트 한계선 두께",
     inputCardPassword: "카드 비밀번호 입력",
     ccv2Desc: "Character Card V2는 다양한 챗봇 프로그램에서 널리 사용되는 호환 포맷입니다.",
     ccv3Desc: "Character Card V3는 발전된 최신 기능을 지원하는 차세대 캐릭터 카드 포맷입니다.",
@@ -2714,7 +2714,7 @@ export const languageKorean = {
     deleteCount: "삭제 개수",
     hypaV3Settings: {
         descriptionLabel: "HypaV3는 대화 요약과 벡터 검색을 함께 사용하는 메모리 시스템입니다.",
-        supaMemoryPromptPlaceHolder: "기본 프롬프트를 사용하려면 비워 두세요",
+        supaMemoryPromptPlaceHolder: "비워 두면 기본 프롬프트 사용",
         maxMemoryTokensRatioLabel: "최대 메모리 토큰 비율 (추정치)",
         maxMemoryTokensRatioError: "최대 메모리 토큰 비율을 계산할 수 없습니다",
         memoryTokensRatioLabel: "메모리 토큰 비율",
@@ -2733,11 +2733,11 @@ export const languageKorean = {
         queryChatCountLabel: "유사도 검색 쿼리 메시지 수",
         gapConfirmTokensLabel: "미요약 대화 확인 기준 (토큰)",
         pluginMemoryModelWarning:
-            "이 메모리 모델의 요약 작업은 연결된 브라우저 탭에서 실행됩니다. 탭을 열어 둔 채로 유지해 주세요. 메시지 전송 시 요약이 끝날 때까지 대기합니다.",
+            "이 메모리 모델은 연결된 브라우저 탭에서 실행됩니다. 탭을 열어 둔 상태로 유지해 주세요. 전송 시 요약이 끝날 때까지 기다립니다.",
         localSummarizationWarning:
-            "서버에서 이 요약 모델을 실행할 수 없습니다. 백그라운드 요약이 생성되지 않으며, 새 요약이 필요한 전송은 실패합니다(이미 저장된 요약만 사용하는 전송은 정상 작동합니다).",
+            "로컬 요약 모델은 백그라운드에서 실행할 수 없어 새 요약이 필요한 전송은 실패합니다. 이미 저장된 요약만 사용하는 전송은 정상 작동합니다.",
         requestTriggerNote:
-            "캐릭터나 모듈에 요청(request) 트리거가 있으면 요약 요청에도 트리거가 적용되도록 메시지 전송 중에 요약을 생성합니다.",
+            "캐릭터나 모듈에 요청 트리거가 있으면 요약에도 적용되도록 메시지 전송 중에 요약을 생성합니다.",
         summaryChunkSeparatorLabel: "청크 구분자 정규식",
         recentMemoryRatioLabel: "최근 메모리 할당 비율",
         similarMemoryRatioLabel: "유사 메모리 할당 비율",
@@ -2750,7 +2750,7 @@ export const languageKorean = {
     hypaV3Modal: {
         readyBadge: "준비됨",
         readyBadgeHelp:
-            "지난 전송에서는 아직 사용되지 않은 사전 준비 요약본입니다. 대상 메시지는 아직 원문 그대로 전송되고 있으며, 대화가 쌓여 컨텍스트가 가득 차면 이 요약본이 원문 메시지를 대체합니다.",
+            "미리 준비된 요약본입니다. 지금은 대상 메시지가 원문 그대로 전송되며, 컨텍스트가 가득 차면 원문을 대체합니다.",
         titleLabel: "HypaV3",
         resetConfirmMessage: "HypaV3 데이터를 모두 초기화할까요?\n\n이 작업은 되돌릴 수 없습니다.",
         resetConfirmSecondMessage: "정말로 HypaV3 데이터를 모두 초기화할까요?\n\n이 작업은 복구할 수 없습니다.",
@@ -2785,7 +2785,7 @@ export const languageKorean = {
         reSummarizing: "재요약 중...",
         reSummarizeResult: "재요약 결과",
         bulkResummaryTargetsGone:
-            "재요약 도중 선택한 요약본이 변경되었거나 다른 채팅으로 전환되어 병합하지 않았습니다. 결과 창을 닫고 다시 선택해 주세요.",
+            "재요약 도중 선택한 요약본이 바뀌었거나 다른 채팅으로 전환되어 병합하지 않았습니다. 창을 닫고 다시 선택해 주세요.",
         retry: "재시도",
         translate: "번역",
         tag: "태그",
@@ -2802,18 +2802,18 @@ export const languageKorean = {
     },
     hypaV3Progress: {
         gapQuestion: (tokens: number, calls: number) =>
-            `아직 요약되지 않은 이전 대화가 약 ${tokens} 토큰 분량 남아 있어 이번 응답에 반영되지 않습니다. 지금 바로 요약하면 응답 생성 전에 약 ${calls}회의 요약 요청이 실행되며, 그대로 보내면 응답을 먼저 생성하고 백그라운드에서 요약합니다.`,
+            `아직 요약되지 않은 이전 대화 약 ${tokens}토큰이 이번 응답에서 제외됩니다.\n\n응답 전에 지금 요약할까요(약 ${calls}회 요청)? 그대로 보내면 백그라운드에서 요약합니다.`,
         gapLastError: (error: string) => `지난 백그라운드 요약에 실패했습니다: ${error}`,
         gapGenerate: "지금 요약 생성하기",
         gapContinue: "그대로 전송하기",
         phaseBlocking: "메모리 요약 중",
         phaseInitial: "이전 대화 요약 중",
-        phaseSelection: "관련 기억 선별 중",
-        reasonPluginModel: "메모리 모델이 현재 탭에서 실행되므로 요약이 끝날 때까지 응답을 대기합니다.",
+        phaseSelection: "관련 메모리 선별 중",
+        reasonPluginModel: "메모리 모델이 브라우저에서 실행되므로 요약이 끝날 때까지 기다립니다.",
         reasonRequestTrigger: "요청 트리거가 요약에도 적용되므로 요약이 끝날 때까지 응답을 대기합니다.",
         reasonGap: "이번 응답 전에 이전 대화를 먼저 요약하도록 선택했습니다.",
-        stopButton: "까지만 요약하고 계속 진행",
-        stopping: "현재 요약까지만 마치고 중단하는 중",
+        stopButton: "여기까지만 요약하고 계속",
+        stopping: "현재 요약까지만 마치고 중단하는 중…",
         stopFailed: (error: string) => `요약을 중단하지 못했습니다: ${error}`,
         expand: "메모리 진행 상태 보기",
         collapse: "메모리 진행 상태 접기",
@@ -3742,7 +3742,7 @@ export const languageKorean = {
             evidenceTarget: "원문 발췌 (토큰)",
             threadsTarget: "진행 중인 스레드 (토큰)",
             instructions: "추가 기록 지침",
-            instructionsPlaceholder: "기본 기록 프롬프트 끝에 덧붙일 지침을 입력하세요",
+            instructionsPlaceholder: "기본 기록 프롬프트 끝에 덧붙일 지침 입력",
             instructionsHelp: "기본 기록 프롬프트에 덧붙여집니다. 프롬프트 직접 편집을 켜면 섹션 압축에만 적용됩니다.",
             keyLineGuidance: "중요한 대사만 골라 기록",
             keyLineGuidanceHelp:

@@ -290,7 +290,7 @@ export const displaySettingsItems: SettingItem[] = [
         labelKey: "showMemoryLimit",
         helpKey: "showMemoryLimit",
         bindKey: "showMemoryLimit",
-        keywords: ["memory", "limit"],
+        keywords: ["memory", "context", "limit", "컨텍스트 한계선", "기억 한계선", "한계선"],
     },
     {
         id: "display.memoryLimitThickness",
@@ -299,7 +299,7 @@ export const displaySettingsItems: SettingItem[] = [
         bindKey: "memoryLimitThickness",
         condition: (ctx) => ctx.settings.ui.showMemoryLimit,
         options: { min: 1, max: 500, step: 1 },
-        keywords: ["memory", "limit", "thickness"],
+        keywords: ["memory", "context", "limit", "thickness", "컨텍스트 한계선", "기억 한계선", "한계선", "두께"],
     },
     {
         id: "display.showFirstMessagePages",

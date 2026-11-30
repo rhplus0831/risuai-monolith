@@ -869,7 +869,7 @@ export const languageEnglish = {
     settingsSectionChatNavigation: "Chat & navigation",
     settingsSectionContextMeter: "Context usage meter",
     settingsSectionContextMeterDesc:
-        "A line above the chat input that shows how far back the model remembers and where the context went on the last reply. Not shown in group chats.",
+        "Shows above the chat input how far back messages stay in context and how the last prompt's tokens were used. Hidden in group chats.",
     settingsSectionScrolling: "Scrolling",
     settingsSectionReachability: "Reachability",
     accessibilityDisplaySizesLink: "Text, icon and input sizes are in Display & Audio › Layout & sizing.",
@@ -1271,7 +1271,7 @@ export const languageEnglish = {
     Speech: "Speech",
     SuperMemory: "SupaMemory",
     useExperimental: "Enable Experimental Features",
-    showMemoryLimit: "Show Memory Limit",
+    showMemoryLimit: "Show Context Limit Line",
     showFirstMessagePages: "Show First Message Pages",
     roundIcons: "Round Icons",
     streaming: "Streaming",
@@ -1524,7 +1524,7 @@ export const languageEnglish = {
     innerFormat: "Inner Format",
     HypaMemory: "HypaMemory",
     memoryTrimWarning:
-        "Long-term memory is set up, but it is off for this chat. The prompt is over the context size, so the oldest messages will be left out of what the model sees.",
+        "Memory is configured, but turned off for this chat. The prompt exceeds the context limit, so the oldest messages will be omitted.",
     chatMemory: {
         connection: "Memory connection",
         defaultConnection: "Default (model preset's memory slot)",
@@ -1541,9 +1541,10 @@ export const languageEnglish = {
         hypaV3: "HypaV3",
         legacyAlgorithm: "Algorithm for Legacy chats",
         legacyAlgorithmHelp:
-            "Chats set to Legacy use this algorithm. Each chat can choose HypaV3 or Structured Memory in its memory settings.",
+            "Used by chats set to Legacy. Each chat can pick HypaV3 or Structured Memory in its memory settings.",
         sharedPreset: "HypaV3 and Structured Memory preset",
-        sharedPresetHelp: "Both modes use a memory preset. Each chat can choose its own or follow the default.",
+        sharedPresetHelp:
+            "Shared by HypaV3 and Structured Memory. Each chat can use the default preset or pick its own.",
         sharedBudget: "Shared memory budget",
     },
     memoryTrimEnable: "Turn memory on for this chat and send",
@@ -1628,7 +1629,7 @@ export const languageEnglish = {
     openRouterSortDesc: "Desc",
     geminiApiKey: "Gemini API Key",
     removePunctuationHypa: "Memory Punctuation Removal",
-    memoryLimitThickness: "Memory Limit Thickness",
+    memoryLimitThickness: "Context Limit Line Thickness",
     inputCardPassword: "Input Card Password",
     ccv2Desc: "Character Card V2 is a format widely used in chatbot programs.",
     ccv3Desc: "Character Card V3 is a next generation format that is used in chatbot programs.",
@@ -2802,8 +2803,8 @@ export const languageEnglish = {
     delimiter: "Delimiter",
     deleteCount: "Delete Count",
     hypaV3Settings: {
-        descriptionLabel: "HypaMemory V3 is a long-term memory system that uses both summarization and vector search.",
-        supaMemoryPromptPlaceHolder: "Leave it blank to use default",
+        descriptionLabel: "HypaV3 combines chat summarization with vector search for long-term memory.",
+        supaMemoryPromptPlaceHolder: "Leave blank to use default",
         maxMemoryTokensRatioLabel: "Max Memory Tokens Ratio (Estimated)",
         maxMemoryTokensRatioError: "Unable to calculate Max Memory Tokens Ratio",
         memoryTokensRatioLabel: "Memory Tokens Ratio",
@@ -2822,11 +2823,11 @@ export const languageEnglish = {
         queryChatCountLabel: "Query Chat Count",
         gapConfirmTokensLabel: "Ask Before Summarizing Over (Tokens)",
         pluginMemoryModelWarning:
-            "Summaries for this memory model run in a connected tab: keep it open; a send waits for them.",
+            "Plugin memory models run in a connected browser tab—keep it open; sends wait for summaries to finish.",
         localSummarizationWarning:
-            "The server cannot run this summarization model: summaries are not made in the background, and a send that must summarize fails. A send that uses stored summaries works.",
+            "Local summarization models cannot run in the background, so sends that need new summaries fail. Sends using stored summaries still work.",
         requestTriggerNote:
-            "A character or module request trigger keeps summaries inside the send so the trigger applies to them.",
+            "If a character or module has a request trigger, summaries run during the send so the trigger applies.",
         summaryChunkSeparatorLabel: "Chunk Separator Regex",
         recentMemoryRatioLabel: "Recent Memory Ratio",
         similarMemoryRatioLabel: "Similar Memory Ratio",
@@ -2839,10 +2840,10 @@ export const languageEnglish = {
     hypaV3Modal: {
         readyBadge: "Ready",
         readyBadgeHelp:
-            "Left out of the last prompt: a ready summary waits while the messages it covers are still sent in full, and takes their place once the prompt fills the context.",
+            "Prepared ahead of time: its messages are still sent in full, and this summary replaces them once the prompt fills the context.",
         titleLabel: "HypaV3",
-        resetConfirmMessage: "This action cannot be undone. Do you want to reset HypaV3 data?",
-        resetConfirmSecondMessage: "This action is irreversible. Do you really, really want to reset HypaV3 data?",
+        resetConfirmMessage: "Reset all HypaV3 data?\n\nThis cannot be undone.",
+        resetConfirmSecondMessage: "Confirm resetting all HypaV3 data?\n\nThis cannot be undone.",
         convertLabel: "No summaries yet, but you may convert HypaV2 data to V3.",
         convertButton: "Convert to V3",
         convertSuccessMessage: "Successfully converted HypaV2 data to V3",
@@ -2852,7 +2853,7 @@ export const languageEnglish = {
         summaryNumberLabel: "Summary #{0}",
         deleteThisConfirmMessage: "Delete this summary?",
         deleteAfterConfirmMessage: "Delete all summaries after this one?",
-        deleteAfterConfirmSecondMessage: "This action cannot be undone. Are you really sure?",
+        deleteAfterConfirmSecondMessage: "Confirm deleting these summaries?\n\nThis cannot be undone.",
         translationLabel: "Translation",
         rerolledSummaryLabel: "Rerolled Summary",
         rerolledTranslationLabel: "Rerolled Summary Translation",
@@ -2875,7 +2876,7 @@ export const languageEnglish = {
         reSummarizing: "Re-summarizing...",
         reSummarizeResult: "Re-summarization result",
         bulkResummaryTargetsGone:
-            "The selected summaries changed while re-summarizing (or another chat is open). Nothing was merged; close the result and select them again.",
+            "Selected summaries changed (or another chat opened) while re-summarizing. Nothing was merged—close this window and select them again.",
         retry: "Retry",
         translate: "Translate",
         tag: "Tag",
@@ -2892,18 +2893,18 @@ export const languageEnglish = {
     },
     hypaV3Progress: {
         gapQuestion: (tokens: number, calls: number) =>
-            `About ${tokens} tokens of older messages have no summary yet, so this reply would not see them. Summarizing them now takes about ${calls} summary requests before the reply; otherwise the reply is sent now and the summaries are made in the background.`,
+            `About ${tokens} tokens of older messages have no summary yet and will be omitted from this reply.\n\nSummarize now (~${calls} requests before replying), or continue now and summarize in the background?`,
         gapLastError: (error: string) => `The last background summarization failed: ${error}`,
         gapGenerate: "Generate the summaries now",
         gapContinue: "Continue now",
         phaseBlocking: "Summarizing memory",
         phaseInitial: "Summarizing older messages",
         phaseSelection: "Selecting memories",
-        reasonPluginModel: "The memory model runs in this tab, so the reply waits for its summaries.",
+        reasonPluginModel: "Waiting for summaries because this memory model runs in the browser.",
         reasonRequestTrigger: "A request trigger applies to the summaries, so the reply waits for them.",
         reasonGap: "You chose to summarize the older messages before this reply.",
         stopButton: "Stop here and continue",
-        stopping: "Stopping after the current summary",
+        stopping: "Stopping after current summary…",
         stopFailed: (error: string) => `The summarization could not be stopped: ${error}`,
         expand: "Show memory progress",
         collapse: "Hide memory progress",
