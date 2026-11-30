@@ -1,7 +1,7 @@
 # Test File Budgets Plan
 
 Status: drafted 2026-11-30; Decisions D1–D7 were accepted by the owner on 2026-11-30 (Q1–Q3 below, all recommended).
-Landed: 0 (4471f37e4), 1 (742a14dcc), 3 (e9ae0b610), 2 (b1dea5147), 4 (c398b2212), 6 (038d1075a), 5 (407693eff), 7 (000aba872).
+Landed: 0 (4471f37e4), 1 (742a14dcc), 3 (e9ae0b610), 2 (b1dea5147), 4 (c398b2212), 6 (038d1075a), 5 (407693eff), 7 (000aba872), 8 (c19292e9f).
 Measurements and code anchors were taken at `b9ac5ebc7` on `dev`; re-verify anchors before
 editing (`STRUCTURE.md` protocol step 5). Audited 2026-11-30
 ([report](../reports/audits/plan-runner/test-file-budgets-2026-11-30.md)); D2a was added by that audit.
