@@ -1,0 +1,855 @@
+// @vitest-environment node
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { describe, expect, it, vi } from "vitest";
+import type { ChatOp } from "../../../shared/chats.ts";
+import { mergeHypaV2Write } from "../../../shared/memory.ts";
+import { MAX_OOC_EXCHANGES, oocPrune, type OocExchange } from "../../../shared/ooc.ts";
+import { createChangeFeed, type ChangeFeedEvent } from "../data/changeFeed.ts";
+import { createCheckpointService } from "../data/checkpointService.ts";
+import {
+    createResourceStore,
+    ResourceBatchConflictError,
+    type ResourceStore,
+    ResourceValidationError,
+} from "../data/resourceStore.ts";
+import { createGenerationLock } from "../jobs/generationLock.ts";
+import { deleteChatThroughTrash } from "./chatDeletion.ts";
+import { installSnapshot } from "./stagedRestore.ts";
+import {
+    registerChatStoreHooks,
+    bumped,
+    chat,
+    createCharacter,
+    fileStore,
+    group,
+    kinds,
+    m,
+    memoryStore,
+    messageIds,
+    rejects,
+    seed,
+    snapshotState,
+    stores,
+    tempDir,
+    text,
+} from "./chatStoreHarness.ts";
+
+// Per-chat toggles, job memory writes, and chat metadata and script state merges.
+
+registerChatStoreHooks();
+
+describe("per-chat toggle metadata", () => {
+    it("accepts GLGlobalVariables meta.merge on an older revision and keeps both writers' entries", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        const first = store.applyChanges({
+            chats: [group("k", base, [{ op: "meta", merge: { GLGlobalVariables: { toggle_flag: "0" } } }])],
+        });
+        const second = store.applyChanges({
+            chats: [group("k", base, [{ op: "meta", merge: { GLGlobalVariables: { toggle_title: "second tab" } } }])],
+        });
+        expect(second.chats[0].revision).not.toBe(first.chats[0].revision);
+        expect(chat(store, "k")!.data.GLGlobalVariables).toEqual({ toggle_flag: "0", toggle_title: "second tab" });
+        store.applyChanges({
+            chats: [group("k", base, [{ op: "meta", merge: { GLGlobalVariables: { toggle_flag: "1" } } }])],
+        });
+        expect(chat(store, "k")!.data.GLGlobalVariables).toEqual({ toggle_flag: "1", toggle_title: "second tab" });
+    });
+
+    it("a whole-map set still replaces GLGlobalVariables instead of merging its entries", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        store.applyChanges({
+            chats: [
+                group("k", base, [{ op: "meta", set: { GLGlobalVariables: { toggle_old: "old", toggle_flag: "1" } } }]),
+            ],
+        });
+        store.applyChanges({
+            chats: [group("k", base, [{ op: "meta", set: { GLGlobalVariables: { toggle_flag: "0" } } }])],
+        });
+        expect(chat(store, "k")!.data.GLGlobalVariables).toEqual({ toggle_flag: "0" });
+    });
+});
+
+describe("job memory writes", () => {
+    function openMemoryStore(file = ":memory:") {
+        const guard = createGenerationLock();
+        guard.addToken("memory-job");
+        return createResourceStore({ file, kinds, guard });
+    }
+
+    const hypaMemory = (...chunks: string[]) => ({
+        lastMainChunkID: chunks.length,
+        chunks: chunks.map((text, index) => ({ mainChunkID: index + 1, text })),
+        mainChunks: chunks.map((text, index) => {
+            const messageId = index === 0 ? "a" : "b";
+            return { id: index + 1, text, chatMemos: [messageId], lastChatMemo: messageId };
+        }),
+    });
+
+    it("identifies refused operations and memory fields in a mixed group and replays the same receipt", () => {
+        const store = openMemoryStore();
+        stores.push(store);
+        const question = (id: string): OocExchange => ({
+            id,
+            segment: "s",
+            anchorMessageId: "a",
+            question: "Why?",
+            time: 1,
+        });
+        const answer = (id: string, text: string) => ({ ...question(id), answer: text });
+        const complete = (id: string): ChatOp => ({
+            op: "meta",
+            ifOocUnanswered: id,
+            merge: { oocLog: { [id]: answer(id, `Recovered ${id}`) } },
+        });
+        const base = store.applyChanges({
+            chats: [
+                group("k", seed(store).chat, [
+                    {
+                        op: "meta",
+                        merge: { oocLog: { q: answer("q", "First Q"), r: question("r"), s: answer("s", "First S") } },
+                    },
+                ]),
+            ],
+        }).chats[0].revision;
+        store.applyChanges(
+            { chats: [group("k", base, [{ op: "meta", set: { supaMemoryData: "Job summary" } }])] },
+            { jobToken: "memory-job" },
+        );
+        const independentMemory = hypaMemory("Recovered chunk");
+        const mixed = {
+            ...group("k", base, [
+                complete("q"),
+                {
+                    op: "meta",
+                    set: { supaMemoryData: "Older summary", hypaV2Data: independentMemory, note: "Recovered note" },
+                },
+                complete("r"),
+                complete("s"),
+            ]),
+            groupId: "mixed-recovery-edit",
+        };
+        const receipt = store.applyChanges({ chats: [mixed] }).chats[0];
+
+        expect(receipt).toMatchObject({
+            refusedMeta: [{ index: 0 }, { index: 1, memoryFields: ["supaMemoryData"] }, { index: 3 }],
+            memoryRefused: true,
+            oocAnswerRefusals: ["answered"],
+        });
+        expect(chat(store, "k")!.data).toMatchObject({
+            supaMemoryData: "Job summary",
+            hypaV2Data: independentMemory,
+            note: "Recovered note",
+            oocLog: { q: answer("q", "First Q"), r: answer("r", "Recovered r"), s: answer("s", "First S") },
+        });
+        store.applyChanges({ chats: [group("k", receipt.revision, [{ op: "meta", set: { note: "Newer note" } }])] });
+        expect(store.applyChanges({ chats: [{ ...mixed, retry: true }] }).chats[0]).toEqual(receipt);
+        expect(chat(store, "k")!.data.note).toBe("Newer note");
+    });
+
+    it("refuses only stale fields written by a job and remembers the refusal on replay", () => {
+        const store = openMemoryStore();
+        stores.push(store);
+        const base = seed(store).chat;
+        const generated = hypaMemory("Job chunk");
+        const job = store.applyChanges(
+            { chats: [group("k", base, [{ op: "meta", set: { hypaV2Data: generated } }])] },
+            { jobToken: "memory-job" },
+        ).chats[0];
+        const stale = {
+            ...group("k", base, [
+                {
+                    op: "meta",
+                    set: {
+                        hypaV2Data: hypaMemory("Stale chunk"),
+                        supaMemoryData: "Independent summary",
+                        note: "Same op",
+                    },
+                },
+                { op: "meta", set: { name: "Next op" } },
+            ]),
+            groupId: "mixed-memory-edit",
+        };
+        const receipt = store.applyChanges({ chats: [stale] }).chats[0];
+        expect(receipt).toMatchObject({ stale: true, memoryRefused: true, revision: bumped(job.revision!, 2) });
+        expect(chat(store, "k")!.data).toMatchObject({
+            hypaV2Data: generated,
+            supaMemoryData: "Independent summary",
+            note: "Same op",
+            name: "Next op",
+        });
+        expect(store.applyChanges({ chats: [{ ...stale, retry: true }] }).chats[0]).toEqual(receipt);
+
+        // The HypaV2 base is current for this field even though the chat has newer sibling edits.
+        const fresh = hypaMemory("Fresh chunk edit");
+        expect(
+            store.applyChanges({ chats: [group("k", job.revision, [{ op: "meta", set: { hypaV2Data: fresh } }])] })
+                .chats[0].memoryRefused,
+        ).toBeUndefined();
+        const summary = store.applyChanges(
+            { chats: [group("k", base, [{ op: "meta", set: { supaMemoryData: "Job summary" } }])] },
+            { jobToken: "memory-job" },
+        ).chats[0];
+        const refused = store.applyChanges({ chats: [group("k", base, [{ op: "meta", unset: ["supaMemoryData"] }])] })
+            .chats[0];
+        expect(refused).toMatchObject({ memoryRefused: true, revision: summary.revision });
+        expect(chat(store, "k")!.data).toMatchObject({ hypaV2Data: fresh, supaMemoryData: "Job summary" });
+    });
+
+    it("preserves a retained HypaV2 chunk edit when the job writes memory second", () => {
+        const store = openMemoryStore();
+        stores.push(store);
+        const original = hypaMemory("Original chunk");
+        const base = store.applyChanges({
+            chats: [group("k", seed(store).chat, [{ op: "meta", set: { hypaV2Data: original } }])],
+        }).chats[0].revision;
+        const corrected = hypaMemory("Corrected chunk");
+        store.applyChanges({
+            chats: [
+                group("k", base, [{ op: "meta", set: { hypaV2Data: corrected, supaMemoryData: "Manual summary" } }]),
+            ],
+        });
+
+        const merged = mergeHypaV2Write(
+            original,
+            hypaMemory("Original chunk", "New chunk"),
+            chat(store, "k")!.data.hypaV2Data,
+        );
+        expect(merged).not.toBeNull();
+        expect(
+            store.applyChanges(
+                {
+                    chats: [
+                        group("k", base, [
+                            { op: "meta", set: { hypaV2Data: merged!, supaMemoryData: "Computed summary" } },
+                        ]),
+                    ],
+                },
+                { jobToken: "memory-job" },
+            ).chats[0].memoryRefused,
+        ).toBeUndefined();
+        expect(chat(store, "k")!.data).toMatchObject({
+            hypaV2Data: hypaMemory("Corrected chunk", "New chunk"),
+            supaMemoryData: "Computed summary",
+        });
+    });
+
+    it("opens a pre-stamp database and preserves refusal boundaries across restart, rollback, and restore", async () => {
+        const dir = tempDir();
+        const file = path.join(dir, "memory.sqlite");
+        const old = openMemoryStore(file);
+        const base = seed(old).chat;
+        old.close();
+        const legacy = new DatabaseSync(file);
+        legacy.exec("DROP TABLE IF EXISTS chatMemoryWrites");
+        legacy.close();
+
+        const set = (supaMemoryData: string): ChatOp => ({ op: "meta", set: { supaMemoryData } });
+        const manual = openMemoryStore(file);
+        let beforeJob: string;
+        try {
+            manual.applyChanges({ chats: [group("k", base, [{ op: "meta", set: { note: "Newer note" } }])] });
+            beforeJob = manual.applyChanges({ chats: [group("k", base, [set("Legacy edit")])] }).chats[0].revision!;
+            expect(chat(manual, "k")!.data.supaMemoryData).toBe("Legacy edit");
+            manual.applyChanges({ chats: [group("k", beforeJob, [set("Job summary")])] }, { jobToken: "memory-job" });
+        } finally {
+            manual.close();
+        }
+        const store = openMemoryStore(file);
+        stores.push(store);
+        const current = () => chat(store, "k")!.revision;
+        expect(
+            store.applyChanges({ chats: [group("k", beforeJob, [set("Stale after restart")])] }).chats[0],
+        ).toMatchObject({ memoryRefused: true, revision: current() });
+
+        const jobRevision = current();
+        expect(() =>
+            store.applyChanges(
+                {
+                    chats: [
+                        group("k", jobRevision, [set("Rolled back")]),
+                        group("absent", jobRevision, [set("Absent")]),
+                    ],
+                },
+                { jobToken: "memory-job" },
+            ),
+        ).toThrow(ResourceBatchConflictError);
+        store.applyChanges({ chats: [group("k", jobRevision, [{ op: "meta", set: { note: "Later note" } }])] });
+        store.applyChanges({ chats: [group("k", jobRevision, [set("Fresh after rollback")])] });
+        expect(chat(store, "k")!.data.supaMemoryData).toBe("Fresh after rollback");
+
+        const checkpoint = store.checkpoints.save("c", "k", "Before next job", "manual")!;
+        const beforeRestore = current();
+        store.applyChanges(
+            { chats: [group("k", beforeRestore, [set("New job summary")])] },
+            { jobToken: "memory-job" },
+        );
+        const checkpoints = createCheckpointService({ store, busy: () => false, memoryTasks: null });
+        expect(
+            checkpoints.load({
+                epoch: store.epoch(),
+                body: { characterId: "c", chatId: "k", id: checkpoint.id, chatBaseRevision: current() },
+            }).status,
+        ).toBe(200);
+        expect(chat(store, "k")!.data.supaMemoryData).toBe("Fresh after rollback");
+        expect(() =>
+            store.applyChanges({ chats: [group("k", beforeRestore, [set("Before checkpoint restore")])] }),
+        ).toThrow(ResourceBatchConflictError);
+
+        const snapshot = path.join(dir, "snapshot.sqlite");
+        await store.backupTo(snapshot);
+        await installSnapshot(store, snapshot, kinds);
+        const restored = current();
+        expect(chat(store, "k")!.data.supaMemoryData).toBe("Fresh after rollback");
+        store.applyChanges({ chats: [group("k", restored, [{ op: "meta", set: { note: "After restore" } }])] });
+        store.applyChanges({ chats: [group("k", restored, [set("Fresh after restore")])] });
+        expect(chat(store, "k")!.data.supaMemoryData).toBe("Fresh after restore");
+
+        store.applyChanges(
+            { chats: [group("k", current(), [set("Job summary before deletion")])] },
+            { jobToken: "memory-job" },
+        );
+        store.applyChanges({ chats: [group("j", null, [{ op: "create", chat: {} as never }])] });
+        deleteChatThroughTrash(store, "c", "k");
+        const recreated = store.applyChanges({
+            chats: [group("k", null, [{ op: "create", chat: { id: "k", message: [] } as never }])],
+        }).chats[0].revision!;
+        expect(() => store.applyChanges({ chats: [group("k", restored, [set("Previous incarnation")])] })).toThrow(
+            ResourceBatchConflictError,
+        );
+        store.applyChanges({ chats: [group("k", recreated, [{ op: "meta", set: { note: "Recreated chat" } }])] });
+        store.applyChanges({ chats: [group("k", recreated, [set("Fresh incarnation")])] });
+        expect(chat(store, "k")!.data.supaMemoryData).toBe("Fresh incarnation");
+    });
+});
+
+describe("meta merge", () => {
+    function storeWithLegacyMemos() {
+        const dir = tempDir();
+        const store = fileStore(dir);
+        seed(store);
+        const db = new DatabaseSync(path.join(dir, "live.sqlite"));
+        try {
+            db.exec("UPDATE chats SET meta = json_set(meta, '$.memos', json('[]')) WHERE id = 'k'");
+        } finally {
+            db.close();
+        }
+        expect(chat(store, "k")!.data.memos).toEqual([]);
+        return store;
+    }
+
+    it.each(["a metadata edit", "a whole-chat replacement"])("preserves malformed stored memos through %s", (write) => {
+        const store = storeWithLegacyMemos();
+        const before = chat(store, "k")!;
+        const op: ChatOp =
+            write === "a metadata edit"
+                ? { op: "meta", set: { name: "Renamed" } }
+                : { op: "replace", chat: { ...before.data, name: "Renamed" } };
+
+        expect(() => store.applyChanges({ chats: [group("k", before.revision, [op])] })).not.toThrow();
+        expect(chat(store, "k")!.data).toMatchObject({ name: "Renamed", memos: [], message: before.data.message });
+    });
+
+    it("repairs malformed stored memos through unset, set, and merge operations", () => {
+        const memo = { text: "New memo", createdAt: 1, updatedAt: 1 };
+        const repairs: { op: ChatOp; memos: unknown }[] = [
+            { op: { op: "meta", unset: ["memos"] }, memos: undefined },
+            { op: { op: "meta", set: { memos: {} } }, memos: {} },
+            { op: { op: "meta", merge: { memos: { note: memo } } }, memos: { note: memo } },
+        ];
+        for (const { op, memos } of repairs) {
+            const store = storeWithLegacyMemos();
+            const before = chat(store, "k")!;
+            store.applyChanges({ chats: [group("k", before.revision, [op])] });
+            const repaired = chat(store, "k")!;
+            store.applyChanges({ chats: [group("k", repaired.revision, [{ op: "meta", set: { name: "Renamed" } }])] });
+            const { name, memos: savedMemos, message } = chat(store, "k")!.data;
+            expect({ name, memos: savedMemos, message }).toEqual({
+                name: "Renamed",
+                memos,
+                message: before.data.message,
+            });
+        }
+    });
+
+    it("merges and removes memos on stale revisions while keeping another writer's entries", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        const first = { text: "First writer", createdAt: 0, updatedAt: 1 };
+        const second = { text: "Second writer", createdAt: 0, updatedAt: 2 };
+        store.applyChanges({ chats: [group("k", base, [{ op: "meta", merge: { memos: { first } } }])] });
+        const added = store.applyChanges({ chats: [group("k", base, [{ op: "meta", merge: { memos: { second } } }])] })
+            .chats[0];
+        expect(added).toMatchObject({ stale: true });
+        expect(chat(store, "k")!.data.memos).toEqual({ first, second });
+        const updated = { ...second, text: "Revised note", updatedAt: 3 };
+        store.applyChanges({ chats: [group("k", base, [{ op: "meta", merge: { memos: { second: updated } } }])] });
+        expect(chat(store, "k")!.data.memos).toEqual({ first, second: updated });
+        const removed = store.applyChanges({
+            chats: [group("k", base, [{ op: "meta", mergeUnset: { memos: ["first"] } }])],
+        }).chats[0];
+        expect(removed).toMatchObject({ stale: true });
+        expect(chat(store, "k")!.data.memos).toEqual({ second: updated });
+    });
+
+    it.each(["merge", "set", "create", "replace"] as const)(
+        "refuses malformed memos in a %s and keeps stored data",
+        (write) => {
+            const store = memoryStore();
+            const base = seed(store).chat;
+            const memos = { bad: { text: "Bad pin", createdAt: 0, updatedAt: 1, pinned: false } };
+            const op: ChatOp =
+                write === "merge" || write === "set"
+                    ? { op: "meta", [write]: { memos } }
+                    : { op: write, chat: { name: "K", note: "", localLore: [], message: [], memos } as never };
+            const before = snapshotState(store);
+            expect(() =>
+                store.applyChanges({
+                    chats: [group(write === "create" ? "new" : "k", write === "create" ? null : base, [op])],
+                }),
+            ).toThrow(ResourceValidationError);
+            expect(snapshotState(store)).toBe(before);
+        },
+    );
+
+    it("merges an OOC exchange on an older revision while keeping another device's exchange", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        const first = {
+            id: "first",
+            segment: "s",
+            anchorMessageId: "a",
+            question: "Why?",
+            answer: "Because.",
+            time: 1,
+        };
+        const second = { id: "second", segment: "s", anchorMessageId: "a", question: "How?", time: 2 };
+        store.applyChanges({
+            chats: [group("k", base, [{ op: "meta", merge: { oocLog: { first } } }])],
+        });
+        store.applyChanges({
+            chats: [group("k", base, [{ op: "meta", merge: { oocLog: { second } } }])],
+        });
+        expect(chat(store, "k")!.data.oocLog).toEqual({ first, second });
+        expect(chat(store, "k")!.data.message).toEqual([m("a", "A"), m("b", "B"), m("c", "C")]);
+    });
+
+    describe("conditional OOC answers", () => {
+        const question: OocExchange = { id: "q", segment: "s", anchorMessageId: null, question: "Why?", time: 1 };
+        const complete = (answer: string): Extract<ChatOp, { op: "meta" }> => ({
+            op: "meta",
+            ifOocUnanswered: question.id,
+            merge: { oocLog: { q: { ...question, answer } } },
+        });
+
+        it("validates a single matching answered exchange before changing the chat", () => {
+            const store = memoryStore();
+            const base = seed(store).chat;
+            const valid = complete("");
+            const bad = [
+                { ...valid, ifOocUnanswered: {} },
+                { ...valid, ifOocUnanswered: "another" },
+                { ...valid, merge: { oocLog: { q: question } } },
+                { ...valid, merge: { oocLog: { q: { ...question, answer: "", time: "invalid" } } } },
+                { ...valid, set: { note: "Independent edit" } },
+                { ...valid, mergeUnset: { oocLog: ["another"] } },
+                {
+                    ...valid,
+                    merge: { oocLog: { q: { ...question, answer: "" }, r: { ...question, id: "r", answer: "" } } },
+                },
+                { ...valid, merge: { scriptstate: { q: "Wrong map" } } },
+            ];
+            const before = chat(store, "k");
+            for (const invalid of bad) {
+                expect(() =>
+                    store.applyChanges({
+                        chats: [
+                            {
+                                ...group("k", base, [{ op: "meta", set: { note: "Rolled back" } }]),
+                                ops: [{ op: "meta", set: { note: "Rolled back" } }, invalid],
+                            },
+                        ],
+                    }),
+                ).toThrow(/ifOocUnanswered/);
+                expect(chat(store, "k")).toEqual(before);
+            }
+        });
+
+        it("keeps an empty winning answer, remembers a refusal, and leaves a removed exchange absent", () => {
+            const store = memoryStore();
+            const base = seed(store).chat;
+            store.applyChanges({ chats: [group("k", base, [{ op: "meta", merge: { oocLog: { q: question } } }])] });
+            const won = store.applyChanges({ chats: [group("k", base, [complete("")])] }).chats[0].revision!;
+            const losing = {
+                ...group("k", base, [complete("Late answer"), { op: "meta", set: { note: "Sibling note" } }]),
+                groupId: "losing-answer",
+            };
+            const refused = store.applyChanges({ chats: [losing] }).chats[0];
+            expect(refused).toMatchObject({ revision: bumped(won, 1), oocAnswerRefusals: ["answered"] });
+            expect(store.applyChanges({ chats: [{ ...losing, retry: true }] }).chats[0]).toEqual(refused);
+            expect(chat(store, "k")!.data).toMatchObject({
+                oocLog: { q: { ...question, answer: "" } },
+                note: "Sibling note",
+            });
+
+            const oldTab = { ...question, answer: "Unconditional legacy write" };
+            store.applyChanges({
+                chats: [group("k", refused.revision, [{ op: "meta", merge: { oocLog: { q: oldTab } } }])],
+            });
+            expect(chat(store, "k")!.data.oocLog?.q).toEqual(oldTab);
+            const deleted = store.applyChanges({
+                chats: [group("k", base, [{ op: "meta", mergeUnset: { oocLog: ["q"] } }])],
+            }).chats[0].revision;
+            expect(
+                store.applyChanges({ chats: [group("k", deleted, [complete("Late answer")])] }).chats[0],
+            ).toMatchObject({ revision: deleted, oocAnswerRefusals: ["missing"] });
+            expect(chat(store, "k")!.data.oocLog).toEqual({});
+        });
+
+        it("completes a question after pruning a full log and leaves unrelated operations eligible", () => {
+            const store = memoryStore();
+            const base = seed(store).chat;
+            const earlier = Array.from({ length: MAX_OOC_EXCHANGES }, (_, index) => {
+                const id = `earlier-${index}`;
+                return { ...question, id, segment: "earlier", question: id, time: index, answer: "Saved" };
+            });
+            const full = Object.fromEntries(earlier.map((exchange) => [exchange.id, exchange]));
+            const remove = oocPrune(full, { id: question.segment, anchorMessageId: null }, ["earlier-0"])!;
+            expect(remove).toEqual(["earlier-1"]);
+            store.applyChanges({
+                chats: [
+                    group("k", base, [
+                        { op: "meta", set: { oocLog: full } },
+                        { op: "meta", merge: { oocLog: { q: question } }, mergeUnset: { oocLog: remove } },
+                        complete("New answer"),
+                    ]),
+                ],
+            });
+            const extraCondition = { op: "setText", id: "a", text: "Edited message", ifOocUnanswered: "q" };
+            store.applyChanges({ chats: [{ ...group("k", base, []), ops: [extraCondition] }] });
+            const { oocLog } = chat(store, "k")!.data;
+            expect(Object.keys(oocLog!)).toHaveLength(MAX_OOC_EXCHANGES);
+            expect(oocLog!["earlier-0"]).toEqual(earlier[0]);
+            expect(oocLog!["earlier-1"]).toBeUndefined();
+            expect(oocLog!.q).toEqual({ ...question, answer: "New answer" });
+            expect(text(store, "k", "a")).toBe("Edited message");
+        });
+
+        it("accepts only a full exchange match for recovery and leaves its revision unchanged", () => {
+            const store = memoryStore();
+            const base = seed(store).chat;
+            const winner = { ...question, answer: "", attached: ["earlier-a", "earlier-b"] };
+            const revision = store.applyChanges({
+                chats: [group("k", base, [{ op: "meta", merge: { oocLog: { q: winner } } }])],
+            }).chats[0].revision;
+            const reconcile = (exchange: OocExchange, recovery = true) =>
+                store.applyChanges({
+                    chats: [
+                        group("k", revision, [
+                            {
+                                ...complete(""),
+                                merge: { oocLog: { q: exchange } },
+                                ...(recovery ? { acceptMatchingOocExchange: true } : {}),
+                            },
+                        ]),
+                    ],
+                }).chats[0];
+            const reordered = {
+                answer: "",
+                attached: winner.attached,
+                time: winner.time,
+                question: winner.question,
+                anchorMessageId: winner.anchorMessageId,
+                segment: winner.segment,
+                id: winner.id,
+            };
+            expect(reconcile(reordered)).toMatchObject({ revision });
+            expect(reconcile(reordered).oocAnswerRefusals).toBeUndefined();
+            for (const different of [
+                { ...winner, question: "Different question" },
+                { ...winner, time: 2 },
+                { ...winner, segment: "another" },
+                { ...winner, anchorMessageId: "a" },
+                { ...winner, attached: [...winner.attached].reverse() },
+            ]) {
+                expect(reconcile(different)).toMatchObject({ revision, oocAnswerRefusals: ["answered"] });
+            }
+            expect(reconcile(winner, false)).toMatchObject({ revision, oocAnswerRefusals: ["answered"] });
+            expect(chat(store, "k")).toMatchObject({ revision, data: { oocLog: { q: winner } } });
+            const invalid = { op: "meta", merge: { oocLog: { q: winner } }, acceptMatchingOocExchange: true };
+            expect(() => store.applyChanges({ chats: [{ ...group("k", revision, []), ops: [invalid] }] })).toThrow(
+                /ifOocUnanswered/,
+            );
+        });
+    });
+
+    const record = (id: string, text = id) => ({
+        call: { id, name: "t", arg: {} },
+        response: [{ type: "text", text }],
+    });
+    const merge = (entries: Record<string, unknown>): ChatOp => ({ op: "meta", merge: { toolCalls: entries } });
+    const toolCalls = (store: ResourceStore) =>
+        (chat(store, "k")!.data as { toolCalls?: Record<string, unknown> }).toolCalls;
+    const current = (store: ResourceStore) => chat(store, "k")!.revision!;
+
+    it("adds entries to the stored map: two writers on the same base keep each other's, the later same-id entry wins, prototype names are plain ids, and a set or unset of the field replaces it", () => {
+        const store = memoryStore();
+        const tokens = seed(store);
+        const first = store.applyChanges({ chats: [group("k", tokens.chat, [merge({ a: record("a") })])] });
+        expect(toolCalls(store)).toEqual({ a: record("a") });
+        // The second writer still holds the base the first wrote on: a by-id op, it applies.
+        const second = store.applyChanges({ chats: [group("k", tokens.chat, [merge({ b: record("b") })])] });
+        expect(toolCalls(store)).toEqual({ a: record("a"), b: record("b") });
+        expect(second.chats[0].revision).not.toBe(first.chats[0].revision);
+        const protoNamed = JSON.parse(
+            `{"__proto__": ${JSON.stringify(record("__proto__"))}, "constructor": ${JSON.stringify(record("constructor"))}}`,
+        ) as Record<string, unknown>;
+        store.applyChanges({
+            chats: [group("k", current(store), [merge(protoNamed), merge({ a: record("a", "again") })])],
+        });
+        const stored = toolCalls(store)!;
+        expect(Object.keys(stored).sort()).toEqual(["__proto__", "a", "b", "constructor"]);
+        expect(stored.a).toEqual(record("a", "again"));
+        expect(Object.getPrototypeOf(stored)).toBe(Object.prototype);
+        // A set replaces the whole map; an unset removes it; a merge onto a missing map creates it.
+        store.applyChanges({
+            chats: [group("k", current(store), [{ op: "meta", set: { toolCalls: { z: record("z") } } }])],
+        });
+        expect(toolCalls(store)).toEqual({ z: record("z") });
+        store.applyChanges({ chats: [group("k", current(store), [{ op: "meta", unset: ["toolCalls"] }])] });
+        expect(toolCalls(store)).toBeUndefined();
+        store.applyChanges({ chats: [group("k", current(store), [merge({ n: record("n") })])] });
+        expect(toolCalls(store)).toEqual({ n: record("n") });
+        // The map survives a reopen of the same rows (the stored JSON holds the own entries).
+        expect(JSON.parse(JSON.stringify(toolCalls(store)))).toEqual({ n: record("n") });
+    });
+
+    it("refuses a malformed entry wherever the chat is written (a merge, a set, a create, a replace) and rolls the batch back", () => {
+        const store = memoryStore();
+        const tokens = seed(store);
+        store.applyChanges({ chats: [group("k", tokens.chat, [merge({ a: record("a") })])] });
+        const before = snapshotState(store);
+        const writes = store.writeCount();
+        const bad = { call: { id: "x", name: "t" }, response: [{ type: "text" }] };
+        const entries = "chat.toolCalls entries must be { call: { id, name, arg }, response: [tool content] }";
+        rejects(
+            () =>
+                store.applyChanges({
+                    chats: [
+                        group("k", current(store), [{ op: "setText", id: "a", text: "changed" }, merge({ x: bad })]),
+                    ],
+                }),
+            `chats[0].ops[1]: ${entries}`,
+        );
+        rejects(
+            () =>
+                store.applyChanges({
+                    chats: [group("k", current(store), [{ op: "meta", set: { toolCalls: { x: bad } } }])],
+                }),
+            `chats[0].ops[0]: ${entries}`,
+        );
+        rejects(
+            () =>
+                store.applyChanges({
+                    chats: [
+                        group("n", null, [
+                            { op: "create", chat: { name: "N", message: [], toolCalls: { x: bad } } as never },
+                        ]),
+                    ],
+                }),
+            `chats[0].ops[0]: ${entries}`,
+        );
+        rejects(
+            () =>
+                store.applyChanges({
+                    chats: [
+                        group("k", current(store), [
+                            {
+                                op: "replace",
+                                chat: { id: "k", name: "K", message: [], toolCalls: { y: record("not-y") } } as never,
+                            },
+                        ]),
+                    ],
+                }),
+            `chats[0].ops[0]: ${entries}`,
+        );
+        rejects(
+            () => store.applyChanges({ chats: [group("k", current(store), [merge({ a: 5 })])] }),
+            `chats[0].ops[0]: ${entries}`,
+        );
+        expect(snapshotState(store)).toBe(before);
+        expect(store.writeCount()).toBe(writes);
+        expect(text(store, "k", "a")).toBe("A");
+    });
+});
+
+describe("meta mergeUnset and scriptstate merge", () => {
+    const record = (id: string, text = id) => ({
+        call: { id, name: "t", arg: {} },
+        response: [{ type: "text", text }],
+    });
+    const meta = (store: ResourceStore) => chat(store, "k")!.data as unknown as Record<string, unknown>;
+    const current = (store: ResourceStore) => chat(store, "k")!.revision!;
+
+    it("edits a note without comparing 100 variables when no reroll attempt is active", () => {
+        const store = memoryStore();
+        const variables = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`$v${i}`, `value-${i}`]));
+        store.applyChanges({
+            ops: [createCharacter("c")],
+            chats: [group("k", null, [{ op: "create", chat: { scriptstate: variables, message: [] } as never }])],
+        });
+        const values = new Set(Object.values(variables));
+        const revision = current(store);
+        const stringify = vi.spyOn(JSON, "stringify");
+        let variableSerializations = 0;
+        try {
+            store.applyChanges({ chats: [group("k", revision, [{ op: "meta", set: { note: "Edited" } }])] });
+            // Storage validation also uses a function replacer, but on whole records. Only
+            // variable comparisons serialize these individual values during this note edit.
+            variableSerializations = stringify.mock.calls.filter(
+                ([value, replacer]) => typeof replacer === "function" && typeof value === "string" && values.has(value),
+            ).length;
+        } finally {
+            stringify.mockRestore();
+        }
+        expect(variableSerializations).toBe(0);
+        expect(meta(store)).toMatchObject({ note: "Edited", scriptstate: variables });
+    });
+
+    it("keeps both writers' scriptstate keys, removes one key and keeps the rest on an older revision, adds an id named in both halves, and leaves a non-map field alone for removals", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        // Two writers on the same base, each with its own variable: both keys are stored.
+        store.applyChanges({ chats: [group("k", base, [{ op: "meta", merge: { scriptstate: { $a: "1" } } }])] });
+        const second = store.applyChanges({
+            chats: [group("k", base, [{ op: "meta", merge: { scriptstate: { $b: "2" } } }])],
+        }).chats[0];
+        expect(second).toMatchObject({ revision: bumped(base, 2), stale: true });
+        expect(meta(store).scriptstate).toEqual({ $a: "1", $b: "2" });
+        // A removal from the older base: only the named key goes.
+        const removed = store.applyChanges({
+            chats: [group("k", base, [{ op: "meta", mergeUnset: { scriptstate: ["$a"] } }])],
+        }).chats[0];
+        expect(removed).toMatchObject({ revision: bumped(base, 3), stale: true });
+        expect(meta(store).scriptstate).toEqual({ $b: "2" });
+        // Removals go first: an id in both halves ends up added; a missing id is nothing to remove.
+        store.applyChanges({
+            chats: [
+                group("k", base, [
+                    {
+                        op: "meta",
+                        mergeUnset: { scriptstate: ["$b", "$never"] },
+                        merge: { scriptstate: { $b: "3", $c: "4" } },
+                    },
+                ]),
+            ],
+        });
+        expect(meta(store).scriptstate).toEqual({ $b: "3", $c: "4" });
+        // Removing the last key leaves an empty map, not an absent field.
+        store.applyChanges({
+            chats: [group("k", base, [{ op: "meta", mergeUnset: { scriptstate: ["$b", "$c"] } }])],
+        });
+        expect(meta(store).scriptstate).toEqual({});
+        // Removals alone from an absent field leave it absent; from a field that is not a map leave
+        // it as it is; entries onto such a field replace it with the map of the entries.
+        expect(meta(store)).not.toHaveProperty("GLGlobalVariables");
+        store.applyChanges({
+            chats: [group("k", base, [{ op: "meta", mergeUnset: { GLGlobalVariables: ["x"] } }])],
+        });
+        expect(meta(store)).not.toHaveProperty("GLGlobalVariables");
+        store.applyChanges({
+            chats: [group("k", current(store), [{ op: "meta", set: { GLGlobalVariables: "text" } }])],
+        });
+        store.applyChanges({
+            chats: [group("k", base, [{ op: "meta", mergeUnset: { GLGlobalVariables: ["x"] } }])],
+        });
+        expect(meta(store).GLGlobalVariables).toBe("text");
+        store.applyChanges({
+            chats: [
+                group("k", base, [
+                    { op: "meta", mergeUnset: { GLGlobalVariables: ["x"] }, merge: { GLGlobalVariables: { y: "1" } } },
+                ]),
+            ],
+        });
+        expect(meta(store).GLGlobalVariables).toEqual({ y: "1" });
+        // The other fields of the chat are untouched throughout.
+        expect(meta(store)).toMatchObject({ id: "k", name: "K", note: "", localLore: [], fmIndex: -1 });
+        expect(messageIds(store, "k")).toEqual(["a", "b", "c"]);
+    });
+
+    it("removes a toolCalls entry, a prototype-named id included, and revalidates what stays; a refused batch leaves the map", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        const protoNamed = JSON.parse(
+            `{"__proto__": ${JSON.stringify(record("__proto__"))}, "constructor": ${JSON.stringify(record("constructor"))}}`,
+        ) as Record<string, unknown>;
+        store.applyChanges({
+            chats: [group("k", base, [{ op: "meta", merge: { toolCalls: { a: record("a"), ...protoNamed } } }])],
+        });
+        expect(Object.keys(meta(store).toolCalls as object).sort()).toEqual(["__proto__", "a", "constructor"]);
+        store.applyChanges({
+            chats: [group("k", base, [{ op: "meta", mergeUnset: { toolCalls: ["__proto__", "a"] } }])],
+        });
+        const stored = meta(store).toolCalls as Record<string, unknown>;
+        expect(Object.keys(stored)).toEqual(["constructor"]);
+        expect(stored.constructor).toEqual(record("constructor"));
+        expect(Object.getPrototypeOf(stored)).toBe(Object.prototype);
+        // The remaining map is validated as a whole: a malformed entry added beside a removal is refused
+        // and the batch rolled back, the removal included.
+        const state = snapshotState(store);
+        const writes = store.writeCount();
+        rejects(
+            () =>
+                store.applyChanges({
+                    chats: [
+                        group("k", base, [
+                            {
+                                op: "meta",
+                                mergeUnset: { toolCalls: ["constructor"] },
+                                merge: {
+                                    toolCalls: { x: { call: { id: "x", name: "t" }, response: [{ type: "text" }] } },
+                                },
+                            },
+                        ]),
+                    ],
+                }),
+            "chats[0].ops[0]: chat.toolCalls entries must be { call: { id, name, arg }, response: [tool content] }",
+        );
+        expect(snapshotState(store)).toBe(state);
+        expect(store.writeCount()).toBe(writes);
+    });
+
+    it("publishes a removal-only meta op with the whole metadata in the feed patch", () => {
+        const feed = createChangeFeed();
+        const store = createResourceStore({ file: ":memory:", kinds, feed });
+        stores.push(store);
+        const events: Extract<ChangeFeedEvent, { type: "change" }>[] = [];
+        feed.subscribe((event) => {
+            if (event.type === "change") events.push(event);
+        });
+        const base = seed(store).chat;
+        const storedBase = store.applyChanges({
+            chats: [group("k", base, [{ op: "meta", merge: { scriptstate: { $a: "1", $b: "2" } } }])],
+        }).chats[0].revision!;
+        const removed = store.applyChanges({
+            chats: [group("k", base, [{ op: "meta", mergeUnset: { scriptstate: ["$a"] } }])],
+        }).chats[0];
+        expect(events.at(-1)!.changes.chats).toEqual([
+            {
+                characterId: "c",
+                id: "k",
+                revision: removed.revision,
+                trashedAt: null,
+                // `scriptstate` is outside the summary: unchanged since the stored base.
+                summaryBase: storedBase,
+                patch: {
+                    baseRevision: storedBase,
+                    count: 3,
+                    meta: { id: "k", name: "K", note: "", localLore: [], fmIndex: -1, scriptstate: { $b: "2" } },
+                },
+            },
+        ]);
+    });
+});
