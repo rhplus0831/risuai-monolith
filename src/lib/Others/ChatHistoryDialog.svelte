@@ -238,7 +238,7 @@
                 onclick={remove}>{strings.delete}</button
             >
         </div>
-        {#if !characterThere}<p class="text-textcolor2">{strings.characterGone}</p>{/if}
+        {#if !characterThere}<p class="text-xs text-textcolor2">{strings.characterGone}</p>{/if}
         {#if pending}<p role="status" class="text-textcolor2">{strings.working}</p>{/if}
         {#if captures.length === 0 && !pending}<p class="text-textcolor2">{strings.empty}</p>{/if}
         <div class="grid md:grid-cols-2 gap-4">

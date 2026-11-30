@@ -40,8 +40,10 @@
             >{language.storage.takeSnapshot}</Button
         >
     </div>
-    <p class="text-textcolor2">{language.storage.draftsBackupNote}</p>
-    <p class="text-textcolor2">{language.storage.heldBytesNote}</p>
+    <div class="flex flex-col gap-1 text-xs text-textcolor2">
+        <p>{language.storage.draftsBackupNote}</p>
+        <p>{language.storage.heldBytesNote}</p>
+    </div>
     <ul class="min-w-0 rounded-md border border-darkborderc bg-darkbg">
         {#each controller.snapshots as snapshot (snapshot.id)}
             {@const heldBytes = controller.report?.snapshots.find((item) => item.id === snapshot.id)?.heldBytes}

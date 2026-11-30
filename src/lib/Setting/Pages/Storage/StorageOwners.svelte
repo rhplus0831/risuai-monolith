@@ -13,7 +13,7 @@
 
 <div class="mt-2 flex min-w-0 flex-col gap-3 text-sm text-textcolor">
     {#if usage}
-        <p class="text-textcolor2">{language.storage.sharesNote}</p>
+        <p class="text-xs text-textcolor2">{language.storage.sharesNote}</p>
         <div
             id={uid}
             role="table"

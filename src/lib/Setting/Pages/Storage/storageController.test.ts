@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { tick } from "svelte";
+import { languageEnglish } from "src/lang/en";
 import { settleFlush } from "src/ts/storage/tests/flushRetry";
 import { bootMutations, SAVE_DEBOUNCE_MS, warmMutationGraph } from "src/ts/storage/tests/mutationStoresHarness";
 import type { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
@@ -160,7 +161,9 @@ describe("StorageController", () => {
         expect(h.fake.releaseBatch).not.toBeNull();
         expect(io.snapshots).toEqual([]);
         expect(controller.error).toBe(
-            "Could not save your latest changes before the snapshot: The server has not answered the save request. Please try again shortly.",
+            languageEnglish.storage.snapshotSaveFailed(
+                "The server has not answered the save request. Please try again shortly.",
+            ),
         );
         expect(controller.snapshotLabel).toBe("Keep this label");
         expect(controller.busy).toBe(false);
@@ -190,7 +193,7 @@ describe("StorageController", () => {
                 (kind === "chat"
                     ? "While your latest changes were being saved for this backup, another tab or device changed some of the same data. Its version was kept and is in the backup; those changes of yours were replaced and are not in it.\n\n"
                     : "") +
-                    "The server refused local changes to the following items. This snapshot holds the server's copy and does not contain those local changes:\n" +
+                    `${languageEnglish.storage.snapshotRefusedChanges}\n` +
                     (kind === "chat" ? "- C / K" : "- Chat order: C"),
             );
             expect(controller.error).toBe("Snapshot list unavailable");

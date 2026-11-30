@@ -357,7 +357,7 @@
                     margin={false}
                 />
             </div>
-            <p class="text-textcolor2">{strings.notConnectedHelp}</p>
+            <p class="text-xs text-textcolor2">{strings.notConnectedHelp}</p>
             {#if listError !== null}
                 <Alert status="error" role="status" size="sm">{listError}</Alert>
             {/if}
@@ -412,7 +412,7 @@
         {#if notice !== null}<p role="status" class="text-textcolor2">{notice}</p>{/if}
         <section class="flex min-w-0 flex-col gap-2" aria-label={strings.fileTitle}>
             <h3 class="font-semibold">{strings.fileTitle}</h3>
-            <p class="text-textcolor2">{strings.fileHelp}</p>
+            <p class="text-xs text-textcolor2">{strings.fileHelp}</p>
             <div class="flex min-w-0 flex-wrap gap-2">
                 <Button size="sm" disabled={busy} onclick={exportFile}>{strings.exportFile}</Button>
                 <Button size="sm" disabled={busy} onclick={importFile}

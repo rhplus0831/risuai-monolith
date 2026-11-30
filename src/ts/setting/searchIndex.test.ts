@@ -192,6 +192,8 @@ describe("searchSettings", () => {
     it("finds the chat history panel in Storage's Chat history section in English and Korean", () => {
         for (const [locale, query] of [
             ["en", "chat history"],
+            ["ko", "자동 백업"],
+            ["ko", "백업본"],
             ["ko", "사본"],
         ] as const) {
             changeLanguage(locale);

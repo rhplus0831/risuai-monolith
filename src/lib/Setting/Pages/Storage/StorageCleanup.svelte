@@ -168,7 +168,7 @@
             aria-label={language.storage.orphanInlays}
         >
             <h3 class="font-semibold">{language.storage.orphanInlays}</h3>
-            <p class="text-textcolor2">{language.storage.inlayGraceNote}</p>
+            <p class="text-xs text-textcolor2">{language.storage.inlayGraceNote}</p>
             {@render summary(
                 controller.selectedInlays.length,
                 selectedInlayBytes,

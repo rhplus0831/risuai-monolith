@@ -71,7 +71,7 @@
             {/each}
         </ul>
         {#if usage.diskUnknown}
-            <p class="text-textcolor2">{language.storagePage.overview.diskUnknown}</p>
+            <p class="text-xs text-textcolor2">{language.storagePage.overview.diskUnknown}</p>
         {/if}
         <div class="grid min-w-0 gap-2 sm:grid-cols-3">
             <div class="min-w-0 rounded-md border border-darkborderc bg-darkbg p-3 break-words">

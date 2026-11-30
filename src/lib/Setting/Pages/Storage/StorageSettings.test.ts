@@ -306,7 +306,7 @@ describe("StorageSettings", () => {
         await open();
 
         expect(target.querySelector('[data-settings-section="storage.snapshots"]')?.textContent).toContain(
-            "Unsent drafts and recovery drafts are kept in this browser only. Snapshots, file backups and compatible exports do not include them.",
+            language.storage.draftsBackupNote,
         );
     });
 
