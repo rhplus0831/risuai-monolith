@@ -80,16 +80,16 @@
 
 <div class="mt-4 flex flex-col gap-2">
     <span class="text-textcolor">{language.browserLog}</span>
-    <span class="text-textcolor2 text-sm">{language.browserLogDesc}</span>
+    <span class="text-textcolor2 text-xs">{language.browserLogDesc}</span>
     <CheckInput check={enabled} onChange={toggle} name={language.browserLogEnable} />
     <div class="flex flex-wrap gap-2">
         <Button size="sm" disabled={busy} onclick={download}>{language.browserLogDownload}</Button>
         <Button size="sm" disabled={busy} onclick={clear}>{language.browserLogClear}</Button>
     </div>
     {#if count === null}
-        <span class="text-textcolor2 text-sm">{language.browserLogCountUnavailable}</span>
+        <span class="text-textcolor2 text-xs">{language.browserLogCountUnavailable}</span>
     {:else if count !== undefined}
-        <span class="text-textcolor2 text-sm">{language.browserLogCount.replace("{{count}}", String(count))}</span>
+        <span class="text-textcolor2 text-xs">{language.browserLogCount.replace("{{count}}", String(count))}</span>
     {/if}
     {#if notice}
         <span class="text-draculared text-sm">{notice}</span>

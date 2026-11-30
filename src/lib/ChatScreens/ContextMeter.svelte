@@ -1181,7 +1181,7 @@
 
             {#if source?.kind === "legacy"}
                 <span>{language.contextUsage.input(fmt(source.input), fmt(source.maxContext))}</span>
-                <span class="text-textcolor2">{language.contextUsage.legacyNote}</span>
+                <span class="text-xs text-textcolor2">{language.contextUsage.legacyNote}</span>
             {:else if report}
                 <div class="flex flex-col gap-1" data-context-meter-headline>
                     {#if promptBudget > 0}

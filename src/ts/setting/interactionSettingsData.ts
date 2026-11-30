@@ -117,7 +117,7 @@ export const interactionSettingsItems: SettingItem[] = [
         type: "check",
         labelKey: "showMenuHypaMemoryModal",
         bindKey: "showMenuHypaMemoryModal",
-        keywords: ["menu", "hypa", "memory", "modal"],
+        keywords: ["menu", "hypa", "memory", "modal", "하이파", "하이파 V2"],
     },
     {
         id: "acc.sideMenuRerollButton",
@@ -187,7 +187,7 @@ export const interactionSettingsItems: SettingItem[] = [
                 { value: "message", labelKey: "contextMeterTurnUnitMessage" },
             ],
         },
-        keywords: ["context", "turn", "message", "history", "window"],
+        keywords: ["context", "turn", "message", "history", "window", "대화 내역", "대화 기록"],
     },
     {
         id: "interaction.contextMeterFixedWarn",
@@ -210,7 +210,7 @@ export const interactionSettingsItems: SettingItem[] = [
         helpKey: "contextMeterLookahead",
         bindKey: "contextMeterLookahead",
         condition: (ctx) => ctx.settings.ui.contextMeter,
-        keywords: ["context", "memory", "hypa", "summary", "background", "lookahead"],
+        keywords: ["context", "memory", "hypa", "summary", "background", "lookahead", "하이파", "하이파 V3"],
     },
 ];
 

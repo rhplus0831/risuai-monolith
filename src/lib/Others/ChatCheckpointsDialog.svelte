@@ -226,7 +226,7 @@
         <div class="flex items-start gap-3">
             <div class="min-w-0 grow">
                 <h2 id="chat-checkpoints-title" class="font-bold text-lg">{language.chatCheckpoints.title}</h2>
-                <p class="text-textcolor2 truncate">{entry?.name ?? ""}</p>
+                <p class="text-sm text-textcolor2 truncate">{entry?.name ?? ""}</p>
             </div>
             <button
                 bind:this={closeButton}
@@ -260,8 +260,10 @@
                 onclick={remove}>{language.chatCheckpoints.delete}</button
             >
         </div>
-        {#if pending}<p role="status" class="text-textcolor2">{language.chatCheckpoints.working}</p>{/if}
-        {#if checkpoints.length === 0 && !pending}<p class="text-textcolor2">{language.chatCheckpoints.empty}</p>{/if}
+        {#if pending}<p role="status" class="text-sm text-textcolor2">{language.chatCheckpoints.working}</p>{/if}
+        {#if checkpoints.length === 0 && !pending}<p class="text-sm text-textcolor2">
+                {language.chatCheckpoints.empty}
+            </p>{/if}
         <div class="grid md:grid-cols-2 gap-4">
             <div class="flex flex-col gap-3">
                 {#each kinds as kind}
@@ -282,11 +284,11 @@
                                         >
                                             <span class="block font-semibold">{row.name}</span>
                                             <time
-                                                class="block text-sm text-textcolor2"
+                                                class="block text-xs text-textcolor2"
                                                 datetime={new Date(row.createdAt).toISOString()}
                                                 >{new Date(row.createdAt).toLocaleString()}</time
                                             >
-                                            <span class="block text-sm text-textcolor2"
+                                            <span class="block text-xs text-textcolor2"
                                                 >{language.chatCheckpoints.counts(
                                                     row.userTurns,
                                                     row.messageCount,
@@ -317,7 +319,7 @@
                         </div>
                     {/each}
                 {:else}
-                    <p class="text-textcolor2">{language.chatCheckpoints.selectPreview}</p>
+                    <p class="text-sm text-textcolor2">{language.chatCheckpoints.selectPreview}</p>
                 {/if}
             </section>
         </div>
@@ -326,19 +328,21 @@
                 class="border-t border-borderc pt-3 flex flex-col gap-2"
                 aria-label={language.chatCheckpoints.autoPolicy}
             >
-                <h3 class="font-bold">{language.chatCheckpoints.autoPolicy}</h3>
-                <label for="checkpoint-auto-enabled" class="flex items-center gap-2">
-                    <span>{language.chatCheckpoints.autoPolicy}</span>
-                    <SelectInput
-                        id="checkpoint-auto-enabled"
-                        value={autoEnabled ? "on" : "off"}
-                        onchange={(event) => (autoEnabled = event.currentTarget.value === "on")}
-                        {disabled}
-                    >
-                        <OptionInput value="off">{language.chatCheckpoints.off}</OptionInput>
-                        <OptionInput value="on">{language.chatCheckpoints.on}</OptionInput>
-                    </SelectInput>
-                </label>
+                <div class="flex flex-wrap items-center gap-3">
+                    <h3 class="font-bold">{language.chatCheckpoints.autoPolicy}</h3>
+                    <label for="checkpoint-auto-enabled" class="flex items-center gap-2">
+                        <span class="sr-only">{language.chatCheckpoints.autoPolicy}</span>
+                        <SelectInput
+                            id="checkpoint-auto-enabled"
+                            value={autoEnabled ? "on" : "off"}
+                            onchange={(event) => (autoEnabled = event.currentTarget.value === "on")}
+                            {disabled}
+                        >
+                            <OptionInput value="off">{language.chatCheckpoints.off}</OptionInput>
+                            <OptionInput value="on">{language.chatCheckpoints.on}</OptionInput>
+                        </SelectInput>
+                    </label>
+                </div>
                 {#if autoEnabled}
                     <div class="flex flex-wrap gap-3">
                         <label for="checkpoint-auto-every" class="flex items-center gap-2"

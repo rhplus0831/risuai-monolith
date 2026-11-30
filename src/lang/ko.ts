@@ -94,7 +94,7 @@ export const languageKorean = {
         description: "캐릭터 설명",
         personaPrompt: "페르소나 프롬프트",
         plain: "순수 프롬프트",
-        memory: "장기 기억",
+        memory: "메모리",
         postEverything: "최종 삽입 프롬프트",
     },
     errors: {
@@ -194,7 +194,7 @@ export const languageKorean = {
         additionalAssets:
             "채팅에 표시할 추가 미디어 에셋입니다.\n\n- 파일 경로로 사용하려면 `{{raw::<에셋 이름>}}`\n- 이미지로 표시하려면 `{{image::<에셋 이름>}}`\n- 비디오로 표시하려면 `{{video::<에셋 이름>}}`\n- 오디오로 재생하려면 `{{audio::<에셋 이름>}}`을 사용하세요.\n    - 오디오는 배경 HTML에 넣는 것을 권장합니다.",
         superMemory:
-            "수파메모리는 이전 대화의 요약본을 AI에게 전달해 캐릭터가 더 오랜 맥락을 기억하도록 돕는 기능입니다.\n\n수파메모리 모델은 대화를 요약할 모델을 지정합니다. 보조 모델은 2000 토큰 이상을 지원하고 검열이 없는 모델이 아니라면 권장하지 않습니다.\n\n수파메모리 프롬프트는 요약을 요청할 때 보낼 지시문입니다. 비워 두면 기본 프롬프트를 사용하며, 특별한 이유가 없다면 비워 두는 것을 권장합니다.\n\n설정을 마친 뒤 채팅 설정이나 열린 채팅의 사이드바에서 메모리를 켤 수 있습니다.",
+            "SupaMemory는 이전 대화의 요약본을 AI에게 전달해 캐릭터가 더 오랜 맥락을 기억하도록 돕는 기능입니다.\n\nSupaMemory 모델은 대화를 요약할 모델을 지정합니다. 보조 모델은 2000 토큰 이상을 지원하고 검열이 없는 모델이 아니라면 권장하지 않습니다.\n\nSupaMemory 프롬프트는 요약을 요청할 때 보낼 지시문입니다. 비워 두면 기본 프롬프트를 사용하며, 특별한 이유가 없다면 비워 두는 것을 권장합니다.\n\n설정을 마친 뒤 채팅 설정이나 열린 채팅의 사이드바에서 메모리를 켤 수 있습니다.",
         replaceGlobalNote: "내용을 입력하면 현재 글로벌 노트 대신 이 내용을 사용합니다.",
         backgroundHTML:
             "채팅 화면 배경에 삽입할 마크다운/HTML 코드입니다.\n\n추가 에셋도 함께 활용할 수 있습니다. 예를 들어 배경 음악을 넣으려면 `{{audio::<에셋 이름>}}`을 사용하세요.\n\n또한 다음 구문도 사용할 수 있습니다:\n - `{{bg::<에셋 이름>}}`: 해당 에셋을 배경 이미지로 삽입합니다.",
@@ -234,7 +234,7 @@ export const languageKorean = {
         chatLoadAdditionalPages:
             "위로 스크롤할 때마다 추가로 불러올 이전 메시지 개수입니다. 값이 클수록 로딩 빈도는 줄어들지만 한 번 불러올 때의 부하가 커질 수 있습니다.",
         emotionPrompt: "캐릭터의 감정을 분석할 때 사용할 프롬프트입니다. 비워 두면 기본 프롬프트를 사용합니다.",
-        removePunctuationHypa: "활성화하면 하이파메모리를 실행하기 전에 텍스트에서 문장부호를 제거합니다.",
+        removePunctuationHypa: "활성화하면 HypaMemory를 실행하기 전에 텍스트에서 문장부호를 제거합니다.",
         additionalParams:
             '요청 본문(Body)에 추가로 포함할 파라미터입니다. 특정 기본 파라미터를 요청에서 제외하려면 값에 `{{none}}`을 입력하세요. 본문 대신 요청 헤더에 추가하려면 키 앞에 `header::Authorization`처럼 `header::`를 붙이세요. 값을 JSON 객체나 배열로 보내려면 값 앞에 `json::{"key":"value"}`처럼 `json::`를 붙이세요. 접두사가 없으면 값의 자료형은 자동으로 판별됩니다.',
         antiClaudeOverload:
@@ -319,18 +319,18 @@ export const languageKorean = {
         presetChain:
             "쉼표(,)로 구분된 프롬프트 프리셋 이름 목록(예: `preset1,preset2`)을 입력하면, 사용자가 메시지를 보낼 때마다 목록에 있는 프리셋 중 하나를 무작위로 선택해 적용합니다.",
         requestHistoryContent:
-            "켜면 서버가 각 LLM 요청의 프롬프트, 요청 본문 및 헤더(인증 정보 마스킹 처리), 응답 내용을 서버 요청 기록(`save/data/request-history.sqlite`, 백업 제외)에 보관합니다. 끄면 이후 요청부터는 시각, 출처, 모델, 상태, 소요 시간, 데이터 크기, 오류 메시지만 기록하며, 이전에 저장된 상세 내역은 그대로 유지됩니다.",
+            "각 LLM 요청의 프롬프트, 요청·응답 본문, 마스킹된 헤더를 서버 요청 기록에 보관합니다(백업 제외). 끄면 이후 요청은 상태·소요 시간 등 요약 정보만 기록합니다.",
         requestHistoryLimit:
-            "서버 요청 기록에 보관할 최대 요청 개수입니다(10~10,000). 한도를 초과하면 새 요청이 들어올 때 가장 오래된 기록부터 삭제됩니다. 서버는 전체 기록 파일의 용량 상한도 함께 관리합니다. 작업 탭도 같은 개수의 작업을 보관합니다.",
+            "서버 요청 기록과 작업 탭에 보관할 최대 항목 수입니다(10~10,000). 한도를 넘으면 오래된 기록부터 자동 삭제됩니다.",
         legacyMediaFindings: "활성화하면 추가 검색 알고리즘을 거치지 않고 기존 방식으로만 미디어 에셋을 탐색합니다.",
         contextMeterTurnUnit:
-            "컨텍스트 미터에서 대화 기록을 집계하는 단위를 설정합니다. '턴'은 내가 보낸 메시지만 세고, '모든 메시지'는 캐릭터의 응답까지 함께 셉니다. 대화가 길어져 컨텍스트가 가득 차면 오래된 대화부터 순차적으로 제외(또는 요약)되므로, 일정 분량 이후에는 숫자가 더 이상 늘어나지 않습니다.",
+            "컨텍스트 미터가 대화 내역을 세는 기준입니다. '턴'은 내 메시지만, '모든 메시지'는 캐릭터 응답까지 함께 셉니다.",
         contextMeterFixedWarn:
-            "프롬프트 예산(최대 컨텍스트에서 응답 예약분을 뺀 크기) 중 고정 영역(시스템 프롬프트, 캐릭터 설명, 페르소나, 로어북, 작가의 노트 등)이 차지하는 비율의 경고 기준(10%~95%)입니다. 이 기준을 넘으면 대화 기록이 들어갈 자리가 부족해져 미터가 빨간색으로 표시됩니다.",
+            "고정 영역(시스템 프롬프트, 캐릭터 설명, 페르소나, 로어북, 작가의 노트 등)이 프롬프트 예산에서 이 비율(10%~95%)을 넘으면 미터를 빨간색으로 표시합니다.",
         contextMeterLookahead:
-            "하이파 V3 백그라운드 요약 사용 시, 다음 전송에서 백그라운드 사전 요약이 시작되는 지점을 미터 막대에 점선으로 표시합니다. 이 지점은 한계 도달로 인해 반드시 요약해야 하는 시점보다 앞쪽에 위치합니다.",
+            "HypaV3 백그라운드 요약 사용 시, 컨텍스트 한도 전에 사전 요약이 시작되는 지점을 미터 막대에 점선으로 표시합니다.",
         loreBudgetStop:
-            "로어북 토큰 한도 때문에 활성화된 항목이 제외되면, 채팅 화면에서 시작한 전송·이어쓰기·리롤을 모델 호출 전에 멈추고 어떻게 할지 묻습니다. 플러그인, 자동 모드, 명령어로 시작한 전송은 멈추지 않으며, 전송 후 컨텍스트 미터가 경고합니다. `@@ignore_on_max_context`가 지정된 항목은 전송을 멈추지 않습니다. 채팅별로 끌 수 있습니다.",
+            "로어북 토큰 한도 때문에 활성화된 항목이 제외되면, 모델 호출 전에 전송·이어쓰기·리롤을 멈추고 선택할 수 있게 합니다. 플러그인·자동 모드·명령어 및 `@@ignore_on_max_context` 항목은 멈추지 않으며 채팅별로 끌 수 있습니다.",
         generationProgressWindow:
             "오른쪽 위의 작은 창에 서버에서 생성 중인 모든 응답의 진행 단계와 경과 시간이 표시됩니다. 모델이 응답을 스트리밍하는 동안에는 생성한 토큰 수와 속도도 표시됩니다.",
         halfStreaming:
@@ -362,12 +362,12 @@ export const languageKorean = {
             "프롬프트 선보정이 켜져 있을 때 메인 프롬프트 끝에 덧붙는 문구입니다. 기본값은 'The assistant must act as {{char}}. user is {{user}}.'이며, 기본적인 롤플레이 역할을 잡아 줍니다.",
         hideAllImagesDesc: "캐릭터 아이콘, 캐릭터 이미지 에셋, RisuRealm 표지 이미지를 모두 숨깁니다.",
         embedding:
-            "임베딩 모델은 다음 기능의 유사도 검색에 사용됩니다:\n\n- **장기 기억**: 하이파 V2, 하이파 V3, 하느라이메모리, 수파메모리(하이파메모리 활성화 시)\n- **추가 디스크립션**: 대화 맥락에 맞는 캐릭터 추가 설명 매칭\n- **다이나믹 에셋**: 정확한 에셋 이름이 없을 때 유사한 이름의 에셋 탐색\n- **트리거 스크립트**: 트리거의 유사도 비교 조건\n- **파일 첨부**: 첨부된 PDF/TXT/XML 문서 내 내용 검색\n- **플레이그라운드**: 플레이그라운드 임베딩 테스트",
+            "임베딩 모델은 다음 기능의 유사도 검색에 사용됩니다:\n\n- **메모리**: HypaV2, HypaV3, Hanurai, SupaMemory(HypaMemory 활성화 시)\n- **추가 디스크립션**: 대화 맥락에 맞는 캐릭터 추가 설명 매칭\n- **다이나믹 에셋**: 정확한 에셋 이름이 없을 때 유사한 이름의 에셋 탐색\n- **트리거 스크립트**: 트리거의 유사도 비교 조건\n- **파일 첨부**: 첨부된 PDF/TXT/XML 문서 내 내용 검색\n- **플레이그라운드**: 플레이그라운드 임베딩 테스트",
         keepSessionAlive:
-            "백그라운드 상태에서도 브라우저 탭이 절전되지 않고 활성 상태를 유지하도록 돕습니다. 설정을 바꾼 뒤 바로 반영되지 않으면 페이지를 새로고침하세요.\n\n- **소리 사용**: 귀에 들리지 않는 20 Hz 저주파음을 반복 재생합니다. Android 기기에서는 미디어 재생 알림이 표시되며 다른 음악 앱의 재생이 일시 정지될 수 있습니다.\n",
+            "백그라운드 상태에서도 브라우저 탭이 절전되지 않고 활성 상태를 유지하도록 돕습니다. 설정을 바꾼 뒤 바로 반영되지 않으면 페이지를 새로고침해 주세요.\n\n- **소리 사용**: 귀에 들리지 않는 20 Hz 저주파음을 반복 재생합니다. Android 기기에서는 미디어 재생 알림이 표시되며 다른 음악 앱의 재생이 일시 정지될 수 있습니다.\n",
         reSummarizationPrompt:
             "일괄 편집에서 선택한 여러 요약본을 하나로 합칠 때 사용하는 프롬프트입니다. 비워 두면 기본 프롬프트를 사용합니다.",
-        hypaV3MemoryTokensRatio: "전체 최대 컨텍스트 크기 중 장기 기억 블록 `{{slot}}`에 할당할 비율입니다.",
+        hypaV3MemoryTokensRatio: "전체 최대 컨텍스트 크기 중 메모리 블록 `{{slot}}`에 할당할 비율입니다.",
         hypaV3ExtraSummarizationRatio:
             "요약을 중단하는 토큰 기준선을 낮추는 비율입니다. 0이면 프롬프트가 최대 컨텍스트 이하로 줄어드는 즉시 요약을 멈추고, 값이 클수록 한 번에 더 많은 대화를 요약한 뒤 멈춥니다.",
         hypaV3LookaheadHeadroomRatio:
@@ -375,7 +375,7 @@ export const languageKorean = {
             "예상 토큰 수에는 이미 메모리 예산 전체가 포함되어 있으므로, 값이 0이어도 실제 전송 시점에 요약이 필요해지기 전에 미리 요약을 마칠 수 있습니다. " +
             "미리 준비된 요약본은 백그라운드 요약을 쓰지 않을 때와 마찬가지로 프롬프트가 실제로 최대 컨텍스트에 도달했을 때에야 원문 메시지를 대체합니다.",
         hypaV3MemoryBudgetTokens:
-            "프롬프트 내 장기 기억 블록 `{{slot}}`에 할당할 총 토큰 수입니다. " +
+            "프롬프트 내 메모리 블록 `{{slot}}`에 할당할 총 토큰 수입니다. " +
             "현재 최대 컨텍스트에 비해 너무 크면 프롬프트 예산(최대 컨텍스트에서 응답 크기를 뺀 값)의 최대 절반까지만 사용하도록 자동 축소됩니다.",
         hypaV3LookaheadHeadroomTokens:
             "최대 컨텍스트에 도달하기 몇 토큰 전부터 백그라운드 요약을 미리 시작할지 정합니다. 이 값에 따라 요약이 실제로 필요해지기 몇 턴 전에 준비될지가 결정됩니다. " +
@@ -392,25 +392,25 @@ export const languageKorean = {
             "이 값 이하의 미요약 구간은 묻지 않고 백그라운드에서 자동으로 채웁니다. 0으로 설정하면 미요약 구간이 있을 때마다 항상 묻습니다.",
         hypaV3SummaryChunkSeparator: "유사도 검색을 위해 요약본을 작은 청크로 나눌 때 사용할 구분자입니다.",
         hypaV3RecentMemoryRatio:
-            "메모리 토큰 예산 중 최근 기억에 할당할 비율입니다. 가장 최근에 생성된 요약본부터 순서대로 할당량이 찰 때까지 자동으로 채워집니다.",
+            "메모리 토큰 예산 중 최근 메모리에 할당할 비율입니다. 가장 최근에 생성된 요약본부터 순서대로 할당량이 찰 때까지 자동으로 채워집니다.",
         hypaV3SimilarMemoryRatio:
-            "메모리 토큰 예산 중 유사 기억에 할당할 비율입니다. 최근 대화와 유사도 점수가 높은 요약본부터 순서대로 할당량이 찰 때까지 자동으로 채워집니다.",
+            "메모리 토큰 예산 중 유사 메모리에 할당할 비율입니다. 최근 대화와 유사도 점수가 높은 요약본부터 순서대로 할당량이 찰 때까지 자동으로 채워집니다.",
         hypaV3RandomMemoryRatio: "다른 항목에서 선택되지 않은 나머지 요약본 중에서 무작위로 골라 채울 비율입니다.",
         hypaV3PreserveOrphanedMemory:
             "활성화하면 원본 채팅 메시지가 삭제되더라도 해당 메시지를 바탕으로 만든 요약본을 유지합니다. 끄면 원본 메시지가 사라진 요약본을 자동으로 정리합니다.",
         hypaV3ProcessRegexScript:
-            "활성화하면 하이파 V3 모달에서 요약을 다시 생성할 때 원본 채팅 메시지에 정규식 스크립트를 먼저 적용합니다.",
+            "활성화하면 HypaV3 모달에서 요약을 다시 생성할 때 원본 채팅 메시지에 정규식 스크립트를 먼저 적용합니다.",
         hypaV3DoNotSummarizeUserMessage: "활성화하면 요약본당 최대 메시지 수를 계산할 때 사용자의 메시지를 제외합니다.",
         hypaV3EnableSimilarityCorrection:
-            "활성화하면 최근 대화의 요약본도 유사도 검색 쿼리에 추가로 활용합니다. 실험적 하이파메모리 V3에서는 작동하지 않습니다.",
+            "활성화하면 최근 대화의 요약본도 유사도 검색 쿼리에 추가로 활용합니다. 실험적 HypaV3에서는 작동하지 않습니다.",
         hypaV3UseExperimentalImpl:
-            "실험적 하이파메모리 V3 구현으로 전환합니다. 요청 속도 제한(Rate Limit) 설정을 사용할 수 있으며 쿼리 방식이 달라집니다.",
+            "실험적 HypaV3 구현으로 전환합니다. 요청 속도 제한(Rate Limit) 설정을 사용할 수 있으며 쿼리 방식이 달라집니다.",
         hypaV3AlwaysToggleOn:
-            "하이파 V3 또는 구조화 메모리를 사용하는 채팅이 메모리 사용 여부를 선택하지 않았다면 기본으로 켭니다. 채팅에서 직접 꺼 둔 경우에는 꺼진 상태를 유지합니다.",
+            "HypaV3 또는 구조화 메모리를 사용하는 채팅이 메모리 사용 여부를 선택하지 않았다면 기본으로 켭니다. 채팅에서 직접 꺼 둔 경우에는 꺼진 상태를 유지합니다.",
         hypaV3SummarizationRequestsPerMinute:
-            "요약 작업 시 분당 최대 수파메모리 모델 요청 횟수입니다. 수파메모리 모델로 보조 모델을 사용할 때만 적용됩니다.",
+            "요약 작업 시 분당 최대 SupaMemory 모델 요청 횟수입니다. SupaMemory 모델로 보조 모델을 사용할 때만 적용됩니다.",
         hypaV3SummarizationMaxConcurrent:
-            "요약 작업 시 동시에 보낼 수 있는 최대 수파메모리 모델 요청 수입니다. 수파메모리 모델로 보조 모델을 사용할 때만 적용됩니다.",
+            "요약 작업 시 동시에 보낼 수 있는 최대 SupaMemory 모델 요청 수입니다. SupaMemory 모델로 보조 모델을 사용할 때만 적용됩니다.",
         hypaV3EmbeddingRequestsPerMinute: "유사도 검색 시 분당 최대 임베딩 모델 요청 횟수입니다.",
         hypaV3EmbeddingMaxConcurrent: "유사도 검색 시 동시에 보낼 수 있는 최대 임베딩 모델 요청 수입니다.",
     },
@@ -1212,7 +1212,7 @@ export const languageKorean = {
     creator: "제작자",
     CharVersion: "캐릭터 버전",
     Speech: "음성",
-    SuperMemory: "수파메모리",
+    SuperMemory: "SupaMemory",
     useExperimental: "실험적 요소 보이기",
     showMemoryLimit: "기억 한계선 표시",
     showFirstMessagePages: "첫 메시지 페이지 표시",
@@ -1507,7 +1507,7 @@ export const languageKorean = {
     newChatBindingInherit: "현재 채팅 설정 유지",
     newChatBindingEmpty: "지정 안 함",
     contextMeter: "컨텍스트 사용량 미터 표시",
-    contextMeterTurnUnit: "대화 기록 표시 단위",
+    contextMeterTurnUnit: "대화 내역 표시 단위",
     contextMeterTurnUnitUser: "턴 (내 메시지만)",
     contextMeterTurnUnitMessage: "모든 메시지",
     contextMeterFixedWarn: "고정 영역 경고 기준",
@@ -1559,18 +1559,18 @@ export const languageKorean = {
         memoryTurnOn: "이 채팅에서 켜기",
         memoryTurnOff: "이 채팅에서 끄기",
         memoryOffLeftOut: (count: number) =>
-            `마지막 요청에서 메시지 ${count}개가 제외되었습니다. 메모리가 꺼져 있어 제외된 메시지는 요약 없이 빠집니다.`,
+            `마지막 요청에서 메시지 ${count}개가 제외되었습니다. 메모리가 꺼져 있어 요약 없이 빠집니다.`,
         memoryNoneLeftOut: (count: number) =>
-            `마지막 요청에서 메시지 ${count}개가 제외되었습니다. 설정된 메모리가 없어 제외된 메시지는 요약 없이 빠집니다.`,
+            `마지막 요청에서 메시지 ${count}개가 제외되었습니다. 설정된 메모리가 없어 요약 없이 빠집니다.`,
         memoryLastUsed: (memory: string) =>
-            `마지막 응답은 ${memory} 메모리를 사용해 전송되었습니다. 아래 내역은 그 응답 기준입니다.`,
+            `마지막 응답은 ${memory}(으)로 전송되었습니다. 아래 내역은 그 응답 기준입니다.`,
         memoryLastWithout: "마지막 응답은 메모리 없이 전송되었습니다. 아래 내역은 그 응답 기준입니다.",
-        fullSummary: (percent: number) => `전체 대화 기록 포함됨 (프롬프트 예산의 ${percent}%)`,
+        fullSummary: (percent: number) => `전체 대화 내역 포함됨 (프롬프트 예산의 ${percent}%)`,
         trimmedSummary: (kept: string) => `최근 ${kept} 유지됨`,
         memorySummary: (kept: string, memory: string, coverage: string) =>
             `최근 ${kept} 유지됨 (${memory}, ${coverage})`,
         legacySummary: (percent: number) => `컨텍스트의 ${percent}% 사용`,
-        fixedWarnSummary: "고정 영역 비중이 커서 대화 기록 공간 부족",
+        fixedWarnSummary: "고정 영역 비중이 커서 대화 내역 공간 부족",
         fixedPart: (percent: number) => `고정 ${percent}%`,
         loreWarnSummary: (count: number) => `예산 초과로 로어북 ${count}개 제외됨`,
         memoryReducedSummary: "최대 컨텍스트에 맞춰 메모리 예산 축소됨",
@@ -1582,7 +1582,7 @@ export const languageKorean = {
         tokens: (tokens: string) => `${tokens} 토큰`,
         noBudget: "프롬프트 예산 없음: 최대 응답 크기가 전체 컨텍스트를 차지하고 있습니다.",
         otherLine: (signed: string) => `집계 차이: ${signed} 토큰`,
-        otherHelp: "개별 섹션 합계와 최종 입력 토큰 수의 차이입니다(메시지 병합, 다듬기, 이어쓰기 처리 등으로 발생).",
+        otherHelp: "섹션 합계와 최종 입력 토큰의 차이입니다(메시지 병합·정리·이어쓰기 처리 등으로 발생).",
         approximate: "≈ 근사치 내역입니다: 프롬프트가 후처리로 재작성되었거나 일부 항목을 추적할 수 없었습니다.",
         groups: {
             fixed: "고정 영역",
@@ -1590,7 +1590,7 @@ export const languageKorean = {
             lore: "로어북",
             character: "캐릭터·페르소나",
             memory: "메모리",
-            history: "대화 기록",
+            history: "대화 내역",
         },
         legendReserveEmpty: "메모리 예약 공간 (비어 있음)",
         sections: {
@@ -1608,7 +1608,7 @@ export const languageKorean = {
             memory: "메모리",
             examples: "예시 대화",
             triggers: "트리거 추가 항목",
-            history: "대화 기록",
+            history: "대화 내역",
         },
         historySent: (kept: number, otherKept: number, unit: "user" | "message") =>
             unit === "user" ? `${kept}턴 (메시지 ${otherKept}개) 전송됨` : `메시지 ${kept}개 (${otherKept}턴) 전송됨`,
@@ -1618,8 +1618,7 @@ export const languageKorean = {
                 : `전체 메시지 ${total}개 · ${otherTotal}턴 중`,
         runwayCaption: "대화 원문이 들어갈 여유 공간",
         runwayUsage: (used: string, left: string) => `${used} 사용 · 약 ${left} 남음`,
-        memoryReserveNote: (reserved: string) =>
-            `하이파 V3 메모리 예약분(${reserved})만큼 대화 원문 공간이 줄어듭니다.`,
+        memoryReserveNote: (reserved: string) => `HypaV3 메모리 예약분(${reserved})만큼 대화 원문 공간이 줄어듭니다.`,
         memorySettings: "메모리 설정",
         taskTitle: "백그라운드 요약",
         taskQueued: "요약 대기 중",
@@ -1632,13 +1631,13 @@ export const languageKorean = {
         taskFailed: "마지막 백그라운드 요약에 실패했습니다.",
         taskFailedMark: "요약 실패",
         writerTask: {
-            title: "기억 기록",
+            title: "메모리 기록",
             queued: "기록 대기 중",
             running: (done: number, total: number) => `기록 중 ${done}/${total}`,
             runningUnknown: "기록 중",
             liveNote: "새로 기록된 내용은 이후 전송부터 반영됩니다. 아래 내역은 마지막 응답 기준입니다.",
             done: "완료: 새 기록이 저장되었으며 이후 전송부터 반영됩니다.",
-            failed: "마지막 기억 기록에 실패했습니다.",
+            failed: "마지막 메모리 기록에 실패했습니다.",
             failedMark: "기록 실패",
         },
         historyOmitted: (count: number, tokens: string) => `제외된 메시지 ${count}개 · ${tokens} 토큰`,
@@ -1651,13 +1650,13 @@ export const languageKorean = {
         loreRejectedMore: (count: number) => `외 ${count}개`,
         loreWarnOff: "이 채팅에서 경고 및 전송 중단 끄기",
         loreWarnOn: "이 채팅에서 경고 및 전송 중단 다시 켜기",
-        loreWarnOffNote: "이 채팅에서는 로어북 제외를 경고하지 않으며, 그 때문에 전송을 멈추지도 않습니다.",
+        loreWarnOffNote: "이 채팅에서는 로어북 제외 경고와 전송 중단이 꺼져 있습니다.",
         memoryKinds: {
-            hypaV3: "하이파 V3",
-            hypaV2: "하이파 V2",
-            supa: "수파메모리",
-            hanurai: "하느라이메모리",
-            structuredMemory: "구조화 기억",
+            hypaV3: "HypaV3",
+            hypaV2: "HypaV2",
+            supa: "SupaMemory",
+            hanurai: "Hanurai",
+            structuredMemory: "구조화 메모리",
         },
         budgetReducedNote: "현재 최대 컨텍스트 크기에 맞춰 축소 적용됨",
         budgetReducedFields: {
@@ -1675,8 +1674,7 @@ export const languageKorean = {
         tokensAway: (tokens: string) => `대화 약 ${tokens} 토큰 후`,
         nextSend: "다음 전송 시",
         lookaheadPassed: "도달함",
-        preparedHelp:
-            "준비된 요약은 현재 원문 그대로 전송되고 있는 메시지의 사전 요약본입니다. 프롬프트가 컨텍스트 한도에 도달하면 원문 메시지를 대체합니다.",
+        preparedHelp: "아직 원문으로 전송 중인 메시지의 사전 요약본입니다. 컨텍스트가 차면 원문 대신 사용됩니다.",
         coverageCovered: "제외된 이전 대화가 모두 메모리에 반영되어 있습니다.",
         coverageGap: "제외된 이전 대화 중 일부가 아직 메모리에 반영되지 않았습니다.",
         coverageUnknown: "제외된 이전 대화가 메모리에 반영되었는지 확인할 수 없습니다.",
@@ -1684,12 +1682,12 @@ export const languageKorean = {
         toolSchemas: "도구 스키마 (추정)",
         interceptions: "삽입된 프롬프트 (추정)",
         fixedShareHelp:
-            "대화 기록과 메모리를 제외한 시스템 프롬프트, 캐릭터 설명, 로어북, 도구 스키마 등의 합계입니다.",
-        fixedShareOver: (warn: number) => `경고 기준(${warn}%) 초과: 대화 기록이 들어갈 공간이 매우 부족합니다.`,
+            "대화 내역과 메모리를 제외한 시스템 프롬프트, 캐릭터 설명, 로어북, 도구 스키마 등의 합계입니다.",
+        fixedShareOver: (warn: number) => `경고 기준(${warn}%) 초과: 대화 내역이 들어갈 공간이 매우 부족합니다.`,
         basis: (unit: string, warn: number) => `집계 기준: ${unit} (${warn}% 초과 시 경고)`,
         basisTurns: "내 턴",
         basisMessages: "모든 메시지",
-        legacyNote: "상세 내역이 없습니다(미터 기능 도입 전에 생성된 응답이거나 보고서를 읽을 수 없음).",
+        legacyNote: "상세 내역이 없습니다(미터 도입 전 응답이거나 보고서를 읽을 수 없음).",
         estimateTitle: "현재 입력문 전송 시 예상",
         estimateSuffix: (count: number) => `≈ −${count}`,
         estimateLead: "전송 시",
@@ -1701,7 +1699,7 @@ export const languageKorean = {
         estimateBeyond: (dropped: string) => `최소 ${dropped} 이상 밀려남 (추적 범위 초과)`,
         estimateBeyondUnknown: "추적 범위를 초과하여 밀려날 대화 분량을 계산할 수 없습니다.",
         estimateNote:
-            "추정치 안내: 실제 전송 시에는 입력문이 새로 활성화하는 로어북, 스크립트/CBS, 첨부 이미지, 이름 주입, 입력 번역 및 서식 후처리 등에 따라 달라질 수 있습니다.",
+            "추정치입니다. 입력문으로 새로 켜지는 로어북, 스크립트/CBS, 이미지, 입력 번역, 서식 후처리는 반영되지 않습니다.",
     },
     openChat: {
         name: "채팅 이름",
@@ -1723,17 +1721,17 @@ export const languageKorean = {
         roles: { user: "사용자", char: "캐릭터" },
         counts: (turns: number, messages: number) => `사용자 턴 ${turns}회 · 메시지 ${messages}개`,
         preview: "미리보기",
-        selectPreview: "미리볼 체크포인트를 선택하세요.",
+        selectPreview: "미리볼 체크포인트를 선택해 주세요.",
         previewCounts: (summaries: number, lore: number, variables: number) =>
             `요약 ${summaries}개 · 로어 항목 ${lore}개 · 변수 ${variables}개`,
         loadConfirm: (name: string) =>
-            `“${name}” 체크포인트를 불러올까요? 현재 채팅의 메시지, 변수, 채팅 로어북, 메모리, 작가의 노트가 체크포인트 시점으로 교체됩니다. 채팅 이름, 폴더, 연결된 프리셋과 페르소나, 토글, 번역 설정, 모듈은 그대로 유지되며, 불러오기 전에 현재 상태의 안전 체크포인트가 먼저 저장됩니다.`,
-        deleteConfirm: (name: string) => `“${name}” 체크포인트를 삭제할까요? 이 작업은 되돌릴 수 없습니다.`,
+            `“${name}” 체크포인트를 불러올까요?\n\n메시지, 변수, 채팅 로어북, 메모리, 작가의 노트가 이 시점으로 교체되며, 불러오기 전에 현재 상태의 안전 백업이 먼저 저장됩니다.\n\n채팅 이름, 폴더, 프리셋·페르소나, 토글, 번역 설정, 모듈은 유지됩니다.`,
+        deleteConfirm: (name: string) => `“${name}” 체크포인트를 삭제할까요?\n\n이 작업은 되돌릴 수 없습니다.`,
         loaded: "체크포인트를 불러왔습니다.",
         refreshPending:
-            "서버에서 체크포인트를 불러왔으나, 이 탭에 이전 상태 기반의 미저장 변경 사항이 남아 있어 아직 화면이 갱신되지 않았습니다. 해당 변경 사항은 저장되지 않으며 곧 불러온 채팅으로 화면이 교체됩니다.",
+            "체크포인트를 불러왔지만 이 탭에 이전 상태의 미저장 변경 사항이 남아 있습니다. 해당 변경 사항은 버려지고 곧 불러온 채팅으로 새로고침됩니다.",
         loadUnknown:
-            "체크포인트 불러오기 결과를 확인하지 못해 채팅 새로고침을 시도했습니다. 다시 불러올지 결정하기 전에 현재 채팅 내용과 안전 체크포인트를 먼저 확인해 주세요.",
+            "체크포인트 불러오기 결과를 확인하지 못해 채팅을 새로고침했습니다. 다시 시도하기 전에 현재 채팅과 안전 백업을 먼저 확인해 주세요.",
         autoPolicy: "자동 체크포인트",
         off: "끄기",
         on: "켜기",
@@ -1742,23 +1740,22 @@ export const languageKorean = {
         applyPolicy: "정책 저장",
         errors: {
             refused:
-                "이 탭에 서버가 거부한 채팅 또는 채팅 순서 변경 사항이 있습니다. 체크포인트를 저장하거나 불러오기 전에 거부 알림 배너에서 '재시도' 또는 '버리기'로 먼저 해결해 주세요.",
+                "저장 거부된 로컬 변경 사항이 있습니다. 상단 알림 배너에서 '재시도' 또는 '버리기'로 먼저 해결해 주세요.",
             saveFailed: "로컬 변경 사항을 저장하지 못해 체크포인트 요청을 보내지 않았습니다.",
             discarded:
-                "로컬 변경 사항을 저장하는 도중 다른 곳에서 채팅이 변경되어 체크포인트 요청을 보내지 않았습니다. 새로 불러온 채팅을 확인한 뒤 다시 시도해 주세요.",
+                "로컬 변경 사항을 저장하는 도중 다른 곳에서 채팅이 변경되었습니다. 새로 불러온 채팅을 확인한 뒤 다시 시도해 주세요.",
             unsaved: "이 채팅은 아직 서버에 저장되지 않아 체크포인트를 불러올 수 없습니다.",
             admission:
-                "체크포인트 요청을 전송하지 못했습니다. 네트워크 연결을 확인하고 앱을 새로고침한 뒤 다시 시도해 주세요.",
-            busy: "이미 체크포인트를 불러오는 중입니다. 완료될 때까지 기다려 주세요.",
+                "체크포인트 요청을 보내지 못했습니다. 연결 상태를 확인하고 앱을 새로고침한 뒤 다시 시도해 주세요.",
+            busy: "이미 체크포인트를 불러오는 중입니다. 끝난 뒤 다시 시도해 주세요.",
             missing: "대상 채팅 또는 체크포인트가 더 이상 존재하지 않습니다.",
             invalid:
-                "서버가 체크포인트 요청을 거부했습니다. 체크포인트 이름, 정책 설정 범위 또는 수동 체크포인트 개수 한도를 확인해 주세요.",
+                "체크포인트 요청이 거부되었습니다. 이름, 자동 저장 범위 또는 수동 체크포인트 개수 한도를 확인해 주세요.",
             conflict:
                 "다른 곳에서 채팅 또는 체크포인트가 변경되었습니다. 최신 상태를 불러왔으니 확인 후 다시 시도해 주세요.",
-            maintenance: "서버가 점검 중입니다. 점검이 끝난 뒤 다시 시도해 주세요.",
-            tooLarge: "체크포인트 요청 크기가 너무 큽니다. 체크포인트 이름을 줄인 뒤 다시 시도해 주세요.",
-            request:
-                "체크포인트 요청에 실패했습니다. 연결 상태를 확인하고 체크포인트 목록을 새로고침한 뒤 다시 시도해 주세요.",
+            maintenance: "서버 점검 중입니다. 끝난 뒤 다시 시도해 주세요.",
+            tooLarge: "체크포인트 요청 크기가 너무 큽니다. 이름을 줄인 뒤 다시 시도해 주세요.",
+            request: "체크포인트 요청에 실패했습니다. 연결 상태를 확인하고 목록을 새로고침한 뒤 다시 시도해 주세요.",
         },
     },
     chatBinding: {
@@ -1951,9 +1948,9 @@ export const languageKorean = {
     promptTemplate: "프롬프트 템플릿",
     customInnerFormat: "커스텀 내부 포맷",
     innerFormat: "내부 포맷",
-    HypaMemory: "하이파메모리",
+    HypaMemory: "HypaMemory",
     memoryTrimWarning:
-        "장기 기억이 설정되어 있지만 이 채팅에서는 꺼져 있습니다. 프롬프트가 최대 컨텍스트 크기를 초과하여 가장 오래된 메시지부터 모델에 전달되지 않습니다.",
+        "메모리가 설정되어 있지만 이 채팅에서는 꺼져 있습니다. 프롬프트가 최대 컨텍스트 크기를 초과하여 가장 오래된 메시지부터 모델에 전달되지 않습니다.",
     chatMemory: {
         connection: "메모리 연결",
         defaultConnection: "기본값 (모델 프리셋의 메모리 슬롯)",
@@ -2054,7 +2051,7 @@ export const languageKorean = {
     openRouterSortAsc: "오름차순",
     openRouterSortDesc: "내림차순",
     geminiApiKey: "Gemini API 키",
-    removePunctuationHypa: "장기 기억 실행 전 문장부호 제거",
+    removePunctuationHypa: "메모리 실행 전 문장부호 제거",
     memoryLimitThickness: "기억 한계선 두께",
     inputCardPassword: "카드 비밀번호 입력",
     ccv2Desc: "Character Card V2는 다양한 챗봇 프로그램에서 널리 사용되는 호환 포맷입니다.",
@@ -2270,7 +2267,7 @@ export const languageKorean = {
             "translator-steps-flattened": "다단계 번역 프리셋을 첫 번째 활성 단계로 축소함",
             "trash-time-refreshed": "휴지통에 있는 캐릭터가 복원 직후 자동 삭제되지 않도록 보관 시점을 갱신함",
             "shape-repaired": "원본 RisuAI에서 불러올 때 오류가 날 수 있는 목록 구조를 보정함",
-            "memory-projected": "구조화 기억 사건을 하이파 V3 요약 형식으로 변환한 채팅",
+            "memory-projected": "구조화 메모리 사건을 HypaV3 요약 형식으로 변환한 채팅",
         },
         excluded: {
             "api-keys": "API 키 (사용자 선택에 따라 제외됨)",
@@ -2285,13 +2282,13 @@ export const languageKorean = {
             "translator-steps": "원본 RisuAI에서 지원하지 않는 번역 단계 설정",
             "plugin-storage": "원본 RisuAI가 브라우저 로컬에만 보관하는 플러그인 데이터",
             inlays: "인레이 이미지가 포함된 채팅 (인레이 이미지 파일은 백업에 포함되지 않음)",
-            "memory-unreadable": "구조화 기억 데이터를 읽을 수 없었던 채팅",
-            "memory-pages": "Structured Memory 페이지",
-            "memory-threads": "Structured Memory 스레드",
+            "memory-unreadable": "구조화 메모리 데이터를 읽을 수 없었던 채팅",
+            "memory-pages": "구조화 메모리 문서",
+            "memory-threads": "구조화 메모리 스레드",
             "asset-names": "원본 RisuAI 백업 규격에 담을 수 없는 이름의 이미지 및 파일",
         },
         memoryOmitted: (pages: number, threads: number) =>
-            `Structured Memory 페이지 ${pages}개와 스레드 ${threads}개는 호환 내보내기에 포함되지 않습니다. 기본 백업에는 들어 있습니다.`,
+            `구조화 메모리 문서 ${pages}개와 스레드 ${threads}개는 호환 내보내기에 포함되지 않습니다. 기본 백업에는 들어 있습니다.`,
         missingTitle: "누락된 이미지 및 파일 (백업에 미포함)",
         downloadQuestion: "지금 백업 파일을 다운로드할까요?",
         downloading: "RisuAI 호환 백업을 저장하는 중",
@@ -2348,7 +2345,7 @@ export const languageKorean = {
             "데이터 충돌로 인해 복구 변경 사항이 반영되지 않았습니다. 초안은 그대로 보관되며 다시 적용을 시도할 수 있습니다.",
         applyConfirm: (name: string) => `현재 서버 데이터 위에 “${name}” 변경 사항을 덮어써서 적용할까요?`,
         superseded:
-            "초안을 적용하기 전에 다른 수정 사항이 저장되었습니다. 초안은 보관했습니다. 현재 내용을 덮어쓰려면 다시 적용을 선택하세요.",
+            "초안을 적용하기 전에 다른 수정 사항이 저장되었습니다. 초안은 보관했습니다. 현재 내용을 덮어쓰려면 다시 적용을 선택해 주세요.",
         progressFailed: "아직 적용해야 할 변경 사항을 기록하지 못했습니다. 원래 초안은 보관했습니다.",
         discardConfirm: (name: string) => `복구 초안 “${name}”을(를) 버릴까요? 이 작업은 되돌릴 수 없습니다.`,
         applied: "복구된 변경 사항을 반영했습니다.",
@@ -2364,7 +2361,7 @@ export const languageKorean = {
     chatLoadFailed: "이 채팅을 불러오지 못했습니다: {0}",
     chatLoadTimedOut: "채팅 불러오기 요청 시간이 초과되었습니다. 다시 시도해 주세요.",
     chatLoadRetry: "다시 시도",
-    maxSupaChunkSize: "수파메모리 최대 청크 크기",
+    maxSupaChunkSize: "SupaMemory 최대 청크 크기",
     addCharacter: "캐릭터 추가",
     importFromRealm: "RisuRealm에서 둘러보기",
     importFromRealmDesc: "수많은 캐릭터가 공유되는 RisuRealm에서 마음에 드는 캐릭터를 만나 보세요.",
@@ -2376,7 +2373,7 @@ export const languageKorean = {
     tokenizer: "토크나이저",
     chatFormating: "채팅 포맷",
     useInstructPrompt: "인스트럭트 프롬프트 사용",
-    hanuraiMemory: "하느라이메모리",
+    hanuraiMemory: "Hanurai",
     textAreaSize: "입력창 크기",
     textAreaTextSize: "입력창 글자 크기",
     sideBarSize: "사이드바 크기",
@@ -2387,7 +2384,7 @@ export const languageKorean = {
     combineTranslation: "태그 분리 문장 결합 번역",
     dynamicAssets: "다이나믹 에셋",
     dynamicAssetsEditDisplay: "디스플레이 수정에 다이나믹 에셋 적용",
-    longTermMemory: "장기 기억",
+    longTermMemory: "장기 메모리",
     grid: "격자 보기",
     list: "목록 보기",
     trash: "휴지통",
@@ -2400,9 +2397,9 @@ export const languageKorean = {
     defaultVariables: "기본 변수",
     hypaAllocatedTokens: "할당 토큰 수",
     hypaChunkSize: "청크 크기",
-    hypaV2Desc: "하이파메모리 V2는 대화 요약과 벡터 유사도 검색을 함께 사용하는 장기 기억 시스템입니다.",
-    supaDesc: "수파메모리는 이전 대화를 요약해 AI에 전달하는 장기 기억 시스템입니다.",
-    hanuraiDesc: "하느라이메모리는 벡터 유사도 검색을 사용하는 장기 기억 시스템입니다.",
+    hypaV2Desc: "HypaV2는 대화 요약과 벡터 유사도 검색을 함께 사용하는 메모리 시스템입니다.",
+    supaDesc: "SupaMemory는 이전 대화를 요약해 AI에 전달하는 메모리 시스템입니다.",
+    hanuraiDesc: "Hanurai는 벡터 유사도 검색을 사용하는 메모리 시스템입니다.",
     lowLevelAccess: "저수준 접근 (Low Level Access)",
     normal: "일반",
     error: "오류",
@@ -2543,7 +2540,7 @@ export const languageKorean = {
         notesTitle: "참고",
         notes: [
             "텍스트는 입력한 그대로 전송됩니다. {{user}} 같은 CBS는 처리되지 않습니다.",
-            "메모리와 감정 응답은 파싱됩니다. 구조화 메모리 작성기는 JSON을, 감정 단계는 단어 하나를 기대하므로 이 요청에 규칙을 걸면 동작이 깨질 수 있습니다.",
+            "메모리와 감정 응답은 파싱됩니다. 구조화 메모리 기록 모델은 JSON을, 감정 단계는 단어 하나를 기대하므로 이 요청에 규칙을 걸면 동작이 깨질 수 있습니다.",
             "고정 요약 모델로 만드는 요약은 메모리 요청이 아니므로 프롬프트가 삽입되지 않습니다.",
             "삽입된 텍스트만큼 컨텍스트를 확보하는 것은 채팅 응답뿐입니다. 다른 요청은 컨텍스트 크기를 넘을 수 있습니다.",
             "추가 파라미터와 요청 본문을 다시 쓰는 플러그인은 그 뒤에 실행되므로 삽입된 텍스트를 바꿀 수 있습니다.",
@@ -2555,7 +2552,7 @@ export const languageKorean = {
             "글자 수는 앞뒤 공백을 제거하고 생각 블록, 도구 호출 기록, 이미지 표시를 뺀 뒤에 셉니다. 따라서 최소 길이를 정해 두면 이미지만 있는 응답은 실패합니다.",
             "길이만 검사합니다. 길게 쓴 거절 응답은 통과합니다.",
             "스크립트나 트리거가 보내는 같은 종류의 요청도 스트리밍하지 않으면 검사합니다.",
-            "메모리 최소 길이는 구조화 메모리 작성기의 올바른 JSON 응답(가장 짧은 것은 몇 글자입니다)도 거부해 그 기억 기록을 실패시킬 수 있습니다. 실패한 기록은 다음 기억 기록 때 다시 시도합니다. 압축 응답이 거부되면 기록은 실패하지 않고 사건을 남긴 채 경고를 표시합니다.",
+            "메모리 최소 길이는 구조화 메모리의 짧은 JSON 응답도 거부해 메모리 기록을 실패시킬 수 있습니다. 실패한 기록은 다음 기록 때 다시 시도하며, 압축 응답이 거부되면 사건을 남긴 채 경고를 표시합니다.",
             "응답 이어쓰기 요청은 덧붙인 글의 길이를 재지 않습니다. 금지 문자권 검사는 그대로 합니다.",
             '표시되기 전에 거부된 응답은 "실패 시 재요청 횟수" 안에서 다시 요청합니다. 끝까지 스트리밍된 응답은 재시도 없이 실패하고 텍스트는 그대로 남으며, 리롤은 이전 응답으로 돌아갑니다.',
             '금지 문자권 목록("지정 문자권 포함 시 자동 재생성")은 프롬프트 페이지의 기타 탭, "고급 프롬프트 동작" 섹션에 있습니다.',
@@ -2711,7 +2708,7 @@ export const languageKorean = {
     delimiter: "구분자",
     deleteCount: "삭제 개수",
     hypaV3Settings: {
-        descriptionLabel: "하이파메모리 V3는 대화 요약과 벡터 검색을 함께 사용하는 장기 기억 시스템입니다.",
+        descriptionLabel: "HypaV3는 대화 요약과 벡터 검색을 함께 사용하는 메모리 시스템입니다.",
         supaMemoryPromptPlaceHolder: "기본 프롬프트를 사용하려면 비워 두세요",
         maxMemoryTokensRatioLabel: "최대 메모리 토큰 비율 (추정치)",
         maxMemoryTokensRatioError: "최대 메모리 토큰 비율을 계산할 수 없습니다",
@@ -2737,9 +2734,9 @@ export const languageKorean = {
         requestTriggerNote:
             "캐릭터나 모듈에 요청(request) 트리거가 있으면 요약 요청에도 트리거가 적용되도록 메시지 전송 중에 요약을 생성합니다.",
         summaryChunkSeparatorLabel: "청크 구분자 정규식",
-        recentMemoryRatioLabel: "최근 기억 할당 비율",
-        similarMemoryRatioLabel: "유사 기억 할당 비율",
-        randomMemoryRatioLabel: "무작위 기억 할당 비율",
+        recentMemoryRatioLabel: "최근 메모리 할당 비율",
+        similarMemoryRatioLabel: "유사 메모리 할당 비율",
+        randomMemoryRatioLabel: "무작위 메모리 할당 비율",
         enableSimilarityCorrectionLabel: "유사도 검색 보정 사용",
         preserveOrphanedMemoryLabel: "원본 삭제된 요약본 보존",
         applyRegexScriptWhenRerollingLabel: "요약 재생성 시 정규식 스크립트 적용",
@@ -2749,19 +2746,19 @@ export const languageKorean = {
         readyBadge: "준비됨",
         readyBadgeHelp:
             "지난 전송에서는 아직 사용되지 않은 사전 준비 요약본입니다. 대상 메시지는 아직 원문 그대로 전송되고 있으며, 대화가 쌓여 컨텍스트가 가득 차면 이 요약본이 원문 메시지를 대체합니다.",
-        titleLabel: "하이파 V3",
-        resetConfirmMessage: "이 작업은 되돌릴 수 없습니다. 하이파 V3 데이터를 모두 초기화하시겠습니까?",
-        resetConfirmSecondMessage: "이 작업은 복구할 수 없습니다. 정말로 하이파 V3 데이터를 초기화하시겠습니까?",
-        convertLabel: "저장된 요약본이 없습니다. 기존 하이파 V2 데이터를 V3 형식으로 변환할 수 있습니다.",
+        titleLabel: "HypaV3",
+        resetConfirmMessage: "HypaV3 데이터를 모두 초기화할까요?\n\n이 작업은 되돌릴 수 없습니다.",
+        resetConfirmSecondMessage: "정말로 HypaV3 데이터를 모두 초기화할까요?\n\n이 작업은 복구할 수 없습니다.",
+        convertLabel: "저장된 요약본이 없습니다. 기존 HypaV2 데이터를 HypaV3 형식으로 변환할 수 있습니다.",
         convertButton: "V3로 변환",
-        convertSuccessMessage: "하이파 V2 데이터를 V3로 성공적으로 변환했습니다.",
-        convertErrorMessage: "하이파 V2 데이터를 V3로 변환하지 못했습니다: {0}",
+        convertSuccessMessage: "HypaV2 데이터를 HypaV3로 변환했습니다.",
+        convertErrorMessage: "HypaV2 데이터를 HypaV3로 변환하지 못했습니다: {0}",
         noSummariesLabel: "저장된 요약본이 없습니다",
         searchPlaceholder: "#번호, ID 또는 검색어 입력",
         summaryNumberLabel: "요약 #{0}",
-        deleteThisConfirmMessage: "이 요약본을 삭제하시겠습니까?",
-        deleteAfterConfirmMessage: "이 요약본 이후의 모든 요약본을 함께 삭제하시겠습니까?",
-        deleteAfterConfirmSecondMessage: "이 작업은 되돌릴 수 없습니다. 정말로 삭제하시겠습니까?",
+        deleteThisConfirmMessage: "이 요약본을 삭제할까요?",
+        deleteAfterConfirmMessage: "이 요약본 이후의 모든 요약본을 함께 삭제할까요?",
+        deleteAfterConfirmSecondMessage: "정말로 삭제할까요?\n\n이 작업은 되돌릴 수 없습니다.",
         translationLabel: "번역",
         rerolledSummaryLabel: "재생성된 요약본",
         rerolledTranslationLabel: "재생성된 요약본 번역",
@@ -2776,7 +2773,7 @@ export const languageKorean = {
         nextSummarizationLabel: "다음 요약 대상: [{0}]",
         nextSummarizationNoMessagesFoundLabel: "경고: 요약할 메시지를 찾을 수 없습니다",
         nextSummarizationLoadingError: "다음 요약 대상을 불러오는 중 오류가 발생했습니다: {0}",
-        summarizationConditionLabel: "팁: 하이파 V3는 입력 토큰이 최대 컨텍스트 크기를 초과할 때 요약을 시작합니다.",
+        summarizationConditionLabel: "팁: HypaV3는 입력 토큰이 최대 컨텍스트 크기를 초과할 때 요약을 시작합니다.",
         emptySelectedFirstMessageLabel: "경고: 선택된 첫 메시지가 비어 있습니다",
         unclassified: "미분류",
         reSummarize: "재요약",
@@ -3867,9 +3864,9 @@ export const languageKorean = {
     igpPrompt: "IGP 프롬프트",
     useTokenizerCaching: "토크나이저 캐싱 사용",
     memoryEditRefused: "다른 곳에서 메모리가 바뀌어 편집을 저장하지 못했습니다. 최신 내용을 불러왔습니다.",
-    hypaMemoryV2Modal: "하이파 V2 모달",
-    hypaMemoryV3Modal: "하이파 V3 모달",
-    showMenuHypaMemoryModal: "메뉴에 하이파 V2 모달 버튼 표시",
+    hypaMemoryV2Modal: "HypaV2 모달",
+    hypaMemoryV3Modal: "HypaV3 모달",
+    showMenuHypaMemoryModal: "메뉴에 HypaV2 모달 버튼 표시",
     promptInfoInsideChat: "채팅 메타데이터에 프롬프트 정보 기록",
     promptTextInfoInsideChat: "채팅 메타데이터에 프롬프트 원문까지 기록",
     promptInfoEmptyMessage: "이 메시지에 기록된 프롬프트 정보가 없습니다.",
@@ -3982,7 +3979,7 @@ export const languageKorean = {
     requestHistoryServerTab: "서버 기록",
     requestHistoryJobsTab: "작업",
     requestHistoryJobs: {
-        empty: "아직 시간을 잰 작업이 없습니다.",
+        empty: "기록된 작업이 없습니다.",
         loadFailed: "작업 목록을 불러오지 못했습니다: {{error}}",
         showRequests: (count: number) => `이 작업의 요청 보기 (${count})`,
         stage: "단계",
@@ -3995,9 +3992,9 @@ export const languageKorean = {
         beforeStage: "첫 단계 이전",
         wholeJob: "작업 전체",
         dropped: "이후의 단계 변경 {{count}}건은 기록되지 않았습니다.",
-        noTiming: "이 작업에는 시간 기록이 없습니다. 실행 중에 서버가 멈췄거나 아직 실행 중입니다.",
+        noTiming: "시간 기록이 없습니다(아직 실행 중이거나 실행 중 서버가 중단됨).",
         untimed: "이 작업의 시간 기록이 없습니다.",
-        help: "스크립트와 토큰 계산은 각 단계 안에서 작업이 스크립트 워커와 토큰 계산기를 기다린 시간입니다. 겹친 호출은 한 번만 셉니다.",
+        help: "각 단계에서 스크립트 실행과 토큰 계산을 기다린 시간입니다(겹친 호출은 한 번만 집계).",
         failedAt: "실패한 단계",
         reason: "사유",
         kinds: {
@@ -4033,30 +4030,30 @@ export const languageKorean = {
     requestHistoryLoadMore: "더 보기",
     requestHistoryDeleteAll: "모두 삭제",
     requestHistoryDeleteConfirm:
-        "서버의 모든 요청 기록과 문제 해결용으로 공유한 사본을 모두 삭제할까요? 이 작업은 되돌릴 수 없습니다.",
+        "서버의 모든 요청 기록과 공유된 진단 파일을 모두 삭제할까요?\n\n이 작업은 되돌릴 수 없습니다.",
     requestHistoryLoadFailed: "요청 기록을 불러오지 못했습니다: {{error}}",
     requestHistoryRetry: "다시 시도",
     requestHistoryGone: "해당 요청 기록이 더 이상 존재하지 않습니다.",
-    requestHistoryNoContent: "이 요청의 상세 본문은 저장되지 않았습니다(당시 '요청 내용 저장'이 꺼져 있었음).",
+    requestHistoryNoContent: "이 요청의 상세 본문은 저장되지 않았습니다(당시 '요청 상세 내용 저장'이 꺼져 있었음).",
     requestHistoryTruncated: "일부 생략됨: 전체 {{original}} 중 {{stored}} 저장됨",
     requestHistoryDropped: "추가로 오간 요청·응답 {{count}}건은 용량 한도로 저장되지 않았습니다.",
     requestHistoryContent: "요청 상세 내용 저장",
     requestHistoryLimit: "요청 기록 최대 보관 수",
-    requestHistoryShare: "문제 해결용 사본 공유",
-    requestHistoryShareUpdate: "공유 사본 갱신",
+    requestHistoryShare: "문제 해결용으로 공유",
+    requestHistoryShareUpdate: "공유 내용 갱신",
     requestHistoryShareWithdraw: "공유 철회",
     requestHistoryShared: "공유됨",
-    requestHistorySharedAt: "{{time}}에 문제 해결용 사본으로 공유했습니다.",
+    requestHistorySharedAt: "{{time}}에 문제 해결용으로 공유했습니다.",
     requestHistoryShareHelp:
-        "공유하면 현재 기록에 남아 있는 이 작업의 모든 요청과 저장된 상세 내용(프롬프트, 요청·응답 본문, 오류 내역 포함, 인증 정보는 재차 마스킹 처리)을 서버의 진단 폴더에 별도 사본으로 복사합니다. 현재 시점의 스냅샷이므로 이후에 추가된 요청은 '공유 사본 갱신'을 눌러야 반영됩니다. 일반 요청 기록에서 오래된 내역이 밀려 삭제되더라도 공유 사본은 유지되며, '공유 철회'를 누르면 서버의 사본을 삭제합니다.",
-    requestHistoryShares: "공유된 사본 목록",
-    requestHistorySharesLoadFailed: "공유된 사본 목록을 불러오지 못했습니다: {{error}}",
+        "이 작업의 요청과 저장된 상세 내용(인증 정보 재마스킹)을 서버 진단 폴더에 별도로 저장합니다. 요청 기록이 오래되어 밀려나도 유지되며, 이후 요청을 반영하려면 갱신하고 서버에서 지우려면 공유를 철회해 주세요.",
+    requestHistoryShares: "공유된 진단 목록",
+    requestHistorySharesLoadFailed: "공유된 진단 목록을 불러오지 못했습니다: {{error}}",
     requestHistoryShareOlderCopiesRemain:
-        "공유 사본을 갱신했으나 이전 사본 일부를 삭제하지 못했습니다. 모든 사본을 정리하려면 '공유 철회'를 눌러 주세요.",
+        "공유 내용을 갱신했지만 이전 파일 일부를 지우지 못했습니다. 모두 정리하려면 '공유 철회'를 눌러 주세요.",
     requestHistoryShareFailed: "공유 상태를 변경하지 못했습니다: {{error}}",
     diagnostics: "진단 보고서",
     diagnosticsDesc:
-        "문제 원인을 파악할 수 있도록 현재 탭과 서버의 최근 진단 이벤트를 모은 보고서입니다. 대화 메시지나 프롬프트 원문, 요청 본문, 인증 키, URL, 캐릭터 이름 등 개인 데이터는 포함되지 않습니다. 패널을 열면 서버의 진단 정보를 불러오며, 사용자가 직접 복사·다운로드하거나 서버에 저장하기 전에는 외부로 전송되지 않습니다.",
+        "현재 탭과 서버의 최근 진단 이벤트를 모은 보고서로, 대화·프롬프트 원문이나 키·URL·이름 등 개인 데이터는 포함되지 않습니다. 직접 복사·다운로드하거나 서버에 저장하기 전에는 외부로 전송되지 않습니다.",
     diagnosticsRefresh: "새로고침",
     diagnosticsCopy: "복사",
     diagnosticsCopied: "복사됨",
@@ -4067,7 +4064,7 @@ export const languageKorean = {
     diagnosticsSaved: "서버의 진단 폴더에 {{name}} 파일로 저장했습니다.",
     diagnosticsSavedNoName: "서버의 진단 폴더에 저장했습니다.",
     diagnosticsServerUnavailable: "서버 진단 정보를 불러오지 못해 현재 브라우저 탭의 정보만 담았습니다.",
-    diagnosticsSaveRefused: "서버가 보고서 저장을 거부했습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.",
+    diagnosticsSaveRefused: "보고서 저장이 거부되었습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.",
     diagnosticsSaveTooLarge: "보고서 크기가 너무 커서 저장할 수 없습니다.",
     diagnosticsSaveUnavailable: "서버가 종료 중입니다. 잠시 후 다시 시도해 주세요.",
     diagnosticsSaveFailed: "보고서를 저장하지 못했습니다 (HTTP {{status}}).",
@@ -4076,7 +4073,7 @@ export const languageKorean = {
     diagnosticsCopyFailed: "보고서를 클립보드에 복사하지 못했습니다.",
     browserLog: "브라우저 로그",
     browserLogDesc:
-        "개발자 도구가 없는 기기에서도 무엇이 잘못됐는지 찾을 수 있도록, 이 브라우저의 콘솔 출력, 토스트, 오류 대화상자를 이 브라우저의 저장소에 남깁니다. 진단 보고서와 달리 그 텍스트를 그대로 담으므로 메시지나 프롬프트 내용이 들어갈 수 있습니다. 눈에 띄는 키와 토큰은 가리지만 모든 비밀값을 가릴 수는 없습니다. 기본으로 꺼져 있고, 마지막으로 기록된 3000개 항목만 보관하며, 내려받을 때만 이 기기 밖으로 나갑니다.",
+        "이 브라우저의 콘솔·토스트·오류 내역을 로컬에 최대 3,000건 기록하며, 내려받을 때만 기기 밖으로 나갑니다. 진단 보고서와 달리 대화나 프롬프트 원문이 포함될 수 있으며, 일부 비밀값은 가려지지 않을 수 있습니다.",
     browserLogEnable: "브라우저 로그 기록",
     browserLogDownload: "로그 내려받기",
     browserLogClear: "로그 지우기",
@@ -4086,14 +4083,17 @@ export const languageKorean = {
     browserLogFailed: "저장된 로그를 읽거나 지우지 못했습니다.",
     traffic: "트래픽 사용량",
     trafficDesc:
-        "이 브라우저가 서버와 주고받은 바이트를 경로별로 세어, 데이터가 어디에 쓰이는지 보여 줍니다: 레코드와 설정, 채팅과 생성, 에셋과 앱 파일. 일별 합계를 이 브라우저 저장소에 90일간 보관하고, 횟수와 크기만 담으며(주소, ID, 내용 없음), 내려받을 때만 이 기기 밖으로 나갑니다. 기본은 꺼짐이고 켠 시점부터 셉니다. 받은 양은 압축되고 헤더가 붙은 실제 전송 크기로, 보낸 양은 본문 크기로 세며, 캐시에서 나온 응답은 데이터를 쓰지 않습니다.",
-    trafficEnable: "이 기기의 트래픽 세기",
-    trafficRefresh: "새로 고침",
+        "이 브라우저와 서버 간 트래픽을 경로별 일일 합계로 90일간 로컬에 기록합니다. 전송 횟수와 용량만 저장하며 주소·ID·내용은 남기지 않습니다.",
+    trafficMeasureTitle: "측정 기준",
+    trafficMeasureDetails:
+        "기본은 꺼짐이며 켠 시점부터 집계되고, 내려받을 때만 기기 밖으로 나갑니다. 받은 양은 압축·헤더 포함 실제 전송 크기로, 보낸 양은 요청 본문 크기로 집계되며 캐시 응답은 0 B로 처리됩니다.",
+    trafficEnable: "이 기기의 트래픽 측정",
+    trafficRefresh: "새로고침",
     trafficDownload: "CSV 내려받기",
     trafficClear: "기록 지우기",
-    trafficEmpty: "이 기간에 센 것이 없습니다.",
-    trafficFailed: "저장된 기록을 읽거나 지우지 못했습니다.",
-    trafficUnavailable: "저장된 기록을 읽지 못했습니다.",
+    trafficEmpty: "이 기간에 기록된 트래픽이 없습니다.",
+    trafficFailed: "트래픽 기록을 읽거나 지우지 못했습니다.",
+    trafficUnavailable: "트래픽 기록을 읽지 못했습니다.",
     trafficPeriod: "기간",
     trafficPeriodToday: "오늘",
     trafficPeriodWeek: "7일",

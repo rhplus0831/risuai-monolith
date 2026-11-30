@@ -128,10 +128,12 @@ describe("the jobs list", () => {
     it("shows a failed load with Retry, and the empty notice", async () => {
         deps.listRequestHistoryJobs.mockRejectedValueOnce(new Error("The request history is unavailable"));
         await open();
-        expect(target.textContent).toContain("Could not load the jobs: The request history is unavailable");
+        expect(target.textContent).toContain(
+            language.requestHistoryJobs.loadFailed.replace("{{error}}", "The request history is unavailable"),
+        );
         deps.listRequestHistoryJobs.mockResolvedValueOnce({ items: [], next: null });
         await click(button("Retry"));
-        expect(target.textContent).toContain("No job has been timed yet.");
+        expect(target.textContent).toContain(language.requestHistoryJobs.empty);
         expect(target.textContent).not.toContain("Could not load");
     });
 });
@@ -200,7 +202,7 @@ describe("an expanded job", () => {
         await open();
         expect(rows()[0].textContent).toContain("-");
         await click(rows()[0]);
-        expect(target.textContent).toContain("This job has no timing");
+        expect(target.textContent).toContain(language.requestHistoryJobs.noTiming);
         expect(target.querySelector("table")).toBeNull();
     });
 

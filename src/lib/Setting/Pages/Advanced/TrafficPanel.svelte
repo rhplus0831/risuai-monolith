@@ -124,7 +124,11 @@
 
 <div class="mt-4 flex flex-col gap-2">
     <span class="text-textcolor">{language.traffic}</span>
-    <span class="text-textcolor2 text-sm">{language.trafficDesc}</span>
+    <span class="text-textcolor2 text-xs">{language.trafficDesc}</span>
+    <details class="text-xs text-textcolor2">
+        <summary class="cursor-pointer select-none hover:text-textcolor">{language.trafficMeasureTitle}</summary>
+        <p class="mt-1">{language.trafficMeasureDetails}</p>
+    </details>
     <CheckInput check={enabled} onChange={toggle} name={language.trafficEnable} />
     <div class="flex flex-wrap gap-2">
         <Button size="sm" disabled={busy} onclick={refresh}>{language.trafficRefresh}</Button>
@@ -135,7 +139,7 @@
         <span class="text-draculared text-sm">{notice}</span>
     {/if}
     {#if rows === null}
-        <span class="text-textcolor2 text-sm">{language.trafficUnavailable}</span>
+        <span class="text-textcolor2 text-xs">{language.trafficUnavailable}</span>
     {:else if summary}
         <SegmentedControl
             bind:value={period}
@@ -149,7 +153,7 @@
             ]}
         />
         {#if summary.rows.length === 0}
-            <span class="text-textcolor2 text-sm">{language.trafficEmpty}</span>
+            <span class="text-textcolor2 text-xs">{language.trafficEmpty}</span>
         {:else}
             <span class="text-textcolor text-sm" data-traffic-total>
                 {language.trafficTotal

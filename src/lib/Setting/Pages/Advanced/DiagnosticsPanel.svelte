@@ -106,7 +106,7 @@
 </script>
 
 <div class="mt-2 flex flex-col gap-2">
-    <span class="text-textcolor2 text-sm">{language.diagnosticsDesc}</span>
+    <span class="text-textcolor2 text-xs">{language.diagnosticsDesc}</span>
     <div class="flex flex-wrap gap-2">
         <Button size="sm" disabled={building || saving} onclick={refresh}>{language.diagnosticsRefresh}</Button>
         <Button size="sm" disabled={report === null} onclick={copy}>
@@ -118,9 +118,9 @@
         </Button>
     </div>
     {#if building}
-        <span class="text-textcolor2 text-sm">{language.diagnosticsBuilding}</span>
+        <span class="text-textcolor2 text-xs">{language.diagnosticsBuilding}</span>
     {:else if serverUnavailable}
-        <span class="text-textcolor2 text-sm">{language.diagnosticsServerUnavailable}</span>
+        <span class="text-textcolor2 text-xs">{language.diagnosticsServerUnavailable}</span>
     {/if}
     {#if notice}
         <span class="text-sm {notice.error ? 'text-draculared' : 'text-textcolor'}">{notice.text}</span>

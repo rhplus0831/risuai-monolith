@@ -618,9 +618,9 @@ describe("SaveUpstreamLocalBackup (a RisuAI-compatible backup)", () => {
         [
             "Korean",
             languageKorean.upstreamExport,
-            "Structured Memory 페이지",
-            "Structured Memory 스레드",
-            "Structured Memory 페이지 2개와 스레드 3개는 호환 내보내기에 포함되지 않습니다. 기본 백업에는 들어 있습니다.",
+            "구조화 메모리 문서",
+            "구조화 메모리 스레드",
+            "구조화 메모리 문서 2개와 스레드 3개는 호환 내보내기에 포함되지 않습니다. 기본 백업에는 들어 있습니다.",
         ],
     ] as const)(
         "names omitted pages and threads and the native backup in the %s confirmation",
