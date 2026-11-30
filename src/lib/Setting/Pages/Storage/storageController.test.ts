@@ -186,9 +186,7 @@ describe("StorageController", () => {
             await controller.take();
             expect(io.snapshots).toHaveLength(1);
             expect(deps.alertNormal).toHaveBeenCalledExactlyOnceWith(
-                (kind === "chat"
-                    ? "While your latest changes were being saved for this backup, another tab or device changed some of the same data. Its version was kept and is in the backup; those changes of yours were replaced and are not in it.\n\n"
-                    : "") +
+                (kind === "chat" ? `${languageEnglish.backupDiscardedChanges}\n\n` : "") +
                     `${languageEnglish.storage.snapshotRefusedChanges}\n` +
                     (kind === "chat" ? "- C / K" : "- Chat order: C"),
             );

@@ -1196,9 +1196,9 @@ export const languageEnglish = {
     pluginContainsExternalJS: "This plugin contains external Javascript.",
     createGroupImg: "Generate group icon",
     waifuWidth: "Waifu Chat Width",
-    backupConfirm: "Do you really want to save backup?",
-    backupLoadConfirm: "Do you really want to load backup? All datas will be lost!",
-    backupLoadConfirm2: "Do you really, really want to load backup? All datas will be lost!",
+    backupConfirm: "Save a local backup?",
+    backupLoadConfirm: "Load a local backup?\n\nAll current data will be replaced.",
+    backupLoadConfirm2: "Confirm loading this backup?\n\nReplaced data cannot be recovered without a snapshot.",
     others: "Others",
     presets: "Presets",
     modelPreset: "Model Preset",
@@ -1721,7 +1721,7 @@ export const languageEnglish = {
     },
     upstreamImport: {
         title: "Restore a RisuAI backup",
-        intro: "This is a backup from RisuAI (or from this app before its server storage). It was read and converted; nothing has been replaced yet.",
+        intro: "This RisuAI backup has been read and converted. Nothing has been replaced yet.",
         counts: {
             characters: "Characters",
             groups: "Group chats (kept, hidden)",
@@ -1729,7 +1729,7 @@ export const languageEnglish = {
             messages: "Messages",
             promptPresets: "Prompt presets",
             modelPresets: "Model presets",
-            modelProfiles: "Model profiles",
+            modelProfiles: "Model connections",
             credentials: "Named API keys",
             personas: "Personas",
             customModels: "Custom models",
@@ -1750,8 +1750,7 @@ export const languageEnglish = {
             "legacy-plugin-storage": "Older plugin data was copied into the plugin storage",
             "character-id-replaced": "Characters with an invalid or repeated id got a new id",
             "post-history-instructions-to-note": "Post-history instructions moved into the chat's note",
-            "messagepack-value":
-                "Binary data, dates, and other values the older save format holds were stored as JSON (they may read differently)",
+            "messagepack-value": "Older binary, date, and special values stored as JSON (may read differently)",
         },
         excluded: {
             "unknown-setting": "Settings this app does not know",
@@ -1798,7 +1797,7 @@ export const languageEnglish = {
         },
         examples: "e.g.",
         warning:
-            "Restoring replaces all data on this server: every character, chat, preset, persona, module, and setting. A safety snapshot is taken first, so this can be undone from Load Internal Backup. Replies being generated on every device are stopped, and every open tab reloads.",
+            "Restoring replaces all server data (characters, chats, presets, personas, modules, and settings). Active replies on all devices stop, and open tabs reload.\n\nA safety snapshot is taken first, so you can undo this from Storage > Snapshots.",
         restore: "Restore",
         cancel: "Cancel",
         phases: {
@@ -1813,19 +1812,18 @@ export const languageEnglish = {
         restoring: "Restoring the backup. This can take a moment...",
         success: "Restored. Refreshing your app.",
         changedSinceReview: (count: number) =>
-            `${count} change${count === 1 ? " was" : "s were"} saved after this preview (on this or another device). Restoring replaces ${count === 1 ? "it" : "them"}; the safety snapshot keeps ${count === 1 ? "it" : "them"}. Restore anyway?`,
+            `${count} change${count === 1 ? " was" : "s were"} saved after this preview.\n\nRestoring replaces ${count === 1 ? "it" : "them"}, though the safety snapshot keeps ${count === 1 ? "it" : "them"}. Restore anyway?`,
         requestFailed: (status: number) => `The RisuAI backup import failed (HTTP ${status}).`,
-        interrupted: "The connection to the server was lost during the import. Nothing was replaced.",
-        commitInterrupted:
-            "The connection was lost while the backup was being restored. It may have been restored; reload to check.",
-        tooLarge: "The backup is larger than the server accepts.",
+        interrupted: "Connection lost during import. Nothing was replaced.",
+        commitInterrupted: "Connection lost while restoring. Reload to check whether it succeeded.",
+        tooLarge: "This backup exceeds the server's upload limit.",
     },
     upstreamExport: {
         button: "RisuAI-compatible backup",
         includeKeys:
-            "Include API keys in the RisuAI-compatible backup?\n\nYes puts every key into the file: the model API keys and named keys, the auxiliary service keys (TTS, image generation, translation, embeddings), the characters' TTS keys, and the MCP OAuth secrets. Keep such a file private.\n\nNo (recommended) leaves every one of them blank in the file, the auxiliary service keys, the characters' TTS keys, and the MCP OAuth secrets included.",
+            "Include API keys in this RisuAI-compatible backup?\n\nYes: includes all model, named, auxiliary (TTS, image, translation, embedding), character TTS, and MCP OAuth keys. Keep the file private.\n\nNo (recommended): leaves every key and secret blank.",
         preparing: "Preparing the RisuAI-compatible backup...",
-        intro: "The RisuAI-compatible backup is ready. RisuAI's Load Backup restores it, replacing the data there.",
+        intro: "RisuAI-compatible backup is ready. Open it with RisuAI's Load Backup to replace data there.",
         counts: {
             characters: "Characters (groups included)",
             groups: "Group chats",
@@ -1869,7 +1867,7 @@ export const languageEnglish = {
             "asset-names": "Images and files whose name a RisuAI backup cannot hold",
         },
         memoryOmitted: (pages: number, threads: number) =>
-            `Structured Memory pages (${pages}) and threads (${threads}) are not part of a compatible export. The native backup includes them.`,
+            `Structured Memory pages (${pages}) and threads (${threads}) are omitted here. Use a regular local backup to include them.`,
         missingTitle: "Missing images and files (not in the file)",
         downloadQuestion: "Download it now?",
         downloading: "Saving the RisuAI-compatible backup",
@@ -4563,13 +4561,13 @@ export const languageEnglish = {
     createFolderOnBranch: "Create Folder on Branch",
     hamburgerButtonBottom: "Move Menu Button to Bottom of Sidebar",
     partialBackupFirstConfirm:
-        "⚠️ WARNING: Partial Local Backup ⚠️\n\nThis backup quickly saves only essential information.\n\nIncluded:\n- Database (chat history, characters, modules, plugins, prompts, settings, etc.)\n- Character profile icons (main images)\n- User icons and custom backgrounds\n- Persona icons\n- Folder images\n- Bot preset images\n\n⚠️ NOT Included:\n- Emotion images\n- Additional character assets\n- VITS voice files\n- Files saved by plugins\n- All other additional media files\n\nThis backup file does NOT include all character assets!\nIf you need a complete backup, use the regular local backup.\n\nDo you want to continue?",
+        "Save a partial local backup?\n\nIncluded: database (chats, characters, modules, plugins, prompts, settings), profile/user/persona/folder/preset icons, and custom backgrounds.\n\nExcluded: emotion images, extra character assets, VITS voice files, plugin files, and other media.\n\nFor a complete backup, use regular Local Backup instead. Continue?",
     partialBackupSecondConfirm:
-        "⚠️⚠️ FINAL WARNING ⚠️⚠️\n\nThis backup saves only character profile images and does NOT save most other assets!\n\nWhat will be saved:\n- Database (chat history, characters, modules, plugins, prompts, settings, etc.)\n- Character profile icons (main images)\n- User icons and custom backgrounds\n- Persona icons\n- Folder images\n- Bot preset images\n\nWhat will NOT be saved:\n- Emotion images\n- Additional character assets\n- VITS voice files\n- Files saved by plugins\n- All other media files\n\n⚠️ Proceed ONLY if you don't need character assets in your backup file! ⚠️\n\nAre you really sure you want to proceed with partial backup?",
+        "Confirm partial local backup?\n\nOnly main profile icons are saved—emotion images, extra character assets, VITS files, and other media will NOT be in this file.\n\nProceed with partial backup?",
     backupDiscardedChanges:
-        "While your latest changes were being saved for this backup, another tab or device changed some of the same data. Its version was kept and is in the backup; those changes of yours were replaced and are not in it.",
+        "Another device updated some of the same data while preparing this backup. Its version was included instead of your conflicting changes.",
     backupRefusedChanges:
-        "The server refused local changes to the following items. This archive holds the server's copy and does not contain those local changes:",
+        "Refused local changes to the following items were left out; this backup holds the saved versions:",
     savePartialLocalBackup: "Save Partial Backup Locally (Excluding Character Assets)",
     pluginProviderNotFound: "Unknown Plugin detected. Please change the model or enable the corresponding plugin.",
     pluginProviderPermissionDenied:

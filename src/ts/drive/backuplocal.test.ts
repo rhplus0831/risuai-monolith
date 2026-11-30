@@ -611,20 +611,18 @@ describe("SaveUpstreamLocalBackup (a RisuAI-compatible backup)", () => {
         [
             "English",
             languageEnglish.upstreamExport,
-            "Structured Memory pages",
-            "Structured Memory threads",
-            "Structured Memory pages (2) and threads (3) are not part of a compatible export. The native backup includes them.",
+            languageEnglish.upstreamExport.excluded["memory-pages"],
+            languageEnglish.upstreamExport.excluded["memory-threads"],
         ],
         [
             "Korean",
             languageKorean.upstreamExport,
-            "구조화 메모리 문서",
-            "구조화 메모리 스레드",
-            "구조화 메모리 문서 2개와 스레드 3개는 호환 내보내기에 포함되지 않습니다. 기본 백업에는 들어 있습니다.",
+            languageKorean.upstreamExport.excluded["memory-pages"]!,
+            languageKorean.upstreamExport.excluded["memory-threads"]!,
         ],
     ] as const)(
         "names omitted pages and threads and the native backup in the %s confirmation",
-        async (_locale, catalog, pagesLabel, threadsLabel, notice) => {
+        async (_locale, catalog, pagesLabel, threadsLabel) => {
             const previous = language.upstreamExport;
             language.upstreamExport = catalog;
             try {
@@ -644,7 +642,7 @@ describe("SaveUpstreamLocalBackup (a RisuAI-compatible backup)", () => {
                     answer(false, false);
                     await SaveUpstreamLocalBackup();
                     const text = alerts.alertConfirm.mock.calls[1][0];
-                    const expectedNotice = notice.replace("2", String(pages)).replace("3", String(threads));
+                    const expectedNotice = catalog.memoryOmitted!(pages, threads);
                     if (pages || threads) expect(text).toContain(expectedNotice);
                     else expect(text).not.toContain(expectedNotice);
                     expect(text.includes(`- ${pagesLabel}: ${pages}`)).toBe(pages > 0);

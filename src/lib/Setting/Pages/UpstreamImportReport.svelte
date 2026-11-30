@@ -52,11 +52,13 @@
         >
             <div class="p-4 border-b border-darkborderc">
                 <h1 id="upstream-import-title" class="text-xl font-bold text-textcolor">{text.title}</h1>
-                <p class="text-textcolor2 text-sm mt-1">{text.intro}</p>
+                <p class="text-textcolor2 text-xs mt-1">{text.intro}</p>
             </div>
             <div class="flex-1 overflow-y-auto p-4 flex flex-col gap-4 text-textcolor">
                 {#if dialog && dialog.changedWrites !== null}
-                    <p class="text-draculared text-sm">{text.changedSinceReview(dialog.changedWrites)}</p>
+                    <p class="text-draculared text-sm whitespace-pre-wrap">
+                        {text.changedSinceReview(dialog.changedWrites)}
+                    </p>
                 {/if}
                 <dl class="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1 text-sm">
                     {#each countOrder as key (key)}
@@ -107,7 +109,7 @@
                             {text.missingTitle} ({report.missingAssets.length})
                         </h2>
                         {#if report.missingAssets.some((asset) => asset.expected)}
-                            <p class="text-textcolor2 text-sm mb-1">{text.missingExpected}</p>
+                            <p class="text-textcolor2 text-xs mb-1">{text.missingExpected}</p>
                         {/if}
                         <ul class="list-disc pl-5 text-sm flex flex-col gap-1 break-any">
                             {#each report.missingAssets.slice(0, MISSING_SHOWN) as asset, index (index)}
@@ -121,14 +123,14 @@
                             {/each}
                         </ul>
                         {#if report.missingAssets.length > MISSING_SHOWN}
-                            <p class="text-textcolor2 text-sm mt-1">
+                            <p class="text-textcolor2 text-xs mt-1">
                                 {text.missingMore(report.missingAssets.length - MISSING_SHOWN)}
                             </p>
                         {/if}
                     </section>
                 {/if}
 
-                <p class="text-draculared text-sm">{text.warning}</p>
+                <p class="text-draculared text-sm whitespace-pre-wrap">{text.warning}</p>
             </div>
             <div class="flex gap-2 p-4 border-t border-darkborderc">
                 <Button className="grow" styled="outlined" onclick={() => answer(false)}>{text.cancel}</Button>
