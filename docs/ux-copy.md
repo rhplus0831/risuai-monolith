@@ -53,6 +53,7 @@ not change.
 | Structured Memory                           | `구조화 메모리`                             | Unify settings, panel title, and references (not `구조화 기억`)   |
 | `HypaV3`, `SupaMemory`, `HypaV2`, `Hanurai` | `HypaV3`, `SupaMemory`, `HypaV2`, `Hanurai` | Keep English proper names; do not mix `하이파 V3` or `수파메모리` |
 | Memory preset / Memory connection           | `메모리 프리셋` / `메모리 연결`             | Keep as-is                                                        |
+| Context limit line                          | `컨텍스트 한계선`                           | Avoid `기억 한계선` in UI (keep as legacy search keyword)         |
 
 ### Structured Memory Concepts
 
@@ -71,7 +72,7 @@ not change.
 
 ### Chat History, Backup, and Recovery Layers
 
-Keep the four layers distinct so prompt history and server backups never collide:
+Keep these layers distinct so prompt history, server backups, and local backup files never collide:
 
 | Concept / EN                                | Korean (`ko.ts`)                             | Distinguishing scope                                           |
 | ------------------------------------------- | -------------------------------------------- | -------------------------------------------------------------- |
@@ -80,6 +81,18 @@ Keep the four layers distinct so prompt history and server backups never collide
 | Capture (one entry of automatic backup)     | `백업본`                                     | `첫 백업본`, `정기 백업본`, `변경 직전 백업본` (not `사본`)    |
 | Checkpoint                                  | `체크포인트`                                 | User-managed per-chat restore point                            |
 | Resource snapshot                           | `서버 스냅샷` _(short in Storage: `스냅샷`)_ | Full server data snapshot                                      |
+| Local backup / Partial backup               | `로컬 백업` / `부분 백업`                    | Backup file saved on the user's device                         |
+| RisuAI-compatible backup                    | `RisuAI 호환 백업`                           | Upstream RisuAI backup file for import/export                  |
+
+### Device Link and Remote Jobs
+
+| Concept / EN                   | Korean (`ko.ts`)                   | Notes                                                                  |
+| ------------------------------ | ---------------------------------- | ---------------------------------------------------------------------- |
+| Device Link                    | `기기 연결`                        | Settings page grouping host mode, remote send, and job handoff         |
+| Remote host / Remote Host Mode | `원격 호스트` / `원격 호스트 모드` | Device tab that executes sends requested from another device           |
+| Remote send                    | `원격 전송`                        | Sending chat messages through a remote host                            |
+| Host tab                       | `호스트 탭`                        | Open tab in Remote Host Mode (avoid `이 탭` as subject where possible) |
+| Job handoff                    | `작업 인계`                        | Taking over remaining plugin steps on another device (not `핸드오프`)  |
 
 ### Shared UI Terms
 
@@ -89,6 +102,7 @@ Keep the four layers distinct so prompt history and server backups never collide
 | Browser log / Diagnostic report | `브라우저 로그` / `진단 보고서`   | Keep distinct                                           |
 | Chat trash                      | `채팅 휴지통` _(short: `휴지통`)_ | Settings title `채팅 휴지통`, sidebar/actions `휴지통`  |
 | Draft / Recovery draft          | `초안` / `복구 초안`              | Keep as-is                                              |
+| Remember permission choice      | `선택 저장하기`                   | Prefer `저장하기` over `기억하기` to avoid `기억` in UI |
 
 ## Before and After Examples
 
