@@ -1,6 +1,6 @@
 # Test File Budgets Plan
 
-Status: drafted 2026-11-30; Decisions D1–D7 are recommendations for the owner, with **Open questions** Q1–Q3 below. No
+Status: drafted 2026-11-30; Decisions D1–D7 were accepted by the owner on 2026-11-30 (Q1–Q3 below, all recommended). No
 slice has landed yet. Measurements and code anchors were taken at `b9ac5ebc7` on `dev`; re-verify anchors before
 editing (`STRUCTURE.md` protocol step 5). Audited 2026-11-30
 ([report](../reports/audits/plan-runner/test-file-budgets-2026-11-30.md)); D2a was added by that audit.
@@ -180,6 +180,8 @@ Repository constraints that any split must honor:
     Leave the six `2,500–2,999`-line files in `util/testFileBudgets.json` to split opportunistically when next touched.
 
 ## Open questions
+
+Owner's answers, 2026-11-30: the recommended option of Q1, Q2, and Q3. D1–D7 stand as written.
 
 - **Q1 (D1): Target / budget thresholds.**
   - _(Recommended)_ `1,800` soft target / `2,500` hard budget / `80` small-file `--report` advisory (18 files ratcheted
