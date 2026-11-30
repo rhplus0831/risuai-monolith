@@ -46,14 +46,14 @@
         <section aria-labelledby="remote-host-jobs">
             <h2 id="remote-host-jobs" class="mb-2 font-semibold">{language.serverJob.remoteHost.runningJobs}</h2>
             {#if jobs.length === 0}
-                <p class="text-sm text-textcolor2">{language.serverJob.remoteHost.noJobs}</p>
+                <p class="text-xs text-textcolor2">{language.serverJob.remoteHost.noJobs}</p>
             {:else}
                 <ul class="max-h-60 overflow-y-auto rounded-md border border-darkborderc bg-darkbg">
                     {#each jobs as job (job.jobId)}
                         <li class="border-b border-darkborderc p-3 last:border-b-0">
                             <span class="break-any">{job.name}</span>
                             {#if job.stage}
-                                <span class="ml-2 text-sm text-textcolor2"
+                                <span class="ml-2 text-xs text-textcolor2"
                                     >{language.serverJob.stopOther.stages[job.stage]}</span
                                 >
                             {/if}
@@ -65,7 +65,7 @@
         <section aria-labelledby="remote-host-commands">
             <h2 id="remote-host-commands" class="mb-2 font-semibold">{language.serverJob.remoteHost.recentCommands}</h2>
             {#if $hostCommandLog.length === 0}
-                <p class="text-sm text-textcolor2">{language.serverJob.remoteHost.noCommands}</p>
+                <p class="text-xs text-textcolor2">{language.serverJob.remoteHost.noCommands}</p>
             {:else}
                 <ul class="max-h-60 overflow-y-auto rounded-md border border-darkborderc bg-darkbg">
                     {#each $hostCommandLog as command (command.commandId)}
@@ -77,10 +77,10 @@
                             data-command-code={command.code || undefined}
                         >
                             <span class="break-any">{command.type}</span>
-                            <span class="break-any text-sm text-textcolor2">{command.commandId}</span>
+                            <span class="break-any text-xs text-textcolor2">{command.commandId}</span>
                             <span class="text-sm">{command.state}</span>
                             {#if command.code}
-                                <span class="text-sm text-textcolor2">{command.code}</span>
+                                <span class="text-xs text-textcolor2">{command.code}</span>
                             {/if}
                         </li>
                     {/each}
@@ -92,7 +92,7 @@
                 {language.serverJob.remoteHost.waitingDialogs}
             </p>
         {/if}
-        <p class="text-sm text-textcolor2">{language.serverJob.remoteHost.lockHelp}</p>
+        <p class="text-xs text-textcolor2">{language.serverJob.remoteHost.lockHelp}</p>
         <button
             type="button"
             class="self-start rounded-md border border-darkborderc bg-darkbg px-4 py-2 text-textcolor hover:bg-bgcolor"

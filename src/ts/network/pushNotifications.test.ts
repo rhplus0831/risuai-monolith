@@ -914,13 +914,13 @@ describe("localized failure details", () => {
             FakeNotification.permission = "granted";
             server.put = 400;
             const module = await boot();
-            expect(state(module).error).toBe("서버가 이 브라우저의 구독을 거부했습니다 (400)");
+            expect(state(module).error).toBe(lang.language.pushNotifications.registrationRefused(400));
             server.put = 204;
             await expect(module.enablePushOnThisBrowser()).resolves.toBe(true);
             current!.unsubscribe.mockResolvedValue(false);
             await module.disablePushOnThisBrowser();
             expect(state(module).error).toBe(lang.language.pushNotifications.unsubscribeFailed);
-            expect(state(module).error).toMatch(/^브라우저가 푸시 구독을 해제하지 않았습니다/);
+            expect(state(module).error).toContain("푸시 구독을 해제하지 못했습니다");
         } finally {
             lang.changeLanguage("en");
         }

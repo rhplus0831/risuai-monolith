@@ -1,6 +1,7 @@
 import { flushSync, mount, unmount } from "svelte";
 import { get } from "svelte/store";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { language } from "src/lang";
 
 vi.mock("src/ts/network/generationJobs", async () =>
     (await import("src/ts/network/tests/generationJobsMock")).createGenerationJobsMock(),
@@ -35,10 +36,10 @@ afterEach(async () => {
 
 it("turns host mode on from its one button and says that the screen locks", () => {
     expect(get(remoteHost.hostMode)).toBe(false);
-    expect(target.textContent).toContain("host mode locks its screen");
+    expect(target.textContent).toContain(language.serverJob.remoteHost.help);
     const buttons = target.querySelectorAll("button");
     expect(buttons).toHaveLength(1);
-    expect(buttons[0].textContent?.trim()).toBe("Start Remote Host Mode");
+    expect(buttons[0].textContent?.trim()).toBe(language.serverJob.remoteHost.start);
     buttons[0].click();
     flushSync();
     expect(get(remoteHost.hostMode)).toBe(true);

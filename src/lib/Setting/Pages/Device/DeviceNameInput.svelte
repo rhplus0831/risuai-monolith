@@ -14,5 +14,5 @@
         bind:value={$clientName}
         class="bg-darkbg text-textcolor border border-darkborderc rounded-md px-3 py-2"
     />
-    <span class="text-sm text-textcolor2">{language.deviceLink.nameHelp}</span>
+    <span class="text-xs text-textcolor2">{language.deviceLink.nameHelp}</span>
 </label>

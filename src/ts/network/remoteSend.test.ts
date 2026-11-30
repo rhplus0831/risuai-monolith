@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { languageEnglish } from "src/lang/en";
 import type { EventFeedFrame } from "../../../shared/events.ts";
 import {
     REMOTE_COMMAND_PICKUP_MS,
@@ -375,16 +376,17 @@ it("refuses a second send throughout the remote wait and the fallback, then rele
     expect(posts().map(({ commandId }) => commandId)).toEqual(["request", "fourth"]);
 });
 
+const remoteSendText = languageEnglish.serverJob.remoteSend;
 const definiteAnswers = [
-    { label: "an absent host", reason: "The chosen host is not connected.", answer: "absent" },
-    { label: "404 targetUnavailable", reason: "The chosen host is not connected.", answer: "targetUnavailable" },
-    { label: "409 targetFull", reason: "The host's command queue is full.", answer: "targetFull" },
-    { label: "413", reason: "The send exceeds the remote command size limit.", answer: "tooLarge" },
-    { label: "an expired command", reason: "The host did not pick up the send in time.", answer: "expired" },
-    { label: "a host refusal", reason: "The host is busy with this chat.", answer: "refused" },
+    { label: "an absent host", reason: remoteSendText.reasons.targetUnavailable, answer: "absent" },
+    { label: "404 targetUnavailable", reason: remoteSendText.reasons.targetUnavailable, answer: "targetUnavailable" },
+    { label: "409 targetFull", reason: remoteSendText.reasons.targetFull, answer: "targetFull" },
+    { label: "413", reason: remoteSendText.reasons.tooLarge, answer: "tooLarge" },
+    { label: "an expired command", reason: remoteSendText.reasons.expired, answer: "expired" },
+    { label: "a host refusal", reason: remoteSendText.reasons.busy, answer: "refused" },
     {
         label: "an unsupported action",
-        reason: "The host is running an older version. Reload the host tab to run this action.",
+        reason: remoteSendText.reasons.unsupported,
         answer: "unsupported",
     },
 ] as const;
@@ -438,7 +440,7 @@ it.each(definiteAnswers)(
                     await ended(sending, false, { ...endRefused, settled: !marked, requestUncertain: marked }, marked);
                     expect(stubs.local).not.toHaveBeenCalled();
                     expect(stubs.toast).toHaveBeenCalledExactlyOnceWith(
-                        `Remote send through Desk: ${reason}${marked ? " The outcome is still unknown. Retry unchanged text to keep the same request." : ""}`,
+                        `Remote send through Desk: ${reason}${marked ? ` ${remoteSendText.uncertain}` : ""}`,
                     );
                     expect(stubs.error).not.toHaveBeenCalled();
                 }
@@ -458,9 +460,7 @@ it("shows commandChanged as an error and preserves uncertainty without falling b
         postAnswer = () => Response.json({ error: "commandChanged" }, { status: 409 });
         await ended(start(), false, { ...endRefused, settled: false, requestUncertain: true }, true);
         expect(stubs.local).not.toHaveBeenCalled();
-        expect(stubs.error).toHaveBeenCalledExactlyOnceWith(
-            "This request id belongs to another remote action. Its outcome is unknown. Change the text before sending a new request.",
-        );
+        expect(stubs.error).toHaveBeenCalledExactlyOnceWith(remoteSendText.commandChanged);
         expect(stubs.toast).not.toHaveBeenCalled();
     }
 });
@@ -488,7 +488,7 @@ it.each(["uncertain", "forgotten", "unknownCommand", "unanswered post", "unanswe
             await ended(sending, false, endUncertain, true);
             expect(stubs.local).not.toHaveBeenCalled();
             expect(stubs.toast).toHaveBeenCalledExactlyOnceWith(
-                "Remote send through Desk: The outcome is still unknown. Retry unchanged text to keep the same request.",
+                `Remote send through Desk: ${remoteSendText.uncertain}`,
             );
         }
     },

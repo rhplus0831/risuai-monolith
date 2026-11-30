@@ -72,11 +72,11 @@
 
 <div class="flex flex-col mt-2 gap-1">
     <Check bind:check={settings.ui.notification} name={language.notification} onChange={onSwitch} />
-    <span class="text-textcolor2 text-sm">
+    <span class="text-textcolor2 text-xs">
         {language.pushNotifications.thisBrowser}: {statusText($pushBrowserState)}
     </span>
     {#if $pushBrowserState.error}
-        <span class="text-draculared text-sm">{$pushBrowserState.error}</span>
+        <span class="text-draculared text-xs">{$pushBrowserState.error}</span>
     {/if}
     {#if $pushBrowserState.availability === "ok" && $pushBrowserState.permission !== "denied"}
         <div>

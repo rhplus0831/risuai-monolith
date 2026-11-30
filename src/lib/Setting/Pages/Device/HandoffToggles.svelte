@@ -10,7 +10,7 @@
 <div class="flex flex-col gap-2 mt-4 text-textcolor">
     <Alert status="warning" role="note">{language.deviceLink.handoffWarning}</Alert>
     <CheckInput bind:check={$acceptHandoffs} name={language.serverJob.handoff.acceptHandoffs} />
-    <p class="text-sm text-textcolor2">{language.serverJob.handoff.acceptHelp}</p>
+    <p class="text-xs text-textcolor2">{language.serverJob.handoff.acceptHelp}</p>
     <CheckInput bind:check={$preferHandoff} name={language.serverJob.handoff.preferHandoff} />
-    <p class="text-sm text-textcolor2">{language.serverJob.handoff.preferHelp}</p>
+    <p class="text-xs text-textcolor2">{language.serverJob.handoff.preferHelp}</p>
 </div>

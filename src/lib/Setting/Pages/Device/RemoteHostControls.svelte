@@ -24,7 +24,7 @@
 
 <div class="flex flex-col gap-2 mt-4 text-textcolor">
     <CheckInput bind:check={$remoteSend} name={language.serverJob.remoteSend.settings.enabled} />
-    <p class="text-sm text-textcolor2">{language.serverJob.remoteSend.settings.help}</p>
+    <p class="text-xs text-textcolor2">{language.serverJob.remoteSend.settings.help}</p>
     <p class="mt-2">{language.serverJob.remoteSend.settings.hosts}</p>
     {#if hosts.length > 0 || awayHost !== null}
         <ul class="flex flex-col gap-2">
@@ -76,12 +76,12 @@
             {/if}
         </ul>
     {:else}
-        <p class="text-sm text-textcolor2">{language.serverJob.remoteSend.settings.noHosts}</p>
+        <p class="text-xs text-textcolor2">{language.serverJob.remoteSend.settings.noHosts}</p>
     {/if}
-    <p class="text-sm text-textcolor2">{language.serverJob.remoteSend.settings.hostHelp}</p>
+    <p class="text-xs text-textcolor2">{language.serverJob.remoteSend.settings.hostHelp}</p>
     {#if hosts.length > 0}
-        <p class="text-sm text-textcolor2">{language.serverJob.remoteHost.reloadHelp}</p>
+        <p class="text-xs text-textcolor2">{language.serverJob.remoteHost.reloadHelp}</p>
     {/if}
     <CheckInput bind:check={$remoteSendFallback} name={language.serverJob.remoteSend.settings.fallback} />
-    <p class="text-sm text-textcolor2">{language.serverJob.remoteSend.settings.fallbackHelp}</p>
+    <p class="text-xs text-textcolor2">{language.serverJob.remoteSend.settings.fallbackHelp}</p>
 </div>

@@ -9,5 +9,5 @@
 
 <div class="flex flex-col items-start gap-2 mt-4 text-textcolor">
     <Button onclick={() => hostMode.set(true)}>{language.serverJob.remoteHost.start}</Button>
-    <p class="text-sm text-textcolor2">{language.serverJob.remoteHost.help}</p>
+    <p class="text-xs text-textcolor2">{language.serverJob.remoteHost.help}</p>
 </div>
