@@ -33,7 +33,7 @@ function withResolvers<T>() {
 // upstream: the JWT and epoch rules, the body validation, the SSE answer, the answer route, a
 // client that disconnects over a real socket, maintenance, shutdown, and the six auxiliary
 // operations (JWT only, the exact endpoint, the server's credential, no redirect followed, redacted
-// errors, the raw body preserved). The registry's own contracts are in `llmRequests.test.ts`.
+// errors, the raw body preserved). The registry's own contracts are in `llmRequests*.test.ts`.
 
 const SECRET = {
     proxy: "sk-proxy-SENTINEL-1111",

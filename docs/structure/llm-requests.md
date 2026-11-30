@@ -335,11 +335,12 @@ and `credentialId` stay on the profile record.
   ([test-harness](test-harness.md) `Slow-test table`).
 - `e2e`: `e2e/apiKeys.spec.ts` (key editing and profile binding through the real server); `e2e/chatBinding.spec.ts` (two
   bound chats reach a mock provider with their own model and `max_tokens`).
-- Adapter oracle: `server/src/tests/llmProviderAdapters.test.ts` freezes time and ids and records upstream calls. Its
-  reference values come from recorded browser output. Fake timers drive the tool-call retry waits.
+- Adapter oracle: `server/src/tests/llmProviderAdapters*.test.ts` freeze time and ids and record upstream calls over
+  `llmProviderAdaptersHarness.ts`. The core file's reference values come from recorded browser output. Fake timers drive
+  the tool-call retry waits.
 - `server/src/tests/llmStreamParsing.test.ts` runs the adapters over the real transport with explicit upstream reads and
   checks the SSE and delta contract.
-- `server/src/tests/llmRequests.test.ts` `fakeStore` stands in for the `ResourceStore` under `createLlmRequests`, over
+- `server/src/tests/llmRequestsHarness.ts` `fakeStore` stands in for the `ResourceStore` under `createLlmRequests`, over
   records the test sets (`makeRecords`).
 - `src/ts/process/request/tests/transport.test.ts` `controlledResponse` stands in for the `POST /api/llm/request` body:
   the test pushes its frames and closes it. The file runs in happy-dom, since the record views need client `$state`.

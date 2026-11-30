@@ -1,7 +1,5 @@
 {
   "server/src/tests/backups.test.ts": 2510,
-  "server/src/tests/llmProviderAdapters.test.ts": 3249,
-  "server/src/tests/llmRequests.test.ts": 3055,
   "server/src/tests/mcp.test.ts": 2728,
   "src/lib/ChatScreens/DefaultChatScreen.drafts.test.ts": 2790,
   "src/ts/network/jobChannel.test.ts": 2662,

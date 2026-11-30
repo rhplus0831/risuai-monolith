@@ -49,7 +49,7 @@ import { sleep, waitFor } from "./testSupport.ts";
 // buffered answer, an aborted job, the Anthropic batch's exchanges and first byte (the results' first
 // chunk; a `null` acknowledgement, a refused submit whose body cannot be read, an acknowledgement
 // that is not JSON), and Horde's malformed submit id. The store's own rules are in
-// `requestHistory.test.ts`, the observer's contract in `llmRequests.test.ts`, the HTTP wiring in
+// `requestHistory.test.ts`, the observer's contract in `llmRequests.jobs.test.ts`, the HTTP wiring in
 // `llmRoutes.test.ts`.
 
 const SECRET = "sk-proxy-SENTINEL-1111";
@@ -64,7 +64,7 @@ const utf8 = (text: string) => Buffer.byteLength(text, "utf8");
 
 // ---------------------------------------------------------------------------------------------
 // The settings records, the store, and the request layer over a recording upstream (as
-// `llmRequests.test.ts` builds them, plus `providers` and `secrets` overrides and the history).
+// `llmRequestsHarness.ts` builds them, plus `providers` and `secrets` overrides and the history).
 
 type Records = Record<string, unknown> & {
     characters?: Record<string, unknown>;

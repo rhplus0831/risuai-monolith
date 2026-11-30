@@ -36,7 +36,7 @@ import { seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
 // error; the fatal latch (a barrier failure caught by `pcall` has no later effect); writes built
 // from the current chat after an external edit; and the notices kept before the owner's first
 // attach (an ended job, and the order against a question). The in-process `runInJob` is in
-// `llmRequests.test.ts`; the hub's byte budget in `jobChannel.test.ts`.
+// `llmRequests.jobs.test.ts`; the hub's byte budget in `jobChannel.test.ts`.
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 const SLOW = 60_000;

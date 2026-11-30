@@ -11,7 +11,7 @@ import type { LlmRequestBody, LlmRequestEvent, StreamResponseChunk } from "../..
 // later event, callbacks answered without holding up the stream, one answer per callback id,
 // nothing started after the request ended); the terminals (EOF without one is a failure); the HTTP
 // refusals (412 through the epoch handler). The server side is in
-// `server/src/tests/llmRequests.test.ts`.
+// `server/src/tests/llmRequests*.test.ts`.
 
 const stubs = vi.hoisted(() => ({
     fetch: vi.fn<(path: string, init?: RequestInit) => Promise<Response>>(),
