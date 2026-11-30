@@ -155,19 +155,19 @@
       "part": "projectUpstreamMemory (unsealed upstream export)"
     },
     {
-      "match": "src/ts/process/serverCommands.{ts,test.ts}",
+      "match": "src/ts/process/{serverCommands.{ts,test.ts,?*.test.ts},tests/serverCommandsHarness.ts}",
       "guide": "chat-pipeline",
       "shared": true,
       "part": "send admission, creation and replay"
     },
     {
-      "match": "src/ts/process/serverCommands.{ts,test.ts}",
+      "match": "src/ts/process/{serverCommands.{ts,test.ts,?*.test.ts},tests/serverCommandsHarness.ts}",
       "guide": "network-jobs",
       "shared": true,
       "part": "following jobs, recovery and handoff"
     },
     {
-      "match": "src/ts/process/serverCommands.{ts,test.ts}",
+      "match": "src/ts/process/{serverCommands.{ts,test.ts,?*.test.ts},tests/serverCommandsHarness.ts}",
       "guide": "scripts-triggers",
       "shared": true,
       "part": "button and manual trigger jobs"
@@ -242,7 +242,7 @@
     { "match": "server/src/tests/{cbs*,transformBudget}.test.ts", "guide": "cbs-rendering" },
     { "match": "server/src/tests/importPngCaps.test.ts", "guide": "characters-modules" },
     {
-      "match": "server/src/tests/{assemble,chatTemplate,lore,postProcess,promptTail}.test.ts",
+      "match": "server/src/tests/{{assemble{,.?*},chatTemplate,lore,postProcess,promptTail}.test,assembleHarness}.ts",
       "guide": "chat-pipeline"
     },
     {
@@ -253,7 +253,7 @@
       "match": "server/src/tests/{changeFeed,chatFeedPatches,chatMetadataCoalescingEvents,events}.test.ts",
       "guide": "live-update-feed"
     },
-    { "match": "server/src/tests/llm*.test.ts", "guide": "llm-requests" },
+    { "match": "server/src/tests/{llm*.test,llm{ProviderAdapters,Requests}Harness}.ts", "guide": "llm-requests" },
     {
       "match": "server/src/tests/{auxOps,providerFetch,providerModels,sseLines,toolSchemas}.test.ts",
       "guide": "llm-requests"
@@ -266,7 +266,7 @@
     { "match": "server/src/tests/fixtures/tokens/**", "guide": "tokenizers" },
     { "match": "server/src/tests/{mcp,mcpInternal,mcpSse}.test.ts", "guide": "mcp" },
     {
-      "match": "server/src/tests/{embeddings,hypaV3Budget,hypaV3Limits,hypaV3MemoryWrite,hypaV3Parts,memoryAlgorithms,memoryJobs,memoryTaskHost,memoryTasks,transformers,vectorCache}.test.ts",
+      "match": "server/src/tests/{{embeddings,hypaV3Budget,hypaV3Limits,hypaV3MemoryWrite,hypaV3Parts,memoryAlgorithms,memoryTaskHost,transformers,vectorCache}.test,memory{Jobs,Tasks}{.test,.?*.test,Harness}}.ts",
       "guide": "memory"
     },
     {
@@ -286,12 +286,12 @@
       "part": "span, meter, and dropped-stage output consumed by request history"
     },
     {
-      "match": "server/src/tests/{chatBinding,completionHolds,dynamicAssets,generation*,jobChannel,jobMetadataScope,jobModules,jobRequestModelPreflight,jobScope*,outputMeter,promptRunner,thoughts,tokenRoutes,transform,transformService,translate}.test.ts",
+      "match": "server/src/tests/{{chatBinding,completionHolds,dynamicAssets,generation*,jobChannel,jobMetadataScope,jobModules,jobRequestModelPreflight,jobScope*,outputMeter,promptRunner{,.?*},thoughts,tokenRoutes,transform,transformService,translate}.test,{generationJobs,promptRunner}Harness}.ts",
       "guide": "server-generation"
     },
     { "match": "server/src/tests/chatHistory*.test.ts", "guide": "chat-history" },
     {
-      "match": "server/src/tests/{chatCheckpoint*,chatPatch,chats,chatSourceGeneration,chatStore,chatSummaries,chatTrash,chatTrashPurge,kinds,messageSearch,normalizationPass,normalizeCharacters,normalizeModules,normalizeSections,recordPatchText,resource*,sqliteSynchronous}.test.ts",
+      "match": "server/src/tests/{{chatCheckpoint*,chatPatch,chats,chatSourceGeneration,chatStore{,.?*},chatSummaries,chatTrash,chatTrashPurge,kinds,messageSearch,normalizationPass,normalizeCharacters,normalizeModules,normalizeSections,recordPatchText,resource*,sqliteSynchronous}.test,chatStoreHarness}.ts",
       "guide": "server-resources"
     },
     { "match": "server/src/tests/chatDeletion.ts", "guide": "server-resources" },
@@ -300,7 +300,7 @@
       "guide": "server-backups"
     },
     {
-      "match": "server/src/tests/{memoryStore,normalizeCollections,restoreStage,structuredMemoryRoutes}.test.ts",
+      "match": "server/src/tests/{{memoryStore,normalizeCollections,restoreStage,structuredMemoryRoutes{,.?*}}.test,structuredMemoryRoutesHarness}.ts",
       "guide": "structured-memory"
     },
     { "match": "server/src/tests/testSupport.ts", "guide": "test-harness" },
@@ -404,7 +404,7 @@
       "guide": "assets"
     },
     {
-      "match": "src/ts/storage/tests/{chatStore.test.ts,chatStoreMock.ts,chatLazyLoading.test.ts}",
+      "match": "src/ts/storage/tests/{chatStore{.test,.?*.test,Mock,Harness},chatLazyLoading.test}.ts",
       "guide": "chat-store"
     },
     {
@@ -782,7 +782,7 @@
     { "match": "util/playwright/**", "guide": "playwright-harness" },
     { "match": "util/agentE2e.mjs", "guide": "playwright-harness" },
     {
-      "match": "util/{agentTest.mjs,agentTestScope.mjs,agentTestReporter.ts,agentTestResults.mjs,requireHuman.mjs,overloadTest.mjs,testInventory.mjs}",
+      "match": "util/{agentTest.mjs,agentTestScope.mjs,agentTestReporter.ts,agentTestResults.mjs,requireHuman.mjs,overloadTest.mjs,testInventory.mjs,testFileBudgets.json}",
       "guide": "test-harness"
     },
     { "match": "src/ts/tests/mockOverrides.ts", "guide": "test-harness" },

@@ -8,13 +8,17 @@
 //     test that carries no `slow` tag, or a test's `tags` is not a literal string or an array of literal strings;
 //   - a non-test file under `src`, `server/src`, or `shared` imports test code (a `tests/` path or a
 //     `*.test`/`*.spec` module). A test file is a `*.test.*`/`*.spec.*` file or any file under a
-//     `tests/` directory.
+//     `tests/` directory;
+//   - a Vitest file exceeds its line budget or its ceiling in `util/testFileBudgets.json`, the ceiling
+//     file is invalid, or an entry names a missing file, a non-Vitest file, or a file within the budget.
+// Files above the line target and within their limits print non-failing `near` lines. `--report`
+// prints runner totals, Vitest sizes and line-budget findings without enforcing the checks.
 // The configs are read as source, not run: a config shape this file does not understand (a
 // non-literal pattern, an object spread, an unsupported pattern-list spread, or a duplicate key,
 // `projects`, `typecheck`, `respectGitIgnore`, no
 // `testDir`) is an error, not a guess. The patterns are applied by each runner's own code: Vitest's
 // file glob (tinyglobby, as Vitest calls it) and Playwright's `createFileMatcher` on the absolute path.
-import { readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -35,6 +39,10 @@ export const TEST_ROOTS = ["src", "server", "shared", "util", "e2e"];
 export const PRODUCT_ROOTS = ["src", "server/src", "shared"];
 /** The documented slow-test inventory; its table header and contiguous rows are a parser contract. */
 export const SLOW_TABLE_DOC = "docs/structure/test-harness.md";
+export const TEST_LINES_TARGET = 1_800;
+export const TEST_LINES_BUDGET = 2_500;
+export const TEST_LINES_SMALL = 80;
+const FILE_BUDGETS = "util/testFileBudgets.json";
 /** The first header cell of the slow-test table; a row's bare file name is relative to this directory. */
 const SLOW_TABLE_HEADER = /^Test \(file in `([^`]+)`\)$/;
 const PLAYWRIGHT_DEFAULT_MATCH = "**/*.@(spec|test).?(c|m)[jt]s?(x)";
@@ -198,6 +206,11 @@ export function findTestFiles(root) {
     return files.filter((rel) => TEST_NAME.test(rel.split("/").at(-1))).sort();
 }
 
+/** The owner of a test file, independent of how the runner configs collect it. */
+export function testRunner(rel) {
+    return rel.startsWith("e2e/") && rel.endsWith(".spec.ts") ? "Playwright" : "Vitest";
+}
+
 /** Mismatches between the test files and the two runners' configs. */
 export function checkRunners(root, files = findTestFiles(root)) {
     const vitest = readVitestConfig(readFileSync(path.join(root, "vitest.config.ts"), "utf8"));
@@ -207,8 +220,7 @@ export function checkRunners(root, files = findTestFiles(root)) {
     for (const rel of files) {
         const byVitest = byVitestSet.has(rel);
         const byPlaywright = collectedByPlaywright(root, rel, playwright);
-        // The owner: Playwright for `e2e/**/*.spec.ts`, Vitest for every other test file.
-        const owner = rel.startsWith("e2e/") && rel.endsWith(".spec.ts") ? "Playwright" : "Vitest";
+        const owner = testRunner(rel);
         if (byVitest && byPlaywright) problems.push(`${rel}: collected by both Vitest and Playwright`);
         else if (!byVitest && !byPlaywright) problems.push(`${rel}: collected by no runner (orphan test file)`);
         else if ((owner === "Vitest") !== byVitest) {
@@ -299,6 +311,183 @@ export function slowTagsOf(rel, text) {
     return tags;
 }
 
+export function countTestLines(text) {
+    return text === "" ? 0 : text.replace(/\n$/, "").split("\n").length;
+}
+
+/** The inventory check counts lines during the slow-tag scan so it reads each test only once. */
+function scanTestFiles(root, files, { includePlaywright = false, collectSlowTags = false } = {}) {
+    const sizes = [];
+    const tags = [];
+    for (const file of files) {
+        const runner = testRunner(file);
+        const measure = runner === "Vitest" || includePlaywright;
+        if (!measure && !collectSlowTags) continue;
+        const text = readFileSync(path.join(root, file), "utf8");
+        if (measure) sizes.push({ file, runner, lines: countTestLines(text) });
+        if (collectSlowTags) tags.push(...slowTagsOf(file, text));
+    }
+    return { sizes, tags };
+}
+
+function readFileBudgets(root) {
+    const entries = new Map();
+    let text;
+    try {
+        text = readFileSync(path.join(root, FILE_BUDGETS), "utf8");
+    } catch (error) {
+        const problems = error.code === "ENOENT" ? [] : [`${FILE_BUDGETS}: cannot read file (${error.code})`];
+        return { entries, problems };
+    }
+    let data;
+    try {
+        data = JSON.parse(text);
+    } catch (error) {
+        return { entries, problems: [`${FILE_BUDGETS}: invalid JSON (${error.message}); fix the JSON`] };
+    }
+    if (data === null || typeof data !== "object" || Array.isArray(data)) {
+        return { entries, problems: [`${FILE_BUDGETS}: expected a JSON object mapping test paths to line ceilings`] };
+    }
+    return { entries: new Map(Object.entries(data)), problems: [] };
+}
+
+function validCeiling(value) {
+    return Number.isInteger(value) && value > 0;
+}
+
+function invalidCeilingProblem(file, value, lines) {
+    const count = lines === undefined ? "" : ` (${lines} lines)`;
+    let ceiling = value;
+    if (typeof value === "string") ceiling = JSON.stringify(value);
+    if (value !== null && typeof value === "object") ceiling = Array.isArray(value) ? "array" : "object";
+    return `${FILE_BUDGETS}: ${file}${count} has invalid ceiling ${ceiling}; set it to a positive integer or delete the entry`;
+}
+
+function assessVitestFile(file, lines, value) {
+    const ceiling = validCeiling(value) ? value : undefined;
+    const limit = ceiling ?? TEST_LINES_BUDGET;
+    let problem;
+    if (value !== undefined && ceiling === undefined) {
+        problem = invalidCeilingProblem(file, value, lines);
+    } else if (ceiling !== undefined && lines <= TEST_LINES_BUDGET) {
+        problem = `${file}: ${lines} lines within the ${TEST_LINES_BUDGET}-line budget (ratchet ceiling ${ceiling} lines); delete the entry from ${FILE_BUDGETS}`;
+    } else if (lines > limit) {
+        const cap = ceiling === undefined ? `budget of ${limit} lines` : `ratchet ceiling of ${limit} lines`;
+        problem = `${file}: ${lines} lines (exceeds the ${cap}); split or trim the file to fit`;
+    }
+    return { file, lines, ceiling, limit, headroom: limit - lines, problem };
+}
+
+function inactiveEntryProblem(root, file, ceiling, lines) {
+    const remedy = `delete the entry from ${FILE_BUDGETS}`;
+    const entry = `ratchet ceiling ${ceiling} lines`;
+    if (file.includes("\\") || file.split("/").some((part) => part === "" || part === "." || part === "..")) {
+        return `${file}: expected a repository-relative POSIX path (${entry}); ${remedy}`;
+    }
+    if (lines === undefined) {
+        const location = path.join(root, file);
+        try {
+            const stat = lstatSync(location, { throwIfNoEntry: false });
+            if (!stat) return `${file}: file no longer exists (${entry}); ${remedy}`;
+            if (stat.isFile()) lines = countTestLines(readFileSync(location, "utf8"));
+        } catch (error) {
+            if (error.code === "ENOENT" || error.code === "ENOTDIR") {
+                return `${file}: file no longer exists (${entry}); ${remedy}`;
+            }
+            return `${file}: cannot read lines (${error.code}, ${entry}); ${remedy}`;
+        }
+    }
+    const count = lines === undefined ? "" : `${lines} lines, `;
+    return `${file}: ${count}not a Vitest test file (${entry}); ${remedy}`;
+}
+
+function assessFileBudgets(root, sizes) {
+    const { entries, problems } = readFileBudgets(root);
+    const vitest = [];
+    const playwright = [];
+    for (const { file, runner, lines } of sizes) {
+        if (runner === "Playwright") {
+            playwright.push({ file, lines });
+            continue;
+        }
+        const size = assessVitestFile(file, lines, entries.get(file));
+        entries.delete(file);
+        vitest.push(size);
+        if (size.problem) problems.push(size.problem);
+    }
+    for (const [file, ceiling] of entries) {
+        const lines = playwright.find((size) => size.file === file)?.lines;
+        problems.push(
+            validCeiling(ceiling)
+                ? inactiveEntryProblem(root, file, ceiling, lines)
+                : invalidCeilingProblem(file, ceiling, lines),
+        );
+    }
+    return { vitest, playwright, problems };
+}
+
+/** Problems with Vitest test sizes and their ratchet ceilings. */
+export function checkFileBudgets(root, files = findTestFiles(root)) {
+    return assessFileBudgets(root, scanTestFiles(root, files).sizes).problems;
+}
+
+/** Sizes and line-budget problems for the report, independent of runner configs and slow tags. */
+export function measureFileBudgets(root, files = findTestFiles(root)) {
+    return assessFileBudgets(root, scanTestFiles(root, files, { includePlaywright: true }).sizes);
+}
+
+export function nearTarget({ vitest }) {
+    return vitest.filter(({ lines, problem }) => lines > TEST_LINES_TARGET && !problem);
+}
+
+function sizeText({ lines, headroom, limit, ceiling }) {
+    const cap = ceiling === undefined ? "budget" : "ratchet ceiling";
+    return `${lines} lines, ${headroom} lines of headroom under the ${cap} of ${limit} lines`;
+}
+
+export function formatNear(warnings) {
+    return warnings.map((size) => `${size.file}: near ${sizeText(size)}\n`).join("");
+}
+
+const SIZE_BANDS = [
+    [TEST_LINES_SMALL, "<80"],
+    [300, "80-299"],
+    [800, "300-799"],
+    [1_500, "800-1,499"],
+    [2_500, "1,500-2,499"],
+    [3_000, "2,500-2,999"],
+    [5_000, "3,000-4,999"],
+    [Infinity, ">=5,000"],
+];
+
+export function formatReport({ vitest, playwright, problems }) {
+    const vitestLines = vitest.reduce((total, size) => total + size.lines, 0);
+    const allLines = playwright.reduce((total, size) => total + size.lines, vitestLines);
+    const counts = SIZE_BANDS.map(() => 0);
+    for (const { lines } of vitest) counts[SIZE_BANDS.findIndex(([end]) => lines < end)]++;
+    const large = vitest.filter(({ lines }) => lines > TEST_LINES_TARGET);
+    const small = vitest.filter(({ lines }) => lines < TEST_LINES_SMALL);
+    const output = [
+        `[check:tests] Vitest files: ${vitest.length}`,
+        `[check:tests] Playwright files: ${playwright.length}`,
+        `[check:tests] Total test lines: ${allLines} (Vitest: ${vitestLines})`,
+        "",
+        "Vitest file size bands (lines)",
+        ...SIZE_BANDS.map(([, label], index) => `  ${label}: ${counts[index]}`),
+        "",
+        `Vitest files over ${TEST_LINES_TARGET} lines (${large.length})`,
+        ...large.map((size) => `  ${size.file}: ${sizeText(size)}`),
+        "",
+        `Vitest files under ${TEST_LINES_SMALL} lines (${small.length}, advisory)`,
+        ...small.map(({ file, lines }) => `  ${file}: ${lines} lines`),
+    ];
+    if (problems.length > 0) {
+        output.push("", `Line-budget problems (${problems.length})`);
+        for (const problem of problems) output.push(`  ${problem}`);
+    }
+    return `${output.join("\n")}\n`;
+}
+
 /**
  * The rows of the slow-test table: `{ file, whole, titles }`. A cell names its file in backticks
  * (bare names are relative to the header's directory, a name with a `/` to the repository), then
@@ -382,6 +571,10 @@ export function compareSlowTable(tags, rows) {
 /** Checks both directions: every slow tag needs a row, and every row must match a slow tag. */
 export function checkSlowTable(root, files = findTestFiles(root)) {
     const tags = files.flatMap((rel) => slowTagsOf(rel, readFileSync(path.join(root, rel), "utf8")));
+    return checkSlowTags(root, tags);
+}
+
+function checkSlowTags(root, tags) {
     const rows = readSlowTable(readFileSync(path.join(root, SLOW_TABLE_DOC), "utf8"));
     return compareSlowTable(tags, rows);
 }
@@ -461,20 +654,51 @@ export function checkProductImports(root) {
     return problems;
 }
 
+function readInventory(root) {
+    const files = findTestFiles(root);
+    const { sizes, tags } = scanTestFiles(root, files, { collectSlowTags: true });
+    return { files, tags, measure: assessFileBudgets(root, sizes) };
+}
+
+function inventoryProblems(root, { files, tags, measure }) {
+    return [
+        ...checkRunners(root, files),
+        ...checkSlowTags(root, tags),
+        ...checkProductImports(root),
+        ...measure.problems,
+    ];
+}
+
 /** Unsupported runner config or unparseable Svelte source aborts the check instead of being skipped. */
 export function checkInventory(root) {
-    const files = findTestFiles(root);
-    return [...checkRunners(root, files), ...checkSlowTable(root, files), ...checkProductImports(root)];
+    return inventoryProblems(root, readInventory(root));
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
-    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-    const problems = checkInventory(root);
-    if (problems.length > 0) {
-        process.stderr.write(
-            `[check:tests] ${problems.length} mismatch(es):\n${problems.map((p) => `  ${p}\n`).join("")}`,
-        );
-        process.exit(1);
+    process.stdout.on("error", (error) => {
+        if (error.code !== "EPIPE") throw error;
+    });
+    const args = process.argv.slice(2);
+    if (args.some((arg) => arg !== "--report")) {
+        process.stderr.write("usage: node util/testInventory.mjs [--report]\n");
+        process.exit(2);
     }
-    process.stdout.write(`[check:tests] OK: ${findTestFiles(root).length} test files, slow table, product imports\n`);
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+    if (args.length > 0) {
+        process.stdout.write(formatReport(measureFileBudgets(root)));
+    } else {
+        const inventory = readInventory(root);
+        process.stdout.write(formatNear(nearTarget(inventory.measure)));
+        const problems = inventoryProblems(root, inventory);
+        if (problems.length > 0) {
+            process.stderr.write(
+                `[check:tests] ${problems.length} mismatch(es):\n${problems.map((p) => `  ${p}\n`).join("")}`,
+            );
+            process.exitCode = 1;
+        } else {
+            process.stdout.write(
+                `[check:tests] OK: ${inventory.files.length} test files, slow table, product imports, file budgets\n`,
+            );
+        }
+    }
 }

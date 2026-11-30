@@ -1,0 +1,20 @@
+{
+  "server/src/tests/assemble.test.ts": 3531,
+  "server/src/tests/backups.test.ts": 2510,
+  "server/src/tests/chatStore.test.ts": 4727,
+  "server/src/tests/generationJobs.test.ts": 3417,
+  "server/src/tests/llmProviderAdapters.test.ts": 3249,
+  "server/src/tests/llmRequests.test.ts": 3055,
+  "server/src/tests/mcp.test.ts": 2728,
+  "server/src/tests/memoryJobs.test.ts": 5615,
+  "server/src/tests/memoryTasks.test.ts": 9423,
+  "server/src/tests/promptRunner.test.ts": 4880,
+  "server/src/tests/structuredMemoryRoutes.test.ts": 5194,
+  "src/lib/ChatScreens/DefaultChatScreen.drafts.test.ts": 2790,
+  "src/lib/Others/StructuredMemory/StructuredMemoryPanel.test.ts": 6711,
+  "src/ts/network/jobChannel.test.ts": 2662,
+  "src/ts/process/serverCommands.test.ts": 3394,
+  "src/ts/storage/tests/chatStore.test.ts": 3962,
+  "src/ts/storage/tests/resourceSyncChats.test.ts": 2677,
+  "src/ts/storage/tests/resourceSyncHydration.test.ts": 2585
+}

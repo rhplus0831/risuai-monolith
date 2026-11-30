@@ -1,9 +1,18 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkInventory, readPlaywrightConfig, readVitestConfig } from "./testInventory.mjs";
+import {
+    checkFileBudgets,
+    checkInventory,
+    formatNear,
+    measureFileBudgets,
+    nearTarget,
+    readPlaywrightConfig,
+    readVitestConfig,
+} from "./testInventory.mjs";
 
 // Built by concatenation: Vitest reads a module tag anywhere in a file's text, so the literal marker
 // here would tag this file `slow`.
@@ -74,6 +83,14 @@ function tree(files: Record<string, string>) {
         writeFileSync(path.join(root, rel), text);
     }
     return root;
+}
+
+function runInventory(root: string, ...args: string[]) {
+    const script = "util/testInventory.mjs";
+    mkdirSync(path.join(root, "util"), { recursive: true });
+    copyFileSync(path.join(import.meta.dirname, "testInventory.mjs"), path.join(root, script));
+    symlinkSync(path.join(import.meta.dirname, "../node_modules"), path.join(root, "node_modules"), "junction");
+    return spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: "utf8" });
 }
 
 describe("checkInventory", () => {
@@ -148,6 +165,155 @@ describe("checkInventory", () => {
             'src/ts/feature.ts: product code imports test code "./tests/fixture"',
             'shared/codec.ts: product code imports test code "../src/ts/tests/fixture.ts"',
         ]);
+    });
+});
+
+describe("test file budgets", () => {
+    const ratchet = "util/testFileBudgets.json";
+
+    it("enforces the 2,500-line budget without a ratchet", () => {
+        const root = tree({
+            ...CLEAN,
+            "util/at-budget.test.ts": "\n".repeat(2_500),
+            "util/over-budget.spec.ts": "\n".repeat(2_500) + "// Last line without a newline",
+        });
+        const expected = [expect.stringMatching(/^util\/over-budget\.spec\.ts:.*\b2501\b.*\b2500\b/)];
+        expect(checkFileBudgets(root)).toEqual(expected);
+        expect(checkInventory(root)).toEqual(expected);
+    });
+
+    it("warns only above target and within the applicable limit", () => {
+        const root = tree({
+            ...CLEAN,
+            "util/at-target.test.ts": "\n".repeat(1_800),
+            "util/above-target.test.ts": "\n".repeat(1_801),
+            "util/ratcheted.test.ts": "\n".repeat(2_750),
+            "util/over-budget.test.ts": "\n".repeat(2_501),
+            [ratchet]: JSON.stringify({ "util/ratcheted.test.ts": 2_800 }),
+        });
+        const measured = measureFileBudgets(root);
+        expect(measured.problems).toEqual([expect.stringMatching(/^util\/over-budget\.test\.ts:/)]);
+        expect(formatNear(nearTarget(measured)).trimEnd().split("\n").sort()).toEqual([
+            expect.stringMatching(/^util\/above-target\.test\.ts:.*\bnear\b.*\b1801\b.*\b699\b/),
+            expect.stringMatching(/^util\/ratcheted\.test\.ts:.*\bnear\b.*\b2750\b.*\b50\b.*\b2800\b/),
+        ]);
+    });
+
+    it("allows the exact ratchet ceiling and rejects growth past it", () => {
+        const root = tree({
+            ...CLEAN,
+            "util/at-ceiling.test.ts": "\n".repeat(2_800),
+            "util/over-ceiling.test.ts": "\n".repeat(2_801),
+            [ratchet]: JSON.stringify({ "util/at-ceiling.test.ts": 2_800, "util/over-ceiling.test.ts": 2_800 }),
+        });
+        expect(checkFileBudgets(root)).toEqual([
+            expect.stringMatching(/^util\/over-ceiling\.test\.ts:.*\b2801\b.*\b2800\b/),
+        ]);
+    });
+
+    it("rejects ratchet entries for missing, non-Vitest, and in-budget files", () => {
+        const root = tree({
+            ...CLEAN,
+            "e2e/flow.spec.ts": "\n".repeat(2_700),
+            "util/trimmed.test.ts": "\n".repeat(2_500),
+            [ratchet]: JSON.stringify({
+                "e2e/flow.spec.ts": 2_800,
+                "util/missing.test.ts": 2_800,
+                "util/trimmed.test.ts": 2_800,
+            }),
+        });
+        expect(checkFileBudgets(root).sort()).toEqual([
+            expect.stringMatching(/^e2e\/flow\.spec\.ts:/),
+            expect.stringMatching(/^util\/missing\.test\.ts:/),
+            expect.stringMatching(/^util\/trimmed\.test\.ts:.*\b2500\b/),
+        ]);
+    });
+
+    it("requires a JSON object with positive integer ceilings", () => {
+        const root = tree({ ...CLEAN, [ratchet]: "{" });
+        expect(checkFileBudgets(root)).toEqual([expect.stringContaining(ratchet)]);
+
+        writeFileSync(path.join(root, ratchet), "[]");
+        expect(checkFileBudgets(root)).toEqual([expect.stringContaining(ratchet)]);
+
+        const invalid = tree({
+            ...CLEAN,
+            "util/fraction.test.ts": "\n".repeat(2_700),
+            "util/zero.test.ts": "\n".repeat(2_700),
+            [ratchet]: JSON.stringify({ "util/fraction.test.ts": 3_000.5, "util/zero.test.ts": 0 }),
+        });
+        expect(checkFileBudgets(invalid).sort()).toEqual([
+            expect.stringMatching(/^util\/testFileBudgets\.json:.*util\/fraction\.test\.ts.*\b3000\.5\b/),
+            expect.stringMatching(/^util\/testFileBudgets\.json:.*util\/zero\.test\.ts.*\b0\b/),
+        ]);
+    });
+
+    it("exempts oversized Playwright specs from the Vitest budget", () => {
+        const root = tree({ ...CLEAN, "e2e/nested/large.spec.ts": "\n".repeat(2_700) });
+        expect(checkFileBudgets(root)).toEqual([]);
+        expect(checkInventory(root)).toEqual([]);
+    });
+
+    it("reports runner totals, Vitest size bands, and large and small files even over budget", () => {
+        const sizes = {
+            "util/empty.test.ts": 0,
+            "util/tiny.test.ts": 79,
+            "util/eighty.test.ts": 80,
+            "util/three-hundred.test.ts": 300,
+            "util/eight-hundred.test.ts": 800,
+            "util/at-target.test.ts": 1_800,
+            "util/near.test.ts": 1_801,
+            "util/at-budget.test.ts": 2_500,
+            "util/ratcheted.test.ts": 3_000,
+            "util/over-budget.test.ts": 5_000,
+            "e2e/large.spec.ts": 5_200,
+        };
+        const root = tree({
+            ...Object.fromEntries(Object.entries(sizes).map(([file, lines]) => [file, "\n".repeat(lines)])),
+            [ratchet]: JSON.stringify({ "util/ratcheted.test.ts": 3_200 }),
+        });
+        const report = runInventory(root, "--report");
+        expect(report.status, report.stderr).toBe(0);
+
+        const [totals, bands, large, small] = report.stdout.trimEnd().split(/\n\n+/);
+        const rows = (section: string) =>
+            section
+                .split("\n")
+                .slice(1)
+                .map((row) => row.trim())
+                .sort();
+        expect(totals).toMatch(/Vitest files:\s*10\b/);
+        expect(totals).toMatch(/Playwright files:\s*1\b/);
+        expect(totals).toMatch(/Total test lines:\s*20560\b/);
+        expect(rows(bands)).toEqual([
+            "1,500-2,499: 2",
+            "2,500-2,999: 1",
+            "3,000-4,999: 1",
+            "300-799: 1",
+            "80-299: 1",
+            "800-1,499: 1",
+            "<80: 2",
+            ">=5,000: 1",
+        ]);
+        expect(large).toMatch(/Vitest files over 1800\b/);
+        expect(rows(large)).toEqual([
+            expect.stringMatching(/^util\/at-budget\.test\.ts:.*\b2500\b.*\b0\b/),
+            expect.stringMatching(/^util\/near\.test\.ts:.*\b1801\b.*\b699\b/),
+            expect.stringMatching(/^util\/over-budget\.test\.ts:.*\b5000\b.*-2500\b/),
+            expect.stringMatching(/^util\/ratcheted\.test\.ts:.*\b3000\b.*\b200\b.*\b3200\b/),
+        ]);
+        expect(small).toMatch(/Vitest files under 80\b.*\badvisory\b/);
+        expect(rows(small)).toEqual([
+            expect.stringMatching(/^util\/empty\.test\.ts:.*\b0\b/),
+            expect.stringMatching(/^util\/tiny\.test\.ts:.*\b79\b/),
+        ]);
+    });
+
+    it("rejects an unknown CLI argument even alongside --report", () => {
+        const result = runInventory(tree(CLEAN), "--report", "--unknown");
+        expect(result.status).toBe(2);
+        expect(result.stderr).toMatch(/\busage\b/i);
+        expect(result.stdout).toBe("");
     });
 });
 
