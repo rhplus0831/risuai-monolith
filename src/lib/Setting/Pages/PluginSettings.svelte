@@ -121,7 +121,7 @@
                 </li>
             {/each}
         </ul>
-        <p class="text-sm text-textcolor2">{language.serverJob.remoteHost.reloadHelp}</p>
+        <p class="text-xs text-textcolor2">{language.serverJob.remoteHost.reloadHelp}</p>
     </section>
 {/if}
 
@@ -136,7 +136,7 @@
 
     {#if safeBootOff("plugins")}
         <!-- Safe boot: `loadPlugins` loads nothing in this page load, so the controls below only save. -->
-        <span class="text-textcolor2 text-sm mb-4">{language.safeBootPluginsOff}</span>
+        <span class="text-textcolor2 text-xs mb-4">{language.safeBootPluginsOff}</span>
     {/if}
 
     <div class="border-solid border-darkborderc p-2 flex flex-col border-1">
@@ -371,7 +371,7 @@
                                 }
                             }
                         />
-                        <p class="text-sm text-textcolor2">
+                        <p class="text-xs text-textcolor2">
                             {language.pluginCompletionWaitHelp
                                 .replace(
                                     "{place}",
@@ -389,7 +389,7 @@
                         onChange={requestPluginReload}
                     />
                     {#if settings.plugins[i].chatInstances === true && pluginInstanceLocalKeys(settings.plugins[i]).length === 0}
-                        <p class="text-sm text-textcolor2">{language.pluginChatInstancesNeedKey}</p>
+                        <p class="text-xs text-textcolor2">{language.pluginChatInstancesNeedKey}</p>
                     {/if}
                     <label for={`plugin-instance-local-keys-${i}`}>{language.pluginInstanceLocalKeys}</label>
                     <TextAreaInput
@@ -409,7 +409,7 @@
                             writeInstanceLocalKeys(i, parseInstanceLocalKeys(text));
                         }}
                     />
-                    <p class="text-sm text-textcolor2">{language.pluginInstanceLocalKeysHelp}</p>
+                    <p class="text-xs text-textcolor2">{language.pluginInstanceLocalKeysHelp}</p>
                     {#each (KNOWN_INSTANCE_LOCAL_KEYS[plugin.name] ?? []).filter((key) => !pluginInstanceLocalKeys(settings.plugins[i]).includes(key)) as key (key)}
                         <button
                             type="button"

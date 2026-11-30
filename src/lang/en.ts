@@ -1035,7 +1035,7 @@ export const languageEnglish = {
     pluginDataSearch: "Search keys",
     pluginDataOwner: "Plugin owner",
     pluginDataLegacyDescription:
-        "Legacy keys are shared until a plugin claims them on write. Assign a key to move it into an installed plugin's storage.",
+        "Shared across plugins until one writes to a key. Assign a key to move it into an installed plugin's storage.",
     pluginDataAssignOwner: "Assign legacy keys to",
     pluginDataAssign: "Assign to plugin",
     pluginDataAssignOverwriteConfirm: 'Replace "{key}" in {owner}\'s storage with this legacy value?',
@@ -1052,7 +1052,7 @@ export const languageEnglish = {
     pluginDataDeleteNamespaceConfirm: "Delete all data in {namespace}?",
     pluginDataError: "Could not read or update plugin data: {error}",
     pluginResetPermissions: "Reset permissions",
-    pluginResetPermissionsConfirm: 'Reset permissions for "{name}"? Permission requests will ask again.',
+    pluginResetPermissionsConfirm: 'Reset permissions for "{name}"?\n\nPermission requests will ask again.',
     pluginPermissionResetError: "Could not reset plugin permissions: {error}",
     pluginPermissionsEdit: "Permissions",
     pluginCompletionWait: "Wait for this plugin before the completion notification",
@@ -1064,17 +1064,17 @@ export const languageEnglish = {
         "Chat instances stay off until a key is listed below; the main instance keeps serving every job.",
     pluginInstanceLocalKeys: "Instance-local storage keys (one per line)",
     pluginInstanceLocalKeysHelp:
-        "Each loaded instance of this plugin keeps its own value of these plugin storage keys, in memory only. A plugin with a startup guard needs that guard's key listed; a plugin without one can list any key it does not use.",
+        "Kept separately in memory for each loaded instance. List the plugin's startup-guard key (or any unused key if it has none).",
     pluginInstanceLocalKeysSuggestion: "Add {key}",
     pluginPermissionsReview:
-        'Permissions of "{name}"\n\nA checked permission is allowed without asking until the plugin\'s script changes. An unchecked one is asked when the plugin first needs it. Saving restarts the plugin.\n\nSave these permissions?',
+        'Permissions for "{name}"\n\nChecked permissions are allowed until the script changes; unchecked ones ask on first use. Saving restarts the plugin.\n\nSave these permissions?',
     pluginPermissionsCarriedOver: "The permissions the previous version was allowed are checked.",
     pluginPermissionsInstallNote: "The plugin is installed whichever you answer.",
     pluginPermissionSaveError: "Could not save plugin permissions: {error}",
     pluginImportSavePending:
-        "The server has not answered the plugin save request yet. Once the save finishes, reload this tab to run the new version.",
+        "Waiting for the plugin save to finish. Reload this page once it completes to run the new version.",
     pluginImportUnconfirmed:
-        "The plugin is still in this tab, but its save could not be confirmed ({{error}}). It has not been started. Keep this page open to retry saving, or import the file again.",
+        "Could not confirm saving this plugin ({{error}}), so it has not started. Keep this page open to retry, or import it again.",
     pluginImportDiscarded: "The imported plugin was replaced by another save. Please import it again.",
     pluginChangedDuringImport:
         "The installed plugin changed elsewhere while its permission list was open. Nothing was installed.",
@@ -1093,8 +1093,7 @@ export const languageEnglish = {
     },
     pluginRemove: "Remove plugin",
     pluginRemoveOrphanGrants: "Remove grants of scripts no installed plugin has",
-    pluginRemoveOrphanGrantsConfirm:
-        "Remove permission grants for scripts that are neither installed nor still running?",
+    pluginRemoveOrphanGrantsConfirm: "Remove permission grants for scripts that are no longer installed or running?",
     pluginOrphanGrantsRemoved: "Unused permission grants removed.",
     language: "Language",
     // The Translation settings page: its menu entry and heading.
@@ -1191,7 +1190,7 @@ export const languageEnglish = {
     SpacedView: "Multiple Character View",
     emphasizedView: "Double Character View",
     pluginWarn: "Installing malicious plugins can cause problems.",
-    pluginConfirm: "Do you really want to import this plugin? Only import plugins from trusted sources.",
+    pluginConfirm: "Import this plugin?\n\nOnly install plugins from sources you trust.",
     pluginContainsExternalMedia: "This plugin contains external media.",
     pluginContainsExternalJS: "This plugin contains external Javascript.",
     createGroupImg: "Generate group icon",
@@ -2510,7 +2509,7 @@ export const languageEnglish = {
     options: "Options",
     alertContent: "Alert Content",
     lowLevelAccessImportQuestion:
-        "This content uses Low Level Access, which means it can access the AI model and your storage directly. Import it with Low Level Access, or without it? Without it, the parts that need it will not work; you can turn it on later in its settings.",
+        "This content uses Low Level Access, allowing direct AI model calls and storage access.\n\nImport with Low Level Access enabled? Without it, dependent features will not run, and you can enable it later in settings.",
     lowLevelAccessImportWith: "Import with Low Level Access",
     lowLevelAccessImportWithout: "Import without Low Level Access",
     extractRegex: "Extract Text with Regex",
@@ -3985,8 +3984,8 @@ export const languageEnglish = {
     personaNote: "Persona Note",
     personaNotePlaceholder:
         "A memo to tell this persona apart. It is not sent to the AI.\nShown in the persona list (first line only) and in the chat tab of the sidebar.\nExample: [Alternate Hunters persona]",
-    mcpAccessPrompt: '{{tool}} is trying to "{{action}}". Do you want to allow this?',
-    rememberToolUsage: "Remember tool usage",
+    mcpAccessPrompt: '{{tool}} wants to "{{action}}". Allow this?',
+    rememberToolUsage: "Remember this permission choice",
     simplifiedToolUse: "Simplified tool usage",
     toolCalled: "Tool '{{tool}}' Called",
     static: "Static",
@@ -4496,7 +4495,7 @@ export const languageEnglish = {
         "Risuai runs only through its self-host server.\nStart the server with `pnpm runserver` or Docker, then open the server's root URL (for example http://localhost:6001/).",
     generatedByAIDisclaimer: "This content was generated by AI and may contain inaccuracies or biases.",
     aiGenerationWarning: "Contents will be AI generated and may contain inaccuracies or biases.",
-    duplicatePluginFoundUpdateIt: "Duplicate plugin found. do you want to update the existing plugin?",
+    duplicatePluginFoundUpdateIt: "A plugin with this name is already installed. Update the existing plugin?",
     pluginApiVersionUnsupported:
         "This plugin does not declare API version 3.0. Plugin API 2.0 and 2.1 are no longer supported. Add `//@api 3.0` and update the plugin to API 3.0.",
     pluginApiVersionUnsupportedLoad:
@@ -4513,7 +4512,7 @@ export const languageEnglish = {
         "If the app keeps failing to start, open it with plugins, custom CSS, and GUI HTML off (safe boot): {url}",
     safeBootPluginsOff:
         "Plugins are off for this page load (safe boot). Changes here are saved and take effect after a normal reload.",
-    pluginUpdateFoundInstallIt: "Plugin update found. Do you want to install the update?",
+    pluginUpdateFoundInstallIt: "A plugin update is available. Install it now?",
     goToChat: "Go to Chat",
     bookmark: "Bookmark",
     rerender: "Re-render",
@@ -4536,24 +4535,20 @@ export const languageEnglish = {
     newMessageButtonRightCenter: "Right Center",
     newMessageButtonTopBar: "Top Bar",
     trimStartNewChat: "Trim 'Start New Chat' Messages",
-    fetchLogConsent:
-        "Plugin {} is requesting to fetch logs, which may expose sensitive information. Do you want to allow this?",
+    fetchLogConsent: "Plugin {} wants to read request logs, which may include sensitive information.\n\nAllow this?",
     getFullDatabaseConsent:
-        "Plugin {} is requesting to access the full database, which may expose sensitive information. Do you want to allow this?",
+        "Plugin {} wants to read the full database, which may include sensitive data.\n\nAllow this?",
     dbWriteConsent:
-        "Plugin {} is requesting permission to modify your database, including characters, chats, modules and settings. Do you want to allow this?",
+        "Plugin {} wants to modify your database (characters, chats, modules, and settings).\n\nAllow this?",
     mainDomAccessConsent:
-        "Plugin {} is requesting to access the main Document, which may expose sensitive information. Do you want to allow this?",
-    replacerPermissionConsent:
-        "Plugin {} is requesting permission to replace content in the chat, which may be used to manipulate the conversation. Do you want to allow this?",
+        "Plugin {} wants direct access to the main app document, which can be a security risk.\n\nAllow this?",
+    replacerPermissionConsent: "Plugin {} wants to modify chat content and request bodies.\n\nAllow this?",
     providerPermissionConsent:
-        "Plugin {} is requesting permission to access the provider, which may allow it to make unauthorized API calls. Do you want to allow this?",
-    inlayPermissionConsent:
-        "Plugin {} is requesting permission to access the inlay, which may allow it to read, write or edit the inlay content. Do you want to allow this?",
-    sendChatConsent:
-        "Plugin {} is requesting permission to send chat messages on your behalf, which will trigger AI responses. Do you want to allow this?",
+        "Plugin {} wants to act as an AI model provider and make external API requests.\n\nAllow this?",
+    inlayPermissionConsent: "Plugin {} wants to read or modify inlay media files.\n\nAllow this?",
+    sendChatConsent: "Plugin {} wants to send chat messages on your behalf, triggering AI replies.\n\nAllow this?",
     globalStyleConsent:
-        "Plugin {} is requesting permission to apply its chat panel's styles to the whole app, which can change or hide any part of the screen and load resources from other hosts. If you decline, the panel is shown without those styles. Do you want to allow this?",
+        "Plugin {} wants to apply its styles to the whole app, which can alter the UI or load external resources.\n\nIf declined, the panel opens without those styles. Allow this?",
     createFolderOnBranch: "Create Folder on Branch",
     hamburgerButtonBottom: "Move Menu Button to Bottom of Sidebar",
     partialBackupFirstConfirm:
@@ -4603,9 +4598,9 @@ export const languageEnglish = {
     blockquoteStyling: "Blockquote Styling",
     dynamicModelRegistry: "Dynamic Model Registry",
     confirmInstallPluginViaPlugin:
-        'You are trying to install the plugin "{plugin}" via another plugin. This can be dangerous if the source plugin is not trustworthy. Do you want to continue?',
+        'A plugin wants to install another plugin ("{plugin}").\n\nOnly continue if you trust the requesting plugin. Install it?',
     confirmReplacePluginViaPlugin:
-        'Another plugin is trying to replace the installed plugin "{plugin}" with a different script. This can be dangerous if the source plugin is not trustworthy. Do you want to continue?',
+        'A plugin wants to replace the installed plugin "{plugin}" with a different script.\n\nOnly continue if you trust the requesting plugin. Replace it?',
     disableSeperateParameterChangeOnPresetChange: "Disable Separate Parameter Change on Preset Change",
     keepSessionAlive: "Keep Session Alive",
     keepSessionAlivePip: "Via PIP",

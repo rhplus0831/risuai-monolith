@@ -224,7 +224,7 @@
             <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
                 <div>
                     <h4 class="font-bold">{namespaceLabel(namespace.id, namespace.owner)}</h4>
-                    <p class="text-sm text-textcolor2">
+                    <p class="text-xs text-textcolor2">
                         {language.pluginDataKeyCount.replace("{count}", namespace.entries.length.toLocaleString())}
                         · {formatBytes(namespace.bytes)}
                     </p>
@@ -253,7 +253,7 @@
                     </select>
                 </label>
             {:else if namespace.id === "pluginStorage"}
-                <p class="mb-3 text-sm text-textcolor2">{language.pluginDataLegacyDescription}</p>
+                <p class="mb-3 text-xs text-textcolor2">{language.pluginDataLegacyDescription}</p>
                 {#if assignableOwners.length > 0}
                     <label class="mb-3 flex flex-wrap items-center gap-2">
                         <span>{language.pluginDataAssignOwner}</span>
@@ -270,13 +270,13 @@
                 {/if}
             {/if}
             {#if filtered.length === 0}
-                <p class="text-textcolor2">{language.pluginDataEmpty}</p>
+                <p class="text-xs text-textcolor2">{language.pluginDataEmpty}</p>
             {:else}
                 <ul class="flex flex-col gap-2">
                     {#each filtered as entry (entry.key)}
                         <li class="flex flex-wrap items-center gap-2 border-t border-darkborderc pt-2">
                             <code class="min-w-0 grow break-all">{JSON.stringify(entry.key)}</code>
-                            <span class="text-sm text-textcolor2">{formatBytes(entry.bytes)}</span>
+                            <span class="text-xs text-textcolor2">{formatBytes(entry.bytes)}</span>
                             <button class="rounded bg-darkbutton p-2" onclick={() => viewJson(namespace, entry.key)}>
                                 {language.pluginDataViewJson}
                             </button>
@@ -321,6 +321,6 @@
         {language.pluginRemoveOrphanGrants}
     </button>
     {#if cleanedGrants}
-        <p role="status" class="text-textcolor2">{language.pluginOrphanGrantsRemoved}</p>
+        <p role="status" class="text-xs text-textcolor2">{language.pluginOrphanGrantsRemoved}</p>
     {/if}
 </div>

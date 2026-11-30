@@ -976,10 +976,10 @@ export const languageKorean = {
     pluginDataSearch: "키 검색",
     pluginDataOwner: "소유 플러그인",
     pluginDataLegacyDescription:
-        "레거시 키는 특정 플러그인이 값을 저장해 소유권을 가져갈 때까지 공유됩니다. 설치된 플러그인에 키를 직접 할당하면 해당 플러그인의 전용 저장소로 이동합니다.",
+        "특정 플러그인이 저장해 소유권을 가져가기 전까지 공유되는 키입니다. 설치된 플러그인에 할당하면 전용 저장소로 이동합니다.",
     pluginDataAssignOwner: "레거시 키를 할당할 플러그인",
     pluginDataAssign: "플러그인에 할당",
-    pluginDataAssignOverwriteConfirm: '{owner} 저장소의 "{key}" 값을 이 레거시 데이터로 덮어쓰시겠습니까?',
+    pluginDataAssignOverwriteConfirm: '{owner} 저장소의 "{key}" 값을 이 레거시 데이터로 덮어쓸까요?',
     pluginRemoveStoredData: "저장된 데이터도 함께 삭제",
     pluginDataRefresh: "새로고침",
     pluginDataBytes: "{bytes}바이트",
@@ -989,12 +989,12 @@ export const languageKorean = {
     pluginDataCloseJson: "JSON 닫기",
     pluginDataDelete: "키 삭제",
     pluginDataDeleteAll: "모두 삭제",
-    pluginDataDeleteKeyConfirm: '{namespace}에서 "{key}" 키를 삭제하시겠습니까?',
-    pluginDataDeleteNamespaceConfirm: "{namespace}의 모든 데이터를 삭제하시겠습니까?",
+    pluginDataDeleteKeyConfirm: '{namespace}에서 "{key}" 키를 삭제할까요?',
+    pluginDataDeleteNamespaceConfirm: "{namespace}의 모든 데이터를 삭제할까요?",
     pluginDataError: "플러그인 데이터를 읽거나 수정하지 못했습니다: {error}",
     pluginResetPermissions: "권한 초기화",
     pluginResetPermissionsConfirm:
-        '"{name}" 플러그인의 권한을 초기화하시겠습니까? 이후 권한이 필요할 때 다시 허용 여부를 묻습니다.',
+        '"{name}" 플러그인의 권한을 초기화할까요?\n\n이후 권한이 필요할 때 다시 허용 여부를 묻습니다.',
     pluginPermissionResetError: "플러그인 권한을 초기화하지 못했습니다: {error}",
     pluginPermissionsEdit: "권한",
     pluginCompletionWait: "완료 알림을 보내기 전에 이 플러그인 기다리기",
@@ -1006,17 +1006,17 @@ export const languageKorean = {
         "아래에 키를 하나 이상 적을 때까지 채팅 인스턴스는 꺼져 있으며, 메인 인스턴스가 모든 작업을 처리합니다.",
     pluginInstanceLocalKeys: "인스턴스 전용 저장소 키 (한 줄에 하나)",
     pluginInstanceLocalKeysHelp:
-        "적은 플러그인 저장소 키는 불러온 인스턴스마다 자기 값을 메모리에만 따로 가집니다. 시작 가드가 있는 플러그인은 그 가드의 키를 적어야 하고, 가드가 없는 플러그인은 쓰지 않는 아무 키나 적으면 됩니다.",
+        "인스턴스마다 메모리에 따로 유지할 키입니다. 시작 가드가 있는 플러그인은 해당 가드 키를, 없으면 사용하지 않는 아무 키나 적어 주세요.",
     pluginInstanceLocalKeysSuggestion: "{key} 추가",
     pluginPermissionsReview:
-        '"{name}" 플러그인의 권한\n\n체크한 권한은 플러그인 스크립트가 바뀔 때까지 묻지 않고 허용합니다. 체크하지 않은 권한은 플러그인이 처음 필요로 할 때 묻습니다. 저장하면 플러그인을 다시 시작합니다.\n\n이 권한으로 저장하시겠습니까?',
+        '"{name}" 플러그인의 권한\n\n체크한 권한은 스크립트가 바뀔 때까지 묻지 않고 허용하며, 체크하지 않은 권한은 처음 필요할 때 묻습니다. 저장하면 플러그인을 다시 시작합니다.\n\n이 권한으로 저장할까요?',
     pluginPermissionsCarriedOver: "이전 버전에 허용했던 권한이 체크되어 있습니다.",
     pluginPermissionsInstallNote: "어느 쪽을 선택해도 플러그인은 설치됩니다.",
     pluginPermissionSaveError: "플러그인 권한을 저장하지 못했습니다: {error}",
     pluginImportSavePending:
-        "플러그인 저장 응답을 기다리는 중입니다. 저장이 끝나면 탭을 새로고침해야 새 버전이 실행됩니다.",
+        "플러그인 저장이 끝나기를 기다리는 중입니다. 저장이 완료되면 페이지를 새로고침해야 새 버전이 실행됩니다.",
     pluginImportUnconfirmed:
-        "플러그인은 이 탭에 남아 있으나 저장 완료 여부를 확인하지 못했습니다 ({{error}}). 플러그인을 시작하지 않았습니다. 저장을 다시 시도할 수 있도록 페이지를 열어 두거나 파일을 다시 가져와 주세요.",
+        "플러그인 저장 여부를 확인하지 못해({{error}}) 아직 시작하지 않았습니다. 재시도를 위해 페이지를 열어 두거나 다시 가져와 주세요.",
     pluginImportDiscarded: "다른 저장으로 가져온 플러그인이 교체되었습니다. 다시 가져와 주세요.",
     pluginChangedDuringImport:
         "권한 목록이 열려 있는 동안 설치된 플러그인이 다른 곳에서 변경되었습니다. 아무것도 설치하지 않았습니다.",
@@ -1035,8 +1035,7 @@ export const languageKorean = {
     },
     pluginRemove: "플러그인 삭제",
     pluginRemoveOrphanGrants: "미설치 플러그인의 남은 권한 정리",
-    pluginRemoveOrphanGrantsConfirm:
-        "현재 설치되어 있지 않고 실행 중이지도 않은 스크립트의 권한을 모두 삭제하시겠습니까?",
+    pluginRemoveOrphanGrantsConfirm: "설치되어 있지 않고 실행 중이지도 않은 스크립트의 권한을 모두 삭제할까요?",
     pluginOrphanGrantsRemoved: "사용하지 않는 권한을 정리했습니다.",
     language: "언어",
     translationSettings: "번역",
@@ -1136,7 +1135,7 @@ export const languageKorean = {
     SpacedView: "멀티플",
     emphasizedView: "더블",
     pluginWarn: "악성 플러그인을 설치하면 보안 및 데이터 문제가 발생할 수 있습니다.",
-    pluginConfirm: "이 플러그인을 정말 가져오시겠습니까? 신뢰할 수 있는 출처의 플러그인만 설치해 주세요.",
+    pluginConfirm: "이 플러그인을 가져올까요?\n\n신뢰할 수 있는 출처의 플러그인만 설치해 주세요.",
     pluginContainsExternalMedia: "이 플러그인에는 외부 미디어가 포함되어 있습니다.",
     pluginContainsExternalJS: "이 플러그인에는 외부 JavaScript 코드가 포함되어 있습니다.",
     createGroupImg: "그룹 아이콘 자동 생성",
@@ -2417,7 +2416,7 @@ export const languageKorean = {
     options: "선택지",
     alertContent: "알림 내용",
     lowLevelAccessImportQuestion:
-        "이 콘텐츠는 저수준 접근(Low Level Access) 권한을 사용합니다. 즉, AI 모델 호출과 저장소에 직접 접근할 수 있습니다. 저수준 접근을 허용하고 가져오시겠습니까? 허용하지 않고 가져오면 이 권한이 필요한 기능은 동작하지 않으며, 나중에 설정에서 켤 수 있습니다.",
+        "이 콘텐츠는 AI 모델 호출과 저장소에 직접 접근하는 저수준 접근(Low Level Access) 권한을 사용합니다.\n\n저수준 접근을 허용하고 가져올까요? 허용하지 않으면 해당 기능이 동작하지 않으며, 나중에 설정에서 켤 수 있습니다.",
     lowLevelAccessImportWith: "저수준 접근 허용하고 가져오기",
     lowLevelAccessImportWithout: "저수준 접근 없이 가져오기",
     extractRegex: "정규식으로 텍스트 추출",
@@ -3890,8 +3889,8 @@ export const languageKorean = {
     personaNote: "페르소나 메모",
     personaNotePlaceholder:
         "같은 이름의 페르소나를 구분하기 위한 개인 메모입니다. AI 프롬프트에는 포함되지 않습니다.\n페르소나 목록(첫 줄만 표시)과 사이드바 채팅 탭에 표시됩니다.\n예: [판타지 세계관용 페르소나]",
-    mcpAccessPrompt: '{{tool}} 도구가 "{{action}}" 작업을 실행하려고 합니다. 허용하시겠습니까?',
-    rememberToolUsage: "이 도구 권한 선택 기억하기",
+    mcpAccessPrompt: '{{tool}} 도구가 "{{action}}" 작업을 실행하려고 합니다. 허용할까요?',
+    rememberToolUsage: "이 도구 권한 선택 저장하기",
     simplifiedToolUse: "간소화된 도구 호출 모드",
     toolCalled: "'{{tool}}' 도구 호출됨",
     static: "정적",
@@ -3942,28 +3941,24 @@ export const languageKorean = {
     newMessageButtonRightCenter: "우측 중앙",
     newMessageButtonTopBar: "상단 바",
     trimStartNewChat: "'새 채팅 시작' 안내 문구 제거",
-    fetchLogConsent:
-        "플러그인 {}에서 요청 로그를 열람하려고 합니다. 민감한 정보가 포함될 수 있습니다. 허용하시겠습니까?",
+    fetchLogConsent: "플러그인 {}에서 요청 로그를 열람하려고 합니다. 민감한 정보가 포함될 수 있습니다.\n\n허용할까요?",
     getFullDatabaseConsent:
-        "플러그인 {}에서 전체 데이터베이스에 접근하려고 합니다. 민감한 데이터가 포함될 수 있습니다. 허용하시겠습니까?",
-    dbWriteConsent:
-        "플러그인 {}이(가) 캐릭터, 채팅, 모듈, 설정 등 데이터베이스를 수정할 권한을 요청하고 있습니다. 허용하시겠습니까?",
+        "플러그인 {}에서 전체 데이터베이스에 접근하려고 합니다. 민감한 데이터가 포함될 수 있습니다.\n\n허용할까요?",
+    dbWriteConsent: "플러그인 {}에서 캐릭터, 채팅, 모듈, 설정 등 데이터베이스를 수정하려고 합니다.\n\n허용할까요?",
     mainDomAccessConsent:
-        "플러그인 {}에서 메인 화면 DOM(Document)에 직접 접근하려고 합니다. 보안상 위험할 수 있습니다. 허용하시겠습니까?",
+        "플러그인 {}에서 메인 화면 DOM(Document)에 직접 접근하려고 합니다. 보안상 위험할 수 있습니다.\n\n허용할까요?",
     replacerPermissionConsent:
-        "플러그인 {}에서 채팅 내용을 수정·치환할 수 있는 권한을 요청합니다. 대화 내용이 변조될 수 있습니다. 허용하시겠습니까?",
+        "플러그인 {}에서 채팅 내용과 요청 본문을 수정·치환하려고 합니다. 대화 내용이 바뀔 수 있습니다.\n\n허용할까요?",
     providerPermissionConsent:
-        "플러그인 {}에서 AI 모델 제공자 권한을 요청합니다. 외부로 API 호출을 보낼 수 있습니다. 허용하시겠습니까?",
-    inlayPermissionConsent:
-        "플러그인 {}에서 인레이 에셋 접근 권한을 요청합니다. 첨부된 미디어 파일을 읽거나 수정할 수 있습니다. 허용하시겠습니까?",
+        "플러그인 {}에서 AI 모델 제공자로 동작해 외부 API 요청을 보내려고 합니다.\n\n허용할까요?",
+    inlayPermissionConsent: "플러그인 {}에서 첨부된 인레이 미디어 파일을 읽거나 수정하려고 합니다.\n\n허용할까요?",
     sendChatConsent:
-        "플러그인 {}에서 사용자를 대신해 채팅 메시지를 전송하려고 합니다. 실제 AI 응답 요청이 발생합니다. 허용하시겠습니까?",
+        "플러그인 {}에서 사용자를 대신해 채팅 메시지를 보내려고 합니다. 실제 AI 응답 요청이 발생합니다.\n\n허용할까요?",
     globalStyleConsent:
-        "플러그인 {}에서 채팅 패널의 스타일을 앱 전체에 적용하려고 합니다. 화면의 어느 부분이든 바꾸거나 가릴 수 있고 다른 호스트의 리소스를 불러올 수 있습니다. 거부하면 패널은 그 스타일 없이 표시됩니다. 허용하시겠습니까?",
+        "플러그인 {}에서 채팅 패널 스타일을 앱 전체에 적용하려고 합니다. 화면을 바꾸거나 외부 리소스를 불러올 수 있습니다.\n\n거부하면 해당 스타일 없이 패널만 표시됩니다. 허용할까요?",
     createFolderOnBranch: "채팅 분기 시 자동으로 폴더 생성",
     goToChat: "채팅으로 이동",
-    duplicatePluginFoundUpdateIt:
-        "동일한 이름의 플러그인이 이미 설치되어 있습니다. 기존 플러그인을 업데이트하시겠습니까?",
+    duplicatePluginFoundUpdateIt: "같은 이름의 플러그인이 이미 설치되어 있습니다. 기존 플러그인을 업데이트할까요?",
     pluginApiVersionUnsupported:
         "이 플러그인에는 API 버전 3.0이 선언되어 있지 않습니다. 구버전 플러그인 API(2.0, 2.1)는 더 이상 지원되지 않으므로 `//@api 3.0`을 추가하고 API 3.0 규격에 맞게 수정해 주세요.",
     pluginApiVersionUnsupportedLoad:
@@ -3982,7 +3977,7 @@ export const languageKorean = {
     safeBootPluginsOff:
         "현재 안전 부팅 모드로 열려 있어 플러그인이 실행되지 않습니다. 여기서 변경한 설정은 정상적으로 저장되며 일반 모드로 새로고침하면 적용됩니다.",
     loadMore: "더 보기",
-    pluginUpdateFoundInstallIt: "플러그인의 새 업데이트가 발견되었습니다. 지금 설치하시겠습니까?",
+    pluginUpdateFoundInstallIt: "새 플러그인 업데이트가 있습니다. 지금 설치할까요?",
     noRequestLogs: "기록된 요청 로그가 없습니다.",
     requestLogCopyFailed: "복사하지 못했습니다",
     requestHistoryServerTab: "서버 기록",
@@ -4500,9 +4495,9 @@ export const languageKorean = {
     blockquoteStyling: "인용문(Blockquote) 스타일 적용",
     dynamicModelRegistry: "동적 모델 목록 갱신",
     confirmInstallPluginViaPlugin:
-        '플러그인이 다른 플러그인 "{plugin}"을(를) 추가로 설치하려고 합니다. 요청한 플러그인을 신뢰할 수 없다면 보안상 위험할 수 있습니다. 계속 설치하시겠습니까?',
+        '플러그인이 다른 플러그인 "{plugin}"을(를) 추가로 설치하려고 합니다.\n\n요청한 플러그인을 신뢰하는 경우에만 진행해 주세요. 계속 설치할까요?',
     confirmReplacePluginViaPlugin:
-        '플러그인이 이미 설치된 플러그인 "{plugin}"을(를) 다른 스크립트로 교체하려고 합니다. 요청한 플러그인을 신뢰할 수 없다면 보안상 위험할 수 있습니다. 계속 교체하시겠습니까?',
+        '플러그인이 설치된 플러그인 "{plugin}"을(를) 다른 스크립트로 교체하려고 합니다.\n\n요청한 플러그인을 신뢰하는 경우에만 진행해 주세요. 계속 교체할까요?',
     disableSeperateParameterChangeOnPresetChange: "프리셋 변경 시 분리된 모델 파라미터 유지",
     keepSessionAlive: "백그라운드 세션 유지",
     keepSessionAlivePip: "PIP 화면 사용",

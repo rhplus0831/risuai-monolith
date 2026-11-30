@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { languageEnglish } from "src/lang/en";
 import { bootMutations, plain, warmMutationGraph } from "src/ts/storage/tests/mutationStoresHarness";
 import type { RPCToolCallContent } from "../../mcplib";
 
@@ -194,7 +195,9 @@ describe("write tools", () => {
             }),
         ).toBe("Successfully updated module Renamed");
         expect(consent.prompts).toEqual([
-            'risu-set-module-info is trying to "modify module (Mod) information". Do you want to allow this?',
+            languageEnglish.mcpAccessPrompt
+                .replace("{{tool}}", "risu-set-module-info")
+                .replace("{{action}}", "modify module (Mod) information"),
         ]);
         await sync.flushResources();
         expect(savedModule()).toMatchObject({

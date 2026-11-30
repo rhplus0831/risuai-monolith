@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { languageEnglish } from "src/lang/en";
 import { bootMutations, plain, warmMutationGraph } from "src/ts/storage/tests/mutationStoresHarness";
 import type { RPCToolCallContent } from "../../mcplib";
 
@@ -184,7 +185,9 @@ describe("write tools on a character that is not selected", () => {
             }),
         ).toBe("Successfully updated character Renamed");
         expect(consent.prompts).toEqual([
-            'risu-set-character-info is trying to "modify character (C) information". Do you want to allow this?',
+            languageEnglish.mcpAccessPrompt
+                .replace("{{tool}}", "risu-set-character-info")
+                .replace("{{action}}", "modify character (C) information"),
         ]);
         await sync.flushResources();
         expect(saved()).toMatchObject({
