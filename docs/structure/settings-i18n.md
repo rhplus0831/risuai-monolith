@@ -99,7 +99,7 @@ Pages live in `src/lib/Setting/Pages/`.
   `""`. An id that names no connection stays selected under a deleted label. See
   [a writer run](structured-memory/writer.md#a-writer-run) for the calls each stage covers.
 - The block's advanced writer settings edit `patchBatchEvents` and `patchFlushImportant`. See
-  [the patch call](structured-memory/writer.md#the-patch-call) for when page updates wait.
+  [deferring page updates](structured-memory/page-updates.md#deferring-page-updates) for when page updates wait.
 - `ImageGenerationSettings` (provider controls, `NAIApiKey`, WaveSpeed LoRA rows) and `VoiceSettings` (TTS, Emotion
   Images): runtime behavior is in [media](media-aux.md).
 - `ImageGenerationSettings.svelte` edits the ComfyUI API workflow as text at

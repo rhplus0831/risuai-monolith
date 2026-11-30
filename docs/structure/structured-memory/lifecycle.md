@@ -78,6 +78,11 @@ removal can leave an event reading `missing`. [Chat store](../chat-store.md) own
 `withDeletedTailRewound` undoes eligible page changes before `withRetractedEvidence` replays threads and flags
 unsupported sections. Panel retractions and re-records use the rules in [Limitations](#limitations).
 
+`applyEventRepair` clears `pendingPatch` on retraction and carries it on other repairs. `retireRerecorded` clears it on
+the old event. The replacement takes only its own pending targets, if it defers. An event-text edit preserves the field.
+A page merge remaps the target to the surviving page, keeping the first target and reason on collision. A split keeps
+the target on the original page. [Flushing](page-updates.md#settling-a-batch) clears eligible fields.
+
 A retracted event stays stored so the writer treats its sources as recorded. Timeline's Manage view uses
 [the remove route](records.md#the-remove-route) to release those sources for another recording. `removeRetractedEvents`
 defines the provenance cleanup and passes adoption lineage to the newest remaining event if necessary.
@@ -114,8 +119,8 @@ request through its response body. Timeout returns a failure result. The create 
 The route checks the epoch and target fence, then reads, builds with `inheritedRecords` and writes at the target's read
 revision in one synchronous step. The source can be read while fenced because a source writer cannot enter between
 reads. `holdsRows` checks the target for records, including runs and trashed pages, while chapters live separately. The
-builder owns evidence mapping, greeting carry and page-history rewind. The panel's `memoryGreetingChanged` can label a
-carried citation "changed" against the target's greeting.
+builder owns evidence mapping, greeting carry and page-history rewind. Crossing events keep their pending targets. The
+panel's `memoryGreetingChanged` can label a carried citation "changed" against the target's greeting.
 
 [Chapters](records.md#chapter-writes) cross in a separate transaction under the same epoch immediately after the record
 write. `memoryStore.ts`'s chapter `copy` checks membership and claims, including claims from malformed target chapters.
@@ -166,8 +171,11 @@ Import crosses the file adapter, chat creation, save loop and restore route:
    synchronous write step at the read revision. See the route header for `restored: false` and
    [the store](records.md#a-memory-write) for row validation after shape admission.
 
-Chat files and [Markdown packages](records.md#the-markdown-package) share `parseRestoredRecords`'s checks for optional
-greeting citations and story dates.
+Chat files and [Markdown packages](records.md#the-markdown-package) carry `pendingPatch` and share
+`parseRestoredRecords` checks for optional greeting citations, story dates and pending targets. `isEvent` accepts a
+missing field or a well-shaped target list. Its checks leave the writer's target cap to the writer. Native checkpoints
+preserve the field as part of event JSON. Earlier builds that preserve event JSON carry the key without applying the
+updates.
 
 The body cap is `RouteLimits.memoryRestoreBodyBytes`, default `MEMORY_RESTORE_BODY_BYTES` (32 MiB). `restoreMemory`
 treats `restored: false` as failure and leaves an `epoch` refusal to the tab's epoch handler. `restoreRefusalOf` maps
@@ -271,9 +279,17 @@ import with adoptable summaries and no records asks for a choice. The restore ro
 
 ### Limitations
 
-- `removeRetractedEvents` leaves historical references, including receipts and runs. A chapter can read out of date and
-  a flagged section keeps its [revert offer](read.md#the-evidence-missing-tab). If no event remains to take the adoption
-  lineage while pages or threads remain, the stored summaries lose reset eligibility. Decision: owner, 2026-11-20.
+- When a confirmed tail deletion rewinds a batch history entry, it restores the pre-batch section. Surviving events'
+  changes to that section need a rebuild. Decision: Structured Memory Writer Cost D29.
+- A branch between events of a flushed batch can rewind their shared history entry. The earlier event's change is
+  missing on the branch until a rebuild. Decision: Structured Memory Writer Cost D29.
+- On flush, a target whose page was trashed, removed by rebuild or omitted from a copy is dropped. Decision: Structured
+  Memory Writer Cost D30.
+- A pending event that is stale or marked for re-record waits for eligibility or replacement. A keep only clears a mark
+  when it writes a repair. Decision: Structured Memory Writer Cost D28.
+- `removeRetractedEvents` keeps historical references, including receipts and runs. Chapters can read out of date and
+  flagged sections keep their [revert offers](read.md#the-evidence-missing-tab). If pages or threads outlive all events,
+  the stored summaries lose reset eligibility. Decision: owner, 2026-11-20.
 - Regrouping can lose corrected wording under [rebuild preservation](rebuild.md#what-a-rebuild-keeps).
 - `staleReasonOf` detects relative changes in source order and spacing. A repeat appended after an earlier deletion can
   read as `inserted`, which a keep answers. The stored `index` holds no capture boundary. Decision: Structured Memory
@@ -292,12 +308,10 @@ import with adoptable summaries and no records asks for a choice. The restore ro
   `applyEventRepair` treats keep as a no-op. Retrying a live save refusal can send a whole `replace`, which loses by-ID
   `retract` and `rewritten` notices and leaves hash-detectable changes for panel repair. Decision: Structured Memory
   slice 5b, archive.
-- A checkpoint save reads and hashes every record's text in one synchronous step, however little changed, so its
-  event-loop hold grows with the chat's memory. Only the replay target holds a prompt once a settling commit
-  [prunes the rest](writer.md#a-writer-run), taking old runs' prompts out of the save
-  ([measured](../../reports/measurements/server/structured-memory-2026-11-03.md#checkpoint-save)). Old runs keep their
-  prompts until that commit, also after an older checkpoint's restore. A load parses every record on top. Decision:
-  Structured Memory slice 5d, archive; the prune, owner, 2026-11-08.
+- Checkpoint save reads and hashes every record in one synchronous step, so its hold grows with the chat's memory
+  ([measured](../../reports/measurements/server/structured-memory-2026-11-03.md#checkpoint-save)). Load also parses
+  every record. Old runs keep prompts until a [settling commit prunes them](writer.md#a-writer-run), including after
+  restoring an old checkpoint. Decision: Structured Memory slice 5d, archive; the prune, owner, 2026-11-08.
 - [Chapters stay local](records.md#limitations). A checkpoint load leaves chapter rows in place.
   `memoryChapterOutOfDate` and `memoryChapterLayout` read them against restored events, so a chapter made later can
   still be current. `makeChapters` removes orphaned chapters and `remakeChapter` touches only its target. Decision:

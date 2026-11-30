@@ -10,12 +10,12 @@
 
 ## Files
 
-- `shared/structuredMemory.ts` owns persisted record shapes (`MemoryEvent`, `MemoryPage`, `MemoryThread`, `MemoryRun`),
-  their limits (`STRUCTURED_MEMORY_LIMITS`), evidence (`MemorySource`, `MemoryGreetingSource`) and the tab/server
-  contracts under `STRUCTURED_MEMORY_PATH`. Follow the route's `satisfies` annotation to its exact answer type.
-  `MemoryReceipt` links the writer's result to the saved chat message and `MemoryManifest` describes the send. Display
-  chapters use `MemoryChapter`, `isMemoryChapter`, `memoryChapterMark` and `memoryChapterUnits`.
-
+- `shared/structuredMemory.ts` defines persisted record shapes (`MemoryEvent`, `MemoryPage`, `MemoryThread`,
+  `MemoryRun`), their limits (`STRUCTURED_MEMORY_LIMITS`), evidence (`MemorySource`, `MemoryGreetingSource`) and the
+  tab/server routes under `STRUCTURED_MEMORY_PATH`. The route's `satisfies` annotation names its answer type.
+- In the same file, `MemoryReceipt` records the window result, `MemoryManifest` the send, and
+  `StructuredMemoryFlushResult` a windowless flush. Chapters use `MemoryChapter`, `isMemoryChapter`, `memoryChapterMark`
+  and `memoryChapterUnits`.
 - `server/src/data/memoryStore.ts`: synchronous record storage; `createMemoryTables`, `MemoryChanges`, `MemoryContents`,
   `MemoryRowTexts`, `readContents`, `readKindPage`, `readRecord`, `write`, `checkMemoryRow`; `messageSourceHash`
   supplies source hashes and `greetingSourceHash` greeting hashes. `orderMemoryEvents` places events by their earliest
@@ -82,8 +82,11 @@ comparison ties rounds together.
 - The Log and its JSON export expose `patchInput` where it survives [the writer's prune](writer.md#a-writer-run).
 - `readStructuredMemoryHealth` calls `POST /health` for [the badge](read.md#the-health-badge), charging live pages,
   events and runs, reading no messages. `StructuredMemoryHealthFacts.lastRunFailed` is `writerFailing` over the runs'
-  results, the rule a send's `writerState` reports `failed` by. An answer can be a prefix the tab resumes; a chat over
+  results, the rule a send's `writerState` reports `failed` by. An answer can be a prefix the tab resumes. A chat over
   the round budget answers `unavailable`, in contents too. The route header defines the caps.
+- `readHealth` omits `StructuredMemoryHealthFacts.pendingPatches` at zero. It counts live stored active events with a
+  pending object before eligibility checks. The tab's `isHealthFacts` accepts an absent count or a nonnegative integer.
+  `NO_HEALTH` defaults it to zero.
 - Timeline's event edits, removals, open-event reads, story rounds, chapter reads, chapter cost checks and chapter
   removals use `CHAT_MEMORY_WRITE_DEADLINE_MS`, as do its record-now estimates. Chapter generation and remakes use a
   [server job](writer.md#the-chapter-call). Panel callers opt into the deadline for coverage rounds. `readAnswer` starts
@@ -236,6 +239,23 @@ write when rows change and leaves the memory revision unchanged. See `createChap
   dates count as absent. A full unit holds from `size` to `2 * size - 1` events. A shorter tail closes if the very next
   event already belongs to a chapter, including the first event set aside. Otherwise it waits.
 
+### Patch and flush fields
+
+- `MEMORY_PATCH_OPS` lists `upsert`, `delete`, and `delta`. `MemoryPatch.delta` has optional `add` and `remove` arrays
+  and `replace` entries with `match` and `line`. Rewind and rebuild use records and chat. `MemoryRun.patches` keeps
+  parsed ops for inspection. Earlier builds carry them in stored runs and include them in Log downloads.
+- Delta bounds are `deltaLinesPerPatch` (16 per list), `deltaLineChars` (300 per text), and `sectionBodyChars` (4,000
+  total). A call keeps up to `patchesPerCall` (32) patches.
+- `MemoryEvent.pendingPatch` holds optional JSON with `targets: { pageId: string; reason?: string }[]`. The writer keeps
+  up to `pendingPatchTargets` (16). The batch threshold is `pendingPatchPages` (16 distinct pages). Live and staged
+  contents read `pendingPatch: true` from the JSON without a new column.
+- `MemoryReceipt.patchDeferred` marks a window that left updates waiting. With a patch or compaction profile set,
+  `MemoryRun.stageModels` holds reported `analysis`, `patch` and `compact` names for `memoryRunView` in the Log. Reuse
+  supplies no analysis name. `openRun` seeds `model` from the base resolution. The run and receipt use the latest
+  reported name.
+- `StructuredMemoryFlushResult` returns settled event ids, page changes, refusals, warnings, an optional model and total
+  input and output tokens in `done.result`.
+
 ### Memory tables
 
 The tables sit in `data/resources.sqlite`, keyed by the chat's incarnation `chats.seq` with `ON DELETE CASCADE`, so a
@@ -382,6 +402,8 @@ of the group: no walk reads them.
 
 ### Limitations
 
+- Every stage's token counts use the chat's main-model tokenizer. The receipt carries one model name. Decision:
+  Structured Memory Writer Cost D23.
 - Chapters are local display data. A restore, an import, a chat file, the Markdown package and a checkpoint do not carry
   them. Prompt construction and the HypaV3 projection read the underlying memory records. Decision: owner, 2026-11-18.
 - The `adoptionDeclined` column costs a rollback. Builds before it refuse later snapshots whole

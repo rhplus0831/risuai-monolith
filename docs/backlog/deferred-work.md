@@ -282,3 +282,17 @@ Not planned (the plan's Outside this plan list). Plan: `git show d94043203:docs/
 - Merge an imported history file into an existing history instead of replacing it.
 - Read one large chat for a capture over several turns (see the capture turn in [found issues](found-issues.md)).
 - A chat history line in the storage usage report.
+
+## Structured Memory Writer Cost
+
+Not planned (the plan's Outside this plan list).
+
+- A cost preview that counts patch and compaction calls, or prices a stage's model.
+- Token counts per stage model, and a receipt that names each stage's model.
+- Enforcing `maxChars` in the patch parser.
+- A connection of its own for the analysis call.
+- Record now flushing pending events by itself, and rewriting a deferred window's receipt when its flush lands.
+- A Log entry for a flush with no window, and a refusal text that names the deleted connection.
+- An answer length of its own for a stage or a batch.
+- Putting a rewound batch's surviving events back to pending.
+- A custom frame for compaction.

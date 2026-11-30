@@ -15,7 +15,7 @@
   `rebuildChanges` govern preservation, `backfillFolds` attaches sources, and `rebuildStore` adapts the writer.
   `memoryWorkCost` previews work and `runMemoryRebuild` starts or resumes it.
 - `server/src/prompt/memory/memoryTasks.ts`: rebuild task execution and chaining; `createMemoryTasks`' rebuild comments,
-  `rebuildWork`, `rebuildOpen`, `commitOfRebuild`, `swapRebuild`, `noteRebuildStop`.
+  `rebuildWork`, `rebuildOpen`, `commitOfRebuild`, `commitRebuildFlush`, `swapRebuild`, `noteRebuildStop`.
 - `server/src/data/memoryStore.ts`: `MEMORY_STAGED_TABLES`, the shared `createRecordSet` write path, and the
   `createMemoryTables` rebuild contract. Other surfaces: [records](records.md).
 - `server/src/data/chatStore.ts`: rebuild schema; `MEMORY_REBUILD_TABLES_SQL`, `CHAT_OPEN_SCHEMA_SQL`.
@@ -65,7 +65,9 @@ A run is a persisted row, outliving tasks and processes. The Structured Memory w
    calling `commitWindow` on the staged store. The task service's rebuild contract owns window ceilings, empty windows,
    chaining, and stop details.
 4. Chaining reuses the task input, and `startChecks` stops it on a settings fingerprint mismatch. Resume uses current
-   settings with the stored plan. At the cursor's end `swapRebuild` checks the live hold again before the swap.
+   settings with the stored plan. Staged windows use the normal
+   [batching rules](page-updates.md#deferring-page-updates). At the cursor's end, the task flushes eligible staged
+   events before the swap.
 
 `DELETE /api/memory/tasks/...` pauses the task and keeps the run. The panel's `abandonStructuredMemoryRebuild` calls
 bodyless `POST .../rebuild/abandon`; the route cancels the task and removes the run and staging in one synchronous step.
@@ -120,14 +122,19 @@ Backfill can plan uncovered user messages whose replies are already recorded. Wi
 window advances without a model call and the swap can fold those anchors into live events. `rebuildWork` supplies the
 live page ids as `historical.frozenPages` for each task. The staged writer's `historicalAnalysis`,
 `withoutFrozenTargets` and `commitPages` leave existing pages, their links, the scene and threads alone while adding
-events and new pages.
+events and new pages. Historical windows patch their own targets and never defer.
 
 ### The swap
 
-`swapRebuild` reads live records and their revision, builds `rebuildChanges`, then calls `store.memory.rebuild.swap`.
-`server/src/data/resourceStore.ts` wraps `server/src/data/memoryStore.ts`'s swap in one transaction. The live write
-moves the memory revision once. The store's `swap` contract owns chapter deletion by stored mode, staged-run transfer,
-prompt pruning, and rollback.
+`rebuildWork` calls [`flushPendingPatches`](page-updates.md#flushing-without-a-window) over staged records before the
+swap if any staged event qualifies. When the window or time share is spent, it queues a continuation first.
+`commitRebuildFlush` checks the rebuild fence, live chat and adoption hold, and staged memory revision. It writes
+without advancing the cursor. A failed flush stops the task with staging intact, so resume tries the flush again.
+
+`swapRebuild` rechecks the live hold, reads live records and their revision, builds `rebuildChanges`, then calls
+`store.memory.rebuild.swap`. `server/src/data/resourceStore.ts` wraps `server/src/data/memoryStore.ts`'s swap in one
+transaction. The live write moves the memory revision once. The store's `swap` contract owns chapter deletion by stored
+mode, staged-run transfer, prompt pruning, and rollback.
 
 Each run tracks held candidates within its staged windows so repeat mentions can qualify for auto-promotion. A rebuild
 or backfill keeps live held candidates except those represented by a page after the swap. A fresh rebuild clears the
@@ -137,6 +144,9 @@ For backfill, `swapRebuild` reads the current chat and stored preset for `omitUs
 on, it calls `backfillFolds` to attach uncited user anchors to the live events that cover their replies. Its source
 contract owns target selection, insertion order, and rejection of invalid merges. A fold-only swap preserves the events'
 `createdRevision` and ends `rebuilt`.
+
+An ordinary rebuild carries pending fields on live events it leaves in place. A fresh rebuild replaces the live set with
+staging. Staged events that still have pending fields carry them through the swap.
 
 Only the swap exposes staged records to live readers. Staged writes publish no live change. An eligible
 [plugin projection refresh](projection.md#a-plugins-read) can pick up the swap's new revision. Failure and abandon leave
@@ -250,6 +260,10 @@ beside the rebuild buttons. The comparison starts no work; a person must press. 
 ### Limitations
 
 Decisions: Structured Memory slice 6b, archive, unless an entry names another.
+
+- A staged event that is stale or marked for re-record waits through the pre-swap flush and keeps its pending field in
+  the live records. It takes part once eligible again or is replaced by re-recording. Decision: Structured Memory Writer
+  Cost D28.
 
 - A stopped run keeps its lock across restarts while the chat selects Structured Memory. Pausing leaves the run in
   place.

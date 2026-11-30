@@ -456,6 +456,10 @@
     },
     { "match": "server/src/prompt/memory/structured/chapters{,.test}.ts", "guide": "structured-memory/writer" },
     { "match": "server/src/prompt/memory/structured/rebuild{,.test}.ts", "guide": "structured-memory/rebuild" },
+    {
+      "match": "server/src/prompt/memory/structured/{patches{,.test},compact{,.test},flushJob}.ts",
+      "guide": "structured-memory/page-updates"
+    },
     { "match": "server/src/prompt/memory/structured/**", "guide": "structured-memory" },
     { "match": "shared/structuredMemory.ts", "guide": "structured-memory" },
     { "match": "server/src/{data/memoryStore.ts,routes/structuredMemory.ts}", "guide": "structured-memory" },

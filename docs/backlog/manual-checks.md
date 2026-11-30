@@ -48,6 +48,7 @@ Checks that a finished plan left to a person, a device, a real provider, or a sc
 - [ ] **Memory Thread Reminders**: on a phone, open the reminder popover and check that it stays on screen above the composer with the keyboard open and after rotating.
 - [ ] **Chat Memos**: at phone width, check that the memo panel, its header controls, and a card being edited with the keyboard open fit without horizontal scrolling.
 - [ ] **Chat Memos**: on a phone browser, select text in a message and press its memo button in the popup of minor buttons. Check that the new card contains the selected text. Repeat on a desktop browser with the mouse.
+- [ ] **Structured Memory Writer Cost (8, 12)**: on a phone-width screen the four selects and the two new settings fit without horizontal scrolling.
 
 ## iOS Safari and the Home Screen app
 
@@ -135,6 +136,8 @@ One tab:
 - [ ] **Chat Memos**: export a chat as JSON with “Leave memos out,” then export it as an HTML file. Search each file for a word from a memo and confirm it is absent.
 - [ ] **Chat Memos**: turn on Markdown and check that a memo renders a heading, a numbered list starting at 3, and a table. Check that a link renders as plain text. Turn on Hide All Images and check that a memo image shows the placeholder.
 - [ ] **Chat Memos**: preview the prompt for a send and check that it contains no memo text.
+- [ ] **Structured Memory Writer Cost (9–12)**: with `patchBatchEvents` at 3, the receipt line of the first two replies says page updates are waiting, the panel counts them, the third reply's receipt lists the pages, and “Apply now” clears a remaining count with no new reply.
+- [ ] **Structured Memory Writer Cost (10, 11)**: a rebuild of a long chat with `patchBatchEvents` at 5 ends with none of the events it recorded pending.
 
 Two tabs, two browsers, or a dropped connection:
 
@@ -199,6 +202,11 @@ Two tabs, two browsers, or a dropped connection:
 - [ ] **Response Checks (1)**: with a real model, a translation minimum set too high fails a translation with a message that names the minimum; an emotion minimum set too high makes the emotion step report the failure while the reply stands.
 - [ ] **Tokenizer Worker**: on the real instance, with a model whose family is not tiktoken (a Claude, Gemma, or NovelAI model): open the editor of a character whose description is very long while a reply streams in another chat. The stream keeps moving and the count appears when it is ready.
 - [ ] **Memory Thread Reminders**: with a real memory model, review a chat with threads known to be finished. Check that the proposals are sensible and the reasons use the language of the chat's recordings.
+- [ ] **Structured Memory Writer Cost (2–6)**: with a real memory model, a chat recorded before and after slices 2 to 6 gives pages of the same quality: no character slot rule is missed, tagged answers keep their key lines, and deltas apply. The Log shows fewer output tokens for the same windows.
+- [ ] **Structured Memory Writer Cost (2)**: with a provider that reports cached input tokens and a preset whose instructions hold no CBS that reads the chat, two analysis calls of one chat in a row report a cached prefix.
+- [ ] **Structured Memory Writer Cost (5)**: with the model preset's usual answer length, a batch compaction of two sections comes back whole. With a readable partial batch list, an omitted section warns `compactionFailed` and gets no single call.
+- [ ] **Structured Memory Writer Cost (3)**: a preset with a custom analysis prompt written before the tags still records, and its key lines are verified.
+- [ ] **Structured Memory Writer Cost (7, 8)**: a patch profile on a cheaper model: the Log's run shows the analysis and the patch model; deleting that profile makes the next recording fail at the patch stage, and the settings page shows the id as deleted.
 
 ## The server process, Docker, and a production deployment
 

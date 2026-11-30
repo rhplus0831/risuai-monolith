@@ -48,13 +48,13 @@ Read each module's header or component contract, then read the named export's co
 - `src/lib/Others/StructuredMemory/MemoryManifest.svelte`: shared report view; `Props`, `writerReasonText`.
 - `src/lib/Others/StructuredMemory/memoryText.ts`: stored-code text; `codeText`, `memoryReasonText`,
   `memoryReadFailureText`, `storyTimeText`.
-- `src/lib/Others/StructuredMemory/memoryRecordPress.ts`: shared command presses; `pressMemoryRecord`,
-  `pressMemoryTest`.
+- `src/lib/Others/StructuredMemory/memoryRecordPress.ts`: command presses; `pressMemoryRecord`, `pressMemoryTest`,
+  `pressMemoryFlush`.
 - `src/lib/Others/HypaV3Modal/taskStatusLine.ts`: shared task line; `memoryTaskStatusLine`.
 - `src/ts/process/structuredMemory.svelte.ts`: receipt, report and panel adapters; `memoryReceiptView`,
   `reconcileMemoryCoverage`, `joinMemoryCoverage`, `memoryPanelGreeting`, `memoryGreetingChanged`, `memoryTimelineRows`,
   `memoryChapterLayout`, `memoryRunView`, `requestMemoryPanelTarget`, `memoryTextSearch`, `standingMemoryReport`,
-  `memoryItemsUsed`, `memoryTestResultView`.
+  `memoryItemsUsed`, `memoryTestResultView`, `memoryFlushResultView`.
 - `src/lib/ChatScreens/MemoryReceiptLine.svelte`: per-message receipt view; `stored`, `view`, `openChange`, `revert`.
 - `src/lib/Setting/Pages/StructuredMemoryPrompts.svelte`: preset prompt editor; `tick`, `loadDefaults`, `test`.
 
@@ -122,8 +122,8 @@ reread.
 
 The receipt line shows only in a Structured Memory chat with memory on. `memoryReceiptView` owns missing-row display.
 `MemoryReceiptLine` reads the held chat to follow receipt-only feed patches and sets `requestMemoryPanelTarget` before
-opening the panel. `Chat.svelte` also renders the line in the `mobilechat` and `cardboard` footers. The line disables
-revert during a local send or known job even if a different message is locked.
+opening the panel. `Chat.svelte` renders it in the `mobilechat` and `cardboard` footers too. A local send or known job
+disables revert even on other messages. Recorded receipts with `patchDeferred` say page updates are waiting.
 
 ### The memory panel
 
@@ -139,6 +139,10 @@ Contents from `server/src/routes/structuredMemory.ts` supplies `adoption`, `rebu
 adopted chat can offer reset below. Every choice is rechecked by its route. [Rebuild controls](rebuild.md#a-run)
 coordinate contents reads with read-only state: a run holds the fence beyond its task's end, which must reread contents
 to release it. Read-only falling also catches record-now work inside a generation job.
+
+“Apply now” appears beside a positive `health.pendingPatches` count. An absent count means zero. If health is
+unavailable, the panel counts active marked rows. Pressing submits `memoryFlush`, toasts its result and refreshes. The
+button is disabled while read-only, pressing, or a task or job runs. The count adds no badge or meter state.
 
 `HeldTab.svelte` shows active and dismissed entries from [Held Candidates](records.md#held-candidates). It refreshes the
 active count through `onContents` and opens the Pages tab after promotion or Timeline when following an event.
@@ -232,9 +236,14 @@ share `pressMemoryRecord`.
 The settings component edits the preset's `fineTuning`, `analysisPrompt`, and `patchPrompt`; its contract owns warning
 and default seeding from `GET /api/memory/structured/default-prompts`.
 
-`parseCustomFrame` in `server/src/prompt/memory/structured/prompts.ts` owns ChatML, CBS and required slots. See
-[writer calls](writer.md#pages-and-calls) for slot filling and the code-owned compaction frame. The writer's header owns
-`customPromptInvalid` and the custom patch's `inputTooLarge` check. Both failures count toward the pause.
+`parseCustomFrame` owns ChatML, CBS and required slots. Analysis requires `messages` and `scene`. The messages carry
+[quote tags](writer.md#quote-evidence), with rules for references and verbatim copies. The scene slot carries the
+current field limits, so they stay in the default frame's user message. Its system text stays stable with unchanged
+candidate limit, key-line guidance, owner instructions, language and expanded preset instructions.
+
+Patch requires `cast` and `previous`. A custom frame gets rules and format through `{{slot::rules}}` and
+`{{slot::format}}`. Patch rules follow the [shown rows](page-updates.md#the-patch-call). Compaction has code-owned
+frames. The writer owns `customPromptInvalid` and the custom patch's `inputTooLarge` check. Both count toward the pause.
 
 `customPrompt` means fine-tuning was on, even if no frame ran, on runs, failed and recorded receipts, and send notices.
 Failed custom receipts carry bounded, redacted `error` for the receipt line and Log. The panel reads current settings;
@@ -344,6 +353,8 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
 
 ### Limitations
 
+- A deferred receipt describes its own window. A later flush updates records and leaves that receipt in place. Decision:
+  Structured Memory Writer Cost D34.
 - `verified` reads assembly's returned prompt. Plugin replacers and `request` triggers run later on every attempt, so
   removed lines still read verified; a provider gathering system entries (Ooba mode) undoes placement. A tag left in a
   kept message (an old echo, a paste) verifies a lost line. Decision: D8, archive.

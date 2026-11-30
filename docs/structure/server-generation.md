@@ -35,6 +35,9 @@ script, translation and memory services.
   `server/src/prompt/assemble.ts` `assemblePrompt`, `AssemblyHost`;
   `server/src/prompt/{commands,scripts,triggers,postProcess,thoughts}.ts` (`createCommandExecutor`,
   `createScriptProcessor`, `runLuaEdit`, `createTriggerRuntime`, `runEmotionMode`, `stripThoughtsBlock`).
+- `server/src/prompt/memory/structured/flushJob.ts` handles `runMemoryFlush` on `acquireJobWriter`. See
+  [flushing without a window](structured-memory/page-updates.md#flushing-without-a-window).
+- `src/ts/process/serverCommands.ts` includes `memoryFlush` in `ServerJobLabel` for the panel's `runServerJob` call.
 - `server/src/prompt/transform.ts` `createTransformService`, `partitionKnownResults`;
   `server/src/prompt/transformCache.ts` for result caching, `server/src/prompt/displayScope.ts`
   `createDisplayScopeLoader` for cached reads, and `server/src/prompt/displayKinds.ts` `DISPLAY_KIND_CLASSIFICATION` for
@@ -126,6 +129,13 @@ memory step recovered from or outlived replaces no later error.
 - `createGenerationRunner` dispatches button, form and manual triggers to `runCommand` and memory commands to their own
   handlers. See `GenerationCommand` in `shared/jobs.ts`, [chapters](structured-memory/writer.md#the-chapter-call), and
   [thread review](structured-memory/threads.md#review).
+- `parseCommand` accepts only `{ type: "memoryFlush" }` for this command. Generation admission applies the rebuild lock
+  and chat trash checks. `runMemoryFlush` shares recording admission, including memory enabled, algorithm, adoption and
+  local summarization checks. A queued or running memory task, a Plugin memory, patch or compaction model, or a request
+  trigger refuses it.
+- The command takes the writer lease. Its write checks the job fence, epoch, chat source generation, stored algorithm,
+  rebuild and adoption holds, and memory revision. `done.result` carries `StructuredMemoryFlushResult` without changing
+  chat messages. See [the panel](structured-memory/read.md#the-memory-panel) for the button.
 - `runPromptJob` documents the order for a prompt job. `runPromptSend` hands translations and due memory work to
   detached services after final chat writes and before `runPromptJob` emits `done`. A failed hand-off leaves the job's
   outcome intact.
