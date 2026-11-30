@@ -102,10 +102,13 @@
 </script>
 
 <h2 class="text-lg mb-2">{language.inputHooks.title}</h2>
-<div class="flex flex-col gap-2 text-sm text-textcolor2 mb-4 break-words">
+<div class="flex flex-col gap-1.5 text-xs text-textcolor2 mb-4 break-words">
     <p>{language.inputHooks.draftDescription}</p>
     <p>{language.inputHooks.btwDescription}</p>
-    <p>{language.inputHooks.slotsDescription}</p>
+    <details class="mt-0.5 text-xs text-textcolor2">
+        <summary class="cursor-pointer select-none hover:text-textcolor">{language.inputHooks.slotsTitle}</summary>
+        <p class="mt-1">{language.inputHooks.slotsDescription}</p>
+    </details>
 </div>
 
 <div class="flex flex-wrap items-end gap-2 mb-4">
@@ -120,7 +123,7 @@
 </div>
 
 {#if hooks.length === 0}
-    <p class="text-sm text-textcolor2">{language.inputHooks.empty}</p>
+    <p class="text-xs text-textcolor2">{language.inputHooks.empty}</p>
 {/if}
 
 {#each hooks.map((hook) => hook.id) as hookId (hookId)}
@@ -172,7 +175,7 @@
                             () => liveHook(hookId)?.translation === true, (value) => setTranslation(hookId, value)
                         }
                     />
-                    <p class="text-sm text-textcolor2">{language.inputHooks.translationModeDescription}</p>
+                    <p class="text-xs text-textcolor2">{language.inputHooks.translationModeDescription}</p>
                 {/if}
                 <label for={`input-hook-model-${hookId}`} class="text-sm mt-2">{language.inputHooks.model}</label>
                 <SelectInput

@@ -1380,7 +1380,7 @@ export const languageEnglish = {
     },
     sharedApiKeys: {
         description:
-            "Manage the provider default keys and named keys. Each connection can choose a named key; connections without one use the provider default, except custom models and reverse proxies, which send no key.",
+            "Manage provider default keys and named API keys. Connections use their chosen key or fall back to the provider default (custom models and reverse proxies send no key by default).",
         addKey: "Add key",
         deleteKey: "Delete key",
         unnamedKey: "Unnamed key",
@@ -1396,7 +1396,7 @@ export const languageEnglish = {
         bedrockHint: "Enter accessKeyId:secretAccessKey:region.",
         defaultProviderKey: (provider: string) => `Default key for ${provider}`,
         defaultProxyKey: "Default proxy key for this preset",
-        proxyKeyPlaceholder: "Leave blank if no key or password is required",
+        proxyKeyPlaceholder: "Optional — leave blank if not required",
         defaultOption: (label: string) => `Default (${label})`,
         deleteConfirm: (name: string, uses: string) =>
             uses
@@ -2592,15 +2592,16 @@ export const languageEnglish = {
         title: "Input Hooks",
         navLabel: "Input Hooks",
         draftDescription:
-            "Draft: Send runs the hook on the composer text and puts the result in a draft box for you to review and send.",
-        btwDescription: "BTW: Run on demand from the composer menu. The result appears in a panel and is never sent.",
+            "Draft: runs when you press Send and places the result in a draft box to review before sending.",
+        btwDescription: "BTW: runs on demand from the composer menu and shows the result in a panel without sending.",
+        slotsTitle: "Prompt slots",
         slotsDescription:
-            "Prompt slots: {{slot::content}} is the composer text, {{slot::draft}} is the draft box text, {{slot::history::N}} is the last N messages, and {{slot::historytrans::N}} is their translations, as in the translator.",
+            "{{slot::content}} (composer text), {{slot::draft}} (draft text), {{slot::history::N}} (last N messages), {{slot::historytrans::N}} (their translations).",
         draft: "Draft",
         btw: "BTW",
         translationMode: "Translation mode",
         translationModeDescription:
-            "Stores the text you typed as the sent message's translation. With the LLM translator on the message target and a target language set, it appears through the row's translation toggle or the chat's auto-translate.",
+            "Saves your typed text as the sent message's translation (shown via the message translation toggle or auto-translate when message-target translation is configured).",
         add: "Add hook",
         empty: "No input hooks yet.",
         name: "Name",
@@ -2627,7 +2628,7 @@ export const languageEnglish = {
         promptInsertion: "Prompt insertion",
         responseChecks: "Response checks",
         description:
-            "Each enabled rule inserts its prompt into every request of the request kinds it targets, at the start or the end of the messages, in list order.",
+            "Inserts enabled prompts into matching request kinds at the start or end of messages, in list order.",
         add: "Add rule",
         empty: "No prompt insertion rules yet.",
         enabled: "Enabled",
@@ -2637,23 +2638,21 @@ export const languageEnglish = {
         end: "End",
         notesTitle: "Notes",
         notes: [
-            "The text is sent as written. CBS such as {{user}} is not evaluated.",
-            "Memory and emotion answers are parsed: the Structured Memory writer expects JSON and the emotion step a single word. A rule on these requests can break them.",
-            "A summary made with a fixed summarization model is not a Memory request and gets no inserted prompts.",
-            "Only the chat reply reserves context for the inserted text. Other requests can exceed the context size.",
-            "Additional parameters and plugins that rewrite the request body run afterwards and can change the inserted text.",
+            "Text is sent verbatim; CBS such as {{user}} is not evaluated.",
+            "Memory and emotion replies are parsed (JSON or a single word), so rules on those requests can break them.",
+            "Fixed summarization models are not treated as Memory requests and do not receive inserted prompts.",
+            "Only chat replies reserve context budget for inserted text; other requests may exceed the context limit.",
+            "Additional parameters and request-rewriting plugins run after prompt insertion.",
         ],
         responseChecksDescription:
-            "An answer that the provider returned as a success but that is shorter than the minimum of its request kind is treated as a failed request; 0 or a blank field turns the check off.",
+            "Treats replies shorter than the minimum for their request kind as failed requests. Set 0 or leave blank to turn off.",
         minimumLength: "Minimum answer length (characters)",
         responseCheckNotes: [
-            "Characters are counted after trimming, without thought blocks, tool call records, and image markers, so a reply that is only an image fails any minimum.",
-            "Only the length is checked: a long refusal passes.",
-            "A buffered request of the same kind that a script or trigger sends is measured too.",
-            "A Memory minimum can reject the Structured Memory writer's valid JSON, whose shortest valid answers are a few characters, and fail that recording, which is tried again in a later recording. A rejected compaction does not fail the recording: the event is kept and the recording shows a warning.",
-            "A continue request is not measured for length; the banned-script check still applies to it.",
-            'An answer rejected before it was shown is requested again, within the "Request Retrys when Fail" count. A fully streamed reply fails without a retry and keeps its text; a reroll goes back to its previous answer.',
-            'The banned-script list ("Auto Regenerate On Characterset") is on the Prompt page, in the Others tab\'s "Advanced prompt behavior" section.',
+            "Counts trimmed text excluding thought blocks, tool calls, and image markers—image-only replies fail any minimum.",
+            "Checks length only; long refusals still pass.",
+            "Applies to non-streaming script/trigger requests too, but not Continue requests.",
+            "A Memory minimum can reject short valid Structured Memory JSON replies and cause recording failures.",
+            "Rejected non-streamed replies retry up to Request Retries when Fail; fully streamed replies fail without retrying.",
         ],
     },
     translatorSteps: {

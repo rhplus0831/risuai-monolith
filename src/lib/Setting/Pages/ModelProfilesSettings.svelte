@@ -62,7 +62,7 @@
 </script>
 
 <ModelMenuTabs />
-<p class="text-textcolor2 text-sm mb-4">{language.modelProfiles.description}</p>
+<p class="text-textcolor2 text-xs mb-4">{language.modelProfiles.description}</p>
 
 <div class="flex flex-col gap-2 mb-4 p-3 rounded-md border border-darkborderc">
     {#each profiles as profile (profile.id)}

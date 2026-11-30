@@ -1296,8 +1296,8 @@ export const languageKorean = {
         auxModes: { memory: "메모리", translate: "번역", emotion: "감정", otherAx: "기타 보조 요청" },
         deleteConfirm: (name: string, uses: string, translatorUses: string) =>
             uses || translatorUses
-                ? `"${name}" 연결을 삭제하시겠습니까?\n\n${uses ? `이 연결을 사용하는 모델 프리셋:\n${uses}\n\n` : ""}${translatorUses ? `이 연결을 사용하는 단계가 포함된 번역 프리셋:\n${translatorUses}\n\n` : ""}해당 슬롯과 번역 단계는 '연결 없음'으로 표시되며, 다른 연결을 선택할 때까지 요청을 보낼 수 없습니다.`
-                : `"${name}" 연결을 삭제하시겠습니까?`,
+                ? `"${name}" 연결을 삭제할까요?\n\n${uses ? `이 연결을 사용하는 모델 프리셋:\n${uses}\n\n` : ""}${translatorUses ? `이 연결을 사용하는 단계가 포함된 번역 프리셋:\n${translatorUses}\n\n` : ""}해당 슬롯과 번역 단계는 '연결 없음'으로 표시되며, 다른 연결을 선택할 때까지 요청을 보낼 수 없습니다.`
+                : `"${name}" 연결을 삭제할까요?`,
         missingNamedRequest: "요청에 지정된 연결을 찾을 수 없어 요청을 보낼 수 없습니다.",
         missingRequest: (mode: string) => `${mode} 슬롯에 지정된 연결이 없어 요청을 보낼 수 없습니다.`,
         requiredRequest: (model: string) => `"${model}" 모델은 연결 설정이 필요하여 요청을 보낼 수 없습니다.`,
@@ -1814,7 +1814,7 @@ export const languageKorean = {
 
     sharedApiKeys: {
         description:
-            "제공자별 기본 키와 이름 지정 API 키를 관리합니다. 각 연결마다 사용할 키를 지정할 수 있으며, 키를 따로 지정하지 않은 연결은 제공자 기본 키를 사용합니다(단, 커스텀 모델과 리버스 프록시는 키 없이 요청을 보냅니다).",
+            "제공자 기본 키와 이름 지정 API 키를 관리합니다. 연결에 키를 지정하지 않으면 제공자 기본 키를 사용하며, 커스텀 모델과 리버스 프록시는 키 없이 요청합니다.",
         addKey: "키 추가",
         deleteKey: "키 삭제",
         unnamedKey: "이름 없는 키",
@@ -1830,12 +1830,12 @@ export const languageKorean = {
         bedrockHint: "accessKeyId:secretAccessKey:region 형식으로 입력해 주세요.",
         defaultProviderKey: (provider: string) => `${provider} 기본 키`,
         defaultProxyKey: "이 프리셋의 기본 프록시 키",
-        proxyKeyPlaceholder: "키나 비밀번호가 필요 없으면 비워 두세요",
+        proxyKeyPlaceholder: "선택 사항 (필요 없으면 비워 둠)",
         defaultOption: (label: string) => `기본값 (${label})`,
         deleteConfirm: (name: string, uses: string) =>
             uses
-                ? `"${name}" 키를 삭제하시겠습니까?\n\n사용 중인 연결:\n${uses}\n\n다른 키를 선택할 때까지 해당 연결에서는 요청을 보낼 수 없습니다.`
-                : `"${name}" 키를 삭제하시겠습니까?`,
+                ? `"${name}" 키를 삭제할까요?\n\n사용 중인 연결:\n${uses}\n\n다른 키를 선택할 때까지 해당 연결에서는 요청을 보낼 수 없습니다.`
+                : `"${name}" 키를 삭제할까요?`,
         usageLabel: (kind: string, name: string) => `${kind}: ${name}`,
         usageKinds: {
             modelProfile: "연결",
@@ -2502,16 +2502,16 @@ export const languageKorean = {
     inputHooks: {
         title: "입력 훅",
         navLabel: "입력 훅",
-        draftDescription:
-            "초안: 전송을 누르면 입력창의 텍스트에 훅을 실행하고, 결과를 초안 상자에 넣어 검토한 뒤 전송할 수 있습니다.",
-        btwDescription: "BTW: 입력창 메뉴에서 원할 때 실행합니다. 결과는 패널에 표시되며 메시지로 전송되지 않습니다.",
+        draftDescription: "초안: 전송 시 입력창 텍스트에 훅을 실행해 검토용 초안 상자에 넣습니다.",
+        btwDescription: "BTW: 입력창 메뉴에서 필요할 때 실행하며 결과는 패널에만 표시됩니다.",
+        slotsTitle: "프롬프트 슬롯",
         slotsDescription:
-            "프롬프트 슬롯: {{slot::content}}는 입력창 텍스트, {{slot::draft}}는 초안 상자 텍스트입니다. {{slot::history::N}}은 최근 N개 메시지, {{slot::historytrans::N}}은 해당 메시지의 번역문으로, 번역기와 같은 형식을 사용합니다.",
+            "{{slot::content}}(입력창 텍스트), {{slot::draft}}(초안 텍스트), {{slot::history::N}}(최근 N개 메시지), {{slot::historytrans::N}}(해당 메시지의 번역문)을 사용할 수 있습니다.",
         draft: "초안",
         btw: "BTW",
         translationMode: "번역 모드",
         translationModeDescription:
-            "직접 입력한 텍스트를 전송된 메시지의 번역문으로 저장합니다. LLM 번역기의 대상을 메시지로 선택하고 대상 언어를 설정하면, 메시지의 번역 토글이나 채팅의 자동 번역으로 표시됩니다.",
+            "직접 입력한 텍스트를 전송 메시지의 번역문으로 저장합니다. 메시지 저장 번역을 사용 중이면 번역 토글이나 자동 번역으로 표시됩니다.",
         add: "훅 추가",
         empty: "아직 입력 훅이 없습니다.",
         name: "이름",
@@ -2520,11 +2520,11 @@ export const languageKorean = {
         prompt: "프롬프트",
         missingProfile: "이 훅에 지정된 연결을 찾을 수 없습니다. 다른 연결을 선택해 주세요.",
         remove: "훅 삭제",
-        removeConfirm: (name: string) => `"${name}" 입력 훅을 삭제하시겠습니까?`,
+        removeConfirm: (name: string) => `"${name}" 입력 훅을 삭제할까요?`,
         panelTitle: "초안 훅",
         none: "없음",
         missingHook: "초안 훅을 찾을 수 없음",
-        draftPlaceholder: "여기에서 초안을 검토하고 수정하세요.",
+        draftPlaceholder: "초안을 검토하고 수정해 주세요.",
         sendDraft: "초안 전송",
         runningDraft: "초안 훅 실행 중…",
         btwPickerTitle: "BTW 훅 실행",
@@ -2537,8 +2537,7 @@ export const languageKorean = {
         navLabel: "요청 규칙",
         promptInsertion: "프롬프트 삽입",
         responseChecks: "응답 검사",
-        description:
-            "활성화된 규칙은 대상으로 지정한 요청 종류의 모든 요청에 프롬프트를 삽입합니다. 목록 순서대로 메시지의 맨 앞이나 맨 뒤에 들어갑니다.",
+        description: "활성화된 규칙의 프롬프트를 지정한 요청 종류의 맨 앞이나 맨 뒤에 목록 순서대로 삽입합니다.",
         add: "규칙 추가",
         empty: "아직 프롬프트 삽입 규칙이 없습니다.",
         enabled: "활성화",
@@ -2548,23 +2547,21 @@ export const languageKorean = {
         end: "맨 뒤",
         notesTitle: "참고",
         notes: [
-            "텍스트는 입력한 그대로 전송됩니다. {{user}} 같은 CBS는 처리되지 않습니다.",
-            "메모리와 감정 응답은 파싱됩니다. 구조화 메모리 기록 모델은 JSON을, 감정 단계는 단어 하나를 기대하므로 이 요청에 규칙을 걸면 동작이 깨질 수 있습니다.",
-            "고정 요약 모델로 만드는 요약은 메모리 요청이 아니므로 프롬프트가 삽입되지 않습니다.",
-            "삽입된 텍스트만큼 컨텍스트를 확보하는 것은 채팅 응답뿐입니다. 다른 요청은 컨텍스트 크기를 넘을 수 있습니다.",
-            "추가 파라미터와 요청 본문을 다시 쓰는 플러그인은 그 뒤에 실행되므로 삽입된 텍스트를 바꿀 수 있습니다.",
+            "입력한 텍스트가 그대로 전송되며 {{user}} 같은 CBS는 처리되지 않습니다.",
+            "메모리(JSON)와 감정(단어 하나) 응답은 자동 파싱되므로 이 요청에 규칙을 걸면 동작이 깨질 수 있습니다.",
+            "고정 요약 모델 요청은 메모리 요청으로 분류되지 않아 프롬프트가 삽입되지 않습니다.",
+            "삽입 텍스트만큼 컨텍스트 여유를 확보하는 것은 채팅 응답뿐입니다. 다른 요청은 컨텍스트 한도를 넘을 수 있습니다.",
+            "추가 파라미터와 요청 본문을 수정하는 플러그인은 프롬프트 삽입 뒤에 실행됩니다.",
         ],
         responseChecksDescription:
-            "제공자가 성공으로 돌려준 응답이라도 해당 요청 종류의 최소 길이보다 짧으면 실패한 요청으로 처리하며, 0을 입력하거나 비워 두면 검사하지 않습니다.",
+            "지정한 최소 글자 수보다 짧은 응답을 실패한 요청으로 처리합니다. 0을 입력하거나 비워 두면 검사하지 않습니다.",
         minimumLength: "최소 응답 길이 (글자 수)",
         responseCheckNotes: [
-            "글자 수는 앞뒤 공백을 제거하고 생각 블록, 도구 호출 기록, 이미지 표시를 뺀 뒤에 셉니다. 따라서 최소 길이를 정해 두면 이미지만 있는 응답은 실패합니다.",
-            "길이만 검사합니다. 길게 쓴 거절 응답은 통과합니다.",
-            "스크립트나 트리거가 보내는 같은 종류의 요청도 스트리밍하지 않으면 검사합니다.",
-            "메모리 최소 길이는 구조화 메모리의 짧은 JSON 응답도 거부해 메모리 기록을 실패시킬 수 있습니다. 실패한 기록은 다음 기록 때 다시 시도하며, 압축 응답이 거부되면 사건을 남긴 채 경고를 표시합니다.",
-            "응답 이어쓰기 요청은 덧붙인 글의 길이를 재지 않습니다. 금지 문자권 검사는 그대로 합니다.",
-            '표시되기 전에 거부된 응답은 "실패 시 재요청 횟수" 안에서 다시 요청합니다. 끝까지 스트리밍된 응답은 재시도 없이 실패하고 텍스트는 그대로 남으며, 리롤은 이전 응답으로 돌아갑니다.',
-            '금지 문자권 목록("지정 문자권 포함 시 자동 재생성")은 프롬프트 페이지의 기타 탭, "고급 프롬프트 동작" 섹션에 있습니다.',
+            "앞뒤 공백, 추론 블록, 도구 호출 기록, 이미지 표시를 제외하고 글자 수를 셉니다. 최소 길이를 설정하면 이미지만 있는 응답은 실패합니다.",
+            "길이만 검사하므로 길게 작성된 거절 응답은 통과합니다.",
+            "비스트리밍 스크립트·트리거 요청에도 적용되지만, 응답 이어쓰기에는 길이 검사를 적용하지 않습니다.",
+            "메모리에 최소 길이를 설정하면 구조화 메모리의 짧은 정상 JSON 응답까지 거부되어 기록이 실패할 수 있습니다.",
+            "표시 전에 거부된 응답은 '실패 시 재요청 횟수' 안에서 재시도합니다. 끝까지 스트리밍된 응답은 재시도 없이 실패합니다.",
         ],
     },
     translatorSteps: {

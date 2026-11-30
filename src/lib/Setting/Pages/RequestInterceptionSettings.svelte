@@ -205,13 +205,13 @@
 
 <section class="flex flex-col min-w-0">
     <h3 class="text-base text-textcolor mb-2">{language.requestInterception.promptInsertion}</h3>
-    <div class="flex flex-col gap-2 text-sm text-textcolor2 mb-4 break-words">
+    <div class="flex flex-col gap-2 text-xs text-textcolor2 mb-4 break-words">
         <p>{language.requestInterception.description}</p>
     </div>
 
     <div class="contain w-full max-w-full flex flex-col rounded-md min-w-0">
         {#if rules.length === 0}
-            <p class="text-sm text-textcolor2">{language.requestInterception.empty}</p>
+            <p class="text-xs text-textcolor2">{language.requestInterception.empty}</p>
         {/if}
         {#each displayRules() as entry (entry.id)}
             {@const ruleId = entry.id}
@@ -272,19 +272,21 @@
         </Button>
     </div>
 
-    <div class="mt-6 flex flex-col gap-2 text-sm text-textcolor2 break-words">
-        <h4 class="text-textcolor">{language.requestInterception.notesTitle}</h4>
-        <ul class="list-disc pl-5 flex flex-col gap-1">
+    <details class="mt-4 rounded-md border border-darkborderc p-2 text-xs text-textcolor2 break-words">
+        <summary class="cursor-pointer select-none font-medium text-textcolor"
+            >{language.requestInterception.notesTitle}</summary
+        >
+        <ul class="mt-2 list-disc pl-5 flex flex-col gap-1">
             {#each language.requestInterception.notes as note, i (i)}
                 <li>{note}</li>
             {/each}
         </ul>
-    </div>
+    </details>
 </section>
 
 <section class="mt-10 flex flex-col min-w-0" data-response-checks>
     <h3 class="text-base text-textcolor mb-2">{language.requestInterception.responseChecks}</h3>
-    <div class="flex flex-col gap-2 text-sm text-textcolor2 mb-4 break-words">
+    <div class="flex flex-col gap-2 text-xs text-textcolor2 mb-4 break-words">
         <p>{language.requestInterception.responseChecksDescription}</p>
     </div>
 
@@ -304,12 +306,14 @@
         {/each}
     </div>
 
-    <div class="mt-6 flex flex-col gap-2 text-sm text-textcolor2 break-words">
-        <h4 class="text-textcolor">{language.requestInterception.notesTitle}</h4>
-        <ul class="list-disc pl-5 flex flex-col gap-1">
+    <details class="mt-4 rounded-md border border-darkborderc p-2 text-xs text-textcolor2 break-words">
+        <summary class="cursor-pointer select-none font-medium text-textcolor"
+            >{language.requestInterception.notesTitle}</summary
+        >
+        <ul class="mt-2 list-disc pl-5 flex flex-col gap-1">
             {#each language.requestInterception.responseCheckNotes as note, i (i)}
                 <li>{note}</li>
             {/each}
         </ul>
-    </div>
+    </details>
 </section>

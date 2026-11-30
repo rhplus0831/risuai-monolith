@@ -78,7 +78,7 @@
 </script>
 
 <ModelMenuTabs />
-<p class="text-textcolor2 text-sm mb-4">{language.sharedApiKeys.description}</p>
+<p class="text-textcolor2 text-xs mb-4">{language.sharedApiKeys.description}</p>
 
 <ProviderDefaultKeys />
 
@@ -140,7 +140,7 @@
             <SecretInput path={{ kind: "entry", field: "credentials", id: credential.id }} />
         </div>
     {:else}
-        <p class="text-textcolor2 text-sm">{language.sharedApiKeys.noKeys}</p>
+        <p class="text-textcolor2 text-xs">{language.sharedApiKeys.noKeys}</p>
     {/each}
 </div>
 
@@ -187,6 +187,6 @@
             >
         </div>
     {:else}
-        <p class="text-textcolor2 text-sm">{language.sharedApiKeys.noBindings}</p>
+        <p class="text-textcolor2 text-xs">{language.sharedApiKeys.noBindings}</p>
     {/each}
 </div>
