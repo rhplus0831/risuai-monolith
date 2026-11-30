@@ -1,7 +1,7 @@
 # Test File Budgets Plan
 
 Status: drafted 2026-11-30; Decisions D1–D7 were accepted by the owner on 2026-11-30 (Q1–Q3 below, all recommended).
-Landed: 0 (4471f37e4).
+Landed: 0 (4471f37e4), 1 (742a14dcc).
 Measurements and code anchors were taken at `b9ac5ebc7` on `dev`; re-verify anchors before
 editing (`STRUCTURE.md` protocol step 5). Audited 2026-11-30
 ([report](../reports/audits/plan-runner/test-file-budgets-2026-11-30.md)); D2a was added by that audit.
