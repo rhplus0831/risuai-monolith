@@ -36,7 +36,7 @@ function withResolvers<T>() {
 // heartbeat, and the revision listing route the client reconciles against after every `hello`; and
 // the module alone: frames published while another is being sent keep their order on every socket,
 // a failing snapshot closes the socket (1011) instead of sending a partial `hello`. The publisher is
-// in `changeFeed.test.ts`; the frames of a real memory task are in `memoryTasks.test.ts`.
+// in `changeFeed.test.ts`; the frames of a real memory task are in `memoryTasks.wiring.test.ts`.
 
 type Client = {
     frames: EventFeedFrame[];

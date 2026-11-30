@@ -1,0 +1,1472 @@
+// @vitest-environment node
+import { createHash } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { OpenAIChat } from "../../../shared/openai.ts";
+import {
+    CHARACTER_SECTION_SLOTS,
+    MEMORY_SECTION_BUDGETS,
+    type MemoryPage,
+    normalizeStructuredMemorySettings,
+    STRUCTURED_MEMORY_LIMITS as LIMITS,
+} from "../../../shared/structuredMemory.ts";
+import { defaultPrompts } from "../prompt/memory/structured/prompts.ts";
+import { revertChange } from "../prompt/memory/structured/pages.ts";
+import { readMemoryRecords } from "../prompt/memory/structured/step.ts";
+import { reconcileMessageChanges } from "../prompt/memory/structured/reconcile.ts";
+import { retrieveLanes } from "../prompt/memory/structured/retrieve.ts";
+import { messageSourceHash } from "../data/memoryStore.ts";
+import { createMemoryTaskHost } from "../prompt/memory/memoryTaskHost.ts";
+import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
+import {
+    CHAT_ADDITIONAL,
+    turns,
+    m,
+    cleanups,
+    handOff,
+    structuredHarness,
+    writerInput,
+    stageConnections,
+    event,
+    contents,
+    analysis,
+    runRecord,
+    eventRecord,
+    beginAnalysis,
+    pageRecords,
+    nextPatch,
+    finishRecording,
+    recordOnly,
+    beginPagePatch,
+} from "./memoryTasksHarness.ts";
+
+// Structured Memory page candidates, patches, compaction, and scene edits.
+
+describe("structured memory tasks", () => {
+    beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+    afterEach(() => vi.useRealTimers());
+
+    it("records the event with only an analysis request when every character slot is locked", async () => {
+        const t = structuredHarness();
+        const page = memoryRecords(["cara"], "Cara").pages[0];
+        page.type = "character";
+        page.sections = CHARACTER_SECTION_SLOTS.map((heading) => ({
+            ...page.sections[0],
+            heading,
+            body: `Kept ${heading}`,
+            locked: true,
+        }));
+        writeMemory(t.store, "c", "k1", { pages: [page] });
+        const candidate = { targetId: page.id, reason: "New facts", confidence: 1 };
+        const draft = analysis();
+
+        await recordOnly(t, { ...draft, pageCandidates: [candidate] });
+
+        expect(t.provider.requests).toHaveLength(1);
+        expect(contents(t).events).toHaveLength(1);
+        const recorded = eventRecord(t);
+        expect(recorded).toMatchObject({ ...draft, status: "active", writerRun: runRecord(t).id });
+        expect(recorded.sources.map(({ messageId }) => messageId)).toEqual(["m1", "m2"]);
+        expect(runRecord(t)).toMatchObject({
+            result: "recorded",
+            receipt: {
+                state: "recorded",
+                refused: [{ candidate, refusal: "allLocked" }],
+            },
+        });
+        expect(t.store.memory.readRecord("c", "k1", "pages", page.id)!.data).toEqual(page);
+    });
+
+    it.each([
+        { storedLength: 4000, answerLength: 1520, limit: 4000 },
+        { storedLength: 4000, answerLength: 4200, limit: 4000 },
+        { storedLength: 500, answerLength: 1000, limit: 600 },
+    ])(
+        "shows the whole $storedLength-character scene field and admits a $answerLength-character rewrite up to $limit with clipping warnings",
+        async ({ storedLength, answerLength, limit }) => {
+            const t = structuredHarness();
+            const stored = "S".repeat(storedLength);
+            const answered = "R".repeat(answerLength);
+            const scene: MemoryPage = {
+                ...memoryRecords(["scene"], "Scene").pages[0],
+                type: "scene",
+                contextMode: "always",
+                participants: [],
+                sections: [
+                    { heading: "state", body: stored, provenance: [], sources: [], locked: false, updatedAt: 1 },
+                ],
+            };
+            writeMemory(t.store, "c", "k1", { pages: [scene] });
+            const { request, terminal } = await beginAnalysis(t, {
+                ...writerInput(t, "m3"),
+                maxContext: 20000,
+                maxResponse: 2000,
+            });
+            const prompt = t.provider.asked(request);
+            expect
+                .soft(prompt.split("Scene:\n")[1].split("\n\nOpen threads:")[0])
+                .toBe(
+                    `Scene field limits in characters: place 600, time 600, state ${limit}. A longer existing field may stay that long.\nstate: ${stored}`,
+                );
+            request.answer(
+                JSON.stringify({
+                    ...analysis(),
+                    scene: { participants: [], place: "", time: "", state: answered },
+                }),
+            );
+            await finishRecording(t, terminal);
+            const expected = answered.slice(0, limit);
+            expect.soft(pageRecords(t).find(({ id }) => id === "scene")!.sections[0].body).toBe(expected);
+            expect.soft(runRecord(t).analysis!.scene!.state).toBe(expected);
+            expect(runRecord(t).receipt!.warnings).toEqual(
+                answerLength > limit
+                    ? [
+                          {
+                              kind: "sceneClipped",
+                              pageId: "scene",
+                              heading: "state",
+                              detail: `scene.state: ${answerLength} → ${limit}`,
+                          },
+                      ]
+                    : [],
+            );
+        },
+    );
+
+    it.each([
+        { mode: "all", kinds: [], highlighted: true },
+        { mode: "important", kinds: ["contradiction"], highlighted: false },
+    ])("stores page creation highlights for $mode with kinds $kinds", async ({ mode, kinds, highlighted }) => {
+        const t = structuredHarness({
+            hypaSettings: { structured: { cadence: "everyTurn", highlightMode: mode, highlightKinds: kinds } },
+        });
+        await recordOnly(t, {
+            ...analysis(),
+            scene: { place: "Harbor", time: "Dawn", state: "Arriving", participants: [] },
+        });
+        const scene = pageRecords(t).find(({ type }) => type === "scene")!;
+        const pages = runRecord(t).receipt!.pages;
+        const created = pages.find(({ pageId }) => pageId === scene.id)!;
+        // Creating the scene and filling its sections in one commit must retain the page's highlight.
+        expect(created).toMatchObject({ pageId: scene.id, created: true });
+        expect(created.sections.length).toBeGreaterThan(0);
+        if (highlighted) expect(created).toHaveProperty("highlighted", "create");
+        else expect(created).not.toHaveProperty("highlighted");
+        expect(t.chat("k1")!.message.find(({ chatId }) => chatId === "m2")!.generationInfo!.memory!.pages).toEqual(
+            pages,
+        );
+    });
+
+    it("compacts a replacement of a personal correction and highlights it even when highlights are off", async () => {
+        const t = structuredHarness({
+            hypaSettings: { structured: { cadence: "everyTurn", highlightMode: "none", highlightKinds: [] } },
+        });
+        const page = memoryRecords(["corrected"], "My correction").pages[0];
+        page.sections[0].userCorrected = true;
+        const { terminal, patchRequest } = await beginPagePatch(t, [page]);
+        expect(t.provider.asked(patchRequest)).toContain('"userCorrected":true');
+        expect(t.provider.asked(patchRequest)).toContain("change it only when the event contradicts them");
+        const body = "x".repeat(MEMORY_SECTION_BUDGETS.location + 1);
+        patchRequest.answer(
+            JSON.stringify({
+                patches: [
+                    { pageId: page.id, heading: "Gate", op: "upsert", body, conflict: "contradiction", confidence: 1 },
+                ],
+            }),
+        );
+        const compact = await nextPatch(t, patchRequest.index + 1, terminal);
+        compact.answer(JSON.stringify({ body: "New concise fact" }));
+        await finishRecording(t, terminal);
+        const saved = pageRecords(t).find(({ id }) => id === page.id)!;
+        expect(saved.sections[0].body).toBe("New concise fact");
+        expect(saved.sections[0].userCorrected).toBeUndefined();
+        expect(saved.history.map(({ kind, highlighted }) => ({ kind, highlighted }))).toEqual([
+            { kind: "contradiction", highlighted: true },
+            { kind: "compact", highlighted: false },
+        ]);
+        expect(saved.history[0].before).toMatchObject({ body: "My correction", userCorrected: true });
+        expect(runRecord(t).receipt!.pages.find(({ pageId }) => pageId === page.id)!.sections[0].highlighted).toBe(
+            "contradiction",
+        );
+    });
+
+    it.each([false, true])(
+        "rebuilds analysis after a scene revert and keeps it reverted with fine-tuning %s",
+        async (fineTuning) => {
+            const frames = defaultPrompts();
+            const t = structuredHarness({
+                hypaSettings: {
+                    structured: {
+                        cadence: "everyTurn",
+                        fineTuning,
+                        analysisPrompt: frames.analysis.frame,
+                        patchPrompt: frames.patch.frame,
+                    },
+                },
+            });
+            t.write("k1", [
+                {
+                    op: "append",
+                    anchor: { end: true },
+                    messages: [m("m8", "Fourth reply", "char"), m("m9", "Confirm fourth reply", "user")],
+                },
+            ]);
+            await recordOnly(t, {
+                ...analysis(),
+                scene: { place: "Harbor", time: "Dawn", state: "Waiting", participants: [] },
+            });
+            const scene = pageRecords(t).find(({ type }) => type === "scene")!;
+            const failed = await beginAnalysis(t, writerInput(t, "m5"));
+            expect(t.provider.asked(failed.request)).toContain("place: Harbor");
+            failed.request.fail("Temporary failure");
+            expect((await failed.terminal).status.state).toBe("failed");
+            await t.service.drain();
+            const undone = revertChange(scene, scene.history.find(({ heading }) => heading === "place")!.id, {
+                now: t.clock.now,
+                newId: () => "scene-revert",
+            })!;
+            writeMemory(t.store, "c", "k1", { pages: [undone.page] });
+            expect(
+                pageRecords(t)
+                    .find(({ id }) => id === scene.id)!
+                    .sections.some(({ heading }) => heading === "place"),
+            ).toBe(false);
+            const retry = await beginAnalysis(t, writerInput(t, "m5"));
+            expect(retry.request.rawBody).not.toBe(failed.request.rawBody);
+            expect(t.provider.asked(retry.request)).toContain("taken back from place: Harbor");
+            retry.request.answer(
+                JSON.stringify({
+                    ...analysis(),
+                    scene: { place: "Harbor", time: "Dawn", state: "Waiting", participants: [] },
+                }),
+            );
+            await finishRecording(t, retry.terminal);
+            const kept = pageRecords(t).find(({ id }) => id === scene.id)!;
+            expect(kept.sections.some(({ heading }) => heading === "place")).toBe(false);
+            expect(kept.history).toEqual(undone.page.history);
+            expect(runRecord(t).receipt!.warnings).toContainEqual(
+                expect.objectContaining({ kind: "revertedScene", pageId: scene.id, heading: "place" }),
+            );
+            await recordOnly(
+                t,
+                { ...analysis(), scene: { place: "Inn", time: "Dawn", state: "Waiting", participants: [] } },
+                writerInput(t, "m7"),
+            );
+            expect(
+                pageRecords(t)
+                    .find(({ id }) => id === scene.id)!
+                    .sections.find(({ heading }) => heading === "place")!.body,
+            ).toBe("Inn");
+            await recordOnly(
+                t,
+                { ...analysis(), scene: { place: "Harbor", time: "Dawn", state: "Waiting", participants: [] } },
+                writerInput(t, "m9"),
+            );
+            expect(
+                pageRecords(t)
+                    .find(({ id }) => id === scene.id)!
+                    .sections.find(({ heading }) => heading === "place")!.body,
+            ).toBe("Harbor");
+            expect(runRecord(t).receipt!.warnings.some(({ kind }) => kind === "revertedScene")).toBe(false);
+        },
+    );
+
+    it.each([
+        { mode: "single", stages: { patch: "", compact: "compact" } },
+        { mode: "patch only", stages: { patch: "patch", compact: "" } },
+        { mode: "batch", stages: { patch: "", compact: "compact" } },
+        { mode: "fallback", stages: { patch: "patch", compact: "compact" } },
+        { mode: "inherited", stages: { patch: "", compact: "", chapter: "chapter", review: "plugin" } },
+    ])("routes $mode compaction and stores the models that answered", async ({ mode, stages }) => {
+        const t = structuredHarness();
+        stageConnections(t, stages);
+        const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        const headings = mode === "batch" || mode === "fallback" ? ["Gate", "Hearth"] : ["Gate"];
+        const { request, terminal, patchRequest } = await beginPagePatch(t, [page]);
+        expect(request.body.model).toBe("chat-model");
+        expect(patchRequest.body.model).toBe(stages.patch ? "patch-model" : "chat-model");
+        patchRequest.answer(
+            JSON.stringify({
+                patches: headings.map((heading) => ({
+                    pageId: page.id,
+                    heading,
+                    op: "upsert",
+                    body: "x".repeat(1201),
+                })),
+            }),
+        );
+        const compact = await nextPatch(t, patchRequest.index + 1, terminal);
+        expect(compact.body.model).toBe(stages.compact ? "compact-model" : "chat-model");
+        compact.answer(
+            mode === "fallback"
+                ? "unreadable"
+                : JSON.stringify(
+                      headings.length === 1
+                          ? { body: "Short" }
+                          : { compactions: headings.map((heading) => ({ pageId: page.id, heading, body: "Short" })) },
+                  ),
+        );
+        if (mode === "fallback") {
+            for (let index = 0; index < headings.length; index++) {
+                const single = await nextPatch(t, compact.index + 1 + index, terminal);
+                expect(single.body.model).toBe("compact-model");
+                single.answer('{"body":"Short"}');
+            }
+        }
+        await finishRecording(t, terminal);
+        const run = runRecord(t);
+        expect(run).toMatchObject({
+            result: "recorded",
+            model: stages.compact ? "reported-compact" : "reported-chat",
+            receipt: { model: stages.compact ? "reported-compact" : "reported-chat" },
+        });
+        if (mode === "inherited") expect(run).not.toHaveProperty("stageModels");
+        else
+            expect(run.stageModels).toEqual({
+                analysis: "reported-chat",
+                patch: stages.patch ? "reported-patch" : "reported-chat",
+                compact: stages.compact ? "reported-compact" : "reported-chat",
+            });
+        expect(pageRecords(t)[0].sections.map(({ heading, body }) => ({ heading, body }))).toEqual(
+            headings.map((heading) => ({ heading, body: "Short" })),
+        );
+    });
+
+    it.each(["patch", "compact"] as const)(
+        "keeps the deleted %s connection's failure without falling back",
+        async (stage) => {
+            const t = structuredHarness();
+            stageConnections(t, { [stage]: "deleted" });
+            const page = memoryRecords(["harbor"], "Harbor").pages[0];
+            writeMemory(t.store, "c", "k1", { pages: [page] });
+            const { request, terminal } = await beginAnalysis(t);
+            request.answer(
+                JSON.stringify({
+                    ...analysis(),
+                    pageCandidates: [{ targetId: page.id, reason: "Arrival", confidence: 1 }],
+                }),
+            );
+            if (stage === "compact") {
+                const patch = await nextPatch(t, 1, terminal);
+                patch.answer(
+                    JSON.stringify({
+                        patches: [{ pageId: page.id, heading: "Gate", op: "upsert", body: "x".repeat(1201) }],
+                    }),
+                );
+                await finishRecording(t, terminal);
+                expect(runRecord(t).receipt!.warnings).toContainEqual({
+                    kind: "compactionFailed",
+                    pageId: page.id,
+                    heading: "Gate",
+                    detail: "Harbor: Gate",
+                });
+                expect(pageRecords(t)[0].sections[0].body).toBe("x".repeat(1201));
+            } else {
+                const ended = await Promise.race([
+                    terminal,
+                    t.provider.request(1).then(() => {
+                        throw new Error("Deleted patch connection fell back");
+                    }),
+                ]);
+                expect(ended.status.state).toBe("failed");
+                await t.service.drain();
+                expect(runRecord(t)).toMatchObject({ result: "failed", receipt: { reason: "patchFailed" } });
+                expect(contents(t).events).toEqual([]);
+            }
+            expect(t.provider.requests).toHaveLength(stage === "patch" ? 1 : 2);
+        },
+    );
+
+    it.each(["patch", "compact"] as const)(
+        "skips a Plugin %s recording but lets HypaV3 use the chat connection",
+        async (stage) => {
+            const t = structuredHarness();
+            stageConnections(t, { [stage]: "plugin" });
+            const terminal = t.nextTerminal("k1");
+            t.service.handOff(writerInput(t));
+            const ended = await Promise.race([
+                terminal,
+                t.provider.request(0).then(() => {
+                    throw new Error("Plugin recording reached the provider");
+                }),
+            ]);
+            expect(ended.status).toMatchObject({ state: "skipped", reason: "pluginModel" });
+            await t.service.drain();
+            expect(contents(t).runs).toEqual([]);
+            t.replace("ui", (data) => ({ ...data, memoryAlgorithmType: "hypaV3" }));
+            t.replace("memoryTranslateMedia", (data) => ({ ...data, hypaV3: true }));
+            const hypaEnd = t.nextTerminal("k1");
+            handOff(t, "k1", { entries: 2 });
+            const summary = await nextPatch(t, 0, hypaEnd);
+            expect(summary.body.model).toBe("chat-model");
+            summary.answer("The crew arrived.");
+            expect((await hypaEnd).status).toMatchObject({ state: "done" });
+            await t.service.drain();
+            expect(t.summaries("k1")).toEqual(["The crew arrived."]);
+        },
+    );
+
+    it("compacts overflowing sections in ordered calls bounded by 4,000 body characters", async () => {
+        const t = structuredHarness();
+        const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        const targets = [
+            { heading: "Gate", body: "g".repeat(2000), shorter: "Open gate" },
+            { heading: "Hearth", body: "h".repeat(2000), shorter: "Lit hearth" },
+            { heading: "Berth", body: "b".repeat(1201), shorter: "Empty berth" },
+            { heading: "Watch", body: "w".repeat(1201), shorter: "Watch posted" },
+        ];
+        const { terminal, patchRequest } = await beginPagePatch(t, [page]);
+        patchRequest.answer(
+            JSON.stringify({
+                patches: targets.map(({ heading, body }) => ({ pageId: page.id, heading, op: "upsert", body })),
+            }),
+        );
+        for (const [index, chunk] of [
+            [targets[0], targets[1]],
+            [targets[2], targets[3]],
+        ].entries()) {
+            const request = await nextPatch(t, patchRequest.index + 1 + index, terminal);
+            const shown = request.body.messages.find((message: OpenAIChat) => message.role === "user").content;
+            expect(
+                shown
+                    .split("\n")
+                    .slice(1)
+                    .map((line: string) => {
+                        const { pageId, heading, body } = JSON.parse(line);
+                        return { pageId, heading, body };
+                    }),
+            ).toEqual(chunk.map(({ heading, body }) => ({ pageId: page.id, heading, body })));
+            request.answer(
+                JSON.stringify({
+                    compactions: chunk.map(({ heading, shorter }) => ({ pageId: page.id, heading, body: shorter })),
+                }),
+            );
+        }
+        await finishRecording(t, terminal);
+        expect(t.provider.requests).toHaveLength(4);
+        const saved = t.store.memory.readRecord("c", "k1", "pages", page.id)!.data;
+        expect(saved.sections.map(({ heading, body }) => ({ heading, body }))).toEqual(
+            targets.map(({ heading, shorter }) => ({ heading, body: shorter })),
+        );
+        expect(runRecord(t)).toMatchObject({ result: "recorded", eventId: eventRecord(t).id });
+    });
+
+    it("retries an unreadable batch singly and records the fallback outcomes and every call's tokens", async () => {
+        const t = structuredHarness();
+        const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        const body = "x".repeat(1201);
+        const headings = ["Gate", "Hearth"];
+        const { terminal, patchRequest, analysisAnswer } = await beginPagePatch(t, [page]);
+        const patchAnswer = JSON.stringify({
+            patches: headings.map((heading) => ({ pageId: page.id, heading, op: "upsert", body })),
+        });
+        patchRequest.answer(patchAnswer);
+        const batch = await nextPatch(t, patchRequest.index + 1, terminal);
+        expect(t.provider.asked(batch)).toContain("Make each listed section shorter");
+        const batchAnswer = '{"body":"No compactions list"}';
+        batch.answer(batchAnswer);
+        const answers = [JSON.stringify({ body: "Short" }), JSON.stringify({ body })];
+        for (const [index, heading] of headings.entries()) {
+            const single = await nextPatch(t, batch.index + 1 + index, terminal);
+            expect(t.provider.asked(single)).toContain("Make one section of a page shorter");
+            expect(single.body.messages.find((message: OpenAIChat) => message.role === "user").content).toBe(
+                `Page:\n${JSON.stringify({ type: "location", title: "Harbor", heading })}\n\nSection:\n${body}`,
+            );
+            single.answer(answers[index]);
+        }
+        await finishRecording(t, terminal);
+        expect(t.provider.requests).toHaveLength(5);
+        const inputTokens = t.provider.requests.reduce(
+            (sum, request) =>
+                sum +
+                request.body.messages.reduce(
+                    (count: number, message: OpenAIChat) => count + message.content.length + CHAT_ADDITIONAL,
+                    0,
+                ),
+            0,
+        );
+        const outputTokens = [analysisAnswer, patchAnswer, batchAnswer, ...answers].reduce(
+            (sum, text) => sum + text.length,
+            0,
+        );
+        const run = runRecord(t);
+        expect(run).toMatchObject({
+            result: "recorded",
+            eventId: eventRecord(t).id,
+            inputTokens,
+            outputTokens,
+            receipt: { state: "recorded", inputTokens, outputTokens },
+        });
+        expect(eventRecord(t).summary).toBe(analysis().summary);
+        expect(
+            t.store.memory
+                .readRecord("c", "k1", "pages", page.id)!
+                .data.sections.map(({ heading, body }) => ({ heading, body })),
+        ).toEqual([
+            { heading: "Gate", body: "Short" },
+            { heading: "Hearth", body },
+        ]);
+        expect(run.receipt!.warnings).toHaveLength(2);
+        expect(run.receipt!.warnings).toEqual(
+            expect.arrayContaining([
+                { kind: "compacted", pageId: page.id, heading: "Gate", detail: "Harbor: Gate (1201 → 5)" },
+                { kind: "compactionNotSmaller", pageId: page.id, heading: "Hearth", detail: "Harbor: Hearth" },
+            ]),
+        );
+    });
+
+    it("records after a returned batch failure with one warning per target and no further call", async () => {
+        const t = structuredHarness();
+        const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        const headings = ["Gate", "Hearth"];
+        const body = "x".repeat(1201);
+        const { terminal, patchRequest } = await beginPagePatch(t, [page]);
+        patchRequest.answer(
+            JSON.stringify({
+                patches: headings.map((heading) => ({ pageId: page.id, heading, op: "upsert", body })),
+            }),
+        );
+        const request = await nextPatch(t, patchRequest.index + 1, terminal);
+        expect(t.provider.asked(request)).toContain("Make each listed section shorter");
+        request.fail("Compaction provider failed");
+        await finishRecording(t, terminal);
+        expect(t.provider.requests).toHaveLength(3);
+        expect(eventRecord(t).summary).toBe(analysis().summary);
+        expect(
+            t.store.memory
+                .readRecord("c", "k1", "pages", page.id)!
+                .data.sections.map(({ heading, body }) => ({ heading, body })),
+        ).toEqual(headings.map((heading) => ({ heading, body })));
+        expect(runRecord(t)).toMatchObject({
+            result: "recorded",
+            eventId: eventRecord(t).id,
+            receipt: {
+                state: "recorded",
+                warnings: headings.map((heading) => ({
+                    kind: "compactionFailed",
+                    pageId: page.id,
+                    heading,
+                    detail: `Harbor: ${heading}`,
+                })),
+            },
+        });
+    });
+
+    it("drops a concurrently locked batch section while applying the other page's compaction", async () => {
+        const t = structuredHarness();
+        const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+        const pier = memoryRecords(["pier"], "Pier").pages[0];
+        const body = "x".repeat(1201);
+        const { terminal, patchRequest } = await beginPagePatch(t, [harbor, pier]);
+        patchRequest.answer(
+            JSON.stringify({
+                patches: [harbor, pier].map(({ id }) => ({ pageId: id, heading: "Gate", op: "upsert", body })),
+            }),
+        );
+        const request = await nextPatch(t, patchRequest.index + 1, terminal);
+        expect(t.provider.asked(request)).toContain("Make each listed section shorter");
+        harbor.sections[0].locked = true;
+        writeMemory(t.store, "c", "k1", { pages: [harbor] });
+        request.answer(
+            JSON.stringify({
+                compactions: [harbor, pier].map(({ id }) => ({ pageId: id, heading: "Gate", body: "Short" })),
+            }),
+        );
+        await finishRecording(t, terminal);
+        expect(t.provider.requests).toHaveLength(3);
+        expect(t.store.memory.readRecord("c", "k1", "pages", harbor.id)!.data).toEqual(harbor);
+        expect(t.store.memory.readRecord("c", "k1", "pages", pier.id)!.data.sections[0].body).toBe("Short");
+        const run = runRecord(t);
+        expect(run).toMatchObject({ result: "recorded", eventId: eventRecord(t).id, receipt: { state: "recorded" } });
+        expect(run.receipt!.warnings).toEqual([
+            { kind: "lockedSection", pageId: harbor.id, heading: "Gate", detail: "Harbor: Gate" },
+            { kind: "compactionStale", pageId: harbor.id, heading: "Gate", detail: "Harbor: Gate" },
+            { kind: "compacted", pageId: pier.id, heading: "Gate", detail: "Pier: Gate (1201 → 5)" },
+        ]);
+    });
+
+    it("stores an answered delta in the writer run and the resulting whole body on the page", async () => {
+        const t = structuredHarness();
+        const page = memoryRecords(["cara"], "Cara").pages[0];
+        page.type = "character";
+        page.sections = [
+            { ...page.sections[0], heading: "relationships", body: "- Mira: sister\n- Oren: friend\n- Ada: captain" },
+        ];
+        const { terminal, patchRequest } = await beginPagePatch(t, [page]);
+        const delta = {
+            pageId: "cara",
+            heading: "relationships",
+            op: "delta",
+            delta: { replace: [{ match: "- Oren:", line: "- Oren: ally" }], add: ["- Lin: guide"] },
+        };
+        patchRequest.answer(JSON.stringify({ patches: [delta] }));
+        await finishRecording(t, terminal);
+        expect(runRecord(t)).toMatchObject({ result: "recorded", patches: [delta] });
+        expect(runRecord(t).patches).toEqual([delta]);
+        expect(pageRecords(t).find(({ id }) => id === "cara")!.sections).toEqual([
+            expect.objectContaining({
+                heading: "relationships",
+                body: "- Mira: sister\n- Oren: ally\n- Ada: captain\n- Lin: guide",
+            }),
+        ]);
+    });
+
+    it("compacts each overflowing section in the recording commit and warms only its final body", async () => {
+        const t = structuredHarness();
+        const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        page.sections.push({ ...page.sections[0], heading: "Untouched", body: "Keep these exact words" });
+        const writes = vi.spyOn(t.store.memory, "write");
+        cleanups.push(() => {
+            writes.mockRestore();
+        });
+        const draft = analysis({ summary: "e".repeat(LIMITS.eventSummaryChars) });
+        const { terminal, patchRequest, analysisAnswer } = await beginPagePatch(t, [page], draft);
+        const targets = [
+            {
+                heading: "Gate",
+                body: "g".repeat(MEMORY_SECTION_BUDGETS.location + 200),
+                shorter: "g".repeat(MEMORY_SECTION_BUDGETS.location + 1),
+            },
+            {
+                heading: "Hearth",
+                body: "h".repeat(MEMORY_SECTION_BUDGETS.location + 100),
+                shorter: "The hearth is lit.",
+            },
+        ];
+        const patchAnswer = JSON.stringify({
+            patches: targets.map(({ heading, body }) => ({ pageId: page.id, heading, op: "upsert", body })),
+        });
+        t.clock.now += 20;
+        patchRequest.answer(patchAnswer);
+        const compactRequest = await nextPatch(t, patchRequest.index + 1, terminal);
+        const targetChars = Math.floor(MEMORY_SECTION_BUDGETS.location * 0.85);
+        expect(compactRequest.body.messages.filter((message: OpenAIChat) => message.role === "user")).toEqual([
+            {
+                role: "user",
+                content: `Sections:\n${targets
+                    .map(({ heading, body }) =>
+                        JSON.stringify({
+                            pageId: page.id,
+                            type: "location",
+                            title: "Harbor",
+                            heading,
+                            targetChars,
+                            body,
+                        }),
+                    )
+                    .join("\n")}`,
+            },
+        ]);
+        expect(contents(t).events).toEqual([]);
+        expect(runRecord(t).result).toBe("pending");
+        expect(pageRecords(t)).toEqual([page]);
+        t.clock.now += 30;
+        const compactAnswer = JSON.stringify({
+            compactions: targets.map(({ heading, shorter }) => ({ pageId: page.id, heading, body: shorter })),
+        });
+        compactRequest.answer(compactAnswer);
+        const answers = [analysisAnswer, patchAnswer, compactAnswer];
+        await finishRecording(t, terminal);
+        expect(t.provider.requests).toHaveLength(3);
+        const saved = t.store.memory.readRecord("c", "k1", "pages", page.id)!.data;
+        const run = runRecord(t);
+        const recorded = eventRecord(t);
+        expect(recorded).toMatchObject({ ...draft, writerRun: run.id });
+        expect(contents(t).runs).toHaveLength(1);
+        const inputTokens = t.provider.requests.reduce(
+            (sum, request) =>
+                sum +
+                request.body.messages.reduce(
+                    (count: number, message: OpenAIChat) => count + message.content.length + CHAT_ADDITIONAL,
+                    0,
+                ),
+            0,
+        );
+        const outputTokens = answers.reduce((sum, answer) => sum + answer.length, 0);
+        expect(run).toMatchObject({
+            result: "recorded",
+            eventId: recorded.id,
+            durationMs: 50,
+            inputTokens,
+            outputTokens,
+            receipt: { state: "recorded", inputTokens, outputTokens },
+        });
+        expect(saved.sections.find(({ heading }) => heading === "Untouched")).toEqual(page.sections[1]);
+        const hash = (body: string) => createHash("sha256").update(body, "utf8").digest("hex");
+        for (const target of targets) {
+            expect(saved.sections.find(({ heading }) => heading === target.heading)).toMatchObject({
+                body: target.shorter,
+                provenance: [recorded.id],
+                sources: run.window,
+            });
+            const history = saved.history.filter(
+                ({ heading, kind }) => heading === target.heading && kind === "compact",
+            );
+            expect(history).toEqual([
+                expect.objectContaining({
+                    heading: target.heading,
+                    kind: "compact",
+                    eventId: recorded.id,
+                    before: { body: target.body, provenance: [recorded.id], sources: run.window },
+                }),
+            ]);
+            expect(run.receipt!.pages.find(({ pageId }) => pageId === page.id)!.sections).toContainEqual({
+                heading: target.heading,
+                beforeHash: hash(target.body),
+                afterHash: hash(target.shorter),
+                historyId: history[0].id,
+            });
+        }
+        expect(run.receipt!.warnings).toEqual(
+            targets.map(({ heading, body, shorter }) => ({
+                kind: "compacted",
+                pageId: page.id,
+                heading,
+                detail: `Harbor: ${heading} (${body.length} → ${shorter.length})`,
+            })),
+        );
+        expect(t.chat("k1")!.message.find(({ chatId }) => chatId === "m2")!.generationInfo!.memory).toEqual(
+            run.receipt,
+        );
+        // Seeding and opening the pending run precede the one write of all recording results.
+        expect(writes).toHaveBeenCalledTimes(3);
+        expect(writes.mock.calls[2][3]).toMatchObject({
+            events: [expect.objectContaining({ id: recorded.id, summary: draft.summary, writerRun: run.id })],
+            runs: [run],
+            pages: expect.arrayContaining([saved]),
+        });
+        expect(t.embeddings.bodies.flatMap(({ input }) => input)).toEqual([
+            draft.summary,
+            ...targets.map(({ heading, shorter }) => `Harbor: ${heading}\n${shorter}`),
+        ]);
+    });
+
+    it("makes no compaction call for locked, disputed, identical, or untouched sections, or a correction a disputed join keeps", async () => {
+        const t = structuredHarness();
+        const body = "x".repeat(MEMORY_SECTION_BUDGETS.location + 1);
+        const pages = memoryRecords(["locked", "corrected", "disputed", "identical", "untouched"]).pages;
+        for (const page of pages) page.title = page.id;
+        pages[0].sections[0] = { ...pages[0].sections[0], locked: true, body };
+        pages[1].sections[0].userCorrected = true;
+        pages[3].sections[0].body = body;
+        pages[4].sections[0].body = body;
+        const { terminal, patchRequest } = await beginPagePatch(t, pages);
+        patchRequest.answer(
+            JSON.stringify({
+                patches: pages.map(({ id }) => ({
+                    pageId: id,
+                    heading: id === "untouched" ? "Hearth" : "Gate",
+                    op: "upsert",
+                    body: id === "untouched" ? "Lit" : body,
+                    ...(id === "disputed" || id === "corrected" ? { conflict: "contradiction", confidence: 0 } : {}),
+                })),
+            }),
+        );
+        await finishRecording(t, terminal);
+        expect(t.provider.requests).toHaveLength(2);
+        const saved = pageRecords(t);
+        expect(saved.find(({ id }) => id === "locked")).toEqual(pages[0]);
+        expect(saved.find(({ id }) => id === "corrected")!.sections[0]).toMatchObject({
+            body: `${pages[1].sections[0].body}\n[disputed] ${body}`,
+            userCorrected: true,
+        });
+        expect(saved.find(({ id }) => id === "disputed")!.sections[0]).toMatchObject({
+            body: `${pages[2].sections[0].body}\n[disputed] ${body}`,
+            disputed: true,
+        });
+        expect(saved.find(({ id }) => id === "identical")!.sections[0].body).toBe(body);
+        expect(saved.find(({ id }) => id === "untouched")!.sections[0]).toEqual(pages[4].sections[0]);
+        expect(saved.flatMap(({ history }) => history).filter(({ kind }) => kind === "compact")).toEqual([]);
+        expect(runRecord(t).receipt!.warnings.filter(({ kind }) => kind.startsWith("compaction"))).toEqual([
+            { kind: "compactionSkipped", pageId: "corrected", heading: "Gate", detail: "corrected: Gate" },
+            { kind: "compactionSkipped", pageId: "disputed", heading: "Gate", detail: "disputed: Gate" },
+        ]);
+        expect(contents(t).events).toHaveLength(1);
+    });
+
+    it("records the event and lists every target a batch or a single call left long", async () => {
+        const t = structuredHarness();
+        const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        const headings = ["Missing item", "Not smaller", "Success", "Provider failure"];
+        page.sections = headings.map((heading) => ({ ...page.sections[0], heading, body: "Old" }));
+        const body = "x".repeat(MEMORY_SECTION_BUDGETS.location + 1);
+        const { terminal, patchRequest } = await beginPagePatch(t, [page]);
+        patchRequest.answer(
+            JSON.stringify({ patches: headings.map((heading) => ({ pageId: page.id, heading, op: "upsert", body })) }),
+        );
+        const userText = (request: typeof patchRequest): string =>
+            request.body.messages.find((message: OpenAIChat) => message.role === "user").content;
+        const batch = await nextPatch(t, patchRequest.index + 1, terminal);
+        expect(
+            userText(batch)
+                .split("\n")
+                .slice(1)
+                .map((line) => JSON.parse(line).heading),
+        ).toEqual(headings.slice(0, 3));
+        batch.answer(
+            JSON.stringify({
+                compactions: [
+                    { pageId: page.id, heading: headings[1], body },
+                    { pageId: page.id, heading: headings[2], body: "Short" },
+                ],
+            }),
+        );
+        const single = await nextPatch(t, batch.index + 1, terminal);
+        expect(userText(single)).toBe(
+            `Page:\n${JSON.stringify({ type: "location", title: "Harbor", heading: headings[3] })}\n\nSection:\n${body}`,
+        );
+        single.fail("Compaction provider failed");
+        await finishRecording(t, terminal);
+        expect(t.provider.requests).toHaveLength(4);
+        expect(eventRecord(t).summary).toBe(analysis().summary);
+        const saved = t.store.memory.readRecord("c", "k1", "pages", page.id)!.data;
+        expect(saved.sections.map(({ body }) => body)).toEqual([body, body, "Short", body]);
+        expect(saved.history.filter(({ kind }) => kind === "compact").map(({ heading }) => heading)).toEqual([
+            "Success",
+        ]);
+        expect(runRecord(t)).toMatchObject({
+            result: "recorded",
+            receipt: {
+                state: "recorded",
+                warnings: [
+                    {
+                        kind: "compactionFailed",
+                        pageId: page.id,
+                        heading: headings[0],
+                        detail: `Harbor: ${headings[0]}`,
+                    },
+                    {
+                        kind: "compactionNotSmaller",
+                        pageId: page.id,
+                        heading: headings[1],
+                        detail: `Harbor: ${headings[1]}`,
+                    },
+                    {
+                        kind: "compactionFailed",
+                        pageId: page.id,
+                        heading: headings[3],
+                        detail: `Harbor: ${headings[3]}`,
+                    },
+                    {
+                        kind: "compacted",
+                        pageId: page.id,
+                        heading: headings[2],
+                        detail: `Harbor: Success (${body.length} → 5)`,
+                    },
+                ],
+            },
+        });
+    });
+
+    it("drops a completed compaction when a concurrent lock makes the fresh patch group refuse", async () => {
+        const t = structuredHarness();
+        const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        page.sections.push({ ...page.sections[0], heading: "Hearth", body: "Unlit" });
+        const { terminal, patchRequest } = await beginPagePatch(t, [page]);
+        patchRequest.answer(
+            JSON.stringify({
+                patches: [
+                    {
+                        pageId: page.id,
+                        heading: "Gate",
+                        op: "upsert",
+                        body: "x".repeat(MEMORY_SECTION_BUDGETS.location + 1),
+                    },
+                    { pageId: page.id, heading: "Hearth", op: "upsert", body: "Lit" },
+                ],
+            }),
+        );
+        const request = await nextPatch(t, patchRequest.index + 1, terminal);
+        page.sections[1].locked = true;
+        writeMemory(t.store, "c", "k1", { pages: [page] });
+        request.answer('{"body":"Short"}');
+        await finishRecording(t, terminal);
+        expect(t.provider.requests).toHaveLength(3);
+        expect(t.store.memory.readRecord("c", "k1", "pages", page.id)!.data).toEqual(page);
+        expect(runRecord(t).receipt!.warnings).toEqual([
+            { kind: "pageRefused", pageId: page.id, heading: "Gate", detail: "Harbor: Gate" },
+            { kind: "lockedSection", pageId: page.id, heading: "Hearth", detail: "Harbor: Hearth" },
+            { kind: "compactionStale", pageId: page.id, heading: "Gate", detail: "Harbor: Gate" },
+        ]);
+        expect(runRecord(t).receipt!.pages.find(({ pageId }) => pageId === page.id)).toBeUndefined();
+        expect(contents(t).events).toHaveLength(1);
+        expect(t.embeddings.bodies.flatMap(({ input }) => input)).toEqual([analysis().summary]);
+    });
+
+    it("ends the run without recording when the compaction request ends its memory host", async () => {
+        const t = structuredHarness();
+        const runInJob = t.hostDeps.llm.runInJob;
+        let calls = 0;
+        t.hostDeps.llm.runInJob = async (spec) => {
+            const response = await runInJob(spec);
+            if (++calls === 3) spec.endJob("Compaction host stopped");
+            return response;
+        };
+        const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        const { terminal, patchRequest } = await beginPagePatch(t, [page]);
+        patchRequest.answer(
+            JSON.stringify({
+                patches: [
+                    {
+                        pageId: page.id,
+                        heading: "Gate",
+                        op: "upsert",
+                        body: "x".repeat(MEMORY_SECTION_BUDGETS.location + 1),
+                    },
+                ],
+            }),
+        );
+        const request = await nextPatch(t, patchRequest.index + 1, terminal);
+        request.answer('{"body":"Short"}');
+        expect((await terminal).status).toMatchObject({ state: "failed", error: "Compaction host stopped" });
+        await t.service.drain();
+        expect(t.provider.requests).toHaveLength(3);
+        expect(contents(t).events).toEqual([]);
+        expect(pageRecords(t)).toEqual([page]);
+        expect(runRecord(t)).toMatchObject({
+            result: "failed",
+            error: "Compaction host stopped",
+            receipt: { state: "failed", reason: "hostFailure" },
+        });
+        expect(t.embeddings.bodies).toEqual([]);
+    });
+
+    it("rewrites the scene when automatically re-recording the newest event", async () => {
+        const t = structuredHarness();
+        t.store.onMessagesChanged((notice) => reconcileMessageChanges(t.store, notice));
+        await recordOnly(t, {
+            ...analysis({ summary: "We visited the old farm." }),
+            scene: { place: "Old farm", time: "", state: "", participants: [] },
+        });
+        const old = eventRecord(t);
+        t.write("k1", [{ op: "setText", id: "m2", text: "The old farm was red." }]);
+        expect(eventRecord(t).rerecord).toBe(true);
+        await recordOnly(t, {
+            ...analysis({ summary: "The old farm was red." }),
+            scene: { place: "Red old farm", time: "", state: "", participants: [] },
+        });
+        expect(
+            pageRecords(t)
+                .find(({ type }) => type === "scene")!
+                .sections.find(({ heading }) => heading === "place")!.body,
+        ).toBe("Red old farm");
+        expect(t.store.memory.readRecord("c", "k1", "events", old.id)!.data).toEqual({ ...old, status: "retracted" });
+        expect(contents(t).events).toHaveLength(2);
+        expect(eventRecord(t)).toMatchObject({ status: "active", summary: "The old farm was red." });
+    });
+
+    it("commits admitted page candidates and surviving patch groups across a revision conflict", async () => {
+        const t = structuredHarness({ owner: { globalLore: [{ comment: "Harbor", key: "Port, Quay" }] } });
+        t.write("k1", [{ op: "setText", id: "m2", text: "Watcher reaches Harbor. The gate opens." }]);
+        const cara: MemoryPage = {
+            ...memoryRecords(["cara"], "Cara").pages[0],
+            type: "character",
+            aliases: ["Watcher"],
+            sections: [
+                {
+                    heading: "identity",
+                    body: "Original identity",
+                    locked: false,
+                    provenance: [],
+                    sources: [],
+                    updatedAt: 1,
+                },
+                {
+                    heading: "knowledge",
+                    body: "User locked fact",
+                    locked: true,
+                    provenance: [],
+                    sources: [],
+                    updatedAt: 1,
+                },
+            ],
+        };
+        const scene: MemoryPage = {
+            ...memoryRecords(["scene"], "Scene").pages[0],
+            type: "scene",
+            contextMode: "always",
+            participants: ["cara"],
+            sections: [],
+        };
+        const always = { ...memoryRecords(["always"], "Law").pages[0], contextMode: "always" as const };
+        writeMemory(t.store, "c", "k1", {
+            pages: [
+                cara,
+                scene,
+                always,
+                ...memoryRecords(
+                    Array.from({ length: 40 }, (_, i) => `stranger-${i}`),
+                    "Unrelated",
+                ).pages,
+            ],
+        });
+        const { request, terminal } = await beginAnalysis(t);
+        const cast = request.body.messages.find((m: OpenAIChat) => m.role === "user").content.split("\n\nScene:")[0];
+        expect(cast).toContain('"id":"cara"');
+        expect(cast).toContain('"id":"always"');
+        expect(cast).not.toContain('"id":"scene"');
+        expect(cast).not.toContain("stranger-");
+        const candidate = (title: string, type: MemoryPage["type"], confidence: number, aliases: string[] = []) => ({
+            create: { title, type, aliases },
+            confidence,
+            reason: "A lasting subject",
+        });
+        const candidates = [
+            candidate("Harbor", "location", LIMITS.createConfidence),
+            candidate("Myth", "concept", LIMITS.createConfidence - 0.01),
+            candidate("Watcher", "character", 0, ["Unapproved alias"]),
+            candidate("Cara", "character", 0),
+            candidate("Another scene", "scene", 1),
+            { targetId: "scene", reason: "Move it", confidence: 1 },
+        ];
+        request.answer(
+            JSON.stringify({
+                ...analysis({
+                    participants: ["Harbor", "Watcher", "Ghost"],
+                    stateChanges: [
+                        {
+                            pageId: "Harbor",
+                            section: "Gate",
+                            before: "closed",
+                            after: "open",
+                            quote: "The gate opens.",
+                        },
+                    ],
+                    knowledge: [
+                        {
+                            pageId: "Watcher",
+                            fact: "Harbor opened",
+                            stance: "knows",
+                            knowers: ["Harbor", "Ghost"],
+                            quote: "The gate opens.",
+                        },
+                        { pageId: "Harbor", fact: "Fabricated fact", stance: "knows", quote: "A quote never spoken" },
+                        { pageId: "Ghost", fact: "Unknown subject", stance: "knows", quote: "The gate opens." },
+                    ],
+                    relationshipShifts: [{ from: "Watcher", to: "Harbor", direction: "arrives", note: "Visit" }],
+                    openThreads: {
+                        add: [{ title: "Return to Harbor", who: ["Watcher", "Ghost"] }],
+                        close: [],
+                        transitions: [],
+                    },
+                }),
+                pageCandidates: candidates,
+            }),
+        );
+        const patchRequest = await nextPatch(t, request.index + 1, terminal);
+        const patchText = patchRequest.body.messages.find((m: OpenAIChat) => m.role === "user").content as string;
+        const patchRows = patchText
+            .split("\n\nEvent:\n")[0]
+            .slice("Pages:\n".length)
+            .split("\n")
+            .map((line) => JSON.parse(line));
+        const harborId = patchRows.find((row) => row.title === "Harbor").id as string;
+        expect(patchRows.map((row) => row.id)).toEqual([harborId, "cara"]);
+        const admitted = JSON.parse(patchText.split("\n\nEvent:\n")[1]);
+        expect(admitted.participants).toEqual([harborId, "cara"]);
+        expect(admitted.stateChanges).toEqual([
+            { pageId: harborId, section: "Gate", before: "closed", after: "open", quote: "The gate opens." },
+        ]);
+        expect(admitted.knowledge).toEqual([
+            { pageId: "cara", fact: "Harbor opened", stance: "knows", knowers: [harborId], quote: "The gate opens." },
+        ]);
+        expect(patchText).not.toContain("Fabricated fact");
+        expect(patchText).not.toContain("A quote never spoken");
+        const concurrent = { id: "concurrent", title: "User's pending question", who: [], state: "open" as const };
+        writeMemory(t.store, "c", "k1", { threads: [concurrent] });
+        patchRequest.answer(
+            JSON.stringify({
+                patches: [
+                    { pageId: harborId, heading: "Gate", op: "upsert", body: "The gate is open." },
+                    { pageId: "cara", heading: "identity", op: "upsert", body: "Must roll back" },
+                    { pageId: "cara", heading: "knowledge", op: "upsert", body: "Must not overwrite" },
+                ],
+            }),
+        );
+        await finishRecording(t, terminal);
+        expect(t.provider.requests).toHaveLength(2);
+        const saved = eventRecord(t);
+        expect(saved).toMatchObject({
+            participants: [harborId, "cara"],
+            stateChanges: admitted.stateChanges,
+            knowledge: admitted.knowledge,
+            relationshipShifts: [{ from: "cara", to: harborId, direction: "arrives", note: "Visit" }],
+            openThreads: { add: [{ title: "Return to Harbor", who: ["cara"] }] },
+        });
+        expect(saved).not.toHaveProperty("speakerId");
+        const harbor = t.store.memory.readRecord("c", "k1", "pages", harborId)!.data;
+        expect(harbor).toMatchObject({
+            title: "Harbor",
+            aliases: ["Port", "Quay"],
+            sections: [
+                { heading: "Gate", body: "The gate is open.", provenance: [saved.id], sources: runRecord(t).window },
+            ],
+        });
+        expect(harbor.history).toEqual([
+            expect.objectContaining({ heading: null, before: null, kind: "create", eventId: saved.id }),
+            expect.objectContaining({ heading: "Gate", before: null, kind: "create", eventId: saved.id }),
+        ]);
+        expect(t.store.memory.readRecord("c", "k1", "pages", "cara")!.data).toMatchObject({
+            aliases: ["Watcher"],
+            sections: cara.sections,
+            history: [],
+            links: [harborId],
+        });
+        expect(pageRecords(t).filter(({ title }) => ["Myth", "Another scene"].includes(title))).toEqual([]);
+        expect(t.store.memory.readRecord("c", "k1", "threads", "concurrent")!.data).toEqual(concurrent);
+        expect(runRecord(t).receipt).toMatchObject({
+            state: "recorded",
+            refused: [
+                { candidate: candidates[1], refusal: "lowConfidence" },
+                { candidate: candidates[4], refusal: "sceneOwned" },
+                { candidate: candidates[5], refusal: "sceneOwned" },
+            ],
+            unverified: [
+                { kind: "knowledge", text: "A quote never spoken", reason: "quoteNotFound" },
+                { kind: "knowledge", text: "The gate opens.", reason: "unknownPage" },
+            ],
+        });
+        expect(runRecord(t).receipt!.warnings).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({ kind: "unknownPage", pageId: "Ghost" }),
+                expect.objectContaining({ kind: "pageRefused", pageId: "cara", heading: "identity" }),
+                expect.objectContaining({ kind: "lockedSection", pageId: "cara", heading: "knowledge" }),
+            ]),
+        );
+        expect(t.embeddings.bodies.flatMap(({ input }) => input)).toEqual([
+            "Cara promises to return.",
+            "Harbor: Gate\nThe gate is open.",
+        ]);
+    });
+
+    it("warns when a new page alias names an existing page and updates title matches without warnings", async () => {
+        for (const title of ["Mira Vale", "Mira"]) {
+            const t = structuredHarness();
+            t.write("k1", [
+                { op: "setText", id: "m1", text: "Mira returns to the harbor." },
+                { op: "setText", id: "m2", text: "Mira Vale arrives with the lost map." },
+            ]);
+            const existing: MemoryPage = {
+                ...memoryRecords(["mira"], "Mira").pages[0],
+                type: "character",
+                sections: [
+                    {
+                        heading: "identity",
+                        body: "Mira is a cartographer.",
+                        locked: false,
+                        provenance: [],
+                        sources: [],
+                        updatedAt: 1,
+                    },
+                ],
+            };
+            writeMemory(t.store, "c", "k1", { pages: [existing] });
+            const createsPage = title !== existing.title;
+            const { request, terminal } = await beginAnalysis(t);
+            request.answer(
+                JSON.stringify({
+                    ...analysis({ title: "A return", summary: "Mira returns with the map." }),
+                    pageCandidates: [
+                        {
+                            create: { type: "character", title, aliases: createsPage ? ["Mira"] : [] },
+                            confidence: 1,
+                            reason: "Mira recovered the map.",
+                        },
+                    ],
+                }),
+            );
+            const patchRequest = await nextPatch(t, request.index + 1, terminal);
+            const patchText = patchRequest.body.messages.find((m: OpenAIChat) => m.role === "user").content as string;
+            const target = JSON.parse(patchText.slice("Pages:\n".length).split("\n")[0]);
+            patchRequest.answer(
+                JSON.stringify({
+                    patches: [
+                        { pageId: target.id, heading: "identity", op: "upsert", body: "Mira recovered the map." },
+                    ],
+                }),
+            );
+            await finishRecording(t, terminal);
+
+            const pages = pageRecords(t).filter(({ type }) => type === "character");
+            expect(pages).toHaveLength(createsPage ? 2 : 1);
+            const saved = pages.find((page) => page.title === title)!;
+            expect(saved.sections[0].body).toBe("Mira recovered the map.");
+            if (createsPage) {
+                expect(saved.id).not.toBe(existing.id);
+                expect(saved.aliases).toEqual(["Mira"]);
+                expect(pages.find(({ id }) => id === existing.id)).toEqual(existing);
+            } else {
+                expect(saved.id).toBe(existing.id);
+            }
+            expect(runRecord(t).receipt!.refused).toEqual([]);
+            expect
+                .soft(runRecord(t).receipt!.warnings)
+                .toEqual(createsPage ? [{ kind: "aliasCollision", pageId: saved.id, detail: "Mira Vale ↔ Mira" }] : []);
+        }
+    });
+
+    it("records refused candidates and repeated events without calling the patch model or creating entities", async () => {
+        const t = structuredHarness();
+        const low = {
+            create: { title: "Rumor", type: "concept", aliases: [] },
+            reason: "Uncertain",
+            confidence: LIMITS.createConfidence - 0.01,
+        };
+        await recordOnly(t, {
+            ...analysis(),
+            pageCandidates: [
+                low,
+                { create: { title: "Scene", type: "scene", aliases: [] }, reason: "Scene", confidence: 1 },
+            ],
+        });
+        expect(t.provider.requests).toHaveLength(1);
+        expect(pageRecords(t)).toEqual([
+            expect.objectContaining({
+                type: "scene",
+                sections: [],
+                history: [expect.objectContaining({ heading: null, kind: "create" })],
+            }),
+        ]);
+        expect(runRecord(t).receipt!.refused).toEqual([
+            { candidate: low, refusal: "lowConfidence" },
+            expect.objectContaining({ refusal: "sceneOwned" }),
+        ]);
+        const before = pageRecords(t);
+        const id = eventRecord(t).id;
+        const strong = { ...low, confidence: LIMITS.createConfidence };
+        await recordOnly(t, { ...analysis(), pageCandidates: [strong] }, writerInput(t, "m5"));
+        expect(t.provider.requests).toHaveLength(2);
+        expect(contents(t).events.map(({ id }) => id)).toEqual([id]);
+        expect(eventRecord(t)).toMatchObject({ id, repeatCount: 1 });
+        expect(pageRecords(t)).toEqual(before);
+        expect(runRecord(t).receipt!.refused).toEqual([{ candidate: strong, refusal: "repeatedEvent" }]);
+    });
+
+    it.each(["group", "solo", "multi-speaker group"] as const)(
+        "assigns the speaking member's page only in a %s chat",
+        async (kind) => {
+            const t = structuredHarness({
+                owner:
+                    kind !== "solo"
+                        ? {
+                              type: "group",
+                              characters: ["member", "other-member"],
+                              characterTalks: [1, 1],
+                              characterActive: [true, true],
+                          }
+                        : {},
+                hypaSettings: {
+                    structured: { cadence: "everyK", cadenceTurns: kind === "multi-speaker group" ? 2 : 1 },
+                },
+            });
+            t.store.put(
+                t.kinds.get("characters")!,
+                "member",
+                { chaId: "member", type: "character", name: "Mira", nickname: "Captain", globalLore: [] },
+                null,
+            );
+            t.store.put(
+                t.kinds.get("characters")!,
+                "other-member",
+                { chaId: "other-member", type: "character", name: "Nora", globalLore: [] },
+                null,
+            );
+            t.write("k1", [
+                { op: "patchMessage", id: "m2", set: { saying: "member" } },
+                { op: "patchMessage", id: "m4", set: { saying: "other-member" } },
+            ]);
+            await recordOnly(t, analysis(), writerInput(t, kind === "multi-speaker group" ? "m5" : "m3"));
+            const members = pageRecords(t).filter(({ type }) => type === "character");
+            if (kind === "group") {
+                expect(members).toEqual([
+                    expect.objectContaining({
+                        title: "Mira",
+                        aliases: ["Captain"],
+                        sections: [],
+                        history: [
+                            expect.objectContaining({ heading: null, kind: "create", eventId: eventRecord(t).id }),
+                        ],
+                    }),
+                ]);
+                expect(eventRecord(t).speakerId).toBe(members[0].id);
+            } else {
+                expect(members).toEqual([]);
+                expect(eventRecord(t)).not.toHaveProperty("speakerId");
+            }
+            expect(t.provider.requests).toHaveLength(1);
+        },
+    );
+
+    it("rewrites one scene without patches, preserves blank and locked fields, and carries attendance into retrieval", async () => {
+        const t = structuredHarness();
+        writeMemory(t.store, "c", "k1", { pages: memoryRecords(["cara", "mira"]).pages });
+        await recordOnly(t, {
+            ...analysis(),
+            scene: { place: "Inn", time: "Dawn", state: "Waiting", participants: ["cara"] },
+        });
+        const first = pageRecords(t).find(({ type }) => type === "scene")!;
+        expect(first.sections.map(({ heading, body }) => ({ heading, body }))).toEqual([
+            { heading: "place", body: "Inn" },
+            { heading: "time", body: "Dawn" },
+            { heading: "state", body: "Waiting" },
+        ]);
+        writeMemory(t.store, "c", "k1", {
+            pages: [
+                {
+                    ...first,
+                    sections: first.sections.map((section) => ({ ...section, locked: section.heading === "place" })),
+                },
+            ],
+        });
+        await recordOnly(
+            t,
+            {
+                ...analysis({
+                    summary: "Mira arrives at the inn.",
+                    openThreads: {
+                        add: [{ title: "Ask Mira about the gate", who: ["mira"] }],
+                        close: [],
+                        transitions: [],
+                    },
+                }),
+                scene: { place: "Harbor", time: " ", state: "Mira arrives", participants: ["mira"] },
+            },
+            writerInput(t, "m5"),
+        );
+        const scenes = pageRecords(t).filter(({ type }) => type === "scene");
+        expect(scenes).toHaveLength(1);
+        expect(scenes[0]).toMatchObject({
+            id: first.id,
+            participants: ["mira"],
+            sections: [
+                { ...first.sections[0], locked: true },
+                first.sections[1],
+                expect.objectContaining({
+                    heading: "state",
+                    body: "Mira arrives",
+                    provenance: [eventRecord(t).id],
+                }),
+            ],
+        });
+        expect(scenes[0].history.at(-1)).toMatchObject({
+            heading: "state",
+            kind: "change",
+            eventId: eventRecord(t).id,
+            before: { body: "Waiting", provenance: [eventRecord(t, 0).id], sources: first.sections[2].sources },
+        });
+        expect(runRecord(t).receipt!.warnings).toEqual([
+            expect.objectContaining({ kind: "lockedSection", pageId: first.id, heading: "place" }),
+        ]);
+        expect(t.provider.requests).toHaveLength(2);
+        expect(t.embeddings.bodies.flatMap(({ input }) => input)).toEqual([
+            "Cara promises to return.",
+            "Mira arrives at the inn.",
+        ]);
+        const records = readMemoryRecords(t.store, "c", "k1");
+        expect(records.stage).toEqual(["mira"]);
+        const scope = t.jobScope("k1");
+        const { host } = createMemoryTaskHost({
+            scope,
+            input: writerInput(t),
+            deps: t.hostDeps,
+            signal: new AbortController().signal,
+            fence: () => {},
+        });
+        const settings = normalizeStructuredMemorySettings({
+            flowEvents: 0,
+            laneSplit: "manual",
+            laneTargets: { events: 0, pages: 0, evidence: 0, threads: 100 },
+        });
+        const selected = await retrieveLanes(host, {
+            ...records,
+            entries: [],
+            window: { start: 0, dropped: new Set() },
+            settings,
+            targets: settings.laneTargets,
+        });
+        expect(selected.lanes.find(({ lane }) => lane === "threads")!.items).toEqual([
+            expect.objectContaining({ id: records.threads[0].id, reason: "onStage" }),
+        ]);
+    });
+
+    it("does not warm changed page sections when the pages lane is disabled", async () => {
+        const t = structuredHarness({
+            hypaSettings: { structured: { cadence: "everyTurn", laneSplit: "manual", laneTargets: { pages: 0 } } },
+        });
+        writeMemory(t.store, "c", "k1", { pages: memoryRecords(["harbor"], "Harbor").pages });
+        const { request, terminal } = await beginAnalysis(t);
+        request.answer(
+            JSON.stringify({
+                ...analysis(),
+                pageCandidates: [{ targetId: "harbor", reason: "Gate opens", confidence: 1 }],
+            }),
+        );
+        const patchRequest = await nextPatch(t, request.index + 1, terminal);
+        patchRequest.answer(
+            JSON.stringify({ patches: [{ pageId: "harbor", heading: "Gate", op: "upsert", body: "Open" }] }),
+        );
+        await finishRecording(t, terminal);
+        expect(t.store.memory.readRecord("c", "k1", "pages", "harbor")!.data.sections[0].body).toBe("Open");
+        expect(t.embeddings.bodies.flatMap(({ input }) => input)).toEqual(["Cara promises to return."]);
+    });
+
+    it("warms committed events and changed page sections under auto despite stored zero counts", async () => {
+        const t = structuredHarness({
+            hypaSettings: {
+                structured: { cadence: "everyTurn", laneSplit: "auto", laneTargets: { events: 0, pages: 0 } },
+            },
+        });
+        writeMemory(t.store, "c", "k1", { pages: memoryRecords(["harbor"], "Harbor").pages });
+        const { request, terminal } = await beginAnalysis(t);
+        request.answer(
+            JSON.stringify({
+                ...analysis(),
+                pageCandidates: [{ targetId: "harbor", reason: "Gate opens", confidence: 1 }],
+            }),
+        );
+        const patchRequest = await nextPatch(t, request.index + 1, terminal);
+        patchRequest.answer(
+            JSON.stringify({ patches: [{ pageId: "harbor", heading: "Gate", op: "upsert", body: "Open" }] }),
+        );
+        await finishRecording(t, terminal);
+        expect(t.store.memory.readRecord("c", "k1", "pages", "harbor")!.data.sections[0].body).toBe("Open");
+        expect(t.embeddings.bodies.flatMap(({ input }) => input).sort()).toEqual([
+            "Cara promises to return.",
+            "Harbor: Gate\nOpen",
+        ]);
+    });
+
+    it("does not warm deferred page texts under auto when the pages share is 0", async () => {
+        const t = structuredHarness({
+            hypaSettings: {
+                structured: { laneSplit: "auto", laneShares: { pages: 0 }, laneTargets: { events: 0, pages: 900 } },
+            },
+        });
+        const source = t.chat("k1")!.message[0];
+        writeMemory(t.store, "c", "k1", {
+            events: [event("promise", [{ messageId: source.chatId!, index: 0, hash: messageSourceHash(source) }])],
+            pages: memoryRecords(["harbor"], "Harbor").pages,
+        });
+        t.service.warmVectors(writerInput(t));
+        await turns(1);
+        await t.service.drain();
+        expect(t.embeddings.bodies.flatMap(({ input }) => input)).toEqual(["Recorded promise"]);
+    });
+
+    it("warms deferred event and page texts under auto despite stored zero counts", async () => {
+        const t = structuredHarness({
+            hypaSettings: { structured: { laneSplit: "auto", laneTargets: { events: 0, pages: 0 } } },
+        });
+        const source = t.chat("k1")!.message[0];
+        writeMemory(t.store, "c", "k1", {
+            events: [event("promise", [{ messageId: source.chatId!, index: 0, hash: messageSourceHash(source) }])],
+            pages: memoryRecords(["harbor"], "Harbor").pages,
+        });
+        t.service.warmVectors(writerInput(t));
+        await turns(1);
+        await t.service.drain();
+        expect(t.embeddings.bodies.flatMap(({ input }) => input).sort()).toEqual([
+            "Harbor: Gate\nHarbor",
+            "Recorded promise",
+        ]);
+    });
+});
