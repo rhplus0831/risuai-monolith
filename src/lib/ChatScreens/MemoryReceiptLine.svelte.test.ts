@@ -89,8 +89,9 @@ function render(messageId = "a2", idx = 1) {
 }
 
 it("updates a held message's collapsible receipt without remounting and names the slot or trigger needing the tab", () => {
+    const { receipt: receiptText, notAutomaticReasons, failureReasons } = language.structuredMemory;
     render();
-    expect(target.textContent).toContain("No memory receipt yet");
+    expect(target.textContent).toContain(receiptText.none);
     patch(
         receipt({
             eventId: "event",
@@ -113,17 +114,12 @@ it("updates a held message's collapsible receipt without remounting and names th
     toggle.click();
     flushSync();
     expect(target.textContent).not.toContain("Check this evidence");
-    for (const [reason, label] of [
-        ["pluginModel", "memory model is a plugin model"],
-        ["requestTrigger", "request trigger applies"],
-    ]) {
+    for (const reason of ["pluginModel", "requestTrigger"] as const) {
         patch(receipt({ state: "notAutomatic", reason }));
-        expect(target.textContent).toContain("Not recording automatically");
-        expect(target.textContent).toContain(label);
-        expect(target.textContent).toContain("needs this tab");
+        expect(target.textContent).toContain(receiptText.notAutomatic(notAutomaticReasons[reason]));
     }
     patch(receipt({ state: "failed", reason: "requestFailed" }));
-    expect(target.textContent).toContain("Not recorded: the model request failed");
+    expect(target.textContent).toContain(receiptText.notRecorded(failureReasons.requestFailed));
 });
 
 it("records the newest message or resumes the chat through a job, and disables recording while the task or generation owns it", async () => {
@@ -156,12 +152,12 @@ it("records the newest message or resumes the chat through a job, and disables r
         status: { kind: "structuredMemory", taskId: "task", state: "running", done: 0, total: 1 },
     });
     flushSync();
-    expect(target.textContent).toContain("The memory writer is working in this chat");
+    expect(target.textContent).toContain(language.structuredMemory.receipt.working);
     expect(target.querySelectorAll("[data-memory-receipt]")).toHaveLength(1);
     expect(button("Record now").disabled).toBe(true);
     resetMemoryTasks();
     patch(receipt({ state: "skipped", reason: "writerPaused" }));
-    expect(target.textContent).toContain("Recording is paused");
+    expect(target.textContent).toContain(language.structuredMemory.receipt.paused);
     button("Resume").click();
     await settled();
     expect(runServerJob).toHaveBeenLastCalledWith(findCharacter("c"), ref, {

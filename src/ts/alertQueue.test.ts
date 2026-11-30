@@ -1,5 +1,6 @@
 import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { languageEnglish } from "../lang/en";
 import type { alertData } from "./alert";
 import { createAlertQueue, createDialogKeyGate, NEXT_DIALOG_GAP_MS, type AlertQueue } from "./alertQueue";
 
@@ -462,10 +463,12 @@ describe("alert helpers over the queue", () => {
     });
 
     it("translates skipped recording reasons in the job-error dialog and hides unknown tokens", async () => {
+        const { recordSkipped } = languageEnglish.structuredMemory.receipt;
+        const { reasons } = languageEnglish.memoryTasks;
         for (const [reason, message] of [
-            ["windowChanged", "Recording stopped: the chat changed during recording"],
-            ["writerPaused", "Recording stopped: recording is paused after repeated failures"],
-            ["futureSkipReason", "Recording stopped before it could finish."],
+            ["windowChanged", recordSkipped(reasons.windowChanged)],
+            ["writerPaused", recordSkipped(reasons.writerPaused)],
+            ["futureSkipReason", recordSkipped("")],
         ]) {
             const end = {
                 type: "error" as const,

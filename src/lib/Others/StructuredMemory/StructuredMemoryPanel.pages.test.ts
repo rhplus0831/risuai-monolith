@@ -689,8 +689,9 @@ it("shows the saved scene charge and warns only above the required-page limit", 
     await choosePageView("manage");
 
     const budget = () => query("[data-memory-scene-budget]")?.textContent ?? "";
-    const warning = "Required pages exceed their token limit. Shorten the scene or raise the limit in Memory settings.";
-    expect(budget()).toContain("Saved scene: 14 / 14 required-page tokens");
+    const pagesText = language.structuredMemory.pages;
+    const warning = pagesText.sceneOverCap;
+    expect(budget()).toContain(pagesText.sceneTokens(14, 14));
     expect(budget()).not.toContain(warning);
 
     const save = async (body: string) => {
@@ -701,12 +702,12 @@ it("shows the saved scene charge and warns only above the required-page limit", 
         expect(query("[data-memory-section-body]")?.textContent).toBe(body);
     };
     await save("돌다리 A");
-    expect(budget()).toContain("Saved scene: 15 / 14 required-page tokens");
+    expect(budget()).toContain(pagesText.sceneTokens(15, 14));
     expect(budget()).toContain(warning);
 
     await save("돌다리 B");
     expect(query("[data-memory-scene-budget]")).toBeNull();
-    expect(target.textContent).toContain("Saved scene token count unavailable.");
+    expect(target.textContent).toContain(pagesText.sceneCountUnavailable);
 });
 
 it("shows the long scene field badge only above 600 characters while editing", async () => {
@@ -717,8 +718,7 @@ it("shows the long scene field badge only above 600 characters while editing", a
     click('[data-memory-page="scene"]');
     await settle();
     await choosePageView("manage");
-    const badge =
-        "Over 600 characters: prompts get longer. The memory writer may rewrite this field up to this length.";
+    const badge = language.structuredMemory.pages.sceneLongField;
     expect(target.textContent).not.toContain(badge);
     press("[data-memory-section-edit]");
     typeSection("S".repeat(601));

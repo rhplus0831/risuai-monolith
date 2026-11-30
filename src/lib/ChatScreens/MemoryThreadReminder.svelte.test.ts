@@ -138,7 +138,7 @@ it("counts listed threads and reads their current titles, states and quiet turns
     patchMessage(ref, "reply", { generationInfo: { context: report(["map", "ended", "key"]) } });
     await settle();
     expect(chip()?.textContent.trim()).toBe("3");
-    expect(chip()?.getAttribute("aria-label")).toBe("3 threads need a look");
+    expect(chip()?.getAttribute("aria-label")).toBe(labels.reminder.count(3));
     expect(paths()).toEqual([]);
 
     const answer = holdResponse();
@@ -192,11 +192,11 @@ it("shows the failed read in place of rows and disables suggestions", async () =
 });
 
 it.each([
-    { label: "Done", change: { state: "done", reminder: { from } } },
-    { label: "Cancel", change: { state: "cancelled", reminder: { from } } },
-    { label: "On hold", change: { state: "paused", reminder: { from } } },
-    { label: "Still going", change: { reminder: { from } } },
-    { label: "Don't remind again", change: { reminder: "never" } },
+    { label: labels.done, change: { state: "done", reminder: { from } } },
+    { label: labels.cancel, change: { state: "cancelled", reminder: { from } } },
+    { label: labels.states.paused, change: { state: "paused", reminder: { from } } },
+    { label: labels.still, change: { reminder: { from } } },
+    { label: labels.never, change: { reminder: "never" } },
 ] as const)("pressing $label sends its edit and removes the answered row", async ({ label, change }) => {
     render(["map", "key"]);
     fetch.mockResolvedValueOnce(threadRead([key, map]));
@@ -339,8 +339,7 @@ it("lists twenty of twenty-one quiet threads and retires the chip after all twen
     await open();
     expect(chip()?.textContent.trim()).toBe("20");
     expect(rowIds()).toEqual(listed.map(({ id }) => id));
-    expect(dialog()?.textContent).toMatch(/\b1 more thread was quiet at the last reply/i);
-    expect(dialog()?.textContent).toMatch(/later replies[^.]*list[^.]*answer/i);
+    expect(dialog()?.textContent).toContain(labels.reminder.unlisted(1));
 
     for (const [index, record] of listed.entries()) {
         fetch.mockResolvedValueOnce(saved({ ...record, state: "done", reminder: { from } }, `r${index + 1}`));

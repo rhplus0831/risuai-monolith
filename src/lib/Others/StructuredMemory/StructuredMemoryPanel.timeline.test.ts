@@ -430,7 +430,9 @@ it("interleaves loose runs with chapters at their first surviving member and ope
     expect(rowIds(elements[0])).toEqual([]);
     expect(eventsToggle(elements[0])?.getAttribute("aria-expanded")).toBe("false");
     expect(eventsToggle(elements[0])?.textContent?.trim()).toBe(timeline.eventCount(2));
-    expect(elements[0].querySelector("[data-memory-chapter-remove]")?.getAttribute("aria-label")).toBe("Remove");
+    expect(elements[0].querySelector("[data-memory-chapter-remove]")?.getAttribute("aria-label")).toBe(
+        timeline.chapters.remove,
+    );
     // A closed chapter keeps only a preview of the synopsis, inside the heading that opens it.
     expect(heads[2].textContent).toContain(voyage.title);
     expect(synopses(elements[2]).map((el) => el.textContent?.trim())).toEqual([voyage.synopsis]);
@@ -468,8 +470,12 @@ it("withholds the out-of-date label until coverage, story and chapters agree on 
     serveResponseAt(storyRoute, () => storyAnswer(storyRevision, [state.event]));
     await open();
     await chooseTab("timeline");
-    expect(query("[data-memory-chapter-stale]")?.textContent?.trim()).toBe("Out of date");
-    expect(query("[data-memory-chapter-remake]")?.textContent?.trim()).toBe("Make again");
+    expect(query("[data-memory-chapter-stale]")?.textContent?.trim()).toBe(
+        language.structuredMemory.timeline.chapters.stale,
+    );
+    expect(query("[data-memory-chapter-remake]")?.textContent?.trim()).toBe(
+        language.structuredMemory.timeline.chapters.remake,
+    );
     for (const [coverage, story, chapters] of [
         ["r2", "r1", "r1"],
         ["r1", "r2", "r1"],
@@ -649,8 +655,7 @@ it.each([
     await settle();
     expect(confirm).toHaveBeenCalledTimes(1);
     const [question] = confirm.mock.calls[0];
-    expect(question).toMatch(new RegExp(`\\b${limit}\\b`));
-    expect(question).toMatch(/chapter requests/i);
+    expect(question).toContain(text.confirm(limit));
     if (units > limit) expect(question).toContain(text.more);
     else expect(question).not.toContain(text.more);
     expect(io.runServerJob).not.toHaveBeenCalled();

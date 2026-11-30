@@ -730,9 +730,9 @@
                     data-memory-rebuild-offer
                 >
                     <div class="flex flex-col min-w-0 gap-1">
-                        <span>{rebuildText.offer}</span>
+                        <span class="text-xs text-textcolor2">{rebuildText.offer}</span>
                         {#if languageChange}
-                            <span data-memory-rebuild-language>
+                            <span class="text-xs text-warning-500" data-memory-rebuild-language>
                                 {rebuildText.languageChanged(languageChange.recorded, languageChange.current)}
                             </span>
                         {/if}

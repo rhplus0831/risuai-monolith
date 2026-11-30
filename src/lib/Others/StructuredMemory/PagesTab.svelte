@@ -2270,7 +2270,7 @@
             name={unsupportedText.preserve}
             onChange={(value) => (preserve = value)}
         />
-        <p class="text-textcolor2">{unsupportedText.preserveDescription}</p>
+        <p class="text-xs text-textcolor2">{unsupportedText.preserveDescription}</p>
     {/if}
     {#if importReport}
         <div class="flex flex-col min-w-0 gap-1 break-words" data-memory-import-report>

@@ -199,7 +199,7 @@ it("offers adoption only after the contents are read and only while the server s
     expect(query("[data-memory-adopt]")).toBeNull();
     pending.resolve(Response.json(contents));
     await settle();
-    expect(query("[data-memory-adopt]")?.textContent).toContain("No model is called");
+    expect(query("[data-memory-adopt]")?.textContent).toContain(language.structuredMemory.adopt.offer(1));
     io.authFetch.mockImplementation(fetch);
     contents.adoption.adoptable = 0;
     click("[data-memory-panel-refresh]");
@@ -460,7 +460,7 @@ it("confirms a fold-only backfill without a model cost and starts it only on yes
     await settle();
     const text = language.structuredMemory.rebuild;
     expect(confirm).toHaveBeenCalledExactlyOnceWith(text.confirmBackfillFolds(3));
-    expect(confirm.mock.calls[0][0]).toContain("No model is called.");
+    expect(confirm.mock.calls[0][0]).toMatch(/no model call/i);
     expect(alertToast).not.toHaveBeenCalled();
     expect(io.runServerJob).not.toHaveBeenCalled();
     confirm.mockResolvedValue(true);

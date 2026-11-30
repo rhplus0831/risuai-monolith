@@ -142,9 +142,16 @@ it("groups threads newest first, filters titles as typed and marks used and quie
         },
     });
     await open();
+    const filters = language.structuredMemory.threads.filters;
     expect(threadTabLabel()).toBe("Threads (3)");
     await chooseTab("threads");
-    expect(threadFilters()).toEqual(["Unresolved (3)", "On hold (1)", "Ended (2)", "All (6)", "Needs a look (2)"]);
+    expect(threadFilters()).toEqual([
+        `${filters.unresolved} (3)`,
+        `${filters.onHold} (1)`,
+        `${filters.ended} (2)`,
+        `${filters.all} (6)`,
+        `${filters.quiet} (2)`,
+    ]);
     expect(query("[data-memory-thread-filter]")?.dataset.memoryThreadFilter).toBe("unresolved");
     expect(threadRows()).toEqual(["partial", "progress", "open"]);
     expect(query('[data-memory-thread="progress"] [data-memory-thread-used]')?.getAttribute("aria-label")).toBe(
@@ -252,8 +259,14 @@ it("opens Needs a look when contents arrive and returns to Unresolved as the las
     expect(query("[data-memory-thread-quiet]")?.textContent.trim()).toBe("Quiet for 13 turns");
     acknowledgement.resolve(answer("acknowledged", { from: "u1" }));
     await settle();
+    const filters = language.structuredMemory.threads.filters;
     expect(query("[data-memory-thread-filter]")?.dataset.memoryThreadFilter).toBe("unresolved");
-    expect(threadFilters()).toEqual(["Unresolved (1)", "On hold (0)", "Ended (0)", "All (1)"]);
+    expect(threadFilters()).toEqual([
+        `${filters.unresolved} (1)`,
+        `${filters.onHold} (0)`,
+        `${filters.ended} (0)`,
+        `${filters.all} (1)`,
+    ]);
     expect(threadRows()).toEqual(["open"]);
     expect(query("[data-memory-thread-quiet]")).toBeNull();
     // The same unresolved row can be opened again if changing filters collapsed it.

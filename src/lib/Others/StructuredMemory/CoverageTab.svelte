@@ -274,7 +274,7 @@
         {/if}
         <p data-memory-coverage-gap>{text.gap(windowTurns, coverage.gap.length, tokenText("gap"))}</p>
         <p data-memory-coverage-leaving>{text.leaving(windowTurns, coverage.leaving.length, tokenText("leaving"))}</p>
-        <p class="text-textcolor2">{text.estimate}</p>
+        <p class="text-xs text-textcolor2">{text.estimate}</p>
 
         <ul class="flex flex-col min-w-0 border-t divide-y divide-darkborderc border-darkborderc">
             {#each groups.slice(0, shownGroups) as group (group.start)}
