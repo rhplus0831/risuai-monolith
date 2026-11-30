@@ -128,15 +128,14 @@ export const languageEnglish = {
     showHelp: "Show Help",
     help: {
         model: "Model option is a main model used in chat.",
-        submodel:
-            "Auxiliary Model is a model that used in analyzing emotion images and auto suggestions and etc. gpt3.5 is recommended.",
+        submodel: "Auxiliary model used for tasks like emotion analysis and auto-suggestions.",
         oaiapikey: "API key for OpenAI. you can get it in https://platform.openai.com/account/api-keys",
         mainprompt: "The main prompt option sets the default model behavior.",
         jailbreak: "The jailbreak prompt option activates when jailbreak toggle is on in character.",
         globalNote: "A note that strongly affects model behavior, also known as UJB. Works in all characters.",
         autoSuggest: "Prompts used to generate options when automatically suggesting user responses.",
-        formatOrder: "Formating order of prompt. Lower blocks does more effect to the model.",
-        forceUrl: "If it is not blank, the request will go to the url that you had inputed.",
+        formatOrder: "Prompt assembly order. Blocks placed lower have stronger influence on the model.",
+        forceUrl: "When set, sends requests to this URL instead of the default endpoint.",
         maxContextOverride:
             "When on, this prompt preset's max context size replaces the main model connection's. Sub and auxiliary models keep their own. Turning it on while the size is 0 (unset) copies the main connection's size. Exported presets carry the size other RisuAI versions read.",
         tempature:
@@ -162,15 +161,15 @@ export const languageEnglish = {
             "Deletes backups older than this many days on cleanup. Each existing chat's newest backup and pinned backups are always kept.",
         chatHistoryMaxMb:
             "Maximum storage for chat backups in MB (0 = unlimited, minimum 64). Oldest unpinned backups are deleted first when over the limit.",
-        charNote: "A note that strongly affects model behavior. Embbedded to current character, also known as UJB.",
+        charNote: "A note embedded in the current character that strongly affects model behavior (also known as UJB).",
         toggleNsfw: "Toggles jailbreak prompt on and off.",
         lorebook:
-            "Lorebook is a user-made dictionary for AI. AI only sees it when where is an activation keys in the context.",
-        loreName: "Name of the lore. It doesn't affect the Ai.",
+            "User-made setting dictionary for the model. Entries are included only when an activation key appears in the chat context.",
+        loreName: "Display name for this lore entry. Not sent to the model.",
         loreActivationKey:
-            "If one of the activation key exists in context, the lore will be activated and prompt will go in. Separated by commas.",
+            "Comma-separated keywords that trigger this entry when any of them appear in the chat context.",
         loreorder:
-            "If insert Order is higher, it will effect the model more, and it is less likely to be cut when many lores are activated.",
+            "Higher insertion order gives the entry stronger influence and makes it less likely to be dropped when many entries activate.",
         bias:
             "Adjusts how likely specific text is to appear in responses (-100 to 100).\n\n" +
             "Higher values make it more likely; lower values make it less likely. Setting -101 strongly bans the text on supported models.\n\n" +
@@ -179,25 +178,25 @@ export const languageEnglish = {
             "Emotion Images option shows image depending at character's emotion which is analyzed by character's response. You must input emotion name as words *(like joy, happy, fear and etc.)*. The emotion named **neutral** will be the default emotion if it exists. There must be more than 3 images to work properly.",
         imggen: "After analyzing the chat, apply the prompt to {{slot}}.",
         regexScript:
-            "Regex Script is a custom regex that replaces string that matches IN to OUT.\n\nThere four type options." +
-            "\n\n- **Modify Input** modifies user's input" +
-            "\n\n- **Modify Output** modifies character's output" +
-            "\n\n- **Modify Request Data** modifies current chat data when sent." +
-            "\n\n- **Modify Display** just modifies the text when shown without modifying chat data." +
-            "\n\nIN must be a regex without flags and without slashes in start and end.\n\nOUT is a string which can include replacement patterns. These are the patterns:" +
-            "\n\n- $$\n\n    - inserts $" +
-            "\n\n- $&\n\n    - inserts the matched substring." +
-            "\n\n- $`\n\n    - inserts the portion of the string that precedes the matched substring." +
-            "\n\n- $1\n\n    - inserts the first matching group. Works with other number like 2, 3..." +
-            "\n\n- $(name)\n\n    - inserts the named group" +
-            "\n\nFor flags, you can not only use native supported flags, but also use these flags, which are designed for advanced users:" +
-            "\n\n- `<inject>` - injects the result to the current string." +
-            "\n- `<move_top>` - moves the result to the top of the string." +
-            "\n- `<move_bottom>` - moves the result to the bottom of the string." +
-            "\n- `<repeat_back>` - if the match is not found, it carries the result from the previous match." +
-            "\n- `<order n>` - sets the order of the result. Higher order will be shown first. `n` is a number. (like `<order 1>`) if this flag is not set, it will be set to 0." +
-            "\n- `<cbs>` - parses curly braced synatxes in IN." +
-            "\n\nTo use with native flags, you can use like `gi<cbs><move_top>`.",
+            "Replaces text matching `IN` with `OUT` using regular expressions.\n\n" +
+            "**Types**\n" +
+            "- **Modify Input**: Modifies user input.\n" +
+            "- **Modify Output**: Modifies character output.\n" +
+            "- **Modify Request Data**: Modifies chat data sent to the model.\n" +
+            "- **Modify Display**: Modifies only how text is displayed without changing saved chat data.\n\n" +
+            "`IN` must be a raw regex pattern without flags or surrounding slashes (`/`).\n\n" +
+            "**Replacement patterns in `OUT`**\n" +
+            "- `$$`: literal `$`\n" +
+            "- `$&`: entire matched substring\n" +
+            "- `` $` ``: text preceding the match\n" +
+            "- `$1`, `$2`, ...: numbered capture group\n" +
+            "- `$(name)`: named capture group\n\n" +
+            "**Extra flags** (combine with standard flags like `gi<cbs><move_top>`)\n" +
+            "- `<inject>`: injects the result into the current string\n" +
+            "- `<move_top>` / `<move_bottom>`: moves the result to the top or bottom\n" +
+            "- `<repeat_back>`: reuses the previous match result if no match is found\n" +
+            "- `<order n>`: sets priority order (higher runs first; default `0`)\n" +
+            "- `<cbs>`: evaluates CBS syntax inside `IN`",
         experimental: "This is a experimental feature. It might be unstable.",
         oogaboogaURL:
             "If your WebUI supports older version of api, your url should look *like https:.../run/textgen*\n\n" +
@@ -208,10 +207,10 @@ export const languageEnglish = {
             "\n\n```\n<START>\n{{user}}: hi\n{{char}}: hello\n<START>\n{{user}}: hi\nHaruhi: hello\n```" +
             "\n\n```<START>``` Marks the beginning of a new conversation.",
         creatorQuotes:
-            "Note that appearances on top of first message. Used to inform users about this character. It doesn't go into prompt.",
+            "Note displayed above the first message to inform users about the character. Not included in the prompt.",
         systemPrompt: "A prompt that replaces main prompt in settings if its not blank.",
         chatNote:
-            "A note that strongly affects model behavior. Embbedded to current chat, also known as memory or UJB.",
+            "A note embedded in the current chat that strongly affects model behavior (also known as memory or UJB).",
         personality:
             "A brief description about character's personality. \n\n**It is not recommended to use this option. Describe it in character description instead.**",
         scenario:
@@ -223,7 +222,11 @@ export const languageEnglish = {
         loreRandomActivation:
             "If Use Probability Condition is enabled, if the lore's other conditions are all met, the lore will be activated with a set probability which is set by 'Probability' each time a chat is sent.",
         additionalAssets:
-            "Additional assets to display in your chat. \n\n - use `{{raw::<asset name>}}` to use as path.\n - use `{{image::<asset name>}}` to use as image\n - use `{{video::<asset name>}}` to use as video\n - use `{{audio::<asset name>}}` to use as audio\n    - recommended to put in Background HTML",
+            "Additional media assets to use in chat:\n\n" +
+            "- `{{raw::<asset name>}}`: raw file path\n" +
+            "- `{{image::<asset name>}}`: image\n" +
+            "- `{{video::<asset name>}}`: video\n" +
+            "- `{{audio::<asset name>}}`: audio (recommended inside Background HTML)",
         superMemory:
             "SupaMemory summarizes older messages so the model can keep track of longer conversations.\n\n" +
             "- **Model**: Summarizes the conversation. Avoid Auxiliary models unless they are unfiltered, support 2,000+ tokens, and summarize reliably.\n" +
@@ -231,9 +234,8 @@ export const languageEnglish = {
             "After setup, turn memory on in Chat settings or the open chat sidebar.",
         replaceGlobalNote: "If it's not blank, it replaces current global note to this.",
         backgroundHTML:
-            "A Markdown/HTML Data that would be injected to the background of chat screen.\n\n You can also use additional assets. for example, you can use `{{audio::<asset name}}` for background music." +
-            "\n\n Additionaly, you can use these with additional assets:" +
-            "\n - `{{bg::<asset name>}}`: inject the background as asset",
+            "Markdown/HTML injected into the chat background.\n\n" +
+            "Supports additional assets—for example, `{{audio::<asset name>}}` for background music or `{{bg::<asset name>}}` to set a background image.",
         additionalText:
             "The text that would be added to Character Description only when AI thinks it's needed, so you can put long texts here. Separate with double newlines.",
         romanizer:
@@ -286,7 +288,7 @@ export const languageEnglish = {
         antiClaudeOverload:
             "If Claude overload happens, Risuai would try to prevent it by continuing with same prompt, making it less likely to happen. Works only for streamed responses. This could not work for non-official api endpoints.",
         triggerScript:
-            'Trigger Script is a custom script that runs when a condition is met. It can be used to modify the chat data, run a command, change variable, and etc. the type depends when it is triggered. It can also be run by buttons, which can be used with {{button::Display::TriggerName}}, or HTML buttons with `risu-trigger="<TriggerName>"` attribute.',
+            'Runs custom actions (modifying chat data, running commands, changing variables, and more) when its trigger condition occurs. Can also be invoked manually via `{{button::Display::TriggerName}}` or an HTML button with `risu-trigger="<TriggerName>"`.',
         autoContinueChat:
             "Automatically continues the response when it ends without punctuation. Do not enable for languages that do not end sentences with standard punctuation.",
         combineTranslation:
@@ -301,11 +303,11 @@ export const languageEnglish = {
         customChainOfThought:
             "Warning: chain of thought toggle is no longer recommended to use. Put chain of thought prompt in other prompt entries instead.",
         customPromptTemplateToggle:
-            "Here you can define your own prompt toggles. Use `<toggle variable>=<toggle name>` format, seperated by newline. for example, `cot=Toggle COT`. You can use these toggles in prompt by using `{{getglobalvar::toggle_<toggle variable>}}`. like `{{getglobalvar::toggle_cot}}`.",
+            "Define custom prompt toggles using `<variable>=<label>`, one per line (e.g. `cot=Toggle COT`). Read toggle values in prompts with `{{getglobalvar::toggle_<variable>}}` (e.g. `{{getglobalvar::toggle_cot}}`).",
         defaultVariables:
-            "Here you can define your own default variables. Use `<variable name>=<variable value>` format, seperated by newline. For example, `name=Risuai`, which then can be used with trigger scripts and variables CBS like `{{getvar::A}}`, `{{setvar::A::B}}` or `{{? $A + 1}}`. If prompt template's default variable and character's default variable has same name, character's default variable will be used.",
+            "Define default variables using `<name>=<value>`, one per line (e.g. `name=Risuai`). Use them in triggers and CBS such as `{{getvar::A}}`, `{{setvar::A::B}}`, or `{{? $A + 1}}`. If both a prompt template and a character define the same name, the character's value takes precedence.",
         lowLevelAccess:
-            "If enabled, it will enable access to features that requires high computing powers and executing AI model via triggers in the character. Do not enable this unless you really need these features.",
+            "Allows character triggers to run resource-intensive features and invoke AI models directly. Enable only if you trust the character and need these capabilities.",
         legacyTranslation:
             "If enabled, it will use the old translation method, which preprocess markdown and quotes before translations instead of postprocessing after translations.",
         luaHelp:
@@ -315,37 +317,34 @@ export const languageEnglish = {
         claudeCachingExperimental:
             "Caching in Claude is experimental feature that can reduce the cost of the model, but it can also increase the cost if you use it without reroll. Since this is a experimental feature, it can be unstable and behavior can be changed in the future.",
         urllora:
-            "You can use direct download link of the model file. You can make direct url from Google Drive like website like https://sites.google.com/site/gdocs2direct/ , or use CivitAI URL, copy the the AIR (looks like `urn:air:flux1:lora:civitai:180891@776656` or just `civitai:180891@776656`) and paste it.",
+            "Direct download URL for the LoRA model file. Supports direct links (e.g. converted Google Drive links via https://sites.google.com/site/gdocs2direct/), CivitAI URLs, or CivitAI AIR IDs (such as `urn:air:flux1:lora:civitai:180891@776656` or `civitai:180891@776656`).",
         v2GetAlertSelect: "Options are separated by | (pipe) character.",
         v2RegexTest: "Returns 1 if the regex matches, 0 if it doesn't match.",
         v2Calculate:
             "Evaluates mathematical expressions with support for basic arithmetic (+, -, *, /, %, ^), comparison operators (<, >, <=, >=, =, !=), logical operators (&&, ||, !), parentheses for precedence, and variable substitution using $variableName format. Variables are automatically converted to numbers (defaults to 0 if invalid).",
         namespace:
-            "Namespace is a unique identifier for the module. It is used to prevent conflicts between modules, and for interaction of presets, other modules and etc. If you are not sure what to put, leave it blank.",
+            "Unique identifier for this module used to avoid conflicts and link with presets or other modules. Leave blank if unsure.",
         moduleIntergration:
-            "You can enable modules by putting the module namespace in the module intergartion sections. if you want to enable multiple modules, you can seperate them by comma. for example, `module1,module2,module3`. This is for advanced users, who wants to vary the use of modules by presets.",
+            "Enable modules per preset by listing their namespaces separated by commas (e.g. `module1,module2,module3`).",
         customCSS:
             "Custom CSS for styling. you can also disable/enable it by pressing (Ctrl + .) if something goes wrong.",
         enableScrollToActiveChar:
             "If enabled, pressing the hotkey or holding Ctrl while dragging a character will scroll to the currently active character. Folders will be opened automatically if closed.",
-        unrecommended: "This is a unrecommended setting. It is not recommended to use this setting.",
+        unrecommended: "This setting is deprecated or unrecommended. Avoid using it unless needed.",
         jsonSchema:
-            "This is a JSON Schema that will be sent to the AI model if AI model supports JSON Schema.\n\nHowever, since JSON Schema is hard to learn, In Risuai, you can use subset of TypeScript interface instead of JSON Schema. Risuai will convert it in runtime." +
-            'For example, if you want to send a JSON like this:\n\n```js\n{\n  "name": "Risuai", //name must be Risuai,\n  "age": 1, //age must be number,\n  "icon": "slim", //icon must be \'slim\' or \'rounded\'\n  "thoughts": ["Good View!", "Lorem"] //thoughts must be array of strings\n}\n```\n\n' +
-            "You can put this TypeScript interface:\n\n```typescript\ninterface Schema {\n  name: string;\n  age: number;\n  icon: 'slim'|'rounded'\n  thoughts: string[]\n}\n```\n\n" +
-            "Name of the interface doesn't matter. for more information, see the typescript documentation. (https://www.typescriptlang.org/docs/handbook/interfaces.html), and to Check what subset of TypeScript is supported, see the below." +
+            "JSON Schema sent to models that support structured output.\n\n" +
+            "You can write a supported subset of a TypeScript interface instead of raw JSON Schema, and it will be converted automatically.\n\n" +
+            'For example, to request JSON shaped like:\n\n```js\n{\n  "name": "Risuai",\n  "age": 1,\n  "icon": "slim",\n  "thoughts": ["Good View!", "Lorem"]\n}\n```\n\n' +
+            "Write this TypeScript interface (the interface name does not matter):\n\n```typescript\ninterface Schema {\n  name: string;\n  age: number;\n  icon: 'slim' | 'rounded'\n  thoughts: string[]\n}\n```\n\n" +
+            "See the TypeScript handbook (https://www.typescriptlang.org/docs/handbook/interfaces.html) or expand below for supported syntax.\n\n" +
             "<details><summary>Supported TypeScript Subset</summary>\n\n" +
-            `Supported types are \`boolean\`, \`number\`, \`string\`, \`Array\`. Advanced typing like unit types, intersection types, union types, optional, literal types, and etc. are not supported except for these cases:\n
-        - Array of primitive types: (ex. \`string[]\`, \`Array<boolean>)\`
-        - Unit types between strings: (ex. \`'slim'|'rounded'\`).
-
-        Properties must be one in a line. if there is multiple properties in a line, it will throw an error. Properties and name of the interface must be only in latin characters, in ASCII range. Name of the properties must not be surrounded by quotes or double quotes. Nesting inside the interface is not supported. It is not allowed to put \`{\` or \`}\` in the line that properties are defined. If you want to use more advanced types, use JSON Schema instead.
-        ` +
+            "Supported types: `boolean`, `number`, `string`, primitive arrays (`string[]`, `Array<boolean>`), and string literal unions (`'slim' | 'rounded'`).\n\n" +
+            "Rules: one property per line, ASCII names without quotes, no nested interfaces, and no `{`/`}` on property lines. For advanced schemas, write standard JSON Schema directly.\n" +
             "</details>",
         strictJsonSchema:
             "If enabled, it will strictly follow the Provided Schema for JSON on some models. If it is disabled, it may ignore the JSON Schema.",
         extractJson:
-            'If it is not blank, it will extract specific JSON data from the response. For example, if you want to extract `response.text[0]` in response `{"response": {"text": ["hello"]}}`, you can put `response.text.0`.',
+            'Extracts a specific path from a JSON response when set. For example, `response.text.0` extracts `response.text[0]` from `{"response": {"text": ["hello"]}}`.',
         translatorNote:
             "Here, you can add a unique translation prompt for each character. This option only applies when using the Ax. model for translation. To apply it, include `{{slot::tnote}}` in the translation settings. It doesn't work in group chats.",
         showMemoryLimit:
@@ -385,7 +384,7 @@ export const languageEnglish = {
             "- **Stored on the message**: Translates the raw message on the server and saves it with the message so all devices see it. Display-script additions (such as status panels) are not translated, and editing the message marks its translation stale.\n" +
             "- **Rendered output**: Translates the rendered message in this browser and caches it locally on this browser only.",
         presetChain:
-            "If it is not blank, the preset will be changed and applied randomly every time when user sends a message in the preset list in this input. Preset list should be seperated by comma, for example, `preset1,preset2`.",
+            "Comma-separated list of prompt preset names (e.g. `preset1,preset2`). When set, a preset from the list is randomly applied each time you send a message.",
         requestHistoryContent:
             "Saves full prompts, request/response bodies, and masked headers in server request history (excluded from backups). Turning this off records only metadata for new requests while keeping older details.",
         requestHistoryLimit:
@@ -406,11 +405,11 @@ export const languageEnglish = {
         legacyMediaFindings:
             "If enabled, it will use the old method to find media assets, without using the additional search algorithm.",
         comfyWorkflow:
-            "Put the API workflow of comfy UI. you can get your API workflow in comfy UI by pressing the 'Workflow > Export (API)' button. you must also put {{risu_prompt}} in you workflow text. The {{risu_prompt}} will be replaced with the prompt provided by the Risu.",
+            "Paste a ComfyUI API workflow JSON exported via `Workflow > Export (API)`. Include `{{risu_prompt}}` where the generated image prompt should be inserted.",
         automaticCachePoint:
             "Automatically creates cache point after the chat ends, if the caching point doesn't exist.",
         experimentalChatCompressionDesc:
-            "Compresses the unused chat data and saves in seperate file. This greatly reduces the size of the chat data, and greatly improves the performance, however its experimental and can be unstable, causing issues in backup feature and more.",
+            "Compresses unused chat data into a separate file to reduce storage size and improve performance. Experimental: may be unstable and affect backups.",
         promptInfoInsideChatDesc:
             "When enabled, this stores prompt preset information in the chat metadata. The stored data includes the preset name, active toggles, and the prompt text. This may slightly increase processing time and storage usage.",
         autoAdjustSchema: "When enabled, it will automatically adjust the JSON schema for Dynamic Output.",
