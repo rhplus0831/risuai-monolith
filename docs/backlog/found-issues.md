@@ -48,7 +48,7 @@ Sources the entries name (drop a line when no entry names it any more):
 - [Settings](#settings): 2
 - [Structured Memory](#structured-memory): 13
 - [Sync and recovery](#sync-and-recovery): 1
-- [Tests and tooling](#tests-and-tooling): 4
+- [Tests and tooling](#tests-and-tooling): 7
 - [Translation and media](#translation-and-media): 2
 - [UI](#ui): 5
 
@@ -750,13 +750,48 @@ configuration and inventory to top-level specs.
 
 `DefaultChatScreen.screenshot.test.ts` failed in one `pnpm --silent test:agent --all` run on 2026-11-29 (at
 `2663e8f8e`, the chat history's export and import work, which does not touch the chat screen) and passed when run
-alone. Seen once; the failure output was not kept and it was not reproduced.
+alone. It failed again in a `--whole` run on 2026-11-30 (at `fa88ae5e7`; "captures only the selected rows in a bounded
+capture window", `expected false to be true`) and passed when run alone. It was not reproduced.
 
 **Why it matters:** a whole-suite run that fails on an unrelated test sends a session looking for a cause in its own
 change.
 
 **Suggested handling:** run the file repeatedly under whole-suite load to see whether it times out or races, then widen
 its wait or isolate it.
+
+### `check:tests` does not see a test file outside its root directories
+
+`findTestFiles` in `util/testInventory.mjs` walks `TEST_ROOTS` (`src`, `server`, `shared`, `util`, `e2e`) and the
+repository root's own files, while Vitest collects by pattern in any directory its config does not exclude. A test file
+in a new top-level directory would run in the gate but get no runner, slow-tag, or line-budget check. Read on
+2026-11-30; no such file exists today.
+
+**Why it matters:** A new test directory would be outside the size budget without any sign.
+
+**Suggested handling:** Compare the files Vitest collects with `findTestFiles` and fail on the difference.
+
+### The Structured Memory Reset test depends on an earlier test in its file
+
+`src/lib/Others/StructuredMemory/StructuredMemoryPanel.records.test.ts` ("shows Reset only on the server's offer...")
+fails at `hasChatWork()` (line 412, `true`) when the adoption tests run before it but the test "rereads contents and the
+active tab when the open chat is installed..." does not; it passes alone and in the whole file. Reproduced on 2026-11-30
+with `pnpm --silent test:agent <that file> -t "adoption|shows Reset only"`, and the same failure was seen on the file
+before it was split. Chat work and seeded revisions in `chatStore.svelte` outlive a test, and the panel `afterEach` resets
+no chat-store state; the exact state was not traced.
+
+**Why it matters:** A filtered run, a move, or a reorder of these tests fails for an unrelated reason.
+
+**Suggested handling:** Reset or drain the chat-store work in the panel `afterEach`, or in the Reset test itself.
+
+### A wiring test's header says the memory task routes are closed in production
+
+The header comment of `server/src/tests/memoryTasks.wiring.test.ts` (lines 47 to 48) says the start and cancel routes are
+"open through `memoryTaskOptions`, closed in production". The test at line 857 ("production opens both routes on the
+runner's own service...") asserts the opposite. Read on 2026-11-30.
+
+**Why it matters:** The comment misleads a reader who looks for how the routes are gated.
+
+**Suggested handling:** Say that the routes are open with the runner's own service and closed with it disabled.
 
 ## Translation and media
 
