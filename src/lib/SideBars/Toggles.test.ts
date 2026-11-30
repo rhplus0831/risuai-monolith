@@ -98,6 +98,8 @@ it("renders unset selects at option zero and empty text controls from preset, mo
         ["0", "Module first"],
         ["0", "Owner first"],
     ]);
+    // A select cuts a long option short, so its title names the option in full.
+    expect(selects.map((select) => select.title)).toEqual(["First", "Module first", "Owner first"]);
     expect(target.querySelector<HTMLInputElement>('input[type="text"]')!.value).toBe("");
     expect(target.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("");
     expect(checkbox("Flag")!.checked).toBe(false);
@@ -106,6 +108,7 @@ it("renders unset selects at option zero and empty text controls from preset, mo
     setChatMeta({ chaId: "c", chatId: "k" }, { GLGlobalVariables: { toggle_title: "", toggle_notes: "" } });
     flushSync();
     expect(selects[0].value).toBe("1");
+    expect(selects[0].title).toBe("Second");
     expect(target.querySelector<HTMLInputElement>('input[type="text"]')!.value).toBe("");
     expect(target.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("");
 });

@@ -199,6 +199,7 @@
     {/if}
 {/snippet}
 
+<!-- A control fills the row beside its name, and wraps below when less than its basis is left. -->
 {#snippet toggles(items: sidebarToggle[], reverse: boolean = false)}
     {#each items as toggle, index}
         {#if toggle.type === "group" && toggle.children.length > 0}
@@ -208,10 +209,13 @@
                 </Accordion>
             </div>
         {:else if toggle.type === "select"}
-            <div class="w-full flex gap-2 mt-2 items-center">
-                <span class="inline-flex items-center">{toggle.value}{@render differenceMarker(toggle.key)}</span>
+            <div class="w-full flex flex-wrap gap-2 mt-2 items-center">
+                <span class="max-w-full wrap-anywhere inline-flex items-center"
+                    >{toggle.value}{@render differenceMarker(toggle.key)}</span
+                >
                 <SelectInput
-                    className="w-32"
+                    className="min-w-0 grow basis-40 text-ellipsis"
+                    title={toggle.options[Number(valueOf(`toggle_${toggle.key}`))]}
                     value={valueOf(`toggle_${toggle.key}`)}
                     onchange={(e) => {
                         write(`toggle_${toggle.key}`, e.currentTarget.value);
@@ -223,10 +227,12 @@
                 </SelectInput>
             </div>
         {:else if toggle.type === "text"}
-            <div class="w-full flex gap-2 mt-2 items-center">
-                <span class="inline-flex items-center">{toggle.value}{@render differenceMarker(toggle.key)}</span>
+            <div class="w-full flex flex-wrap gap-2 mt-2 items-center">
+                <span class="max-w-full wrap-anywhere inline-flex items-center"
+                    >{toggle.value}{@render differenceMarker(toggle.key)}</span
+                >
                 <TextInput
-                    className="w-32"
+                    className="min-w-0 grow basis-40"
                     value={valueOf(`toggle_${toggle.key}`)}
                     onchange={(e) => {
                         write(`toggle_${toggle.key}`, e.currentTarget.value);
@@ -234,11 +240,12 @@
                 />
             </div>
         {:else if toggle.type === "textarea"}
-            <div class="w-full flex gap-2 mt-2 items-start">
-                <span class="mt-1.5 inline-flex items-center">{toggle.value}{@render differenceMarker(toggle.key)}</span
+            <div class="w-full flex flex-wrap gap-2 mt-2 items-start">
+                <span class="max-w-full wrap-anywhere mt-1.5 inline-flex items-center"
+                    >{toggle.value}{@render differenceMarker(toggle.key)}</span
                 >
                 <TextAreaInput
-                    className="w-32"
+                    className="min-w-0 grow basis-40"
                     height="20"
                     value={valueOf(`toggle_${toggle.key}`)}
                     popupEditorContext={chatRef ? `${chatRef.chaId}\u0000${chatRef.chatId}\u0000${toggle.key}` : null}
