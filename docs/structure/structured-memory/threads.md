@@ -180,8 +180,7 @@ chat changes. A new review replaces proposals for the ids it sent.
 - Its job follower stub supplies review results.
 - `MemoryThreadReminder.svelte.test.ts` scripts the thread read and edit transport.
 - Its trigger rectangle stub supplies layout for the popover in happy-dom.
-- No dedicated slow or e2e coverage. Not tested: real phone layout or real memory-model judgments. See the
-  [manual checks](../../backlog/manual-checks.md).
+- No dedicated slow or e2e coverage. Not tested: real phone layout or real memory-model judgments.
 
 ## Known Hazards
 

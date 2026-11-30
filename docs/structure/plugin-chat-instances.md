@@ -142,7 +142,6 @@
 - `util/playwright/checkChatInstances.mjs` runs a fixture plugin in Chrome. See the
   [browser probe and measurements](../reports/measurements/client/chat-instances-2026-11-25.md).
 - Not tested: an installed third-party plugin bundle in a chat instance and timer throttling of a hidden chat instance.
-  See [manual checks](../backlog/manual-checks.md).
 
 ## Known Hazards
 

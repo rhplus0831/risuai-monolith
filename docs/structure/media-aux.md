@@ -163,9 +163,7 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
 - `auxFetchJson` abort: [network tests](network-jobs.md#tests).
 - Playground inlay explorer: `pnpm --silent test:agent src/lib/Playground/PlaygroundInlayExplorer.test.ts`.
 - Not tested: full provider request-body coverage, real audio decoding, Stop-menu visibility, and interactions in this
-  guide's playground tools beyond image-preview retry and inlay-preview/deletion. The
-  [real-provider checks](../backlog/manual-checks.md#real-providers-and-external-services) cover pending speech and
-  image requests through the server and plain-fetch routes.
+  guide's playground tools beyond image-preview retry and inlay-preview/deletion.
 
 ## Known Hazards
 

@@ -341,7 +341,7 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
   `normalizeCollections.test.ts` covers persisted preset normalization.
 - `util/memoryEval.mjs` runs the [evaluation harness](../../../server/src/tests/fixtures/memory/structured/README.md)
   over seeded chats with scripted writer answers and lexical embeddings. Use its section filters for retrieval, token
-  and timing comparisons. Real-model recall is a separate [manual check](../../backlog/manual-checks.md).
+  and timing comparisons. It does not test real-model recall.
 - Focused server and shared:
   `pnpm --silent test:agent memory/structured memoryJobs memoryTasks promptRunner assemble structuredMemoryRoutes normalizeCollections memoryStore lore.test shared/contextReport.test.ts shared/tests/chatMemory.test.ts shared/structuredMemory.test.ts`.
 - Focused tab:

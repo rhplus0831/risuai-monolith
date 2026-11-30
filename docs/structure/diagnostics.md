@@ -181,8 +181,7 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
 - Use Share for support, Update, and Withdraw in the expanded request. See the [sharing flow](#flows) for grouping and
   the Shared copies list.
 - Configure sftp for only the resolved diagnostics directory, with group read access compatible with the file modes. In
-  Docker, map the actual diagnostics directory and verify the restriction from that account. See the
-  [deployment checks](../backlog/manual-checks.md).
+  Docker, map the actual diagnostics directory and verify the restriction from that account.
 - Add a diagnostic kind/field in shared projection/validation, the emitting source, report canonicalization if
   applicable, and focused tests. For a new or changed route, update `ROUTE_TEMPLATES` with the registered template and
   check matching order in `apiRouteTemplate`.
@@ -215,8 +214,8 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
 - E2E: `e2e/settingsPages.spec.ts` opens Advanced settings and its accordions with page-error checks.
   `e2e/settingsSpacing.spec.ts` checks the history settings and Diagnostics panel item layout.
 - Not tested end to end: report actions, the viewer's job filter, failure alert buttons, copy-failure feedback, and the
-  traffic meter's worker-reported asset loads in the built app. Production Docker+sftp isolation, pulling and
-  withdrawing a shared job, and saving a phone browser report are in [manual checks](../backlog/manual-checks.md).
+  traffic meter's worker-reported asset loads in the built app. No automated test covers production Docker+sftp
+  isolation, pulling and withdrawing a shared job, or saving a phone browser report.
 - No focused test asserts an `http` event for a successful response above `HTTP_SLOW_MS`.
 
 ## Known Hazards

@@ -13,6 +13,10 @@ open is in the backlog: [manual checks](../backlog/manual-checks.md) and
 does not certify its pending manual checks. [Active work](../plan/README.md) remains
 separate.
 
+On 2026-11-30 the owner closed every manual check then open, without a result per item.
+`git show b9ac5ebc7:docs/backlog/manual-checks.md` is the last version with them; a row
+below that names manual-check entries means that version.
+
 Until 2026-11-11 this file also carried every plan's run notes (slice commits, test
 counts, merges, follow-ups). `git show 86d820862:docs/archived-plan/README.md` is the
 last version with them; the numbers they held are in
