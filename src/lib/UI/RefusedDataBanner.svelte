@@ -154,7 +154,7 @@
             >
                 <div class="min-w-0 flex-1 basis-48">
                     <p class="font-medium" data-risu-refused-label>{label}</p>
-                    <p class="whitespace-pre-wrap text-textcolor2" data-risu-refused-reason>{item.reason}</p>
+                    <p class="whitespace-pre-wrap text-xs text-textcolor2" data-risu-refused-reason>{item.reason}</p>
                 </div>
                 <div class="flex flex-wrap gap-1">
                     {#if hasLocal && item.kind === "chat" && props.form === "app" && !isArchivedGroup(findCharacter(item.chaId))}

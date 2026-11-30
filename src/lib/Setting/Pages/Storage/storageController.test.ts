@@ -160,11 +160,7 @@ describe("StorageController", () => {
         expect(h.fake.failNext).toBeNull();
         expect(h.fake.releaseBatch).not.toBeNull();
         expect(io.snapshots).toEqual([]);
-        expect(controller.error).toBe(
-            languageEnglish.storage.snapshotSaveFailed(
-                "The server has not answered the save request. Please try again shortly.",
-            ),
-        );
+        expect(controller.error).toBe(languageEnglish.storage.snapshotSaveFailed(languageEnglish.resourceSaveTimedOut));
         expect(controller.snapshotLabel).toBe("Keep this label");
         expect(controller.busy).toBe(false);
         expect(deps.alertNormal).not.toHaveBeenCalled();

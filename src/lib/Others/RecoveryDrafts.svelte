@@ -142,15 +142,15 @@
                 onclick={() => recoveryDrafts.close()}><XIcon size={24} /></button
             >
         </div>
-        <p class="text-textcolor2">{language.resourceRecoveryDrafts}</p>
+        <p class="text-xs text-textcolor2">{language.resourceRecoveryDrafts}</p>
         <button
             class="bg-darkbutton hover:bg-selected rounded px-3 py-2 self-start disabled:opacity-50"
             disabled={disabled || recoveryDrafts.entries.length === 0}
             onclick={() => act(exportDrafts)}>{language.recoveryDrafts.exportAll}</button
         >
-        {#if disabled}<p role="status" class="text-textcolor2">{language.recoveryDrafts.working}</p>{/if}
+        {#if disabled}<p role="status" class="text-xs text-textcolor2">{language.recoveryDrafts.working}</p>{/if}
         {#if recoveryDrafts.entries.length === 0 && !disabled}
-            <p class="text-textcolor2">{language.recoveryDrafts.empty}</p>
+            <p class="text-xs text-textcolor2">{language.recoveryDrafts.empty}</p>
         {/if}
         <ul class="flex flex-col gap-3">
             {#each recoveryDrafts.entries as entry (entry.id)}
@@ -162,11 +162,11 @@
                             {(entry.value.sent ? entry.value.draft : entry.value.input) || entry.value.files.join(", ")}
                         </p>
                     {/if}
-                    <time class="text-sm text-textcolor2" datetime={new Date(entry.createdAt).toISOString()}
+                    <time class="text-xs text-textcolor2" datetime={new Date(entry.createdAt).toISOString()}
                         >{new Date(entry.createdAt).toLocaleString()}</time
                     >
-                    <p class="text-sm text-textcolor2">{expiry(entry)}</p>
-                    {#if details.reason}<p class="text-sm text-textcolor2">{details.reason}</p>{/if}
+                    <p class="text-xs text-textcolor2">{expiry(entry)}</p>
+                    {#if details.reason}<p class="text-xs text-textcolor2">{details.reason}</p>{/if}
                     <div class="flex flex-wrap gap-2">
                         {#if !entry.otherEpoch && (details.canApply || details.blocked)}
                             <button

@@ -505,7 +505,7 @@ describe("recovery drafts", () => {
             await vi.advanceTimersByTimeAsync(30_000);
             await settle();
             expect(io.error).toHaveBeenCalledExactlyOnceWith(
-                `${language.recoveryDrafts.failed}\nError: The server has not answered the save request. Please try again shortly.`,
+                `${language.recoveryDrafts.failed}\nError: ${language.resourceSaveTimedOut}`,
             );
             expect(apply.disabled).toBe(false);
             expect(await journal.listDrafts()).toMatchObject([source]);
@@ -530,7 +530,7 @@ describe("recovery drafts", () => {
 
         await vi.advanceTimersByTimeAsync(30_000);
         await settle();
-        expect(io.error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("server has not answered"));
+        expect(io.error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(language.resourceSaveTimedOut));
         expect(await journal.listDrafts()).toMatchObject([{ id: entry.id, layers: entry.layers }]);
         expect(button(language.apply, row()).disabled).toBe(false);
         h.fake.releaseBatchResponse!();
@@ -584,7 +584,7 @@ describe("recovery drafts", () => {
 
         await vi.advanceTimersByTimeAsync(30_000);
         await settle();
-        expect(io.error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("server has not answered"));
+        expect(io.error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(language.resourceSaveTimedOut));
         expect(await journal.listDrafts()).toMatchObject([{ id: entry.id, layers: entry.layers }]);
         h.fake.releaseBatchResponse!();
         await h.sync.flushResources();
@@ -638,7 +638,7 @@ describe("recovery drafts", () => {
             await settle();
             await vi.advanceTimersByTimeAsync(30_000);
             await settle();
-            expect(io.error).toHaveBeenCalledWith(expect.stringContaining("server has not answered"));
+            expect(io.error).toHaveBeenCalledWith(expect.stringContaining(language.resourceSaveTimedOut));
             expect(h.fake.batchCount()).toBe(0);
             expect(saved()).toEqual(baseline);
 
@@ -921,15 +921,13 @@ describe("recovery drafts", () => {
         expect(await journal.listDrafts()).toHaveLength(1);
     });
 
-    it.each([
-        { locale: "ko", notice: "건너뛴 내용은 복구 초안으로 보관했습니다. 내보내거나 다시 적용할 수 있습니다." },
-        { locale: "de", notice: "Skipped content was kept as a recovery draft. You can export it or apply it again." },
-    ])(
-        "exports and reapplies an ops-only remainder against its recreated chat ($locale)",
-        async ({ locale, notice }) => {
+    it.each(["ko", "de"] as const)(
+        "exports and reapplies an ops-only remainder against its recreated chat (%s)",
+        async (locale) => {
             const lang = await import("src/lang");
             lang.changeLanguage(locale);
             language = lang.language;
+            const notice = language.recoveryDrafts.skippedKept;
             const missing = { op: "setText", id: "missing", text: "Recovered missing reply" } satisfies ChatOp;
             const input = chatInput(
                 [

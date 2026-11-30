@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { languageEnglish } from "src/lang/en";
 
 // `auxFetch`, the browser's transport for a call that uses a stored LLM credential through
 // `/proxy2`'s auxiliary operations. It waits for the queued credential writes first (a failed save
@@ -501,7 +502,7 @@ describe("auxFetch profile binding", () => {
             await vi.advanceTimersByTimeAsync(1);
             expect(rejected).toHaveBeenCalledExactlyOnceWith(
                 expect.objectContaining({
-                    message: "The server has not answered the save request. Please try again shortly.",
+                    message: languageEnglish.resourceSaveTimedOut,
                 }),
             );
         } finally {

@@ -918,8 +918,8 @@ export const languageEnglish = {
         },
     },
     refusedData: {
-        chatTitle: "The server refused this chat change",
-        appTitle: "The server refused local changes",
+        chatTitle: "Chat change refused",
+        appTitle: "Local changes refused",
         appSummary: (count: number) => `Refused changes (${count})`,
         export: "Export",
         retry: "Retry",
@@ -931,8 +931,9 @@ export const languageEnglish = {
         deletedRecord: (name: string, id: string) => `Deletion refused: ${name} / ${id}`,
         recordKind: (kind: string) => `Data (${kind})`,
         discardConfirm: (name: string) =>
-            `Discard the refused local changes to “${name}” and use the server copy? Export first if you want to keep them.`,
-        discardDeletionConfirm: (name: string) => `Cancel the refused deletion of “${name}” and use the server copy?`,
+            `Discard refused local changes to “${name}” and restore the saved version?\n\nExport first if you want to keep them.`,
+        discardDeletionConfirm: (name: string) =>
+            `Cancel the refused deletion of “${name}” and restore the saved version?`,
         recordKinds: {
             characters: "Character",
             presets: "Prompt presets",
@@ -1687,9 +1688,9 @@ export const languageEnglish = {
     moduleImportInterrupted:
         "The upload was interrupted. The server may have refused the file (another import running, a file too large, or maintenance), or the connection was lost. Try again.",
     uploadRefusedByProxy:
-        "The file is larger than the connection to the server accepts: a proxy or tunnel in front of the server refused it. Use a direct connection to the server for a file this large.",
+        "This file exceeds the upload limit of a proxy or tunnel in front of the server. Connect directly to the server to upload it.",
     backupRestoreUnconfirmed:
-        "The connection was lost while the backup was being restored. It may have been restored; reload to check before restoring again.",
+        "Connection lost while restoring the backup. Reload to check whether it succeeded before restoring again.",
     charxImportUploading: "Uploading the character file... A large file can take several minutes.",
     charxImportFileTooLarge: "The character file is larger than the server accepts.",
     charxImportRequestFailed: "The character file import failed (HTTP {{status}}).",
@@ -1889,7 +1890,7 @@ export const languageEnglish = {
         "Your browser supports persistent storage. This is recommended for better performance and user experience.",
     enable: "Enable",
     postFile: "Post File",
-    attachmentTooLarge: "The file is larger than the server, or a proxy or tunnel in front of it, accepts.",
+    attachmentTooLarge: "This file exceeds the upload size limit of the server or its proxy.",
     requestInfoInsideChat: "Show Request Info Inside Chat",
     inputTokens: "Input Tokens",
     outputTokens: "Output Tokens",
@@ -1903,7 +1904,7 @@ export const languageEnglish = {
     antiClaudeOverload: "Anti-Claude Overload",
     resourceReloaded: "Another tab or device changed this data. The latest version was loaded.",
     resourceRecoveryDrafts:
-        "Changes from an earlier page could not be applied automatically. They are available as recovery drafts.",
+        "Unsaved changes from an earlier session could not be applied automatically. Review them as recovery drafts.",
     recoveredChanges: "Recovered changes",
     recoveryDrafts: {
         review: "Review",
@@ -1911,39 +1912,36 @@ export const languageEnglish = {
         exportAll: "Export all",
         discard: "Discard",
         chatOrder: "Chat order",
-        empty: "There are no recovery drafts.",
+        empty: "No recovery drafts.",
         working: "Working…",
         expiresIn: (hours: number, minutes: number) => `Expires in ${hours} h ${minutes} min`,
         underMinute: "Expires in less than a minute",
         expired: "This recovery draft has expired.",
-        otherEpoch: "The data was restored or imported since this draft was created. Export or discard it.",
-        missingCharacter: "The character is no longer available. Export or discard this draft.",
-        trashExpired:
-            "The character is past the trash retention period. This draft was kept; export it to keep its changes.",
-        noSnapshot: "This chat is gone and the draft has no snapshot to restore. Export or discard it.",
+        otherEpoch: "Data was restored or imported after this draft was saved. Export or discard it.",
+        missingCharacter: "This character no longer exists. Export or discard this draft.",
+        trashExpired: "This character passed the trash retention period. Export this draft to keep its changes.",
+        noSnapshot: "This chat was deleted and has no snapshot to restore. Export or discard this draft.",
         invalid: "This draft cannot be applied. Export or discard it.",
-        unavailable: "The chat changed or is no longer available. The draft has been kept.",
-        notSaved: "A conflict discarded or refused recovered changes. The draft has been kept; you can apply it again.",
-        applyConfirm: (name: string) => `Apply “${name}” over the current server copy?`,
-        superseded:
-            "A newer edit was saved before this draft could be applied. The draft was kept. Choose Apply again to overwrite the current copy.",
-        progressFailed: "Could not save which changes still need to be applied. The original draft was kept.",
-        discardConfirm: (name: string) => `Discard the recovery draft “${name}”? This cannot be undone.`,
-        applied: "Recovered changes were processed.",
+        unavailable: "This chat changed or is no longer available. The draft was kept.",
+        notSaved: "A conflict blocked these recovered changes. The draft was kept so you can try applying it again.",
+        applyConfirm: (name: string) => `Apply “${name}” over the current saved version?`,
+        superseded: "Newer edits were saved before this draft applied. Choose Apply again to overwrite them.",
+        progressFailed: "Could not save remaining draft changes. The original draft was kept.",
+        discardConfirm: (name: string) => `Discard recovery draft “${name}”?\n\nThis cannot be undone.`,
+        applied: "Recovered changes applied.",
         memoryFiled:
-            "This chat's memory belongs to Structured Memory, so the recovered HypaV3 memory was not applied. It was kept as a separate recovery draft. Export it, or apply it after switching the memory algorithm to HypaV3.",
+            "Skipped recovered HypaV3 memory because this chat uses Structured Memory. Saved it as a separate draft—export it, or switch to HypaV3 to apply.",
         memoryKept:
-            "This chat's memory belongs to Structured Memory, so the recovered HypaV3 memory was not applied. This draft was kept. Export it, or apply it after switching the memory algorithm to HypaV3.",
+            "Skipped recovered HypaV3 memory because this chat uses Structured Memory. Export this draft, or switch to HypaV3 to apply.",
         memoryDraftFailed:
-            "The recovered HypaV3 memory could not be kept as a draft of its own, so this draft was kept. Export it to keep a copy of the memory.",
-        skipped:
-            "Skipped operations (missing targets, expired trash, whole-chat changes, or a translation whose source changed):",
-        skippedKept: "Skipped content was kept as a recovery draft. You can export it or apply it again.",
-        failed: "Could not complete this action. The recovery draft has been kept.",
+            "Could not save recovered HypaV3 memory as its own draft, so this draft was kept. Export it to keep a copy.",
+        skipped: "Skipped items (missing target, expired trash, replaced chat, or edited source):",
+        skippedKept: "Skipped items were kept as a recovery draft. You can export or apply them again.",
+        failed: "Could not complete this action. The recovery draft was kept.",
         refreshFailed: "Could not refresh recovery drafts.",
-        removeFailed: "The recovery draft could not be removed.",
+        removeFailed: "Could not remove this recovery draft.",
         appliedNotRemoved:
-            "The recovered changes were saved, but the draft could not be removed. Discard it instead of applying it again.",
+            "Recovered changes were saved, but the draft could not be removed. Discard it instead of applying again.",
     },
     resourceNoticeDismiss: "Dismiss",
     chatLoadFailed: "This chat could not be loaded: {0}",
@@ -1954,17 +1952,15 @@ export const languageEnglish = {
     unnamedCharacter: "Unnamed",
     chatUnavailable: "the chat is not available on the server",
     chatCreateRefused:
-        "This chat could not be created on the server. Its local messages have been kept. Edit or delete the chat, or choose Retry, to try again. Use the refusal banner to export or discard the local data.",
-    resourceSaveTimedOut: "The server has not answered the save request. Please try again shortly.",
-    resourceSaveUnconfirmed: "A save has not been confirmed yet. It is being retried. Keep this tab open.",
-    resourceRecordRefused:
-        "This record could not be saved. Other records will continue saving. Edit the refused record to try again.",
-    chatSaveRefused:
-        "The server refused this chat change. Edit or delete the chat, or choose Retry, to try again. Use the refusal banner to export available local data or discard the refused change.",
-    chatOrderRefused: "This chat order could not be saved. Change the order to try again.",
+        "This chat could not be created. Your local messages were kept—retry, export, or discard them from the refusal banner.",
+    resourceSaveTimedOut: "Save request timed out. Try again shortly.",
+    resourceSaveUnconfirmed: "Save not confirmed yet; retrying. Keep this page open.",
+    resourceRecordRefused: "This item could not be saved. Other items continue saving; edit it to try again.",
+    chatSaveRefused: "This chat change was refused. Retry, export, or discard it from the refusal banner.",
+    chatOrderRefused: "Chat order could not be saved. Reorder chats to try again.",
     chatRecoveryExpired:
-        "The server can no longer confirm whether these recovered changes were saved. They have been kept as refused work. Retry only if you want to apply them again.",
-    resourceRestored: "The server data was restored from a backup. The app will reload.",
+        "Could not confirm whether these recovered changes were saved. Retry only if you want to apply them again.",
+    resourceRestored: "Data was restored from a backup. Reloading now.",
     characterGenerating: "This character is generating a reply. Wait until it finishes.",
     chatTrash: {
         open: "Trash",
@@ -4581,13 +4577,13 @@ export const languageEnglish = {
     pluginProviderRequestAborted: "The provider request was aborted.",
     bootstrap: {
         dataCorruptionDetected: (name: string, type: string) =>
-            `Data Corruption Detected\n\nModule "${name}" has corrupted lorebook format.\n\nCorrupted data type: ${type}`,
+            `Corrupted lorebook detected\n\nModule "${name}" has an invalid lorebook format (${type}).`,
         reportErrorQuestion:
-            "Would you like to report this error to the developer?\nThis helps prevent the same error from happening again.\n(Only includes Corrupted module info, no personal data)",
+            "Copy diagnostic details to report this error?\n\nOnly the corrupted module's structure is included—no chat content.",
         diagnosticInformation: (reportData: string) =>
-            `# Diagnostic Information\n\nPlease copy the information below and report it to the developer via GitHub Issues, Discord, or community.\nDouble-check for any sensitive information before reporting.\n\n\`\`\`json\n${reportData}\n\`\`\``,
+            `# Diagnostic Information\n\nCopy the data below and share it via GitHub Issues or the community. Check for sensitive information before sharing.\n\n\`\`\`json\n${reportData}\n\`\`\``,
         resetLorebookQuestion:
-            'Do you want to reset ONLY the lorebook data in this specific corrupted module?\n(Other modules and character data will NOT be affected)\n\nChoosing "No" will keep the data but errors may continue.',
+            'Reset only the lorebook in this corrupted module?\n\nOther modules and characters are not affected. Choosing "No" keeps the data, but errors may continue.',
     },
     partialEdit: {
         editButtonTooltip: "Edit",

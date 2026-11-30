@@ -844,8 +844,8 @@ export const languageKorean = {
         },
     },
     refusedData: {
-        chatTitle: "서버가 이 채팅의 변경 사항을 거부했습니다",
-        appTitle: "서버가 로컬 변경 사항을 거부했습니다",
+        chatTitle: "채팅 변경 사항이 거부되었습니다",
+        appTitle: "로컬 변경 사항이 거부되었습니다",
         appSummary: (count: number) => `거부된 변경 (${count}개)`,
         export: "내보내기",
         retry: "재시도",
@@ -857,8 +857,8 @@ export const languageKorean = {
         deletedRecord: (name: string, id: string) => `삭제 거부됨: ${name} / ${id}`,
         recordKind: (kind: string) => `데이터 (${kind})`,
         discardConfirm: (name: string) =>
-            `“${name}”의 거부된 로컬 변경 사항을 버리고 서버 데이터로 되돌릴까요? 변경 사항을 보관하려면 먼저 내보내세요.`,
-        discardDeletionConfirm: (name: string) => `“${name}”의 거부된 삭제 작업을 취소하고 서버 데이터로 되돌릴까요?`,
+            `“${name}”의 거부된 변경 사항을 버리고 저장된 버전으로 되돌릴까요?\n\n변경 사항을 보관하려면 먼저 내보내 주세요.`,
+        discardDeletionConfirm: (name: string) => `“${name}”의 거부된 삭제를 취소하고 저장된 버전으로 되돌릴까요?`,
         recordKinds: {
             characters: "캐릭터",
             presets: "프롬프트 프리셋",
@@ -891,16 +891,18 @@ export const languageKorean = {
         },
     },
     chatCreateRefused:
-        "서버에 이 채팅을 생성하지 못했습니다. 작성한 로컬 메시지는 그대로 보관되어 있습니다. 채팅을 수정·삭제하거나 '재시도'를 눌러 다시 시도해 주세요. 거부 알림 배너에서 로컬 데이터를 내보내거나 버릴 수도 있습니다.",
-    resourceSaveTimedOut: "서버가 저장 요청에 응답하지 않습니다. 잠시 후 다시 시도해 주세요.",
+        "이 채팅을 생성하지 못했습니다. 작성한 메시지는 유지되며, 거부 알림 배너에서 재시도·내보내기·버리기를 선택할 수 있습니다.",
+    resourceSaveTimedOut: "저장 요청 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요.",
+    resourceSaveUnconfirmed:
+        "저장이 아직 확인되지 않아 다시 시도하고 있습니다. 이 페이지를 열어 둔 상태로 기다려 주세요.",
     resourceRecordRefused:
-        "이 항목을 저장하지 못했습니다. 다른 항목은 정상적으로 계속 저장됩니다. 거부된 항목을 수정하면 저장을 다시 시도합니다.",
+        "이 항목을 저장하지 못했습니다. 다른 항목은 계속 저장되며, 이 항목을 다시 수정하면 재시도합니다.",
     chatSaveRefused:
-        "서버가 이 채팅의 변경 사항을 거부했습니다. 채팅을 수정·삭제하거나 '재시도'를 눌러 다시 시도해 주세요. 거부 알림 배너에서 남아 있는 로컬 데이터를 내보내거나 거부된 변경 사항을 버릴 수 있습니다.",
+        "이 채팅의 변경 사항이 거부되었습니다. 거부 알림 배너에서 재시도·내보내기·버리기를 선택할 수 있습니다.",
     chatOrderRefused: "채팅 순서를 저장하지 못했습니다. 순서를 다시 변경하면 재시도합니다.",
     chatRecoveryExpired:
-        "복구된 변경 사항이 서버에 저장되었는지 더 이상 확인할 수 없어 거부된 작업으로 보관했습니다. 변경 사항을 다시 반영하려는 경우에만 재시도해 주세요.",
-    resourceRestored: "백업에서 서버 데이터를 복원했습니다. 앱을 새로고침합니다.",
+        "복구된 변경 사항의 저장 여부를 확인할 수 없습니다. 변경 사항을 다시 반영하려는 경우에만 재시도해 주세요.",
+    resourceRestored: "백업에서 데이터를 복원했습니다. 페이지를 새로고침합니다.",
     characterGenerating: "이 캐릭터가 답변을 생성하고 있습니다. 완료될 때까지 기다려 주세요.",
     homePinnedChatsEmpty: "자주 찾는 채팅을 고정해 두면 여기에서 바로 열 수 있습니다.",
     homeShowAllPinnedChats: (count: number) => `고정된 채팅 ${count}개 모두 보기`,
@@ -2110,6 +2112,10 @@ export const languageKorean = {
     moduleImportStopped: "서버가 모듈 가져오기를 중단했습니다 ({{error}}). 추가된 모듈이 없습니다.",
     moduleImportInterrupted:
         "업로드가 중단되었습니다. 서버에서 파일을 거부했거나(다른 가져오기 진행 중, 용량 초과, 서버 점검 등) 연결이 끊어졌을 수 있습니다. 다시 시도해 주세요.",
+    uploadRefusedByProxy:
+        "프록시나 터널의 용량 제한으로 파일을 올릴 수 없습니다. 이 크기의 파일은 서버에 직접 연결해 업로드해 주세요.",
+    backupRestoreUnconfirmed:
+        "백업을 복원하는 도중 연결이 끊어졌습니다. 복원되었을 수 있으니 다시 시도하기 전에 새로고침해 확인해 주세요.",
     charxImportUploading: "캐릭터 파일을 업로드하는 중... 용량이 큰 파일은 몇 분 정도 걸릴 수 있습니다.",
     charxImportFileTooLarge: "캐릭터 파일 크기가 서버의 허용 한도를 초과합니다.",
     charxImportRequestFailed: "캐릭터 파일 가져오기에 실패했습니다 (HTTP {{status}}).",
@@ -2310,6 +2316,7 @@ export const languageKorean = {
         "현재 브라우저에서 영구 저장소 기능을 지원합니다. 활성화하면 브라우저가 데이터를 임의로 삭제하지 않아 더 안정적으로 이용할 수 있습니다.",
     enable: "활성화",
     postFile: "파일 첨부",
+    attachmentTooLarge: "파일 크기가 서버 또는 프록시의 업로드 제한을 초과했습니다.",
     requestInfoInsideChat: "채팅 내 요청 정보 표시",
     inputTokens: "입력 토큰",
     outputTokens: "출력 토큰",
@@ -2322,7 +2329,7 @@ export const languageKorean = {
     noWaitForTranslate: "번역 완료 기다리지 않기",
     antiClaudeOverload: "Claude 과부하 방지",
     resourceReloaded: "다른 탭이나 기기에서 이 데이터를 변경하여 최신 버전을 불러왔습니다.",
-    resourceRecoveryDrafts: "이전 세션의 변경 사항을 자동으로 반영하지 못했습니다. 복구 초안에서 내역을 확인해 주세요.",
+    resourceRecoveryDrafts: "이전 세션의 저장되지 않은 변경 사항이 복구 초안으로 보관되어 있습니다.",
     recoveredChanges: "복구된 변경 사항",
     recoveryDrafts: {
         review: "검토",
@@ -2335,27 +2342,31 @@ export const languageKorean = {
         expiresIn: (hours: number, minutes: number) => `${hours}시간 ${minutes}분 후 만료`,
         underMinute: "1분 이내 만료",
         expired: "이 복구 초안은 만료되었습니다.",
-        otherEpoch:
-            "이 초안이 생성된 이후 백업 복원이나 데이터 가져오기가 진행되었습니다. 초안을 내보내거나 버릴 수 있습니다.",
-        missingCharacter: "대상 캐릭터가 더 이상 존재하지 않습니다. 이 초안을 내보내거나 버릴 수 있습니다.",
-        noSnapshot: "대상 채팅이 삭제되었으며 초안에 복원할 스냅샷이 없습니다. 내보내거나 버릴 수 있습니다.",
-        invalid: "이 초안은 적용할 수 없는 상태입니다. 내보내거나 버릴 수 있습니다.",
-        unavailable: "채팅이 변경되었거나 더 이상 존재하지 않습니다. 초안은 그대로 보관됩니다.",
-        notSaved:
-            "데이터 충돌로 인해 복구 변경 사항이 반영되지 않았습니다. 초안은 그대로 보관되며 다시 적용을 시도할 수 있습니다.",
-        applyConfirm: (name: string) => `현재 서버 데이터 위에 “${name}” 변경 사항을 덮어써서 적용할까요?`,
-        superseded:
-            "초안을 적용하기 전에 다른 수정 사항이 저장되었습니다. 초안은 보관했습니다. 현재 내용을 덮어쓰려면 다시 적용을 선택해 주세요.",
-        progressFailed: "아직 적용해야 할 변경 사항을 기록하지 못했습니다. 원래 초안은 보관했습니다.",
-        discardConfirm: (name: string) => `복구 초안 “${name}”을(를) 버릴까요? 이 작업은 되돌릴 수 없습니다.`,
-        applied: "복구된 변경 사항을 반영했습니다.",
-        skipped: "건너뛴 작업 (대상 없음, 전체 채팅 교체 또는 번역 원문 변경):",
-        skippedKept: "건너뛴 내용은 복구 초안으로 보관했습니다. 내보내거나 다시 적용할 수 있습니다.",
-        failed: "작업을 완료하지 못했습니다. 복구 초안은 그대로 보관됩니다.",
+        otherEpoch: "이 초안 이후에 백업 복원이나 데이터 가져오기가 진행되었습니다. 내보내거나 버려 주세요.",
+        missingCharacter: "대상 캐릭터가 더 이상 없습니다. 이 초안을 내보내거나 버려 주세요.",
+        trashExpired: "대상 캐릭터의 휴지통 보관 기간이 지났습니다. 변경 사항을 보관하려면 이 초안을 내보내 주세요.",
+        noSnapshot: "대상 채팅이 삭제되었으며 복원할 스냅샷이 없습니다. 이 초안을 내보내거나 버려 주세요.",
+        invalid: "이 초안은 적용할 수 없습니다. 내보내거나 버려 주세요.",
+        unavailable: "대상 채팅이 변경되었거나 더 이상 없습니다. 초안은 그대로 보관했습니다.",
+        notSaved: "충돌로 인해 복구 변경 사항을 반영하지 못했습니다. 초안은 보관했으니 다시 적용해 볼 수 있습니다.",
+        applyConfirm: (name: string) => `현재 저장된 내용 위에 “${name}”을(를) 덮어써서 적용할까요?`,
+        superseded: "이 초안을 적용하기 전에 새 수정 사항이 저장되었습니다. 덮어쓰려면 '적용'을 다시 선택해 주세요.",
+        progressFailed: "남은 복구 항목을 저장하지 못했습니다. 원래 초안은 그대로 보관했습니다.",
+        discardConfirm: (name: string) => `복구 초안 “${name}”을(를) 버릴까요?\n\n이 작업은 되돌릴 수 없습니다.`,
+        applied: "복구된 변경 사항을 적용했습니다.",
+        memoryFiled:
+            "이 채팅은 구조화 메모리를 사용하므로 복구된 HypaV3 메모리를 적용하지 않고 별도 초안으로 보관했습니다. 내보내거나 HypaV3로 전환한 뒤 적용해 주세요.",
+        memoryKept:
+            "이 채팅은 구조화 메모리를 사용하므로 복구된 HypaV3 메모리를 적용하지 않고 초안을 유지했습니다. 내보내거나 HypaV3로 전환한 뒤 적용해 주세요.",
+        memoryDraftFailed:
+            "복구된 HypaV3 메모리를 별도 초안으로 분리하지 못해 이 초안을 유지했습니다. 보관하려면 내보내 주세요.",
+        skipped: "건너뛴 항목 (대상 없음, 휴지통 만료, 채팅 교체 또는 원문 변경):",
+        skippedKept: "건너뛴 항목은 복구 초안으로 보관했습니다. 내보내거나 다시 적용할 수 있습니다.",
+        failed: "작업을 완료하지 못했습니다. 복구 초안은 그대로 보관했습니다.",
         refreshFailed: "복구 초안 목록을 새로 불러오지 못했습니다.",
         removeFailed: "복구 초안을 삭제하지 못했습니다.",
         appliedNotRemoved:
-            "복구된 변경 사항은 정상적으로 저장되었으나 초안 항목을 지우지 못했습니다. 중복 적용하지 말고 '버리기'를 눌러 정리해 주세요.",
+            "복구된 변경 사항은 저장되었으나 초안을 지우지 못했습니다. 다시 적용하지 말고 '버리기'로 정리해 주세요.",
     },
     resourceNoticeDismiss: "닫기",
     chatLoadFailed: "이 채팅을 불러오지 못했습니다: {0}",
@@ -2994,6 +3005,9 @@ export const languageKorean = {
             recordNow: "지금 기록",
             resume: "재개",
             requested: "기록 요청됨",
+            finished: "기록 완료",
+            queued: "기록 대기 중",
+            recordSkipped: (reason: string) => (reason ? `기록 중단됨: ${reason}` : "기록이 중단되었습니다."),
             recordCost: (calls: number, tokens: number) => `지금 기록할까요?\n\n${memoryCostText(calls, tokens)}`,
             recordCostUnknown: "지금 기록할까요?\n\n예상 비용을 계산할 수 없습니다.",
             busy: "이 채팅에서 다른 작업이 진행 중입니다. 끝난 뒤 다시 시도해 주세요.",
@@ -4460,13 +4474,13 @@ export const languageKorean = {
     pluginProviderRequestAborted: "플러그인 제공자 요청이 중단되었습니다.",
     bootstrap: {
         dataCorruptionDetected: (name: string, type: string) =>
-            `데이터 손상 감지\n\n"${name}" 모듈의 로어북 데이터 형식이 손상되었습니다.\n\n손상된 데이터 타입: ${type}`,
+            `손상된 로어북 감지\n\n"${name}" 모듈의 로어북 데이터 형식이 손상되었습니다 (${type}).`,
         reportErrorQuestion:
-            "다음 창에서 진단 정보를 복사해 개발자에게 제보하시겠습니까?\n동일한 문제가 재발하는 것을 막는 데 큰 도움이 됩니다.\n(오류가 발생한 모듈의 구조 정보만 포함되며 개인 대화 내용은 포함되지 않습니다)",
+            "진단 정보를 복사해 개발자에게 제보할까요?\n\n오류가 발생한 모듈의 구조 정보만 포함되며 대화 내용은 포함되지 않습니다.",
         diagnosticInformation: (reportData: string) =>
-            `# 진단 정보\n\n아래 내용을 복사하여 GitHub Issues, Discord 또는 커뮤니티를 통해 개발자에게 제보해 주세요.\n제보하기 전에 민감한 정보가 포함되어 있지 않은지 한 번 더 확인해 주세요:\n\n\`\`\`json\n${reportData}\n\`\`\``,
+            `# 진단 정보\n\n아래 내용을 복사해 GitHub Issues나 커뮤니티에 공유해 주세요. 공유 전에 민감한 정보가 없는지 한 번 더 확인해 주세요.\n\n\`\`\`json\n${reportData}\n\`\`\``,
         resetLorebookQuestion:
-            '손상된 이 모듈의 로어북 데이터만 초기화하시겠습니까?\n(다른 모듈이나 캐릭터 데이터에는 영향을 주지 않습니다)\n"아니오"를 선택하면 데이터를 그대로 유지하지만 오류가 반복될 수 있습니다.',
+            '이 모듈의 손상된 로어북 데이터만 초기화할까요?\n\n다른 모듈과 캐릭터에는 영향을 주지 않습니다. "아니오"를 선택하면 데이터를 유지하지만 오류가 반복될 수 있습니다.',
     },
     partialEdit: {
         editButtonTooltip: "수정",
