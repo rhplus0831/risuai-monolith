@@ -9,6 +9,7 @@ import {
     CHAT_HISTORY_LIST_LIMIT,
     CHAT_HISTORY_NOT_CONNECTED_STATES,
     CHAT_HISTORY_REASONS,
+    isChatHistoryGeneration,
     MAX_CHAT_HISTORY_LIST_LIMIT,
     MAX_PINNED_CHAT_HISTORY_CAPTURES,
 } from "../../../shared/chatHistory.ts";
@@ -77,7 +78,7 @@ import { BUSY_TIMEOUT_MS } from "./resourceStore.ts";
  *
  * The history travels as a file of its own, apart from backups: the export is a compact copy of this
  * file (`chatHistoryFile/`), and `install` replaces every row, in one write transaction, with those of
- * a file the import's walk accepted, keeping no pin and no lineage key.
+ * a file the import's walk accepted, preserving its pins and clearing the lineage keys.
  *
  * The asset mark keeps every asset and inlay record that a page, a capture's preview, or a capture's
  * field names refer to (a field's name is kept only in `historyCaptures.fields`). It reads them through
@@ -160,6 +161,7 @@ export const HISTORY_TABLES_SQL = `
 `;
 
 const COUNTED_BYTES_KEY = "countedBytes";
+const GENERATION_KEY = "generation";
 const LAST_PASS_KEY = "lastPass";
 const OVER_CAP_KEY = "overCap";
 
@@ -301,13 +303,14 @@ export type ChatHistoryFileReport = {
 
 /**
  * `installed`: the history now holds exactly the file's rows, with what they hold and the counted bytes.
- * `replaceRequired`: the history held `captures` captures and the install was not asked to replace them;
- * nothing changed.
+ * `replaceRequired`: the import requires confirmation for the current replacement state.
  */
 export type ChatHistoryInstallResult =
     | { outcome: "installed"; lineages: number; captures: number; pages: number; countedBytes: number }
-    | { outcome: "replaceRequired"; captures: number }
+    | ({ outcome: "replaceRequired" } & ChatHistoryReplacementState)
     | Refusal;
+
+type ChatHistoryReplacementState = { captures: number; generation: string };
 
 /** The schema name a history file is attached under while it is installed. */
 const IMPORTED_SCHEMA = "importedHistory";
@@ -357,6 +360,8 @@ export type ChatHistoryStore = {
     /** Deletes what `scope` names, pinned captures included, with the pages only those captures named. */
     delete(scope: ChatHistoryDeleteScope): ChatHistoryDeleteResult;
     status(): ChatHistoryStatusResult;
+    /** The capture count and replacement generation from one snapshot. */
+    replacementState(): ({ outcome: "ok" } & ChatHistoryReplacementState) | Refusal;
     /**
      * Applies retention in one write transaction, after reading which chats exist (a failed read
      * deletes nothing). Protected captures, never deleted here: every pinned capture, and the newest
@@ -399,17 +404,20 @@ export type ChatHistoryStore = {
     /**
      * Replaces the whole history with the rows of `file`, a history file whose walk answered `report`, in
      * this synchronous call. The file is checked first to be the one the walk read (a regular file of the
-     * same size, mtime, and inode) and attached read-only. In one write transaction the capture count is
-     * read again: with captures present and `replace` false the answer is `replaceRequired` and nothing
-     * changes. Otherwise every row is deleted and the file's are copied with their seqs (`sqlite_sequence`
-     * is not copied, so the live counters only move forward), with every pin cleared and every lineage's
-     * key cleared, so the next pass examines every chat; the counted bytes are recounted from the copied
-     * pages, and copied counts that differ from `report`'s roll the whole install back. `lastPass` and the
+     * same size, mtime, and inode) and attached read-only. In one write transaction, a stale generation
+     * or existing captures without `replace` returns `replaceRequired`. Otherwise the rows are replaced
+     * with the file's seqs and pins (within the pin cap). The live seq counters only move forward.
+     * Each lineage's key is cleared so the next pass examines every chat. Counted bytes are recounted
+     * from the copied pages, and counts that differ from `report` roll the whole install back. `lastPass` and the
      * over-cap answer are this server's and stay as they are: the next pass and cleanup replace them. The
      * file is detached after the transaction ends; a detach that fails after a commit is logged and the
      * install stands. `writeCount` advances after the commit.
      */
-    install(file: string, report: ChatHistoryFileReport, options: { replace: boolean }): ChatHistoryInstallResult;
+    install(
+        file: string,
+        report: ChatHistoryFileReport,
+        options: { replace: boolean; expectedGeneration: string },
+    ): ChatHistoryInstallResult;
     /** Advances with every commit that adds or removes a capture or a page; starts at 0 with each open. */
     writeCount(): number;
     /** Closes both connections; the store is unavailable afterwards. Safe to call twice. */
@@ -783,6 +791,10 @@ function prepareHistory(db: DatabaseSync) {
         counts: db.prepare(
             "SELECT (SELECT COUNT(*) FROM historyCaptures) AS captures, (SELECT COUNT(*) FROM historyChats) AS lineages",
         ),
+        replacementState: db.prepare(
+            "SELECT (SELECT COUNT(*) FROM historyCaptures) AS captures, " +
+                "(SELECT value FROM historyMeta WHERE key = ?) AS generation",
+        ),
         deleteAllLineages: db.prepare("DELETE FROM historyChats"),
         deleteAllPages: db.prepare("DELETE FROM historyPages"),
         recount: db.prepare("SELECT COALESCE(SUM(bytes), 0) AS bytes FROM historyPages"),
@@ -935,35 +947,38 @@ export function createChatHistoryStore(options: {
     }
 
     function open(): void {
-        if (options.mode === "examine") {
-            if (!existsSync(options.file)) throw new Error("The chat history file is missing");
-            db = new DatabaseSync(options.file);
-            db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}; PRAGMA foreign_keys = ON;`);
-            if (readVersion(db).version !== SCHEMA_VERSION) throw new Error("Unsupported chat history version");
-            statements = prepareHistory(db);
-            return;
-        }
-        mkdirSync(path.dirname(options.file), { recursive: true });
+        const examine = options.mode === "examine";
+        if (!examine) mkdirSync(path.dirname(options.file), { recursive: true });
         if (existsSync(options.file)) {
             // A read-write open and close can checkpoint a WAL file into the database, so a file that may
             // be unsupported is checked on a read-only connection first.
             const probe = new DatabaseSync(options.file, { readOnly: true });
             try {
                 probe.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
-                if (!supported(readVersion(probe))) {
+                const version = readVersion(probe);
+                if (!supported(version) || (examine && version.version !== SCHEMA_VERSION)) {
                     throw new Error("Unsupported chat history version");
                 }
             } finally {
                 probe.close();
             }
+        } else if (examine) {
+            throw new Error("The chat history file is missing");
         }
         db = new DatabaseSync(options.file);
         const opened = db;
         opened.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
         // Read again before any pragma that writes, on the connection that writes.
         const version = readVersion(opened);
-        if (!supported(version)) {
+        if (!supported(version) || (examine && version.version !== SCHEMA_VERSION)) {
             throw new Error("Unsupported chat history version");
+        }
+        if (examine) {
+            // The main connection has already put the file in WAL mode.
+            opened.exec("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;");
+            statements = prepareHistory(opened);
+            initializeGeneration(statements);
+            return;
         }
         const fresh = version.version === 0;
         if (fresh) {
@@ -971,7 +986,7 @@ export function createChatHistoryStore(options: {
             opened.exec("PRAGMA auto_vacuum = INCREMENTAL");
         }
         opened.exec(
-            `PRAGMA journal_mode = WAL; PRAGMA journal_size_limit = 67108864; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}; PRAGMA foreign_keys = ON;`,
+            `PRAGMA journal_mode = WAL; PRAGMA journal_size_limit = 67108864; PRAGMA synchronous = FULL; PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}; PRAGMA foreign_keys = ON;`,
         );
         if (fresh) {
             opened.exec("BEGIN IMMEDIATE");
@@ -989,6 +1004,7 @@ export function createChatHistoryStore(options: {
         }
         statements = prepareHistory(opened);
         const s = statements;
+        initializeGeneration(s);
         const { bytes } = s.recount.get() as { bytes: number };
         const stored = s.metaValue.get(COUNTED_BYTES_KEY) as { value: string } | undefined;
         if (stored?.value !== String(bytes)) {
@@ -1000,6 +1016,30 @@ export function createChatHistoryStore(options: {
         open();
     } catch (error) {
         becomeUnavailable("The chat history file cannot be used", error);
+    }
+
+    function rotateGeneration(s: HistoryStatements): void {
+        s.setMeta.run(GENERATION_KEY, randomUUID());
+    }
+
+    function initializeGeneration(s: HistoryStatements): void {
+        const hasGeneration = () =>
+            isChatHistoryGeneration((s.metaValue.get(GENERATION_KEY) as { value: string } | undefined)?.value);
+        if (!hasGeneration()) {
+            write(() => {
+                if (!hasGeneration()) rotateGeneration(s);
+            });
+        }
+    }
+
+    function readReplacementState(s: HistoryStatements): ChatHistoryReplacementState {
+        const { captures, generation } = s.replacementState.get(GENERATION_KEY) as {
+            captures: number;
+            generation: unknown;
+        };
+        if (!isChatHistoryGeneration(generation))
+            throw new Error("The chat history has no valid replacement generation");
+        return { captures, generation };
     }
 
     function countedBytes(s: HistoryStatements): number {
@@ -1241,6 +1281,7 @@ export function createChatHistoryStore(options: {
                     s.addBytes.run(bytesAdded);
                     changed = true;
                 }
+                if (changed) rotateGeneration(s);
                 return { outcome: "unchanged" };
             }
 
@@ -1295,6 +1336,7 @@ export function createChatHistoryStore(options: {
             if (bytesAdded > 0) {
                 s.addBytes.run(bytesAdded);
             }
+            rotateGeneration(s);
             changed = true;
             return {
                 outcome: "captured",
@@ -1582,14 +1624,19 @@ export function createChatHistoryStore(options: {
                     if (!row) {
                         return { outcome: "missing" };
                     }
-                    if (pinned && row.pinned !== 1) {
+                    const next = pinned ? 1 : 0;
+                    if (row.pinned === next) {
+                        return { outcome: "ok", capture: summary(s, row) };
+                    }
+                    if (pinned) {
                         const { count } = s.pinnedCount.get() as { count: number };
                         if (count >= MAX_PINNED_CHAT_HISTORY_CAPTURES) {
                             return { outcome: "pinLimit" };
                         }
                     }
-                    s.setPinned.run(pinned ? 1 : 0, row.seq);
-                    return { outcome: "ok", capture: summary(s, { ...row, pinned: pinned ? 1 : 0 }) };
+                    s.setPinned.run(next, row.seq);
+                    rotateGeneration(s);
+                    return { outcome: "ok", capture: summary(s, { ...row, pinned: next }) };
                 });
             });
         },
@@ -1611,6 +1658,7 @@ export function createChatHistoryStore(options: {
                     );
                 }
                 const result = write((): ReturnType<typeof remove> => {
+                    let removed: ReturnType<typeof remove>;
                     switch (scope?.scope) {
                         case "captures": {
                             const ids = Array.isArray(scope.ids)
@@ -1620,33 +1668,39 @@ export function createChatHistoryStore(options: {
                                 seq: number;
                                 lineageSeq: number;
                             }[];
-                            return remove(
+                            removed = remove(
                                 s,
                                 rows.map((row) => row.seq),
                                 [],
                                 [...new Set(rows.map((row) => row.lineageSeq))],
                             );
+                            break;
                         }
                         case "lineage": {
                             const lineage = s.lineageSeq.get(scope.characterId, scope.chatId) as
                                 { seq: number } | undefined;
-                            return lineage
+                            removed = lineage
                                 ? remove(s, [], [lineage.seq], [])
                                 : { captures: 0, lineages: 0, pagesRemoved: 0, bytesFreed: 0 };
+                            break;
                         }
                         case "notConnected":
-                            return remove(s, [], notConnected, []);
+                            removed = remove(s, [], notConnected, []);
+                            break;
                         case "all": {
                             const { captures } = s.counts.get() as { captures: number };
                             const bytesFreed = countedBytes(s);
                             const lineages = Number(s.deleteAllLineages.run().changes);
                             const pagesRemoved = Number(s.deleteAllPages.run().changes);
                             s.setMeta.run(COUNTED_BYTES_KEY, "0");
-                            return { captures, lineages, pagesRemoved, bytesFreed };
+                            removed = { captures, lineages, pagesRemoved, bytesFreed };
+                            break;
                         }
                         default:
                             throw new Error("Unknown chat history delete scope");
                     }
+                    if (removed.captures + removed.lineages > 0) rotateGeneration(s);
+                    return removed;
                 });
                 if (result.captures + result.lineages + result.pagesRemoved > 0) {
                     writes += 1;
@@ -1674,6 +1728,10 @@ export function createChatHistoryStore(options: {
             } catch (error) {
                 return failed(error);
             }
+        },
+
+        replacementState() {
+            return guard((s) => ({ outcome: "ok" as const, ...readReplacementState(s) }));
         },
 
         cleanup(cleanupOptions) {
@@ -1786,6 +1844,7 @@ export function createChatHistoryStore(options: {
                         bytesFreed += removed.bytesFreed;
                     }
                     s.setMeta.run(OVER_CAP_KEY, overCap ? "1" : "0");
+                    if (aged + trimmed + lineagesRemoved > 0) rotateGeneration(s);
                     return { aged, trimmed, lineagesRemoved, pagesRemoved, bytesFreed, overCap };
                 });
                 if (result.aged + result.trimmed + result.lineagesRemoved + result.pagesRemoved > 0) {
@@ -1933,10 +1992,22 @@ export function createChatHistoryStore(options: {
                         throw new Error("Unsupported chat history version");
                     }
                     result = write((): ChatHistoryInstallResult => {
-                        // Again inside the write: a capture may have been written while the file was checked.
-                        const { captures: held } = s.counts.get() as { captures: number };
-                        if (held > 0 && !installOptions.replace) {
-                            return { outcome: "replaceRequired", captures: held };
+                        const current = readReplacementState(s);
+                        if (
+                            current.generation !== installOptions.expectedGeneration ||
+                            (!installOptions.replace && current.captures > 0)
+                        ) {
+                            return { outcome: "replaceRequired", ...current };
+                        }
+                        const { count: pinned } = open
+                            .prepare(
+                                `SELECT COUNT(*) AS count FROM ${IMPORTED_SCHEMA}.historyCaptures WHERE pinned = 1`,
+                            )
+                            .get() as { count: number };
+                        if (pinned > MAX_PINNED_CHAT_HISTORY_CAPTURES) {
+                            throw new Error(
+                                `The history file exceeds the ${MAX_PINNED_CHAT_HISTORY_CAPTURES}-pin limit`,
+                            );
                         }
                         open.exec(
                             "DELETE FROM main.historyPageRefs; DELETE FROM main.historyCaptures; " +
@@ -1952,7 +2023,7 @@ export function createChatHistoryStore(options: {
                         const captures = copy(
                             "INSERT INTO main.historyCaptures (seq, id, lineageSeq, createdAt, reason, pinned, " +
                                 "messageCount, userTurns, preview, pages, fields, memory, memoryRows, contentHash) " +
-                                "SELECT seq, id, lineageSeq, createdAt, reason, 0, messageCount, userTurns, preview, " +
+                                "SELECT seq, id, lineageSeq, createdAt, reason, pinned, messageCount, userTurns, preview, " +
                                 `pages, fields, memory, memoryRows, contentHash FROM ${IMPORTED_SCHEMA}.historyCaptures ` +
                                 "ORDER BY seq",
                         );
@@ -1976,6 +2047,7 @@ export function createChatHistoryStore(options: {
                             throw new Error("The history file does not hold what was checked");
                         }
                         s.setMeta.run(COUNTED_BYTES_KEY, String(bytes));
+                        rotateGeneration(s);
                         return { outcome: "installed", lineages, captures, pages, countedBytes: bytes };
                     });
                 } finally {

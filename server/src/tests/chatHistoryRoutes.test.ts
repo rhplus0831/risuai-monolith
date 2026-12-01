@@ -17,9 +17,14 @@ import type {
     ChatHistoryRestoreAnswer,
     ChatHistoryStatusAnswer,
 } from "../../../shared/chatHistory.ts";
-import { RESOURCE_EPOCH_HEADER, type ResourceBatchResult } from "../../../shared/resources.ts";
+import {
+    RESOURCE_EPOCH_HEADER,
+    type ResourceBatchResult,
+    type ResourceReadRefsResult,
+} from "../../../shared/resources.ts";
 import { InsufficientStorageError } from "../http/diskSpace.ts";
 import * as fileWorker from "../data/chatHistoryFile/runner.ts";
+import { createChatHistoryStore } from "../data/chatHistoryStore.ts";
 import { parseRestoredRecords } from "../prompt/memory/structured/restore.ts";
 import { memoryRecords } from "./memoryFixtures.ts";
 import { TEST_INDEX_HTML, createResourceTestClient, json, type ResourceTestClient } from "./testSupport.ts";
@@ -454,8 +459,25 @@ async function historyFile(client: ResourceTestClient) {
     return new Uint8Array(await response.arrayBuffer());
 }
 
-function importFile(client: ResourceTestClient, bytes: Uint8Array, replace = false) {
-    return client.request(history(`import${replace ? "?replace=1" : ""}`), { method: "POST", body: bytes }, null);
+const replacementPath = (generation: string) => history(`import?replace=1&generation=${generation}`);
+
+function importFile(client: ResourceTestClient, bytes: Uint8Array, generation?: string) {
+    return client.request(
+        generation === undefined ? history("import") : replacementPath(generation),
+        {
+            method: "POST",
+            body: bytes,
+        },
+        null,
+    );
+}
+
+type ReplacementChallenge = { error: "replaceRequired"; captures: number; generation: string };
+
+async function replacementChallenge(client: ResourceTestClient, file: Uint8Array, count = 1) {
+    const challenge = await answer<ReplacementChallenge>(await importFile(client, file), 409);
+    expect(challenge).toEqual({ error: "replaceRequired", captures: count, generation: expect.any(String) });
+    return challenge;
 }
 
 function stagedFiles(client: ResourceTestClient) {
@@ -541,20 +563,28 @@ it("requires replacement with the current capture count before reading an upload
         controller.enqueue(file);
         controller.close();
     });
-    const response = await client.request(
-        history("import"),
-        {
-            method: "POST",
-            body: new ReadableStream({ pull }, { highWaterMark: 0 }),
-            duplex: "half",
-        } as RequestInit,
-        null,
-    );
+    const probe = (route: string) =>
+        client.request(
+            history(route),
+            {
+                method: "POST",
+                body: new ReadableStream({ pull }, { highWaterMark: 0 }),
+                duplex: "half",
+            } as RequestInit,
+            null,
+        );
+    const response = await probe("import");
     expectHistoryHeaders(response, "import");
-    expect(await answer(response, 409)).toEqual({ error: "replaceRequired", captures: 2 });
+    const challenge = await answer<ReplacementChallenge>(response, 409);
+    expect(challenge).toEqual({ error: "replaceRequired", captures: 2, generation: expect.any(String) });
+    expect(await answer(await probe("import?replace=1"), 409)).toEqual(challenge);
     expect(pull).not.toHaveBeenCalled();
     expect(await captures(client)).toEqual(before);
-    expect(await answer(await importFile(client, file, true))).toMatchObject({ captures: 1, lineages: 1 });
+    expect(await captures(client, trashed)).toEqual(other);
+    expect(await answer(await importFile(client, file, challenge.generation))).toMatchObject({
+        captures: 1,
+        lineages: 1,
+    });
     expect(await captures(client)).toEqual(imported);
     expect(chatIds(await lineages(client))).toEqual([active.chatId]);
     expect(client.context.chatHistory.listCaptures(trashed.characterId, trashed.chatId)).toEqual({
@@ -566,16 +596,26 @@ it("requires replacement with the current capture count before reading an upload
     expect(stagedFiles(client)).toEqual([]);
 });
 
-it("rejects duplicate replacement flags without changing the existing captures", async () => {
+it("rejects duplicate replacement flags and invalid generations without changing the existing captures", async () => {
     const client = await start({ assetLifecycle: { statfs: async () => diskWithFree(Number.MAX_SAFE_INTEGER) } });
     await seed(client);
     await answer(await run(client));
     const file = await historyFile(client);
     const before = await captures(client);
+    const { generation } = await replacementChallenge(client, file);
 
-    const response = await client.request(history("import?replace=0&replace=1"), { method: "POST", body: file }, null);
-    expect(await answer(response, 400)).toEqual({ error: "invalidQuery" });
+    for (const query of [
+        "replace=0&replace=1",
+        "replace=1&generation=bad%20token",
+        "replace=1&generation=",
+        `replace=1&generation=${generation}&generation=${generation}`,
+        `generation=${generation}`,
+    ]) {
+        const response = await client.request(history(`import?${query}`), { method: "POST", body: file }, null);
+        expect(await answer(response, 400), query).toEqual({ error: "invalidQuery" });
+    }
     expect(await captures(client)).toEqual(before);
+    expect((await replacementChallenge(client, file)).generation).toBe(generation);
 });
 
 it("refuses a second replacement import while the first is validating", async () => {
@@ -583,6 +623,7 @@ it("refuses a second replacement import while the first is validating", async ()
     await seed(client);
     await answer(await run(client));
     const file = await historyFile(client);
+    const { generation } = await replacementChallenge(client, file);
     const entered = deferred();
     const release = deferred();
     const runWorker = fileWorker.runChatHistoryFileWorker;
@@ -591,10 +632,10 @@ it("refuses a second replacement import while the first is validating", async ()
         await release.promise;
         return runWorker(task, options);
     });
-    const importing = importFile(client, file, true);
+    const importing = importFile(client, file, generation);
     try {
         await entered.promise;
-        expect(await answer(await importFile(client, file, true), 409)).toEqual({ error: "importRunning" });
+        expect(await answer(await importFile(client, file, generation), 409)).toEqual({ error: "importRunning" });
         expect(validate).toHaveBeenCalledOnce();
     } finally {
         release.resolve();
@@ -630,11 +671,79 @@ it("rechecks replacement inside installation when a capture is written during va
     } finally {
         release.resolve();
     }
-    expect(await answer(await importing, 409)).toEqual({ error: "replaceRequired", captures: 1 });
+    expect(await answer(await importing, 409)).toEqual({
+        error: "replaceRequired",
+        captures: 1,
+        generation: expect.any(String),
+    });
     expect(await captures(client)).toEqual(before!);
     expect(client.context.chatHistory.writeCount()).toBe(writes!);
     expect(stagedFiles(client)).toEqual([]);
 });
+
+it.each(["worker capture", "pin change"] as const)(
+    "refuses a confirmed replacement when a %s changes the destination during validation",
+    async (change) => {
+        const client = await start();
+        const revision = await seed(client);
+        await answer(await run(client));
+        const [original] = (await captures(client)).captures;
+        const file = await historyFile(client);
+        const { chatHistory } = client.context;
+        const challenge = await replacementChallenge(client, file);
+        const entered = deferred();
+        const release = deferred();
+        const runWorker = fileWorker.runChatHistoryFileWorker;
+        vi.spyOn(fileWorker, "runChatHistoryFileWorker").mockImplementationOnce(async (task, options) => {
+            const report = await runWorker(task, options);
+            entered.resolve();
+            await release.promise;
+            return report;
+        });
+        const importing = importFile(client, file, challenge.generation);
+        let updated: ChatHistoryCapturePage;
+        try {
+            await Promise.race([
+                entered.promise,
+                importing.then((response) => {
+                    throw new Error(`Import ended before validation pause: ${response.status}`);
+                }),
+            ]);
+            if (change === "worker capture") {
+                await appendReply(client, revision);
+                const examiner = createChatHistoryStore({
+                    file: join(client.savePath, "data", "chat-history.sqlite"),
+                    databaseFile: join(client.savePath, "data", "resources.sqlite"),
+                    mode: "examine",
+                });
+                try {
+                    expect(examiner.examine(active.characterId, active.chatId, "timed").outcome).toBe("captured");
+                } finally {
+                    examiner.close();
+                }
+            } else {
+                await answer(await client.json(history("pin"), { id: original.id, pinned: true }, {}, null));
+            }
+            updated = await captures(client);
+        } finally {
+            release.resolve();
+            await importing;
+        }
+        const count = change === "worker capture" ? 2 : 1;
+        expect(updated.captures).toHaveLength(count);
+        if (change === "pin change") expect(updated.captures).toEqual([{ ...original, pinned: true }]);
+        const conflict = await answer<ReplacementChallenge>(await importing, 409);
+        expect(conflict).toEqual({ error: "replaceRequired", captures: count, generation: expect.any(String) });
+        expect(conflict.generation).not.toBe(challenge.generation);
+        expect(chatHistory.replacementState()).toEqual({
+            outcome: "ok",
+            captures: count,
+            generation: conflict.generation,
+        });
+        expect(await captures(client)).toEqual(updated);
+        expect(stagedFiles(client)).toEqual([]);
+    },
+);
 
 it("accepts a history upload above the app body limit but refuses declared and streamed bytes above the import cap", async () => {
     const source = await start();
@@ -648,11 +757,12 @@ it("accepts a history upload above the app body limit but refuses declared and s
     expect((await client.json("/api/resources/batch", { padding: "x".repeat(bodyBytes) })).status).toBe(413);
     expect(await answer(await importFile(client, file))).toMatchObject({ captures: 1 });
     const before = await captures(client);
+    const { generation } = await replacementChallenge(client, file);
     for (const declared of [false, true]) {
         const oversized = new Uint8Array(maxImportBytes + 1);
         oversized.set(file);
         const response = await client.request(
-            history("import?replace=1"),
+            replacementPath(generation),
             {
                 method: "POST",
                 headers: declared ? { "content-length": String(oversized.byteLength) } : {},
@@ -757,6 +867,7 @@ it("leaves captures intact when the upload is aborted during the final disk chec
     await answer(await run(client));
     const file = await historyFile(client);
     const before = await captures(client);
+    const { generation } = await replacementChallenge(client, file);
     const entered = deferred();
     const release = deferred();
     const runWorker = fileWorker.runChatHistoryFileWorker;
@@ -772,7 +883,7 @@ it("leaves captures intact when the upload is aborted during the final disk chec
     const install = vi.spyOn(client.context.chatHistory, "install");
     const controller = new AbortController();
     const importing = client.request(
-        history("import?replace=1"),
+        replacementPath(generation),
         { method: "POST", body: file, signal: controller.signal },
         null,
     );
@@ -1297,3 +1408,90 @@ it("yields while validating pages and rechecks the character after asynchronous 
     release.resolve();
     expect(await answer(await pending, 404)).toEqual({ error: "characterGone" });
 });
+
+it.each(["preflight", "page assembly"] as const)(
+    "refuses an old-epoch capture restore after native restore during %s",
+    async (phase) => {
+        const client = await start({ assetLifecycle: { statfs: async () => diskWithFree(Number.MAX_SAFE_INTEGER) } });
+        await seed(client);
+        const { snapshot } = await answer<{ snapshot: { id: string } }>(await client.json("/api/backups/snapshot", {}));
+        const records = memoryRecords([firstMessage.chatId]);
+        await answer(await client.json("/api/memory/structured/guide/harbor/restore", records));
+        await answer(await run(client));
+        const [capture] = (await captures(client)).captures;
+
+        const entered = deferred();
+        const release = deferred();
+        const pauseRestore = async () => {
+            entered.resolve();
+            await release.promise;
+        };
+        const service = await import("../data/chatHistoryCapture.ts");
+        const open = service.openCapture;
+        vi.spyOn(service, "openCapture").mockImplementationOnce((...args) => {
+            const reader = open(...args);
+            return {
+                ...reader,
+                async preflight(signal) {
+                    const hasMemory = await reader.preflight(signal);
+                    if (phase === "preflight") await pauseRestore();
+                    return hasMemory;
+                },
+                async *messages(signal) {
+                    for await (const page of reader.messages(signal)) {
+                        if (phase === "page assembly") await pauseRestore();
+                        yield page;
+                    }
+                },
+            };
+        });
+
+        const oldEpoch = client.epoch;
+        const pending = client.json(history("restore"), { id: capture.id }, {}, null);
+        try {
+            await Promise.race([
+                entered.promise,
+                pending.then((response) => {
+                    throw new Error(`Restore ended before ${phase}: ${response.status}`);
+                }),
+            ]);
+            const { epoch } = await answer<{ epoch: string }>(
+                await client.request(`/api/backups/${snapshot.id}/restore`, { method: "POST" }),
+            );
+            expect(epoch).not.toBe(oldEpoch);
+        } finally {
+            release.resolve();
+            await pending;
+        }
+        expect(await answer(await pending, 409)).toEqual({ error: "epochMismatch" });
+        await client.readEpoch();
+        expect(await answer(await client.get("characters", active.characterId))).toMatchObject({
+            data: { chaId: active.characterId },
+        });
+        const { chatCollections } = await answer<ResourceReadRefsResult>(
+            await client.json("/api/resources/read", { chatCollections: [active.characterId] }),
+        );
+        expect(chatCollections).toEqual([
+            expect.objectContaining({
+                order: expect.objectContaining({ ids: [active.chatId] }),
+                chats: [expect.objectContaining({ id: active.chatId })],
+            }),
+        ]);
+        const db = new DatabaseSync(join(client.savePath, "data", "resources.sqlite"), { readOnly: true });
+        try {
+            for (const table of [
+                "chats",
+                "chatOrders",
+                "memory_state",
+                "memory_pages",
+                "memory_events",
+                "memory_threads",
+            ]) {
+                const expected = table === "chats" || table === "chatOrders" ? 1 : 0;
+                expect(db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get(), table).toEqual({ count: expected });
+            }
+        } finally {
+            db.close();
+        }
+    },
+);

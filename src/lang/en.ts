@@ -5,6 +5,21 @@ const countOf = (count: number, noun: "turn" | "message") => `${count} ${noun}${
 const memoryCostText = (calls: number, tokens: number) =>
     `Estimated minimum: ${calls === 1 ? "1 model call" : `${calls} model calls`}, ~${tokens.toLocaleString()} input tokens (page updates and compaction may add calls).`;
 
+const importedPins =
+    "Imported pins are kept. Cleanup may remove unpinned backups to meet the retention or size limits.";
+
+function confirmImportReplacement(count: number): string {
+    const question =
+        count === 0
+            ? "Chat history changed during import. Import into the now-empty history?"
+            : `Replace all ${count.toLocaleString()} current ${count === 1 ? "backup" : "backups"} with this file?\n\nExisting backups, including pinned ones, will be deleted. This cannot be undone.`;
+    return `${question}\n\n${importedPins}`;
+}
+
+function importComplete(captures: number, lineages: number): string {
+    return `Imported ${captures.toLocaleString()} ${captures === 1 ? "backup" : "backups"} across ${lineages.toLocaleString()} ${lineages === 1 ? "chat" : "chats"}. ${importedPins}`;
+}
+
 /** Complete UI string catalog and source type; other `src/lang/` locales supply `DeepPartial` overrides. */
 export const languageEnglish = {
     unsavedEditorDrafts: {
@@ -4507,10 +4522,12 @@ export const languageEnglish = {
                 exporting: "Exporting chat history…",
                 importing: "Importing…",
                 exported: "Exported chat history.",
-                importReplaceConfirm: (count: number) =>
-                    `Replace all ${count.toLocaleString()} current ${count === 1 ? "backup" : "backups"} with this file?\n\nExisting backups (including pinned ones) will be deleted, imported ones start unpinned, and backups older than the retention period are removed on the next cleanup. This cannot be undone.`,
-                imported: (captures: number, lineages: number) =>
-                    `Imported ${captures.toLocaleString()} ${captures === 1 ? "backup" : "backups"} across ${lineages.toLocaleString()} ${lineages === 1 ? "chat" : "chats"}. Expired backups will be removed on the next cleanup.`,
+                confirmImportReplacement,
+                importComplete,
+                importChanged: "Chat history changed during import. No backups were replaced.",
+                // Older locales still supply these keys with the previous pin policy.
+                importReplaceConfirm: confirmImportReplacement,
+                imported: importComplete,
             },
             dialog: {
                 close: "Close",
@@ -4544,6 +4561,8 @@ export const languageEnglish = {
                     characterGone:
                         "Character no longer exists, so no chat was created. Save the backup as a file instead.",
                     groupArchived: "Could not create a chat in this archived group. Save the backup as a file.",
+                    epochMismatch:
+                        "The server’s data changed while preparing the restore. Try restoring the backup again.",
                     missing: "This backup no longer exists.",
                     corrupt: "This backup is damaged and cannot be read. Delete it to remove it from the list.",
                     pinLimit: (max: number) => `At most ${max} backups can be pinned. Unpin another one first.`,

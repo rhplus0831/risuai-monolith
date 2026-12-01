@@ -2285,7 +2285,8 @@ export function createResourceStore(options: {
              * that escapes rolls the whole write back. `pruneRunPrompts`, passed by a commit that settles
              * a run, strips the prompts of the chat's runs that no retry can use in the same transaction.
              * A whole-memory clear uses `allowSceneRemoval` to remove the scene and `dropChapters` to
-             * delete the chat's chapters in the same transaction.
+             * delete the chat's chapters in the same transaction. Inheritance copies eligible chapters
+             * from `copyChaptersFromChatId` after writing the memory records.
              */
             write(
                 characterId: string,
@@ -2295,6 +2296,7 @@ export function createResourceStore(options: {
                     baseRevision: string;
                     pruneRunPrompts?: boolean;
                     dropChapters?: boolean;
+                    copyChaptersFromChatId?: string;
                     allowSceneRemoval?: boolean;
                 },
                 changes: MemoryChanges,
@@ -2307,7 +2309,11 @@ export function createResourceStore(options: {
                         dropChapters: options.dropChapters,
                         allowSceneRemoval: options.allowSceneRemoval,
                     });
-                    if (wrote) {
+                    const copied =
+                        options.copyChaptersFromChatId === undefined
+                            ? 0
+                            : memoryTables.chapters.copy(characterId, options.copyChaptersFromChatId, chatId);
+                    if (wrote || copied > 0) {
                         countWrite();
                     }
                     return revision;

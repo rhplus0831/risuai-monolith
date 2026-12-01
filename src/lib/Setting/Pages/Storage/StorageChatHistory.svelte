@@ -44,9 +44,8 @@
      * "Export history"; and "Import history". Each delete asks once and sends one request, and a cancel sends
      * nothing. "Export history" downloads the history file, its progress and end in the shared alerts.
      * "Import history" holds the panel through the file picker, its upload, a confirmation, and the read
-     * after: it sends the picked file once without replacing, and only when the server answers that the
-     * history holds captures does it ask, naming their count and that copies older than the retention go at
-     * the next cleanup, and send the same file again to replace them; a cancel sends nothing more. Refresh,
+     * after: it first sends the picked file without replacement. A replacement challenge names the
+     * current count and explains retention. After confirmation it retries once with that generation. Refresh,
      * the filter, and "Load more" stay usable during an action. A row opens its lineage's capture dialog
      * through `chatHistoryDialog`, the one dialog `App.svelte` mounts, while no action runs.
      */
@@ -252,15 +251,15 @@
         });
     }
 
-    /** Sends `file` once; a history holding captures is replaced only after one question naming their count. */
+    /** Retries the import with the challenged generation after one confirmation. */
     function importFile() {
         void act(async () => {
             const file = await pickChatHistoryFile();
             if (!file || !active) return false;
-            const send = async (replace: boolean) => {
+            const send = async (...options: [replace: boolean, generation?: string]) => {
                 importing = true;
                 try {
-                    return await importChatHistoryFile(file, replace);
+                    return await importChatHistoryFile(file, ...options);
                 } finally {
                     if (active) importing = false;
                 }
@@ -268,14 +267,14 @@
             let result = await send(false);
             if (!active) return false;
             if (result.outcome === "replaceRequired") {
-                if (!(await alertConfirm(strings.importReplaceConfirm(result.captures))) || !active) return true;
-                result = await send(true);
+                if (!(await alertConfirm(strings.confirmImportReplacement(result.captures))) || !active) return true;
+                result = await send(true, result.generation);
                 if (!active) return false;
             }
             if (result.outcome === "ok") {
-                notice = strings.imported(result.value.captures, result.value.lineages);
+                notice = strings.importComplete(result.value.captures, result.value.lineages);
             } else if (result.outcome === "replaceRequired") {
-                report({ outcome: "refused", reason: "replaceRequired" });
+                alertError(strings.importChanged);
             } else {
                 report(result);
             }

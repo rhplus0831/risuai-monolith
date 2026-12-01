@@ -255,19 +255,54 @@ describe("chat history", () => {
         expect(client.chatHistoryFailureText(busy)).toBe(language.storagePage.chatHistory.dialog.errors.busy);
     });
 
-    it("uploads the original file without replacement and returns the existing capture count", async () => {
+    it("returns the replacement challenge and sends its generation with the original file on retry", async () => {
         const file = new File(["history"], "history.sqlite");
+        const generation = "history-generation_1";
+        const imported = { captures: 2, lineages: 1, pages: 3, countedBytes: 42 };
         mocks.fetch
             .mockReset()
-            .mockImplementation(async (path) =>
-                path === CHAT_HISTORY_IMPORT_PATH
-                    ? Response.json({ error: "replaceRequired", captures: 3 }, { status: 409 })
-                    : Response.json({ error: "invalidQuery" }, { status: 400 }),
-            );
+            .mockResolvedValueOnce(
+                Response.json({ error: "replaceRequired", captures: 3, generation }, { status: 409 }),
+            )
+            .mockResolvedValueOnce(Response.json(imported));
 
-        expect(await client.importChatHistoryFile(file, false)).toEqual({ outcome: "replaceRequired", captures: 3 });
-        expect(mocks.fetch).toHaveBeenCalledOnce();
-        expect(mocks.fetch.mock.calls[0][1]?.body).toBe(file);
+        expect(await client.importChatHistoryFile(file, false)).toEqual({
+            outcome: "replaceRequired",
+            captures: 3,
+            generation,
+        });
+        expect(await client.importChatHistoryFile(file, true, generation)).toEqual({ outcome: "ok", value: imported });
+        expect(mocks.fetch.mock.calls.map(([path]) => path)).toEqual([
+            CHAT_HISTORY_IMPORT_PATH,
+            `${CHAT_HISTORY_IMPORT_PATH}?replace=1&generation=${generation}`,
+        ]);
+        for (const [, init] of mocks.fetch.mock.calls) expect(init?.body).toBe(file);
+    });
+
+    it("rejects replacement without a valid generation before uploading and rejects a challenge missing its generation", async () => {
+        const file = new File(["history"], "history.sqlite");
+        mocks.fetch.mockClear();
+        for (const generation of [undefined, "", "bad token"]) {
+            expect(await client.importChatHistoryFile(file, true, generation)).toMatchObject({
+                outcome: "failed",
+                reason: "request",
+            });
+        }
+        expect(mocks.fetch).not.toHaveBeenCalled();
+
+        mocks.fetch.mockResolvedValueOnce(Response.json({ error: "replaceRequired", captures: 3 }, { status: 409 }));
+        expect(await client.importChatHistoryFile(file)).toMatchObject({ outcome: "failed", reason: "answer" });
+    });
+
+    it("maps an epoch mismatch on restore to its localized refusal", async () => {
+        mocks.fetch.mockResolvedValueOnce(Response.json({ error: "epochMismatch" }, { status: 409 }));
+        const result = await client.newChatFromCapture(target, capture);
+        expect(result).toEqual({ outcome: "refused", reason: "epochMismatch" });
+        if (result.outcome !== "refused") throw new Error("Expected an epoch refusal");
+        const { language } = await import("src/lang");
+        expect(client.chatHistoryFailureText(result)).toBe(
+            language.storagePage.chatHistory.dialog.errors.epochMismatch,
+        );
     });
 
     it("sends notConnected=1 only when requested on lineage pages", async () => {

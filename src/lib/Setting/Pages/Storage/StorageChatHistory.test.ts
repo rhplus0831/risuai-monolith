@@ -397,27 +397,32 @@ describe("Storage chat history", () => {
         expect(mocks.importFile).toHaveBeenCalledTimes(1);
         expect(button(labels.importFile).disabled).toBe(false);
         expect(button(labels.exportFile).disabled).toBe(false);
-        if (outcome === "ok") expect(target.textContent).toContain(labels.imported(7, 2));
+        if (outcome === "ok") expect(target.textContent).toContain(labels.importComplete(7, 2));
         else expect(mocks.error).toHaveBeenCalledTimes(1);
     });
 
     it.each([false, true])(
-        "asks once on replaceRequired and retries the same file only if confirmed (%s)",
+        "asks once and retries with the challenged generation when confirmed=%s",
         async (confirmed) => {
             const file = new File(["history"], "chat-history.sqlite");
+            const generation = "first-generation";
             const confirmation = deferred<boolean>();
             mocks.pickFile.mockResolvedValueOnce(file);
-            mocks.importFile.mockResolvedValueOnce({ outcome: "replaceRequired", captures: 31 });
-            // Even another conflict after confirmation must not start a second question/retry loop.
-            mocks.importFile.mockResolvedValueOnce({ outcome: "replaceRequired", captures: 32 });
+            mocks.importFile.mockResolvedValueOnce({ outcome: "replaceRequired", captures: 31, generation });
+            mocks.importFile.mockResolvedValueOnce({
+                outcome: "replaceRequired",
+                captures: 32,
+                generation: "next-generation",
+            });
             mocks.confirm.mockReturnValueOnce(confirmation.promise);
             await open();
             button(labels.importFile).click();
             await settle();
             expect(mocks.importFile).toHaveBeenCalledExactlyOnceWith(file, false);
-            expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith(labels.importReplaceConfirm(31));
-            expect(mocks.confirm.mock.calls[0][0]).toContain("31");
-            expect(mocks.confirm.mock.calls[0][0]).toMatch(/older than the retention.*next cleanup/i);
+            expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith(labels.confirmImportReplacement(31));
+            expect(mocks.confirm.mock.calls[0][0]).toMatch(
+                /Imported pins are kept.*Cleanup may remove unpinned backups/i,
+            );
             expect(button(labels.importFile).disabled).toBe(true);
             expect(button(labels.exportFile).disabled).toBe(true);
             confirmation.resolve(confirmed);
@@ -428,11 +433,13 @@ describe("Storage chat history", () => {
                 confirmed
                     ? [
                           [file, false],
-                          [file, true],
+                          [file, true, generation],
                       ]
                     : [[file, false]],
             );
             for (const [sent] of mocks.importFile.mock.calls) expect(sent).toBe(file);
+            if (confirmed) expect(mocks.error).toHaveBeenCalledExactlyOnceWith(labels.importChanged);
+            else expect(mocks.error).not.toHaveBeenCalled();
             expect(button(labels.importFile).disabled).toBe(false);
         },
     );

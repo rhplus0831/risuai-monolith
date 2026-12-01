@@ -104,6 +104,11 @@ export const MAX_CHAT_HISTORY_LIST_LIMIT = 200;
 /** At most this many captures are pinned at once; pinning another is refused. */
 export const MAX_PINNED_CHAT_HISTORY_CAPTURES = 200;
 
+/** Replacement generations are opaque URL-safe tokens. */
+export function isChatHistoryGeneration(value: unknown): value is string {
+    return typeof value === "string" && value.length > 0 && value.length <= 128 && !/[^A-Za-z0-9_-]/.test(value);
+}
+
 /** The chat history routes' prefix (`server/src/routes/chatHistory.ts`). */
 export const CHAT_HISTORY_PATH = "/api/chat-history";
 export const CHAT_HISTORY_STATUS_PATH = `${CHAT_HISTORY_PATH}/status`;
@@ -185,15 +190,16 @@ export type ChatHistoryImportAnswer = { lineages: number; captures: number; page
  * The stable codes of a refused chat history request, in `ChatHistoryErrorAnswer.error`:
  * - `invalidJson` 400: the body is not a JSON object or array.
  * - `invalidRequest` 400: an unknown key, a value of the wrong kind, or an invalid id in the body.
- * - `invalidQuery` 400: an unknown or repeated query parameter, or an invalid id or flag in it.
+ * - `invalidQuery` 400: an unknown or repeated query parameter, or an invalid id, flag, or generation in it.
  * - `invalidCursor`, `invalidLimit` 400: not a positive integer.
  * - `missing` 404: no such capture, or no lineage of that chat.
  * - `characterGone` 404, `groupArchived` 409: restore cannot create a chat in its captured owner.
+ * - `epochMismatch` 409: the resource store epoch changed while preparing the restore.
  * - `corrupt` 422: a page the capture names is missing or does not match its hash.
  * - `pinLimit` 409: `MAX_PINNED_CHAT_HISTORY_CAPTURES` captures are pinned already.
  * - `running` 409, `maintenance` 409: a pass is running, or a whole-store maintenance is active.
- * - `replaceRequired` 409: the history holds captures (their count as `captures`) and the import did not
- *   ask to replace them; nothing changed.
+ * - `replaceRequired` 409: the import requires confirmation for the current history snapshot,
+ *   identified by its `captures` count and `generation` token.
  * - `importRunning` 409: another history file import is running.
  * - `invalidFile` 400: the uploaded file is not a history file the import takes, with what failed as `reason`.
  * - `tooLarge` 413: the uploaded file is over the server's import cap (`RISU_MAX_IMPORT_BYTES`).
@@ -212,6 +218,7 @@ export type ChatHistoryErrorCode =
     | "missing"
     | "characterGone"
     | "groupArchived"
+    | "epochMismatch"
     | "corrupt"
     | "pinLimit"
     | "running"
@@ -227,7 +234,12 @@ export type ChatHistoryErrorCode =
     | "settingsReadFailed";
 
 /**
- * A refused chat history request; `captures` comes with `replaceRequired` only. A body over the routes'
+ * A refused chat history request; `captures` and `generation` come with `replaceRequired`. A body over the routes'
  * cap answers 413 with the shared body limiter's `{ error: "Request body too large" }` instead.
  */
-export type ChatHistoryErrorAnswer = { error: ChatHistoryErrorCode; reason?: string; captures?: number };
+export type ChatHistoryErrorAnswer = {
+    error: ChatHistoryErrorCode;
+    reason?: string;
+    captures?: number;
+    generation?: string;
+};

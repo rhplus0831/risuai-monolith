@@ -13,6 +13,7 @@ import {
     CHAT_HISTORY_RESTORE_PATH,
     CHAT_HISTORY_RUN_PATH,
     CHAT_HISTORY_STATUS_PATH,
+    isChatHistoryGeneration,
     MAX_CHAT_HISTORY_CAPTURE_ID_LENGTH,
     MAX_CHAT_HISTORY_DELETE_IDS,
     MAX_CHAT_HISTORY_LIST_LIMIT,
@@ -42,7 +43,7 @@ import {
     openCapture,
     restoreCapture,
 } from "../data/chatHistoryCapture.ts";
-import type { ResourceStore } from "../data/resourceStore.ts";
+import { ResourceEpochError, type ResourceStore } from "../data/resourceStore.ts";
 import type { ResourceKindRegistry } from "../data/kinds.ts";
 import type { MaintenanceGate } from "../data/snapshots.ts";
 import { MaintenanceError } from "../data/snapshots.ts";
@@ -144,11 +145,11 @@ function parseDeleteScope(body: Record<string, unknown>): ChatHistoryDeleteScope
  *   `Content-Length`. It is a compact copy (`VACUUM INTO` in the history file worker) staged under
  *   `save/.tmp` after a free-space check for the live file and its WAL (507 `insufficientStorage`).
  *   A second export answers 409 `running` until the first one's staged copy is cleaned up.
- * - `POST /import[?replace=1]` with a history file as the raw body, which the app's 100 MiB limit skips:
+ * - `POST /import[?replace=1&generation=…]` with a history file as the raw body, which the app's 100 MiB limit skips:
  *   `ChatHistoryImportAnswer`. 413 `tooLarge` past `maxImportBytes`, declared or counted; 409
- *   `importRunning` while another import runs; while the history holds captures, 409 `replaceRequired`
- *   with their `captures` count unless `replace=1`, answered before the body is read and again from
- *   inside the install's transaction. The body is spooled under `save/.tmp`, walked in the worker
+ *   `importRunning` while another import runs; 409 `replaceRequired` with `captures` and `generation`
+ *   when confirmation for the current history is required, checked at admission and again inside the
+ *   install's transaction. The body is spooled under `save/.tmp`, walked in the worker
  *   (400 `invalidFile` with what failed), and installed by `history.install`. Disk shortages answer
  *   507 `insufficientStorage` when checked before the spool, during an unknown-length upload, or
  *   before installation. A refused file changes nothing.
@@ -161,7 +162,7 @@ function parseDeleteScope(body: Record<string, unknown>): ChatHistoryDeleteScope
  * the install on either (503 `closed` for a shutdown) and removes its staging folder once the worker
  * ended.
  *
- * Query parameters: an empty value is absent; an unknown or repeated one, an invalid `characterId` or
+ * List query parameters: an empty value is absent; an unknown or repeated one, an invalid `characterId` or
  * `chatId` (`isValidResourceId`), or a `notConnected` other than `1` is 400 `invalidQuery`. A cursor or
  * page size that is not a positive integer is 400 `invalidCursor` or `invalidLimit`; a page size over
  * `MAX_CHAT_HISTORY_LIST_LIMIT` is clamped to it, and an absent one is `CHAT_HISTORY_LIST_LIMIT`.
@@ -245,8 +246,8 @@ export function registerChatHistoryRoutes(
         c.header("Retry-After", "5");
         return refuse(c, 503, "closed");
     };
-    const replaceRequired = (c: Context<AppEnv>, captures: number) =>
-        c.json({ error: "replaceRequired", captures } satisfies ChatHistoryErrorAnswer, 409);
+    const replaceRequired = (c: Context<AppEnv>, { captures, generation }: { captures: number; generation: string }) =>
+        c.json({ error: "replaceRequired", captures, generation } satisfies ChatHistoryErrorAnswer, 409);
     /** The answer of an export or import step that threw, `signal` being the one it ran under. */
     const transferRefusal = (c: Context<AppEnv>, error: unknown, signal: AbortSignal) => {
         if (shutdown.aborted || error instanceof MaintenanceError) {
@@ -265,10 +266,11 @@ export function registerChatHistoryRoutes(
         return refuse(c, 500, "failed", error instanceof Error ? error.message : String(error));
     };
 
-    /** The query's parameters named in `allowed`, an empty value as absent, or the 400 for any other. */
+    /** The query's parameters named in `allowed`, or the 400 for an unknown or repeated key. */
     const readQuery = (
         c: Context<AppEnv>,
         allowed: readonly string[],
+        { keepEmpty = false } = {},
     ): Refused | { refused: null; values: Map<string, string> } => {
         const values = new Map<string, string>();
         const seen = new Set<string>();
@@ -277,7 +279,7 @@ export function registerChatHistoryRoutes(
                 return { refused: refuse(c, 400, "invalidQuery") };
             }
             seen.add(name);
-            if (value !== "") {
+            if (keepEmpty || value !== "") {
                 values.set(name, value);
             }
         }
@@ -414,7 +416,12 @@ export function registerChatHistoryRoutes(
             authenticated,
             limitBody,
             async (c) => {
+                if (action === "restore" && shutdown.aborted) return closed(c);
+                const admissionEpoch = action === "restore" ? store.epoch() : undefined;
                 const read = await readBody(c);
+                if (admissionEpoch !== undefined && store.epoch() !== admissionEpoch) {
+                    return refuse(c, 409, "epochMismatch");
+                }
                 if (read.refused) return read.refused;
                 const { body } = read;
                 const optional = action === "download" ? "includeMemos" : "createdAtLabel";
@@ -449,12 +456,14 @@ export function registerChatHistoryRoutes(
                             if (action === "restore") captureCharacter(store, capture.characterId, maintenance);
                             const hasMemory = await capture.preflight(signal);
                             signal.throwIfAborted();
-                            if (action === "restore") {
+                            if (admissionEpoch !== undefined) {
+                                if (store.epoch() !== admissionEpoch) throw new CaptureRefusal("epochMismatch");
                                 const answer = await restoreCapture(
                                     capture,
                                     hasMemory,
                                     body.createdAtLabel as string | undefined,
                                     store,
+                                    admissionEpoch,
                                     kinds,
                                     maintenance,
                                     signal,
@@ -485,6 +494,7 @@ export function registerChatHistoryRoutes(
                     return await prepare;
                 } catch (error) {
                     finish();
+                    if (error instanceof ResourceEpochError) return refuse(c, 409, "epochMismatch");
                     if (error instanceof CaptureRefusal) {
                         const code = error.code;
                         return refuse(
@@ -639,15 +649,19 @@ export function registerChatHistoryRoutes(
     });
 
     app.post(CHAT_HISTORY_IMPORT_PATH, limiter, authenticated, async (c) => {
-        const query = readQuery(c, ["replace"]);
+        const query = readQuery(c, ["replace", "generation"], { keepEmpty: true });
         if (query.refused) {
             return query.refused;
         }
         const flag = query.values.get("replace");
-        if (flag !== undefined && flag !== "1") {
+        const generation = query.values.get("generation");
+        const replace = flag === "1";
+        if (
+            (flag !== undefined && !replace) ||
+            (generation !== undefined && (!replace || !isChatHistoryGeneration(generation)))
+        ) {
             return refuse(c, 400, "invalidQuery");
         }
-        const replace = flag === "1";
         // Again after the auth: the admission middleware let the request in before shutdown began.
         if (shutdown.aborted) {
             return closed(c);
@@ -658,16 +672,12 @@ export function registerChatHistoryRoutes(
         if (importing) {
             return refuse(c, 409, "importRunning");
         }
-        // Before the body is read; the install reads the count again inside its transaction.
-        const status = history.status();
-        if (status.outcome === "unavailable") {
-            return unavailable(c);
+        const admission = history.replacementState();
+        if (admission.outcome !== "ok") {
+            return storeRefusal(c, admission);
         }
-        if (status.outcome === "failed") {
-            return refuse(c, 500, "failed", status.error);
-        }
-        if (status.captures > 0 && !replace) {
-            return replaceRequired(c, status.captures);
+        if (replace ? generation !== admission.generation : admission.captures > 0) {
+            return replaceRequired(c, admission);
         }
         const body = c.req.raw.body;
         if (!body) {
@@ -676,7 +686,8 @@ export function registerChatHistoryRoutes(
         const signal = AbortSignal.any([c.req.raw.signal, shutdown]);
         importing = true;
         try {
-            return await track(() => runImport(c, body, replace, signal));
+            const expectedGeneration = generation ?? admission.generation;
+            return await track(() => runImport(c, body, { replace, expectedGeneration }, signal));
         } catch (error) {
             return transferRefusal(c, error, signal);
         } finally {
@@ -688,7 +699,7 @@ export function registerChatHistoryRoutes(
     async function runImport(
         c: Context<AppEnv>,
         body: ReadableStream<Uint8Array>,
-        replace: boolean,
+        installOptions: Parameters<ChatHistoryStore["install"]>[2],
         signal: AbortSignal,
     ): Promise<Response> {
         let staging: string | null = null;
@@ -712,7 +723,7 @@ export function registerChatHistoryRoutes(
             try {
                 // No worker can touch the history during install, and no await follows this check.
                 signal.throwIfAborted();
-                result = history.install(file, report, { replace });
+                result = history.install(file, report, installOptions);
             } finally {
                 resume();
             }
@@ -725,7 +736,7 @@ export function registerChatHistoryRoutes(
                         countedBytes: result.countedBytes,
                     } satisfies ChatHistoryImportAnswer);
                 case "replaceRequired":
-                    return replaceRequired(c, result.captures);
+                    return replaceRequired(c, result);
                 default:
                     return storeRefusal(c, result);
             }

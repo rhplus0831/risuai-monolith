@@ -13,6 +13,7 @@ import {
     CHAT_HISTORY_REASONS,
     CHAT_HISTORY_RUN_PATH,
     CHAT_HISTORY_STATUS_PATH,
+    isChatHistoryGeneration,
     MAX_PINNED_CHAT_HISTORY_CAPTURES,
     type ChatHistoryCapturePage,
     type ChatHistoryCaptureSummary,
@@ -46,11 +47,10 @@ import { selectSingleFileHandle } from "../util";
  * when the answer comes or the connection fails. Nor do the history file's two transfers, whose bodies are
  * as long as the file: `exportChatHistoryFile` streams the download into a `chat-history-<date>.sqlite`
  * file (`streamToFile`), and `importChatHistoryFile` uploads a picked `File` unread as the raw body, with
- * `replace` only when the person agreed to replace the captures a `replaceRequired` answer counted. The
- * routes carry no resource epoch; restore checks maintenance on the server. Every answer is checked
- * before use: a refusal keeps the server's
- * `ChatHistoryErrorCode` (`refused`), told apart from no answer at all and from an answer that is neither
- * the route's nor a coded refusal (`failed`).
+ * the generation from `replaceRequired` when the person confirms replacement. The routes carry no
+ * resource epoch header. Restore checks maintenance and the admission epoch on the server. Every answer
+ * is checked before use: a refusal keeps the server's `ChatHistoryErrorCode` (`refused`), told apart
+ * from no answer at all and from an answer that is neither the route's nor a coded refusal (`failed`).
  *
  * Capture downloads stream directly to disk. Restore creates the chat on the server and publishes it
  * through the resource feed. Both wait without a deadline and carry only the capture id and options.
@@ -97,12 +97,12 @@ export type ChatHistoryNewChatResult =
 export type ChatHistorySaveResult = { outcome: "ok" } | ChatHistoryFailure;
 
 /**
- * How a history file import ended: the history is the file's now; the history holds `captures` captures
- * and the import did not ask to replace them (nothing changed); or another refusal or failure.
+ * How a history file import ended: success, a challenge for the current capture count and generation,
+ * or another refusal or failure.
  */
 export type ChatHistoryImportResult =
     | { outcome: "ok"; value: ChatHistoryImportAnswer }
-    | { outcome: "replaceRequired"; captures: number }
+    | { outcome: "replaceRequired"; captures: number; generation: string }
     | ChatHistoryFailure;
 
 const DEADLINE_MS = 30_000;
@@ -117,6 +117,7 @@ const ERROR_CODES: Record<ChatHistoryErrorCode, true> = {
     missing: true,
     characterGone: true,
     groupArchived: true,
+    epochMismatch: true,
     corrupt: true,
     pinLimit: true,
     running: true,
@@ -458,14 +459,25 @@ export async function pickChatHistoryFile(): Promise<File | null> {
 
 /**
  * Replaces the server's history with `file`, sent unread as the raw body with no deadline (see the module
- * header). Without `replace`, a history holding captures answers `replaceRequired` with their count and
- * nothing changes; the caller asks the person, then sends the same `file` again with `replace`.
+ * header). On `replaceRequired`, the caller can ask the person to confirm the capture count, then send
+ * the same `file` with `replace` and the generation from that answer.
  */
-export async function importChatHistoryFile(file: File, replace: boolean): Promise<ChatHistoryImportResult> {
+export async function importChatHistoryFile(
+    file: File,
+    replace = false,
+    generation?: string,
+): Promise<ChatHistoryImportResult> {
+    let url = CHAT_HISTORY_IMPORT_PATH;
+    if (replace) {
+        if (!isChatHistoryGeneration(generation)) {
+            return { outcome: "failed", reason: "request", error: "A replacement generation is required" };
+        }
+        url += `?replace=1&generation=${encodeURIComponent(generation)}`;
+    }
     let answer: Answer;
     try {
         await ensureAuth();
-        const response = await authFetch(replace ? `${CHAT_HISTORY_IMPORT_PATH}?replace=1` : CHAT_HISTORY_IMPORT_PATH, {
+        const response = await authFetch(url, {
             method: "POST",
             cache: "no-store",
             headers: { "content-type": "application/octet-stream" },
@@ -486,8 +498,15 @@ export async function importChatHistoryFile(file: File, replace: boolean): Promi
         if (status === 200 && isImportAnswer(body)) {
             return { outcome: "ok", value: body };
         }
-        if (status === 409 && isPlainObject(body) && body.error === "replaceRequired" && isCount(body.captures)) {
-            return { outcome: "replaceRequired", captures: body.captures };
+        if (isPlainObject(body) && body.error === "replaceRequired") {
+            if (status === 409 && isCount(body.captures) && isChatHistoryGeneration(body.generation)) {
+                return { outcome: "replaceRequired", captures: body.captures, generation: body.generation };
+            }
+            return {
+                outcome: "failed",
+                reason: "answer",
+                error: `Invalid chat history replacement challenge (${status})`,
+            };
         }
     }
     return unanswered(answer);
@@ -590,6 +609,7 @@ export function chatHistoryFailureText(failure: ChatHistoryFailure): string {
     switch (failure.reason) {
         case "characterGone":
         case "groupArchived":
+        case "epochMismatch":
         case "missing":
         case "corrupt":
         case "closed":

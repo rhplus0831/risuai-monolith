@@ -1,7 +1,11 @@
 import { statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
-import { CHAT_HISTORY_REASONS, MAX_CHAT_HISTORY_CAPTURE_ID_LENGTH } from "../../../../shared/chatHistory.ts";
+import {
+    CHAT_HISTORY_REASONS,
+    MAX_CHAT_HISTORY_CAPTURE_ID_LENGTH,
+    MAX_PINNED_CHAT_HISTORY_CAPTURES,
+} from "../../../../shared/chatHistory.ts";
 import { isValidResourceId } from "../../../../shared/resources.ts";
 import { isPlainObject } from "../../../../shared/valueKinds.ts";
 import {
@@ -30,8 +34,8 @@ import { ResourceValidationError, serialize } from "../resourceStore.ts";
  *   and `orphanedAt` null or a safe integer. The examined key is not checked: the import clears it.
  * - Captures: a positive safe-integer seq, a unique id of 1 to `MAX_CHAT_HISTORY_CAPTURE_ID_LENGTH`
  *   characters, a lineage that exists, a safe-integer `createdAt`, a known reason, `pinned` and
- *   `memoryRows` 0 or 1, a preview of the checkpoint preview's shape with as many messages as the
- *   capture's last two, and pages, fields, and memory naming pages that exist. The message pages parse
+ *   `memoryRows` 0 or 1, a file-wide pin count within the cap, a preview of the capture's last two
+ *   messages in the checkpoint preview's shape, and pages, fields, and memory naming pages that exist. The message pages parse
  *   and each message passes the stored message check, with message ids unique across the capture's
  *   pages, `messageCount` their number and `userTurns` the user messages'. Field pages parse as JSON,
  *   under any field name (`__proto__` included). The memory manifest lists exactly the captured kinds'
@@ -362,6 +366,7 @@ function walk(source: DatabaseSync): Omit<ChatHistoryFileReport, "size" | "mtime
     const manifests = new Map<string, Record<(typeof CAPTURED_MEMORY_KINDS)[number], string[]>>();
     const memoryChunks = new Map<string, MemoryChunk>();
     let captures = 0;
+    let pinnedCaptures = 0;
     let previousSeq = 0;
     for (const [row, number] of rowsOf(source, "SELECT * FROM historyCaptures ORDER BY seq", "historyCaptures")) {
         const where = `historyCaptures row ${number}`;
@@ -389,6 +394,14 @@ function walk(source: DatabaseSync): Omit<ChatHistoryFileReport, "size" | "mtime
         }
         if ((row.pinned !== 0 && row.pinned !== 1) || (row.memoryRows !== 0 && row.memoryRows !== 1)) {
             throw new ChatHistoryFileRefusal(`${where}: pinned and memoryRows must be 0 or 1`);
+        }
+        if (row.pinned === 1) {
+            pinnedCaptures += 1;
+            if (pinnedCaptures > MAX_PINNED_CHAT_HISTORY_CAPTURES) {
+                throw new ChatHistoryFileRefusal(
+                    `The history file exceeds the ${MAX_PINNED_CHAT_HISTORY_CAPTURES}-pin limit`,
+                );
+            }
         }
         if (!isCount(row.messageCount) || !isCount(row.userTurns)) {
             throw new ChatHistoryFileRefusal(`${where}: invalid messageCount or userTurns`);

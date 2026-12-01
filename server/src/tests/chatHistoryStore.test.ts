@@ -7,6 +7,8 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatOp } from "../../../shared/chats.ts";
 import type { Chat, Message } from "../../../shared/database.ts";
+import { copyChatHistoryFile } from "../data/chatHistoryFile/copy.ts";
+import { validateChatHistoryFile } from "../data/chatHistoryFile/validate.ts";
 import { createChatHistoryStore, type ChatHistoryStore } from "../data/chatHistoryStore.ts";
 import * as contentPages from "../data/contentPages.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
@@ -186,6 +188,42 @@ function expectColdCapture(
 }
 
 describe("chat history store", () => {
+    it("keeps the generation on a failed install and creates a fresh local generation on retry", () => {
+        const source = fixture();
+        seed(source.store, chat({ note: "Imported chat" }));
+        const imported = capture(source.history).capture;
+        const file = path.join(path.dirname(source.file), "export.sqlite");
+        copyChatHistoryFile(source.file, file);
+        const report = validateChatHistoryFile(file);
+        const exported = withDatabase(file, true, (db) =>
+            db.prepare("SELECT value FROM historyMeta WHERE key = 'generation'").get(),
+        );
+        expect(exported).toEqual({ value: expect.any(String) });
+
+        const { store, history } = fixture();
+        seed(store);
+        const original = capture(history).capture;
+        const before = history.replacementState();
+        if (before.outcome !== "ok") throw new Error("Expected a replacement generation");
+        const options = { replace: true, expectedGeneration: before.generation };
+
+        expect(history.install(file, { ...report, countedBytes: report.countedBytes + 1 }, options)).toMatchObject({
+            outcome: "failed",
+        });
+        expect(history.replacementState()).toEqual(before);
+        expect(history.read(original.id)).toMatchObject({ outcome: "ok", capture: original });
+        expect(history.read(imported.id)).toEqual({ outcome: "missing" });
+
+        expect(history.install(file, report, options)).toMatchObject({ outcome: "installed", captures: 1 });
+        const after = history.replacementState();
+        expect(after).toEqual({ outcome: "ok", captures: 1, generation: expect.any(String) });
+        if (after.outcome !== "ok") throw new Error("Expected a replacement generation");
+        expect(after.generation).not.toBe(before.generation);
+        expect(after.generation).not.toBe(exported?.value);
+        expect(history.read(original.id)).toEqual({ outcome: "missing" });
+        expect(history.read(imported.id)).toMatchObject({ outcome: "ok", capture: imported });
+    });
+
     it("reads a dated capture as a v2 chat file with all three structured memory lists", () => {
         const { store, history } = fixture();
         const data = chat({

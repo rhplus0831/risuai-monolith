@@ -185,16 +185,19 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
             return true;
         };
 
-        async function work(): Promise<void> {
-            let ui: Record<string, unknown>;
+        function readPassUi(): Record<string, unknown> | undefined {
             try {
-                ui = readUi();
+                return readUi();
             } catch (readError) {
-                // The defaults could delete captures a longer retention keeps, so nothing runs.
-                logOnce("settings", `Reading the settings failed: ${errorText(readError)}`);
-                error = `Reading the settings failed: ${errorText(readError)}`;
-                return;
+                const message = `Reading the settings failed: ${errorText(readError)}`;
+                logOnce("settings", message);
+                error ??= message;
             }
+        }
+
+        async function work(): Promise<void> {
+            const ui = readPassUi();
+            if (!ui) return;
 
             if (ui.chatHistoryEnabled !== false) {
                 const keys = history.chatKeys();
@@ -270,13 +273,15 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
             if (interrupted()) {
                 return;
             }
+            const retention = readPassUi();
+            if (!retention) return;
             const orphans = history.markOrphans();
             if (orphans.outcome !== "ok" && fail("Marking orphans", orphans)) {
                 return;
             }
             const cleanup = history.cleanup({
-                days: normalizeChatHistoryDays(ui.chatHistoryDays),
-                maxMb: normalizeChatHistoryMaxMb(ui.chatHistoryMaxMb),
+                days: normalizeChatHistoryDays(retention.chatHistoryDays),
+                maxMb: normalizeChatHistoryMaxMb(retention.chatHistoryMaxMb),
             });
             if (cleanup.outcome !== "ok" && fail("Cleanup", cleanup)) {
                 return;

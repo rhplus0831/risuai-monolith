@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createChatHistoryStore } from "../data/chatHistoryStore.ts";
 import { createTestServer, TEST_INDEX_HTML } from "./testSupport.ts";
 
 const servers: ReturnType<typeof createTestServer>[] = [];
@@ -36,7 +37,7 @@ describe("RISU_SQLITE_SYNCHRONOUS", () => {
         { label: "empty", value: "", expected: 2 },
         { label: "full", value: "full", expected: 2 },
     ])(
-        "selects resource durability for $label while history, vectors and generation receipts stay NORMAL",
+        "selects resource durability for $label while chat history stays FULL and request history, vectors and generation jobs stay NORMAL",
         ({ value, expected }) => {
             vi.stubEnv("RISU_SQLITE_SYNCHRONOUS", value);
             const connections = new Map<string, DatabaseSync>();
@@ -60,6 +61,25 @@ describe("RISU_SQLITE_SYNCHRONOUS", () => {
             ] as const) {
                 const file = path.join(server.savePath, "data", `${name}.sqlite`);
                 expect(connections.get(file)?.prepare("PRAGMA synchronous").get(), file).toEqual({ synchronous });
+            }
+
+            const file = path.join(server.savePath, "data", "chat-history.sqlite");
+            const main = connections.get(file);
+            const examine = createChatHistoryStore({
+                file,
+                databaseFile: path.join(server.savePath, "data", "resources.sqlite"),
+                mode: "examine",
+            });
+            onTestFinished(() => examine.close());
+            const examiner = connections.get(file);
+            expect(examiner).not.toBe(main);
+            for (const [mode, connection] of [
+                ["main", main],
+                ["examine", examiner],
+            ] as const) {
+                expect(connection?.prepare("PRAGMA synchronous").get(), mode).toEqual({ synchronous: 2 });
+                expect(connection?.prepare("PRAGMA journal_mode").get(), mode).toEqual({ journal_mode: "wal" });
+                expect(connection?.prepare("PRAGMA auto_vacuum").get(), mode).toEqual({ auto_vacuum: 2 });
             }
         },
     );

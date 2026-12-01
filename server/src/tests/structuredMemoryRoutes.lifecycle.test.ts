@@ -402,22 +402,41 @@ it("skips populated chats and copies only unclaimed chapters after an empty chec
     });
 });
 
-it("returns the committed inheritance answer when inserting a copied chapter fails", async () => {
+it("rolls back records and chapters when a chapter insert fails and commits both on retry", async () => {
     const s = await inheritanceServer(true);
     const [early] = s.events;
-    s.store.memory.chapters.add(characterId, "other", s.epoch, chapter(early));
+    const original = chapter(early);
+    s.store.memory.chapters.add(characterId, "other", s.epoch, original);
+    const before = memorySnapshot(s, chatId);
+    expect(before.records).toEqual({ pages: [], events: [], threads: [], runs: [] });
+    const inherit = () => s.json(`${base}/inherit`, { sourceChatId: "other" });
+    const listChapters = async () => answer(await s.request(`${base}/chapters`));
     const db = new DatabaseSync(path.join(s.savePath, "data", "resources.sqlite"));
     cleanups.push(() => db.close());
     db.exec(
         "CREATE TRIGGER refuse_copy BEFORE INSERT ON memory_chapters BEGIN SELECT RAISE(ABORT, 'copy refused'); END;",
     );
 
-    const response = await s.json(`${base}/inherit`, { sourceChatId: "other" });
-    expect(response.status).toBe(200);
-    const copied = s.store.memory.readRecord(characterId, chatId, "events", early.id)!;
-    expect(copied.data).toEqual({ ...early, createdRevision: 1 });
-    expect(await response.json()).toEqual({ revision: copied.revision, inherited: true });
-    expect(await answer(await s.request(`${base}/chapters`))).toEqual({ revision: copied.revision, chapters: [] });
+    expect((await inherit()).status).toBe(500);
+    expect(memorySnapshot(s, chatId)).toEqual(before);
+    expect(await listChapters()).toEqual({ revision: before.contents.revision, chapters: [] });
+
+    db.exec("DROP TRIGGER refuse_copy");
+    const result = await answer(await inherit());
+    const after = memorySnapshot(s, chatId);
+    expect(result).toEqual({ revision: after.contents.revision, inherited: true });
+    expect(result.revision).not.toBe(before.contents.revision);
+    expect(after.records).toEqual({
+        pages: [expect.objectContaining({ id: s.p.id })],
+        events: [{ ...early, createdRevision: 1 }],
+        threads: [{ id: "promise", title: "Return", who: ["gate"], state: "open", openedBy: "early" }],
+        runs: [],
+    });
+    const copied = await listChapters();
+    expect(copied).toEqual({ revision: result.revision, chapters: [{ ...original, id: expect.any(String) }] });
+    expect(await answer(await inherit())).toEqual({ revision: result.revision, inherited: false });
+    expect(memorySnapshot(s, chatId)).toEqual(after);
+    expect(await listChapters()).toEqual(copied);
 });
 
 it.each(memoryKinds)("writes nothing when the destination already holds only a %s row", async (kind) => {

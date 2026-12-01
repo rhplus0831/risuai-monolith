@@ -29,12 +29,16 @@ export function createChatTrashPurge(options: {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let active: Promise<number | void> | undefined;
 
-    async function purgeExpiredChats(): Promise<number | void> {
-        if (closed || gate.active) return;
+    function retentionCutoff(): number {
         const ui = uiKind
             ? (store.get(uiKind, SINGLETON_RESOURCE_ID)?.data as Record<string, unknown> | undefined)
             : undefined;
-        const cutoff = now() - normalizeChatTrashDays(ui?.chatTrashDays) * DAY_MS;
+        return now() - normalizeChatTrashDays(ui?.chatTrashDays) * DAY_MS;
+    }
+
+    async function purgeExpiredChats(): Promise<number | void> {
+        if (closed || gate.active) return;
+        const cutoff = retentionCutoff();
         const epoch = store.epoch();
         const candidates = store.expiredTrashedChats(cutoff);
         let deleted = 0;
@@ -42,6 +46,7 @@ export function createChatTrashPurge(options: {
             if (index > 0) await yieldImmediate();
             if (closed || gate.active) break;
             try {
+                const cutoff = retentionCutoff();
                 const result = store.changeChatTrash("delete", { characterId, chatId: id, revision }, epoch, chatHeld, {
                     trashedAt,
                     cutoff,

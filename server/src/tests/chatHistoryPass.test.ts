@@ -219,6 +219,71 @@ it("captures nothing when disabled but applies the current retention days and ca
     });
 });
 
+it.each([true, false])("uses settings saved at the final yield with new captures enabled=%s", async (enabled) => {
+    const barrier = pause();
+    const { store, history, pass, setUi } = fixture({ yieldTurn: barrier.yieldTurn });
+    await pass.run();
+    vi.setSystemTime(NOW + 2 * DAY);
+    edit(store, "a", "Keep under the longer retention");
+    await pass.run();
+    vi.setSystemTime(NOW + 3 * DAY);
+    edit(store, "a", "Newest capture");
+    await pass.run();
+    const before = captures(history, "a");
+    expect(before).toHaveLength(3);
+
+    vi.setSystemTime(NOW + 4 * DAY);
+    setUi({ chatHistoryEnabled: enabled, chatHistoryDays: 1, chatHistoryMaxMb: 64 });
+    const cleanup = vi.spyOn(history, "cleanup");
+    barrier.arm();
+    const running = pass.run();
+    try {
+        await barrier.entered;
+        setUi({ chatHistoryDays: 3, chatHistoryMaxMb: 0 });
+    } finally {
+        barrier.release();
+        await running;
+    }
+    expect(await running).toMatchObject({ outcome: "ran", result: { captured: 0, error: null } });
+    expect(cleanup).toHaveBeenCalledExactlyOnceWith({ days: 3, maxMb: 0 });
+    expect(captures(history, "a")).toEqual(before.slice(0, 2));
+});
+
+it("records a settings reread failure and skips orphan marking and cleanup", async () => {
+    const barrier = pause();
+    const { store, history, pass, setUi } = fixture({ yieldTurn: barrier.yieldTurn });
+    await pass.run();
+    edit(store, "a", "Newer capture");
+    await pass.run();
+    deleteChatThroughTrash(store, "c", "b");
+    setUi({ chatHistoryEnabled: false, chatHistoryDays: 1 });
+    vi.setSystemTime(NOW + 31 * DAY);
+    const before = captures(history, "a");
+    expect(before).toHaveLength(2);
+    expect(lineages(history).find(({ chatId }) => chatId === "b")).toMatchObject({ orphanedAt: null });
+    const markOrphans = vi.spyOn(history, "markOrphans");
+    const cleanup = vi.spyOn(history, "cleanup");
+
+    barrier.arm();
+    const running = pass.run();
+    try {
+        await barrier.entered;
+        vi.spyOn(store, "get").mockImplementationOnce(() => {
+            throw new Error("UI settings unavailable on reread");
+        });
+    } finally {
+        barrier.release();
+        await running;
+    }
+    const error = "Reading the settings failed: UI settings unavailable on reread";
+    expect(await running).toMatchObject({ outcome: "ran", result: { error } });
+    expect(history.lastPass()).toMatchObject({ error });
+    expect(markOrphans).not.toHaveBeenCalled();
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(captures(history, "a")).toEqual(before);
+    expect(lineages(history).find(({ chatId }) => chatId === "b")).toMatchObject({ orphanedAt: null, captureCount: 1 });
+});
+
 it.each(["maintenance", "epoch"] as const)(
     "stops before the next chat on %s and leaves orphans and retention untouched",
     async (interruption) => {
@@ -664,51 +729,67 @@ it.each(["maintenance", "import", "shutdown"] as const)(
             ).toBe(200);
         }
         const observed = observeWorkers();
+        const assertEnded = () => expect([...observed.workers].every((worker) => worker.threadId === -1)).toBe(true);
         barrier.arm();
         const running = pass.run();
-        await barrier.entered;
-        const worker = [...observed.workers][0];
-        expect(worker.threadId).not.toBe(-1);
-        const exited = new Promise<void>((resolve) => worker.once("exit", () => resolve()));
-        const assertEnded = () => expect([...observed.workers].every((worker) => worker.threadId === -1)).toBe(true);
         let checked = false;
-        let changing: Promise<unknown>;
-        if (operation === "maintenance") {
-            changing = server.context.snapshots.withMaintenance(async () => {
-                assertEnded();
-                checked = true;
-                expect(await pass.run()).toEqual({ outcome: "maintenance" });
-            });
-        } else if (operation === "import") {
-            const install = history.install;
-            vi.spyOn(history, "install").mockImplementation((...args) => {
-                assertEnded();
-                checked = true;
-                return install(...args);
-            });
-            changing = server
-                .request("/api/chat-history/import?replace=1", { method: "POST", body: file! }, null)
-                .then(async (response) => {
-                    expect(response.status).toBe(200);
-                    expect(await response.json()).toMatchObject({ captures: 1 });
-                });
-        } else {
-            const close = history.close;
-            vi.spyOn(history, "close").mockImplementation(() => {
-                assertEnded();
-                checked = true;
-                close();
-            });
-            changing = server.context.dispose();
-        }
         try {
-            await exited;
+            await barrier.entered;
+            const worker = [...observed.workers][0];
+            expect(worker.threadId).not.toBe(-1);
+            const exited = new Promise<void>((resolve) => worker.once("exit", () => resolve()));
+            let changing: Promise<unknown>;
+            if (operation === "maintenance") {
+                changing = server.context.snapshots.withMaintenance(async () => {
+                    assertEnded();
+                    checked = true;
+                    expect(await pass.run()).toEqual({ outcome: "maintenance" });
+                });
+            } else if (operation === "import") {
+                if (!file) throw new Error("Expected an exported history file");
+                // The first worker capture has committed at this yield and advanced the generation.
+                const challenge = await server.request(
+                    "/api/chat-history/import",
+                    { method: "POST", body: file },
+                    null,
+                );
+                expect(challenge.status).toBe(409);
+                const body = (await challenge.json()) as { generation: string };
+                expect(body).toEqual({ error: "replaceRequired", captures: 2, generation: expect.any(String) });
+                const install = history.install;
+                vi.spyOn(history, "install").mockImplementation((...args) => {
+                    assertEnded();
+                    checked = true;
+                    return install(...args);
+                });
+                changing = server
+                    .request(
+                        `/api/chat-history/import?replace=1&generation=${body.generation}`,
+                        { method: "POST", body: file },
+                        null,
+                    )
+                    .then(async (response) => {
+                        const result = await response.json();
+                        expect(response.status, JSON.stringify(result)).toBe(200);
+                        expect(result).toMatchObject({ captures: 1 });
+                    });
+            } else {
+                const close = history.close;
+                vi.spyOn(history, "close").mockImplementation(() => {
+                    assertEnded();
+                    checked = true;
+                    close();
+                });
+                changing = server.context.dispose();
+            }
+            await Promise.race([exited, changing]);
             assertEnded();
+            barrier.release();
+            await changing;
         } finally {
             barrier.release();
+            await running;
         }
-        await changing;
-        await running;
         expect(checked).toBe(true);
         if (operation === "import") {
             expect(captures(history, "a")).toHaveLength(1);

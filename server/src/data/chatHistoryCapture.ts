@@ -21,7 +21,7 @@ type MemoryKind = (typeof memoryKinds)[number];
 type Manifest = Record<MemoryKind, string[]>;
 
 export class CaptureRefusal extends Error {
-    readonly code: "missing" | "corrupt" | "characterGone" | "groupArchived" | "maintenance";
+    readonly code: "missing" | "corrupt" | "characterGone" | "groupArchived" | "maintenance" | "epochMismatch";
     constructor(code: CaptureRefusal["code"]) {
         super(code);
         this.code = code;
@@ -204,6 +204,7 @@ export async function restoreCapture(
     hasMemory: boolean,
     label: string | undefined,
     store: ResourceStore,
+    admissionEpoch: string,
     kinds: ResourceKindRegistry,
     maintenance: MaintenanceGate,
     signal: AbortSignal,
@@ -249,6 +250,7 @@ export async function restoreCapture(
         }
     }
     signal.throwIfAborted();
+    if (store.epoch() !== admissionEpoch) throw new CaptureRefusal("epochMismatch");
     const character = captureCharacter(store, capture.characterId, maintenance);
     chat.fmIndex ??= typeof character.firstMsgIndex === "number" ? character.firstMsgIndex : -1;
     chat.localLore ??= [];
@@ -283,9 +285,10 @@ export async function restoreCapture(
             ],
         },
         {
-            epoch: store.epoch(),
+            epoch: admissionEpoch,
             inTransaction: {
                 before() {
+                    store.assertEpoch(admissionEpoch);
                     captureCharacter(store, capture.characterId, maintenance);
                 },
                 after(_applied, tx) {

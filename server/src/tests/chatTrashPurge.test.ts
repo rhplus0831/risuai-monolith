@@ -212,6 +212,22 @@ it("stops deleting candidates when maintenance starts during a purge", async () 
     expect(store.chatRevision(characterId, "next")).toBeNull();
 });
 
+it("keeps the next candidate when trash retention increases between deletions", async () => {
+    const { store, feed, purge, changeTrash } = storeWithChats(["oldest", "next"]);
+    changeTrash("trash", "oldest", NOW - 4 * DAY);
+    changeTrash("trash", "next", NOW - 2 * DAY);
+    onTestFinished(
+        onDeletion(feed, "oldest", () => {
+            // Run the settings write during the purge's yield before the next candidate.
+            queueMicrotask(() => store.put(ui, "main", { chatTrashDays: 3 }, store.get(ui, "main")!.revision));
+        }),
+    );
+
+    expect(await purge.run()).toBe(1);
+    expect(store.chatRevision(characterId, "oldest")).toBeNull();
+    expect(store.chatTrashState(characterId, "next")).toMatchObject({ trashedAt: NOW - 2 * DAY });
+});
+
 it("ignores a purge requested by a deletion listener while its original scan is running", async () => {
     const { store, feed, purge, changeTrash } = storeWithChats(["oldest", "next"]);
     changeTrash("trash", "oldest", NOW - 3 * DAY);
