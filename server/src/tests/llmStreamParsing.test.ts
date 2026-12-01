@@ -616,13 +616,10 @@ describe("Gemini final state", () => {
         expect(run.requests).toHaveLength(2);
         expect(run.requests[1].contents.at(-2)).toEqual({
             role: "model",
-            parts: [
-                // The follow-up's text carries no signature marker.
-                { text: "" },
-                { functionCall: { name: "echo", args: { value: "kept" } }, thoughtSignature: "function-sign" },
-            ],
+            parts: [{ functionCall: { name: "echo", args: { value: "kept" } }, thoughtSignature: "function-sign" }],
         });
         expect(run.requests[1].contents.at(-1)).toStrictEqual({
+            role: "user",
             parts: [{ functionResponse: { name: "echo", response: { data: "tool-result" } } }],
         });
         expect(run.call.mock.calls).toEqual([["echo", { value: "kept" }]]);

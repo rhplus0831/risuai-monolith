@@ -479,7 +479,9 @@ describe("custom model definitions", () => {
         expect([...tokenizer.options].map((option) => Number(option.value))).toEqual(Object.values(LLMTokenizer));
         // The UI's persisted discriminator must have a dispatch branch, including local/plugin dispatch.
         const dispatch = readFileSync("server/src/llm/request.ts", "utf8");
-        for (const [name] of Object.entries(LLMFormat)) expect(dispatch).toContain(`case LLMFormat.${name}:`);
+        for (const name of Object.keys(LLMFormat)) {
+            expect(dispatch).toMatch(new RegExp(`\\b(?:case LLMFormat\\.${name}:|format === LLMFormat\\.${name}\\b)`));
+        }
         for (const code of [10, 12, 15, 16, 19, 20, 21, 22, 23]) {
             chooseOption(format, String(code));
             flushSync();

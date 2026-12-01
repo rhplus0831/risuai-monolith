@@ -836,7 +836,7 @@ describe("a summary request", () => {
         const scope = h.jobScope();
         const input = inputOf(scope);
         const answers = [
-            () => json({ error: { message: "upstream hiccup" } }, 400),
+            () => json({ error: { message: "upstream hiccup" } }, 503),
             () => chat("blocked Latin answer"),
             () => chat("한국어 요약"),
         ];

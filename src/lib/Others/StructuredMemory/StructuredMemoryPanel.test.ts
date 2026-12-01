@@ -1142,7 +1142,7 @@ it("writes and clears the chat language through chat edits and locks both Settin
     expect(findChat(ref)!.structuredMemoryHighlight).toBeUndefined();
 });
 
-it("writes and clears the owner's instructions on its character and shows them as text while read-only", async () => {
+it("writes and clears the owner's instructions and keeps the textarea mounted while read-only", async () => {
     serveMemory();
     await open();
     await chooseTab("settings");
@@ -1170,11 +1170,13 @@ it("writes and clears the owner's instructions on its character and shows them a
     closePopupEditorSession(popUpEditorStore.sessionId);
     flushSync();
     type("Kept while locked");
+    const textarea = field()!;
+    expect(textarea.readOnly).toBe(false);
     const release = beginLocalSend(ref)!;
     releases.push(release);
     await settle();
-    expect(field()).toBeNull();
-    expect(query("[data-memory-owner-instructions] p")!.textContent).toContain("Kept while locked");
+    expect(field()).toBe(textarea);
+    expect(textarea).toMatchObject({ readOnly: true, value: "Kept while locked" });
 });
 
 it("shows pending repairs from health on the writer line below paused", async () => {

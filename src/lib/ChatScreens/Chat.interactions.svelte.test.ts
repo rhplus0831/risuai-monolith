@@ -17,7 +17,7 @@ vi.mock("src/ts/translator/translator", async (importOriginal) => ({
 }));
 
 import { language } from "src/lang";
-import { alertConfirm, alertInput, alertToast, doingAlert } from "src/ts/alert";
+import { alertInput, alertSelect, alertToast, doingAlert } from "src/ts/alert";
 import { chatFoldedStateMessageIndex, foldChatToMessage } from "src/ts/globalApi.svelte";
 import { displaySettingsItems } from "src/ts/setting/displaySettingsData.svelte";
 import { captureTransform, rerenderMessage, serverProcessScript } from "src/ts/parser/transformClient";
@@ -257,7 +257,6 @@ describe("memos from message popups", () => {
 
     beforeEach(() => {
         resetMemoUi();
-        vi.mocked(alertConfirm).mockResolvedValue(false);
         setMessageText(ref, "message", source);
         setChatMeta(ref, { memos: {} });
     });
@@ -332,9 +331,14 @@ describe("memos from message popups", () => {
         );
         expect(findChat(ref)?.memos).toEqual({});
 
+        vi.mocked(alertSelect).mockResolvedValueOnce("0");
         click(panel, `button[aria-label="${labels.close}"]`);
         await settle();
-        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(labels.confirmDiscard);
+        const leave = language.unsavedEditorDrafts;
+        expect(alertSelect).toHaveBeenCalledExactlyOnceWith(
+            [leave.stay, leave.keepAndLeave, leave.discard],
+            leave.leaveQuestion,
+        );
         expect(get(memoPanelOpen)).toBe(true);
         expect(editor()?.value).toBe(text);
         expect(findChat(ref)?.memos).toEqual({});
@@ -1093,11 +1097,14 @@ describe("bookmark list interactions", () => {
         expect(popUpEditorStore.value).toBe("My bookmark draft");
 
         field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await settle();
+        expect(popUpEditorStore.open).toBe(false);
+        expect(get(bookmarkListOpen)).toBe(true);
+
+        element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
         expect(get(bookmarkListOpen)).toBe(false);
         await unmount(list);
         mounted.splice(mounted.indexOf(list), 1);
-        await settle();
-        expect(popUpEditorStore.open).toBe(false);
 
         const reopened = renderBookmarks();
         click(reopened, `button[title="${language.expandAll}"]`);
