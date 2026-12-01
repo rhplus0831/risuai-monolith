@@ -1,13 +1,14 @@
 // @vitest-environment happy-dom
-import { flushSync, mount } from "svelte";
+import { flushSync, mount, unmount } from "svelte";
 import { fromStore, get, writable } from "svelte/store";
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import { language } from "src/lang";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import { setChatMeta } from "src/ts/storage/chatStore.svelte";
 import { hypaV3ModalOpen } from "src/ts/stores.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
-import { alertConfirm, alertError, alertToast } from "src/ts/alert";
+import { alertConfirm, alertSelect, alertError, alertToast } from "src/ts/alert";
 import { pendingMessageJump } from "src/ts/messageSearch.svelte";
 import {
     requestMemoryPanelTarget,
@@ -47,6 +48,7 @@ import {
     storyRoute,
     target,
     typeSection,
+    typePageField,
 } from "./tests/panelHarness";
 
 const io = vi.hoisted(() => ({
@@ -72,6 +74,11 @@ vi.mock("src/ts/globalApi.svelte", async () =>
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
 setupStructuredMemoryPanel(io);
+
+beforeEach(() => vi.mocked(alertSelect).mockReset().mockResolvedValue("0"));
+afterEach(() => {
+    for (const record of editorDrafts.records) discardEditorDraft(record.id);
+});
 
 const unsupportedButton = () =>
     [...target.querySelectorAll<HTMLButtonElement>("[data-segment-btn]")].find((button) =>
@@ -969,7 +976,7 @@ it("keeps a section draft selectable through the writer fence and saves the same
     expect(query("[data-memory-section-body]")?.textContent).toBe(text);
 });
 
-it("closes an overtaken section draft with a changed notice when the writer fence falls", async () => {
+it("preserves an overtaken section draft as conflicted with a changed notice when the writer fence falls", async () => {
     const state = serveMemory();
     await open();
     await chooseTab("pages");
@@ -989,6 +996,8 @@ it("closes an overtaken section draft with a changed notice when the writer fenc
     await settle();
     expect(query("textarea")).toBeNull();
     expect(query("[data-memory-section-body]")?.textContent).toBe("New writer text");
+    expect(editorDrafts.records).toMatchObject([{ value: "My unsaved draft", state: "conflicted" }]);
+    expect(editorDrafts.records).toHaveLength(1);
     expect(alertError).toHaveBeenCalledWith(language.structuredMemory.panel.readRefused.changed);
     expect(sentEdits()).toEqual([]);
 });
@@ -1360,4 +1369,127 @@ it("shows a page's provenance greeting as a Greeting source and jumps to the cha
     await settle();
     expect(pendingMessageJump()).toMatchObject({ ref, messageId: { greeting: true } });
     expect(get(hypaV3ModalOpen)).toBe(false);
+});
+
+const pageForms = [
+    { name: "section", open: "[data-memory-section-edit]", field: "textarea", value: "Unsaved section" },
+    { name: "rename", open: "[data-memory-rename]", field: "[data-memory-rename-input] input", value: "Unsaved name" },
+    {
+        name: "new note",
+        open: "[data-memory-new-note]",
+        field: "[data-memory-new-note-title] input",
+        value: "Unsaved note",
+    },
+    {
+        name: "section addition",
+        open: "[data-memory-section-add]",
+        field: "[data-memory-section-add-body] textarea",
+        value: "Unsaved new section",
+    },
+    {
+        name: "split",
+        open: "[data-memory-split-open]",
+        field: "[data-memory-split-title] input",
+        value: "Unsaved split",
+    },
+];
+const pageDraftValue = (name: string, value: string) =>
+    name === "section" || name === "rename" ? value : name === "section addition" ? { body: value } : { title: value };
+const tabButton = (name: "threads" | "pages") =>
+    [
+        ...target.querySelectorAll<HTMLButtonElement>(
+            `[role="group"][aria-label="${language.structuredMemory.panel.sections}"] button`,
+        ),
+    ].find((button) => button.textContent?.trim().startsWith(language.structuredMemory.panel[name]))!;
+
+it.each(pageForms)(
+    "Stay blocks a tab switch for $name; Keep restores it and unmount preserves it once",
+    async (form) => {
+        const state = servePageTools();
+        state.pages[0].sections.push({ ...state.pages[0].sections[0], heading: "Another section" });
+        await open();
+        await chooseTab("pages");
+        click('[data-memory-page="p"]');
+        await settle();
+        await choosePageView("manage");
+        press(form.open);
+        typePageField(form.field, form.value);
+        await settle();
+        tabButton("threads").click();
+        await settle();
+        expect(alertSelect).toHaveBeenCalledOnce();
+        expect(query('[data-memory-panel="pages"]')).not.toBeNull();
+        expect(target.querySelector<HTMLInputElement>(form.field)?.value).toBe(form.value);
+        vi.mocked(alertSelect).mockResolvedValueOnce("1");
+        await chooseTab("threads");
+        expect(editorDrafts.records).toHaveLength(1);
+        expect(editorDrafts.records[0]).toMatchObject({
+            state: "preserved",
+            value: pageDraftValue(form.name, form.value),
+        });
+        expect(sentEdits()).toEqual([]);
+
+        await chooseTab("pages");
+        click('[data-memory-page="p"]');
+        await settle();
+        await choosePageView("manage");
+        press(form.open);
+        expect(target.querySelector<HTMLInputElement>(form.field)?.value).toBe(form.value);
+        await unmount(instance!);
+        mountedPanel.instance = undefined;
+        expect(editorDrafts.records).toHaveLength(1);
+        expect(editorDrafts.records[0]).toMatchObject({
+            state: "preserved",
+            value: pageDraftValue(form.name, form.value),
+        });
+        expect(sentEdits()).toEqual([]);
+    },
+);
+
+it.each(["stay", "keep", "discard"] as const)(
+    "%s decides whether a dirty section can move to another page",
+    async (choice) => {
+        serveMemory();
+        await open();
+        await chooseTab("pages");
+        click('[data-memory-page="p"]');
+        await settle();
+        await choosePageView("manage");
+        press("[data-memory-section-edit]");
+        typeSection("Draft for the gate");
+        vi.mocked(alertSelect).mockResolvedValueOnce({ stay: "0", keep: "1", discard: "2" }[choice]);
+        click('[data-memory-page="scene"]');
+        await settle();
+        expect(query('[data-memory-page="p"]')?.getAttribute("aria-current")).toBe(
+            choice === "stay" ? "true" : "false",
+        );
+        if (choice === "stay") expect(target.querySelector("textarea")?.value).toBe("Draft for the gate");
+        expect(editorDrafts.records).toHaveLength(choice === "discard" ? 0 : 1);
+        if (choice === "keep")
+            expect(editorDrafts.records[0]).toMatchObject({ value: "Draft for the gate", state: "preserved" });
+        expect(sentEdits()).toEqual([]);
+    },
+);
+
+it("keeps owner instructions mounted and selectable while a temporary writer fence makes them read-only", async () => {
+    serveMemory();
+    await open();
+    await chooseTab("settings");
+    const label = language.structuredMemory.settingsTab.ownerInstructions;
+    const field = target.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`)!;
+    expect(field).not.toBeNull();
+    expect(field.readOnly).toBe(false);
+    const release = beginLocalSend(ref)!;
+    releases.push(release);
+    await settle();
+    expect(target.querySelector(`textarea[aria-label="${label}"]`)).toBe(field);
+    expect(field.readOnly).toBe(true);
+    expect(field.disabled).toBe(false);
+    field.focus();
+    field.select();
+    expect(document.activeElement).toBe(field);
+    release();
+    await settle();
+    expect(target.querySelector(`textarea[aria-label="${label}"]`)).toBe(field);
+    expect(field.readOnly).toBe(false);
 });

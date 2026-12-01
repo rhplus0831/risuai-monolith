@@ -9,6 +9,8 @@
     import { ChevronDownIcon, ChevronRightIcon, PlusIcon } from "@lucide/svelte";
     import { onDestroy, untrack } from "svelte";
     import { SvelteMap } from "svelte/reactivity";
+    import { useEditorDraft } from "src/ts/gui/editorDrafts.svelte";
+    import { chatOwnerToken } from "src/ts/storage/chatStore.svelte";
     import { language } from "src/lang";
     import { alertError, alertToast } from "src/ts/alert";
     import { memoryQuietThreads, noteMemoryThreadEdit } from "src/ts/process/chatStatus.svelte";
@@ -98,6 +100,17 @@
     let addOpen = $state(false);
     let addTitle = $state("");
     let addWho = $state<string[]>([]);
+    const draftLifetime = untrack(() => ({ ...chatRef, owner: chatOwnerToken(chatRef.chaId) }));
+    const threadDraft = useEditorDraft(() =>
+        addOpen
+            ? {
+                  identity: { owner: "memory-threads", lifetime: draftLifetime, field: "new" },
+                  label: panelText.threads,
+                  base: { title: "", who: [] as string[] },
+                  value: { title: addTitle, who: addWho },
+              }
+            : null,
+    );
     const canAdd = $derived(contents !== null && contents.adoption.adoptable === 0);
     const addFits = $derived(addTitle.trim() !== "" && addTitle.trim().length <= threadTitleChars);
     const cast = $derived((contents?.pages ?? []).filter(({ type }) => type === "character"));
@@ -293,9 +306,15 @@
     }
 
     function startAdd() {
+        threadDraft.preserve();
         addTitle = "";
         addWho = [];
         addOpen = true;
+        const restored = threadDraft.restore();
+        if (restored) {
+            addTitle = restored.title;
+            addWho = restored.who;
+        }
     }
 
     function toggleWho(id: string) {
@@ -312,6 +331,7 @@
         }
         const ref = chatRef;
         const before = contents;
+        const submitted = threadDraft.submit();
         sending = true;
         // A read on its way may have been answered from before this edit.
         readNumber += 1;
@@ -332,13 +352,14 @@
             }
             return;
         }
+        const cleared = threadDraft.saved(submitted);
         if (!mounted || !sameChat(ref)) {
             sending = false;
             return;
         }
         const { revision, data } = result.value;
         contents = { ...before, revision };
-        addOpen = false;
+        if (cleared) addOpen = false;
         setFilter("unresolved");
         setQuery("");
         openNumber += 1;
@@ -514,7 +535,15 @@
                     </div>
                 {/if}
                 <div class="flex flex-wrap justify-end gap-2">
-                    <Button size="sm" styled="outlined" disabled={controlsOff} onclick={() => (addOpen = false)}>
+                    <Button
+                        size="sm"
+                        styled="outlined"
+                        disabled={controlsOff}
+                        onclick={() => {
+                            threadDraft.discard();
+                            addOpen = false;
+                        }}
+                    >
                         <span data-memory-thread-add-close>{text.addClose}</span>
                     </Button>
                     <Button size="sm" disabled={controlsOff || !addFits} onclick={addThread}>

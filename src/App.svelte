@@ -69,6 +69,7 @@
     import HypaV3Progress from "./lib/Others/HypaV3Progress.svelte";
     import GenerationProgressWindow from "./lib/Others/GenerationProgressWindow.svelte";
     import PopupList from "./lib/UI/PopupList.svelte";
+    import UnsavedEditorDrafts from "./lib/Others/UnsavedEditorDrafts.svelte";
     import PopupEditor from "./lib/Others/PopupEditor.svelte";
     import IrisModal from "./lib/Others/IrisModal.svelte";
     import { RISU_APP_INTERNAL_DRAG_TYPE, RISU_SIDEBAR_DRAG_TYPE } from "./ts/dragTypes";
@@ -409,6 +410,7 @@
         {#if popupStore.children}
             <PopupList />
         {/if}
+        <UnsavedEditorDrafts />
         {#if popUpEditorStore.open}
             {#key popUpEditorStore.sessionId}
                 <PopupEditor />

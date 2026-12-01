@@ -2,7 +2,15 @@ import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { languageEnglish } from "../lang/en";
 import type { alertData } from "./alert";
-import { createAlertQueue, createDialogKeyGate, NEXT_DIALOG_GAP_MS, type AlertQueue } from "./alertQueue";
+import {
+    createAlertQueue,
+    createDialogKeyGate,
+    NEXT_DIALOG_GAP_MS,
+    onVisibleAlertRemoval,
+    parentAlertForElement,
+    registerAlertLayer,
+    type AlertQueue,
+} from "./alertQueue";
 
 // The alert queue (`alertQueue.ts`), the dialog key gate, and the `alert.ts` helpers over the queue.
 // One status slot (`wait`, `progress`, `toast`) that the newest replaces; every other alert is a
@@ -75,6 +83,74 @@ afterEach(() => {
 });
 
 describe("alert queue", () => {
+    it("recognizes only connected openers in a registered, currently visible alert", async () => {
+        const alerts = createAlertQueue({ ...none });
+        expect(alerts.visibleHandle()).toBeNull();
+        const first = alerts.open({ type: "ask", msg: "First?" });
+        const second = alerts.open({ type: "ask", msg: "Second?" });
+        const element = document.createElement("div");
+        element.setAttribute("data-alert-dialog", "");
+        const opener = document.createElement("textarea");
+        element.append(opener);
+        const registration = registerAlertLayer(element, first);
+        try {
+            expect(parentAlertForElement(opener)).toBeNull();
+            document.body.append(element);
+            expect(alerts.visibleHandle()).toBe(first);
+            expect(parentAlertForElement(opener)).toBe(first);
+            expect(parentAlertForElement(document.body)).toBeNull();
+            expect(parentAlertForElement(null)).toBeNull();
+            registration.update(second);
+            expect(parentAlertForElement(opener)).toBeNull();
+            first.cancel();
+            expect(alerts.visibleHandle()).toBeNull();
+            expect(parentAlertForElement(opener)).toBeNull();
+            await vi.advanceTimersByTimeAsync(NEXT_DIALOG_GAP_MS);
+            expect(alerts.visibleHandle()).toBe(second);
+            expect(parentAlertForElement(opener)).toBe(second);
+            registration.update(null);
+            expect(parentAlertForElement(opener)).toBeNull();
+            registration.update(second);
+            registration.destroy();
+            expect(parentAlertForElement(opener)).toBeNull();
+        } finally {
+            first.cancel();
+            second.cancel();
+            registration.destroy();
+            element.remove();
+        }
+    });
+
+    it.each(["answer", "cancel"] as const)(
+        "notifies visible removal synchronously before %s publishes teardown",
+        (action) => {
+            const alerts = createAlertQueue({ ...none });
+            const parent = alerts.open({ type: "ask", msg: "Parent?" });
+            const queued = alerts.open({ type: "ask", msg: "Queued?" });
+            const observed: string[] = [];
+            const remove = onVisibleAlertRemoval((handle) => {
+                expect(handle).toBe(parent);
+                expect(get(alerts).msg).toBe("Parent?");
+                observed.push("removed");
+            });
+            const unsubscribe = alerts.subscribe((value) => {
+                if (value.type === "none") observed.push("teardown");
+            });
+            try {
+                queued.cancel();
+                expect(observed).toEqual([]);
+                if (action === "answer") alerts.answer("yes");
+                else parent.cancel();
+                expect(observed).toEqual(["removed", "teardown"]);
+                parent.cancel();
+                expect(observed).toEqual(["removed", "teardown"]);
+            } finally {
+                remove();
+                unsubscribe();
+            }
+        },
+    );
+
     function queue(options: { gapMs?: number } = {}) {
         const alerts = createAlertQueue({ ...none }, options);
         const published: alertData[] = [];

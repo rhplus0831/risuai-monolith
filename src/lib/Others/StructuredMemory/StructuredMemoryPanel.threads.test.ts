@@ -1,12 +1,14 @@
 // @vitest-environment happy-dom
-import { expect, it, vi } from "vitest";
+import { unmount } from "svelte";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import { language } from "src/lang";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import { selectChat, patchMessage } from "src/ts/storage/chatStore.svelte";
 import { chatStatusKey, noteMemoryThreadEdit } from "src/ts/process/chatStatus.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { followedJobs } from "src/ts/process/serverCommands";
-import { alertConfirm, alertError, alertToast } from "src/ts/alert";
+import { alertConfirm, alertSelect, alertError, alertToast } from "src/ts/alert";
 import { requestMemoryPanelTarget } from "src/ts/process/structuredMemory.svelte";
 import { type MemoryThread } from "../../../../shared/structuredMemory.ts";
 import {
@@ -18,6 +20,8 @@ import {
     deferred,
     included,
     install,
+    instance,
+    mountedPanel,
     open,
     press,
     previewAnswer,
@@ -56,6 +60,11 @@ vi.mock("src/ts/globalApi.svelte", async () =>
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
 setupStructuredMemoryPanel(io);
+
+beforeEach(() => vi.mocked(alertSelect).mockReset().mockResolvedValue("0"));
+afterEach(() => {
+    for (const record of editorDrafts.records) discardEditorDraft(record.id);
+});
 
 function threadTabLabel() {
     const { sections, threads } = language.structuredMemory.panel;
@@ -678,4 +687,64 @@ it("holds thread edits until the list has the added thread, so an edit cannot pu
     expect(threadRows()).toEqual(["open", "open"]);
     expect(threadTabLabel()).toBe("Threads (2)");
     expect(query('[data-memory-thread-action="done"]')?.closest("button")?.disabled).toBe(false);
+});
+
+async function openDirtyThread() {
+    serveMemory();
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        const response = await fetch(url, init, options);
+        if (url !== "/api/memory/structured/c/k") return response;
+        const contents = await response.json();
+        return Response.json({
+            ...contents,
+            pages: [...contents.pages, { id: "mira", title: "Mira", type: "character", bytes: 100 }],
+        });
+    });
+    await open();
+    await chooseTab("threads");
+    press("[data-memory-thread-add]");
+    typePageField("[data-memory-thread-add-title] input", "Who kept the key?");
+    press('[data-memory-thread-add-who="mira"]');
+    await settle();
+}
+
+it.each(["stay", "keep", "discard"] as const)(
+    "%s decides a tab switch with an unsaved thread title and selected people",
+    async (choice) => {
+        await openDirtyThread();
+        vi.mocked(alertSelect).mockResolvedValueOnce({ stay: "0", keep: "1", discard: "2" }[choice]);
+        const pages = [
+            ...target.querySelectorAll<HTMLButtonElement>(
+                `[role="group"][aria-label="${language.structuredMemory.panel.sections}"] button`,
+            ),
+        ].find((button) => button.textContent?.trim() === language.structuredMemory.panel.pages)!;
+        pages.click();
+        await settle();
+        expect(query(`[data-memory-panel="${choice === "stay" ? "threads" : "pages"}"]`)).not.toBeNull();
+        if (choice === "stay") {
+            expect(target.querySelector<HTMLInputElement>("[data-memory-thread-add-title] input")?.value).toBe(
+                "Who kept the key?",
+            );
+            expect(query('[data-memory-thread-add-who="mira"]')?.getAttribute("aria-pressed")).toBe("true");
+        }
+        expect(editorDrafts.records).toHaveLength(choice === "discard" ? 0 : 1);
+        if (choice === "keep")
+            expect(editorDrafts.records[0]).toMatchObject({
+                state: "preserved",
+                value: { title: "Who kept the key?", who: ["mira"] },
+            });
+        expect(sentEdits()).toEqual([]);
+    },
+);
+
+it("preserves a new thread's title and selected people before panel unmount", async () => {
+    await openDirtyThread();
+    await unmount(instance!);
+    mountedPanel.instance = undefined;
+    expect(editorDrafts.records).toMatchObject([
+        { state: "preserved", value: { title: "Who kept the key?", who: ["mira"] } },
+    ]);
+    expect(editorDrafts.records).toHaveLength(1);
+    expect(sentEdits()).toEqual([]);
 });

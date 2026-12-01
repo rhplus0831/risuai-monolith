@@ -30,6 +30,31 @@ export interface AlertDialog {
     cancel(): void;
 }
 
+const visibleHandles = new WeakSet<AlertDialog>();
+const alertElements = new WeakMap<HTMLElement, AlertDialog>();
+/** Associate rendered controls with their queue entry, including during a queued-dialog gap. */
+export function registerAlertLayer(element: HTMLElement, handle: AlertDialog | null) {
+    function update(value: AlertDialog | null) {
+        if (value) alertElements.set(element, value);
+        else alertElements.delete(element);
+    }
+    update(handle);
+    return { update, destroy: () => alertElements.delete(element) };
+}
+export function parentAlertForElement(opener: HTMLElement | null): AlertDialog | null {
+    if (!opener?.isConnected) return null;
+    const element = opener.closest<HTMLElement>("[data-alert-dialog]");
+    const handle = element ? alertElements.get(element) : undefined;
+    return handle && visibleHandles.has(handle) ? handle : null;
+}
+
+const removalListeners = new Set<(handle: AlertDialog) => void>();
+/** Synchronous invalidation before a visible alert's controls are destroyed. */
+export function onVisibleAlertRemoval(listener: (handle: AlertDialog) => void): () => void {
+    removalListeners.add(listener);
+    return () => removalListeners.delete(listener);
+}
+
 /** The alert store surface; a dialog waiting for the gap reads as `none` with `dialogPending: true`. */
 export interface AlertQueue extends Readable<alertData> {
     /**
@@ -60,6 +85,7 @@ export interface AlertQueue extends Readable<alertData> {
     /** Resolves once no dialog is shown or queued. */
     idle(): Promise<void>;
     dialogVisible(): boolean;
+    visibleHandle(): AlertDialog | null;
     /** A dialog is shown, or queued (waiting for the gap). */
     hasDialogs(): boolean;
 }
@@ -110,6 +136,7 @@ export function createAlertQueue(initial: alertData, options: { gapMs?: number }
     }
     function publish(closedMsg = "") {
         if (headVisible) {
+            visibleHandles.add(dialogs[0].handle);
             show(dialogs[0].data);
         } else if (gapTimer && dialogs.length > 0) {
             show({ type: "none", msg: closedMsg, dialogPending: true });
@@ -139,6 +166,10 @@ export function createAlertQueue(initial: alertData, options: { gapMs?: number }
             return;
         }
         const wasShown = index === 0 && headVisible;
+        if (wasShown) {
+            visibleHandles.delete(entry.handle);
+            for (const listener of removalListeners) listener(entry.handle);
+        }
         dialogs.splice(index, 1);
         if (wasShown) {
             headVisible = false;
@@ -249,6 +280,7 @@ export function createAlertQueue(initial: alertData, options: { gapMs?: number }
                       idleWaiters.push(resolve);
                   }),
         dialogVisible: () => headVisible,
+        visibleHandle: () => (headVisible ? dialogs[0].handle : null),
         hasDialogs: () => dialogs.length > 0,
     };
 }

@@ -92,6 +92,8 @@ vi.mock("src/ts/storage/resourceSync.svelte", async () =>
 );
 
 import { language } from "src/lang";
+import { closePopupEditorSession, startPopupEditorSession } from "src/ts/popupEditorSession.svelte";
+import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import * as popupEditorMode from "src/ts/gui/popupEditorMode";
 import { runServerJob } from "src/ts/process/serverCommands";
 import { characterList, selectedCharacter } from "src/ts/storage/characterStore.svelte";
@@ -114,7 +116,11 @@ import {
     takeChatWork,
 } from "src/ts/storage/chatStore.svelte";
 import { setResourceEpoch } from "src/ts/storage/resourceClient";
-import { messageEditorReplyKey, openCachedTranslationDraft } from "src/ts/storage/messageEditorDrafts.svelte";
+import {
+    messageEditorReplyKey,
+    openCachedTranslationDraft,
+    findMessageEditorDraft,
+} from "src/ts/storage/messageEditorDrafts.svelte";
 import { selectCharacter, selectModelPreset, selectPersona, selectPreset } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
@@ -534,6 +540,8 @@ afterEach(() => {
     for (const instance of mounted.splice(0)) {
         unmount(instance);
     }
+    closePopupEditorSession(popUpEditorStore.sessionId, "unmount");
+    for (const record of editorDrafts.records) discardEditorDraft(record.id);
     document.body.innerHTML = "";
 });
 
@@ -1465,3 +1473,52 @@ describe("cached translation drafts", () => {
         reopened.release();
     });
 });
+
+it.each([
+    { kind: "message", outcome: "invalidation" },
+    { kind: "message", outcome: "supersession" },
+    { kind: "translation", outcome: "invalidation" },
+    { kind: "translation", outcome: "supersession" },
+] as const)(
+    "preserves the automatic $kind popup on $outcome without saving into the message",
+    async ({ kind, outcome }) => {
+        vi.useFakeTimers();
+        const { ref, held } = boot(`popup-${kind}-${outcome}`, {
+            autoTranslate: kind === "translation",
+            translation: tr("Stored", "A"),
+        });
+        settings.ui.disableAutoPopupMessageEditor = false;
+        const row = render();
+        await row.instance.whenRendered();
+        row.click(
+            kind === "message" ? row.target.querySelector(".button-icon-edit") : row.button(language.editTranslation),
+        );
+        flushSync();
+        const base = kind === "message" ? "A" : "Stored";
+        expect(popUpEditorStore).toMatchObject({ open: true, value: base });
+        popUpEditorStore.value = "My unsaved popup text";
+        if (outcome === "supersession") startPopupEditorSession("Another editor");
+        else if (kind === "message") setMessageText(ref, "a", "Remote message");
+        else setMessageTranslation(ref, "a", tr("Remote translation", "A"));
+        flushSync();
+        await tick();
+        await tick();
+        expect(popUpEditorStore.open).toBe(outcome === "supersession");
+        if (outcome === "supersession") expect(popUpEditorStore.value).toBe("Another editor");
+        const retained = editorDrafts.records.filter((record) => record.state !== "editing");
+        expect(retained).toHaveLength(1);
+        expect(retained[0]).toMatchObject({
+            base,
+            value: "My unsaved popup text",
+            state: outcome === "invalidation" ? "conflicted" : "preserved",
+        });
+        expect(held()?.data).toBe(kind === "message" && outcome === "invalidation" ? "Remote message" : "A");
+        expect(held()?.translation?.text).toBe(
+            kind === "translation" && outcome === "invalidation" ? "Remote translation" : "Stored",
+        );
+        expect(findMessageEditorDraft(ref, "a", kind)?.text).toBe("My unsaved popup text");
+        expect(findMessageEditorDraft(ref, "b", kind)).toBeUndefined();
+        expect(fetchCalls).toEqual([]);
+        expect(writeLLMCacheEntry).not.toHaveBeenCalled();
+    },
+);

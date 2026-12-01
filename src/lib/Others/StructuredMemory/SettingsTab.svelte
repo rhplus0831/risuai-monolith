@@ -112,21 +112,14 @@
     <div class="flex flex-col min-w-0 gap-1" data-memory-owner-instructions>
         <span class="text-textcolor2">{text.ownerInstructions}</span>
         <span class="text-xs text-textcolor2">{text.ownerInstructionsHelp}</span>
-        {#if controlsOff}
-            {#if ownerInstructions !== ""}
-                <p class="p-2 whitespace-pre-wrap border rounded-md wrap-break-word border-darkborderc">
-                    {ownerInstructions}
-                </p>
-            {/if}
-        {:else}
-            <TextAreaInput
-                height="32"
-                popupEditorContext={chatRef.chaId}
-                popupMode="literal"
-                ariaLabel={text.ownerInstructions}
-                bind:value={() => ownerInstructions, setOwnerInstructions}
-            />
-        {/if}
+        <TextAreaInput
+            height="32"
+            readonly={controlsOff}
+            popupEditorContext={chatRef.chaId}
+            popupMode="literal"
+            ariaLabel={text.ownerInstructions}
+            bind:value={() => ownerInstructions, setOwnerInstructions}
+        />
         <span
             class={"text-xs " +
                 (ownerInstructions.length > ownerInstructionsChars ? "text-draculared" : "text-textcolor2")}

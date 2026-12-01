@@ -18,6 +18,7 @@ vi.mock("src/ts/process/modules", async (original) => ({
     moduleUpdate: vi.fn(),
 }));
 
+import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import PromptDataItem from "./PromptDataItem.svelte";
 import RegexData from "../SideBars/Scripts/RegexData.svelte";
 import { language } from "src/lang";
@@ -130,14 +131,16 @@ afterEach(async () => {
     for (const instance of mounted.splice(0)) await unmount(instance);
     Object.assign(popUpEditorStore, initialPopup);
     document.body.replaceChildren();
+    for (const record of editorDrafts.records) discardEditorDraft(record.id);
     resetRecords();
     vi.restoreAllMocks();
     vi.useRealTimers();
 });
 
 describe.each(["prompt", "regex"] as const)("%s row popup", (kind) => {
-    it("discards a draft after a remote swap of rows with equal text", async () => {
+    it("preserves a rejected draft after a remote swap without restoring it into another row", async () => {
         const wrapper = rows(kind)[0];
+        const rowToken = recordValueIdentity(wrapper);
         openRow(kind);
         popUpEditorStore.value = "draft for A";
         if (kind === "prompt") {
@@ -154,6 +157,11 @@ describe.each(["prompt", "regex"] as const)("%s row popup", (kind) => {
         expect(texts(kind)).toEqual(["same text", "same text"]);
         expect(callbacks.input).not.toHaveBeenCalled();
         expect(callbacks.change).not.toHaveBeenCalled();
+        expect(editorDrafts.records).toMatchObject([{ value: "draft for A", state: "preserved" }]);
+        expect(editorDrafts.records).toHaveLength(1);
+        expect(recordValueIdentity(rows(kind)[0])).not.toBe(rowToken);
+        openRow(kind);
+        expect(popUpEditorStore.value).toBe("same text");
     });
 
     it("writes the draft to an unchanged row and calls both consumers once", async () => {

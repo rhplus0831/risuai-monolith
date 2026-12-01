@@ -8,9 +8,14 @@
         closePopupEditorSession,
         disableHighlight,
         isPopupEditorSessionCurrent,
-        openPopupEditorSession,
         popUpEditorStore,
     } from "src/ts/stores.svelte";
+    import {
+        startPopupEditorSession,
+        canApplyPopupEditorResult,
+        finishPopupEditorSession,
+        type PopupCloseReason,
+    } from "src/ts/popupEditorSession.svelte";
     import { isMobile } from "src/ts/platform";
     import { hotkeyMatches } from "src/ts/hotkey";
     import { isImeComposing } from "src/ts/ime";
@@ -28,7 +33,7 @@
      * Closing the popup writes its text to the binding, then, after the DOM flush, calls `onInput` and `onchange` and
      * refreshes the highlighting. A change of the value, of `popupEditorContext`, of the open run, or of the session,
      * or the field's unmount, drops the write-back; a value or context change while the popup is open also closes it.
-     * With `onPopupUnsaved`, a read-only close skips write-back. The callback receives changed text once on a
+     * Read-only close always preserves changed text without write-back. The optional callback receives it once on a
      * read-only close, a value or context change, or an unmount while the session still belongs to this field.
      * A field tied to a selected record passes the record's id as `popupEditorContext`: equal text alone cannot tell
      * which record the popup was opened for. Repeated rows also include a transient row identity in that context.
@@ -61,7 +66,8 @@
     interface PopupSession {
         id: number;
         initialValue: string;
-        handled: boolean;
+        initialContext: unknown;
+        notify: (value: string, reason: PopupCloseReason) => void;
     }
 
     let {
@@ -110,78 +116,94 @@
         (popupEditor === "auto" &&
             (["32", "36", "full"].includes(height) || (height === "default" && $textAreaSize >= -2)));
 
-    function reportPopupUnsaved(session: PopupSession) {
-        if (!onPopupUnsaved || session.handled || !isPopupEditorSessionCurrent(session.id)) return;
-        // A teardown can see the previous session's reactive values if this one has yet to render.
-        if (popUpEditorStore.sessionId !== session.id) return;
-        const text = popUpEditorStore.value;
-        session.handled = true;
-        if (text !== session.initialValue) onPopupUnsaved(text);
-    }
-
-    // Observe a read-only close in its own flush, before a fence release or another open can reach the poll.
-    $effect.pre(() => {
-        if (!onPopupUnsaved || popUpEditorStore.open) return;
-        untrack(() => {
-            if (readonly && activePopupEditorSession) reportPopupUnsaved(activePopupEditorSession);
-        });
-    });
-
     async function openPopupEditor() {
         if (popupEditor === false) return;
-
         const run = ++popupEditorRun;
         const initialValue = value;
         const initialContext = popupEditorContext;
         const initialContextRevision = popupEditorContextRevision;
-        hideAutoComplete();
-        const sessionId = openPopupEditorSession(initialValue, popupLanguage, popupMode, () => readonly);
-        const session: PopupSession = { id: sessionId, initialValue, handled: false };
-        activePopupEditorSession = session;
-
+        const notifyOwner = onPopupUnsaved;
+        let notified = false;
+        const notify = (text: string, reason: PopupCloseReason) => {
+            // Supersession is retained centrally without notifying over the replacement editor.
+            if (reason === "supersede" || notified || text === initialValue) return;
+            notified = true;
+            notifyOwner?.(text);
+        };
         const fieldIsCurrent = () =>
+            !destroyed &&
             run === popupEditorRun &&
             value === initialValue &&
             popupEditorContext === initialContext &&
             popupEditorContextRevision === initialContextRevision;
-
+        hideAutoComplete();
+        const handle = startPopupEditorSession(initialValue, popupLanguage, popupMode, () => readonly, {
+            label: ariaLabel || placeholder || undefined,
+            opener: textareaDom ?? inputDom,
+            canAccept: fieldIsCurrent,
+            hasBaselineChanged: () => popupEditorContext === initialContext && value !== initialValue,
+            onUnsaved: notify,
+            identity:
+                initialContext !== undefined && (id || ariaLabel)
+                    ? {
+                          owner: "textarea",
+                          lifetime: initialContext,
+                          field: id || ariaLabel,
+                      }
+                    : undefined,
+        });
+        const session: PopupSession = { id: handle.id, initialValue, initialContext, notify };
+        activePopupEditorSession = session;
+        let committed = false;
+        const result = await handle.closed;
         try {
-            while (fieldIsCurrent() && isPopupEditorSessionCurrent(sessionId) && popUpEditorStore.open) {
-                await sleep(100);
-            }
-
-            if (!fieldIsCurrent()) {
-                reportPopupUnsaved(session);
-                closePopupEditorSession(sessionId);
+            if (
+                result.reason !== "accept" ||
+                !canApplyPopupEditorResult(result) ||
+                !fieldIsCurrent() ||
+                readonly ||
+                notified ||
+                !isPopupEditorSessionCurrent(handle.id)
+            ) {
+                notify(result.value, result.reason);
                 return;
             }
-            if (!isPopupEditorSessionCurrent(sessionId) || session.handled) return;
-            if (onPopupUnsaved && readonly) {
-                reportPopupUnsaved(session);
-                return;
-            }
-
-            const popupValue = popUpEditorStore.value;
-            session.handled = true;
-            value = popupValue;
+            value = result.value;
             // Flush the binding before change consumers read currentTarget's text.
             await tick();
             if (
+                destroyed ||
                 run !== popupEditorRun ||
-                !isPopupEditorSessionCurrent(sessionId) ||
-                value !== popupValue ||
+                !isPopupEditorSessionCurrent(handle.id) ||
+                value !== result.value ||
                 popupEditorContext !== initialContext ||
-                popupEditorContextRevision !== initialContextRevision
-            )
+                popupEditorContextRevision !== initialContextRevision ||
+                readonly
+            ) {
+                notify(result.value, result.reason);
                 return;
+            }
             onInput();
             const currentTarget = inputDom ?? textareaDom;
             if (currentTarget) onchange({ currentTarget });
             if (inputDom && highlightId !== null) void highlightChange(value, highlightId);
+            committed = true;
         } finally {
+            finishPopupEditorSession(result, committed);
             if (activePopupEditorSession === session) activePopupEditorSession = null;
         }
     }
+
+    $effect.pre(() => {
+        const currentValue = value;
+        const context = popupEditorContext;
+        untrack(() => {
+            const session = activePopupEditorSession;
+            if (session && (session.initialValue !== currentValue || session.initialContext !== context)) {
+                closePopupEditorSession(session.id, "invalidate");
+            }
+        });
+    });
 
     function handlePopupEditorKeyDown(e: KeyboardEvent): boolean {
         if (
@@ -300,8 +322,7 @@
         destroyed = true;
         popupEditorRun += 1;
         if (activePopupEditorSession) {
-            reportPopupUnsaved(activePopupEditorSession);
-            closePopupEditorSession(activePopupEditorSession.id);
+            closePopupEditorSession(activePopupEditorSession.id, "unmount");
             activePopupEditorSession = null;
         }
         if (highlightId !== null) removeHighlight(highlightId);
@@ -364,7 +385,7 @@
     }
 
     // A real change of context, not a rerun with the same one (a refreshed record list), so a switch
-    // away and back still discards.
+    // away and back still invalidates the old write target.
     $effect.pre(() => {
         if (popupEditorContext === lastPopupEditorContext) return;
         lastPopupEditorContext = popupEditorContext;

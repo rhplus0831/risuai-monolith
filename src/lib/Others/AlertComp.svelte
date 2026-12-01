@@ -1,5 +1,6 @@
 <script module lang="ts">
     import { tick } from "svelte";
+    import { alertLayerZIndex, topEscapeOwner, canRestoreLayerFocus } from "src/ts/gui/dialogLayers";
     import { alertStore } from "src/ts/stores.svelte";
 
     // AlertComp unmounts between queued dialogs, so their original focus survives at module scope.
@@ -14,13 +15,18 @@
         const saved = dialogFocus;
         dialogFocus = null;
         const active = document.activeElement;
-        if (saved?.previous.isConnected && (!active || active === document.body || saved.panel.contains(active))) {
+        if (
+            saved &&
+            canRestoreLayerFocus(saved.previous) &&
+            (!active || active === document.body || saved.panel.contains(active))
+        ) {
             saved.previous.focus();
         }
     }
 </script>
 
 <script lang="ts">
+    import { registerAlertLayer } from "src/ts/alertQueue";
     import { findChat, isChatGenerating, loadChats, pinChats, setChatMeta } from "src/ts/storage/chatStore.svelte";
     import { memoryEditorWriteFence } from "src/ts/storage/chatFieldDraft.svelte";
     import { onDestroy, untrack } from "svelte";
@@ -80,6 +86,14 @@
     const requestMessage = $derived(requestInfo?.message);
     /** The alert shown now, for closes that must close only this one (a later write after an await). */
     const shown = $derived($alertStore);
+    const shownHandle = $derived.by(() => {
+        $alertStore;
+        return alertStore.visibleHandle();
+    });
+    const alertZIndex = $derived.by(() => {
+        $alertStore;
+        return alertLayerZIndex();
+    });
     let showDetails = $state(false);
     let translatedStackTrace = $state("");
     let stackTraceTranslationFailed = $state(false);
@@ -186,6 +200,7 @@
         const alert = shown;
         const panel = dialogPanel;
         if (
+            topEscapeOwner() === "popupEditor" ||
             !panel ||
             !alertStore.dialogVisible() ||
             alert.type === "wait" ||
@@ -306,12 +321,13 @@
     }
 </script>
 
-<!-- Every alert branch paints at layer 1100, above a plugin's full-screen container (z-index 1000).
-     Delegated branches use positioned z-1100 wrappers because display: contents forms no stacking context. -->
+<!-- Positioned wrappers keep delegated alerts in the same coordinated layer. -->
 {#if $alertStore.type !== "none" && $alertStore.type !== "toast" && $alertStore.type !== "cardexport" && $alertStore.type !== "branches" && $alertStore.type !== "selectModule" && $alertStore.type !== "pukmakkurit" && $alertStore.type !== "requestlogs" && $alertStore.type !== "upstreamImportReport"}
     <div
         data-alert-dialog
-        class="absolute w-full h-full z-1100 bg-black/50 flex justify-center items-center"
+        use:registerAlertLayer={shownHandle}
+        style:z-index={alertZIndex}
+        class="absolute w-full h-full bg-black/50 flex justify-center items-center"
         class:vis={$alertStore.type === "wait2"}
     >
         <div
@@ -1010,7 +1026,9 @@
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <div
         data-alert-dialog
-        class="fixed top-0 left-0 h-full w-full bg-black/50 flex flex-col z-1100 items-center justify-center"
+        use:registerAlertLayer={shownHandle}
+        style:z-index={alertZIndex}
+        class="fixed top-0 left-0 h-full w-full bg-black/50 flex flex-col items-center justify-center"
         role="button"
         tabindex="0"
         onclick={cancelCardExport}
@@ -1083,10 +1101,12 @@
 {:else if $alertStore.type === "toast"}
     <!-- Keyed: each toast runs its own timer, and its close clears the status only while it is still that toast. -->
     {#each [$alertStore] as toast (toast)}
-        <AlertToast msg={toast.msg} onclose={() => alertStore.clearStatus(toast)} />
+        <div class="fixed inset-0 pointer-events-none [&>*]:pointer-events-auto" style:z-index={alertZIndex}>
+            <AlertToast msg={toast.msg} onclose={() => alertStore.clearStatus(toast)} />
+        </div>
     {/each}
 {:else if $alertStore.type === "selectModule"}
-    <div data-alert-dialog class="fixed inset-0 z-1100">
+    <div data-alert-dialog use:registerAlertLayer={shownHandle} style:z-index={alertZIndex} class="fixed inset-0">
         <ModuleChatMenu
             alertMode
             close={(d) => {
@@ -1098,7 +1118,12 @@
     <!-- Log Generator by dootaang, GPL3 -->
     <!-- Svelte, Typescript version by Kwaroran -->
 
-    <div data-alert-dialog class="absolute w-full h-full z-1100 bg-black/50 flex justify-center items-center">
+    <div
+        data-alert-dialog
+        use:registerAlertLayer={shownHandle}
+        style:z-index={alertZIndex}
+        class="absolute w-full h-full bg-black/50 flex justify-center items-center"
+    >
         <div class="bg-darkbg p-4 break-any rounded-md flex flex-col max-w-3xl max-h-full overflow-y-auto">
             <h2 class="text-green-700 mt-0 mb-2 w-40 max-w-full">{language.preview}</h2>
         </div>
@@ -1106,7 +1131,9 @@
 {:else if $alertStore.type === "branches"}
     <div
         data-alert-dialog
-        class="absolute w-full h-full z-1100 bg-black/80 flex justify-center items-center overflow-x-auto overflow-y-auto"
+        use:registerAlertLayer={shownHandle}
+        style:z-index={alertZIndex}
+        class="absolute w-full h-full bg-black/80 flex justify-center items-center overflow-x-auto overflow-y-auto"
     >
         {#if branchHover !== null}
             <div
@@ -1183,11 +1210,11 @@
         {/each}
     </div>
 {:else if $alertStore.type === "requestlogs"}
-    <div data-alert-dialog class="fixed inset-0 z-1100">
+    <div data-alert-dialog use:registerAlertLayer={shownHandle} style:z-index={alertZIndex} class="fixed inset-0">
         <RequestLogsPopup />
     </div>
 {:else if $alertStore.type === "upstreamImportReport"}
-    <div data-alert-dialog class="fixed inset-0 z-1100">
+    <div data-alert-dialog use:registerAlertLayer={shownHandle} style:z-index={alertZIndex} class="fixed inset-0">
         <UpstreamImportReport />
     </div>
 {/if}

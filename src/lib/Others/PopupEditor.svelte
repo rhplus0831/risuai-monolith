@@ -1,8 +1,11 @@
 <script lang="ts">
     import { currentChatRef, findChat } from "src/ts/storage/chatStore.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
-    import { onDestroy, untrack } from "svelte";
+    import { onDestroy, onMount, tick, untrack } from "svelte";
     import { closePopupEditorSession, popUpEditorStore } from "../../ts/stores.svelte";
+    import { popupEditorOpener, setPopupEditorSessionValue } from "src/ts/popupEditorSession.svelte";
+    import { dialogLayerZ, topEscapeOwner, canRestoreLayerFocus } from "src/ts/gui/dialogLayers";
+    import { isImeComposing } from "src/ts/ime";
     import type MonacoEditorType from "./MonacoEditor.svelte";
     import { language } from "src/lang";
     import { ParseMarkdown, risuChatParserForDisplay } from "src/ts/parser/parser.svelte";
@@ -15,10 +18,29 @@
     /**
      * The full-page popup editor over `popUpEditorStore` (`src/ts/popupEditorSession.svelte.ts`). `src/App.svelte`
      * mounts it keyed by the session id, so each open gets a new instance, and it closes only the session it was
-     * mounted for. It edits the store's text only: the field that opened it polls the session and writes the text
+     * mounted for. It edits the session's authoritative snapshot: the opener awaits settlement and writes the text
      * back. Monaco or the plain textarea is a per-device choice (`src/ts/gui/popupEditorMode.ts`).
      */
 
+    const opener = untrack(popupEditorOpener);
+    let panel: HTMLDivElement;
+    onMount(() => {
+        if (topEscapeOwner() !== "popupEditor") return;
+        panel?.querySelector<HTMLElement>("textarea, [role=textbox]")?.focus();
+        if (!panel?.contains(document.activeElement)) panel?.focus();
+    });
+    onDestroy(() => {
+        closePopupEditorSession(sessionId, "unmount");
+        void tick().then(() => {
+            if (opener && canRestoreLayerFocus(opener)) opener.focus();
+        });
+    });
+    function escape(event: KeyboardEvent) {
+        if (event.key !== "Escape" || isImeComposing(event) || topEscapeOwner() !== "popupEditor") return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!event.repeat && !isImeComposing(event)) closePopupEditorSession(sessionId, "accept");
+    }
     const sessionId = untrack(() => popUpEditorStore.sessionId);
     const countLiteralTokens = untrack(() => popUpEditorStore.mode === "literal");
     let languageMode = $state(popUpEditorStore.language || "markdown");
@@ -80,17 +102,29 @@
     });
 </script>
 
+<svelte:window onkeydowncapture={escape} />
+
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
-    class="fixed top-0 left-0 w-full h-full bg-black/50 backdrop-blur-sm flex items-center justify-center z-50"
+    class="fixed top-0 left-0 w-full h-full bg-black/50 backdrop-blur-sm flex items-center justify-center"
+    data-popup-editor
+    style:z-index={dialogLayerZ.popupEditor}
     onclick={() => closePopupEditorSession(sessionId)}
 >
-    <div class="bg-darkbg rounded-lg p-4 w-11/12 h-11/12 flex flex-col gap-2" onclick={(e) => e.stopPropagation()}>
-        <!-- <h2 class="text-xl font-bold">Popup Editor</h2> -->
+    <div
+        bind:this={panel}
+        role="dialog"
+        aria-modal="true"
+        aria-label={language.hotkeyDesc.popupEditor}
+        tabindex="-1"
+        class="bg-darkbg rounded-lg p-4 w-11/12 h-11/12 flex flex-col gap-2"
+        onclick={(e) => e.stopPropagation()}
+    >
+        <!-- <h2 class="text-xl font-bold">{language.hotkeyDesc.popupEditor}</h2> -->
         <!-- Header Toolbar -->
         <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 class="text-xl font-bold">Popup Editor</h2>
+            <h2 class="text-xl font-bold">{language.hotkeyDesc.popupEditor}</h2>
             <div class="flex flex-wrap items-center gap-2">
                 {#if !previewing}
                     <CheckInput
@@ -169,11 +203,12 @@
                     aria-label={language.hotkeyDesc.popupEditor}
                     {readonly}
                     spellcheck="false"
-                    bind:value={popUpEditorStore.value}></textarea>
+                    bind:value={() => popUpEditorStore.value, (value) => setPopupEditorSessionValue(sessionId, value)}
+                ></textarea>
             {:else if MonacoComponent}
                 <MonacoComponent
                     {readonly}
-                    bind:value={popUpEditorStore.value}
+                    bind:value={() => popUpEditorStore.value, (value) => setPopupEditorSessionValue(sessionId, value)}
                     language={languageMode}
                     theme="vs-dark"
                 />

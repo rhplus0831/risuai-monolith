@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The multi-line input's expand button opens the shared popup editor on the field's text; closing
@@ -25,6 +25,7 @@ import { defaultHotkeys } from "src/ts/defaulthotkeys";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { closePopupEditorSession, openPopupEditorSession, popUpEditorStore } from "src/ts/stores.svelte";
+import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import TextAreaInput from "./TextAreaInput.svelte";
 
 type Props = {
@@ -59,13 +60,12 @@ function render(initial: Props) {
     return { props, target, expandButton, textarea, destroy };
 }
 
-/** Closes the current popup with `text` and lets the opener's poll observe the close. */
+/** Settle the popup owner and its DOM notification without advancing a polling clock. */
 async function closePopupWith(text: string) {
     popUpEditorStore.value = text;
-    closePopupEditorSession(popUpEditorStore.sessionId);
-    await vi.advanceTimersByTimeAsync(100);
-    flushSync();
-    await vi.advanceTimersByTimeAsync(0);
+    closePopupEditorSession(popUpEditorStore.sessionId, "accept");
+    await tick();
+    await tick();
     flushSync();
 }
 
@@ -83,6 +83,7 @@ afterEach(async () => {
     await Promise.all(mounted.splice(0).map((instance) => unmount(instance)));
     document.body.replaceChildren();
     Object.assign(popUpEditorStore, initialPopup);
+    for (const record of editorDrafts.records) discardEditorDraft(record.id);
     vi.useRealTimers();
 });
 
@@ -147,7 +148,7 @@ describe("TextAreaInput popup editor", () => {
         expect(onchange.mock.calls[0][0].currentTarget).toBe(ui.textarea());
     });
 
-    it("discards the popup's text and closes it when the bound value changes under it", async () => {
+    it("preserves the popup's text and closes it when the bound value changes under it", async () => {
         const onchange = vi.fn();
         const ui = render({ value: "chat A note", onchange });
         ui.expandButton()!.click();
@@ -162,6 +163,7 @@ describe("TextAreaInput popup editor", () => {
         expect(popUpEditorStore.open).toBe(false);
         expect(ui.props.value).toBe("chat B note");
         expect(onchange).not.toHaveBeenCalled();
+        expect(editorDrafts.records).toMatchObject([{ value: "typed for chat A", state: "conflicted" }]);
     });
 
     it("does not write a popup that a newer open took over, even when its own open run ends", async () => {
@@ -181,7 +183,7 @@ describe("TextAreaInput popup editor", () => {
         expect(first.props.value).toBe("first field");
     });
 
-    it("discards the popup when the field's context changes while it is open", async () => {
+    it("preserves the popup when the field's context changes while it is open", async () => {
         const ui = render({ value: "same text", popupEditorContext: "chat-a" });
         ui.expandButton()!.click();
         flushSync();
@@ -192,9 +194,10 @@ describe("TextAreaInput popup editor", () => {
         flushSync();
         expect(popUpEditorStore.open).toBe(false);
         expect(ui.props.value).toBe("same text");
+        expect(editorDrafts.records).toMatchObject([{ value: "typed", state: "preserved" }]);
     });
 
-    it("discards the popup when the field's context changes away and back while it is open", async () => {
+    it("preserves the popup when the field's context changes away and back while it is open", async () => {
         const ui = render({ value: "same text", popupEditorContext: "chat-a" });
         ui.expandButton()!.click();
         flushSync();
@@ -207,6 +210,7 @@ describe("TextAreaInput popup editor", () => {
         flushSync();
         expect(popUpEditorStore.open).toBe(false);
         expect(ui.props.value).toBe("same text");
+        expect(editorDrafts.records).toMatchObject([{ value: "typed", state: "preserved" }]);
     });
 
     it("closes its own popup when the field unmounts, and leaves a popup another field took over alone", async () => {
@@ -305,17 +309,51 @@ describe("TextAreaInput popup editor", () => {
 
         expect(popUpEditorStore).toMatchObject({ open: true, value: "second prompt" });
         expect(onPopupUnsaved).not.toHaveBeenCalled();
+        expect(editorDrafts.records.filter((record) => record.state !== "editing")).toMatchObject([
+            { value: "edited first prompt", state: "preserved" },
+        ]);
     });
 
-    it("writes back on a read-only close when the field has no unsaved callback", async () => {
+    it("preserves a read-only close without writing back when the field has no unsaved callback", async () => {
         const onInput = vi.fn();
         const ui = render({ value: "stored prompt", readonly: true, onInput });
         ui.expandButton()!.click();
         flushSync();
 
         await closePopupWith("edited prompt");
-        expect(ui.props.value).toBe("edited prompt");
-        expect(ui.textarea().value).toBe("edited prompt");
-        expect(onInput).toHaveBeenCalledOnce();
+        expect(ui.props.value).toBe("stored prompt");
+        expect(ui.textarea().value).toBe("stored prompt");
+        expect(onInput).not.toHaveBeenCalled();
+        expect(editorDrafts.records).toMatchObject([{ value: "edited prompt", state: "preserved" }]);
     });
 });
+
+it.each(["value change", "context change", "unmount", "supersession", "read-only close"] as const)(
+    "preserves exactly one dirty draft without callbacks or writes on %s",
+    async (reason) => {
+        const onInput = vi.fn();
+        const onchange = vi.fn();
+        const ui = render({ value: "base", popupEditorContext: "row", onInput, onchange });
+        ui.expandButton()!.click();
+        flushSync();
+        popUpEditorStore.value = "typed";
+        if (reason === "value change") ui.props.value = "remote";
+        else if (reason === "context change") ui.props.popupEditorContext = "another row";
+        else if (reason === "unmount") await ui.destroy();
+        else if (reason === "supersession") openPopupEditorSession("another editor");
+        else {
+            ui.props.readonly = true;
+            flushSync();
+            closePopupEditorSession(popUpEditorStore.sessionId);
+        }
+        flushSync();
+        await tick();
+        await tick();
+        expect(onInput).not.toHaveBeenCalled();
+        expect(onchange).not.toHaveBeenCalled();
+        expect(ui.props.value).toBe(reason === "value change" ? "remote" : "base");
+        const retained = editorDrafts.records.filter((record) => record.state !== "editing");
+        expect(retained).toHaveLength(1);
+        expect(retained[0]).toMatchObject({ base: "base", value: "typed" });
+    },
+);

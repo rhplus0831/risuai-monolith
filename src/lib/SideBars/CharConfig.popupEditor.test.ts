@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
 import { saveOverUnseenMemory } from "src/ts/storage/tests/memoryEditorServer";
 
 // `CharConfig`'s fields follow the selected character, which the previous/next character hotkeys
 // change while a popup editor stays open. Each field passes its character as the popup's context,
-// so a popup opened on one character is discarded after a switch instead of landing in the next
+// so a popup opened on one character is preserved after a switch without landing in the next
 // one, even when both hold the same text. Mounted over the real records, selection, and popup
 // editor; unrelated panels and file loading are doubled.
 
@@ -29,6 +29,10 @@ vi.mock("src/lib/SideBars/Scripts/RegexList.svelte", () => ({ default: () => {} 
 vi.mock("src/lib/SideBars/Scripts/TriggerList.svelte", () => ({ default: () => {} }));
 vi.mock("src/lib/SideBars/Toggles.svelte", () => ({ default: () => {} }));
 
+import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
+import { applyRaw, recordData, patchRawCharacter } from "src/ts/storage/records.svelte";
+import PromptPresetSettings from "src/lib/Setting/Pages/PromptPresetSettings.svelte";
+import { editedPreset } from "src/ts/storage/settingsViews.svelte";
 import CharConfig from "./CharConfig.svelte";
 import { normalizeCharacter } from "../../../shared/characters";
 import { language } from "src/lang";
@@ -57,12 +61,14 @@ let instance: ReturnType<typeof mount> | null = null;
 afterEach(() => {
     if (instance) unmount(instance);
     instance = null;
+    closePopupEditorSession(popUpEditorStore.sessionId, "unmount");
+    for (const record of editorDrafts.records) discardEditorDraft(record.id);
     resetGenerationProgress();
     document.body.replaceChildren();
     vi.useRealTimers();
 });
 
-it("a field's popup writes the character it opened on; a character switch while it is open discards it", async () => {
+it("a field's popup writes the character it opened on; a character switch preserves its text without writing to either character", async () => {
     vi.useFakeTimers();
     const previousPopup = { ...popUpEditorStore };
     try {
@@ -108,6 +114,7 @@ it("a field's popup writes the character it opened on; a character switch while 
         flushSync();
         expect(popUpEditorStore.open).toBe(false);
         expect(descriptions()).toEqual(["", ""]);
+        expect(editorDrafts.records).toMatchObject([{ value: "typed for c1", state: "preserved" }]);
 
         openDescriptionPopup();
         await closePopupWith("typed for c2");
@@ -297,5 +304,54 @@ it.each(["a revision notice", "a stale mark"] as const)(
         expect(input.value).toBe(notice ? generatedSummary : originalSummary);
         expect(target.textContent).not.toContain(language.memoryTasks.awaitingSync);
         expect(workQueued()).toBe(false);
+    },
+);
+
+it.each(["Description", "Main Prompt"] as const)(
+    "preserves the %s popup when its real backing field is remotely replaced",
+    async (field) => {
+        vi.useFakeTimers();
+        installFlatDatabaseWithChats({
+            characters: [
+                {
+                    chaId: "c",
+                    type: "character",
+                    name: "C",
+                    desc: "stored description",
+                    chats: [{ id: "k", name: "K", note: "", localLore: [], message: [] }],
+                },
+            ],
+            botPresets: [{ id: "p", name: "P", mainPrompt: "stored prompt" }],
+        });
+        selectCharacter("c");
+        CharConfigSubMenu.set(0);
+        settings.ui.longPressToPopupEditor = true;
+        const target = document.createElement("div");
+        document.body.append(target);
+        settings.ui.useLegacyGUI = true;
+        instance = field === "Description" ? mount(CharConfig, { target }) : mount(PromptPresetSettings, { target });
+        flushSync();
+        const base = field === "Description" ? "stored description" : "stored prompt";
+        const textarea = [...target.querySelectorAll("textarea")].find((field) => field.value === base)!;
+        expect(textarea).toBeDefined();
+        textarea.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+        flushSync();
+        expect(popUpEditorStore).toMatchObject({ open: true, value: base });
+        popUpEditorStore.value = "My unsaved text";
+        if (field === "Description") patchRawCharacter("c", [["desc", "Remote replacement"]]);
+        else {
+            const presets = JSON.parse(JSON.stringify(recordData("presets")));
+            presets[0].mainPrompt = "Remote replacement";
+            applyRaw("presets", presets);
+        }
+        flushSync();
+        await tick();
+        expect(popUpEditorStore.open).toBe(false);
+        expect(field === "Description" ? (characterList()[0] as { desc: string }).desc : editedPreset.mainPrompt).toBe(
+            "Remote replacement",
+        );
+        expect(textarea.value).toBe("Remote replacement");
+        expect(editorDrafts.records).toHaveLength(1);
+        expect(editorDrafts.records[0]).toMatchObject({ base, value: "My unsaved text", state: "conflicted" });
     },
 );

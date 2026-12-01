@@ -38,7 +38,8 @@ import { RISU_SIDEBAR_DRAG_TYPE } from "./dragTypes";
 import { createDialogKeyGate } from "./alertQueue";
 import { chatCheckpointsDialog, checkpointLoadBusy } from "./checkpoints/chatCheckpoints.svelte";
 import { chatHistoryBusy, chatHistoryDialog } from "./checkpoints/chatHistory.svelte";
-import { topBindingLayer, type BindingLayer } from "./gui/dialogLayers";
+import { topBindingLayer, topEscapeOwner, editorNavigationBlocked, type BindingLayer } from "./gui/dialogLayers";
+import { closePopupEditorSession } from "./popupEditorSession.svelte";
 import { isImeComposing } from "./ime";
 import { hostMode } from "./network/remoteHost";
 
@@ -64,7 +65,7 @@ import { hostMode } from "./network/remoteHost";
  *   the lore budget stop dialog; any other Escape from a text field (except the input dialog's own field)
  *   returns before the dialog, settings, and grid handling;
  * - otherwise on Escape answers the shown dialog (when the key gate accepts the stroke), then, with no dialog and no
- *   binding layer left, closes settings, else the grid: an Escape that answers the last dialog also closes settings,
+ *   binding layer left, closes settings, else the grid. A handled Escape always stops at its owning layer,
  *   but that stroke never closes the grid;
  * - never fires a plain-key hotkey in a text field.
  */
@@ -72,7 +73,34 @@ export function initHotkey() {
     // Every stroke of Enter and Escape, seen before any element can stop it: a dialog takes a key only
     // from a stroke that began after it appeared (`createDialogKeyGate`).
     const dialogKeys = createDialogKeyGate(alertStore);
-    window.addEventListener("keydown", (ev) => dialogKeys.keydown(ev), true);
+    window.addEventListener(
+        "keydown",
+        (ev) => {
+            dialogKeys.keydown(ev);
+            if (ev.key !== "Escape" || isImeComposing(ev)) return;
+            const owner = topEscapeOwner();
+            if (owner === "popupEditor") {
+                ev.preventDefault();
+                ev.stopImmediatePropagation();
+                if (!ev.repeat && !isImeComposing(ev) && !get(hostMode)) {
+                    closePopupEditorSession(popUpEditorStore.sessionId, "accept");
+                }
+            } else if (owner === "alert") {
+                ev.preventDefault();
+                ev.stopImmediatePropagation();
+                if (!isImeComposing(ev)) {
+                    answerDialogKey(ev, null);
+                    if (!ev.repeat && !alertStore.hasDialogs() && get(alertStore).type === "progress")
+                        alertToast("Alert Closed");
+                }
+            } else if (ev.repeat) {
+                // A held stroke never dismisses a layer revealed by the first Escape.
+                ev.preventDefault();
+                ev.stopImmediatePropagation();
+            }
+        },
+        true,
+    );
     window.addEventListener("keyup", (ev) => dialogKeys.keyup(ev), true);
     window.addEventListener("blur", () => dialogKeys.reset());
 
@@ -117,6 +145,7 @@ export function initHotkey() {
         if (isImeComposing(ev)) {
             return;
         }
+        if (ev.defaultPrevented) return;
         const hasDialogs = alertStore.hasDialogs();
         const hosting = get(hostMode);
         if (ev.key === "Escape" && hasDialogs) {
@@ -170,6 +199,31 @@ export function initHotkey() {
 
         if (hosting) {
             answerDialogKey(ev, alertInput);
+            return;
+        }
+
+        // A picker's own shortcut may close it. All underlying actions wait for the editor to leave.
+        if (editorNavigationBlocked() && topEscapeOwner() !== "alert") {
+            const layer = topBindingLayer();
+            const action =
+                layer === "modelPresetList"
+                    ? "modelSelect"
+                    : layer === "presetList"
+                      ? "presets"
+                      : layer === "personaList"
+                        ? "persona"
+                        : null;
+            if (
+                action &&
+                hotkeyMatches(
+                    (settings.hotkeys ?? defaultHotkeys).find((hotkey) => hotkey.action === action),
+                    ev,
+                )
+            ) {
+                if (!ev.repeat) closeBindingLayer(layer);
+                ev.preventDefault();
+                ev.stopPropagation();
+            }
             return;
         }
 
@@ -397,25 +451,16 @@ export function initHotkey() {
             }
         }
         if (ev.key === "Escape") {
-            // Read before closing: a dialog (also one waiting for the gap) or a progress overlay.
-            const hadAlert = doingAlert();
-            if (alertStore.dialogVisible()) {
-                answerDialogKey(ev, alertInput);
-            } else if (!alertStore.hasDialogs() && get(alertStore).type === "progress") {
-                // A progress overlay is a status: the toast replaces it until its next update.
-                alertToast("Alert Closed");
-            }
-            // Only the topmost layer closes: the settings and the grid stay under a picker list or the
-            // binding dialog (one without an alert above it closed at the top of this handler).
-            if (!alertStore.hasDialogs() && topBindingLayer() === null) {
-                if (get(settingsOpen)) {
-                    settingsOpen.set(false);
-                } else if (get(gridOpenStore) && !hadAlert) {
-                    // The character grid closes like settings (its URL is a layer, `router/router.svelte.ts`).
-                    gridOpenStore.set(false);
-                }
-            }
             ev.preventDefault();
+            ev.stopPropagation();
+            if (ev.repeat) return;
+            if (doingAlert()) {
+                answerDialogKey(ev, alertInput);
+                return;
+            }
+            if (get(settingsOpen)) settingsOpen.set(false);
+            else if (get(gridOpenStore)) gridOpenStore.set(false);
+            return;
         }
         if (ev.key === "Enter") {
             answerDialogKey(ev, alertInput);
@@ -576,6 +621,9 @@ function focusQuery(query: string) {
 
 function closeBindingLayer(layer: BindingLayer) {
     switch (layer) {
+        case "popupEditor":
+            closePopupEditorSession(popUpEditorStore.sessionId, "accept");
+            break;
         case "loreBudgetStopDialog":
             // Answered as Close through the request, which shows the next waiting stop.
             get(loreBudgetStopDialog)?.resolve("close");
@@ -609,7 +657,7 @@ function changeToPreset(num: number) {
     // The popup editor writes its draft back to the field it was opened on when it closes; with a
     // forwarded preset field that is the shown preset, so it must not change meanwhile. Nothing runs
     // behind a picker list or the binding dialog, which may be choosing for another chat.
-    if (!doingAlert() && !popUpEditorStore.open && topBindingLayer() === null) {
+    if (!doingAlert() && !editorNavigationBlocked()) {
         const pres = settings.presets.filter((preset) => preset.archived !== true);
         if (pres.length > num) {
             if (pickBinding("promptPresetId", pres[num].id, null)) {

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The auto-growing message editor opts into the popup editor: with `popupEditor` it shows the
@@ -29,12 +29,14 @@ import { defaultHotkeys } from "src/ts/defaulthotkeys";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { closePopupEditorSession, popUpEditorStore } from "src/ts/stores.svelte";
+import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import TextAreaResizable from "./TextAreaResizable.svelte";
 
 type Props = {
     value: string;
     popupEditor?: boolean;
     stableHeight?: boolean;
+    readonly?: boolean;
     onchange?: () => void;
 };
 
@@ -56,9 +58,8 @@ function render(initial: Props) {
 async function closePopupWith(text: string) {
     popUpEditorStore.value = text;
     closePopupEditorSession(popUpEditorStore.sessionId);
-    await vi.advanceTimersByTimeAsync(100);
-    flushSync();
-    await vi.advanceTimersByTimeAsync(0);
+    await tick();
+    await tick();
     flushSync();
 }
 
@@ -77,6 +78,7 @@ afterEach(async () => {
     await Promise.all(mounted.splice(0).map((instance) => unmount(instance)));
     document.body.replaceChildren();
     Object.assign(popUpEditorStore, initialPopup);
+    for (const record of editorDrafts.records) discardEditorDraft(record.id);
     vi.useRealTimers();
 });
 
@@ -134,7 +136,7 @@ describe("TextAreaResizable popup editor", () => {
         expect(popUpEditorStore.open).toBe(false);
     });
 
-    it("discards the popup when the bound value changes under it", async () => {
+    it("preserves the popup when the bound value changes under it", async () => {
         const onchange = vi.fn();
         const ui = render({ value: "row A", popupEditor: true, onchange });
         ui.expandButton()!.click();
@@ -146,6 +148,7 @@ describe("TextAreaResizable popup editor", () => {
         expect(popUpEditorStore.open).toBe(false);
         expect(ui.props.value).toBe("row B");
         expect(onchange).not.toHaveBeenCalled();
+        expect(editorDrafts.records).toMatchObject([{ base: "row A", value: "typed in popup", state: "conflicted" }]);
     });
 
     it("keeps a fixed scrollable height with stableHeight and grows otherwise", () => {
@@ -157,3 +160,26 @@ describe("TextAreaResizable popup editor", () => {
         expect(growing.textarea().classList.contains("overflow-y-hidden")).toBe(true);
     });
 });
+
+it.each(["read-only close", "unmount"] as const)(
+    "retains dirty text without stale write-back on %s",
+    async (reason) => {
+        const onchange = vi.fn();
+        const ui = render({ value: "base", popupEditor: true, onchange });
+        ui.expandButton()!.click();
+        flushSync();
+        popUpEditorStore.value = "typed";
+        if (reason === "unmount") await unmount(mounted.pop()!);
+        else {
+            ui.props.readonly = true;
+            flushSync();
+            await closePopupWith("typed");
+        }
+        await tick();
+        expect(popUpEditorStore.open).toBe(false);
+        expect(ui.props.value).toBe("base");
+        expect(onchange).not.toHaveBeenCalled();
+        expect(editorDrafts.records).toMatchObject([{ base: "base", value: "typed", state: "preserved" }]);
+        expect(editorDrafts.records).toHaveLength(1);
+    },
+);

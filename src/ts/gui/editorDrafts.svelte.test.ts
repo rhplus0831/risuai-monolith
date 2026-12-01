@@ -1,0 +1,199 @@
+import { flushSync, mount, tick, unmount } from "svelte";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
+vi.mock("src/ts/stores.svelte", async () => (await import("src/ts/tests/storesMock")).createStoresMock());
+
+import { language } from "src/lang";
+import { alertSelect } from "src/ts/alert";
+import UnsavedEditorDrafts from "src/lib/Others/UnsavedEditorDrafts.svelte";
+import {
+    chooseDraftLeave,
+    createEditorDraft,
+    createEditorDraftScope,
+    discardEditorDraft,
+    draftSnapshot,
+    editorDrafts,
+    preserveEditorDraft,
+    restoreEditorDraft,
+    sameDraft,
+    savedEditorDraft,
+    submitEditorDraft,
+    updateEditorDraft,
+    type DraftIdentity,
+    type LeaveChoice,
+} from "./editorDrafts.svelte";
+
+const identity = (): DraftIdentity => ({ owner: "page", lifetime: { row: Symbol("row") }, field: "section" });
+const mounted: ReturnType<typeof mount>[] = [];
+afterEach(async () => {
+    for (const instance of mounted.splice(0)) await unmount(instance);
+    for (const record of editorDrafts.records) discardEditorDraft(record.id);
+    document.body.replaceChildren();
+    vi.restoreAllMocks();
+    vi.mocked(alertSelect).mockReset();
+});
+
+describe("detached editor drafts", () => {
+    it("detaches mutable collections while retaining symbol row identity and structural equality", () => {
+        const key = Symbol("metadata");
+        const input = {
+            identity: identity(),
+            [key]: { text: "typed" },
+            list: [{ text: "section" }],
+            date: new Date(123),
+            people: new Set([{ id: "person" }]),
+            fields: new Map([[{ id: "field" }, { value: "base" }]]),
+        };
+        const copy = draftSnapshot(input);
+        expect(copy).not.toBe(input);
+        expect(copy.identity.lifetime).not.toBe(input.identity.lifetime);
+        expect(sameDraft(copy, input)).toBe(true);
+        expect(sameDraft(copy.identity, identity())).toBe(false);
+        input.list[0].text = "remote";
+        input[key].text = "changed";
+        input.date.setTime(456);
+        input.people.clear();
+        input.fields.clear();
+        expect(copy.list).toEqual([{ text: "section" }]);
+        expect(copy[key]).toEqual({ text: "typed" });
+        expect(copy.date.getTime()).toBe(123);
+        expect([...copy.people]).toEqual([{ id: "person" }]);
+        expect([...copy.fields]).toEqual([[{ id: "field" }, { value: "base" }]]);
+        expect(sameDraft(copy, input)).toBe(false);
+    });
+
+    it("rejects function values even when nested in a lifetime or collection", () => {
+        for (const value of [{ lifetime: { read: () => "text" } }, new Map([["read", () => "text"]])]) {
+            expect(() => draftSnapshot(value)).toThrow(TypeError);
+        }
+    });
+
+    it("drops structurally clean drafts and preserves dirty data exactly once", () => {
+        const clean = createEditorDraft({ label: "Clean", base: { text: "base" }, value: { text: "base" } });
+        preserveEditorDraft(clean);
+        expect(editorDrafts.records).toEqual([]);
+        const id = createEditorDraft({ identity: identity(), label: "Section", base: "base", value: "typed" });
+        preserveEditorDraft(id);
+        preserveEditorDraft(id);
+        expect(editorDrafts.records).toMatchObject([{ id, base: "base", value: "typed", state: "preserved" }]);
+        expect(editorDrafts.records).toHaveLength(1);
+    });
+
+    it("acknowledges only the submitted version, retaining text typed while a save is pending", () => {
+        const id = createEditorDraft({ label: "Section", base: "base", value: "submitted" });
+        const pending = submitEditorDraft(id)!;
+        updateEditorDraft(id, "typed during save");
+        expect(savedEditorDraft(pending)).toBe(false);
+        expect(editorDrafts.records).toMatchObject([{ id, value: "typed during save", base: "base" }]);
+        // Returning to the same text is still a newer edit than the pending submission.
+        updateEditorDraft(id, "submitted");
+        expect(savedEditorDraft(pending)).toBe(false);
+        expect(savedEditorDraft(submitEditorDraft(id))).toBe(true);
+        expect(editorDrafts.records).toEqual([]);
+    });
+
+    it("restores only the same identity and base and never rebases a conflicted draft", () => {
+        const address = identity();
+        const id = createEditorDraft({
+            identity: address,
+            label: "Section",
+            base: { text: "base" },
+            value: { text: "typed" },
+        });
+        preserveEditorDraft(id);
+        expect(restoreEditorDraft(identity(), { text: "base" })).toBeUndefined();
+        const restored = restoreEditorDraft(address, { text: "base" })!;
+        expect(restored).toEqual({ text: "typed" });
+        restored.text = "mutated outside";
+        expect(restoreEditorDraft(address, { text: "remote" })).toBeUndefined();
+        expect(editorDrafts.records).toMatchObject([
+            { id, base: { text: "base" }, value: { text: "typed" }, state: "conflicted" },
+        ]);
+        expect(restoreEditorDraft(address, { text: "base" })).toBeUndefined();
+    });
+});
+
+describe("shared leave decision", () => {
+    it.each<[string, LeaveChoice]>([
+        ["0", "stay"],
+        ["1", "keep"],
+        ["2", "discard"],
+        ["", "stay"],
+    ])("maps answer %j to %s with explicit recovery choices", async (answer, choice) => {
+        vi.mocked(alertSelect).mockResolvedValueOnce(answer);
+        expect(await chooseDraftLeave()).toBe(choice);
+        const text = language.unsavedEditorDrafts;
+        expect(alertSelect).toHaveBeenCalledExactlyOnceWith(
+            [text.stay, text.keepAndLeave, text.discard],
+            text.leaveQuestion,
+        );
+    });
+
+    it.each(["stay", "keep", "discard"] as const)(
+        "%s applies once to the dirty scope, including disposal",
+        async (choice) => {
+            const scope = createEditorDraftScope();
+            const address = identity();
+            const slot = scope.register(() => ({ identity: address, label: "Section", base: "base", value: "typed" }));
+            vi.mocked(alertSelect).mockResolvedValueOnce({ stay: "0", keep: "1", discard: "2" }[choice]);
+            expect(slot.dirty()).toBe(true);
+            expect(await scope.leave()).toBe(choice !== "stay");
+            expect(editorDrafts.records).toHaveLength(choice === "discard" ? 0 : 1);
+            if (choice !== "discard")
+                expect(editorDrafts.records[0].state).toBe(choice === "keep" ? "preserved" : "editing");
+            scope.dispose();
+            expect(editorDrafts.records).toHaveLength(choice === "discard" ? 0 : 1);
+        },
+    );
+
+    it("preserves the old base as conflicted when a mounted field is replaced remotely", () => {
+        const scope = createEditorDraftScope();
+        let input = { identity: identity(), label: "Section", base: "base", value: "typed" };
+        const slot = scope.register(() => input);
+        slot.sync();
+        input = { ...input, base: "remote", value: "remote" };
+        slot.sync();
+        scope.dispose();
+        expect(editorDrafts.records).toMatchObject([{ base: "base", value: "typed", state: "conflicted" }]);
+        expect(editorDrafts.records).toHaveLength(1);
+    });
+});
+
+it("renders only recoverable drafts with selectable readonly text, Copy, and explicit Discard", async () => {
+    const target = document.createElement("div");
+    document.body.append(target);
+    mounted.push(mount(UnsavedEditorDrafts, { target }));
+    flushSync();
+    expect(target.children).toHaveLength(0);
+    const editing = createEditorDraft({ label: "Still editing", base: "", value: "active" });
+    const preserved = createEditorDraft({ label: "Note", base: "base", value: "recover me" });
+    const conflicted = createEditorDraft({ label: "Conflict", base: "old", value: "keep my text" });
+    preserveEditorDraft(preserved);
+    preserveEditorDraft(conflicted, true);
+    flushSync();
+    const sections = target.querySelectorAll("section");
+    expect(sections).toHaveLength(2);
+    expect(target.textContent).not.toContain("Still editing");
+    expect(sections[1].textContent).toContain(language.unsavedEditorDrafts.conflict);
+    const textarea = sections[0].querySelector("textarea")!;
+    expect(textarea.value).toBe("recover me");
+    expect(textarea.readOnly).toBe(true);
+    expect(textarea.disabled).toBe(false);
+    textarea.focus();
+    textarea.select();
+    expect(document.activeElement).toBe(textarea);
+    expect(textarea.selectionEnd - textarea.selectionStart).toBe(textarea.value.length);
+    const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    const buttons = sections[0].querySelectorAll("button");
+    expect(buttons[0].textContent?.trim()).toBe(language.unsavedEditorDrafts.copy);
+    buttons[0].click();
+    await tick();
+    expect(clipboard).toHaveBeenCalledExactlyOnceWith("recover me");
+    expect(editorDrafts.records).toHaveLength(3);
+    expect(buttons[1].textContent?.trim()).toBe(language.unsavedEditorDrafts.discard);
+    buttons[1].click();
+    flushSync();
+    expect(editorDrafts.records.map((record) => record.id)).toEqual([editing, conflicted]);
+    expect(target.querySelectorAll("textarea")).toHaveLength(1);
+});

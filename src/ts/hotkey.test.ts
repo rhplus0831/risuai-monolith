@@ -1,6 +1,11 @@
 // @vitest-environment happy-dom
 
 import { get, type Writable } from "svelte/store";
+import { flushSync, mount, tick, unmount } from "svelte";
+import MemoPanel from "src/lib/Others/MemoPanel.svelte";
+import { memoPanelOpen } from "./screenVisibility";
+import { startPopupEditorSession } from "./popupEditorSession.svelte";
+import { discardEditorDraft, editorDrafts } from "./gui/editorDrafts.svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The preset hotkeys (Ctrl+1 to Ctrl+9) map their index to the preset's id and select it for this
@@ -65,7 +70,7 @@ beforeEach(() => {
     sessionStorage.clear();
     localStorage.clear();
     selectPreset("");
-    // The write-only `llmSecrets` state (7b): an empty masked record and no queued credential write.
+    // The write-only `llmSecrets` state: an empty masked record and no queued credential write.
     llmSecretState.queue.splice(0);
     setMaskedSecrets(maskLlmSecrets({}));
     installFlatDatabase({
@@ -417,8 +422,11 @@ describe("the preset hotkeys and Escape with the binding layers", () => {
     const pressPlain = (key: string) =>
         document.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
     /** A whole stroke: the key goes down (`repeat` for an auto-repeat) and, unless held, up again. */
-    const stroke = (key: string, { repeat = false, hold = false, target = document as EventTarget } = {}) => {
-        const event = new KeyboardEvent("keydown", { key, repeat, bubbles: true, cancelable: true });
+    const stroke = (
+        key: string,
+        { repeat = false, hold = false, ctrlKey = false, target = document as EventTarget } = {},
+    ) => {
+        const event = new KeyboardEvent("keydown", { key, repeat, ctrlKey, bubbles: true, cancelable: true });
         target.dispatchEvent(event);
         if (!hold) {
             target.dispatchEvent(new KeyboardEvent("keyup", { key, bubbles: true, cancelable: true }));
@@ -581,7 +589,7 @@ describe("the preset hotkeys and Escape with the binding layers", () => {
             expect(alertToast).toHaveBeenCalledWith("Alert Closed");
             expect(layers()).toMatchObject({ preset: { chatRef: refK }, dialog: refK, settings: true });
 
-            // Without a layer, an alert and the settings close together, as before.
+            // The alert owns this stroke even when Settings is its only underlying layer.
             vi.mocked(alertToast).mockClear();
             closeAll();
             settingsOpen.set(true);
@@ -590,12 +598,75 @@ describe("the preset hotkeys and Escape with the binding layers", () => {
             stroke("Escape");
             await expect(second.closed).resolves.toBe("");
             expect(alertToast).toHaveBeenCalledWith("Alert Closed");
-            expect(layers()).toMatchObject({ settings: false });
+            expect(layers()).toMatchObject({ settings: true });
             await vi.advanceTimersByTimeAsync(NEXT_DIALOG_GAP_MS);
             expect(alertStore.hasDialogs()).toBe(false);
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it("Escape from a popup toolbar closes only the popup and its held repeat leaves Settings open", async () => {
+        settingsOpen.set(true);
+        const preview = document.createElement("button");
+        preview.textContent = "Preview";
+        const popup = document.createElement("div");
+        popup.setAttribute("data-popup-editor", "");
+        popup.append(preview);
+        document.body.append(popup);
+        const handle = startPopupEditorSession("base");
+        preview.focus();
+        stroke("Escape", { target: preview, hold: true });
+        expect(popUpEditorStore.open).toBe(false);
+        expect(await handle.closed).toMatchObject({ reason: "accept" });
+        expect(get(settingsOpen)).toBe(true);
+        stroke("Escape", { target: preview, repeat: true });
+        expect(get(settingsOpen)).toBe(true);
+    });
+
+    it("blocks character and home shortcuts while a dirty Memo panel retains normal editing shortcuts", async () => {
+        installFlatDatabaseWithChats({
+            characters: ["c", "z"].map((chaId) => ({ chaId, name: chaId, type: "character", chats: [chat("k")] })),
+        });
+        selectCharacter("c");
+        selectChat("c", "k");
+        settings.hotkeys = structuredClone(defaultHotkeys);
+        const target = document.createElement("div");
+        document.body.append(target);
+        memoPanelOpen.set(true);
+        const panel = mount(MemoPanel, { target });
+        try {
+            flushSync();
+            [...target.querySelectorAll("button")]
+                .find((button) => button.textContent?.trim() === language.chatMemos.add)!
+                .click();
+            flushSync();
+            const field = target.querySelector("textarea")!;
+            field.value = "Unsaved memo";
+            field.dispatchEvent(new Event("input", { bubbles: true }));
+            await tick();
+            field.focus();
+            for (const key of ["]", "[", "h"]) {
+                stroke(key, { target: field, ctrlKey: true });
+                await tick();
+                expect(selection.characterId).toBe("c");
+                expect(get(memoPanelOpen)).toBe(true);
+                expect(field.value).toBe("Unsaved memo");
+            }
+            for (const key of ["c", "v", "z"]) {
+                expect(stroke(key, { target: field, ctrlKey: true }).defaultPrevented).toBe(false);
+            }
+        } finally {
+            await unmount(panel);
+            memoPanelOpen.set(false);
+            for (const record of editorDrafts.records) discardEditorDraft(record.id);
+        }
+        stroke("]", { ctrlKey: true });
+        expect(selection.characterId).toBe("z");
+        stroke("[", { ctrlKey: true });
+        expect(selection.characterId).toBe("c");
+        stroke("h", { ctrlKey: true });
+        expect(selection.characterId).toBeNull();
     });
 
     describe("dialog keyboard ownership", () => {
@@ -637,7 +708,7 @@ describe("the preset hotkeys and Escape with the binding layers", () => {
             stroke("Escape");
             expect(alertStore.hasDialogs()).toBe(false);
             await expect(dialogs[0].closed).resolves.toBe("");
-            expect(get(settingsOpen)).toBe(false);
+            expect(get(settingsOpen)).toBe(true);
         });
 
         it("stops Escape before underlying window panels while a dialog is shown or queued", async () => {
@@ -664,10 +735,13 @@ describe("the preset hotkeys and Escape with the binding layers", () => {
                 await vi.advanceTimersByTimeAsync(NEXT_DIALOG_GAP_MS);
                 stroke("Escape");
                 await expect(second.closed).resolves.toBe("");
-                expect(get(settingsOpen)).toBe(false);
+                expect(get(settingsOpen)).toBe(true);
                 expect(underlyingPanel).not.toHaveBeenCalled();
 
                 stroke("Escape");
+                expect(get(settingsOpen)).toBe(false);
+                expect(underlyingPanel).not.toHaveBeenCalled();
+                stroke("F12");
                 expect(underlyingPanel).toHaveBeenCalledTimes(1);
             } finally {
                 window.removeEventListener("keydown", underlyingPanel);
@@ -802,7 +876,7 @@ describe("the preset hotkeys and Escape with the binding layers", () => {
     });
 });
 
-describe("text entry outside an input or textarea (crosscheck row 13)", () => {
+describe("text entry outside an input or textarea", () => {
     // A plain-key hotkey (Space: focus the composer) stays away from text being typed: an editable
     // element (`contenteditable` with no value counts) or an EditContext host, the plain `div`
     // Chrome's Monaco types into.
@@ -843,7 +917,7 @@ describe("text entry outside an input or textarea (crosscheck row 13)", () => {
     });
 });
 
-describe("the model select hotkey (crosscheck row 14)", () => {
+describe("the model select hotkey", () => {
     it("Ctrl+M opens the model preset list and closes it again", () => {
         openModelPresetList.set(false);
         press("m");

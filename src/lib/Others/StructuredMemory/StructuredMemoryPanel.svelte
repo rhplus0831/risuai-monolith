@@ -3,7 +3,12 @@
     import { chatHypaV3Preset, chatMemoryEnabled } from "../../../../shared/chatMemory.ts";
     import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
     import { RefreshCcwIcon, XIcon } from "@lucide/svelte";
-    import { onDestroy, untrack, type Component } from "svelte";
+    import { onDestroy, setContext, untrack, type Component } from "svelte";
+    import { get } from "svelte/store";
+    import { hostMode } from "src/ts/network/remoteHost";
+    import { topEscapeOwner } from "src/ts/gui/dialogLayers";
+    import { isImeComposing } from "src/ts/ime";
+    import { createEditorDraftScope, draftScopeContext } from "src/ts/gui/editorDrafts.svelte";
     import { language } from "src/lang";
     import { alertConfirm, alertError, alertToast } from "src/ts/alert";
     import { requestMessageJump } from "src/ts/messageSearch.svelte";
@@ -102,6 +107,20 @@
      * writer line's buttons stay off. Pausing, resuming, and above all abandoning are always a press away,
      * and the contents are read again when the run's task ends.
      */
+
+    const draftScope = createEditorDraftScope();
+    setContext(draftScopeContext, draftScope);
+    let mounted = true;
+    onDestroy(() => {
+        draftScope.dispose();
+        mounted = false;
+    });
+    function escape(event: KeyboardEvent) {
+        if (event.key !== "Escape" || isImeComposing(event) || topEscapeOwner() !== "memory" || get(hostMode)) return;
+        event.stopPropagation();
+        event.preventDefault();
+        if (!event.repeat && !isImeComposing(event)) void close();
+    }
 
     const text = language.structuredMemory.panel;
     const receiptText = language.structuredMemory.receipt;
@@ -537,15 +556,19 @@
         );
     }
 
-    function close() {
-        $hypaV3ModalOpen = false;
+    async function close() {
+        const identity = chatIdentity;
+        if ((!draftScope.dirty() || (await draftScope.leave())) && mounted && identity === chatIdentity)
+            $hypaV3ModalOpen = false;
     }
 
     /** What a jump between tabs asked the tab to show, in the chat it was asked in. */
     let asked = $state.raw<(MemoryPanelTarget & { chatKey: string | null }) | null>(null);
     const focus = $derived(asked?.chatKey === chatKey ? asked : null);
 
-    function open(target: MemoryPanelTarget) {
+    async function open(target: MemoryPanelTarget) {
+        const identity = chatIdentity;
+        if ((draftScope.dirty() && !(await draftScope.leave())) || !mounted || identity !== chatIdentity) return;
         tab = target.tab;
         asked = { ...target, chatKey };
     }
@@ -556,20 +579,27 @@
     }
 
     /** A person's choice of tab: nothing a jump asked for carries over. */
-    function chooseTab(value: string | number) {
+    async function chooseTab(value: string | number) {
+        if (value === tab) return;
+        const identity = chatIdentity;
+        if ((draftScope.dirty() && !(await draftScope.leave())) || !mounted || identity !== chatIdentity) return;
         tab = value;
         asked = null;
     }
 
     /** Leaves for the message. The panel can sit over a closed chat, so the jump opens it. */
-    function jump(messageId: Parameters<typeof requestMessageJump>[1]) {
+    async function jump(messageId: Parameters<typeof requestMessageJump>[1]) {
+        const identity = chatIdentity;
+        if ((draftScope.dirty() && !(await draftScope.leave())) || !mounted || identity !== chatIdentity) return;
         if (chatRef) {
             setChatOpen(true);
             requestMessageJump(chatRef, messageId);
-            close();
+            $hypaV3ModalOpen = false;
         }
     }
 </script>
+
+<svelte:window onkeydowncapture={escape} />
 
 <div class="fixed inset-0 z-40 p-1 sm:p-2 bg-black/50">
     <div class="flex justify-center w-full h-full">

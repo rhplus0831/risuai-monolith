@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { NEXT_DIALOG_GAP_MS, type AlertDialog } from "./alertQueue";
+import { NEXT_DIALOG_GAP_MS, registerAlertLayer, type AlertDialog } from "./alertQueue";
+import { startPopupEditorSession, closePopupEditorSession, popUpEditorStore } from "./popupEditorSession.svelte";
+import { discardEditorDraft, editorDrafts } from "./gui/editorDrafts.svelte";
 
 vi.mock("src/ts/process/serverCommands", async () =>
     (await import("src/ts/process/tests/serverCommandsMock")).createServerCommandsMock(),
@@ -50,6 +52,8 @@ beforeEach(() => {
     });
 });
 afterEach(async () => {
+    closePopupEditorSession(popUpEditorStore.sessionId, "unmount");
+    for (const record of editorDrafts.records) discardEditorDraft(record.id);
     hostMode.set(false);
     localStorage.removeItem("risu-remote-host");
     openPersonaList.set(false);
@@ -65,6 +69,29 @@ afterEach(async () => {
     window.dispatchEvent(new Event("blur"));
     vi.useRealTimers();
 });
+
+it.each(["parent", "covering"] as const)(
+    "Escape closes only the top layer when the alert is %s to the popup",
+    async (relationship) => {
+        const element = document.createElement("div");
+        element.setAttribute("data-alert-dialog", "");
+        const opener = document.createElement("textarea");
+        element.append(opener);
+        document.body.append(element);
+        const parent = relationship === "parent" ? open("ask") : null;
+        const registration = registerAlertLayer(element, parent);
+        const popup = startPopupEditorSession("base", undefined, undefined, undefined, {
+            opener: parent ? opener : document.body,
+        });
+        const covering = parent ? null : open("ask");
+        stroke(document, "Escape");
+        expect(popUpEditorStore.open).toBe(relationship === "covering");
+        expect(alertStore.dialogVisible()).toBe(relationship === "parent");
+        if (parent) expect(await popup.closed).toMatchObject({ reason: "accept", value: "base" });
+        else await expect(covering!.closed).resolves.toBe("");
+        registration.destroy();
+    },
+);
 
 it("host mode blocks stored hotkeys, preset shortcuts, and Escape closing app layers", async () => {
     installFlatDatabaseWithChats({

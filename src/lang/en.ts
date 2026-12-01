@@ -7,6 +7,17 @@ const memoryCostText = (calls: number, tokens: number) =>
 
 /** Complete UI string catalog and source type; other `src/lang/` locales supply `DeepPartial` overrides. */
 export const languageEnglish = {
+    unsavedEditorDrafts: {
+        title: "Unsaved editor drafts",
+        leaveQuestion: "Keep your unsaved changes before leaving?",
+        stay: "Stay",
+        keepAndLeave: "Keep draft and leave",
+        discard: "Discard",
+        copy: "Copy",
+        copied: "Copied",
+        conflict: "Saved text has changed",
+        unnamed: "Text editor",
+    },
     cssImportTrust: {
         title: "Allowed CSS import domains",
         blockedTitle: "External stylesheet blocked",

@@ -12,7 +12,7 @@
 
 <script lang="ts">
     import { PencilIcon, PinIcon, PinOffIcon, PlusIcon, TrashIcon, XIcon } from "@lucide/svelte";
-    import { onDestroy, onMount } from "svelte";
+    import { onDestroy, onMount, setContext, untrack } from "svelte";
     import { get } from "svelte/store";
     import { MAX_CHAT_MEMO_TEXT } from "../../../shared/chatMemos.ts";
     import { language } from "src/lang";
@@ -30,12 +30,19 @@
         type ChatMemoWriteResult,
     } from "src/ts/chatMemos";
     import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
-    import { topBindingLayer } from "src/ts/gui/dialogLayers";
+    import { topBindingLayer, topEscapeOwner, canRestoreLayerFocus } from "src/ts/gui/dialogLayers";
     import { requestMessageJump } from "src/ts/messageSearch.svelte";
     import { hostMode } from "src/ts/network/remoteHost";
     import { parseMarkdownSafe } from "src/ts/parser/parser.svelte";
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
-    import { currentChatRef } from "src/ts/storage/chatStore.svelte";
+    import {
+        createEditorDraftScope,
+        draftScopeContext,
+        useEditorDraft,
+        restoreEditorDraft,
+        sameDraft,
+    } from "src/ts/gui/editorDrafts.svelte";
+    import { currentChatRef, chatOwnerToken } from "src/ts/storage/chatStore.svelte";
     import { setChatOpen } from "src/ts/storage/selection.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { findCharacterbyId, getUserName } from "src/ts/util";
@@ -56,21 +63,51 @@
         original: { text: string; messageIds: string[] };
     };
     let draft = $state<MemoDraft | null>(null);
-    const dirty = $derived(
-        draft !== null &&
-            (draft.text !== draft.original.text ||
-                draft.messageIds.length !== draft.original.messageIds.length ||
-                draft.messageIds.some((id, index) => id !== draft.original.messageIds[index])),
+    const draftScope = createEditorDraftScope();
+    setContext(draftScopeContext, draftScope);
+    const lifetime = ref ? { ...ref, owner: chatOwnerToken(ref.chaId) } : null;
+    const identity = (id: string | null) => ({ owner: "memo", lifetime, field: id ?? "new" });
+    const memoDraft = useEditorDraft(() =>
+        draft
+            ? {
+                  identity: identity(draft.id),
+                  label: language.chatMemos.title,
+                  base: draft.original,
+                  value: { text: draft.text, messageIds: draft.messageIds },
+              }
+            : null,
     );
+    const conflicted = $derived(
+        draft?.id != null &&
+            !sameDraft(
+                draft.original,
+                memos.find(({ id }) => id === draft.id)?.memo && {
+                    text: memos.find(({ id }) => id === draft.id).memo.text,
+                    messageIds: memos.find(({ id }) => id === draft.id).memo.messageIds ?? [],
+                },
+            ),
+    );
+    $effect.pre(() => {
+        if (conflicted) untrack(() => memoDraft.preserve(true));
+    });
     const draftAtTop = $derived(draft !== null && (draft.id === null || !memos.some(({ id }) => id === draft.id)));
 
     function isCurrent(): boolean {
         const current = currentChatRef();
-        return !destroyed && ref !== null && current?.chaId === ref.chaId && current?.chatId === ref.chatId;
+        return (
+            !destroyed &&
+            ref !== null &&
+            chatOwnerToken(ref.chaId) === lifetime?.owner &&
+            current?.chaId === ref.chaId &&
+            current?.chatId === ref.chatId
+        );
     }
 
     $effect(() => {
-        if (!isCurrent()) memoPanelOpen.set(false);
+        if (!isCurrent()) {
+            untrack(() => draftScope.preserve());
+            memoPanelOpen.set(false);
+        }
     });
 
     $effect(() => {
@@ -95,13 +132,18 @@
         }
         return () => {
             const active = document.activeElement;
-            if (previousFocus?.isConnected && (!active || active === document.body || dialog?.contains(active))) {
+            if (
+                previousFocus &&
+                canRestoreLayerFocus(previousFocus) &&
+                (!active || active === document.body || dialog?.contains(active))
+            ) {
                 previousFocus.focus();
             }
         };
     });
 
     onDestroy(() => {
+        draftScope.dispose();
         destroyed = true;
         pendingSource = null;
         memoPanelOpen.set(false);
@@ -135,16 +177,22 @@
             messageIds: source ? [source.messageId] : messageIds,
             original: { text, messageIds: [...messageIds] },
         };
+        const restored = restoreEditorDraft(identity(draft.id), draft.original);
+        if (restored) {
+            draft.text = restored.text;
+            draft.messageIds = restored.messageIds;
+        }
     }
 
     function save() {
-        if (!ref || !isCurrent() || !draft) return;
+        if (!ref || !isCurrent() || !draft || conflicted) return;
+        const submitted = memoDraft.submit();
         const messageIds = draft.messageIds.length ? [...draft.messageIds] : undefined;
         const result =
             draft.id === null
                 ? addChatMemo(ref, draft.text, messageIds)
                 : saveChatMemo(ref, draft.id, draft.text, messageIds);
-        if (result.ok) draft = null;
+        if (result.ok && memoDraft.saved(submitted)) draft = null;
         else showFailure(result);
     }
 
@@ -162,17 +210,15 @@
 
     async function requestClose() {
         if (!isCurrent()) return;
-        if (dirty) {
-            const confirmed = await alertConfirm(language.chatMemos.confirmDiscard);
-            if (!isCurrent() || !confirmed) return;
-        }
+        if ((draftScope.dirty() && !(await draftScope.leave())) || !isCurrent()) return;
         memoPanelOpen.set(false);
     }
 
     function closeOnEscape(event: KeyboardEvent) {
-        if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+        if (event.key !== "Escape" || event.repeat || event.isComposing || event.keyCode === 229) return;
         if (get(hostMode)) return;
-        if (doingAlert() || get(terminalNotice) !== null || topBindingLayer() !== null) return;
+        if (doingAlert() || get(terminalNotice) !== null || topBindingLayer() !== null || topEscapeOwner() === "memory")
+            return;
         event.stopPropagation();
         event.preventDefault();
         void requestClose();
@@ -190,10 +236,7 @@
 
     async function jump(messageId: string) {
         if (!ref || !isCurrent()) return;
-        if (dirty) {
-            const confirmed = await alertConfirm(language.chatMemos.confirmDiscard);
-            if (!isCurrent() || !confirmed) return;
-        }
+        if ((draftScope.dirty() && !(await draftScope.leave())) || !isCurrent()) return;
         setChatOpen(true);
         requestMessageJump(ref, messageId);
         memoPanelOpen.set(false);
@@ -246,6 +289,7 @@
             <button
                 type="button"
                 class="rounded-md border border-darkborderc px-3 py-1 hover:bg-selected"
+                disabled={conflicted}
                 onclick={save}
             >
                 {language.chatMemos.save}
@@ -253,7 +297,10 @@
             <button
                 type="button"
                 class="rounded-md border border-darkborderc px-3 py-1 hover:bg-selected"
-                onclick={() => (draft = null)}
+                onclick={() => {
+                    memoDraft.discard();
+                    draft = null;
+                }}
             >
                 {language.chatMemos.cancel}
             </button>

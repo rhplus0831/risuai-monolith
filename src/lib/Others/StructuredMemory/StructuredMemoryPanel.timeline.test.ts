@@ -1,14 +1,15 @@
 // @vitest-environment happy-dom
 import { flushSync, unmount } from "svelte";
 import { get } from "svelte/store";
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import { language } from "src/lang";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import { findChat, setMessageText, setChatMeta, patchMessage } from "src/ts/storage/chatStore.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { hypaV3ModalOpen } from "src/ts/stores.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
-import { alertConfirm, alertError, alertToast } from "src/ts/alert";
+import { alertConfirm, alertSelect, alertError, alertToast } from "src/ts/alert";
 import { pendingMessageJump } from "src/ts/messageSearch.svelte";
 import {
     requestMemoryPanelTarget,
@@ -33,6 +34,7 @@ import {
     facts,
     install,
     instance,
+    mountedPanel,
     message,
     open,
     press,
@@ -77,6 +79,11 @@ vi.mock("src/ts/globalApi.svelte", async () =>
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
 setupStructuredMemoryPanel(io);
+
+beforeEach(() => vi.mocked(alertSelect).mockReset().mockResolvedValue("0"));
+afterEach(() => {
+    for (const record of editorDrafts.records) discardEditorDraft(record.id);
+});
 
 /** Serve the same events through the coverage, story and record routes, each with its own fields. */
 function serveTimelineEvents(events: (Partial<MemoryEvent> & { id: string; sourceIndex?: number })[]) {
@@ -1533,4 +1540,95 @@ it("releases the chapter buttons when a newer refresh installs before a removal'
     await settle();
     expect(make().disabled).toBe(false);
     expect(query(chapterBox("old"))).toBeNull();
+});
+
+async function openDirtyEvent() {
+    const state = serveAnchoredEvent();
+    const second = { ...state.event, id: "second", title: "Second event" };
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (url.startsWith(storyRoute)) return storyAnswer(state.revision, [state.event, second]);
+        if (url.endsWith("/records/events/second")) return Response.json({ revision: state.revision, data: second });
+        if (url.includes("/coverage"))
+            return Response.json({
+                revision: state.revision,
+                events: [state.event, second].map((event) => ({ ...event, messageIds: ["u0", "a0"], sourceIndex: 0 })),
+                runs: [],
+                next: null,
+            });
+        return fetch(url, init, options);
+    });
+    await open();
+    await chooseTab("timeline");
+    await chooseTimelineView("manage");
+    click('[data-memory-event="e"] > button');
+    await settle();
+    press("[data-memory-event-edit]");
+    typePageField("[data-memory-event-editor] input", "My event title");
+    typePageField("[data-memory-event-editor] textarea", "My unsaved event summary");
+    await settle();
+    return state;
+}
+const eventValue = { draftTitle: "My event title", draftSummary: "My unsaved event summary" };
+
+it.each(["stay", "keep", "discard"] as const)("%s decides a tab switch with an event draft", async (choice) => {
+    await openDirtyEvent();
+    vi.mocked(alertSelect).mockResolvedValueOnce({ stay: "0", keep: "1", discard: "2" }[choice]);
+    const pages = [
+        ...target.querySelectorAll<HTMLButtonElement>(
+            `[role="group"][aria-label="${language.structuredMemory.panel.sections}"] button`,
+        ),
+    ].find((button) => button.textContent?.trim() === language.structuredMemory.panel.pages)!;
+    pages.click();
+    await settle();
+    expect(query(`[data-memory-panel="${choice === "stay" ? "timeline" : "pages"}"]`)).not.toBeNull();
+    if (choice === "stay")
+        expect(target.querySelector<HTMLTextAreaElement>("[data-memory-event-editor] textarea")?.value).toBe(
+            eventValue.draftSummary,
+        );
+    expect(editorDrafts.records).toHaveLength(choice === "discard" ? 0 : 1);
+    if (choice === "keep") expect(editorDrafts.records[0]).toMatchObject({ state: "preserved", value: eventValue });
+    expect(sentEdits()).toEqual([]);
+});
+
+it.each(["stay", "keep", "discard"] as const)("%s decides a row switch with an event draft", async (choice) => {
+    await openDirtyEvent();
+    vi.mocked(alertSelect).mockResolvedValueOnce({ stay: "0", keep: "1", discard: "2" }[choice]);
+    click('[data-memory-event="second"] > button');
+    await settle();
+    expect(query('[data-memory-event="e"] > button')?.getAttribute("aria-expanded")).toBe(
+        choice === "stay" ? "true" : "false",
+    );
+    expect(query('[data-memory-event="second"] > button')?.getAttribute("aria-expanded")).toBe(
+        choice === "stay" ? "false" : "true",
+    );
+    expect(editorDrafts.records).toHaveLength(choice === "discard" ? 0 : 1);
+    if (choice === "keep") expect(editorDrafts.records[0]).toMatchObject({ state: "preserved", value: eventValue });
+    expect(sentEdits()).toEqual([]);
+});
+
+it("preserves an event draft as conflicted when a remote replacement overtakes its base", async () => {
+    const state = await openDirtyEvent();
+    const release = beginLocalSend(ref)!;
+    releases.push(release);
+    await settle();
+    state.event = { ...state.event, summary: "Remote event summary" };
+    state.revision = "remote-revision";
+    release();
+    await settle();
+    expect(query("[data-memory-event-editor]")).toBeNull();
+    expect(target.textContent).toContain("Remote event summary");
+    expect(editorDrafts.records).toMatchObject([{ state: "conflicted", value: eventValue }]);
+    expect(editorDrafts.records).toHaveLength(1);
+    expect(sentEdits()).toEqual([]);
+});
+
+it("preserves the event title and summary once when the panel unmounts", async () => {
+    await openDirtyEvent();
+    await unmount(instance!);
+    mountedPanel.instance = undefined;
+    expect(editorDrafts.records).toMatchObject([{ state: "preserved", value: eventValue }]);
+    expect(editorDrafts.records).toHaveLength(1);
+    expect(alertSelect).not.toHaveBeenCalled();
+    expect(sentEdits()).toEqual([]);
 });

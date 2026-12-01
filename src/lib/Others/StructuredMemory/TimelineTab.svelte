@@ -2,6 +2,8 @@
     import { ChevronDownIcon, ChevronRightIcon, Trash2Icon, XIcon } from "@lucide/svelte";
     import { getAbortSignal, onDestroy, tick, untrack } from "svelte";
     import { SvelteMap } from "svelte/reactivity";
+    import { useEditorDraft, useEditorDraftScope } from "src/ts/gui/editorDrafts.svelte";
+    import { chatOwnerToken } from "src/ts/storage/chatStore.svelte";
     import { language } from "src/lang";
     import { alertConfirm, alertError, alertToast } from "src/ts/alert";
     import {
@@ -105,7 +107,7 @@
      * Edits and repairs refresh both stories and chapters in Read or invalidate both for the next
      * switch from Manage. Text edits and mark releases also reread the open record. A draft keeps
      * its base title and summary: a read that changes either closes it with `changed`, and selecting
-     * another event or closing the event discards it. Text edits share the repair's send guard; greeting
+     * another event or closing the event preserves it. Text edits share the repair's send guard; greeting
      * choices hold their own request guard and use the same revisioned repair route.
      */
 
@@ -178,6 +180,30 @@
     let editor = $state.raw<{ id: string; title: string; summary: string } | null>(null);
     let draftTitle = $state("");
     let draftSummary = $state("");
+    const draftScope = useEditorDraftScope();
+    const draftLifetime = untrack(() => ({ ...chatRef, owner: chatOwnerToken(chatRef.chaId) }));
+    const eventDraft = useEditorDraft(() =>
+        editor
+            ? {
+                  identity: { owner: "memory-timeline", lifetime: draftLifetime, field: editor.id },
+                  label: editor.title || panelText.timeline,
+                  base: {
+                      eventId: editor.id,
+                      baseTitle: editor.title,
+                      baseSummary: editor.summary,
+                      draftTitle: editor.title,
+                      draftSummary: editor.summary,
+                  },
+                  value: {
+                      eventId: editor.id,
+                      baseTitle: editor.title,
+                      baseSummary: editor.summary,
+                      draftTitle,
+                      draftSummary,
+                  },
+              }
+            : null,
+    );
     /** Page and thread titles by id; null until read, and a failed read leaves the ids. */
     let pageTitles = $state.raw<ReadonlyMap<string, string> | null>(null);
     let threadTitles = $state.raw<ReadonlyMap<string, string> | null>(null);
@@ -436,7 +462,7 @@
         const ref = chatRef;
         const number = ++openNumber;
         const result = await readStructuredMemoryRecord(ref, "events", id);
-        if (number !== openNumber || !sameChat(ref) || openId !== id) {
+        if (!mounted || number !== openNumber || !sameChat(ref) || openId !== id) {
             return;
         }
         if (result.outcome === "ok") {
@@ -448,12 +474,15 @@
             openFailure = null;
             // The editor's base is the view (a missing or non-string text reads as ""), so compare like with like.
             if (editor && (editor.title !== view.title || editor.summary !== view.summary || openRetracted)) {
+                eventDraft.preserve(true);
                 editor = null;
                 if (!noticed) {
                     alertError(memoryReadFailureText({ outcome: "refused", reason: "changed" }));
                 }
             }
         } else {
+            eventDraft.preserve(true);
+            editor = null;
             openEvent = null;
             openCorrected = false;
             openRetracted = false;
@@ -481,7 +510,12 @@
         });
     });
 
-    function openRow(id: string) {
+    async function openRow(id: string, guard = true) {
+        const ref = chatRef;
+        const previous = openId;
+        if (guard && draftScope.dirty() && !(await draftScope.leave())) return;
+        if (!mounted || !sameChat(ref) || openId !== previous) return;
+        eventDraft.preserve();
         editor = null;
         openId = id;
         openEvent = null;
@@ -491,8 +525,12 @@
         void readOpen(id);
     }
 
-    function toggle(id: string) {
+    async function toggle(id: string) {
         if (openId === id) {
+            const ref = chatRef;
+            if (draftScope.dirty() && !(await draftScope.leave())) return;
+            if (!mounted || !sameChat(ref) || openId !== id) return;
+            eventDraft.preserve();
             editor = null;
             openNumber += 1;
             openId = null;
@@ -539,6 +577,7 @@
             return;
         }
         const ref = chatRef;
+        const submitted = edit.kind === "eventText" ? eventDraft.submit() : undefined;
         // A record read already in flight may have been answered before this edit.
         openNumber += 1;
         const result = await editStructuredMemory(ref, facts.revision, edit);
@@ -548,8 +587,10 @@
         if (!sameChat(ref)) {
             return;
         }
-        if (result.outcome === "ok" && edit.kind === "eventText" && editor?.id === edit.eventId) {
-            editor = null;
+        if (result.outcome === "ok" && edit.kind === "eventText") {
+            if (eventDraft.saved(submitted)) {
+                if (editor?.id === edit.eventId) editor = null;
+            } else eventDraft.preserve(true);
         }
         const reads = [refreshAfterEdit()];
         if (openId !== null) {
@@ -564,8 +605,9 @@
         }
         const { title, summary } = openEvent;
         editor = { id: openId, title, summary };
-        draftTitle = title;
-        draftSummary = summary;
+        const restored = eventDraft.restore();
+        draftTitle = restored?.draftTitle ?? title;
+        draftSummary = restored?.draftSummary ?? summary;
     }
 
     function saveText() {
@@ -737,7 +779,7 @@
             target.opened = true;
             // Open as a press does, with a fresh record read, also when Read already had the row open. A row
             // that is already open keeps its editor: `readOpen` closes it only when the stored record changed.
-            untrack(() => (openId === target.id ? void readOpen(target.id) : openRow(target.id)));
+            untrack(() => (openId === target.id ? void readOpen(target.id) : void openRow(target.id, false)));
         }
         const container = timeline;
         if (!container || failure !== null) return;
@@ -815,7 +857,15 @@
                             {text.characters(draftSummary.length, eventSummaryChars)}
                         </span>
                         <div class="flex flex-wrap justify-end gap-2">
-                            <Button size="sm" styled="outlined" disabled={controlsOff} onclick={() => (editor = null)}>
+                            <Button
+                                size="sm"
+                                styled="outlined"
+                                disabled={controlsOff}
+                                onclick={() => {
+                                    eventDraft.discard();
+                                    editor = null;
+                                }}
+                            >
                                 <span data-memory-event-cancel>{text.cancel}</span>
                             </Button>
                             <Button size="sm" disabled={controlsOff || !draftFits} onclick={saveText}>

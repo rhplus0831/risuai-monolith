@@ -81,10 +81,15 @@
         reloadChatKey,
         closePopupEditorSession,
         isPopupEditorSessionCurrent,
-        openPopupEditorSession,
         popUpEditorStore,
     } from "src/ts/stores.svelte";
     import { capitalize, getUserIcon, getUserName, sleep } from "src/ts/util";
+    import {
+        startPopupEditorSession,
+        canApplyPopupEditorResult,
+        finishPopupEditorSession,
+        popupEditorSessionValue,
+    } from "src/ts/popupEditorSession.svelte";
     import { onDestroy, onMount, untrack } from "svelte";
     import { type Unsubscriber } from "svelte/store";
     import { v4 as uuidv4, v4 } from "uuid";
@@ -345,6 +350,8 @@
     let retainPopupMessageDraft: (() => void) | undefined;
     let retainPopupTranslationDraft: (() => void) | undefined;
     let popupEditorsDestroyed = false;
+    let validateMessagePopup: (() => boolean) | undefined;
+    let validateTranslationPopup: (() => boolean) | undefined;
     let suppressAutoPopupTranslationEditor = $state(false);
     const autoPopupMessageEditor = $derived(
         shouldAutoPopupMessageEditor({
@@ -609,19 +616,18 @@
      * (`shouldAutoPopupMessageEditor`, off with `disableAutoPopupMessageEditor`). Closing the popup writes its
      * text to the draft and saves through `edit()`; a refused write keeps the inline editor open with the draft,
      * and the popup does not open again until edit mode is left. A changed message target (chat or message id), a
-     * changed draft, ended edit mode, or a superseded popup session discards the popup's text. Unmounting keeps
+     * changed draft, ended edit mode, or a superseded popup session preserves the popup's text. Unmounting keeps
      * an owned popup's current text in the draft and closes only this popup's own session.
      */
     async function openAutoPopupMessageEditor() {
         if (activeAutoPopupMessageSessionId !== null || popUpEditorStore.open) return;
         const target = messageTarget();
         if (!target) return;
-
         const run = ++autoPopupMessageEditorRun;
         const initialDraft = messageDraft;
+        const initialBase = initialDraft?.base;
+        const baselineIsCurrent = () => !initialDraft || editedMessage?.data === initialBase;
         const initialValue = draft ?? message;
-        const sessionId = openPopupEditorSession(initialValue, undefined, undefined, () => locked);
-        activeAutoPopupMessageSessionId = sessionId;
         const editorIsCurrent = () =>
             !popupEditorsDestroyed &&
             run === autoPopupMessageEditorRun &&
@@ -629,36 +635,51 @@
             messageDraft === initialDraft &&
             (draft ?? message) === initialValue &&
             isCurrentMessageTarget(target);
-        retainPopupMessageDraft = () => {
-            if (editorIsCurrent() && isPopupEditorSessionCurrent(sessionId)) {
-                setOriginalDraft(popUpEditorStore.value);
-            }
+        const retain = (text: string) => {
+            if (initialDraft && initialDraft.text === initialValue) initialDraft.text = text;
         };
-
+        const handle = startPopupEditorSession(initialValue, undefined, undefined, () => locked, {
+            canAccept: () => editorIsCurrent() && baselineIsCurrent(),
+            hasBaselineChanged: () => !baselineIsCurrent(),
+            onUnsaved: retain,
+        });
+        const sessionId = handle.id;
+        activeAutoPopupMessageSessionId = sessionId;
+        validateMessagePopup = () => editorIsCurrent() && (locked || baselineIsCurrent());
+        retainPopupMessageDraft = () => {
+            const text = popupEditorSessionValue(sessionId);
+            if (text !== undefined) retain(text);
+        };
+        const result = await handle.closed;
+        let committed = false;
         try {
-            while (editorIsCurrent() && isPopupEditorSessionCurrent(sessionId) && popUpEditorStore.open) {
-                await sleep(100);
-            }
-
-            if (!editorIsCurrent()) {
-                closePopupEditorSession(sessionId);
+            if (
+                result.reason !== "accept" ||
+                !canApplyPopupEditorResult(result) ||
+                !editorIsCurrent() ||
+                !baselineIsCurrent() ||
+                !isPopupEditorSessionCurrent(sessionId) ||
+                locked
+            )
                 return;
-            }
-            if (!isPopupEditorSessionCurrent(sessionId)) return;
 
-            setOriginalDraft(popUpEditorStore.value);
-            if (!locked) edit();
+            setOriginalDraft(result.value);
+            edit();
+            // A refused write keeps the existing message draft buffer open with this exact text.
+            committed = true;
         } finally {
+            finishPopupEditorSession(result, committed);
             if (activeAutoPopupMessageSessionId === sessionId) {
                 activeAutoPopupMessageSessionId = null;
                 retainPopupMessageDraft = undefined;
+                validateMessagePopup = undefined;
             }
         }
     }
 
     /**
      * The translation edit's popup, by the same rules as `openAutoPopupMessageEditor`, saving through
-     * `saveTranslationEdit()`; a changed translation target discards it too. After its save no other automatic
+     * `saveTranslationEdit()`; a changed translation target preserves it too. After its save no other automatic
      * popup opens until translation edit mode is left.
      */
     async function openAutoPopupTranslationEditor() {
@@ -666,45 +687,89 @@
         const target = editTranslationTarget;
         const rowTarget = messageTarget();
         if (!target || !rowTarget) return;
-
         const run = ++autoPopupTranslationEditorRun;
+        const initialDraft = translationDraft;
+        const initialBase = initialDraft?.base;
+        const baselineIsCurrent = () =>
+            JSON.stringify(target.kind === "cache" ? observedCacheText : editedMessage?.translation) === initialBase;
         const initialValue = editTranslationText;
-        const sessionId = openPopupEditorSession(initialValue, undefined, undefined, () => translationEditLocked);
-        activeAutoPopupTranslationSessionId = sessionId;
         const editorIsCurrent = () =>
             !popupEditorsDestroyed &&
             run === autoPopupTranslationEditorRun &&
             translationDraft?.open &&
+            translationDraft === initialDraft &&
             editTranslationText === initialValue &&
             editTranslationTarget === target &&
             isCurrentMessageTarget(rowTarget);
-        retainPopupTranslationDraft = () => {
-            if (editorIsCurrent() && isPopupEditorSessionCurrent(sessionId)) {
-                setTranslationDraft(popUpEditorStore.value);
-            }
+        const retain = (text: string) => {
+            if (target.kind === "cache" && target.session) {
+                if (editorIsCurrent()) target.session.setText(text);
+            } else if (initialDraft && initialDraft.text === initialValue) initialDraft.text = text;
         };
-
+        const handle = startPopupEditorSession(initialValue, undefined, undefined, () => translationEditLocked, {
+            canAccept: () => editorIsCurrent() && baselineIsCurrent(),
+            hasBaselineChanged: () => !baselineIsCurrent(),
+            onUnsaved: retain,
+        });
+        const sessionId = handle.id;
+        activeAutoPopupTranslationSessionId = sessionId;
+        validateTranslationPopup = () => editorIsCurrent() && (translationEditLocked || baselineIsCurrent());
+        retainPopupTranslationDraft = () => {
+            const text = popupEditorSessionValue(sessionId);
+            if (text !== undefined) retain(text);
+        };
+        const result = await handle.closed;
+        let committed = false;
         try {
-            while (editorIsCurrent() && isPopupEditorSessionCurrent(sessionId) && popUpEditorStore.open) {
-                await sleep(100);
-            }
-
-            if (!editorIsCurrent()) {
-                closePopupEditorSession(sessionId);
+            if (
+                result.reason !== "accept" ||
+                !canApplyPopupEditorResult(result) ||
+                !editorIsCurrent() ||
+                !baselineIsCurrent() ||
+                !isPopupEditorSessionCurrent(sessionId) ||
+                translationEditLocked
+            )
                 return;
-            }
-            if (!isPopupEditorSessionCurrent(sessionId)) return;
-
             suppressAutoPopupTranslationEditor = true;
-            setTranslationDraft(popUpEditorStore.value);
-            if (!translationEditLocked) await saveTranslationEdit();
+            setTranslationDraft(result.value);
+            await saveTranslationEdit();
+            // A refused write keeps the existing message draft buffer open with this exact text.
+            committed = true;
         } finally {
+            finishPopupEditorSession(result, committed);
             if (activeAutoPopupTranslationSessionId === sessionId) {
                 activeAutoPopupTranslationSessionId = null;
                 retainPopupTranslationDraft = undefined;
+                validateTranslationPopup = undefined;
             }
         }
     }
+
+    $effect.pre(() => {
+        locked;
+        translationEditLocked;
+        editedMessage?.data;
+        editedMessage?.translation;
+        observedCacheText;
+        editMode;
+        draft;
+        message;
+        messageDraft;
+        displayedChat;
+        messageId;
+        editTranslationMode;
+        editTranslationText;
+        editTranslationTarget;
+        translationDraft;
+        const messageValid = validateMessagePopup?.();
+        const translationValid = validateTranslationPopup?.();
+        untrack(() => {
+            if (messageValid === false && activeAutoPopupMessageSessionId !== null)
+                closePopupEditorSession(activeAutoPopupMessageSessionId, "invalidate");
+            if (translationValid === false && activeAutoPopupTranslationSessionId !== null)
+                closePopupEditorSession(activeAutoPopupTranslationSessionId, "invalidate");
+        });
+    });
 
     $effect.pre(() => {
         if (!chatRef || !editorMessageId) return;
@@ -715,7 +780,7 @@
             // A candidate switch can keep the row mounted. Its popup still belongs to the leaving draft.
             retainPopupMessageDraft?.();
             if (activeAutoPopupMessageSessionId !== null) {
-                closePopupEditorSession(activeAutoPopupMessageSessionId);
+                closePopupEditorSession(activeAutoPopupMessageSessionId, "invalidate");
                 activeAutoPopupMessageSessionId = null;
                 retainPopupMessageDraft = undefined;
             }
@@ -729,7 +794,7 @@
             autoPopupMessageEditorAttempted = false;
             autoPopupMessageEditorRun += 1;
             if (activeAutoPopupMessageSessionId !== null) {
-                closePopupEditorSession(activeAutoPopupMessageSessionId);
+                closePopupEditorSession(activeAutoPopupMessageSessionId, "invalidate");
                 activeAutoPopupMessageSessionId = null;
             }
             return;
@@ -757,7 +822,7 @@
             autoPopupTranslationEditorRun += 1;
             suppressAutoPopupTranslationEditor = false;
             if (activeAutoPopupTranslationSessionId !== null) {
-                closePopupEditorSession(activeAutoPopupTranslationSessionId);
+                closePopupEditorSession(activeAutoPopupTranslationSessionId, "invalidate");
                 activeAutoPopupTranslationSessionId = null;
             }
             return;
@@ -1246,11 +1311,11 @@
         }
         popupEditorsDestroyed = true;
         if (activeAutoPopupMessageSessionId !== null) {
-            closePopupEditorSession(activeAutoPopupMessageSessionId);
+            closePopupEditorSession(activeAutoPopupMessageSessionId, "unmount");
             activeAutoPopupMessageSessionId = null;
         }
         if (activeAutoPopupTranslationSessionId !== null) {
-            closePopupEditorSession(activeAutoPopupTranslationSessionId);
+            closePopupEditorSession(activeAutoPopupTranslationSessionId, "unmount");
             activeAutoPopupTranslationSessionId = null;
         }
         unsubscribers.forEach((u) => u());

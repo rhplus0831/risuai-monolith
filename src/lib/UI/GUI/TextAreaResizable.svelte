@@ -1,17 +1,17 @@
 <script lang="ts">
     import { settings } from "src/ts/storage/settingsViews.svelte";
-    import { onDestroy, onMount, tick } from "svelte";
+    import { onDestroy, onMount, tick, untrack } from "svelte";
     import { Maximize2Icon } from "@lucide/svelte";
     import { language } from "src/lang";
     import { hotkeyMatches } from "src/ts/hotkey";
     import { isImeComposing } from "src/ts/ime";
+    import { closePopupEditorSession, isPopupEditorSessionCurrent } from "src/ts/stores.svelte";
     import {
-        closePopupEditorSession,
-        isPopupEditorSessionCurrent,
-        openPopupEditorSession,
-        popUpEditorStore,
-    } from "src/ts/stores.svelte";
-    import { sleep } from "src/ts/util";
+        startPopupEditorSession,
+        canApplyPopupEditorResult,
+        finishPopupEditorSession,
+        popupEditorSessionValue,
+    } from "src/ts/popupEditorSession.svelte";
 
     import { longpress } from "src/ts/gui/longtouch";
 
@@ -70,33 +70,47 @@
         if (!popupEditor) return;
         const run = ++popupEditorRun;
         const initialValue = value;
-        const sessionId = openPopupEditorSession(value, popupLanguage, undefined, () => readonly);
-        activePopupEditorSessionId = sessionId;
+        const current = () => run === popupEditorRun && value === initialValue;
+        const handle = startPopupEditorSession(value, popupLanguage, undefined, () => readonly, {
+            label: ariaLabel,
+            opener: textarea,
+            canAccept: current,
+            hasBaselineChanged: () => value !== initialValue,
+        });
+        activePopupEditorSessionId = handle.id;
         initialPopupValue = initialValue;
-
+        const result = await handle.closed;
+        let committed = false;
         try {
-            while (
-                run === popupEditorRun &&
-                value === initialValue &&
-                isPopupEditorSessionCurrent(sessionId) &&
-                popUpEditorStore.open
-            ) {
-                await sleep(100);
-            }
-
-            if (run !== popupEditorRun || value !== initialValue) {
-                closePopupEditorSession(sessionId);
+            if (
+                result.reason !== "accept" ||
+                !canApplyPopupEditorResult(result) ||
+                !current() ||
+                readonly ||
+                !isPopupEditorSessionCurrent(handle.id)
+            )
                 return;
-            }
-            if (!isPopupEditorSessionCurrent(sessionId)) return;
-            value = popUpEditorStore.value;
-            onchange();
+            value = result.value;
             await tick();
-            if (run === popupEditorRun) resize();
+            if (run !== popupEditorRun || readonly || value !== result.value || !isPopupEditorSessionCurrent(handle.id))
+                return;
+            onchange();
+            resize();
+            committed = true;
         } finally {
-            if (activePopupEditorSessionId === sessionId) activePopupEditorSessionId = null;
+            finishPopupEditorSession(result, committed);
+            if (activePopupEditorSessionId === handle.id) activePopupEditorSessionId = null;
         }
     }
+
+    $effect.pre(() => {
+        const currentValue = value;
+        untrack(() => {
+            if (activePopupEditorSessionId !== null && currentValue !== initialPopupValue) {
+                closePopupEditorSession(activePopupEditorSessionId, "invalidate");
+            }
+        });
+    });
 
     onMount(() => {
         resize();
@@ -106,15 +120,12 @@
         popupEditorRun += 1;
         resizeRequest += 1;
         if (activePopupEditorSessionId !== null) {
-            if (
-                retainPopupDraftOnUnmount &&
-                value === initialPopupValue &&
-                popUpEditorStore.sessionId === activePopupEditorSessionId &&
-                isPopupEditorSessionCurrent(activePopupEditorSessionId)
-            ) {
-                value = popUpEditorStore.value;
+            const text = popupEditorSessionValue(activePopupEditorSessionId);
+            // Message bindings are retained draft buffers; no persistence callback runs during teardown.
+            if (retainPopupDraftOnUnmount && value === initialPopupValue && text !== undefined) {
+                value = text;
             }
-            closePopupEditorSession(activePopupEditorSessionId);
+            closePopupEditorSession(activePopupEditorSessionId, "unmount");
             activePopupEditorSessionId = null;
         }
     });

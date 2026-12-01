@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi, type MockInstance } f
 import { MAX_CHAT_MEMOS } from "../../../shared/chatMemos.ts";
 import type { Chat, ChatMemo } from "../../../shared/database.ts";
 import { language } from "src/lang";
-import { alertConfirm, alertError, doingAlert, terminalNotice } from "src/ts/alert";
+import { alertConfirm, alertSelect, alertError, doingAlert, terminalNotice } from "src/ts/alert";
 import * as jumps from "src/ts/messageSearch.svelte";
 import { hostMode } from "src/ts/network/remoteHost";
 import * as chatStore from "src/ts/storage/chatStore.svelte";
@@ -13,6 +13,7 @@ import * as selection from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { loadedStore, memoPanelOpen, openPersonaList } from "src/ts/stores.svelte";
+import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import MemoPanel from "./MemoPanel.svelte";
 
 vi.mock("src/ts/alert", async () => {
@@ -61,6 +62,7 @@ beforeEach(() => {
     vi.setSystemTime(1000);
     vi.mocked(alertConfirm).mockReset().mockResolvedValue(false);
     vi.mocked(alertError).mockClear();
+    vi.mocked(alertSelect).mockReset().mockResolvedValue("0");
     vi.mocked(doingAlert).mockReturnValue(false);
     (terminalNotice as Writable<string | null>).set(null);
     openPersonaList.set(false);
@@ -81,6 +83,7 @@ afterEach(async () => {
     openPersonaList.set(false);
     (terminalNotice as Writable<string | null>).set(null);
     target.remove();
+    for (const record of editorDrafts.records) discardEditorDraft(record.id);
     vi.restoreAllMocks();
     vi.clearAllTimers();
     vi.useRealTimers();
@@ -116,6 +119,7 @@ async function type(text: string) {
     flushSync();
 }
 async function settle() {
+    await vi.advanceTimersByTimeAsync(0);
     await tick();
     flushSync();
 }
@@ -333,47 +337,89 @@ it("shows current source text, leaves gone sources inert, and opens the chat bef
     expect(chatStore.findChat(ref)?.memos?.original.messageIds).toEqual(["message-1", "gone"]);
 });
 
-it("keeps an unsaved draft when a source jump is refused and jumps after discard is accepted", async () => {
-    install({ original: { ...original, messageIds: ["message-1"] } });
-    open();
-    click(button(labels.edit));
-    await type("Unsaved source memo");
-    click(button(labels.jumpToSource));
-    expect(alertConfirm).toHaveBeenCalledWith(labels.confirmDiscard);
+it.each(["keep", "discard"] as const)(
+    "stays on a dirty source memo, then %s lets the source jump proceed",
+    async (choice) => {
+        install({ original: { ...original, messageIds: ["message-1"] } });
+        open();
+        click(button(labels.edit));
+        await type("Unsaved source memo");
+        click(button(labels.jumpToSource));
+        await settle();
+        const text = language.unsavedEditorDrafts;
+        expect(alertSelect).toHaveBeenCalledWith([text.stay, text.keepAndLeave, text.discard], text.leaveQuestion);
+        expect(get(memoPanelOpen)).toBe(true);
+        expect(editor().value).toBe("Unsaved source memo");
+        expect(openChat).not.toHaveBeenCalled();
+        expect(jump).not.toHaveBeenCalled();
+        vi.mocked(alertSelect).mockResolvedValueOnce(choice === "keep" ? "1" : "2");
+        click(button(labels.jumpToSource));
+        await settle();
+        expect(openChat).toHaveBeenCalledExactlyOnceWith(true);
+        expect(jump).toHaveBeenCalledExactlyOnceWith(ref, "message-1");
+        expect(get(memoPanelOpen)).toBe(false);
+        expect(merge).not.toHaveBeenCalled();
+        expect(editorDrafts.records).toHaveLength(choice === "keep" ? 1 : 0);
+        if (choice === "keep")
+            expect(editorDrafts.records[0]).toMatchObject({
+                value: { text: "Unsaved source memo" },
+                state: "preserved",
+            });
+    },
+);
+
+it.each(["Close button", "scrim", "Escape"])(
+    "Stay blocks %s, then Keep preserves the memo before closing",
+    async (action) => {
+        open(true);
+        click(button(labels.add));
+        await type("Keep this draft");
+        const close = () => {
+            if (action === "Close button") click(button(labels.close));
+            else if (action === "scrim") click(dialog()!.parentElement!);
+            else escape();
+        };
+        close();
+        await settle();
+        expect(alertSelect).toHaveBeenCalledOnce();
+        expect(get(memoPanelOpen)).toBe(true);
+        expect(editor().value).toBe("Keep this draft");
+        vi.mocked(alertSelect).mockResolvedValueOnce("1");
+        close();
+        await settle();
+        expect(get(memoPanelOpen)).toBe(false);
+        expect(dialog()).toBeNull();
+        expect(merge).not.toHaveBeenCalled();
+        expect(editorDrafts.records).toMatchObject([{ value: { text: "Keep this draft" }, state: "preserved" }]);
+        expect(editorDrafts.records).toHaveLength(1);
+    },
+);
+
+it("Discard closes a dirty memo without leaving a recovery copy", async () => {
+    open(true);
+    click(button(labels.add));
+    await type("Discard this draft");
+    vi.mocked(alertSelect).mockResolvedValueOnce("2");
+    click(button(labels.close));
     await settle();
-    expect(get(memoPanelOpen)).toBe(true);
-    expect(editor().value).toBe("Unsaved source memo");
-    expect(openChat).not.toHaveBeenCalled();
-    expect(jump).not.toHaveBeenCalled();
-    vi.mocked(alertConfirm).mockResolvedValueOnce(true);
-    click(button(labels.jumpToSource));
-    await settle();
-    expect(openChat).toHaveBeenCalledExactlyOnceWith(true);
-    expect(jump).toHaveBeenCalledExactlyOnceWith(ref, "message-1");
     expect(get(memoPanelOpen)).toBe(false);
+    expect(editorDrafts.records).toEqual([]);
     expect(merge).not.toHaveBeenCalled();
 });
 
-it.each(["Close button", "scrim", "Escape"])("asks before discarding an unsaved draft through %s", async (action) => {
+it("preserves a dirty memo before a forced selection change closes its panel", async () => {
+    install({ original });
     open(true);
-    click(button(labels.add));
-    await type("Keep this draft");
-    const close = () => {
-        if (action === "Close button") click(button(labels.close));
-        else if (action === "scrim") click(dialog()!.parentElement!);
-        else escape();
-    };
-    close();
-    expect(alertConfirm).toHaveBeenCalledWith(labels.confirmDiscard);
-    await settle();
-    expect(get(memoPanelOpen)).toBe(true);
-    expect(editor().value).toBe("Keep this draft");
-    vi.mocked(alertConfirm).mockResolvedValueOnce(true);
-    close();
-    await settle();
+    click(button(labels.edit));
+    await type("Typed for the first chat");
+    chatStore.selectChat("c", "other");
+    flushSync();
     expect(get(memoPanelOpen)).toBe(false);
     expect(dialog()).toBeNull();
+    expect(editorDrafts.records).toMatchObject([{ value: { text: "Typed for the first chat" }, state: "preserved" }]);
     expect(merge).not.toHaveBeenCalled();
+    expect(alertSelect).not.toHaveBeenCalled();
+    expect(chatStore.findChat(ref)?.memos).toEqual({ original });
 });
 
 it("leaves a dirty memo open without prompting on Escape in host mode", async () => {

@@ -39,6 +39,8 @@ import {
 import SideChatList from "src/lib/SideBars/SideChatList.svelte";
 import AlertComp from "./AlertComp.svelte";
 import { language } from "src/lang";
+import { startPopupEditorSession, closePopupEditorSession, popUpEditorStore } from "src/ts/popupEditorSession.svelte";
+import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import * as sourcemap from "src/ts/sourcemap";
 
 const dialogs: AlertDialog[] = [];
@@ -108,6 +110,8 @@ afterEach(async () => {
     if (sidebar) await unmount(sidebar);
     sidebar = undefined;
     await hideAlert();
+    closePopupEditorSession(popUpEditorStore.sessionId, "unmount");
+    for (const record of editorDrafts.records) discardEditorDraft(record.id);
     await vi.advanceTimersByTimeAsync(NEXT_DIALOG_GAP_MS);
     document.body.replaceChildren();
     window.dispatchEvent(new Event("blur"));
@@ -287,6 +291,26 @@ describe("dialogs keep their requested character and chat", () => {
         expect(() => flushSync()).not.toThrow();
         expect(target.querySelector("textarea")).toBeNull();
         expect(work).not.toHaveBeenCalled();
+    });
+
+    it("keeps a HypaV2 parent below its popup and preserves the child before parent teardown", async () => {
+        installChats();
+        showHypaV2Alert();
+        await showAlert();
+        const layer = target.querySelector<HTMLElement>("[data-alert-dialog]")!;
+        expect(getComputedStyle(layer).zIndex).toBe("1100");
+        const field = target.querySelector("textarea")!;
+        const handle = startPopupEditorSession(field.value, undefined, undefined, undefined, { opener: field });
+        popUpEditorStore.value = "Unsaved child text";
+        flushSync();
+        expect(popUpEditorStore.parentAlert).toBe(alertStore.visibleHandle());
+        expect(getComputedStyle(layer).zIndex).toBe("1100");
+        alertStore.visibleHandle()!.cancel();
+        expect(popUpEditorStore.open).toBe(false);
+        expect(layer.isConnected).toBe(true);
+        expect(editorDrafts.records).toMatchObject([{ value: "Unsaved child text", state: "preserved" }]);
+        expect(await handle.closed).toMatchObject({ reason: "invalidate", value: "Unsaved child text" });
+        expect(findChat(ref("a"))?.hypaV2Data).toEqual(memory("a"));
     });
 
     it("keeps both HypaV2 lists read-only during generation and edits the chunks delivered by the idle read", async () => {
@@ -633,4 +657,18 @@ describe("stack trace translation ownership", () => {
             expect(details()).not.toContain(language.stackTraceTranslationFailed);
         },
     );
+});
+
+it("paints a visible alert above an ordinary popup and restores the popup after dismissal", async () => {
+    const popup = startPopupEditorSession("base");
+    const alert = open({ type: "normal", msg: "Above editor" });
+    await showAlert();
+    expect(getComputedStyle(target.querySelector<HTMLElement>("[data-alert-dialog]")!).zIndex).toBe("1102");
+    stroke("Escape");
+    await alert.closed;
+    flushSync();
+    expect(popUpEditorStore.open).toBe(true);
+    expect(target.querySelector("[data-alert-dialog]")).toBeNull();
+    closePopupEditorSession(popup.id, "unmount");
+    await popup.closed;
 });

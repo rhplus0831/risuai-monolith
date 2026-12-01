@@ -8,6 +8,8 @@
         PlusIcon,
     } from "@lucide/svelte";
     import { onDestroy, untrack } from "svelte";
+    import { useEditorDraft, useEditorDraftScope } from "src/ts/gui/editorDrafts.svelte";
+    import { chatOwnerToken } from "src/ts/storage/chatStore.svelte";
     import { language } from "src/lang";
     import { alertConfirm, alertError, alertToast } from "src/ts/alert";
     import {
@@ -215,6 +217,78 @@
     let splitTitle = $state("");
     /** What the last import answered, until the next one or another chat. */
     let importReport = $state.raw<StructuredMemoryImportAnswer | null>(null);
+
+    const draftScope = useEditorDraftScope();
+    const draftLifetime = untrack(() => ({ ...chatRef, owner: chatOwnerToken(chatRef.chaId) }));
+    const draftIdentity = (field: string, page = selectedId) => ({
+        owner: "memory-pages",
+        lifetime: draftLifetime,
+        field: `${page ?? "new"}:${field}`,
+    });
+    const sectionDraft = useEditorDraft(() =>
+        editor
+            ? {
+                  identity: draftIdentity(`section:${editor.heading}`),
+                  label: `${panelText.pages}: ${editor.heading}`,
+                  base: editor.base,
+                  value: draft,
+              }
+            : null,
+    );
+    const renameDraft = useEditorDraft(() =>
+        renameBase !== null
+            ? {
+                  identity: draftIdentity("rename"),
+                  label: panelText.pages,
+                  base: renameBase,
+                  value: renameTitle,
+              }
+            : null,
+    );
+    const aliasDraft = useEditorDraft(() =>
+        aliasesBase !== null
+            ? {
+                  identity: draftIdentity("aliases"),
+                  label: panelText.pages,
+                  base: { aliases: aliasesBase, input: "" },
+                  value: { aliases: aliasesDraft, input: aliasInput },
+              }
+            : null,
+    );
+    const noteDraft = useEditorDraft(() =>
+        newNoteOpen
+            ? {
+                  identity: draftIdentity("note", null),
+                  label: panelText.pages,
+                  base: { type: "note" as MemoryCreatablePageType, title: "", heading: "", body: "" },
+                  value: { type: newNoteType, title: newNoteTitle, heading: newNoteHeading, body: newNoteBody },
+              }
+            : null,
+    );
+    const addDraft = useEditorDraft(() =>
+        sectionAddOpen
+            ? {
+                  identity: draftIdentity("section-add"),
+                  label: panelText.pages,
+                  base: { heading: "", body: "" },
+                  value: { heading: sectionAddHeading, body: sectionAddBody },
+              }
+            : null,
+    );
+    const splitDraft = useEditorDraft(() =>
+        splitOpen
+            ? {
+                  identity: draftIdentity("split"),
+                  label: panelText.pages,
+                  base: { title: "", headings: [] as string[], aliases: [] as string[] },
+                  value: { title: splitTitle, headings: splitHeadings, aliases: splitAliases },
+              }
+            : null,
+    );
+    function preserveForms(conflict = false) {
+        for (const slot of [sectionDraft, renameDraft, aliasDraft, noteDraft, addDraft, splitDraft])
+            slot.preserve(conflict);
+    }
 
     let shownRows = $state(ROWS_AT_ONCE);
     let query = $state("");
@@ -511,6 +585,7 @@
     /** Closes naming drafts whose stored bases no longer match, including a page moved to the trash. */
     function closeOverrunNaming(page: MemoryPage) {
         if (page.trashedAt !== undefined || page.type === "scene" || renameBase !== page.title) {
+            renameDraft.preserve(true);
             renameBase = null;
         }
         if (
@@ -520,6 +595,7 @@
                 (aliasesBase.length !== page.aliases.length ||
                     aliasesBase.some((alias, index) => alias !== page.aliases[index])))
         ) {
+            aliasDraft.preserve(true);
             aliasesBase = null;
         }
     }
@@ -529,6 +605,7 @@
         copy = record;
         closeOverrunNaming(record.data);
         if (editorOverrun(record.data)) {
+            sectionDraft.preserve(true);
             editor = null;
             if (!noticed) {
                 alertError(memoryReadFailureText({ outcome: "refused", reason: "changed" }));
@@ -596,6 +673,7 @@
         if (result.outcome !== "ok") {
             recordFailure = memoryReadFailureText(result);
             if (result.outcome === "refused" && (result.reason === "recordGone" || result.reason === "chatGone")) {
+                preserveForms(true);
                 copy = null;
                 editor = null;
                 resetTools();
@@ -650,6 +728,7 @@
         chatRef.chaId;
         chatRef.chatId;
         untrack(() => {
+            preserveForms();
             importReport = null;
             newNoteOpen = false;
             sectionAddOpen = false;
@@ -686,6 +765,7 @@
 
     /** Forgets what the tools held of the page shown before. */
     function resetTools() {
+        preserveForms();
         sectionAddOpen = false;
         sectionAddHeading = "";
         sectionAddBody = "";
@@ -701,20 +781,25 @@
         splitTitle = "";
     }
 
-    function select(id: string) {
+    async function select(id: string, guard = true) {
         if (id === selectedId) {
             return;
         }
+        const ref = chatRef;
+        const previous = selectedId;
+        if (guard && draftScope.dirty() && !(await draftScope.leave())) return;
+        if (!mounted || !sameChat(ref) || selectedId !== previous) return;
+        preserveForms();
         entryScroll = null;
         if (askedEntry?.pageId !== id) {
             askedEntry = null;
         }
+        resetTools();
         selectedId = id;
         copy = null;
         recordFailure = null;
         editor = null;
         openEntry = null;
-        resetTools();
         void readRecord(id);
     }
 
@@ -733,8 +818,10 @@
         const next = pages.slice(position + 1).find(({ id }) => unsupportedIds.has(id)) ?? flagged[0];
         untrack(() => {
             if (next) {
-                select(next.id);
+                void select(next.id, false);
             } else {
+                preserveForms();
+                resetTools();
                 selectedId = null;
                 copy = null;
                 editor = null;
@@ -754,7 +841,7 @@
                     view = "manage";
                 }
                 askedEntry = historyId === undefined ? null : { pageId: id, historyId };
-                select(id);
+                void select(id, false);
                 openAskedEntry();
             });
         }
@@ -814,6 +901,8 @@
 
     /** Sends `edit` with `applied` as the copy meanwhile. A section's own success closes its editor. */
     function send(edit: StructuredMemoryEdit, applied: MemoryPage) {
+        const slot = edit.kind === "section" ? sectionDraft : edit.kind === "sectionAdd" ? addDraft : undefined;
+        const submitted = slot?.submit();
         return sendChange(
             (ref, revision) => editStructuredMemory(ref, revision, edit),
             applied,
@@ -821,12 +910,14 @@
                 if (answer.kind !== "pages") {
                     return false;
                 }
+                const cleared = slot?.saved(submitted) ?? true;
+                if (!cleared) slot?.preserve(true);
                 copy = { revision: answer.revision, data: answer.data };
                 closeOverrunNaming(answer.data);
-                if (edit.kind === "section") {
+                if (edit.kind === "section" && cleared) {
                     editor = null;
                 }
-                if (edit.kind === "sectionAdd") {
+                if (edit.kind === "sectionAdd" && cleared) {
                     sectionAddOpen = false;
                 }
                 // A new note may be saved before the contents reread finishes.
@@ -924,10 +1015,24 @@
             return;
         }
         const { data } = copy;
+        const slot =
+            tool.kind === "rename"
+                ? renameDraft
+                : tool.kind === "aliases"
+                  ? aliasDraft
+                  : tool.kind === "split"
+                    ? splitDraft
+                    : undefined;
+        const submitted = slot?.submit();
+        const pendingAlias = tool.kind === "aliases" && aliasInput.trim() !== "";
         return sendChange(
             (ref, revision) => structuredMemoryPageTool(ref, revision, tool),
             data,
             ({ revision, data: page }) => {
+                // Text still in the alias input was not part of the saved alias list.
+                if (pendingAlias) aliasDraft.preserve(true);
+                else slot?.saved(submitted);
+                preserveForms();
                 editor = null;
                 openEntry = null;
                 resetTools();
@@ -947,11 +1052,19 @@
     }
 
     function startNewNote() {
+        noteDraft.preserve();
         newNoteType = "note";
         newNoteTitle = "";
         newNoteHeading = "";
         newNoteBody = "";
         newNoteOpen = true;
+        const restored = noteDraft.restore();
+        if (restored) {
+            newNoteType = restored.type;
+            newNoteTitle = restored.title;
+            newNoteHeading = restored.heading;
+            newNoteBody = restored.body;
+        }
     }
 
     /** A character page holds fixed slots, so its heading is one of them; other types take a free heading. */
@@ -975,6 +1088,7 @@
         }
         const ref = chatRef;
         const type = newNoteType;
+        const submitted = noteDraft.submit();
         sending = true;
         recordNumber += 1;
         contentsNumber += 1;
@@ -991,6 +1105,8 @@
         }
         if (result.outcome === "ok" && result.value.data) {
             const { revision, data } = result.value;
+            const cleared = noteDraft.saved(submitted);
+            preserveForms();
             editor = null;
             openEntry = null;
             askedEntry = null;
@@ -999,7 +1115,7 @@
             selectedId = data.id;
             view = "manage";
             keepRecord({ revision, data }, true);
-            newNoteOpen = false;
+            if (cleared) newNoteOpen = false;
             contents = { ...contents, revision };
             void readContents();
             // A server from before typed pages ignores `type` and stores a note.
@@ -1017,9 +1133,15 @@
     }
 
     function startSectionAdd() {
+        addDraft.preserve();
         sectionAddHeading = "";
         sectionAddBody = "";
         sectionAddOpen = true;
+        const restored = addDraft.restore();
+        if (restored) {
+            sectionAddHeading = restored.heading;
+            sectionAddBody = restored.body;
+        }
     }
 
     function addSection() {
@@ -1057,13 +1179,18 @@
 
     function startRename(page: MemoryPage) {
         renameBase = page.title;
-        renameTitle = page.title;
+        renameTitle = renameDraft.restore() ?? page.title;
     }
 
     function startAliases(page: MemoryPage) {
         aliasesBase = [...page.aliases];
         aliasesDraft = [...page.aliases];
         aliasInput = "";
+        const restored = aliasDraft.restore();
+        if (restored) {
+            aliasesDraft = restored.aliases;
+            aliasInput = restored.input;
+        }
     }
 
     function addAlias() {
@@ -1259,8 +1386,9 @@
     }
 
     function startEdit({ heading, body }: MemorySection) {
+        sectionDraft.preserve();
         editor = { heading, base: body };
-        draft = body;
+        draft = sectionDraft.restore() ?? body;
     }
 
     function saveSection() {
@@ -1397,7 +1525,15 @@
                     {text.characters(draft.length, sectionBodyChars)}
                 </span>
                 <div class="flex items-center gap-2">
-                    <Button size="sm" styled="outlined" disabled={sending} onclick={() => (editor = null)}>
+                    <Button
+                        size="sm"
+                        styled="outlined"
+                        disabled={sending}
+                        onclick={() => {
+                            sectionDraft.discard();
+                            editor = null;
+                        }}
+                    >
                         <span data-memory-section-cancel>{text.cancel}</span>
                     </Button>
                     <Button size="sm" disabled={controlsOff || !draftFits} onclick={saveSection}>
@@ -1576,7 +1712,15 @@
                 {text.characters(newNoteBody.length, sectionBodyChars)}
             </span>
             <div class="flex flex-wrap justify-end gap-2">
-                <Button size="sm" styled="outlined" disabled={controlsOff} onclick={() => (newNoteOpen = false)}>
+                <Button
+                    size="sm"
+                    styled="outlined"
+                    disabled={controlsOff}
+                    onclick={() => {
+                        noteDraft.discard();
+                        newNoteOpen = false;
+                    }}
+                >
                     <span data-memory-new-note-cancel>{text.cancel}</span>
                 </Button>
                 <Button size="sm" disabled={controlsOff || !newNoteFits} onclick={createPage}>
@@ -1615,7 +1759,15 @@
                 {text.characters(sectionAddBody.length, sectionBodyChars)}
             </span>
             <div class="flex flex-wrap justify-end gap-2">
-                <Button size="sm" styled="outlined" disabled={controlsOff} onclick={() => (sectionAddOpen = false)}>
+                <Button
+                    size="sm"
+                    styled="outlined"
+                    disabled={controlsOff}
+                    onclick={() => {
+                        addDraft.discard();
+                        sectionAddOpen = false;
+                    }}
+                >
                     <span data-memory-section-add-cancel>{text.cancel}</span>
                 </Button>
                 <Button size="sm" disabled={controlsOff || !sectionAddFits} onclick={addSection}>
@@ -1640,7 +1792,15 @@
                 <TextInput size="sm" bind:value={renameTitle} disabled={controlsOff} fullwidth />
             </label>
             <div class="flex flex-wrap justify-end gap-2">
-                <Button size="sm" styled="outlined" disabled={controlsOff} onclick={() => (renameBase = null)}>
+                <Button
+                    size="sm"
+                    styled="outlined"
+                    disabled={controlsOff}
+                    onclick={() => {
+                        renameDraft.discard();
+                        renameBase = null;
+                    }}
+                >
                     <span data-memory-rename-cancel>{text.cancel}</span>
                 </Button>
                 <Button
@@ -1701,7 +1861,15 @@
                     {toolText.aliasCount(aliasesDraft.length, aliasesPerPage)}
                 </span>
                 <div class="flex gap-2">
-                    <Button size="sm" styled="outlined" disabled={controlsOff} onclick={() => (aliasesBase = null)}>
+                    <Button
+                        size="sm"
+                        styled="outlined"
+                        disabled={controlsOff}
+                        onclick={() => {
+                            aliasDraft.discard();
+                            aliasesBase = null;
+                        }}
+                    >
                         <span data-memory-aliases-cancel>{text.cancel}</span>
                     </Button>
                     <Button
@@ -1733,7 +1901,18 @@
                 size="sm"
                 styled="outlined"
                 disabled={controlsOff || page.sections.length < 2}
-                onclick={() => (splitOpen = !splitOpen)}
+                onclick={() => {
+                    splitDraft.preserve();
+                    splitOpen = !splitOpen;
+                    if (splitOpen) {
+                        const restored = splitDraft.restore();
+                        if (restored) {
+                            splitTitle = restored.title;
+                            splitHeadings = restored.headings;
+                            splitAliases = restored.aliases;
+                        }
+                    }
+                }}
             >
                 <span data-memory-split-open>{toolText.split}</span>
             </Button>
@@ -1793,7 +1972,15 @@
                 <TextInput size="sm" bind:value={splitTitle} disabled={controlsOff} />
             </label>
             <div class="flex items-center justify-end gap-2">
-                <Button size="sm" styled="outlined" disabled={sending} onclick={() => (splitOpen = false)}>
+                <Button
+                    size="sm"
+                    styled="outlined"
+                    disabled={sending}
+                    onclick={() => {
+                        splitDraft.discard();
+                        splitOpen = false;
+                    }}
+                >
                     <span data-memory-split-cancel>{text.cancel}</span>
                 </Button>
                 <Button size="sm" disabled={controlsOff || !splitFits} onclick={splitPage}>
