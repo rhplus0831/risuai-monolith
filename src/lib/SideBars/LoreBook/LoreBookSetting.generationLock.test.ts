@@ -51,6 +51,7 @@ vi.mock("src/ts/storage/serverAuth", async () =>
 import { language } from "src/lang";
 import { alertConfirm, alertError, alertNormal } from "src/ts/alert";
 import { chatStatusKey } from "src/ts/process/chatStatus.svelte";
+import { noteGenerationFrame, resetGenerationProgress } from "src/ts/process/generationProgress.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { followedJobs } from "src/ts/process/serverCommands";
 import { characterList } from "src/ts/storage/characterStore.svelte";
@@ -116,7 +117,7 @@ function install(lore: { globalLore?: loreBook[]; localLore?: loreBook[]; loreOv
     flushSync();
     setChatWorkListener(chatWrites);
 }
-type Fence = "local send" | "message lock" | "followed job";
+type Fence = "local send" | "message lock" | "followed job" | "feed job";
 /** Raises a chat write fence and returns what releases it. */
 function fence(kind: Fence) {
     if (kind === "local send") {
@@ -135,6 +136,15 @@ function fence(kind: Fence) {
         flushSync();
         return () => {
             noteRemoteStreaming([{ ...feedChat, streaming: [] }]);
+            flushSync();
+        };
+    }
+    if (kind === "feed job") {
+        const job = { jobId: "foreign-job", characterId: ref.chaId, chatId: ref.chatId };
+        noteGenerationFrame({ ...job, state: "running", kind: "send", clientId: "other-tab", startedAt: 1, at: 1 });
+        flushSync();
+        return () => {
+            noteGenerationFrame({ ...job, state: "ended" });
             flushSync();
         };
     }
@@ -194,6 +204,7 @@ afterEach(async () => {
     setChatWorkListener(null);
     for (const release of releases.splice(0)) release();
     followedJobs.set(new Map());
+    resetGenerationProgress();
     noteRemoteStreaming([{ ...feedChat, streaming: [] }]);
     if (instance) await unmount(instance);
     instance = undefined;
@@ -323,7 +334,7 @@ it("disables the local activation checkbox during a send, writing neither the li
 
 const promptSources = ["chat lore", "lore override"] as const;
 type PromptSource = (typeof promptSources)[number];
-const fences = ["local send", "message lock", "followed job"] as const satisfies readonly Fence[];
+const fences = ["local send", "message lock", "followed job", "feed job"] as const satisfies readonly Fence[];
 const popupCases = promptSources.flatMap((source) => fences.map((kind) => ({ source, kind })));
 const originalPrompt = entry("Popup lore", { id: "popup-lore" });
 const draftText = "Typed in the popup\n  <copy this line as plain text>";
