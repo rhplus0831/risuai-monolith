@@ -66,6 +66,30 @@ describe("completion holds", () => {
         expect(send).toHaveBeenCalledTimes(1);
     });
 
+    it("releases each ended job once at its own deadline", async () => {
+        const { holds, send } = setup();
+        const first = notification("First reply");
+        const second = notification("Second reply");
+        holds.hold("first", first, holdMs * 2);
+        holds.hold("second", second, holdMs);
+        holds.jobEnded("first");
+        holds.jobEnded("second");
+
+        await vi.advanceTimersByTimeAsync(holdMs - 1);
+        expect(send).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(send.mock.calls).toEqual([[second, { jobId: "second" }]]);
+        await vi.advanceTimersByTimeAsync(holdMs - 1);
+        expect(send).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(send.mock.calls).toEqual([
+            [second, { jobId: "second" }],
+            [first, { jobId: "first" }],
+        ]);
+        await vi.advanceTimersByTimeAsync(holdMs);
+        expect(send).toHaveBeenCalledTimes(2);
+    });
+
     it("replaces a job's earlier notification with its latest one", () => {
         const { holds, send } = setup();
         holds.hold("job", notification("First speaker"), holdMs);

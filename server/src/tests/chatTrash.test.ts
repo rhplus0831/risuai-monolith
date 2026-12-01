@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatOp, ChatTrashAnswer } from "../../../shared/chats.ts";
+import { parseRevisionToken } from "../../../shared/resources.ts";
 import type {
     ResourceBatchResult,
     ResourceBootResult,
@@ -53,6 +54,67 @@ const read = async (client: ResourceTestClient) =>
     );
 
 describe("chat trash routes", () => {
+    it("refuses a restore token ahead of the marked revision in the same incarnation", async () => {
+        const { client, revision } = await setup();
+        const marked = await body<ChatTrashAnswer>(await client.chatTrash("trash", { ...ref, revision }));
+        const base = parseRevisionToken(marked.revision)!;
+        const future = `${base.epoch}:${base.seq}:${base.revision + 1}`;
+        expect(await body(await client.chatTrash("restore", { ...ref, revision: future }), 409)).toEqual({
+            error: "stale",
+            revision: marked.revision,
+            trashedAt: stamp,
+        });
+        expect((await read(client)).chats).toMatchObject([
+            { ...identity, revision: marked.revision, trashedAt: stamp },
+        ]);
+    });
+
+    it("refuses a permanent delete if maintenance starts while its body is being read", async () => {
+        const { client, revision } = await setup();
+        const marked = await body<ChatTrashAnswer>(await client.chatTrash("trash", { ...ref, revision }));
+        const before = await read(client);
+        let startedReading!: () => void;
+        let finishBody!: () => void;
+        const reading = new Promise<void>((resolve) => (startedReading = resolve));
+        const stream = new ReadableStream<Uint8Array>(
+            {
+                start(controller) {
+                    finishBody = () => {
+                        controller.enqueue(Buffer.from(JSON.stringify({ ...ref, revision: marked.revision })));
+                        controller.close();
+                    };
+                },
+                pull() {
+                    startedReading();
+                },
+            },
+            { highWaterMark: 0 },
+        );
+        const pending = client.request("/api/chat-trash/delete", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: stream,
+            duplex: "half",
+        } as RequestInit);
+        await reading;
+        const response = await client.context.snapshots.withMaintenance(async () => {
+            finishBody();
+            return pending;
+        });
+        expect(response.status).toBe(503);
+        expect(await read(client)).toEqual(before);
+    });
+
+    it("refuses an object as a restore chat id without changing the trash listing", async () => {
+        const { client, revision } = await setup();
+        const marked = await body<ChatTrashAnswer>(await client.chatTrash("trash", { ...ref, revision }));
+        const before = await read(client);
+        const response = await client.chatTrash("restore", { ...ref, chatId: {}, revision: marked.revision });
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ error: "InvalidChatTrashRequest" });
+        expect(await read(client)).toEqual(before);
+    });
+
     it("publishes the server stamp on reads and clears it on restore, with stable answers on repeat", async () => {
         const { client, revision, sibling } = await setup();
         // The tab acts on the revision it read before a second writer added a note.

@@ -35,11 +35,29 @@ function createPage(pluginsOff: boolean) {
             lockScreenVisible = false;
         },
         async close() {},
-        async goto() {},
+        goto: vi.fn(async (_url: string, _options: { waitUntil: string; timeout: number }) => {}),
     });
 }
 
-function runHost({ pluginsOff = false, tlsAuthorized }: { pluginsOff?: boolean; tlsAuthorized?: boolean } = {}) {
+function createContext(pluginsOff: boolean) {
+    let page: ReturnType<typeof createPage> | undefined;
+    return Object.assign(new EventEmitter(), {
+        close: vi.fn(async () => {}),
+        browser: vi.fn<() => (EventEmitter & { close(): Promise<void> }) | undefined>(),
+        setDefaultTimeout() {},
+        addInitScript() {},
+        pages: () => (page ? [page] : []),
+        newCDPSession: async () => Object.assign(new EventEmitter(), { send() {} }),
+        newPage: vi.fn(async () => (page = createPage(pluginsOff))),
+    });
+}
+
+type Context = ReturnType<typeof createContext>;
+function runHost({
+    pluginsOff = false,
+    tlsAuthorized,
+    launch,
+}: { pluginsOff?: boolean; tlsAuthorized?: boolean; launch?: Promise<Context> } = {}) {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const lines: string[] = [];
     const processStub = Object.assign(new EventEmitter(), {
@@ -54,19 +72,11 @@ function runHost({ pluginsOff = false, tlsAuthorized }: { pluginsOff?: boolean; 
         vi.useRealTimers();
     });
 
-    let page: ReturnType<typeof createPage> | undefined;
-    const context = Object.assign(new EventEmitter(), {
-        async close() {},
-        browser: () => undefined,
-        setDefaultTimeout() {},
-        addInitScript() {},
-        pages: () => (page ? [page] : []),
-        newCDPSession: async () => Object.assign(new EventEmitter(), { send() {} }),
-        newPage: async () => (page = createPage(pluginsOff)),
-    });
+    const context = createContext(pluginsOff);
     const launchPersistentContext = vi
         .fn<(profileDir: string, options: { ignoreHTTPSErrors: boolean; args?: string[] }) => Promise<typeof context>>()
         .mockResolvedValue(context);
+    if (launch) launchPersistentContext.mockReturnValueOnce(launch);
     runInNewContext(body, {
         ...hostConfig,
         createHash,
@@ -90,9 +100,13 @@ function runHost({ pluginsOff = false, tlsAuthorized }: { pluginsOff?: boolean; 
         },
     });
     return {
+        context,
         lines,
         launchPersistentContext,
+        stop: () => processStub.emit("SIGTERM"),
+        exit: processStub.exit,
         currentPage() {
+            const [page] = context.pages();
             if (!page) throw new Error("Headless host has not opened a page");
             return page;
         },
@@ -121,6 +135,45 @@ it.each([
         ignoreHTTPSErrors: false,
         certificateArgs: expectedArgs,
     });
+});
+
+it("waits for a pending launch and its context close before exiting on SIGTERM", async () => {
+    const launch = Promise.withResolvers<Context>();
+    const close = Promise.withResolvers<void>();
+    const host = runHost({ launch: launch.promise });
+    host.context.close.mockReturnValue(close.promise);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.launchPersistentContext).toHaveBeenCalledTimes(1);
+
+    host.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.exit).not.toHaveBeenCalled();
+    launch.resolve(host.context);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.context.close).toHaveBeenCalledTimes(1);
+    expect(host.exit).not.toHaveBeenCalled();
+
+    close.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.exit).toHaveBeenCalledExactlyOnceWith(0);
+});
+
+it("waits for the browser to close on SIGTERM if closing its context fails", async () => {
+    const fallback = Promise.withResolvers<void>();
+    const close = vi.fn(() => fallback.promise);
+    const host = runHost();
+    host.context.browser.mockReturnValue(Object.assign(new EventEmitter(), { close }));
+    host.context.close.mockRejectedValue(new Error("context close failed"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    host.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.context.close).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(host.exit).not.toHaveBeenCalled();
+    fallback.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.exit).toHaveBeenCalledExactlyOnceWith(0);
 });
 
 it("keeps page error frame positions while redacting script URLs", async () => {
@@ -199,4 +252,36 @@ it("lets a live plugins-off page settle before reloading it", async () => {
     expect(host.currentPage()).toBe(originalPage);
     await vi.advanceTimersByTimeAsync(1);
     expect(host.currentPage()).not.toBe(originalPage);
+});
+
+it("replaces a crashed plugins-off page on the crash deadline", async () => {
+    const host = runHost({ pluginsOff: true });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const original = host.currentPage();
+    expect(host.lines).toContainEqual(expect.stringContaining("Restart in 11 s:"));
+
+    original.emit("crash");
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(host.currentPage()).toBe(original);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(host.currentPage()).not.toBe(original);
+    expect(host.currentPage().goto).toHaveBeenCalledTimes(1);
+});
+
+it("launches a replacement context and navigates when the first context closes", async () => {
+    const host = runHost();
+    await vi.advanceTimersByTimeAsync(0);
+    const replacement = createContext(false);
+    host.launchPersistentContext.mockResolvedValueOnce(replacement);
+    host.context.newPage.mockRejectedValue(new Error("context closed"));
+    host.context.emit("close");
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(host.launchPersistentContext).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(host.launchPersistentContext).toHaveBeenCalledTimes(2);
+    expect(replacement.pages()[0]?.goto).toHaveBeenCalledExactlyOnceWith(
+        "http://127.0.0.1:6001/",
+        expect.objectContaining({ waitUntil: "commit" }),
+    );
 });

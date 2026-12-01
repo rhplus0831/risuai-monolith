@@ -467,6 +467,63 @@ describe("remote host sends", () => {
         }
     });
 
+    it("retries a rate-limited completion report after one second and clears the attempt on acknowledgement", async () => {
+        const acknowledge = deferred();
+        const terminalBodies: unknown[] = [];
+        const fetch = stubs.fetch.getMockImplementation()!;
+        stubs.fetch.mockImplementation(async (url, init, options) => {
+            const response = await fetch(url, init, options);
+            if (init?.method !== "POST" || states.at(-1)?.state !== "done") return response;
+            terminalBodies.push(init.body);
+            if (terminalBodies.length === 1) return Response.json({}, { status: 429 });
+            await acknowledge.promise;
+            return response;
+        });
+
+        try {
+            await deliver();
+            expect(reports().map(({ state }) => state)).toEqual(["running", "done"]);
+            expect(JSON.parse(sessionStorage.getItem(savedKey)!)).toEqual([
+                { commandId: frame.commandId, epoch: EPOCH, attempt: 7, clientId: "host-client" },
+            ]);
+            await vi.advanceTimersByTimeAsync(999);
+            expect(terminalBodies).toHaveLength(1);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(terminalBodies).toEqual([terminalBodies[0], terminalBodies[0]]);
+            expect(sessionStorage.getItem(savedKey)).not.toBeNull();
+        } finally {
+            acknowledge.resolve();
+            await drain();
+        }
+        expect(sessionStorage.getItem(savedKey)).toBeNull();
+    });
+
+    it("aborts an unanswered pickup at fifteen seconds and reads again on redelivery", async () => {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        stubs.fetch.mockImplementationOnce(
+            (_url, init) =>
+                new Promise<Response>((_resolve, reject) => {
+                    const signal = init!.signal!;
+                    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+                }),
+        );
+        await deliver();
+        const first = stubs.fetch.mock.calls[0]?.[1];
+        expect(first?.method).toBe("GET");
+        await vi.advanceTimersByTimeAsync(14_999);
+        expect(first?.signal?.aborted).toBe(false);
+        expect(stubs.send).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(first?.signal?.aborted).toBe(true);
+        await deliver();
+        const reads = stubs.fetch.mock.calls.filter(([, init]) => init?.method === "GET");
+        expect(reads).toHaveLength(2);
+        expect(reads[1][0]).toBe(reads[0][0]);
+        expect(reads[1][1]?.signal?.aborted).toBe(false);
+        expect(stubs.send).toHaveBeenCalledTimes(1);
+    });
+
     it("reports the saved attempt uncertain after reload and removes it after acknowledgement", async () => {
         host.hostMode.set(false);
         sessionStorage.setItem(savedKey, JSON.stringify([{ commandId: "command-7", epoch: EPOCH, attempt: 7 }]));

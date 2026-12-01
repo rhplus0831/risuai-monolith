@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { ResourceReadRefsResult } from "../../../shared/resources.ts";
 import {
     EPOCH,
     callback,
@@ -205,6 +206,53 @@ describe("callbacks", () => {
         await pump();
         expect(tx.answers[5]).toMatchObject({ outcome: "answered" });
         expect(deps.heldRecord).toHaveBeenCalledWith("characters", "c");
+    });
+
+    it("fails the barrier if an earlier receipt disappears during a later chat read", async () => {
+        const resourceClient = await import("../storage/resourceClient");
+        const chatStore = await import("../storage/chatStore.svelte");
+        const chatRead = deferred<ResourceReadRefsResult>();
+        const entered = deferred();
+        vi.spyOn(resourceClient, "getResourceEpoch").mockReturnValue(EPOCH);
+        vi.mocked(resourceClient.readRefs).mockImplementationOnce(() => {
+            entered.resolve();
+            return chatRead.promise;
+        });
+        vi.mocked(chatStore.prepareChatHydrationRefresh).mockReturnValueOnce(() => true);
+        const revision = rev(1, 2);
+        deps.heldRecord.mockReturnValue(revision);
+        deps.applyHydration.mockImplementation(() => {
+            deps.heldChat.mockReturnValue(revision);
+            return true;
+        });
+        const chat = { characterId: "c", id: "k", revision };
+        channel.rememberJobStreaming("J", { ...chat, streaming: [] });
+        const hook = vi.fn(() => "changed");
+        hooks.editoutput.add(hook);
+        send(
+            callback(
+                "cb",
+                "editoutput",
+                { text: "hi" },
+                {
+                    revisions: [
+                        { kind: "characters", id: "c", revision },
+                        { kind: "chats", ...chat },
+                    ],
+                },
+            ),
+        );
+
+        await entered.promise;
+        deps.heldRecord.mockReturnValue(null);
+        chatRead.resolve({
+            epoch: EPOCH,
+            items: [],
+            chats: [{ ...chat, trashedAt: null, data: { name: "Story", note: "", message: [], localLore: [] } }],
+        });
+        await pump();
+        expect(tx.answers).toEqual([failed("barrier", /no longer applied/)]);
+        expect(hook).not.toHaveBeenCalled();
     });
 
     it("applies only the callback's own job's remembered hydrations at its barrier, and drops a job's copies at its end", async () => {

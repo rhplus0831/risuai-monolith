@@ -70,7 +70,8 @@ async function serverWithChats(...chatIds: string[]) {
 function storeWithChats(chatIds: string[], chatHeld: (characterId: string, id: string) => boolean = () => false) {
     const feed = createChangeFeed();
     const store = createResourceStore({ file: ":memory:", kinds, feed });
-    const purge = createChatTrashPurge({ store, gate: { active: false }, uiKind: ui, chatHeld, now: () => NOW });
+    const gate = { active: false };
+    const purge = createChatTrashPurge({ store, gate, uiKind: ui, chatHeld, now: () => NOW });
     onTestFinished(async () => {
         await purge.close();
         store.close();
@@ -81,6 +82,7 @@ function storeWithChats(chatIds: string[], chatHeld: (characterId: string, id: s
     store.put(ui, "main", { chatTrashDays: 1 }, store.get(ui, "main")!.revision);
     return {
         feed,
+        gate,
         store,
         purge,
         changeTrash(action: "trash" | "restore", chatId: string, at: number) {
@@ -193,6 +195,38 @@ it("leaves expired trash alone during snapshot maintenance and purges it afterwa
 
     await server.context.chatTrashPurge.run();
     expect((await server.readChat("expired")).revision).toBeNull();
+});
+
+it("stops deleting candidates when maintenance starts during a purge", async () => {
+    const { store, feed, gate, purge, changeTrash } = storeWithChats(["oldest", "next"]);
+    changeTrash("trash", "oldest", NOW - 3 * DAY);
+    changeTrash("trash", "next", NOW - 2 * DAY);
+    onTestFinished(onDeletion(feed, "oldest", () => (gate.active = true)));
+
+    expect(await purge.run()).toBe(1);
+    expect(store.chatRevision(characterId, "oldest")).toBeNull();
+    expect(store.chatTrashState(characterId, "next")).toMatchObject({ trashedAt: NOW - 2 * DAY });
+
+    gate.active = false;
+    expect(await purge.run()).toBe(1);
+    expect(store.chatRevision(characterId, "next")).toBeNull();
+});
+
+it("ignores a purge requested by a deletion listener while its original scan is running", async () => {
+    const { store, feed, purge, changeTrash } = storeWithChats(["oldest", "next"]);
+    changeTrash("trash", "oldest", NOW - 3 * DAY);
+    changeTrash("trash", "next", NOW - 2 * DAY);
+    const scan = vi.spyOn(store, "expiredTrashedChats");
+    let nested: ReturnType<typeof purge.run> | undefined;
+    onTestFinished(onDeletion(feed, "oldest", () => (nested = purge.run())));
+
+    const deleted = await purge.run();
+    expect(nested).toBeInstanceOf(Promise);
+    expect(await nested).toBeUndefined();
+    expect(scan).toHaveBeenCalledTimes(1);
+    expect(deleted).toBe(2);
+    expect(store.chatRevision(characterId, "oldest")).toBeNull();
+    expect(store.chatRevision(characterId, "next")).toBeNull();
 });
 
 it("purges after one minute and every hour, and stops at beginShutdown", async () => {

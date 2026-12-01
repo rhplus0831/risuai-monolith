@@ -142,6 +142,23 @@ describe("remote commands over HTTP", () => {
         );
     });
 
+    it("refuses a retry that changes only the user message id and delivers the original id", async () => {
+        const original = post();
+        const queued = { state: "queued", attempted: false, stopRequested: false, attempt: 0 };
+        await answer(await client.json(path, original), 200, queued);
+        await answer(
+            await client.json(path, { ...original, command: { ...original.command, userMessageId: "different" } }),
+            409,
+            { error: "commandChanged" },
+        );
+        await answer(await client.request(`${path}/send-1?clientId=desk`), 200, {
+            ...queued,
+            state: "delivered",
+            attempt: 1,
+            command: original.command,
+        });
+    });
+
     it("rejects invalid action fields and requires a user message id only for nonempty input", async () => {
         for (const invalid of [
             { continue: "true" },
@@ -456,6 +473,20 @@ describe("remote commands over HTTP", () => {
         expect(await closed.text()).not.toContain(post().command.input);
     });
 
+    it("refuses an array as a completion result and keeps the command delivered", async () => {
+        const original = post();
+        const delivered = { state: "delivered", attempted: false, stopRequested: false, attempt: 1 };
+        await answer(await client.json(path, original), 200, { ...delivered, state: "queued", attempt: 0 });
+        await answer(await client.request(`${path}/send-1?clientId=desk`), 200, {
+            ...delivered,
+            command: original.command,
+        });
+        await answer(await client.json(`${path}/send-1/state`, { ...report("done"), result: [] }), 400, {
+            error: "Invalid command state",
+        });
+        await answer(await client.request(`${path}/send-1/status?clientId=phone`), 200, delivered);
+    });
+
     it("requires authentication and the current epoch on all five routes", async () => {
         await client.json(path, post());
         const requests = [
@@ -730,6 +761,21 @@ describe("remote command registry", () => {
         vi.advanceTimersByTime(1);
         expect(commands.status("send-1", "phone")).toEqual(unknown);
         expect(notices).toEqual([]);
+    });
+
+    it("gives a queued command a fresh pickup deadline when it moves to another host", () => {
+        const original = post();
+        expect(ok(commands.post(original))).toMatchObject({ state: "queued", attempt: 0 });
+        vi.advanceTimersByTime(29_000);
+        hosts.delete("desk");
+        expect(ok(commands.post({ ...original, target: "laptop" }))).toMatchObject({ state: "queued", attempt: 0 });
+
+        vi.advanceTimersByTime(1_001);
+        expect(ok(commands.read("send-1", "laptop"))).toMatchObject({
+            command: original.command,
+            state: "delivered",
+            attempt: 1,
+        });
     });
 
     it("drops an open command 40 minutes after its last change and tells its sender forgotten", () => {

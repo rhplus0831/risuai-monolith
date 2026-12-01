@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
     consoleLocationText,
     consoleTypeLogged,
+    hostRootUrl,
     nextRestartWait,
     pluginsOffReloadAt,
     readHeadlessHostConfig,
@@ -23,6 +24,12 @@ describe("headless host configuration", () => {
         for (const host of ["127.0.0.1", "127.42.7.9", "::1"]) {
             expect(readHeadlessHostConfig({ RISU_HOST: host }, "/repo").host).toBe(host);
         }
+    });
+
+    it("brackets IPv6 loopback when adding a port to the root URL", () => {
+        const url = hostRootUrl("http", "::1", 6001);
+        expect(url).toBe("http://[::1]:6001/");
+        expect(new URL(url).port).toBe("6001");
     });
 
     it("rejects names, bracketed IPv6, LAN, and Tailscale addresses with RISU_HOST", () => {

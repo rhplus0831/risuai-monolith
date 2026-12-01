@@ -34,6 +34,7 @@ vi.mock("../alert", async () =>
 
 const ref = { chaId: "character", chatId: "story" };
 const other = { chaId: "character", chatId: "other" };
+const sharedId = { chaId: "another-character", chatId: ref.chatId };
 const chatEpoch = "11111111-2222-4333-8444-555555555555";
 const messages: Message[] = [
     { chatId: "first", role: "user", data: "The door opens." },
@@ -92,7 +93,7 @@ afterEach(() => {
 });
 
 /** Real store and binding records; no save loop or provider transport runs in this tab fixture. */
-function seed(patch: Partial<Chat> = {}, type = "character", extraChats = 0) {
+function seed(patch: Partial<Chat> = {}, type = "character", extraChats = 0, secondOwner = false) {
     const chats = [ref.chatId, other.chatId, ...Array.from({ length: extraChats }, (_, i) => `idle-${i}`)].map(
         (id) => ({
             id,
@@ -106,14 +107,30 @@ function seed(patch: Partial<Chat> = {}, type = "character", extraChats = 0) {
             ...(id === ref.chatId ? patch : {}),
         }),
     );
+    const characters = [{ chaId: ref.chaId, name: "Character", type, globalLore: [], chats }];
+    if (secondOwner) {
+        characters.push({
+            chaId: sharedId.chaId,
+            name: "Another",
+            type,
+            globalLore: [],
+            chats: structuredClone(chats),
+        });
+    }
     m.fixtures.installFlatDatabaseWithChats({
         botPresets: [{ id: "preset", name: "Preset" }],
         personas: [{ id: "persona", name: "Persona", personaPrompt: "", icon: "", note: "" }],
-        characters: [{ chaId: ref.chaId, name: "Character", type, globalLore: [], chats }],
+        characters: characters.map((character) => ({ ...character })),
     });
     m.chat.seedChats(
-        chats.map(({ id }) => ({ characterId: ref.chaId, id, revision: `${chatEpoch}:1:1` })),
-        [{ characterId: ref.chaId, ids: chats.map(({ id }) => id), revision: `${chatEpoch}:1:1` }],
+        characters.flatMap(({ chaId, chats }) =>
+            chats.map(({ id }) => ({ characterId: chaId, id, revision: `${chatEpoch}:1:1` })),
+        ),
+        characters.map(({ chaId, chats }) => ({
+            characterId: chaId,
+            ids: chats.map(({ id }) => id),
+            revision: `${chatEpoch}:1:1`,
+        })),
     );
     m.selection.selectCharacter(ref.chaId);
     m.chat.selectChat(ref.chaId, ref.chatId);
@@ -463,6 +480,71 @@ describe("OOC questions", () => {
         expect(stream.cancel).toHaveBeenCalledTimes(1);
         expect(onlyExchange()).not.toHaveProperty("answer");
         expect(m.ooc.readOocState(ref)).toMatchObject({ busy: false, error: { kind: "stopped" } });
+    });
+
+    it("keeps the other character's reply reserved when only the first character's chat is removed", async () => {
+        seed({}, "character", 0, true);
+        const firstAnswer = deferred<requestDataResponse>();
+        const secondAnswer = deferred<requestDataResponse>();
+        io.request.mockReturnValueOnce(firstAnswer.promise).mockReturnValueOnce(secondAnswer.promise);
+        const first = m.ooc.askOoc(ref, "First question");
+        await settle();
+        const second = m.ooc.askOoc(sharedId, "Second question");
+        await settle();
+        expect(io.request).toHaveBeenCalledTimes(2);
+        acknowledge();
+
+        m.chat.settleDeletedChat(ref, m.chat.chatTrashRevision(ref)!);
+        const secondBusy = m.ooc.readOocState(sharedId).busy;
+        const duplicate = await m.ooc.askOoc(sharedId, "Duplicate");
+        firstAnswer.resolve({ type: "success", result: "Removed reply" });
+        secondAnswer.resolve({ type: "success", result: "Second reply" });
+
+        expect(await first).toMatchObject({ status: "failed", error: { kind: "stopped" } });
+        expect(secondBusy).toBe(true);
+        expect(duplicate).toMatchObject({ status: "refused", error: { kind: "inFlight" } });
+        expect(await second).toMatchObject({ status: "done" });
+        expect(Object.values(m.chat.findChat(sharedId)!.oocLog!)).toMatchObject([{ answer: "Second reply" }]);
+    });
+
+    it("keeps a recreated chat's reply reserved when the removed chat's reply settles", async () => {
+        const replacement = plain(stored());
+        const oldAnswer = deferred<requestDataResponse>();
+        const newAnswer = deferred<requestDataResponse>();
+        io.request.mockReturnValueOnce(oldAnswer.promise).mockReturnValueOnce(newAnswer.promise);
+        const oldRun = m.ooc.askOoc(ref, "Old question");
+        await settle();
+        acknowledge();
+        m.chat.settleDeletedChat(ref, m.chat.chatTrashRevision(ref)!);
+        expect(m.chat.createChat(ref.chaId, replacement).id).toBe(ref.chatId);
+        const newRun = m.ooc.askOoc(ref, "New question");
+        await settle();
+        expect(io.request).toHaveBeenCalledTimes(2);
+
+        oldAnswer.resolve({ type: "success", result: "Old reply" });
+        expect(await oldRun).toMatchObject({ status: "failed", error: { kind: "stopped" } });
+        const duplicate = await m.ooc.askOoc(ref, "Third question");
+        newAnswer.resolve({ type: "success", result: "New reply" });
+        expect(duplicate).toMatchObject({ status: "refused", error: { kind: "inFlight" } });
+        expect(await newRun).toMatchObject({ status: "done" });
+        expect(onlyExchange()).toMatchObject({ question: "New question", answer: "New reply" });
+    });
+
+    it("cancels a stream returned after the chat was purged without saving an answer", async () => {
+        const answer = deferred<requestDataResponse>();
+        io.request.mockReturnValueOnce(answer.promise);
+        const run = m.ooc.askOoc(ref, "Question");
+        await settle();
+        expect(io.request).toHaveBeenCalledTimes(1);
+        acknowledge();
+        m.chat.settleDeletedChat(ref, m.chat.chatTrashRevision(ref)!);
+        const cancel = vi.fn();
+        answer.resolve({ type: "streaming", result: new ReadableStream<StreamResponseChunk>({ cancel }) });
+
+        expect(await run).toMatchObject({ status: "failed", error: { kind: "stopped" } });
+        expect(cancel).toHaveBeenCalledTimes(1);
+        expect(m.chat.findChat(ref)).toBeUndefined();
+        expect(acknowledge()).toEqual([]);
     });
 
     it("deletes an in-flight exchange before a late answer can recreate it", async () => {

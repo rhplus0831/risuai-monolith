@@ -541,6 +541,27 @@ describe("the provider callback", () => {
         channel.endJobChannel("J");
     });
 
+    it("keeps sending provider appends to the owner after a viewer asks for resync", async () => {
+        const text = source<string>();
+        hooks.providers.set("p", async () => ({ success: true, content: text.stream }));
+        const event = { ...provider("owner-stream"), chunks: "append" as const };
+        send(event);
+        await pump(0);
+        text.push("First");
+        await pump(50);
+        expect(sent().at(-1)).toEqual({ type: "chunk", id: event.id, seq: 2, append: "First" });
+
+        const viewer = { ...transport(), viewing: () => true };
+        send({ type: "chunkResync", epoch: EPOCH, id: event.id }, "J", viewer);
+        text.push(" chunk");
+        await pump(50);
+        expect(viewer.send).not.toHaveBeenCalled();
+        expect(sent().at(-1)).toEqual({ type: "chunk", id: event.id, seq: 3, append: " chunk" });
+        text.close();
+        await pump(0);
+        channel.endJobChannel("J");
+    });
+
     it("replays a finished stream's retained snapshot before its cached answer so the server can complete", async () => {
         const text = source<string>();
         const run = vi.fn(async () => ({ success: true, content: text.stream }));

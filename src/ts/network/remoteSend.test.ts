@@ -494,6 +494,33 @@ it.each(["uncertain", "forgotten", "unknownCommand", "unanswered post", "unanswe
     },
 );
 
+it("ends uncertain without falling back when the relay post body stalls past its deadline", async () => {
+    const pendingBody = deferred<unknown>();
+    const response = new Response(null, { status: 200 });
+    const json = vi.spyOn(response, "json").mockReturnValue(pendingBody.promise);
+    postAnswer = () => response;
+    const sending = start();
+    const settled = vi.fn();
+    void sending.promise.then(settled);
+    try {
+        await drain();
+        expect(posts()).toHaveLength(1);
+        expect(json).toHaveBeenCalledTimes(1);
+        const signal = stubs.fetch.mock.calls.find(([url]) => url === "/api/remote-commands")?.[1]?.signal;
+        await vi.advanceTimersByTimeAsync(14_999);
+        expect(signal?.aborted).toBe(false);
+        expect(settled).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(signal?.aborted).toBe(true);
+        await ended(sending, false, endUncertain, true);
+        expect(stubs.local).not.toHaveBeenCalled();
+    } finally {
+        pendingBody.resolve(state("queued"));
+        await drain();
+    }
+});
+
 it("halts on an epoch mismatch without a fallback", async () => {
     const resources = await import("../storage/resourceClient");
     for (const fallback of [false, true]) {

@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import type { ChatTrashAction } from "../../../shared/chats.ts";
+import type { ChatTrashAction, ChatTrashAnswer } from "../../../shared/chats.ts";
 import type { Chat } from "../../../shared/database.ts";
+import { parseRevisionToken } from "../../../shared/resources.ts";
 import { StoreBackedServer } from "../storage/tests/storeBackedServer";
 import { KINDS, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
 import { deferred } from "./tests/checkpointServer";
@@ -263,6 +264,52 @@ describe("chat trash in the tab", () => {
         expect(chat.isActiveChat(ref)).toBe(true);
         expect(chat.chatTrashRevision(ref)).toBe(server.chat("c", "story")!.revision);
         expect(mocks.error).toHaveBeenCalledExactlyOnceWith(language.chatTrash.changed);
+    });
+
+    it.each([
+        { action: "delete", reason: "a newer revision", seqOffset: 0, revOffset: 1, cleared: false },
+        { action: "restore", reason: "a newer incarnation", seqOffset: 1, revOffset: 0, cleared: true },
+        { action: "restore", reason: "a retained trash mark", seqOffset: 0, revOffset: 1, cleared: false },
+    ])("reads back a $action answer with $reason", async ({ action, seqOffset, revOffset, cleared }) => {
+        const { chat, sync, trash } = await boot();
+        const marked = remote("trash");
+        sync.noteRemoteChanges(lastChange());
+        await settleFeed();
+        const captured = chat.chatTrashRevision(ref)!;
+        expect(captured).toBe(marked.revision);
+        server.requests.length = 0;
+        const base = parseRevisionToken(captured)!;
+        const revision = `${base.epoch}:${base.seq + seqOffset}:${base.revision + revOffset}`;
+        const answer: ChatTrashAnswer = {
+            ...marked,
+            revision,
+            trashedAt: cleared ? null : marked.trashedAt,
+            summary: { ...marked.summary, revision, trashedAt: cleared ? undefined : marked.summary.trashedAt },
+        };
+        const fetch = mocks.fetch.getMockImplementation()!;
+        mocks.fetch.mockImplementation((path, init, options) => {
+            if (path !== `/api/chat-trash/${action}`) return fetch(path, init, options);
+            options?.beforeDispatch?.();
+            return Promise.resolve(Response.json(answer));
+        });
+
+        const change = action === "delete" ? trash.deleteChatForever : trash.restoreChat;
+        expect(await change(ref, captured)).toBe(false);
+        expect(reads()).toContainEqual(expect.objectContaining({ chatSummaryCollections: ["c"] }));
+        expect(chat.trashedChatList("c")).toMatchObject([{ id: "story", trashedAt: stamp }]);
+        expect(chat.chatTrashRevision(ref)).toBe(captured);
+    });
+
+    it("does not post to trash a chat locked by generation in the tab", async () => {
+        const { chat, trash } = await boot();
+        const captured = chat.chatTrashRevision(ref);
+        chat.noteRemoteStreaming([
+            { characterId: "c", id: "story", streaming: [{ messageId: "message-story", generationId: "job", seq: 0 }] },
+        ]);
+
+        expect(await trash.trashChat(ref, captured)).toBe(false);
+        expect(server.requests.filter((request) => request.path === "/api/chat-trash/trash")).toEqual([]);
+        expect(server.chat("c", "story")).toMatchObject({ revision: captured, trashedAt: null });
     });
 
     it("re-reads a committed trash after a lost answer and reports an unknown outcome", async () => {
