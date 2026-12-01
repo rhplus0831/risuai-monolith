@@ -388,23 +388,51 @@ it("records a redacted validation error when the chapter cannot be saved", async
     expect(t.runs()).toMatchObject([{ kind: "chapter", result: "failed", error: "Invalid [redacted] record" }]);
 });
 
-it("returns a saved chapter when its run append conflicts", async () => {
-    const t = timeline(20);
-    let savedAtAppend: MemoryChapter[] = [];
-    const append = vi.spyOn(t.store.memory, "appendRun").mockImplementationOnce(() => {
-        savedAtAppend = t.chapters();
-        throw new ResourceConflictError(null);
-    });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    onTestFinished(() => warn.mockRestore());
-
-    expect(await t.make(1)).toMatchObject({ made: 1, failed: 0 });
-    expect(append).toHaveBeenCalledTimes(1);
-    expect(savedAtAppend).toMatchObject([text]);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("chapter run"));
-    expect(t.chapters()).toMatchObject([text]);
-    expect(t.runs()).toEqual([]);
-});
+it.each(["make", "remake", "command make", "command remake"] as const)(
+    "%s preserves the chapter and reports a redacted usage-log append failure",
+    async (operation) => {
+        const t = timeline(20);
+        if (operation.includes("remake")) t.add("old", ...t.events.slice(0, 10));
+        vi.spyOn(t.host, "redact").mockImplementation((text) => text.replace("private", "[redacted]"));
+        const append = vi.spyOn(t.store.memory, "appendRun").mockImplementationOnce(() => {
+            throw new ResourceValidationError("Invalid private log");
+        });
+        onTestFinished(() => append.mockRestore());
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        onTestFinished(() => warn.mockRestore());
+        const expected = { usageLogFailures: 1, warning: expect.stringContaining("Memory log is incomplete") };
+        if (operation.startsWith("command")) {
+            await t.command(
+                operation === "command make"
+                    ? { type: "memoryChapters", limit: 1 }
+                    : { type: "memoryChapters", remake: "old" },
+            );
+            expect(t.emit).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    type: "done",
+                    result: {
+                        kind: "memoryChapters",
+                        ...expected,
+                        ...(operation === "command make" ? { made: 1, failed: 0, left: 0 } : { remade: "replaced" }),
+                    },
+                }),
+            );
+        } else {
+            expect(await (operation === "make" ? t.make(1) : t.remake("old"))).toMatchObject({
+                ...expected,
+                ...(operation === "make" ? { made: 1, failed: 0 } : { remade: "replaced" }),
+            });
+        }
+        expect(append).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledExactlyOnceWith("Could not append chapter run", {
+            chaId: "c",
+            chatId: "k",
+            error: operation.startsWith("command") ? "Invalid private log" : "Invalid [redacted] log",
+        });
+        expect(t.chapters()).toMatchObject([text]);
+        expect(t.runs()).toEqual([]);
+    },
+);
 
 it.each(["a member is edited", "a member is retracted", "a newest-ten event is retracted"] as const)(
     "discards a chapter answer when %s during the request",
@@ -444,11 +472,11 @@ it.each(["make", "remake"] as const)(
     },
 );
 
-it("removes an orphan before requesting and preserves earlier work when the host throws", async () => {
+it("retains stale and orphaned chapters and preserves earlier work when the host throws", async () => {
     const t = timeline(33);
     const [unplaced, retracted, gone] = t.events.slice(30);
     const kept = t.add("kept", unplaced, retracted);
-    t.add("orphan", gone);
+    const orphan = t.add("orphan", gone);
     t.changeChat({ op: "remove", ids: [unplaced.sources[0].messageId] });
     t.write({ ...retracted, status: "retracted" }, { ...gone, status: "retracted" });
 
@@ -461,8 +489,12 @@ it("removes an orphan before requesting and preserves earlier work when the host
         .mockRejectedValueOnce(new MemoryHostFailure("Host stopped"));
     await expect(t.make(3)).rejects.toThrow("Host stopped");
     expect(t.request).toHaveBeenCalledTimes(2);
-    expect(atFirstRequest).toEqual([kept.id]);
-    expect(t.chapters()).toEqual([kept, { ...text, id: expect.any(String), events: members(t.events.slice(0, 10)) }]);
+    expect(atFirstRequest).toEqual([kept.id, orphan.id]);
+    expect(t.chapters()).toEqual([
+        kept,
+        orphan,
+        { ...text, id: expect.any(String), events: members(t.events.slice(0, 10)) },
+    ]);
     expect(t.runs()).toMatchObject([{ result: "recorded" }, { result: "failed", error: "Host stopped" }]);
 });
 

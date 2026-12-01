@@ -405,3 +405,50 @@ it("carries greeting-only and mixed events through copies and branches even when
         }
     }
 });
+
+it("preserves a shared batch across a branch and rewinds a later pure-behind change on existing and batch-created pages", () => {
+    const sourceMessages = ["base", "E1", "E2", "E3"].map((id) => message(id, id));
+    const events = sourceMessages.map((m, i) => event(m.chatId!, [anchor(m, i)]));
+    const [base, first, second, third] = events;
+    const batch: PageStamp = {
+        ...stamp(second, 2),
+        provenance: [first.id, second.id],
+        sources: [...first.sources, ...second.sources],
+    };
+    const existing = change(page("existing"), "Facts", "Before batch", base, 1);
+    const created = addPage(new Map(), page("created"), batch);
+    const changes: PageChanges = new Map();
+    for (const p of [existing, created]) {
+        changeSection(changes, p, { heading: "Facts", body: "E1 + E2", kind: "change" }, batch);
+    }
+    const pages = [...changes.values()].map(({ page }) => change(page, "Facts", "E3 only", third, 3));
+    const before = structuredClone(pages);
+    const result = inheritedRecords({
+        pages,
+        events,
+        threads: [],
+        sourceMessages,
+        messages: sourceMessages.slice(0, 2),
+        hashOf,
+    });
+    expect(result.events?.map(({ id }) => id)).toEqual(["base", "E1"]);
+    expect(
+        result.pages?.map(({ id, sections }) => ({ id, body: sections[0]?.body, provenance: sections[0]?.provenance })),
+    ).toEqual([
+        { id: "existing", body: "E1 + E2", provenance: ["E1"] },
+        { id: "created", body: "E1 + E2", provenance: ["E1"] },
+    ]);
+    // A second branch removes the final contributor even though E2's stamp already stayed behind.
+    const further = inheritedRecords({
+        pages: result.pages!,
+        events: result.events!.map((event) => ({ ...event, createdRevision: 8 })),
+        threads: [],
+        sourceMessages: sourceMessages.slice(0, 2),
+        messages: sourceMessages.slice(0, 1),
+        hashOf,
+    });
+    expect(further.pages?.map(({ id, sections }) => ({ id, body: sections[0]?.body }))).toEqual([
+        { id: "existing", body: "Before batch" },
+    ]);
+    expect(pages).toEqual(before);
+});

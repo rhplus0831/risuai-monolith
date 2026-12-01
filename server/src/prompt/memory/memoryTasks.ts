@@ -68,7 +68,7 @@ import {
 } from "./hypav3.ts";
 import { createMemoryTaskHost, MemoryHostFailure, type MemoryTaskHostDeps } from "./memoryTaskHost.ts";
 import { storedMemoryAlgorithm } from "./storedAlgorithm.ts";
-import { makeChapters } from "./structured/chapters.ts";
+import { makeChapters, readEvents } from "./structured/chapters.ts";
 import {
     backfillFolds,
     readRecordSet,
@@ -77,7 +77,7 @@ import {
     type RebuildWindow,
     rebuildWindow,
 } from "./structured/rebuild.ts";
-import { automaticRerecords, retireRerecorded } from "./structured/reconcile.ts";
+import { automaticRerecords, retireRerecorded, unmarkedRepairGaps } from "./structured/reconcile.ts";
 import {
     confirmedWindows,
     writerGreeting,
@@ -1163,7 +1163,12 @@ export function createMemoryTasks(deps: {
         };
 
     /** Give the chapter its own deadline and host so a host failure only aborts this step. */
-    async function makeTaskChapter(task: Task, input: StructuredMemoryTaskInput, scope: JobScope) {
+    async function makeTaskChapter(
+        task: Task,
+        input: StructuredMemoryTaskInput,
+        scope: JobScope,
+        usageLog: { failures: number },
+    ) {
         if (structuredMemoryStagesUsePlugin(scope, ["chapter"])) return;
         const own = new AbortController();
         const signal = AbortSignal.any([task.controller.signal, own.signal]);
@@ -1194,8 +1199,9 @@ export function createMemoryTasks(deps: {
                 epoch: input.epoch,
                 guard,
                 limit: 1,
+                usageLog,
             });
-            await untilAborted(trackCall(task, chapter), host.signal);
+            return await untilAborted(trackCall(task, chapter), host.signal);
         } finally {
             clearTimeout(deadline);
         }
@@ -1282,21 +1288,33 @@ export function createMemoryTasks(deps: {
             }
             publishRunning(task);
         }
+        const details: TerminalDetails =
+            warming !== undefined ? { reason: "warmingFailed", error: host.redact(warming) } : {};
+        const currentMessages = store.readChatSource(chaId, chatId).data?.message ?? messages;
+        const gaps = unmarkedRepairGaps(readEvents(store, input.chatRef), currentMessages);
+        if (!details.reason && gaps.length > 0) {
+            details.reason = "repairGap";
+            details.error = `${gaps.length} memory ${gaps.length === 1 ? "event is" : "events are"} out of date after a message rewrite, reroll, or removal. Review or re-record them in the Memory panel.`;
+        }
         if (windows.length > allowed.length) {
-            endRunning(task, "done", { reason: "windowsLeft" });
+            endRunning(task, "done", details.reason ? details : { reason: "windowsLeft" });
             return;
         }
-        const details = warming !== undefined ? { reason: "warmingFailed", error: host.redact(warming) } : {};
+        const usageLog = { failures: 0 };
         try {
             if (
                 task.done > 0 &&
                 writerSettings(host).chapterAuto &&
                 task.deadlineAt - now() > limits.chapterStepMs + limits.chapterStepMarginMs
             ) {
-                await makeTaskChapter(task, input, scope);
+                await makeTaskChapter(task, input, scope, usageLog);
             }
         } catch {
-            // The recording has finished. Even a chapter host or store failure leaves its result intact.
+            // Recording and any completed chapters remain committed; usage failures still reach the terminal.
+        }
+        if (!details.reason && usageLog.failures > 0) {
+            details.reason = "usageLogFailed";
+            details.error = `${usageLog.failures} chapter usage log ${usageLog.failures === 1 ? "entry could" : "entries could"} not be saved. Chapter results are preserved, but the Memory log is incomplete.`;
         }
         endRunning(task, "done", details);
     }

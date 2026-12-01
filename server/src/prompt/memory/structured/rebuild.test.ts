@@ -570,11 +570,12 @@ it("carries corrected text into a staged event citing the same message set in a 
     ]);
 });
 
-it("carries only the correction mark when a staged event covers a superset of the corrected messages", () => {
+it("carries corrected wording and story time when a staged event covers a superset of the corrected messages", () => {
     const corrected = event("old", ["u1", "a1"], {
         title: "Corrected title",
         summary: "Corrected summary",
         userCorrected: true,
+        storyTime: { date: { year: 2026, month: 4, day: 3 }, text: "After the storm" },
     });
     const staged = event("new", ["u1", "a1", "u2", "a2"], { title: "Writer title", summary: "Writer summary" });
     const { createdRevision, ...written } = staged;
@@ -583,7 +584,15 @@ it("carries only the correction mark when a staged event covers a superset of th
         { pages: [], threads: [], events: [corrected] },
         { pages: [], threads: [], events: [staged] },
     );
-    expect(changes?.events).toEqual([{ ...written, userCorrected: true }]);
+    expect(changes?.events).toEqual([
+        {
+            ...written,
+            title: corrected.title,
+            summary: corrected.summary,
+            storyTime: corrected.storyTime,
+            userCorrected: true,
+        },
+    ]);
 });
 
 it("keeps the writer's text without a correction mark in a fresh rebuild over corrected messages", () => {
@@ -1197,4 +1206,33 @@ it("charges greeting UTF-8 bytes once and a greeting-only backfill call without 
     } finally {
         store.close();
     }
+});
+
+it("joins all overlapping corrections in storage order without marking an uncorrected overlap", () => {
+    const first = event("first", ["u1", "a1"], {
+        title: "First correction",
+        summary: "First corrected account",
+        userCorrected: true,
+    });
+    const second = event("second", ["u2", "a2"], {
+        title: "Second correction",
+        summary: "Second corrected account",
+        userCorrected: true,
+    });
+    const ordinary = event("ordinary", ["u3", "a3"]);
+    // Source order is deliberately opposite to storage order, with duplicate overlaps.
+    const regrouped = event("regrouped", ["a2", "u2", "a1", "u1"]);
+    const untouched = event("untouched", ["a3", "u3"]);
+    const changes = rebuildChanges(
+        "rebuild",
+        { pages: [], threads: [], events: [first, second, ordinary] },
+        { pages: [], threads: [], events: [regrouped, untouched] },
+    )!;
+    expect(changes.events![0]).toMatchObject({
+        title: "First correction / Second correction",
+        summary: "First corrected account\n\nSecond corrected account",
+        userCorrected: true,
+    });
+    expect(changes.events![1]).toMatchObject({ title: untouched.title, summary: untouched.summary });
+    expect(changes.events![1]).not.toHaveProperty("userCorrected");
 });

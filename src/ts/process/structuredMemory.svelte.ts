@@ -172,9 +172,9 @@ import { authFetch, ensureAuth } from "../storage/serverAuth";
  * What a send reported is read here too: `memoryStatusWord` for the context meter's line,
  * `memoryItemsUsed` for the panel's badges, and `memoryBlockEntries` for a preview's block.
  *
- * This module imports no alert or language module: the caller shows the notices for the outcomes the
- * reads and edits return. It counts no tokens either, so it stays free of the tokenizer: the panel does
- * that.
+ * Reads import no alert or language module; a chapter command's usage warning loads its alert lazily.
+ * Otherwise the caller shows notices for the outcomes reads and edits return. It counts no tokens,
+ * so it stays free of the tokenizer: the panel does that.
  */
 
 /**
@@ -1604,11 +1604,14 @@ async function readAtOneRevision<T>(
 }
 
 /** Every page and event of the chat at one revision. */
-async function readPackage(ref: ChatRef, options?: RoundsOptions): Promise<StructuredMemoryResult<PackageRead>> {
+async function readPackage(
+    ref: ChatRef,
+    options?: RoundsOptions & { includeTrash?: boolean },
+): Promise<StructuredMemoryResult<PackageRead>> {
     const pages: MemoryPage[] = [];
     const events: MemoryEvent[] = [];
     const read = await readRounds(
-        `${chatPath(ref)}/package`,
+        `${chatPath(ref)}/package${options?.includeTrash ? "?includeTrash=1" : ""}`,
         parseRound,
         (round) => {
             for (const page of round.pages) {
@@ -1869,12 +1872,12 @@ export async function readStructuredMemoryFile(
                     return contents;
                 }
                 const { revision, pages, trash, events, threads, runs } = contents.value;
-                if (pages.length + events.length + threads.length === 0) {
+                if (pages.length + trash.length + events.length + threads.length === 0) {
                     const rows = runs.length > 0 || trash.length > 0;
                     return { outcome: "ok", value: { rows, pages: [], events: [], threads: [] } };
                 }
                 showedRecords = true;
-                const packaged = await readPackage(ref, { revision, signal });
+                const packaged = await readPackage(ref, { revision, signal, includeTrash: true });
                 if (packaged.outcome !== "ok") {
                     return packaged;
                 }
@@ -3230,16 +3233,36 @@ export function memoryRunSummaryView(views: readonly MemoryRunView[]): Structure
     return summary;
 }
 
-/** A chapter command's completed batch or remake, when the terminal still carries its result. */
-export function memoryChaptersResultView(result: unknown): StructuredMemoryChaptersResult | null {
+const warnedChapterResults = new WeakSet<object>();
+
+/** A chapter command's completed result; a lost usage log also needs a notice beside the success toast. */
+export function memoryChaptersResultView(
+    result: unknown,
+): (StructuredMemoryChaptersResult & { usageLogFailures?: number; warning?: string }) | null {
     if (!isPlainObject(result) || result.kind !== "memoryChapters") return null;
-    const { kind, remade, made, failed, left } = result;
+    const { kind, remade, made, failed, left, usageLogFailures } = result;
+    let parsed: StructuredMemoryChaptersResult;
     if ("remade" in result) {
-        return remade === "replaced" || remade === "removed" || remade === "kept" ? { kind, remade } : null;
+        if (remade !== "replaced" && remade !== "removed" && remade !== "kept") return null;
+        parsed = { kind, remade };
+    } else {
+        if (!isNonnegativeCount(made) || !isNonnegativeCount(failed) || !isNonnegativeCount(left)) return null;
+        parsed = { kind, made, failed, left };
     }
-    return isNonnegativeCount(made) && isNonnegativeCount(failed) && isNonnegativeCount(left)
-        ? { kind, made, failed, left }
-        : null;
+    if (isNonnegativeCount(usageLogFailures) && usageLogFailures > 0) {
+        const warning =
+            storedText(result.warning) ||
+            "Chapter results are preserved, but some usage log entries could not be saved. The Memory log is incomplete.";
+        // Keep ordinary reads and result parsing usable without the browser's alert/state dependencies.
+        if (typeof window !== "undefined" && !warnedChapterResults.has(result)) {
+            warnedChapterResults.add(result);
+            void import("../alert")
+                .then(({ alertError }) => alertError(warning, { log: false }))
+                .catch(() => console.warn(warning));
+        }
+        return { ...parsed, usageLogFailures, warning };
+    }
+    return parsed;
 }
 
 /** A flush's settled events and changed pages, or null when its terminal no longer holds the result. */

@@ -46,7 +46,11 @@ import {
     trashCharacter,
     type CharacterTrashCapture,
 } from "./storage/resourceSync.svelte";
-import { type ChatMemoryRestore, restoreChatMemory } from "./process/chatMemoryInherit.svelte";
+import {
+    type ChatMemoryRestore,
+    restoreChatMemory,
+    waitForChatMemoryTransfer,
+} from "./process/chatMemoryInherit.svelte";
 import { chatFileMemory, exportChatMemory, readStructuredMemoryFile } from "./process/structuredMemory.svelte";
 import { importCharacter } from "./characterCards";
 import { savePickedFiles } from "./storage/assetQueue";
@@ -467,6 +471,13 @@ export async function exportChat(target: string | ChatRef) {
         // Only JSON can hold records, and one dialog at a time: both of these queue.
         if (mode === "0" && fileMemory?.failed) {
             alertError(language.structuredMemory.memoryFile.exportedWithoutRecords);
+        } else if (
+            mode === "2" &&
+            (fileMemory?.entry || fileMemory?.failed || (memory?.outcome === "ok" && memory.value.rows))
+        ) {
+            alertNormal(
+                `${language.successExport}\n\nThe HTML file does not include Structured Memory records. Export as JSON to preserve them.`,
+            );
         } else {
             alertNormal(language.successExport);
         }
@@ -645,11 +656,15 @@ export async function importChat() {
         } else if (dat.name.endsWith("json")) {
             const json = JSON.parse(Buffer.from(dat.data).toString("utf-8"));
             if ((json.type === "risuAllChats" || json.type === "risuChat") && json.ver === 2) {
-                if (importChatEnvelope(chaId, json).outcome === "characterGone") {
+                const imported = importChatEnvelope(chaId, json);
+                if (imported.outcome === "characterGone") {
                     alertError(language.errors.importTargetGone);
                     return;
                 }
-                alertNormal(language.successImport);
+                const restored = await Promise.all(
+                    imported.chatIds.map((chatId) => waitForChatMemoryTransfer({ chaId, chatId })),
+                );
+                if (restored.every(({ ok }) => ok)) alertNormal(language.successImport);
                 return;
             }
             if (json.type === "risuAllChats" && json.ver === 1) {

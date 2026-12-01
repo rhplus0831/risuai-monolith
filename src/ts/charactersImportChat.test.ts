@@ -8,6 +8,7 @@ import {
     sealHypaV3Data,
     type StructuredMemoryFileRecords,
 } from "../../shared/structuredMemory.ts";
+import { deferred } from "./storage/tests/fakeResourceServer";
 import { bootMutations, plain } from "./storage/tests/mutationStoresHarness";
 
 // `importChat` writes the character selected when the dialog opened, captured by id,
@@ -1175,7 +1176,7 @@ it("keeps all imported chats and reports refused, unrestored and oversized recor
             ),
         ].join("\n\n"),
     );
-    expect(alerts.normal).toHaveBeenCalledWith(language.successImport);
+    expect(alerts.normal).not.toHaveBeenCalledWith(language.successImport);
 });
 
 it("keeps imported memory preset ids that exist locally and drops ids of missing presets", async () => {
@@ -1264,4 +1265,90 @@ describe("exports after a remote trash", () => {
             { chats: [{ data: "keep this transcript" }] },
         ]);
     });
+});
+
+it.each(["success", "failed", "tooLarge", "rejected"] as const)(
+    "awaits an import restore with unload protection before reporting %s",
+    async (end) => {
+        const listeners = vi.spyOn(window, "addEventListener");
+        const b = await boot();
+        const onUnload = listeners.mock.calls.find(([type]) => type === "beforeunload")![1] as EventListener;
+        const warns = () => {
+            const event = new Event("beforeunload", { cancelable: true });
+            onUnload.call(window, event);
+            return event.defaultPrevented;
+        };
+        expect(warns()).toBe(false);
+        const arrived = deferred();
+        const answer = deferred();
+        serveMemory(b, async () => {
+            arrived.resolve();
+            await answer.promise;
+            if (end === "rejected") throw new Error("Restore disconnected");
+            return end === "tooLarge"
+                ? Response.json({ error: "Too large" }, { status: 413 })
+                : Response.json({ revision: "r", restored: end === "success" });
+        });
+        const finished = vi.fn();
+        const pending = b
+            .run({
+                name: "memory.json",
+                data: encode({
+                    type: "risuChat",
+                    ver: 2,
+                    data: { ...chatV2("Imported", null, "Reply"), id: "old" },
+                    structuredMemory: [{ chatId: "old", ...fileRecords("old") }],
+                }),
+            })
+            .then(finished);
+        await arrived.promise;
+        await b.sync.flushResources();
+        expect(finished).not.toHaveBeenCalled();
+        expect(alerts.normal).not.toHaveBeenCalledWith(language.successImport);
+        expect(warns()).toBe(true);
+        answer.resolve();
+        await pending;
+        expect(warns()).toBe(false);
+        if (end === "success") {
+            expect(alerts.normal).toHaveBeenCalledExactlyOnceWith(language.successImport);
+            expect(alerts.error).not.toHaveBeenCalled();
+        } else {
+            expect(alerts.normal).not.toHaveBeenCalledWith(language.successImport);
+            expect(alerts.error).toHaveBeenCalledExactlyOnceWith(
+                end === "tooLarge"
+                    ? language.structuredMemory.memoryFile.restoreTooLarge(
+                          "Imported",
+                          MEMORY_RESTORE_BODY_BYTES / (1024 * 1024),
+                      )
+                    : language.structuredMemory.memoryFile.restoreFailed("Imported"),
+            );
+        }
+        b.sync.stopResourceSync();
+    },
+);
+
+it("exports a trash-only chat in JSON and warns that HTML omits its Structured Memory", async () => {
+    const b = await boot();
+    const trash = { ...fileRecords("a1").pages[0], trashedAt: 123 };
+    serveMemory(b, (_id, route) =>
+        Response.json(
+            route === "package"
+                ? { revision: "r", pages: [trash], events: [], next: null }
+                : route === "threads"
+                  ? { revision: "r", threads: [], next: null }
+                  : { revision: "r", pages: [], trash: [{ id: trash.id }], events: [], threads: [], runs: [] },
+        ),
+    );
+    alerts.select.mockResolvedValueOnce("0");
+    await b.characters.exportChat("a1");
+    expect(JSON.parse(b.downloads[0].data).structuredMemory).toEqual([
+        { chatId: "a1", pages: [trash], events: [], threads: [] },
+    ]);
+    alerts.normal.mockClear();
+    alerts.select.mockResolvedValueOnce("2").mockResolvedValueOnce("1").mockResolvedValueOnce("0");
+    await b.characters.exportChat("a1");
+    expect(b.downloads[1].data).not.toContain(trash.sections[0].body);
+    expect(alerts.normal).toHaveBeenCalledExactlyOnceWith(
+        `${language.successExport}\n\nThe HTML file does not include Structured Memory records. Export as JSON to preserve them.`,
+    );
 });

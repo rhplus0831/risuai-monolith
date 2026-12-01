@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { sealHypaV3Data, type MemoryReceipt } from "../../../shared/structuredMemory.ts";
 import type { Chat } from "../../../shared/database.ts";
+import { deferred } from "../storage/tests/fakeResourceServer";
 import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 
 const { authFetch, flushResources, alertError } = vi.hoisted(() => ({
@@ -368,3 +369,66 @@ it("copies and branches without message or candidate memory receipts, preserving
     await settle();
     expect(copied).toStrictEqual(original);
 });
+
+it.each(["sync", "async"] as const)(
+    "%s inheritance holds unload protection and awaits success, refusal and rejection",
+    async (api) => {
+        const memory = await import("./structuredMemory.svelte");
+        for (const end of ["success", "refused", "rejected"] as const) {
+            const arrived = deferred();
+            const answer = deferred();
+            const release = vi.fn();
+            const hold = vi.spyOn(m.sync, "holdUnloadWarning").mockReturnValue(release);
+            const transfer = vi.spyOn(memory, "inheritStructuredMemory").mockImplementationOnce(async () => {
+                arrived.resolve();
+                await answer.promise;
+                if (end === "rejected") throw new Error("Transfer rejected");
+                return end === "success"
+                    ? { outcome: "ok", value: { revision: "r", inherited: true } }
+                    : { outcome: "refused", reason: "fenced" };
+            });
+            onTestFinished(() => {
+                hold.mockRestore();
+                transfer.mockRestore();
+            });
+            const returned = vi.fn();
+            const creation =
+                api === "async"
+                    ? m.inherit.createInheritingChatAsync(source, input, { index: 0 }).then(returned)
+                    : create();
+            const created = m.chat.chatList(source.chaId)[0];
+            const ref = { chaId: source.chaId, chatId: created.id };
+            const completed = vi.fn();
+            const waiting = m.inherit.waitForChatMemoryTransfer(ref).then((outcome) => {
+                completed();
+                return outcome;
+            });
+            expect(hold).toHaveBeenCalledTimes(1);
+            expect(release).not.toHaveBeenCalled();
+            await arrived.promise;
+            expect(completed).not.toHaveBeenCalled();
+            expect(returned).not.toHaveBeenCalled();
+            expect(release).not.toHaveBeenCalled();
+            answer.resolve();
+            expect(await waiting).toEqual({
+                ok: end === "success",
+                failed: end === "success" ? [] : [created.name],
+                tooLarge: [],
+            });
+            if (api === "async") {
+                await creation;
+                expect(returned).toHaveBeenCalledWith(expect.objectContaining({ id: created.id }));
+            }
+            expect(release).toHaveBeenCalledTimes(1);
+            expect(m.inherit.pendingChatMemoryTransfer(ref)).toBeUndefined();
+            if (end === "success") expect(alertError).not.toHaveBeenCalled();
+            else
+                expect(alertError).toHaveBeenCalledExactlyOnceWith(
+                    m.language.structuredMemory.inherit.failed(created.name),
+                );
+            alertError.mockClear();
+            hold.mockRestore();
+            transfer.mockRestore();
+        }
+    },
+);

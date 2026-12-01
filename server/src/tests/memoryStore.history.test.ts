@@ -202,7 +202,7 @@ it("cascades chapter deletion only to rows owned by the deleted chat", () => {
     ]);
 });
 
-it("restores events from a snapshot containing chapters and leaves its chapters out", async () => {
+it("restores events and chapters from a native snapshot", async () => {
     const { store, dir } = fileStore();
     seed(store);
     const events = records(["opening"]).events;
@@ -218,7 +218,7 @@ it("restores events from a snapshot containing chapters and leaves its chapters 
     await installSnapshot(store, snapshot, kinds);
     const restored = contents(store);
     expect(restored.events.map(({ id }) => id)).toEqual(["opening"]);
-    expect(store.memory.chapters.list("c", "k")).toEqual({ revision: restored.revision, chapters: [] });
+    expect(store.memory.chapters.list("c", "k")).toEqual({ revision: restored.revision, chapters: [saved] });
 });
 
 it("opens a database from before chapters and can summarize its existing events", () => {
@@ -1062,4 +1062,65 @@ it("advances rebuild windows only for recorded writer runs", () => {
     }
     expect(store.memory.rebuild.status("c", "k")?.done).toBe(2);
     expect(contents(store).revision).toBe(liveRevision);
+});
+
+it("accepts a native snapshot predating memory_chapters", async () => {
+    const { store, dir } = fileStore();
+    seed(store);
+    write(store, contents(store).revision, { events: records(["opening"]).events });
+    const snapshot = path.join(dir, "pre-chapters.sqlite");
+    await store.backupTo(snapshot);
+    editFile(snapshot, "DROP TABLE memory_chapters");
+    await installSnapshot(store, snapshot, kinds);
+    expect(contents(store).events.map(({ id }) => id)).toEqual(["opening"]);
+    expect(store.memory.chapters.list("c", "k")).toMatchObject({ chapters: [] });
+});
+
+it.each(["invalid JSON", "wrong id", "invalid members"])("rejects a snapshot chapter with %s", async (corruption) => {
+    const { store, dir } = fileStore();
+    seed(store);
+    const events = records(["opening"]).events;
+    write(store, contents(store).revision, { events });
+    const saved = chapter("arrival", ...events);
+    store.memory.chapters.add("c", "k", store.epoch(), saved);
+    const snapshot = path.join(dir, "corrupt-chapter.sqlite");
+    await store.backupTo(snapshot);
+    const db = new DatabaseSync(snapshot);
+    try {
+        const data =
+            corruption === "invalid JSON"
+                ? "{"
+                : JSON.stringify({
+                      ...saved,
+                      ...(corruption === "wrong id" ? { id: "different" } : { events: [{ id: "opening" }] }),
+                  });
+        db.prepare("UPDATE memory_chapters SET data = ?").run(data);
+    } finally {
+        db.close();
+    }
+    await expect(installSnapshot(store, snapshot, kinds)).rejects.toThrow(ResourceValidationError);
+    expect(store.memory.chapters.list("c", "k")).toMatchObject({ chapters: [saved] });
+});
+
+it("remaps chapter members only after a rebuild write succeeds", () => {
+    const { store } = fileStore();
+    seed(store);
+    const old = eventCiting("old", ["m1"]);
+    const replacement = eventCiting("new", ["m1"]);
+    const revision = write(store, contents(store).revision, { events: [old] });
+    const saved = chapter("arrival", old);
+    const epoch = store.epoch();
+    store.memory.chapters.add("c", "k", epoch, saved);
+    beginRebuild(store);
+    const changes = { events: [replacement], remove: { events: [old.id] } };
+    expect(() => store.memory.rebuild.swap("c", "k", { epoch, baseRevision: "stale" }, changes)).toThrow(
+        ResourceConflictError,
+    );
+    expect(store.memory.chapters.list("c", "k")).toEqual({ revision, chapters: [saved] });
+    const written = store.memory.rebuild.swap("c", "k", { epoch, baseRevision: revision }, changes);
+    expect(store.memory.chapters.list("c", "k")).toEqual({
+        revision: written,
+        chapters: [{ ...saved, events: [{ ...saved.events[0], id: "new" }] }],
+    });
+    expect(contents(store).events.map(({ id }) => id)).toEqual(["new"]);
 });

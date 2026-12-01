@@ -27,7 +27,7 @@ import { storedText } from "./pages.ts";
 import { assembleChapterPrompt, chapterSlots } from "./prompts.ts";
 import { admitRecord } from "./recordJob.ts";
 import { detachedHostDeps } from "./testRun.ts";
-import { appendAuxiliaryRun, auxiliaryRun, auxiliaryRunError, requestMemoryStage, stageUsage } from "./usage.ts";
+import { auxiliaryRun, auxiliaryRunError, requestMemoryStage, stageUsage } from "./usage.ts";
 import { writerHostDeps, writerLanguage, writerSettings } from "./writer.ts";
 
 /**
@@ -37,7 +37,7 @@ import { writerHostDeps, writerLanguage, writerSettings } from "./writer.ts";
  * requests and writes. One process owns the database and its store calls are synchronous, so no
  * writer lease is needed: nothing can write between checking the current ids and marks and saving
  * the chapter. A chat conflict stops a batch and reports its progress if it already wrote changes.
- * Earlier chapters and the initial removal of orphaned chapters stay committed if a host failure ends the call.
+ * Earlier chapters stay committed if a host failure ends the call. Stale chapters wait for explicit removal or remake.
  */
 
 type ChapterStore = Pick<ResourceStore, "memory" | "readChatSource">;
@@ -49,7 +49,18 @@ type ChapterCall = Pick<MemoryTaskBase, "chatRef" | "epoch" | "tokenPolicy"> & {
     trigger: "auto" | "manual";
     now?: () => number;
     guard: () => void;
+    /** Shared with a caller that must retain usage failures even when a later chapter attempt throws. */
+    usageLog?: { failures: number };
 };
+
+function usageWarning(failures: number): { usageLogFailures?: number; warning?: string } {
+    return failures > 0
+        ? {
+              usageLogFailures: failures,
+              warning: `${failures} chapter usage log ${failures === 1 ? "entry could" : "entries could"} not be saved. Chapter results are preserved, but the Memory log is incomplete.`,
+          }
+        : {};
+}
 type ChapterEvent = { id: string; mark: string; date?: MemoryStoryDate; title: string; summary: string };
 type ChapterText = Pick<MemoryChapter, "title" | "synopsis">;
 
@@ -156,7 +167,16 @@ async function attemptChapter(
             stages: [usage],
             error,
         });
-        appendAuxiliaryRun(store.memory, chatRef, epoch, run);
+        try {
+            store.memory.appendRun(chatRef.chaId, chatRef.chatId, epoch, run);
+        } catch (error) {
+            if (arg.usageLog) arg.usageLog.failures++;
+            console.warn("Could not append chapter run", {
+                chaId: chatRef.chaId,
+                chatId: chatRef.chatId,
+                error: auxiliaryRunError(host, error),
+            });
+        }
     }
 }
 
@@ -179,26 +199,12 @@ function newChapter(text: ChapterText, events: ChapterEvent[]): MemoryChapter {
     return { id: randomUUID(), ...text, events: events.map(({ id, mark }) => ({ id, mark })) };
 }
 
-/** Remove orphaned chapters first, then attempt each ordered unit at most once, up to the request limit. */
+/** Keep existing chapters, including stale ones, and attempt each ordered unit at most once. */
 export async function makeChapters(arg: ChapterCall & { limit: number }) {
     const { store, chatRef, epoch, guard, limit } = arg;
     const { chaId, chatId } = chatRef;
     guard();
-    const orphans = listChapters(store, chatRef).filter(
-        (chapter) =>
-            !chapter.events.some(({ id }) => {
-                const event = store.memory.readRecord(chaId, chatId, "events", id)?.data;
-                return event && event.status !== "retracted";
-            }),
-    );
-    const removed = orphans.length
-        ? store.memory.chapters.remove(
-              chaId,
-              chatId,
-              epoch,
-              orphans.map(({ id }) => id),
-          )
-        : 0;
+    const usageLog = arg.usageLog ?? { failures: 0 };
 
     const attempted = new Set<string>();
     let made = 0;
@@ -207,10 +213,10 @@ export async function makeChapters(arg: ChapterCall & { limit: number }) {
     for (;;) {
         const units = chapterUnits(store, chatRef) ?? [];
         const unit = attempted.size < limit && units.find((events) => !attempted.has(unitKey(events)));
-        if (!unit) return { made, failed, left: units.length };
+        if (!unit) return { made, failed, left: units.length, ...usageWarning(usageLog.failures) };
         attempted.add(unitKey(unit));
         try {
-            const saved = await attemptChapter(arg, unit, (answer) => {
+            const saved = await attemptChapter({ ...arg, usageLog }, unit, (answer) => {
                 if (!chapterUnits(store, chatRef)?.some((events) => sameMembers(events, unit))) return false;
                 store.memory.chapters.add(chaId, chatId, epoch, newChapter(answer, unit));
                 return true;
@@ -218,8 +224,8 @@ export async function makeChapters(arg: ChapterCall & { limit: number }) {
             if (saved) made++;
             else failed++;
         } catch (error) {
-            if ((made > 0 || (removed ?? 0) > 0) && error instanceof GenerationRunnerError && error.status === 409) {
-                return { made, failed, left: units.length };
+            if (made > 0 && error instanceof GenerationRunnerError && error.status === 409) {
+                return { made, failed, left: units.length, ...usageWarning(usageLog.failures) };
             }
             throw error;
         }
@@ -240,7 +246,7 @@ function remakeMembers(store: ChapterStore, chatRef: MemoryChatRef, chapterId: s
 /** A repeat after removal answers "removed" without a write. A failed or outdated remake keeps the old chapter. */
 export async function remakeChapter(
     arg: ChapterCall & { chapterId: string },
-): Promise<"replaced" | "removed" | "kept"> {
+): Promise<"replaced" | "removed" | "kept" | ({ remade: "replaced" | "kept" } & ReturnType<typeof usageWarning>)> {
     const { store, chatRef, epoch, chapterId, guard } = arg;
     const { chaId, chatId } = chatRef;
     guard();
@@ -251,8 +257,9 @@ export async function remakeChapter(
         return "removed";
     }
     if (!members.placed.length) return "kept";
+    const usageLog = arg.usageLog ?? { failures: 0 };
     const saved = await attemptChapter(
-        arg,
+        { ...arg, usageLog },
         members.placed,
         (answer) => {
             const current = remakeMembers(store, chatRef, chapterId);
@@ -262,7 +269,8 @@ export async function remakeChapter(
         },
         members.title,
     );
-    return saved ? "replaced" : "kept";
+    const remade = saved ? "replaced" : "kept";
+    return usageLog.failures > 0 ? { remade, ...usageWarning(usageLog.failures) } : remade;
 }
 
 const CHAPTER_REFUSALS: Readonly<Record<NonNullable<ReturnType<typeof jobMemoryBlockingReason>>, string>> = {
@@ -326,10 +334,13 @@ export async function runMemoryChapters(job: RunningJob, deps: GenerationRunnerD
             epoch: base.epoch,
             guard,
         };
-        const result: StructuredMemoryChaptersResult =
-            "limit" in command
-                ? { kind: "memoryChapters", ...(await makeChapters({ ...arg, limit: command.limit })) }
-                : { kind: "memoryChapters", remade: await remakeChapter({ ...arg, chapterId: command.remake }) };
+        let result: StructuredMemoryChaptersResult & ReturnType<typeof usageWarning>;
+        if ("limit" in command) {
+            result = { kind: "memoryChapters", ...(await makeChapters({ ...arg, limit: command.limit })) };
+        } else {
+            const remade = await remakeChapter({ ...arg, chapterId: command.remake });
+            result = { kind: "memoryChapters", ...(typeof remade === "string" ? { remade } : remade) };
+        }
         job.emit({ type: "done", revision: store.chatRevision(characterId, chatId), result });
     } catch (error) {
         if (error instanceof MemoryHostFailure) {

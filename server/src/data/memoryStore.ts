@@ -148,12 +148,14 @@ export type MemoryRecordRead<K extends MemoryRecordKind> = { revision: string; d
 export type MemoryRowTexts = Readonly<Record<MemoryRecordKind, readonly string[]>>;
 
 /**
- * Where `walkMemorySnapshot` hands what it checked, as it reads it: every `memory_state` row, then each
+ * Where `walkMemorySnapshot` hands what it checked: chapters by `seq`, every `memory_state` row, then each
  * record table by `seq`. `row` is the record's columns after `chatSeq`, as `upsert` binds them.
  */
 export type MemorySnapshotSink = {
     state(row: { chatSeq: number; revision: number; adoptionDeclined: number; heldCandidates: string }): void;
     record(kind: MemoryRecordKind, chatSeq: number, row: readonly (string | number)[]): void;
+    /** Optional for validation-only consumers; staging always supplies it. */
+    chapter?(chatSeq: number, id: string, data: string): void;
 };
 
 /** One `memory_events` row of a snapshot, as `readSnapshotFile` collects it. */
@@ -833,6 +835,7 @@ function createChapterTables(db: DatabaseSync, selectChat: StatementSync, revisi
     const hasChapter = db.prepare("SELECT 1 FROM memory_chapters WHERE chatSeq = ? AND id = ?");
     const addChapter = db.prepare("INSERT INTO memory_chapters (chatSeq, id, data) VALUES (?, ?, ?)");
     const deleteChapter = db.prepare("DELETE FROM memory_chapters WHERE chatSeq = ? AND id = ?");
+    const updateChapter = db.prepare("UPDATE memory_chapters SET data = ? WHERE chatSeq = ? AND id = ?");
     const hasEvent = db.prepare("SELECT 1 FROM memory_events WHERE chatSeq = ? AND id = ?");
     const memberEvent = db.prepare(
         "SELECT data FROM memory_events WHERE chatSeq = ? AND id = ? AND status != 'retracted'",
@@ -935,6 +938,61 @@ function createChapterTables(db: DatabaseSync, selectChat: StatementSync, revisi
             let removed = 0;
             for (const id of ids) removed += Number(deleteChapter.run(chat.seq, id).changes);
             return removed;
+        },
+        /** Prepare changed memberships while old events exist; apply only after the live write succeeds. */
+        planRemap(seq: number, changes: MemoryChanges): () => void {
+            const replacing = new Set(changes.remove?.events);
+            const replacements = changes.events ?? [];
+            const bySource = new Map<string, string[]>();
+            const greetings: string[] = [];
+            for (const event of replacements) {
+                if (event.status === "retracted") continue;
+                for (const { messageId } of storedMemorySources(event.sources)) {
+                    bySource.set(messageId, [...(bySource.get(messageId) ?? []), event.id]);
+                }
+                if (storedMemoryGreeting(event.greeting)) greetings.push(event.id);
+            }
+            const remapped = new Map<string, string[]>();
+            for (const id of replacing) {
+                if (replacements.some((event) => event.id === id)) continue;
+                const row = memberEvent.get(seq, id) as { data: string } | undefined;
+                const event = row && parsed(row.data);
+                if (!isPlainObject(event)) continue;
+                const ids = new Set([
+                    ...storedMemorySources(event.sources).flatMap(({ messageId }) => bySource.get(messageId) ?? []),
+                    ...(storedMemoryGreeting(event.greeting) ? greetings : []),
+                ]);
+                if (ids.size) remapped.set(id, [...ids]);
+            }
+            // Carried members retain their ownership; a regroup spanning chapters is claimed by the first.
+            const claimed = new Set([...ownedEventIds(seq, null)].filter((id) => !remapped.has(id)));
+            const updates: { id: string; text: string }[] = [];
+            for (const row of chapterRows.all(seq)) {
+                const chapter = parsed(row.data as string);
+                if (!isMemoryChapter(chapter)) continue;
+                const members = new Map<string, { id: string; mark: string }>();
+                for (const member of chapter.events) {
+                    const mapped = remapped.get(member.id)?.filter((id) => !claimed.has(id) || members.has(id));
+                    for (const id of mapped?.length ? mapped : [member.id]) {
+                        if (!members.has(id)) members.set(id, { id, mark: member.mark });
+                        claimed.add(id);
+                    }
+                }
+                const events = [...members.values()];
+                if (
+                    events.length === chapter.events.length &&
+                    events.every(
+                        ({ id, mark }, index) => id === chapter.events[index].id && mark === chapter.events[index].mark,
+                    )
+                ) {
+                    continue;
+                }
+                const { text } = serializeChapter({ ...chapter, events });
+                updates.push({ id: chapter.id, text });
+            }
+            return () => {
+                for (const { id, text } of updates) updateChapter.run(text, seq, id);
+            };
         },
         /**
          * Reads well-shaped source chapters in storage order. Carries a chapter if every listed event
@@ -1194,6 +1252,8 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
         deleteRun.run(seq);
     }
 
+    const chapters = createChapterTables(db, selectChat, revisionToken);
+
     return {
         /**
          * The table of contents, returning no record's body. SQLite reads event JSON for the pending
@@ -1324,7 +1384,7 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
         },
 
         revisionToken,
-        chapters: createChapterTables(db, selectChat, revisionToken),
+        chapters,
 
         /**
          * Per ref, in order, the memory revision of a chat a whole read projects, one statement each and
@@ -1639,8 +1699,9 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
 
             /**
              * Ends the run in the caller's transaction. The live `write` applies `changes` at `baseRevision`
-             * with its usual revision rules. Rebuild and fresh swaps then delete the chat's chapters.
-             * A backfill keeps them. The staged runs join the live history in storage order, their text
+             * with its usual revision rules. Rebuild remaps chapter members and keeps their old synopsis
+             * marks so changed or unmatched members read stale. Only fresh deletes chapters; backfill keeps them.
+             * The staged runs join the live history in storage order, their text
              * copied verbatim. The swap prunes the combined history's prompts as a settling commit does
              * (`pruneRunPrompts`), then removes the staged rows and the run. A chat with no run is
              * refused as a missing chat. A failure at any step rolls back the whole swap.
@@ -1650,8 +1711,11 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
                 if (!found) {
                     throw new ResourceConflictError(null);
                 }
+                const applyChapterRemap =
+                    found.run.mode === "rebuild" ? chapters.planRemap(found.seq, changes) : undefined;
                 const written = write(characterId, chatId, baseRevision, changes);
-                if (found.run.mode !== "backfill") deleteChapters.run(found.seq);
+                applyChapterRemap?.();
+                if (found.run.mode === "fresh") deleteChapters.run(found.seq);
                 copyStagedRuns.run(found.seq);
                 live.pruneRunPrompts(found.seq);
                 removeRun(found.seq);
@@ -1692,8 +1756,55 @@ function memoryStateLayout(source: DatabaseSync): readonly string[] | null {
     return snapshotTableGroup(source, "memory", layouts)?.get("memory_state") ?? null;
 }
 
+/** Chapters own chat ids directly; unlike records, their live writes do not require a state row. */
+function walkMemoryChapters(
+    source: DatabaseSync,
+    chatIds: ReadonlyMap<number, string>,
+    sink: MemorySnapshotSink,
+    signal?: AbortSignal,
+): void {
+    if (!snapshotTableGroup(source, "memory chapters", { memory_chapters: [["seq", "chatSeq", "id", "data"]] })) return;
+    let lastSeq = 0;
+    const claimed = new Map<number, Set<string>>();
+    for (const [row, number] of snapshotRows(
+        source,
+        "SELECT seq, chatSeq, id, data FROM memory_chapters ORDER BY seq",
+        "memory_chapters: cannot read chapters",
+        signal,
+    )) {
+        const where = `memory_chapters row ${number}`;
+        const { seq, chatSeq, id, data } = row;
+        if (!isPositiveSafeInteger(seq) || seq <= lastSeq) {
+            throw new ResourceValidationError(`${where}: invalid or duplicate seq`);
+        }
+        lastSeq = seq;
+        if (typeof chatSeq !== "number" || !chatIds.has(chatSeq)) {
+            throw new ResourceValidationError(`${where}: no such chat`);
+        }
+        const ids = claimed.get(chatSeq) ?? new Set<string>();
+        if (!isValidResourceId(id) || ids.has(id)) {
+            throw new ResourceValidationError(`${where}: invalid or duplicate id`);
+        }
+        if (typeof data !== "string" || Buffer.byteLength(data, "utf8") > MAX_READ_RESPONSE_BYTES) {
+            throw new ResourceValidationError(`${where}: invalid chapter data size or type`);
+        }
+        let chapter: unknown;
+        try {
+            chapter = JSON.parse(data);
+        } catch {
+            throw new ResourceValidationError(`${where}: invalid chapter JSON`);
+        }
+        if (!isMemoryChapter(chapter) || chapter.id !== id) {
+            throw new ResourceValidationError(`${where}: invalid chapter`);
+        }
+        ids.add(id);
+        claimed.set(chatSeq, ids);
+        sink.chapter?.(chatSeq, id, data);
+    }
+}
+
 /**
- * Reads the optional memory table group, `memory_state` first and then each record table by `seq`, one
+ * Reads optional chapters, then the memory table group, `memory_state` and each record table by `seq`, one
  * row at a time, checking each so that a crafted file is a refusal and never a constraint failure of the
  * staged store. An absent group calls nothing on `sink`; a partial group or a refused row is a
  * `ResourceValidationError`. `chatIds` holds each chat's id by its seq (`walkChatSnapshot`).
@@ -1720,6 +1831,7 @@ export function walkMemorySnapshot(
     signal?: AbortSignal,
 ): void {
     const stateColumns = memoryStateLayout(source);
+    walkMemoryChapters(source, chatIds, sink, signal);
     if (!stateColumns) {
         return;
     }
@@ -1794,6 +1906,7 @@ export function createMemoryStagingSink(db: DatabaseSync): MemorySnapshotSink {
     const insertState = db.prepare(
         "INSERT INTO memory_state (chatSeq, revision, adoptionDeclined, heldCandidates) VALUES (?, ?, ?, ?)",
     );
+    const insertChapter = db.prepare("INSERT INTO memory_chapters (chatSeq, id, data) VALUES (?, ?, ?)");
     const insertRecord = {
         pages: db.prepare(insertRecordSql(MEMORY_TABLES.pages)),
         events: db.prepare(insertRecordSql(MEMORY_TABLES.events)),
@@ -1806,6 +1919,9 @@ export function createMemoryStagingSink(db: DatabaseSync): MemorySnapshotSink {
         },
         record(kind, chatSeq, row) {
             insertRecord[kind].run(chatSeq, ...row);
+        },
+        chapter(chatSeq, id, data) {
+            insertChapter.run(chatSeq, id, data);
         },
     };
 }
@@ -1832,6 +1948,10 @@ export function copyStagedMemory(db: DatabaseSync): void {
             SELECT seqs.liveSeq, s.revision, s.adoptionDeclined, s.heldCandidates
                 FROM staged.memory_state s JOIN ${STAGED_CHAT_SEQS} seqs ON seqs.stagedSeq = s.chatSeq;
         ${records.join("")}
+        INSERT INTO main.memory_chapters (chatSeq, id, data)
+            SELECT seqs.liveSeq, r.id, r.data
+                FROM staged.memory_chapters r JOIN ${STAGED_CHAT_SEQS} seqs ON seqs.stagedSeq = r.chatSeq
+                ORDER BY r.seq;
     `);
 }
 

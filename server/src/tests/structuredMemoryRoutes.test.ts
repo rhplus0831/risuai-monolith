@@ -1545,3 +1545,22 @@ it("marks the first run summary unavailable when stored history exceeds the summ
     expect(first.summary).toBe("unavailable");
     expect(first.runs).toHaveLength(1);
 });
+
+it("exports trashed pages only when the package explicitly includes trash", async () => {
+    const s = await server();
+    const live = page("live");
+    const trashed = { ...page("trashed", "Recoverable text"), trashedAt: 123 };
+    const revision = s.write({ pages: [live, trashed] });
+    expect(await answer(await s.request(`${base}/package`))).toEqual({
+        revision,
+        pages: [live],
+        events: [],
+        next: null,
+    });
+    expect(await answer(await s.request(`${base}/package?includeTrash=1`))).toEqual({
+        revision,
+        pages: [live, trashed],
+        events: [],
+        next: null,
+    });
+});

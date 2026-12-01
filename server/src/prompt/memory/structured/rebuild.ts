@@ -464,8 +464,8 @@ function withMarkedSections(staged: MemoryPage, live: MemoryPage): MemoryPage {
  * A staged event as it goes live, with no revision, which the store stamps. `pinned`, `suppressed` and
  * `userCorrected` are the union from standing overlapping live events, carried ones included, so a
  * partially rebuilt suppressed event cannot expose its surviving text. The title and summary cross
- * only from exactly one corrected standing event, counted by id, with the same set of source message
- * ids and the same presence of a greeting as the staged event; other overlaps carry only the mark.
+ * verbatim from an exact correction, or from all overlapping corrections joined in storage order.
+ * A correction mark never crosses without its wording.
  * Adoption lineage is separate:
  * `ADOPTED_WRITER_RUN` or `adoptedSummaries` on any overlapping event, retracted ones included, keeps
  * the stored summaries resettable through later rebuilds.
@@ -479,25 +479,21 @@ function swappedEvent(
             overlapping.filter(({ status }) => status !== "retracted").map((entry) => [entry.id, entry]),
         ).values(),
     ];
-    const stagedIds = new Set(sourceIds(event));
-    const stagedGreeting = storedMemoryGreeting(event.greeting) !== null;
-    const corrected = standing.filter((entry) => {
-        if (!entry.userCorrected) {
-            return false;
-        }
-        const ids = new Set(sourceIds(entry));
-        return (
-            (storedMemoryGreeting(entry.greeting) !== null) === stagedGreeting &&
-            ids.size === stagedIds.size &&
-            [...ids].every((id) => stagedIds.has(id))
-        );
-    });
+    const correctedStanding = standing.filter((entry) => entry.userCorrected);
+    const storyTime = correctedStanding.length === 1 ? correctedStanding[0].storyTime : undefined;
     return {
         ...event,
         ...(standing.some(({ pinned }) => pinned) ? { pinned: true } : {}),
         ...(standing.some(({ suppressed }) => suppressed) ? { suppressed: true } : {}),
-        ...(standing.some(({ userCorrected }) => userCorrected) ? { userCorrected: true } : {}),
-        ...(corrected.length === 1 ? { title: corrected[0].title, summary: corrected[0].summary } : {}),
+        ...(correctedStanding.length > 0
+            ? {
+                  // Writer length targets must not truncate text a person already corrected.
+                  title: correctedStanding.map(({ title }) => title).join(" / "),
+                  summary: correctedStanding.map(({ summary }) => summary).join("\n\n"),
+                  userCorrected: true,
+              }
+            : {}),
+        ...(storyTime?.date || storyTime?.text?.trim() ? { storyTime } : {}),
         ...(overlapping.some(memoryEventAdoptedLineage) ? { adoptedSummaries: true } : {}),
     };
 }
@@ -514,9 +510,9 @@ function swappedEvent(
  * are gone, disabled, past the plan, or absent. Each staged event takes the marks of every standing live event
  * it shares a message or greeting with, carried ones included, so rebuilding what survives of a suppressed
  * event does not expose it, and the adoption's lineage from any such event, so later rebuilds keep the
- * reset of stored summaries. Text crosses only from exactly one corrected standing event
- * with the same source set, counting the greeting as a member; otherwise staged text stays, with the union
- * of marks. Carried events keep their own text. Pages and threads not in the staged set go: an event carried
+ * reset of stored summaries. Corrected wording crosses verbatim; regrouped corrections are joined in
+ * live storage order, with a single correction's meaningful story time preserved. Writer length targets
+ * never truncate these user edits. Carried events keep their own text. Pages and threads not in the staged set go: a carried event
  * may then name a page that is gone and a page's `provenance` an event that is, and dangling ids are legal.
  * A section a person marked goes back whole from the live page, a corrected one too although a patch may
  * replace it in an ordinary run, with its heading's history, so the history never sits under a body it
@@ -588,6 +584,7 @@ export function rebuildChanges(
             (!greeting || greetingRecorded || (!hasCurrentGreeting && ids.length > 0))
         );
     });
+    const liveOrder = new Map(live.events.map(({ id }, index) => [id, index]));
     const greetingEvents = live.events.filter((event) => storedMemoryGreeting(event.greeting) !== null);
     const citing = new Map<string, MemoryEvent[]>();
     for (const event of live.events) {
@@ -603,10 +600,13 @@ export function rebuildChanges(
     });
     return {
         events: staged.events.map((event) =>
-            swappedEvent(event, [
-                ...sourceIds(event).flatMap((id) => citing.get(id) ?? []),
-                ...(storedMemoryGreeting(event.greeting) ? greetingEvents : []),
-            ]),
+            swappedEvent(
+                event,
+                [
+                    ...sourceIds(event).flatMap((id) => citing.get(id) ?? []),
+                    ...(storedMemoryGreeting(event.greeting) ? greetingEvents : []),
+                ].sort((a, b) => liveOrder.get(a.id)! - liveOrder.get(b.id)!),
+            ),
         ),
         pages,
         ...heldChanges(pages),

@@ -16,7 +16,7 @@ import {
 import { type MemoryChanges, type MemoryEventWrite, messageSourceHash } from "../../../data/memoryStore.ts";
 import type { MessagesChanged, ResourceStore } from "../../../data/resourceStore.ts";
 import { applyEventRepair, flagUnsupportedSections, MemoryEditRefusal } from "./edits.ts";
-import { rewindPageHeadings } from "./inherit.ts";
+import { historyIntroducesEvents, rewindPageHeadings } from "./inherit.ts";
 import type { WriterCadence, WriterWindow } from "./window.ts";
 import type { WriterMemory } from "./writer.ts";
 
@@ -53,6 +53,16 @@ import type { WriterMemory } from "./writer.ts";
 /** `events` as the chat's stored `messages` leave them (`reconcileMemoryEvents`). */
 export function reconcileEvents(events: readonly MemoryEvent[], messages: readonly Message[]): MemoryEvent[] {
     return reconcileMemoryEvents(events, messages, messageSourceHash);
+}
+
+/** Standing events whose changed or missing evidence has no queued repair. */
+export function unmarkedRepairGaps(events: readonly MemoryEvent[], messages: readonly Message[]): MemoryEvent[] {
+    return reconcileEvents(
+        events.filter(({ status, rerecord }) => status !== "retracted" && !rerecord),
+        messages,
+    ).filter(
+        ({ status, staleReason }) => status === "stale" && (staleReason === "changed" || staleReason === "missing"),
+    );
 }
 
 /**
@@ -231,7 +241,12 @@ export function withReconciledThreads(
             continue;
         }
         if (thread.openedBy !== undefined && retractedIds.has(thread.openedBy) && !surviving.has(thread.id)) {
-            retired.push(thread.id);
+            if (thread.reminder !== undefined) {
+                const { openedBy, closedBy, ...retained } = thread;
+                threads.push({ ...retained, state: "open" });
+            } else {
+                retired.push(thread.id);
+            }
             continue;
         }
         const after = surviving.get(thread.id) ?? { state: "open" as const };
@@ -487,32 +502,35 @@ function withDeletedTailRewound(
         return changes;
     }
     const tail = new Set<string>();
+    const previousTail = new Set<string>();
     for (const { id, status } of [...contents.events].reverse()) {
         if (!retracted.has(id) && status !== "retracted") {
             break;
         }
         if (retracted.has(id) && status !== "retracted") {
             tail.add(id);
+        } else if (status === "retracted") {
+            previousTail.add(id);
         }
     }
     if (tail.size === 0) {
         return changes;
     }
+    const standing = new Set(
+        contents.events.filter(({ id, status }) => status !== "retracted" && !retracted.has(id)).map(({ id }) => id),
+    );
     const now = Date.now();
     const writerTail = ({ eventId, kind }: MemoryPageHistoryEntry) =>
-        eventId !== undefined && tail.has(eventId) && kind !== "edit" && kind !== "revert";
+        eventId !== undefined &&
+        (tail.has(eventId) || previousTail.has(eventId)) &&
+        kind !== "edit" &&
+        kind !== "revert";
     const pages = contents.pages.flatMap(({ id }): MemoryPage[] => {
         const page = memory.readRecord(chaId, chatId, "pages", id)?.data;
         if (!page || page.trashedAt !== undefined) {
             return [];
         }
         if (!page.reshaped) {
-            if (
-                page.type !== "scene" &&
-                page.history.some((entry) => entry.heading === null && entry.kind === "create" && writerTail(entry))
-            ) {
-                return [{ ...page, trashedAt: now }];
-            }
             const cuts = new Map<string, MemoryPageHistoryEntry>();
             const blocked = new Set<string>();
             for (const entry of page.history) {
@@ -520,7 +538,14 @@ function withDeletedTailRewound(
                 if (heading === null) {
                     continue;
                 }
-                if (entry.eventId !== undefined && tail.has(entry.eventId) && !cuts.has(heading)) {
+                if (
+                    entry.eventId !== undefined &&
+                    !cuts.has(heading) &&
+                    !historyIntroducesEvents(page, entry, standing) &&
+                    (tail.has(entry.eventId) ||
+                        (previousTail.has(entry.eventId) && historyIntroducesEvents(page, entry, tail)))
+                ) {
+                    // A previously shared batch can rewind once its last surviving contributor is deleted.
                     cuts.set(heading, entry);
                 }
                 if (cuts.has(heading) && !writerTail(entry)) {
@@ -530,8 +555,24 @@ function withDeletedTailRewound(
             for (const heading of blocked) {
                 cuts.delete(heading);
             }
+            const rewound = cuts.size > 0 ? rewindPageHeadings(page, cuts) : page;
+            const hasTailSection =
+                rewound.sections.some(({ provenance }) => provenance.some((id) => tail.has(id))) ||
+                page.sections.some(({ provenance }) => provenance.some((id) => tail.has(id)));
+            if (
+                page.type !== "scene" &&
+                page.history.some(
+                    (entry) =>
+                        entry.heading === null &&
+                        entry.kind === "create" &&
+                        writerTail(entry) &&
+                        (tail.has(entry.eventId!) || hasTailSection),
+                ) &&
+                !rewound.sections.some(({ provenance }) => provenance.some((id) => standing.has(id)))
+            ) {
+                return [{ ...page, trashedAt: now }];
+            }
             if (cuts.size > 0) {
-                const rewound = rewindPageHeadings(page, cuts);
                 return [{ ...rewound, ...(page.type === "scene" ? { participants: [] } : {}) }];
             }
         }

@@ -15,6 +15,7 @@ import { createResourceStore } from "../../../data/resourceStore.ts";
 import { memoryRecords, writeMemory } from "../../../tests/memoryFixtures.ts";
 import {
     automaticRerecords,
+    unmarkedRepairGaps,
     reconcileEvents,
     reconcileMessageChanges,
     retireRerecorded,
@@ -717,3 +718,119 @@ it("keeps page text and history when a tail event is retracted by a repair or re
         });
     }
 });
+
+it("rewinds E3 before preserving shared batch pages, then rewinds or trashes after E1 is deleted", () => {
+    const messages: Message[] = ["base", "E1", "E2", "E3"].map((chatId) => ({ chatId, role: "char", data: chatId }));
+    const store = messageStore(messages);
+    const events = memoryRecords(messages.map(({ chatId }) => chatId!)).events.map((event, index) => ({
+        ...event,
+        sources: [{ messageId: event.id, index, hash: messageSourceHash(messages[index]) }],
+    }));
+    const before = { body: "Before batch", provenance: ["base"], sources: events[0].sources };
+    const batch = { body: "E1 + E2", provenance: ["E1", "E2"], sources: [...events[1].sources, ...events[2].sources] };
+    const pages = memoryRecords(["existing", "created"]).pages.map((page, index) => ({
+        ...page,
+        sections: [{ ...page.sections[0], body: "E3 only", provenance: ["E3"], sources: events[3].sources }],
+        history: [
+            ...(index ? [writerEntry("creation", null, "E2", null, "create")] : []),
+            writerEntry("batch", "Gate", "E2", index ? null : before),
+            writerEntry("later", "Gate", "E3", batch),
+        ],
+    }));
+    writeMemory(store, "c", "k", { events, pages });
+    const remove = (ids: string[]) => {
+        store.applyChanges({
+            chats: [
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: store.chatRevision("c", "k"),
+                    ops: [{ op: "remove", ids }],
+                },
+            ],
+        });
+        deleteRecorded(store, ids);
+    };
+    const read = (id: string) => store.memory.readRecord("c", "k", "pages", id)!.data;
+    remove(["E2", "E3"]);
+    for (const id of ["existing", "created"]) {
+        expect(read(id)).not.toHaveProperty("trashedAt");
+        expect(read(id).sections).toEqual([expect.objectContaining(batch)]);
+        expect(read(id).history.map(({ id }) => id)).not.toContain("later");
+    }
+    remove(["E1"]);
+    expect(read("existing").sections).toEqual([expect.objectContaining(before)]);
+    expect(read("existing").history).toEqual([]);
+    expect(read("created").trashedAt).toBe(Date.now());
+    expect(store.memory.readContents("c", "k")!.events.map(({ status }) => status)).toEqual([
+        "active",
+        "retracted",
+        "retracted",
+        "retracted",
+    ]);
+});
+
+it.each(["never", { from: "message" }] as const)(
+    "preserves manual reminder %j when its sole opening event is retracted",
+    (reminder) => {
+        const store = messageStore([]);
+        const opening = memoryRecords(["opening"]).events[0];
+        opening.openThreads.close = ["reminded", "ordinary"];
+        const reminded: MemoryThread = {
+            id: "reminded",
+            title: "Return",
+            who: [],
+            state: "done",
+            openedBy: opening.id,
+            closedBy: opening.id,
+            reminder,
+        };
+        const manual: MemoryThread = { ...reminded, id: "manual", state: "paused", closedBy: undefined };
+        const { reminder: _, ...ordinary } = { ...reminded, id: "ordinary" };
+        writeMemory(store, "c", "k", { events: [opening], threads: [reminded, manual, ordinary] });
+        writeMemory(
+            store,
+            "c",
+            "k",
+            withRetractedEvidence(
+                store,
+                { chaId: "c", chatId: "k" },
+                { events: [{ ...opening, status: "retracted" }] },
+            ),
+        );
+        expect(store.memory.readRecord("c", "k", "threads", "reminded")?.data).toEqual({
+            id: "reminded",
+            title: "Return",
+            who: [],
+            state: "open",
+            reminder,
+        });
+        expect(store.memory.readRecord("c", "k", "threads", "manual")!.data).toEqual(manual);
+        expect(store.memory.readRecord("c", "k", "threads", "ordinary")).toBeNull();
+    },
+);
+
+it.each(["rewritten", "removed"])(
+    "detects unmarked repair gaps after evidence is %s, including suppressed events",
+    (change) => {
+        const original: Message = { chatId: "m", role: "char", data: "Recorded reply" };
+        const base = {
+            ...memoryRecords(["gap"]).events[0],
+            createdRevision: 1,
+            sources: [{ messageId: "m", index: 0, hash: messageSourceHash(original) }],
+        };
+        const events: MemoryEvent[] = [
+            base,
+            { ...base, id: "suppressed", suppressed: true },
+            { ...base, id: "queued", rerecord: true },
+            { ...base, id: "retired", status: "retracted" },
+        ];
+        expect(unmarkedRepairGaps(events, [original])).toEqual([]);
+        const messages = change === "removed" ? [] : [{ ...original, data: "Rerolled reply" }];
+        expect(unmarkedRepairGaps(events, messages).map(({ id, staleReason }) => ({ id, staleReason }))).toEqual([
+            { id: "gap", staleReason: change === "removed" ? "missing" : "changed" },
+            { id: "suppressed", staleReason: change === "removed" ? "missing" : "changed" },
+        ]);
+        expect(events[0].status).toBe("active");
+    },
+);

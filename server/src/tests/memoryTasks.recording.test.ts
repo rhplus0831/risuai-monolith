@@ -62,6 +62,34 @@ describe("structured memory tasks", () => {
     };
     const ids = (call: WriterCall) => call.window.messages.map((message) => message.chatId);
 
+    it.each(["rewritten", "removed"])("reports a repairGap when a %s source lost its repair notice", async (change) => {
+        const t = structuredHarness({ hypaSettings: { structured: { cadence: "everyTurn" } } });
+        const messages = t.chat("k1")!.message.slice(0, 2);
+        const old = event(
+            "old",
+            messages.map((m, index) => ({ messageId: m.chatId!, index, hash: messageSourceHash(m) })),
+        );
+        writeMemory(t.store, "c", "k1", { events: [old] });
+        // No reconciliation listener: model a lost post-commit notice or suppressed reroll repair.
+        t.write(
+            "k1",
+            change === "removed"
+                ? [{ op: "remove", ids: ["m2"] }]
+                : [{ op: "setText", id: "m2", text: "Rerolled reply" }],
+        );
+        expect(eventRecord(t)).not.toHaveProperty("rerecord");
+        const terminal = t.nextTerminal("k1");
+        t.service.handOff(writerInput(t, "m3"));
+        expect((await terminal).status).toMatchObject({
+            state: "done",
+            reason: "repairGap",
+            error: "1 memory event is out of date after a message rewrite, reroll, or removal. Review or re-record them in the Memory panel.",
+        });
+        await t.service.drain();
+        expect(t.provider.requests).toEqual([]);
+        expect(eventRecord(t)).toMatchObject(old);
+    });
+
     it("keeps input and output usage by stage through batched compaction and single-section fallbacks", async () => {
         const t = structuredHarness({
             hypaSettings: {

@@ -1553,12 +1553,12 @@ it("reads whole chat files across package and thread rounds, restarting both at 
         });
         expect(authFetch.mock.calls.map(([url]) => url)).toEqual([
             base,
-            `${base}/package?cursor=0&revision=old`,
+            `${base}/package?includeTrash=1&cursor=0&revision=old`,
             `${base}/threads?cursor=0&revision=old`,
             `${base}/threads?cursor=1&revision=old`,
             base,
-            `${base}/package?cursor=0&revision=new`,
-            `${base}/package?cursor=1&revision=new`,
+            `${base}/package?includeTrash=1&cursor=0&revision=new`,
+            `${base}/package?includeTrash=1&cursor=1&revision=new`,
             `${base}/threads?cursor=0&revision=new`,
             `${base}/threads?cursor=1&revision=new`,
         ]);

@@ -41,12 +41,18 @@ describe("structured memory tasks", () => {
     afterEach(() => vi.useRealTimers());
 
     it.each([
-        ["rebuild", "removes"],
+        ["rebuild", "remaps"],
         ["fresh", "removes"],
         ["backfill", "keeps"],
     ] as const)("a completed %s swap %s the chat's chapters", async (mode, effect) => {
         const t = structuredHarness();
-        const old = memoryRecords(["opening"]).events[0];
+        const old = {
+            ...memoryRecords(["opening"]).events[0],
+            sources: t
+                .chat("k1")!
+                .message.slice(0, 2)
+                .map((message, index) => ({ messageId: message.chatId!, index, hash: messageSourceHash(message) })),
+        };
         const chapter = {
             id: "arrival",
             title: "Arrival",
@@ -86,7 +92,18 @@ describe("structured memory tasks", () => {
             },
         });
         expect(t.store.memory.chapters.list("c", "k1")).toMatchObject({
-            chapters: effect === "keeps" ? [chapter] : [],
+            chapters:
+                effect === "removes"
+                    ? []
+                    : [
+                          {
+                              ...chapter,
+                              events:
+                                  effect === "remaps"
+                                      ? [{ ...chapter.events[0], id: eventRecord(t).id }]
+                                      : chapter.events,
+                          },
+                      ],
         });
         expect(t.store.memory.chapters.list("c", "k2")).toMatchObject({ chapters: [chapter] });
     });

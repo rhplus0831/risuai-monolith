@@ -1062,6 +1062,9 @@ export function registerStructuredMemoryRoutes(
             const contents = store.memory.readKinds(characterId, chatId, ["pages", "events"])!;
             const listed = [
                 ...contents.pages.map(({ id, bytes }) => ({ kind: "pages", id, bytes }) as const),
+                ...(c.req.query("includeTrash") === "1" ? contents.trash : []).map(
+                    ({ id, bytes }) => ({ kind: "pages", id, bytes }) as const,
+                ),
                 ...contents.events.map(({ id, bytes }) => ({ kind: "events", id, bytes }) as const),
             ];
             const { rows, next } = roundOf(listed, cursor, packageRoundBytes);

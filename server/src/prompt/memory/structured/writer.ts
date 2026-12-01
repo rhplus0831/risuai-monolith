@@ -154,14 +154,14 @@ import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWi
  *   distinct-page limit makes a flush due: one call covers eligible pending events and this window.
  *   Each patched or compacted page takes evidence only from the events that named it. A closing attempt
  *   refuses `windowChanged` if an included pending event changed or no longer takes part, or the window
- *   became a repeat; otherwise it clears their fields in the same write. Historical windows and dry
+ *   became a repeat; otherwise it settles shown or permanently deleted targets in the same write. Historical windows and dry
  *   runs patch only themselves, and a window without targets leaves pending events alone.
  *   It has no snapshot of its own: an eligible retry reuses the failed run's parsed
  *   analysis and builds new targets against fresh records, and the closing write keeps what it sent.
  *   A failed call ends the run `patchFailed` and leaves pending events waiting. A page it may not touch
- *   is no such failure: that page is listed and the rest commit, clearing even targets that were refused or gone.
- * - Flush without a window: `flushPendingPatches` patches eligible pending events and clears their
- *   fields in the same write as the flush run. Its result reports the settled events, pages, refusals,
+ *   is no such failure: that page is listed and the rest commit, keeping refused and trashed targets for retry.
+ * - Flush without a window: `flushPendingPatches` makes one pass over eligible pending events and settles
+ *   only shown or permanently deleted targets in the same write as the flush run. Its result reports attempted events, pages, refusals,
  *   warnings, model and tokens. A failed call can report a run to its caller. It warms changed sections
  *   after commit and keeps the result if warming fails.
  * - Compaction: it comes before the commit, in the one run, so the event, its pages, and the recorded run
@@ -413,6 +413,19 @@ export function pendingBatch(
     if (!chat) return [];
     const reconciled = reconcileEvents(candidates, chat.message);
     return candidates.filter((_, index) => reconciled[index].status === "active");
+}
+
+/** Only shown targets and permanently deleted pages settle; refused and trashed targets wait. */
+function settlePendingTargets(
+    events: readonly PendingEvent[],
+    fresh: MemoryContents,
+    seen: ReadonlyMap<string, unknown>,
+): MemoryEvent[] {
+    const existing = new Set([...fresh.pages, ...fresh.trash].map(({ id }) => id));
+    return events.map(({ pendingPatch, ...event }) => {
+        const targets = pendingPatch.targets.filter(({ pageId }) => !seen.has(pageId) && existing.has(pageId));
+        return targets.length > 0 ? { ...event, pendingPatch: { targets } } : event;
+    });
 }
 
 /** The language a run writes in: the chat's override, its owner's, the preset's, then the app's. */
@@ -1478,7 +1491,7 @@ export function createStructuredWriter(
                 newId: randomUUID,
             });
             return {
-                events: [admission.event, ...earlier.map(({ pendingPatch, ...event }) => event)],
+                events: [admission.event, ...settlePendingTargets(earlier, fresh, shown.seen)],
                 threads: admission.threads,
                 pages: written.pages,
                 runs: [recorded],
@@ -1679,7 +1692,7 @@ export async function flushPendingPatches(
             ...(run.customPrompt ? { customPrompt: true } : {}),
         };
         return {
-            events: events.map(({ pendingPatch, ...event }) => event),
+            events: settlePendingTargets(events, fresh, shown.seen),
             ...(written.pages.length > 0 ? { pages: written.pages } : {}),
             runs: [{ ...run, patches, receipt, labels: collectRunLabels({ patches, receipt }, fresh) }],
         };

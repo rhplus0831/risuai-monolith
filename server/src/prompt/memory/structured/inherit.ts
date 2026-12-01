@@ -172,6 +172,21 @@ export function rewindPageHeadings(page: MemoryPage, cuts: ReadonlyMap<string, M
 }
 
 /**
+ * A history entry's after-state is the next snapshot of that heading, or its live section.
+ * Introduced provenance identifies shared batch contributions even on pages stored by older writers.
+ */
+export function historyIntroducesEvents(
+    page: MemoryPage,
+    cut: MemoryPageHistoryEntry,
+    events: ReadonlySet<string>,
+): boolean {
+    const next = page.history.slice(page.history.indexOf(cut) + 1).find(({ heading }) => heading === cut.heading);
+    const after = next ? next.before : page.sections.find(({ heading }) => heading === cut.heading);
+    const before = new Set(cut.before?.provenance ?? []);
+    return (after?.provenance ?? []).some((id) => !before.has(id) && events.has(id));
+}
+
+/**
  * `page` as it stood before the first change of each heading that a behind event made, or null for a page
  * such an event created. That change and every later one of its heading go, a person's edits included:
  * they edited text from after the branch point. A section whose first such change replaced nothing goes
@@ -180,22 +195,43 @@ export function rewindPageHeadings(page: MemoryPage, cuts: ReadonlyMap<string, M
  * so a cut could restore text beside what moved; a section of it that names a behind event is flagged
  * instead (`inheritedSection`).
  */
-function rewoundPage(page: MemoryPage, behind: ReadonlySet<string>): MemoryPage | null {
+function rewoundPage(page: MemoryPage, behind: ReadonlySet<string>, standing: ReadonlySet<string>): MemoryPage | null {
     if (page.reshaped) {
         return page;
     }
     const cuts = new Map<string, MemoryPageHistoryEntry>();
+    let createdBehind = false;
+    let createdEventId: string | undefined;
     for (const entry of page.history) {
         const { heading, eventId } = entry;
-        const isBehind = eventId !== undefined && behind.has(eventId);
-        if (heading === null && isBehind) {
-            return null;
+        const isBehind =
+            eventId !== undefined &&
+            (behind.has(eventId) ||
+                // A previous branch can leave a shared batch's history after its stamped event stayed behind.
+                (!standing.has(eventId) && heading !== null && historyIntroducesEvents(page, entry, behind)));
+        if (heading === null && entry.kind === "create" && eventId !== undefined) {
+            createdEventId = eventId;
+            if (behind.has(eventId)) {
+                createdBehind = true;
+            }
         }
-        if (heading !== null && isBehind && !cuts.has(heading)) {
+        if (heading !== null && isBehind && !cuts.has(heading) && !historyIntroducesEvents(page, entry, standing)) {
             cuts.set(heading, entry);
         }
     }
-    return rewindPageHeadings(page, cuts);
+    const rewound = rewindPageHeadings(page, cuts);
+    const hasStanding = rewound.sections.some(({ provenance }) => provenance.some((id) => standing.has(id)));
+    const hasBehind =
+        rewound.sections.some(({ provenance }) => provenance.some((id) => behind.has(id))) ||
+        page.sections.some(({ provenance }) => provenance.some((id) => behind.has(id)));
+    if (
+        createdEventId !== undefined &&
+        (createdBehind || (!standing.has(createdEventId) && hasBehind)) &&
+        !hasStanding
+    ) {
+        return null;
+    }
+    return rewound;
 }
 
 /**
@@ -228,7 +264,7 @@ export function inheritedRecords<M extends Pick<Message, "chatId">>(arg: MemoryI
     const standingEvents = crossing.filter(({ status }) => status !== "retracted");
     const standing = new Set(standingEvents.map(({ id }) => id));
 
-    const rewound = pages.flatMap((page) => rewoundPage(page, behind) ?? []);
+    const rewound = pages.flatMap((page) => rewoundPage(page, behind, standing) ?? []);
     const kept = new Set(rewound.map(({ id }) => id));
     const dropped = new Set(pages.flatMap(({ id }) => (kept.has(id) ? [] : [id])));
 

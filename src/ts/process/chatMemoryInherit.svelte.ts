@@ -12,6 +12,7 @@ import {
     beginMutationScope,
     flushResources,
     GenerationBlockedError,
+    holdUnloadWarning,
     type MutationScope,
 } from "../storage/resourceSync.svelte";
 import { chatMemoryAlgorithm } from "../../../shared/chatMemory.ts";
@@ -27,7 +28,7 @@ import { inheritStructuredMemory, restoreStructuredMemory } from "./structuredMe
  *
  * `createChat` only queues the write, so the route is asked once the create can have reached the server.
  * A failure leaves a notice, never a wrong record. There is one attempt: the copy, the branch, or the
- * import is already done, and nothing waits for this.
+ * import is already created; callers can await the transfer and unload remains guarded until it settles.
  */
 
 /** How often a blocked create is looked at, and how long it is waited for in all. */
@@ -56,6 +57,37 @@ async function createSettled(ref: ChatRef, scope: MutationScope): Promise<boolea
         await pause(SAVE_POLL_MS);
     }
     return true;
+}
+
+/** Settled memory transfers report partial failures without rejecting synchronous chat creation callers. */
+export type ChatMemoryRestoreOutcome = { failed: string[]; tooLarge: string[]; ok: boolean };
+
+const transfers = new Map<string, Promise<ChatMemoryRestoreOutcome>>();
+const transferKey = ({ chaId, chatId }: ChatRef) => JSON.stringify([chaId, chatId]);
+
+/** The transfer currently running for this chat, if any. Capture it before awaiting other work. */
+export function pendingChatMemoryTransfer(ref: ChatRef): Promise<ChatMemoryRestoreOutcome> | undefined {
+    return transfers.get(transferKey(ref));
+}
+
+export function waitForChatMemoryTransfer(ref: ChatRef): Promise<ChatMemoryRestoreOutcome> {
+    return pendingChatMemoryTransfer(ref) ?? Promise.resolve({ failed: [], tooLarge: [], ok: true });
+}
+
+function trackTransfer(
+    refs: readonly ChatRef[],
+    work: () => Promise<ChatMemoryRestoreOutcome>,
+): Promise<ChatMemoryRestoreOutcome> {
+    const release = holdUnloadWarning();
+    const transfer = work().finally(() => {
+        release();
+        for (const ref of refs) {
+            const key = transferKey(ref);
+            if (transfers.get(key) === transfer) transfers.delete(key);
+        }
+    });
+    for (const ref of refs) transfers.set(transferKey(ref), transfer);
+    return transfer;
 }
 
 /** Whether `ref` got what it could: an `epoch` refusal counts, because it halts the tab with its own notice. */
@@ -103,11 +135,28 @@ export function createInheritingChat(
     );
     const { id, name } = created;
     const ref = { chaId: source.chaId, chatId: id };
-    void inheritMemory(ref, source.chatId, scope).then((inherited) => {
-        if (!inherited && chatMemoryAlgorithm(chatMemorySettings(), chatEntry(ref)) === STRUCTURED_MEMORY_ALGORITHM) {
+    const structured = chatMemoryAlgorithm(chatMemorySettings(), chatEntry(ref)) === STRUCTURED_MEMORY_ALGORITHM;
+    trackTransfer([ref], async () => {
+        let inherited = false;
+        try {
+            inherited = await inheritMemory(ref, source.chatId, scope);
+        } catch {
+            // A thrown transport failure needs the same notice as a refused transfer.
+        }
+        if (!inherited && structured) {
             alertError(language.structuredMemory.inherit.failed(name));
         }
+        return { failed: inherited ? [] : [name], tooLarge: [], ok: inherited };
     });
+    return created;
+}
+
+/** A copy/branch entrypoint for callers that also need to wait for its memory transfer. */
+export async function createInheritingChatAsync(
+    ...args: Parameters<typeof createInheritingChat>
+): Promise<DeepReadonly<Chat>> {
+    const created = createInheritingChat(...args);
+    await waitForChatMemoryTransfer({ chaId: args[0].chaId, chatId: created.id });
     return created;
 }
 
@@ -115,11 +164,11 @@ export function createInheritingChat(
 export type ChatMemoryRestore = { chatId: string; name: string; records: StructuredMemoryFileRecords };
 
 /** How a restore ended. `tooLarge` is a failure with its own notice: the records are over the route's cap. */
-type RestoreEnd = "done" | "failed" | "tooLarge";
+type RestoreEnd = "done" | "failed" | "tooLarge" | "epoch";
 
 /**
- * How the restore of `records` to `ref`, created inside `scope`, ended: an `epoch` refusal is no failure,
- * because it halts the tab with its own notice. `restored: false` is one, since the chat is left without
+ * How the restore to `ref`, created inside `scope`, ended. An epoch refusal has its own notice but is
+ * not a clean completion. `restored: false` is a failure, since the chat is left without
  * what its file held.
  */
 async function restoreMemory(
@@ -138,43 +187,54 @@ async function restoreMemory(
         if (result.outcome === "refused" && result.reason === "tooLarge") {
             return "tooLarge";
         }
-        return result.outcome === "refused" && result.reason === "epoch" ? "done" : "failed";
+        return result.outcome === "refused" && result.reason === "epoch" ? "epoch" : "failed";
     } catch {
         return "failed";
     }
 }
 
 /**
- * Restores `restores`, the chats of `chaId` an import just made inside `scope`, one after another behind
- * the action, each failure leaving the others to go on, and shows one notice naming the chats that failed.
+ * Restores the chats an import just made inside `scope`, one after another, with unload protection.
+ * Each failure leaves the others to go on; completion shows one notice naming the chats that failed.
  * It shows it whatever the selected algorithm: a file that holds records was meant to restore them, unlike
  * a copy, which asks for every chat. The notice says what the tab knows: the answer can be lost after the
  * commit, so it cannot say that nothing was restored.
  */
-export function restoreChatMemory(chaId: string, restores: readonly ChatMemoryRestore[], scope: MutationScope): void {
+export function restoreChatMemory(
+    chaId: string,
+    restores: readonly ChatMemoryRestore[],
+    scope: MutationScope,
+): Promise<ChatMemoryRestoreOutcome> {
     if (restores.length === 0) {
-        return;
+        return Promise.resolve({ failed: [], tooLarge: [], ok: true });
     }
-    void (async () => {
-        const failed: string[] = [];
-        const tooLarge: string[] = [];
-        for (const { chatId, name, records } of restores) {
-            const end = await restoreMemory({ chaId, chatId }, records, scope);
-            if (end === "failed") {
-                failed.push(name);
-            } else if (end === "tooLarge") {
-                tooLarge.push(name);
+    return trackTransfer(
+        restores.map(({ chatId }) => ({ chaId, chatId })),
+        async () => {
+            const failed: string[] = [];
+            const tooLarge: string[] = [];
+            let interrupted = false;
+            for (const { chatId, name, records } of restores) {
+                const end = await restoreMemory({ chaId, chatId }, records, scope);
+                if (end === "failed") {
+                    failed.push(name);
+                } else if (end === "tooLarge") {
+                    tooLarge.push(name);
+                } else if (end === "epoch") {
+                    interrupted = true;
+                }
             }
-        }
-        const { restoreFailed, restoreTooLarge } = language.structuredMemory.memoryFile;
-        const notices = [
-            ...(failed.length > 0 ? [restoreFailed(failed.join(", "))] : []),
-            ...(tooLarge.length > 0
-                ? [restoreTooLarge(tooLarge.join(", "), MEMORY_RESTORE_BODY_BYTES / (1024 * 1024))]
-                : []),
-        ];
-        if (notices.length > 0) {
-            alertError(notices.join("\n\n"));
-        }
-    })();
+            const { restoreFailed, restoreTooLarge } = language.structuredMemory.memoryFile;
+            const notices = [
+                ...(failed.length > 0 ? [restoreFailed(failed.join(", "))] : []),
+                ...(tooLarge.length > 0
+                    ? [restoreTooLarge(tooLarge.join(", "), MEMORY_RESTORE_BODY_BYTES / (1024 * 1024))]
+                    : []),
+            ];
+            if (notices.length > 0) {
+                alertError(notices.join("\n\n"));
+            }
+            return { failed, tooLarge, ok: notices.length === 0 && !interrupted };
+        },
+    );
 }
