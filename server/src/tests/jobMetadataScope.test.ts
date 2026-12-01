@@ -9,7 +9,17 @@ import { createResourceStore } from "../data/resourceStore.ts";
 import { applyTriggerChat } from "../jobs/chatResult.ts";
 import type { RunningJob } from "../jobs/generationJobs.ts";
 import { createGenerationLock } from "../jobs/generationLock.ts";
-import { loadJobScope, refreshCharacter, refreshChat, refreshChatAfterWrite, scopeChat } from "../jobs/jobScope.ts";
+import {
+    chatMetadataFor,
+    cloneDetachedScope,
+    detachedChatMetadataFor,
+    flushChatMetadata,
+    loadJobScope,
+    refreshCharacter,
+    refreshChat,
+    refreshChatAfterWrite,
+    scopeChat,
+} from "../jobs/jobScope.ts";
 import { createJobRunState, createRunSetup } from "../jobs/runSetup.ts";
 import { loadRequestDb } from "../llm/settings.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
@@ -138,6 +148,39 @@ function setup() {
 }
 
 describe("metadata job scope", () => {
+    it("keeps detached metadata and message edits private without rebinding the live job's pending writes", () => {
+        const h = setup();
+        const live = h.load();
+        const metadata = chatMetadataFor(h.job, h.store, live);
+        const detached = cloneDetachedScope(live);
+        const writes = vi.spyOn(h.job, "write");
+        metadata.queue({ scriptstate: { $live: "selected" } }, (error) => error);
+        const copy = detachedChatMetadataFor(detached);
+        copy.queue({ scriptstate: { $old: "alternative", $extra: "private" }, note: "private note" }, (error) => error);
+        scopeChat(detached)!.message[0].data = "private text";
+        copy.flush();
+
+        expect(scopeChat(detached)).toMatchObject({
+            note: "private note",
+            scriptstate: { $old: "alternative", $extra: "private" },
+            message: [{ data: "private text" }],
+        });
+        expect(scopeChat(live)).toMatchObject({
+            note: "before",
+            scriptstate: { $old: "kept", $live: "selected" },
+            message: [{ data: "unchanged transcript" }],
+        });
+        expect(writes).not.toHaveBeenCalled();
+        expect(h.store.chatMeta("c", "k")!.data.scriptstate).toEqual({ $old: "kept" });
+        flushChatMetadata(h.job);
+        expect(writes).toHaveBeenCalledTimes(1);
+        expect(h.store.chatMeta("c", "k")!.data).toMatchObject({
+            note: "before",
+            scriptstate: { $old: "kept", $live: "selected" },
+        });
+        expect(chatMetadataFor(h.job, h.store, live)).toBe(metadata);
+    });
+
     it("refreshes messages only after the stored chat revision changes", () => {
         const h = setup();
         const scope = h.load();

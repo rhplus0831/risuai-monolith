@@ -540,6 +540,12 @@ export function scopeChat(scope: JobScope): Chat | undefined {
     return owner?.chats.find((chat) => chat.id === scope.chatId) as Chat | undefined;
 }
 
+/** Clone all evaluation data; resource-kind implementations carry functions and are immutable services. */
+export function cloneDetachedScope(scope: JobScope): JobScope {
+    const { charactersKind, ...data } = scope;
+    return { ...structuredClone(data), charactersKind, detached: true };
+}
+
 /** Replace both view-cache identities without changing the stored revision; message edits need a new list too. */
 export function replaceScopeChat(scope: JobScope, chat: Chat): void {
     const owner = scope.db.characters.find((entry) => entry?.chaId === scope.characterId);
@@ -577,6 +583,28 @@ export function scopeHistoryChat(scope: JobScope): Chat | undefined {
 type PendingChatMeta = { scriptstate?: Record<string, string>; note?: string };
 const pendingMeta = new WeakMap<JobScope, PendingChatMeta>();
 const jobMetadata = new WeakMap<RunningJob, ReturnType<typeof createChatMetadata>>();
+const detachedMetadata = new WeakMap<JobScope, ReturnType<typeof detachedChatMetadataFor>>();
+
+/** Private setters for a detached evaluation: no live job binding, pending flush, or store writes. */
+export function detachedChatMetadataFor(
+    scope: JobScope,
+): Pick<ReturnType<typeof createChatMetadata>, "check" | "flush" | "queue"> {
+    if (!scope.detached) throw new Error("Detached metadata requires a detached scope");
+    const previous = detachedMetadata.get(scope);
+    if (previous) return previous;
+    const metadata = {
+        check() {},
+        flush() {},
+        queue(patch: PendingChatMeta) {
+            const chat = scopeChat(scope);
+            if (!chat) return;
+            if (patch.scriptstate) chat.scriptstate = { ...chat.scriptstate, ...patch.scriptstate };
+            if (patch.note !== undefined) chat.note = patch.note;
+        },
+    };
+    detachedMetadata.set(scope, metadata);
+    return metadata;
+}
 
 /** A refreshed stored snapshot keeps the job's synchronous setters visible until their flush. */
 function overlayChatMeta(scope: JobScope, chat: Chat): void {

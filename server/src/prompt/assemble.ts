@@ -155,6 +155,8 @@ export type AssemblyHost = {
     parse(text: string, arg?: CbsParseArg): string;
     /** The job's current chat (`chatNow()`), including local edits when its scope is detached. */
     chat(): Chat;
+    /** Full source snapshot when the prompt view temporarily hides a reroll carrier. */
+    durableChat?(): Chat | undefined;
     /** `findCharacterbyId`: a blank "Unknown Character" when there is none. */
     findCharacter(id: string | undefined): character;
     /** `getUserName(chatRef)`, `getPersonaPrompt(chatRef)`. */
@@ -843,7 +845,7 @@ async function hypaV3Step(
     const prepare = async (room: Chat) =>
         part(() => prepareHypaV3(memory, chats, currentTokens, maxContextTokens, room, tokenizer, prepareOptions));
     /** The chat as stored now (a lease holder's read of the memory the task may have written). */
-    const storedRoom = () => structuredClone(host.chat());
+    const storedRoom = () => structuredClone(host.durableChat?.() ?? host.chat());
 
     /** A selection; an experimental embedding queue's legacy notices also report as a `selection` run. */
     const select = async (
@@ -1812,6 +1814,9 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     );
 
     const modelinfo = host.getModelInfo(db.aiModel);
+    // Script indexes describe the source snapshot, including disabled rows, rather than prompt ordinals.
+    const durableMessages = (host.durableChat?.() ?? currentChat).message;
+    const sourceIndexes = new Map(durableMessages.map((message, index) => [message.chatId, index]));
     let index = 0;
     for (const msg of ms) {
         let formatedChat = (
@@ -1819,8 +1824,9 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 nowChatroom,
                 parse(msg.data, { chatRef: chatTarget, chara: currentChar, role: msg.role }),
                 "editprocess",
-                index,
+                msg.chatId ? (sourceIndexes.get(msg.chatId) ?? -1) : durableMessages.indexOf(msg),
                 { chatRole: msg.role },
+                msg.chatId ? { messageId: msg.chatId } : undefined,
             )
         ).data;
         host.fence();
@@ -2023,7 +2029,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         // The algorithms count through the job's tokenizer and repair and extend the chat they are
         // given: a detached copy (the result is saved below).
         const memoryTokenizer = { tokenizeChat };
-        const detachedChat = () => structuredClone(currentChat);
+        const detachedChat = () => structuredClone({ ...currentChat, message: durableMessages });
         const memory = host.memory;
         try {
             if (structuredMemory) {

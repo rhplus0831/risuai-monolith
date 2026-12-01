@@ -1,7 +1,14 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { Chat, Message } from "../database.ts";
-import { isLatestReply, isRerollCarrier, trimCandidates, type CandidateNoticeCode } from "../rerollCandidates.ts";
+import {
+    isLatestReply,
+    isRerollCarrier,
+    selectCandidateChange,
+    trimCandidates,
+    type CandidateNoticeCode,
+} from "../rerollCandidates.ts";
+import { translationSourceHash } from "../translation/hash.ts";
 
 const message = (chatId: string, role: Message["role"], isComment = false): Message => ({
     chatId,
@@ -12,6 +19,37 @@ const message = (chatId: string, role: Message["role"], isComment = false): Mess
 const user = message("user", "user");
 const reply = message("reply", "char");
 const comment = message("comment", "char", true);
+
+it("keeps a manual translation's stale hash through repeated candidate switches and rejects malformed translations", () => {
+    const translation = {
+        text: "수동 번역",
+        sourceHash: translationSourceHash("Original A"),
+        targetLanguage: "ko",
+        translatedAt: 1,
+        edited: true,
+    };
+    let current: Message = {
+        ...reply,
+        data: "Original A",
+        translation,
+        candidates: [
+            { id: "A", data: "Original A", translation },
+            { id: "B", data: "B" },
+        ],
+        selected: 0,
+    };
+    current.data = "Edited A";
+    expect(translation.sourceHash).not.toBe(translationSourceHash(current.data));
+    for (const id of ["B", "A", "B"]) {
+        const changed = selectCandidateChange(current, id, {});
+        expect(changed).not.toBeNull();
+        current = changed!.message;
+        expect(current.candidates![0]).toEqual({ id: "A", data: "Edited A", translation });
+        if (id === "A") expect(current.translation).toEqual(translation);
+    }
+    current.candidates![0].translation = { ...translation, sourceHash: "" };
+    expect(selectCandidateChange(current, "A", {})).toBeNull();
+});
 
 /** Observe array reads without changing the messages or the array methods. */
 function observedChat(messages: Message[]) {

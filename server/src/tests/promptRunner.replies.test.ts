@@ -587,6 +587,156 @@ describe("Half Streaming", () => {
     });
 });
 
+describe("isolated reply alternatives", () => {
+    let providers: Record<string, unknown>;
+    let media: Record<string, unknown>;
+    beforeEach(async () => {
+        providers = (await single("providers")).data;
+        media = (await single("memoryTranslateMedia")).data;
+        await patchProviders({
+            useStreaming: false,
+            halfStreaming: false,
+            removeIncompleteResponse: false,
+            autoContinueChat: false,
+            autoContinueMinTokens: 0,
+            presetChain: "",
+        });
+    });
+    afterEach(async () => {
+        await patchProviders(providers);
+        await patchSection("memoryTranslateMedia", media);
+    });
+
+    function samples(streaming: boolean) {
+        const upstream = vi.spyOn(server.context.llmRequests, "runInJob").mockImplementationOnce(async () => {
+            await socketOpen;
+            return streaming
+                ? {
+                      type: "streaming",
+                      result: new ReadableStream<Record<string, string>>({
+                          start(controller) {
+                              controller.enqueue({ "0": "raw A", "1": "raw B" });
+                              controller.close();
+                          },
+                      }),
+                  }
+                : {
+                      type: "multiline",
+                      result: [
+                          ["char", "raw A"],
+                          ["char", "raw B"],
+                      ],
+                  };
+        });
+        onTestFinished(() => upstream.mockRestore());
+    }
+
+    it("transforms both completed stream candidates exactly once and persists the alternative as text only", async () => {
+        const chaId = await seedCharacter({
+            name: "Stream alternatives",
+            messages: [{ role: "user", chatId: "u", data: "Question." }],
+            customscript: [
+                // A second evaluation would expose itself by matching the already edited text.
+                { comment: "detect repeated transformation", in: "^edited", out: "twice", type: "editoutput" },
+                { comment: "rewrite output", in: "raw", out: "edited", type: "editoutput" },
+            ],
+        });
+        samples(true);
+        const result = await job("send", chaId);
+        expect(result.terminal?.type, JSON.stringify(result.terminal)).toBe("done");
+        const reply = (await readChat(chaId)).data.message.at(-1);
+        expect(reply).toMatchObject({ data: "edited A", selected: 0 });
+        expect(reply.candidates.map((candidate: { data: string }) => candidate.data)).toEqual(["edited A", "edited B"]);
+        expect(reply.candidates[1]).toEqual({ id: expect.any(String), data: "edited B" });
+    });
+
+    it("evaluates buffered alternatives with private Lua variables and notices while only the selected reply runs output effects", async () => {
+        await patchSection("memoryTranslateMedia", { ttsAutoSpeech: true });
+        const chaId = await seedCharacter({
+            name: "Private alternatives",
+            messages: [{ role: "user", chatId: "u", data: "Question." }],
+            chat: { scriptstate: { $candidate: "before", $outputs: "0" } },
+            triggerscript: [
+                trig("manual", [
+                    {
+                        type: "triggerlua",
+                        code: `listenEdit("editOutput", function(id, data)
+                    setChatVar(id, "candidate", data)
+                    alertNormal(id, data)
+                    return "edited " .. string.sub(getChatVar(id, "candidate"), 5)
+                end)`,
+                    },
+                ]),
+                trig("output", [
+                    ef("v2SetVar", { var: "outputs", operator: "+=", ...v("1") }),
+                    ef("v2Command", v("/echo selected output")),
+                ]),
+            ],
+        });
+        samples(false);
+        const writes = vi.spyOn(runnerStore, "applyChanges");
+        onTestFinished(() => writes.mockRestore());
+        const result = await job("send", chaId);
+        expect(result.terminal?.type, JSON.stringify(result.terminal)).toBe("done");
+        const chat = (await readChat(chaId)).data;
+        const reply = chat.message.at(-1);
+        expect(chat.scriptstate).toEqual({ $candidate: "raw A", $outputs: "1" });
+        expect(reply).toMatchObject({
+            data: "edited A",
+            selected: 0,
+            scriptstateCheckpoint: {
+                before: { $candidate: "before", $outputs: "0" },
+                after: { $candidate: "raw A", $outputs: "1" },
+            },
+        });
+        expect(reply.candidates[1]).toEqual({ id: expect.any(String), data: "edited B" });
+        expect(notices(result.events, "alertNormal").map((event) => event.payload.message)).toEqual([
+            "raw A",
+            "selected output",
+        ]);
+        expect(notices(result.events, "tts").map((event) => event.payload.text)).toEqual(["edited A"]);
+        const metadata = writes.mock.calls
+            .flatMap(([changes]) => (changes.chats ?? []) as ChatGroup[])
+            .filter((group) => group.characterId === chaId)
+            .flatMap((group) => group.ops.filter((op) => op.op === "meta"));
+        expect(JSON.stringify(metadata)).toContain("raw A");
+        expect(JSON.stringify(metadata)).not.toContain("raw B");
+    });
+
+    it.each([false, true])(
+        "omits extra candidates with a notice when a browser editoutput hook is registered (streaming=%s)",
+        async (streaming) => {
+            const chaId = await seedCharacter({
+                name: "Plugin alternatives",
+                messages: [{ role: "user", chatId: "u", data: "Question." }],
+            });
+            samples(streaming);
+            const callback = vi.fn((event) => ({
+                outcome: "answered",
+                value: event.payload.text.replace("raw", "plugin"),
+            }));
+            const result = await job(
+                "send",
+                chaId,
+                {},
+                {
+                    hooks: { ...NO_GENERATION_HOOKS, scripts: ["editoutput"] },
+                    answerCallback: callback,
+                },
+            );
+            expect(result.terminal?.type, JSON.stringify(result.terminal)).toBe("done");
+            expect(callback).toHaveBeenCalledTimes(1);
+            expect(callback.mock.calls[0][0]).toMatchObject({ name: "editoutput", payload: { text: "raw A" } });
+            const reply = (await readChat(chaId)).data.message.at(-1);
+            expect(reply.data).toBe("plugin A");
+            expect(reply.candidates).toBeUndefined();
+            expect(notices(result.events, "alertToast").map((event) => event.payload.message)).toEqual([
+                "Extra reply candidates were omitted because a browser plugin editoutput hook is registered.",
+            ]);
+        },
+    );
+});
+
 describe("in-place reply candidates", () => {
     const oldInfo = { model: "old-model", generationId: "old-generation", inputTokens: 8, outputTokens: 2 };
     const oldPrompt = { promptName: "Old preset", promptToggles: [{ key: "tone", value: "quiet" }] };

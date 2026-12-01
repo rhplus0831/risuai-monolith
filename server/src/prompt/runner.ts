@@ -72,6 +72,7 @@ import { isValidResourceId } from "../data/resourceStore.ts";
 import {
     admitProviderModels,
     bindChatMetadata,
+    cloneDetachedScope,
     flushChatMetadata,
     type JobScope,
     loadJobScope,
@@ -88,6 +89,7 @@ import {
 } from "../jobs/jobScope.ts";
 import {
     createJobRunState,
+    createDetachedRunSetup,
     createRunSetup,
     emotionHistory,
     type GenerationRunnerDeps,
@@ -1762,6 +1764,7 @@ async function runSpeaker(arg: {
                 chatRef,
                 parse: (text, parseArg) => evaluator.risuChatParser(text, { chatRef, ...parseArg }),
                 chat: () => historyNow() ?? services.liveChat(),
+                durableChat: chatNow,
                 findCharacter: (id) => findCharacter(scope, id),
                 userName: () => scope.effectivePersona.name,
                 personaPrompt: () => scope.effectivePersona.personaPrompt,
@@ -2336,6 +2339,32 @@ async function runSpeaker(arg: {
             }
         };
 
+        let alternativeBaseline: JobScope | undefined;
+        let alternativeTexts: string[] = [];
+        let alternativePrefix = "";
+        let streamedAlternatives = false;
+        const captureAlternatives = (texts: string[], prefix: string, streamed: boolean) => {
+            if (texts.length === 0) return;
+            if (job.hooks.scripts.includes("editoutput")) {
+                services.notice({
+                    kind: "alertToast",
+                    payload: {
+                        message:
+                            "Extra reply candidates were omitted because a browser plugin editoutput hook is registered.",
+                    },
+                });
+                return;
+            }
+            flushChatMetadata(job);
+            setup.check();
+            services.refresh();
+            // Capture before selected output hooks mutate variables, chat metadata or history.
+            alternativeBaseline = cloneDetachedScope(scope);
+            alternativeTexts = texts;
+            alternativePrefix = prefix;
+            streamedAlternatives = streamed;
+        };
+
         if (stream && streamTarget) {
             const { messageId } = streamTarget;
             state.stage = "tail";
@@ -2351,10 +2380,17 @@ async function runSpeaker(arg: {
             }
             result = stream.result;
             replyId = messageId;
-            samples = Object.values(stream.lastChunk).slice(1);
+            captureAlternatives(Object.values(stream.lastChunk).slice(1), streamTarget.prefix, true);
 
             // `editoutput` once, on the completed text (per chunk in the tab; the Safety Contract).
-            const processed = await scripts.process(owner, stream.text, "editoutput", indexOfMessage(messageId));
+            const processed = await scripts.process(
+                owner,
+                stream.text,
+                "editoutput",
+                indexOfMessage(messageId),
+                {},
+                { messageId },
+            );
             setup.check();
             writeReplyText(processed.data);
             emoChanged = processed.emoChanged;
@@ -2388,32 +2424,47 @@ async function runSpeaker(arg: {
             const msgs: readonly (readonly ["user" | "char", string])[] =
                 req.type === "success" ? [["char", req.result]] : req.type === "multiline" ? req.result : [];
             let outputMessageId: string | undefined;
-            for (let i = 0; i < msgs.length; i++) {
-                const [role, mess] = msgs[i];
-                // The message a continue extends (locked since the send started).
-                const lastMessage = generation ? storedReply() : chatNow()?.message.at(-1);
-                // The reply's index for its output scripts: where it is appended, or, after a rejected quiet
-                // stream of a continue or a reroll, that row's own place (other rows may follow it by now).
-                const outputIndex =
-                    i === 0 && rejections > 0 && generation
-                        ? indexOfMessage(generation.messageId)
-                        : (chatNow()?.message.length ?? 0);
-                const rawText = (i === 0 && arg.continueSend ? (lastMessage?.data ?? "") + mess : mess).trim();
-                // Protect the raw reply before hooks, as for streams; later writes update this same generation.
-                if (i === 0 && generation) {
-                    if (!lastMessage) {
-                        // The message to continue is gone.
-                        generation.final = true;
-                        return { type: "stop" };
-                    }
-                    // In-place writes preserve the stored row's candidate and display fields.
-                    outputMessageId = generation.messageId;
-                    writeOwn([
-                        {
-                            op: "setMessage",
-                            message: {
-                                ...structuredClone(storedReply() ?? lastMessage),
-                                role: "char",
+            // Only the selected sample uses live hooks and downstream output effects.
+            if (!msgs[0]) return { type: "stop" };
+            const [role, mess] = msgs[0];
+            // The message a continue extends (locked since the send started).
+            const lastMessage = generation ? storedReply() : chatNow()?.message.at(-1);
+            // Existing replies keep their source index even when comments or other rows follow them.
+            const outputIndex = generation ? indexOfMessage(generation.messageId) : (chatNow()?.message.length ?? 0);
+            const rawText = (arg.continueSend ? (lastMessage?.data ?? "") + mess : mess).trim();
+            // Protect the raw reply before hooks, as for streams; later writes update this same generation.
+            if (generation) {
+                if (!lastMessage) {
+                    // The message to continue is gone.
+                    generation.final = true;
+                    return { type: "stop" };
+                }
+                // In-place writes preserve the stored row's candidate and display fields.
+                outputMessageId = generation.messageId;
+                writeOwn([
+                    {
+                        op: "setMessage",
+                        message: {
+                            ...structuredClone(storedReply() ?? lastMessage),
+                            role: "char",
+                            data: rawText,
+                            saying: currentChar.chaId,
+                            time: Date.now(),
+                            generationInfo,
+                            promptInfo,
+                            chatId: outputMessageId,
+                        },
+                        generation: owned.next(),
+                    },
+                ]);
+            } else {
+                outputMessageId = generationId;
+                writeOwn([
+                    {
+                        op: "append",
+                        messages: [
+                            {
+                                role,
                                 data: rawText,
                                 saying: currentChar.chaId,
                                 time: Date.now(),
@@ -2421,67 +2472,54 @@ async function runSpeaker(arg: {
                                 promptInfo,
                                 chatId: outputMessageId,
                             },
-                            generation: owned.next(),
-                        },
-                    ]);
-                } else if (i === 0) {
-                    outputMessageId = generationId;
-                    writeOwn([
-                        {
-                            op: "append",
-                            messages: [
-                                {
-                                    role,
-                                    data: rawText,
-                                    saying: currentChar.chaId,
-                                    time: Date.now(),
-                                    generationInfo,
-                                    promptInfo,
-                                    chatId: outputMessageId,
-                                },
-                            ],
-                            anchor: { end: true },
-                        },
-                        // Locked until its final write (the tail may still write it).
-                        { op: "begin", id: outputMessageId, generationId },
-                    ]);
-                    generation = { messageId: outputMessageId, generationId, seq: 0, final: false };
-                }
-                let result2 = await scripts.process(owner, mess.trim(), "editoutput", outputIndex);
+                        ],
+                        anchor: { end: true },
+                    },
+                    // Locked until its final write (the tail may still write it).
+                    { op: "begin", id: outputMessageId, generationId },
+                ]);
+                generation = { messageId: outputMessageId, generationId, seq: 0, final: false };
+            }
+            captureAlternatives(
+                msgs.slice(1).map(([, text]) => text),
+                arg.continueSend ? (lastMessage?.data ?? "") : "",
+                false,
+            );
+            let result2 = await scripts.process(
+                owner,
+                mess.trim(),
+                "editoutput",
+                outputIndex,
+                {},
+                { messageId: outputMessageId! },
+            );
+            setup.check();
+            if (arg.continueSend) {
+                result2 = await scripts.process(
+                    owner,
+                    ((lastMessage?.data ?? "") + mess).trim(),
+                    "editoutput",
+                    indexOfMessage(lastMessage?.chatId),
+                    {},
+                    { messageId: outputMessageId! },
+                );
                 setup.check();
-                if (i === 0 && arg.continueSend) {
-                    result2 = await scripts.process(
-                        owner,
-                        ((lastMessage?.data ?? "") + mess).trim(),
-                        "editoutput",
-                        indexOfMessage(lastMessage?.chatId),
-                    );
-                    setup.check();
-                }
-                if (db.removeIncompleteResponse) {
-                    result2.data = trimUntilPunctuation(result2.data);
-                }
-                result = result2.data;
-                const inlayResult = runInlayScreen(currentChar, result);
-                result = inlayResult.text;
-                emoChanged = result2.emoChanged;
-                if (i === 0) {
-                    writeReplyText(result);
-                } else {
-                    samples.push(result);
-                }
-                // The images of the reply only: an alternative keeps its `[Generating...]` text (the tab
-                // starts their images too and never uses them).
-                if (i === 0 && inlayResult.images) {
-                    const withImages = await inlayResult.images(generateInlayImage);
-                    setup.check();
-                    writeReplyText(withImages);
-                }
-                sayTTS(result);
             }
-            if (!outputMessageId) {
-                return { type: "stop" };
+            if (db.removeIncompleteResponse) {
+                result2.data = trimUntilPunctuation(result2.data);
             }
+            result = result2.data;
+            const inlayResult = runInlayScreen(currentChar, result);
+            result = inlayResult.text;
+            emoChanged = result2.emoChanged;
+            writeReplyText(result);
+            // Image generation belongs only to the selected reply.
+            if (inlayResult.images) {
+                const withImages = await inlayResult.images(generateInlayImage);
+                setup.check();
+                writeReplyText(withImages);
+            }
+            sayTTS(result);
             replyId = outputMessageId;
 
             runCurrentChatFunction();
@@ -2496,6 +2534,67 @@ async function runSpeaker(arg: {
                 };
             }
             await runChatOutputListeners(outputMessageId);
+        }
+
+        // Both provider response forms use one sequential, isolated transformation path.
+        if (alternativeBaseline && replyId) {
+            for (const raw of alternativeTexts) {
+                setup.check();
+                const isolated = createDetachedRunSetup(job, deps, state, alternativeBaseline, {
+                    runCharacterId: currentChar.chaId,
+                    engineCharacterId: characterId,
+                });
+                const privateScope = isolated.setup.scope;
+                const privateChat = scopeChat(privateScope)!;
+                const outputIndex = privateChat.message.findIndex((message) => message.chatId === replyId);
+                if (outputIndex < 0) continue;
+                const privateOwner = privateScope.db.characters.find((entry) => entry.chaId === owner.chaId)!;
+                const privateCharacter = privateScope.db.characters.find(
+                    (entry) => entry.chaId === currentChar.chaId,
+                ) as character;
+                const input = (
+                    alternativePrefix +
+                    (streamedAlternatives && db.removeIncompleteResponse ? trimUntilPunctuation(raw) : raw)
+                ).trim();
+                privateChat.message[outputIndex].data = input;
+                const processor = createScriptProcessor({
+                    job: isolated.job,
+                    setup: isolated.setup,
+                    scriptWorkers: deps.scriptWorkers,
+                    lock: deps.lock,
+                    cache: isolated.state.scriptCache,
+                    assetMatches: isolated.state.assetMatches,
+                    showEmotion: (chaId, name, image) => showEmotion(isolated.job, isolated.state, chaId, name, image),
+                    skipped: isolated.state.skippedHooks,
+                });
+                const transformed = await processor.process(
+                    privateOwner,
+                    input,
+                    "editoutput",
+                    outputIndex,
+                    {},
+                    { messageId: replyId },
+                );
+                isolated.setup.check();
+                setup.check();
+                let text = transformed.data;
+                if (!streamedAlternatives && db.removeIncompleteResponse) text = trimUntilPunctuation(text);
+                if (!streamedAlternatives) text = runInlayScreen(privateCharacter, text).text;
+                const chat = scopeChat(privateScope)!;
+                const reply = chat.message.find((message) => message.chatId === replyId);
+                if (!reply) continue;
+                reply.data = text;
+                // CBS variable commands use the detached scope too, including commands in older rows.
+                for (const message of chat.message) {
+                    message.data = isolated.setup.bindings.evaluator.risuChatParser(message.data, {
+                        chatRef,
+                        chara: privateCharacter,
+                        runVar: true,
+                    });
+                }
+                isolated.setup.check();
+                samples.push(streamedAlternatives ? runInlayScreen(privateCharacter, reply.data).text : reply.data);
+            }
         }
 
         // Auto-continue: the reply is closed and the next round continues it.

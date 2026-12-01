@@ -15,7 +15,7 @@ type SupaResult = {
     currentTokens: number;
     chats: OpenAIChat[];
     error?: string;
-    /** Stored memory has no usable cursor in the supplied history. */
+    /** Stored memory references a cursor absent from the supplied durable history (or legacy prompt). */
     cursorMissing?: true;
     memory?: string;
     lastId?: string;
@@ -70,6 +70,22 @@ export async function supaMemory(
         let hypaChunks: string[] = [];
         let lastId = "";
         let HypaData: HypaData[] = [];
+        let exhaustedCursor = false;
+        const durablePositions = Array.isArray(room.message)
+            ? new Map(
+                  room.message.flatMap((message, index) => (message.chatId ? [[message.chatId, index] as const] : [])),
+              )
+            : undefined;
+        const cursorIndex = (id: string): number => {
+            if (!durablePositions || id === "NewChat" || id === "firstMessage") {
+                return chats.findIndex((chat) => chat.memo === id);
+            }
+            const boundary = durablePositions.get(id);
+            if (boundary === undefined) return -1;
+            // lastId is the first unsummarized row, so an eligible cursor itself stays in the prompt.
+            const next = chats.findIndex((chat) => (durablePositions.get(chat.memo ?? "") ?? -1) >= boundary);
+            return next < 0 ? chats.length : next;
+        };
 
         if (room.supaMemoryData && room.supaMemoryData.length > 4) {
             const splited = room.supaMemoryData.split("\n");
@@ -98,27 +114,16 @@ export async function supaMemory(
 
                     let indexSelected = -1;
                     for (let j = 0; j < HypaData.length; j++) {
-                        let i = 0;
-                        let countTokens = currentTokens;
-                        let countChats = structuredClone(chats);
-                        while (true) {
-                            if (countChats.length === 0) {
-                                break;
-                            }
-                            if (countChats[0].memo === HypaData[j].id) {
-                                lastId = HypaData[j].id;
-                                currentTokens = countTokens;
-                                chats = countChats;
-                                indexSelected = j;
-                                break;
-                            }
-                            countTokens -= await tokenizer.tokenizeChat(countChats[0]);
-                            countChats.splice(0, 1);
-                            i += 1;
+                        const cursor = cursorIndex(HypaData[j].id);
+                        if (cursor < 0) continue;
+                        lastId = HypaData[j].id;
+                        exhaustedCursor = cursor === chats.length;
+                        for (const chat of chats.slice(0, cursor)) {
+                            currentTokens -= await tokenizer.tokenizeChat(chat);
                         }
-                        if (indexSelected !== -1) {
-                            break;
-                        }
+                        chats = chats.slice(cursor);
+                        indexSelected = j;
+                        break;
                     }
                     if (indexSelected === -1) {
                         return {
@@ -132,24 +137,23 @@ export async function supaMemory(
                     supaMemory = HypaData[indexSelected].supa;
                     hypaChunks = HypaData[indexSelected].hypa;
                 } else {
-                    let i = 0;
-                    while (true) {
-                        if (chats.length === 0) {
-                            return {
-                                currentTokens: currentTokens,
-                                chats: chats,
-                                error: "SupaMemory: chat ID not found",
-                                cursorMissing: true,
-                            };
-                        }
-                        if (chats[0].memo === id) {
-                            lastId = id;
-                            break;
-                        }
-                        currentTokens -= await tokenizer.tokenizeChat(chats[0]);
-                        chats.splice(0, 1);
-                        i += 1;
+                    const cursor = cursorIndex(id);
+                    exhaustedCursor = cursor === chats.length;
+                    // Keep the legacy missing-cursor error and its token ledger for partial callers.
+                    const removed = cursor < 0 ? chats.length : cursor;
+                    for (const chat of chats.slice(0, removed)) {
+                        currentTokens -= await tokenizer.tokenizeChat(chat);
                     }
+                    chats = chats.slice(removed);
+                    if (cursor < 0) {
+                        return {
+                            currentTokens,
+                            chats,
+                            error: "SupaMemory: chat ID not found",
+                            cursorMissing: true,
+                        };
+                    }
+                    lastId = id;
 
                     supaMemory = data;
                     if (db.removePunctuationHypa) {
@@ -316,7 +320,8 @@ export async function supaMemory(
             return result;
         }
 
-        while (currentTokens > maxContextTokens) {
+        // A hidden cursor with no eligible successor has no new source to summarize.
+        while (!exhaustedCursor && currentTokens > maxContextTokens) {
             const beforeToken = currentTokens;
             let maxChunkSize = Math.floor(maxContextTokens / 3);
             if (db.maxSupaChunkSize < maxChunkSize) {
@@ -436,7 +441,7 @@ export async function supaMemory(
             return {
                 currentTokens: currentTokens,
                 chats: chats,
-                memory: "hypa:\n" + JSON.stringify(HypaData, null, 2),
+                memory: exhaustedCursor ? room.supaMemoryData : "hypa:\n" + JSON.stringify(HypaData, null, 2),
                 lastId: lastId,
             };
         }
@@ -444,7 +449,7 @@ export async function supaMemory(
         return {
             currentTokens: currentTokens,
             chats: chats,
-            memory: lastId + "\n" + supaMemory,
+            memory: exhaustedCursor ? room.supaMemoryData : lastId + "\n" + supaMemory,
             lastId: lastId,
         };
     }

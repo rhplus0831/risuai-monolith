@@ -1,6 +1,5 @@
 import { parseContextReport } from "./contextReport.ts";
 import type { Chat, Message, MessageCandidate, ScriptstateSnapshot } from "./database.ts";
-import { translationSourceHash } from "./translation/hash.ts";
 import { isMessageTranslation } from "./translation/messageTranslation.ts";
 
 /** Pure candidate copies, size bounds, optional-field validation, and per-key variable restoration. */
@@ -177,8 +176,8 @@ export function selectCandidateChange(
         for (const field of ["generationInfo", "promptInfo", "translation"] as const) delete copy[field];
         if (target.generationInfo !== undefined) copy.generationInfo = structuredClone(target.generationInfo);
         if (target.promptInfo !== undefined) copy.promptInfo = structuredClone(target.promptInfo);
-        if (target.translation?.sourceHash === translationSourceHash(target.data))
-            copy.translation = structuredClone(target.translation);
+        // Keep the original hash so the display can distinguish a stale translation from a fresh one.
+        if (isMessageTranslation(target.translation)) copy.translation = structuredClone(target.translation);
         copy.selected = index;
         if (copy.scriptstateCheckpoint) {
             delete copy.scriptstateCheckpoint.after;

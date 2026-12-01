@@ -53,6 +53,7 @@ export type ScriptProcessor = {
         mode: ServerScriptMode,
         chatID?: number,
         cbsConditions?: CbsConditions,
+        target?: { messageId: string },
     ): Promise<{ data: string; emoChanged: boolean }>;
     /** `runLuaEditTrigger(char, "editRequest", formated)`: the messages every Lua trigger returned. */
     editRequest(char: character, formated: OpenAIChat[]): Promise<OpenAIChat[]>;
@@ -252,6 +253,7 @@ export async function runScriptTail(
     chatID: number,
     cbsConditions: CbsConditions,
     applyEffect: (effect: RegexScriptEffect) => void,
+    target?: { messageId: string },
 ): Promise<string> {
     const { setup, scriptWorkers, cache } = deps;
     const { bindings, nativeCtx, scope } = setup;
@@ -320,9 +322,14 @@ export async function runScriptTail(
                         const chat = services.liveChat();
                         const owner = scope.db.characters.find((entry) => entry?.chaId === chatRef.chaId) as character;
                         let lastChat = greetingText(owner, chat.fmIndex);
-                        let pointer = chatID - 1;
+                        const targetIndex = target
+                            ? chat.message.findIndex((message) => message.chatId === target.messageId)
+                            : chatID;
+                        const targetMessage = chat.message[targetIndex];
+                        if (!targetMessage) return lastChat;
+                        let pointer = targetIndex - 1;
                         while (pointer >= 0) {
-                            if (chat.message[pointer].role === chat.message[chatID].role) {
+                            if (chat.message[pointer].role === targetMessage.role) {
                                 lastChat = chat.message[pointer].data;
                                 break;
                             }
@@ -352,8 +359,9 @@ export async function runScriptTail(
  * The server's `processScriptFull` (the former `src/ts/process/scripts.ts`) for one run's
  * setup, in the client's order: the Lua edit hook (`runLuaEdit`; none for `editprocess`), the plugin
  * hook as a channel callback named the mode when the owner registered one, then `runScriptTail`.
- * `@@emo` becomes an `emotion` notice; `@@inject` writes the message at `chatID` (resolved to its id
- * first), and is skipped while any generation owns that message, this job's included (the client's
+ * `@@emo` becomes an `emotion` notice; `@@inject` writes the explicit target ID, or resolves a
+ * numeric caller's `chatID` before hooks await. It is skipped while any generation owns that message,
+ * this job's included (the client's
  * `setMessageText` without a capability is refused there). The job's processors share its regex
  * results and dynamic-asset matches. Callback-free `editprocess` runs also populate the server cache.
  *
@@ -432,8 +440,8 @@ export function createScriptProcessor(deps: {
         editRequest: (char, formated) => runLuaEdit(setup, char, "editRequest", formated),
         // A failure anywhere in it (Lua, a plugin hook or its callback, the regex scripts and their
         // host) is a script's, unless a write or a request inside named its own stage.
-        process: (char, input, mode, chatID = -1, cbsConditions = {}) =>
-            asScript(() => processScripts(char, input, mode, chatID, cbsConditions)),
+        process: (char, input, mode, chatID = -1, cbsConditions = {}, target) =>
+            asScript(() => processScripts(char, input, mode, chatID, cbsConditions, target)),
     };
 
     async function processScripts(
@@ -442,11 +450,17 @@ export function createScriptProcessor(deps: {
         mode: ServerScriptMode,
         chatID: number,
         cbsConditions: CbsConditions,
+        target?: { messageId: string },
     ): Promise<{ data: string; emoChanged: boolean }> {
         let data = input;
         let emoChanged = false;
-        // `@@inject` writes the message at `chatID`: resolved to its id before the awaits.
-        const injectMessageId = chatID === -1 ? undefined : services.liveChat()?.message[chatID]?.chatId;
+        // Capture the identity before hooks await; a missing explicit target never falls back to its old index.
+        const injectMessageId = target
+            ? target.messageId
+            : chatID === -1
+              ? undefined
+              : services.liveChat()?.message[chatID]?.chatId;
+        const capturedTarget = target ? { messageId: injectMessageId! } : undefined;
         const luaMode = luaModeOf[mode];
         if (luaMode) {
             data = await runLuaEdit(setup, char, luaMode, data, { index: chatID });
@@ -477,7 +491,7 @@ export function createScriptProcessor(deps: {
                 nativeCtx,
             );
         };
-        data = await runScriptTail(deps, char, data, mode, chatID, cbsConditions, applyEffect);
+        data = await runScriptTail(deps, char, data, mode, chatID, cbsConditions, applyEffect, capturedTarget);
         return { data, emoChanged };
     }
 }

@@ -54,6 +54,130 @@ import {
 // chat activity without character writes, buffered output hooks, and OOC previews.
 
 describe("editprocess reuse across sends", () => {
+    const injectScripts = [
+        { comment: "rewrite", in: "raw", out: "edited", type: "editprocess" },
+        {
+            comment: "retain previous source text",
+            in: "previous \\w+",
+            out: "@@repeat_back end_nl",
+            type: "editprocess",
+        },
+        { comment: "save processed source", in: "INJECT", out: "@@inject", type: "editprocess" },
+    ];
+
+    it.each([
+        {
+            hidden: "disabled message",
+            messages: [
+                { role: "user", chatId: "A", data: "previous hidden", disabled: true },
+                { role: "user", chatId: "B", data: "raw INJECT" },
+            ],
+            target: "B",
+        },
+        {
+            hidden: "allBefore prefix",
+            messages: [
+                { role: "user", chatId: "A", data: "untouched" },
+                { role: "user", chatId: "B", data: "previous cutoff", disabled: "allBefore" },
+                { role: "user", chatId: "C", data: "raw INJECT" },
+            ],
+            target: "C",
+        },
+    ])(
+        "injects only the eligible target after a $hidden and repeats from unfiltered source history",
+        async ({ messages, target }) => {
+            const chaId = await seedCharacter({
+                name: "Script target",
+                extra: { firstMessage: "" },
+                messages,
+                customscript: injectScripts,
+            });
+            const result = await job("send", chaId);
+            expect(result.terminal?.type, JSON.stringify(result.terminal)).toBe("done");
+            const stored: Chat["message"] = (await readChat(chaId)).data.message;
+            const previous = messages.at(-2)!.data;
+            expect(stored.find((m) => m.chatId === target)?.data).toBe(`edited INJECT\n${previous}`);
+            for (const message of messages.filter((m) => m.chatId !== target)) {
+                expect(stored.find((m) => m.chatId === message.chatId)?.data).toBe(message.data);
+            }
+            expect(bodies.at(-1).messages).toEqual(
+                expect.arrayContaining([{ role: "user", content: `edited \n${previous}` }]),
+            );
+        },
+    );
+
+    it.each(["insert before target", "delete target"] as const)(
+        "keeps the captured injection target when a held plugin callback allows another writer to %s",
+        async (change) => {
+            const chaId = await seedCharacter({
+                name: "Held script",
+                extra: { firstMessage: "" },
+                messages: [
+                    { role: "user", chatId: "A", data: "hidden", disabled: true },
+                    { role: "user", chatId: "B", data: "raw INJECT" },
+                    { role: "user", chatId: "C", data: "tail" },
+                ],
+                customscript: injectScripts.filter((script) => !script.out.startsWith("@@repeat_back")),
+            });
+            const entered = deferred<void>();
+            const release = deferred<void>();
+            cleanupOnce(() => release.resolve());
+            const pending = job(
+                "send",
+                chaId,
+                {},
+                {
+                    hooks: { ...NO_GENERATION_HOOKS, scripts: ["editprocess"] },
+                    answerCallback: async (event) => {
+                        if (event.payload.text === "raw INJECT") {
+                            entered.resolve();
+                            await release.promise;
+                        }
+                        return { outcome: "answered", value: event.payload.text };
+                    },
+                },
+            );
+            try {
+                await entered.promise;
+                const current = await readChat(chaId);
+                const changed = await batch({
+                    chats: [
+                        {
+                            characterId: chaId,
+                            chatId: "k",
+                            baseRevision: current.revision,
+                            ops:
+                                change === "delete target"
+                                    ? [{ op: "remove", ids: ["B"] }]
+                                    : [
+                                          {
+                                              op: "append",
+                                              anchor: { after: "A" },
+                                              messages: [{ role: "user", chatId: "inserted", data: "inserted" }],
+                                          },
+                                      ],
+                        },
+                    ],
+                });
+                expect(changed.status, JSON.stringify(changed.body)).toBe(200);
+                release.resolve();
+                const result = await pending;
+                expect(result.terminal?.type, JSON.stringify(result.terminal)).toBe("done");
+                const stored: Chat["message"] = (await readChat(chaId)).data.message;
+                expect(stored.find((m) => m.chatId === "A")?.data).toBe("hidden");
+                expect(stored.find((m) => m.chatId === "C")?.data).toBe("tail");
+                if (change === "delete target") expect(stored.some((m) => m.chatId === "B")).toBe(false);
+                else {
+                    expect(stored.find((m) => m.chatId === "inserted")?.data).toBe("inserted");
+                    expect(stored.find((m) => m.chatId === "B")?.data).toBe("edited INJECT");
+                }
+            } finally {
+                release.resolve();
+                await pending;
+            }
+        },
+    );
+
     it("sends only new history text to the regex worker on the second send", async () => {
         const previousMode = providerState.mode;
         providerState.mode = { chunks: ["First reply."], delayMs: 0 };

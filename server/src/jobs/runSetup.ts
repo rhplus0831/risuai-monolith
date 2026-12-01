@@ -30,6 +30,7 @@ import { applyTriggerChat, type OwnedGeneration } from "./chatResult.ts";
 import { GenerationRunnerError, markFailure, type RunningJob } from "./generationJobs.ts";
 import type { MessageGuard } from "./generationLock.ts";
 import {
+    cloneDetachedScope,
     flushChatMetadata,
     type JobScope,
     refreshCharacter,
@@ -276,6 +277,43 @@ export function moduleTriggers(scope: JobScope): triggerscript[] {
     );
 }
 
+/** An alternative can transform text and its own state, but cannot publish effects or ask the tab to act. */
+export function createDetachedRunSetup(
+    liveJob: RunningJob,
+    deps: GenerationRunnerDeps,
+    liveState: JobRunState,
+    baseline: JobScope,
+    ids: { runCharacterId: string; engineCharacterId: string },
+) {
+    const notices: Parameters<RunningJob["channel"]["notice"]>[0][] = [];
+    const refuseWrite = (): never => {
+        throw new Error("A detached evaluation cannot write resources");
+    };
+    const job: RunningJob = {
+        ...liveJob,
+        context: structuredClone(liveJob.context),
+        hooks: { ...structuredClone(liveJob.hooks), scripts: [] },
+        channel: {
+            notice: (notice) => {
+                notices.push(notice);
+            },
+            ask: async () => ({ outcome: "answered", value: null }),
+            callback: async () => ({ outcome: "refused", refusal: "unregistered" }),
+        },
+        write: refuseWrite,
+        emit: () => {},
+        emitRecords: () => [],
+        setPendingFlush: () => {},
+        setCallbackPreset: () => {},
+    };
+    const state = createJobRunState(job, liveState.budget);
+    // Computational budgets remain job-wide; caches, variables, effects and notices are private.
+    state.cbsUsage = liveState.cbsUsage;
+    const scope = cloneDetachedScope(baseline);
+    const setup = createRunSetup(job, deps, state, scope, ids);
+    return { job, state, setup };
+}
+
 /** Binds Lua, native triggers and commands to the job's chat. */
 export function createRunSetup(
     job: RunningJob,
@@ -288,6 +326,9 @@ export function createRunSetup(
 ): RunSetup {
     const { store, kinds } = deps;
     const { characterId, chatId } = job.context;
+    const flushMetadata = () => {
+        if (!scope.detached) flushChatMetadata(job);
+    };
     const bindings = createLuaBindings({
         job,
         scope,
@@ -338,7 +379,7 @@ export function createRunSetup(
                 },
                 { host: bindings.host, signal: state.runSignal, budget: state.budget },
             );
-            flushChatMetadata(job);
+            flushMetadata();
             check();
             if (result.aborted) {
                 throw services.latch(new LuaJobFatalError("request aborted"));
@@ -361,14 +402,14 @@ export function createRunSetup(
     };
 
     const storedCharacter = () => {
-        if (!options.frozen) {
+        if (!options.frozen && !scope.detached) {
             refreshCharacter(store, kinds, scope, characterId);
         }
         return scope.db.characters.find((entry) => entry?.chaId === characterId);
     };
 
     const runOnCopy: RunSetup["runOnCopy"] = async (char, mode, arg = {}, options = {}) => {
-        flushChatMetadata(job);
+        flushMetadata();
         services.fence(nativeCtx);
         if (!refreshChat(store, scope)) {
             return undefined;
@@ -398,12 +439,12 @@ export function createRunSetup(
         } finally {
             if (threw) {
                 try {
-                    flushChatMetadata(job);
+                    flushMetadata();
                 } catch {
                     // The flush has latched its failure; preserve the trigger's original error.
                 }
             } else {
-                flushChatMetadata(job);
+                flushMetadata();
             }
         }
         services.fence(nativeCtx);

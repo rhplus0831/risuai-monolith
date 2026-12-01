@@ -61,6 +61,28 @@ function holds(expected: number) {
 }
 
 describe("execution with hooks: checkpoints", () => {
+    it("checkpoints new summaries after a disabled boundary without overwriting its edited summary", async () => {
+        const chats = makeChats(14);
+        const edited = stored(["m0", "m1"], "Human-edited summary.");
+        const scenario = flatScenario("hidden-checkpoint-boundary", 220, {
+            chats: chats.filter((m) => m.memo !== "m1"),
+            room: {
+                message: messagesOf(chats).map((m) => ({ ...m, role: "user", disabled: m.chatId === "m1" })),
+                hypaV3Data: { summaries: [edited] },
+            },
+        });
+        const { host, prepared, plan } = await setUp(scenario);
+        expect(prepared.coverageAhead).toBe(false);
+        expect(prepared.startIdx).toBe(1);
+        expect(plan.windows[0].includedMemos).toEqual(["m2", "m3"]);
+        const { store, checkpoint } = fakeStore(prepared.snapshot);
+        const execution = await executeHypaV3Plan(host, prepared, plan, { checkpoint });
+        expect(execution.endReason).toBe("complete");
+        expect(store.commits).toBeGreaterThan(0);
+        expect(store.value!.summaries[0]).toEqual(edited);
+        expect(store.value!.summaries[1].chatMemos).toEqual(["m2", "m3"]);
+    });
+
     // Three stored summaries over m0..m5 (60 tokens of prefix), 220 incoming: 220 − 50 − 60 + 40 = 150,
     // so three windows (m6..m11) reach the 100 target.
     const withStored = (name: string, currentTokens = 220) =>

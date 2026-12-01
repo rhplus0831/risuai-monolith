@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Chat, character, groupChat, Message } from "../../../../shared/database.ts";
+import { eligibleHistory } from "../../../../shared/eligibleHistory.ts";
 import { replaceInlayTokens } from "../../../../shared/inlayTokens.ts";
 import { type HypaV3Budget, resolveHypaV3Budget, selectedHypaV3Preset } from "../../../../shared/hypaV3Presets.ts";
 import {
@@ -176,9 +177,9 @@ export interface HypaV3Prepared {
     /** The summarized-prefix cursor: the history index after the last summary's last message. */
     readonly startIdx: number;
     /**
-     * Whether there are summaries and the last one's last message is absent from the history in
-     * `chats`. Preparation with options then leaves `startIdx` at 0; no-option calls keep the
-     * legacy memo lookup, which can also match examples.
+     * Whether stored coverage extends beyond the supplied eligible history or has no resolvable boundary.
+     * Hidden source messages still have a boundary. Partial callers retain the legacy memo lookup,
+     * which can also match examples when preparation has no options.
      */
     readonly coverageAhead: boolean;
     /** How many of `data.summaries`, from the first, the prompt uses: all unless the preparation defers. */
@@ -480,7 +481,7 @@ export async function prepareHypaV3(
 
     // Clean orphaned summaries
     if (!settings.preserveOrphanedMemory && options?.cleanup !== false) {
-        cleanOrphanedSummary(chats, data);
+        cleanOrphanedSummary(room, chats, data);
     }
 
     // Determine starting index
@@ -488,6 +489,9 @@ export async function prepareHypaV3(
     let prefixTokens = 0;
     let coverageAhead = false;
     let lastChatIndex = -1;
+    const durablePositions = Array.isArray(room.message)
+        ? new Map(room.message.flatMap((message, index) => (message.chatId ? [[message.chatId, index] as const] : [])))
+        : undefined;
 
     if (data.summaries.length > 0) {
         const lastSummary = data.summaries.at(-1)!;
@@ -496,8 +500,26 @@ export async function prepareHypaV3(
             lastSummary.chatMemos.size > 0
                 ? chats.findIndex((chat) => isHistoryEntry(chat) && chat.memo === lastMemo)
                 : -1;
-        coverageAhead = lastHistoryIndex === -1;
-        lastChatIndex = options === undefined ? chats.findIndex((chat) => chat.memo === lastMemo) : lastHistoryIndex;
+        const durableEnd = storedCoverageEnd(chats, lastMemo, durablePositions);
+        if (durableEnd === undefined) {
+            coverageAhead = lastHistoryIndex === -1;
+        } else {
+            // A queued input may predate newer summaries. Hiding a boundary is valid, but an
+            // eligible covered source missing from that input still makes the writer stale.
+            const boundary = durablePositions!.get(lastMemo!)!;
+            const lastCovered = eligibleHistory(room.message).messages.findLast(
+                (message) => (durablePositions!.get(message.chatId ?? "") ?? Infinity) <= boundary,
+            );
+            coverageAhead =
+                !!lastCovered?.chatId &&
+                !chats.some((chat) => isHistoryEntry(chat) && chat.memo === lastCovered.chatId);
+        }
+        lastChatIndex =
+            durableEnd !== undefined && !coverageAhead
+                ? durableEnd - 1
+                : options === undefined
+                  ? chats.findIndex((chat) => chat.memo === lastMemo)
+                  : lastHistoryIndex;
 
         if (lastChatIndex !== -1 && !options?.deferStored) {
             startIdx = lastChatIndex + 1;
@@ -610,7 +632,7 @@ export async function prepareHypaV3(
     for (const chat of chats) {
         prefix.push(prefix.at(-1)! + (await tokenizer.tokenizeChat(chat)));
     }
-    const steps = deferredSteps(chats, data.summaries, settings, implementation);
+    const steps = deferredSteps(chats, data.summaries, settings, implementation, durablePositions);
     const at = (taken: number) => (taken > 0 ? steps[taken - 1] : { end: 0, summaries: 0, tokenOnly: false });
     const preparedTaking = (taken: number) =>
         preparedAt(
@@ -646,6 +668,22 @@ interface DeferredStep {
     readonly tokenOnly: boolean;
 }
 
+/** Inclusive stored coverage ends before the next eligible message in durable order. */
+function storedCoverageEnd(
+    chats: readonly OpenAIChat[],
+    memo: string | undefined,
+    durablePositions: ReadonlyMap<string, number> | undefined,
+): number | undefined {
+    // These describe prompt rows, not stored messages (including a serialized null greeting).
+    if (!memo || memo === "NewChat" || memo === "NewChatExample" || memo === "firstMessage") return undefined;
+    const boundary = durablePositions?.get(memo);
+    if (boundary === undefined) return undefined;
+    const next = chats.findIndex(
+        (chat) => isHistoryEntry(chat) && (durablePositions!.get(chat.memo ?? "") ?? -1) > boundary,
+    );
+    return next < 0 ? chats.length : next;
+}
+
 /**
  * The windows the stored summaries stand for, in order: each summary ends after its last message,
  * never before the previous window, and a summary whose messages are already behind the previous
@@ -659,6 +697,7 @@ function deferredSteps(
     summaries: readonly Summary[],
     settings: Readonly<HypaV3Settings>,
     implementation: HypaV3Implementation,
+    durablePositions?: ReadonlyMap<string, number>,
 ): DeferredStep[] {
     const indexOf = new Map<string | undefined, number>();
     for (const [index, chat] of chats.entries()) {
@@ -674,7 +713,8 @@ function deferredSteps(
             return at === undefined ? [] : [at];
         });
         const last = summary.chatMemos.size > 0 ? indexOf.get([...summary.chatMemos].at(-1)) : undefined;
-        const summaryEnd = Math.max(end, last === undefined ? end : last + 1);
+        const durableEnd = storedCoverageEnd(chats, [...summary.chatMemos].at(-1), durablePositions);
+        const summaryEnd = Math.max(end, durableEnd ?? (last === undefined ? end : last + 1));
         if (steps.length > 0 && summaryEnd <= end) {
             steps[steps.length - 1] = { end, summaries: index + 1, tokenOnly: false };
             continue;
@@ -2514,11 +2554,20 @@ function toSerializableHypaV3Data(data: HypaV3Data): SerializableHypaV3Data {
     };
 }
 
-function cleanOrphanedSummary(chats: OpenAIChat[], data: HypaV3Data): void {
-    // Collect all memos from current chats
-    const currentChatMemos = new Set(chats.map((chat) => chat.memo)) as Set<string>;
+function cleanOrphanedSummary(room: Chat, chats: OpenAIChat[], data: HypaV3Data): void {
+    // Omitted history is a legacy call, not evidence that every stored message was deleted.
+    const sources = Array.isArray(room.message)
+        ? room.message.map((message) => message.chatId)
+        : chats.map((chat) => chat.memo);
+    const currentChatMemos = new Set([
+        ...sources,
+        undefined,
+        "NewChat",
+        "NewChatExample",
+        "firstMessage",
+    ]) as Set<string>;
 
-    // Filter summaries - keep only those whose chatMemos are subset of current chat memos
+    // Eligibility can hide some or all sources without invalidating the aggregate memory.
     data.summaries = data.summaries.filter((summary) => {
         return isSubset(summary.chatMemos, currentChatMemos);
     });

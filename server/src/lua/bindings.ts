@@ -44,6 +44,7 @@ import {
 } from "../jobs/generationJobs.ts";
 import {
     chatMetadataFor,
+    detachedChatMetadataFor,
     flushChatMetadata,
     type JobScope,
     refreshCharacter,
@@ -389,7 +390,11 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
  */
 export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
     const { job, scope, store, kinds } = deps;
-    const metadata = deps.frozen ? null : chatMetadataFor(job, store, scope);
+    const metadata = deps.frozen
+        ? null
+        : scope.detached
+          ? detachedChatMetadataFor(scope)
+          : chatMetadataFor(job, store, scope);
     // Repeated preview activations see their own flags without consuming lore in the next send.
     const previewLoreVars = job.kind === "preview" || job.kind === "previewPrompt" ? new Map<string, string>() : null;
     const kindOf = (name: string): ResourceKind => {
@@ -459,12 +464,13 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         if (!deps.runCharacterId) {
             return undefined;
         }
-        if (!deps.frozen) {
+        if (!deps.frozen && !scope.detached) {
             refreshCharacter(store, kinds, scope, deps.runCharacterId);
         }
         return scope.db.characters.find((entry) => entry?.chaId === deps.runCharacterId);
     };
     const refreshCharacters = () => {
+        if (scope.detached) return;
         refreshCharacter(store, kinds, scope, deps.engineCharacterId);
         if (deps.runCharacterId && deps.runCharacterId !== deps.engineCharacterId) {
             refreshCharacter(store, kinds, scope, deps.runCharacterId);
@@ -729,6 +735,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         }
         return deps.tokens.count(text, tokenScope);
     };
+    // Lua meta.index and its chat accessors use source positions, including disabled messages.
     const messages = () => engineChat().message;
     // The message id is given under both `id` and `chatId`.
     const project = (message: Message | undefined) =>

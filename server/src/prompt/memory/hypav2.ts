@@ -143,7 +143,7 @@ function isOldHypaV2Data(obj: any): obj is OldHypaV2Data {
 }
 // Helper function end
 
-function convertOldToNewHypaV2Data(oldData: OldHypaV2Data, chats: OpenAIChat[]): HypaV2Data {
+function convertOldToNewHypaV2Data(oldData: OldHypaV2Data, chats: readonly Pick<OpenAIChat, "memo">[]): HypaV2Data {
     const oldMainChunks = oldData.mainChunks.slice().reverse(); // Inversed order, old mainchunk is done by unshift instead of push
     const oldChunks = oldData.chunks.slice();
     const newData: HypaV2Data = {
@@ -230,8 +230,16 @@ function convertOldToNewHypaV2Data(oldData: OldHypaV2Data, chats: OpenAIChat[]):
     return newData; // updated HypaV2Data
 }
 
-function cleanInvalidChunks(chats: OpenAIChat[], data: HypaV2Data): void {
-    const currentChatMemos = new Set(chats.map((chat) => chat.memo));
+function cleanInvalidChunks(chats: readonly Pick<OpenAIChat, "memo">[], data: HypaV2Data): void {
+    // Greeting and prompt markers are not stored message IDs.
+    const currentChatMemos = new Set([
+        ...chats.map((chat) => chat.memo),
+        undefined,
+        null,
+        "NewChat",
+        "NewChatExample",
+        "firstMessage",
+    ]);
 
     // mainChunks filtering
     data.mainChunks = data.mainChunks.filter((mainChunk) => {
@@ -280,7 +288,7 @@ function toHypaV2Data(data: SerializableHypaV2Data): HypaV2Data {
 
 /**
  * One HypaV2 step: reads `room.hypaV2Data` (the old shape converted), drops the main chunks whose
- * messages are no longer all in `chats`, summarizes from after the last main chunk while the count is
+ * source messages were deleted from `room.message`, summarizes from after the last main chunk while the count is
  * over the context, and returns the history after the summarized messages behind one `supaMemory`
  * card (`<Past Events Summary>` and `<Past Events Details>`), with the whole new value as `memory`.
  * The last four chats are never summarized and the last two always stay; an error result carries no
@@ -301,6 +309,18 @@ export async function hypaMemoryV2(
     memory?: SerializableHypaV2Data;
 }> {
     const db = host.db;
+    // Partial legacy callers have only prompt memos; a supplied durable list is authoritative.
+    const durableOrder = Array.isArray(room.message)
+        ? room.message.map((message) => ({ memo: message.chatId }))
+        : undefined;
+    const sourceOrder = durableOrder
+        ? [
+              ...chats.filter(
+                  (chat) => !chat.memo || ["NewChat", "NewChatExample", "firstMessage"].includes(chat.memo),
+              ),
+              ...durableOrder,
+          ]
+        : chats;
     let data: HypaV2Data = {
         lastMainChunkID: 0,
         chunks: [],
@@ -315,14 +335,14 @@ export async function hypaMemoryV2(
 
     if (room.hypaV2Data) {
         if (isOldHypaV2Data(room.hypaV2Data)) {
-            data = convertOldToNewHypaV2Data(room.hypaV2Data, chats);
+            data = convertOldToNewHypaV2Data(room.hypaV2Data, sourceOrder);
         } else {
             data = toHypaV2Data(room.hypaV2Data);
         }
     }
 
     // Clean invalid HypaV2 data
-    cleanInvalidChunks(chats, data);
+    cleanInvalidChunks(sourceOrder, data);
 
     let allocatedTokens = db.hypaAllocatedTokens;
     let chunkSize = db.hypaChunkSize;
@@ -337,13 +357,24 @@ export async function hypaMemoryV2(
     let idx = 0;
     if (data.mainChunks.length > 0) {
         const lastMainChunk = data.mainChunks[data.mainChunks.length - 1];
-        const lastChatMemo = lastMainChunk.lastChatMemo;
-        const lastChatIndex = chats.findIndex((chat) => chat.memo === lastChatMemo);
-        if (lastChatIndex !== -1) {
-            idx = lastChatIndex + 1;
-
+        const lastChatMemo = lastMainChunk.lastChatMemo ?? undefined;
+        const boundary =
+            lastChatMemo && !["NewChat", "NewChatExample", "firstMessage"].includes(lastChatMemo)
+                ? (durableOrder?.findIndex((chat) => chat.memo === lastChatMemo) ?? -1)
+                : -1;
+        if (boundary >= 0) {
+            const positions = new Map(
+                durableOrder!.flatMap((chat, index) => (chat.memo ? [[chat.memo, index] as const] : [])),
+            );
+            const next = chats.findIndex((chat) => (positions.get(chat.memo ?? "") ?? -1) > boundary);
+            idx = next === -1 ? chats.length : next;
+        } else {
+            // Synthetic memos still use their prompt position.
+            idx = chats.findIndex((chat) => chat.memo === lastChatMemo) + 1;
+        }
+        if (idx > 0) {
             // Subtract tokens of summarized chats
-            const summarizedChats = chats.slice(0, lastChatIndex + 1);
+            const summarizedChats = chats.slice(0, idx);
             for (const chat of summarizedChats) {
                 currentTokens -= await tokenizer.tokenizeChat(chat);
             }

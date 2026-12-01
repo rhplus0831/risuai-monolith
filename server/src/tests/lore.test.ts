@@ -492,6 +492,36 @@ describe("the scan depth", () => {
     const entries = [lore("old", "old", "o"), lore("new", "new", "n")];
     const messages = [user("old"), char("middle"), user("new")];
 
+    it("filters disabled messages before scan depth so the last eligible keyword still activates", async () => {
+        const result = await run(
+            [lore("match", "match", "Lore")],
+            [user("match"), char("other", { disabled: true })],
+            makeHost(),
+            { loreBookDepth: 1 },
+        );
+        expect(sources(result)).toEqual(["match"]);
+    });
+
+    it.each([
+        [user("match", { disabled: true }), char("other")],
+        [user("match"), char("cutoff", { disabled: "allBefore" }), user("other")],
+    ])("does not scan keywords in disabled history: %j", async (...history) => {
+        expect(sources(await run([lore("match", "match", "Lore")], history))).toEqual([]);
+    });
+
+    it("counts disabled history for periodic and minimum-message gates while scanning only eligible text", async () => {
+        const entries = [
+            lore("periodic", "match", "@@activate_only_every 3\nPeriodic"),
+            lore("minimum", "match", "@@activate_only_after 3\nMinimum"),
+        ];
+        // The greeting and both stored messages count, although only one message is scanned.
+        expect(sources(await run(entries, [user("match"), char("other", { disabled: true })]))).toEqual([
+            "minimum",
+            "periodic",
+        ]);
+        expect(sources(await run(entries, [user("match")]))).toEqual([]);
+    });
+
     it("scans the last loreBookDepth messages", async () => {
         expect(sources(await run(entries, messages, makeHost(), { loreBookDepth: 1 }))).toEqual(["new"]);
         expect(sources(await run(entries, messages, makeHost(), { loreBookDepth: 3 }))).toEqual(["new", "old"]);

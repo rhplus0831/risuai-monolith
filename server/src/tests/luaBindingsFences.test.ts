@@ -264,6 +264,33 @@ describe("Lua and command history during a reroll", () => {
         return JSON.parse(result.res as string);
     }
 
+    it("Lua edit metadata and chat accessors use source positions including disabled messages", async () => {
+        const h = history(false, [
+            { role: "user", chatId: "A", data: "hidden", disabled: true },
+            { role: "char", chatId: "B", data: "target" },
+        ]);
+        const result = await pool.runLua(
+            {
+                identity: h.ctx.identity,
+                mode: "editOutput",
+                data: "target",
+                meta: { index: 1 },
+                code: `listenEdit("editOutput", function(id, data, meta)
+                local target = getChat(id, meta.index)
+                setChat(id, meta.index, data .. " edited")
+                return tostring(meta.index) .. ":" .. tostring(getChatLength(id)) .. ":" .. getChatData(id, 0) .. ":" .. target.data
+            end)`,
+            },
+            { host: h.bindings.host },
+        );
+        expect(result.error).toBeUndefined();
+        expect(result.res).toBe("1:2:hidden:target");
+        expect(h.chat().message.map((m) => [m.chatId, m.data])).toEqual([
+            ["A", "hidden"],
+            ["B", "target edited"],
+        ]);
+    });
+
     async function command(h: ReturnType<typeof history>, line: string) {
         const run = createRunSetup(
             h.job,

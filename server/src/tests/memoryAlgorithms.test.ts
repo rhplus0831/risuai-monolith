@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Chat, Database } from "../../../shared/database.ts";
+import { eligibleHistory } from "../../../shared/eligibleHistory.ts";
 import { createHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import { chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
@@ -321,6 +322,125 @@ describe("the server ports against the browser fixture", () => {
 });
 
 describe("what the server adds to the algorithms", () => {
+    it("keeps edited HypaV2 wording across disable and re-enable, but removes truly deleted sources", async () => {
+        const mainChunk = { id: 1, text: "Human-edited memory.", chatMemos: ["A"], lastChatMemo: "A" };
+        const room = {
+            message: ["prior", "A", "B", "C"].map((chatId) => ({
+                role: "user" as const,
+                chatId,
+                data: chatId,
+                disabled: chatId === "A",
+            })),
+            hypaV2Data: { mainChunks: [mainChunk], chunks: [], lastMainChunkID: 1 },
+        } as unknown as Chat;
+        const scenario: Scenario = {
+            name: "edited-memory",
+            algorithm: "v2",
+            chats: [],
+            room: {},
+            char: { type: "character", name: "Mira" },
+            maxContextTokens: 2000,
+            settings: { maxResponse: 0, hypaAllocatedTokens: 20, hypaModel: "MiniLM" },
+        };
+        const world = createWorld(scenario);
+        const host = hostOf(scenario, world);
+        const run = () =>
+            hypaMemoryV2(
+                host,
+                eligibleHistory(room.message).messages.map((m) => ({
+                    role: "user",
+                    memo: m.chatId,
+                    content: m.data,
+                })),
+                1000,
+                2000,
+                room,
+                scenario.char as never,
+                { tokenizeChat: async () => 10 },
+            );
+        const disabled = await run();
+        expect(disabled.error).toBeUndefined();
+        expect(disabled.memory?.mainChunks).toEqual([mainChunk]);
+        expect(disabled.chats.map((m) => m.memo)).toEqual(["supaMemory", "B", "C"]);
+        expect(disabled.currentTokens).toBe(1000);
+        room.hypaV2Data = disabled.memory!;
+        room.message[1].disabled = false;
+        const enabled = await run();
+        expect(enabled.memory?.mainChunks).toEqual([mainChunk]);
+        expect(enabled.chats.map((m) => m.memo)).toEqual(["supaMemory", "B", "C"]);
+        expect(enabled.currentTokens).toBe(990);
+        room.hypaV2Data = enabled.memory!;
+        room.message.splice(1, 1);
+        const deleted = await run();
+        expect(deleted.error).toBeUndefined();
+        expect(deleted.memory?.mainChunks).toEqual([]);
+        expect(deleted.chats.map((m) => m.memo)).toEqual(["supaMemory", "prior", "B", "C"]);
+        expect(world.log.requests).toEqual([]);
+    });
+
+    describe.each([false, true])("saved cursor with asHyper=%s", (asHyper) => {
+        async function resume(exhausted: boolean) {
+            const summary = "Human-edited memory.";
+            const memory = asHyper
+                ? `hypa:\n${JSON.stringify([{ id: "B", supa: summary, hypa: [] }])}`
+                : `B\n${summary}`;
+            const room = {
+                supaMemoryData: memory,
+                message: (exhausted ? ["A", "B"] : ["A", "B", "C"]).map((chatId) => ({
+                    chatId,
+                    data: chatId,
+                    role: "user" as const,
+                    disabled: chatId === "B",
+                })),
+            } as Chat;
+            const scenario: Scenario = {
+                name: "disabled-cursor",
+                algorithm: asHyper ? "hyper" : "supa",
+                chats: [],
+                room: {},
+                char: { type: "character", name: "Mira" },
+                maxContextTokens: 100,
+            };
+            const world = createWorld(scenario);
+            const result = await supaMemory(
+                { ...hostOf(scenario, world), tokenize: async () => 5 },
+                eligibleHistory(room.message).messages.map((m) => ({ role: "user", memo: m.chatId, content: m.data })),
+                exhausted ? 200 : 120,
+                100,
+                room,
+                scenario.char as never,
+                { tokenizeChat: async () => 40 },
+                { asHyper },
+            );
+            expect(result.error).toBeUndefined();
+            expect(result.cursorMissing).toBeUndefined();
+            expect(room.supaMemoryData).toBe(memory);
+            expect(result.chats[0]).toEqual({
+                role: "system",
+                memo: "supaMemory",
+                content: exhausted ? summary : `${summary}\n\n`,
+            });
+            expect(world.log.requests).toEqual([]);
+            return { result, memory };
+        }
+
+        it("subtracts eligible history before a disabled cursor and resumes at its first eligible successor", async () => {
+            const { result } = await resume(false);
+            expect(result.currentTokens).toBe(asHyper ? 90 : 95);
+            expect(result.chats.slice(1)).toEqual([{ role: "user", memo: "C", content: "C" }]);
+            // Resumption already fits, so the algorithm leaves the saved memory untouched.
+            expect(result.memory).toBeUndefined();
+        });
+
+        it("keeps an exhausted disabled cursor and summary without consuming more source messages even over budget", async () => {
+            const { result, memory } = await resume(true);
+            expect(result.currentTokens).toBe(asHyper ? 170 : 175);
+            expect(result.chats).toHaveLength(1);
+            expect(result.lastId).toBe("B");
+            expect(result.memory).toBe(memory);
+        });
+    });
+
     describe("HypaV2 summarization retries", () => {
         const coldOverflow = scenarios.find(({ name }) => name === "v2-cold-overflow")!;
         const blank = " \n\t ";

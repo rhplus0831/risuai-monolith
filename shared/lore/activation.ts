@@ -1,5 +1,6 @@
 import { CCardLib } from "@risuai/ccardlib";
 import type { Chat, Message, character, groupChat, loreBook } from "../database.ts";
+import { eligibleHistory } from "../eligibleHistory.ts";
 import type { DeepReadonly } from "../readonly.ts";
 import { mergeOwnerLore, offOverrideIds } from "./overrides.ts";
 
@@ -340,6 +341,7 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
     const moduleLorebook = input.moduleLorebooks;
     const fullLore = host.clone([...characterLore, ...chatLore, ...moduleLorebook]) as loreBook[];
     const currentChat = lorechat.message;
+    const scanMessages = eligibleHistory(currentChat).messages;
     const loreDepth = char.loreSettings?.scanDepth ?? input.loreBookDepth;
     const loreToken = char.loreSettings?.tokenBudget ?? input.loreBookToken;
     const fullWordMatchingSetting = char.loreSettings?.fullWordMatching ?? false;
@@ -660,7 +662,7 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
 
                 for (const query of searchQueries) {
                     const searched = searchMatch(
-                        currentChat,
+                        scanMessages,
                         {
                             keys: query.keys,
                             searchDepth: scanDepth,

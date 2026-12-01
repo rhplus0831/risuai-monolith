@@ -1011,8 +1011,8 @@ describe("persisted reply candidates", () => {
         write(store, [select("text", revision + 1)]);
         expect(row(store).scriptstateCheckpoint).toEqual({ before });
         expect(row(store).data).toBe("Text only");
-        for (const field of ["generationInfo", "promptInfo", "translation"] as const)
-            expect(row(store)[field]).toBeUndefined();
+        expect(row(store).translation).toEqual(translation("old text", "stale"));
+        for (const field of ["generationInfo", "promptInfo"] as const) expect(row(store)[field]).toBeUndefined();
         expect(chat(store, "k")!.data.scriptstate).toEqual({ $x: "1", $foreign: "9", $added: "1" });
         write(store, [select("second", revision + 2)]);
         expect(row(store)).toMatchObject({

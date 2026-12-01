@@ -1,5 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import type { Chat } from "../../../shared/database.ts";
+import { eligibleHistory } from "../../../shared/eligibleHistory.ts";
 import type { MemoryTokenizer } from "../prompt/memory/host.ts";
 import {
     executeHypaV3Plan,
@@ -20,6 +22,10 @@ import {
 } from "./fixtures/memory/scenarios.ts";
 import {
     EXPERIMENTAL_PRESET,
+    HOOKED_PRESET,
+    flatScenario,
+    setUp,
+    stored,
     fixture,
     hostOf,
     registerHypaV3ConsoleHooks,
@@ -154,6 +160,79 @@ describe("the parts over the fixture scenarios", () => {
 });
 
 describe("beyond the fixture", () => {
+    it.each([
+        { mode: "standard", experimental: false, preview: false, disabled: true as const },
+        { mode: "experimental", experimental: true, preview: false, disabled: true as const },
+        { mode: "deferred preview", experimental: false, preview: true, disabled: true as const },
+        { mode: "deferred preview with a cutoff", experimental: false, preview: true, disabled: "allBefore" as const },
+    ])(
+        "$mode retains edited summaries across hidden sources and re-enabling without false coverageAhead",
+        async ({ experimental, preview, disabled }) => {
+            const summary = stored(["A"], "Human-edited summary.");
+            const room: Pick<Chat, "message" | "hypaV3Data"> = {
+                message: ["prior", "A", "B", "C"].map((chatId) => ({
+                    role: "user",
+                    chatId,
+                    data: chatId,
+                    disabled: chatId === "A" ? disabled : false,
+                })),
+                hypaV3Data: { summaries: [summary] },
+            };
+            const run = async (boundary: number) => {
+                const s = flatScenario("edited-summary", 100, {
+                    maxContextTokens: 1000,
+                    preset: { ...HOOKED_PRESET, ...(experimental ? EXPERIMENTAL_PRESET : {}) },
+                    room,
+                    chats: eligibleHistory(room.message).messages.map((m) => ({
+                        role: "user",
+                        memo: m.chatId,
+                        content: m.data,
+                    })),
+                });
+                const { host, prepared, plan, world } = await setUp(s, {
+                    prepare: preview ? { deferStored: true, responseCorrection: false } : undefined,
+                });
+                expect(prepared.coverageAhead).toBe(false);
+                expect(preview ? prepared.coverage?.startIdx : prepared.startIdx).toBe(boundary);
+                expect(plan.windows).toEqual([]);
+                const execution = await executeHypaV3Plan(host, prepared, plan);
+                const result = await selectHypaV3(host, prepared, execution);
+                expect(result.error).toBeUndefined();
+                expect(result.memory?.summaries).toEqual([summary]);
+                expect(result.chats.slice(1).map((m) => m.memo)).toEqual(
+                    preview ? s.chats.map((m) => m.memo) : ["B", "C"],
+                );
+                expect(world.log.requests).toEqual([]);
+                room.hypaV3Data = result.memory!;
+            };
+            await run(disabled === "allBefore" ? 0 : 1);
+            room.message[1].disabled = false;
+            await run(2);
+        },
+    );
+
+    it.each([
+        { policy: "default cleanup", keep: false },
+        { policy: "cleanup disabled", keep: true, prepare: { cleanup: false } },
+        { policy: "preserve orphaned memory", keep: true, preserve: true },
+    ])("$policy distinguishes a deleted summary source from a disabled one", async ({ keep, prepare, preserve }) => {
+        const summary = stored(["A"], "Human-edited summary.");
+        const scenario = flatScenario("deleted-source", 100, {
+            maxContextTokens: 1000,
+            preset: { ...HOOKED_PRESET, preserveOrphanedMemory: preserve ?? false },
+            // A is truly absent from durable history, even if a stale caller still supplies its prompt row.
+            room: { message: [{ chatId: "B", role: "user", data: "B" }], hypaV3Data: { summaries: [summary] } },
+            chats: [
+                { role: "user", memo: "A", content: "A" },
+                { role: "user", memo: "B", content: "B" },
+            ],
+        });
+        const { host, prepared, plan } = await setUp(scenario, { prepare });
+        const result = await selectHypaV3(host, prepared, await executeHypaV3Plan(host, prepared, plan));
+        expect(result.error).toBeUndefined();
+        expect(result.memory?.summaries).toEqual(keep ? [summary] : []);
+    });
+
     // Ten messages, three per summary, a four-message tail: after two windows the tail is left and the
     // prompt is still over the context, so the plan ends with the "cannot summarize further" error.
     const exhaustion: Scenario = {

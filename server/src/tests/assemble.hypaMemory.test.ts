@@ -33,6 +33,64 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
+it.each([
+    {
+        hidden: "disabled message",
+        messages: [
+            { chatId: "A", data: "hidden", disabled: true as const },
+            { chatId: "B", data: "raw" },
+        ],
+        index: 1,
+        id: "B",
+    },
+    {
+        hidden: "allBefore prefix",
+        messages: [
+            { chatId: "A", data: "hidden" },
+            { chatId: "B", data: "cutoff", disabled: "allBefore" as const },
+            { chatId: "C", data: "raw" },
+        ],
+        index: 2,
+        id: "C",
+    },
+])("passes the source index and stable script target past a $hidden", async ({ messages, index, id }) => {
+    const { host, run, chat } = contextAssembly({ greeting: "", messages });
+    const process = vi.spyOn(host.scripts, "process");
+    await run();
+    const calls = process.mock.calls.filter(([, text]) => text === "raw");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].slice(2)).toEqual(["editprocess", index, { chatRole: "user" }, { messageId: id }]);
+    expect(chat.message.map((m) => m.data)).toEqual(messages.map((m) => m.data));
+});
+
+it("keeps edited memory in select-only previews when its sources are behind a cutoff", async () => {
+    const { host, run, chat } = contextAssembly({
+        hypaV3: true,
+        memoryJob: selectOnlyJob,
+        storeMemory: true,
+        greeting: "",
+        messages: [
+            { chatId: "A", data: "hidden" },
+            { chatId: "B", data: "cutoff", disabled: "allBefore" },
+            { chatId: "C", data: "eligible" },
+        ],
+    });
+    const summary = { text: "Human-edited summary.", chatMemos: ["A"], isImportant: false };
+    chat.hypaV3Data = { summaries: [summary] };
+    const prepare = vi.spyOn(hypaV3, "prepareHypaV3");
+    await run();
+    const outcomes = await Promise.all(prepare.mock.results.map((r) => r.value));
+    expect(outcomes.length).toBeGreaterThan(0);
+    for (const outcome of outcomes) {
+        expect(outcome.ok).toBe(true);
+        if (!outcome.ok) throw new Error(outcome.result.error);
+        expect(outcome.prepared.coverageAhead).toBe(false);
+        expect(outcome.prepared.data.summaries[0].text).toBe(summary.text);
+    }
+    expect(chat.hypaV3Data.summaries[0].text).toBe(summary.text);
+    expect(host.chat().message).toHaveLength(3);
+});
+
 describe("the context report", () => {
     const EMPTY_SUMMARY_CARD = "<Past Events Summary>\n\n</Past Events Summary>"; // 45 characters
 
