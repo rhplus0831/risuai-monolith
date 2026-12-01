@@ -731,6 +731,24 @@ describe("the caps", () => {
         expect(warn).not.toHaveBeenCalled();
     });
 
+    it("evicts the oldest pending row immediately when a newer request finishes over the byte cap", () => {
+        const oldest = row("oldest");
+        const newer = row("newer");
+        const initialBytes = beginBytes(oldest) + beginBytes(newer);
+        const error = "request failed";
+        const store = open({ maxBytes: initialBytes + utf8(error) - 1, now: () => 100 });
+        store.begin(oldest);
+        store.begin(newer);
+        expect(store.list({ status: "pending" }).items.map((item) => item.id)).toEqual([newer.id, oldest.id]);
+        expect(store.stats()).toEqual({ rows: 2, bytes: initialBytes });
+
+        store.finish(newer.id, { status: "error", error });
+
+        expect(store.get(oldest.id)).toBeNull();
+        expect(store.get(newer.id)).toMatchObject({ status: "error", error });
+        expect(store.stats()).toEqual({ rows: 1, bytes: beginBytes(newer) + utf8(error) });
+    });
+
     it("reads the limit at every write, prunes explicitly, and does not prune at open", () => {
         const file = tempFile();
         let limit = 20;

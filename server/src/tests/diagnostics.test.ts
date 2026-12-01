@@ -484,6 +484,29 @@ describe("restoring at creation", () => {
         );
     });
 
+    it("restores failures from an older day after the newest day fills the event ring", () => {
+        const dir = tempDir();
+        const events = path.join(dir, "events");
+        mkdirSync(events);
+        const newer = DAY_ONE + DAY_MS;
+        const ordinary = Array.from({ length: 300 }, (_, durationMs) => ({ ...HTTP_LINE, at: newer, durationMs }));
+        const failures = Array.from({ length: 20 }, (_, durationMs) => ({ ...failure(), at: DAY_ONE, durationMs }));
+        for (const [at, entries] of [
+            [DAY_ONE, failures],
+            [newer, ordinary],
+        ] as const) {
+            writeFileSync(
+                path.join(events, dayFile(at)),
+                entries.map((event) => JSON.stringify(event) + "\n").join(""),
+            );
+        }
+
+        clock = newer;
+        const journal = reopen(dir);
+        expect(journal.recent()).toEqual(ordinary);
+        expect(journal.state().recentJobFailures).toEqual(failures);
+    });
+
     it("reads at most `restoreBytes` from the ends of the newest files, passing over a line that start cuts, a malformed or refused line, and a symlinked day file", () => {
         const root = tempDir();
         const dir = path.join(root, "diag");

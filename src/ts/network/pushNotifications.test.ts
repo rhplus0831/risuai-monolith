@@ -422,6 +422,21 @@ describe("registration refresh", () => {
         expect(calls("PUT")).toHaveLength(3);
     });
 
+    it("refreshes a matching registration stamp dated ahead of the browser clock at boot", async () => {
+        FakeNotification.permission = "granted";
+        const endpoint = "https://fcm.googleapis.com/fcm/send/clock";
+        current = fakeSubscription(endpoint, KEY_BYTES);
+        const identity = { endpoint, p256dh: "p", auth: "a", serverKey: KEY };
+        localStorage.setItem(REGISTERED, JSON.stringify({ ...identity, at: START + 1 }));
+
+        await boot();
+
+        expect(calls("PUT")).toEqual([
+            { method: "PUT", path: "/api/push/subscription", body: { subscription: current.toJSON() } },
+        ]);
+        expect(JSON.parse(localStorage.getItem(REGISTERED)!)).toEqual({ ...identity, at: START });
+    });
+
     it("registers changed endpoints, subscription keys, and server keys despite a fresh stamp", async () => {
         FakeNotification.permission = "granted";
         let module = await boot();

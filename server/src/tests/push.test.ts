@@ -1,6 +1,6 @@
 // @vitest-environment node
-import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createECDH, randomBytes } from "node:crypto";
+import * as fsSync from "node:fs";
 import promises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -22,6 +22,8 @@ import type { DurableFs } from "../data/durableWrite.ts";
 import { createPushService, MAX_PUSH_SUBSCRIPTIONS, type PushTransport } from "../push/pushService.ts";
 import { createSigner, createTestServer, json } from "./testSupport.ts";
 
+vi.mock("node:fs", async (importOriginal) => ({ ...(await importOriginal<typeof import("node:fs")>()) }));
+
 // The push service (`server/src/push/pushService.ts`) over a temporary `save/` with an injected
 // transport, and its routes (`server/src/routes/push.ts`) on the real app. The VAPID pair (generated
 // once into `save/server/web_push_vapid.json`, mode 0600, kept across restarts; the environment
@@ -40,6 +42,7 @@ import { createSigner, createTestServer, json } from "./testSupport.ts";
 // implementation does not meet yet: they turn green once fixed.
 
 const ALLOWED = "https://fcm.googleapis.com/fcm/send/";
+const { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } = fsSync;
 let counter = 0;
 
 /** A browser's `PushSubscription.toJSON()`: a fresh P-256 point and a 16-byte secret. */
@@ -49,6 +52,23 @@ function subscription(endpoint = `${ALLOWED}sub-${++counter}`, extra: Record<str
         expirationTime: null,
         keys: { p256dh: webPush.generateVAPIDKeys().publicKey, auth: randomBytes(16).toString("base64url") },
         ...extra,
+    };
+}
+
+const privateKey = Buffer.alloc(32, 1);
+const ecdh = createECDH("prime256v1");
+ecdh.setPrivateKey(privateKey);
+const publicKey = ecdh.getPublicKey("base64url");
+const vapidEnv = {
+    RISU_WEB_PUSH_VAPID_PUBLIC_KEY: publicKey,
+    RISU_WEB_PUSH_VAPID_PRIVATE_KEY: privateKey.toString("base64url"),
+};
+
+function fixedSubscription(name: string, authByte = 1) {
+    return {
+        endpoint: `${ALLOWED}${name}`,
+        expirationTime: null,
+        keys: { p256dh: publicKey, auth: Buffer.alloc(16, authByte).toString("base64url") },
     };
 }
 
@@ -308,6 +328,33 @@ describe("the subscriptions", () => {
         }
     });
 
+    it("refreshes an identical registration when the clock moves backward", async () => {
+        const save = savePath();
+        const file = serverFile(save, "push_subscriptions.json");
+        const { fs, rename } = countedFs();
+        let now = 1_900_000_000_000;
+        const push = createPushService({
+            savePath: save,
+            env: vapidEnv,
+            fs,
+            transport: fakeTransport().transport,
+            now: () => now,
+        });
+        const sub = fixedSubscription("clock");
+        try {
+            expect(await push.register(sub)).toBe("ok");
+            expect(readJson(file).subscriptions[0].updatedAt).toBe(now);
+            rename.mockClear();
+
+            now--;
+            expect(await push.register(sub)).toBe("ok");
+            expect(readJson(file).subscriptions).toEqual([{ ...sub, failureCount: 0, updatedAt: now }]);
+            expect(rename).toHaveBeenCalledOnce();
+        } finally {
+            push.close();
+        }
+    });
+
     it("stores a recent identical subscription again after delivery removal or DELETE", async () => {
         const save = savePath();
         let now = 1_900_000_000_000;
@@ -369,6 +416,50 @@ describe("the subscriptions", () => {
         try {
             expect(await push.remove(sub.endpoint)).toBe(true);
             expect(readJson(file).subscriptions).toEqual([]);
+            expect(rename).toHaveBeenCalledOnce();
+        } finally {
+            push.close();
+        }
+    });
+
+    it("rewrites the original subscription after a changed registration lands but its directory flush fails", async () => {
+        const save = savePath();
+        const file = serverFile(save, "push_subscriptions.json");
+        const { fs, rename } = countedFs();
+        let failFlush = false;
+        let now = 1_900_000_000_000;
+        const push = createPushService({
+            savePath: save,
+            env: vapidEnv,
+            transport: fakeTransport().transport,
+            now: () => now,
+            fs: {
+                ...fs,
+                async open(file, flags, mode) {
+                    const handle = await promises.open(file, flags, mode);
+                    if (flags === "r" && failFlush) {
+                        handle.sync = async () => {
+                            throw Object.assign(new Error("directory flush failed"), { code: "EIO" });
+                        };
+                    }
+                    return handle;
+                },
+            },
+        });
+        const original = fixedSubscription("retry");
+        const changed = { ...original, expirationTime: now + 60_000 };
+        try {
+            expect(await push.register(original)).toBe("ok");
+            now++;
+            failFlush = true;
+            expect(await push.register(changed)).toBe("unsaved");
+            expect(readJson(file).subscriptions).toEqual([{ ...changed, failureCount: 0, updatedAt: now }]);
+
+            now++;
+            failFlush = false;
+            rename.mockClear();
+            expect(await push.register(original)).toBe("ok");
+            expect(readJson(file).subscriptions).toEqual([{ ...original, failureCount: 0, updatedAt: now }]);
             expect(rename).toHaveBeenCalledOnce();
         } finally {
             push.close();
@@ -794,6 +885,34 @@ describe("the subscriptions", () => {
         );
     });
 
+    it("refuses to start a write when an existing subscriptions file cannot be read", async () => {
+        const save = savePath();
+        const file = serverFile(save, "push_subscriptions.json");
+        const now = () => 1_900_000_000_000;
+        const options = { savePath: save, env: vapidEnv, transport: fakeTransport().transport, now };
+        const initial = createPushService(options);
+        try {
+            expect(await initial.register(fixedSubscription("stored"))).toBe("ok");
+        } finally {
+            initial.close();
+        }
+        const original = readFileSync(file);
+        const open = vi.fn(promises.open);
+        const push = createPushService({ ...options, fs: { ...promises, open } });
+        const read = vi.spyOn(fsSync, "readFileSync").mockImplementationOnce(() => {
+            throw Object.assign(new Error("subscriptions read failed"), { code: "EIO" });
+        });
+        try {
+            expect.soft(await push.register(fixedSubscription("incoming"))).toBe("unsaved");
+            expect(read).toHaveBeenCalledWith(file, "utf-8");
+            expect.soft(open).not.toHaveBeenCalled();
+            expect(readFileSync(file)).toEqual(original);
+        } finally {
+            read.mockRestore();
+            push.close();
+        }
+    });
+
     it("a file that becomes readable after startup gets deliveries without a registration", async () => {
         const save = savePath();
         const file = serverFile(save, "push_subscriptions.json");
@@ -961,6 +1080,40 @@ describe("delivery", () => {
         expect(readJson(serverFile(save, "push_subscriptions.json")).subscriptions).toEqual([
             expect.objectContaining({ endpoint: sub.endpoint, keys: renewed.keys, failureCount: 0 }),
         ]);
+    });
+
+    it("keeps a subscription renewed with only a new auth key when the old send returns 410", async () => {
+        const started = deferred();
+        const release = deferred();
+        const transport: PushTransport = {
+            sendNotification: vi.fn(async () => {
+                started.resolve();
+                await release.promise;
+                throw httpError(410);
+            }),
+        };
+        const save = savePath();
+        const file = serverFile(save, "push_subscriptions.json");
+        let now = 1_900_000_000_000;
+        const push = createPushService({ savePath: save, env: vapidEnv, transport, now: () => now });
+        const original = fixedSubscription("renewed");
+        const renewed = fixedSubscription("renewed", 2);
+        try {
+            expect(await push.register(original)).toBe("ok");
+            const sending = push.send(NOTIFICATION);
+            try {
+                await started.promise;
+                now++;
+                expect(await push.register(renewed)).toBe("ok");
+            } finally {
+                release.resolve();
+                await sending;
+            }
+            await push.drain();
+            expect(readJson(file).subscriptions).toEqual([{ ...renewed, failureCount: 0, updatedAt: now }]);
+        } finally {
+            push.close();
+        }
     });
 
     it("delivers completions one at a time in order, drops those past the queue, never rejects, and stops after close", async () => {

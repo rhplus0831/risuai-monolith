@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import promises from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { Hono } from "hono";
 import { createAuthStore } from "../routes/auth.ts";
 import type { AppEnv } from "../types.ts";
@@ -35,7 +36,7 @@ import { createRequestShares, SHARE_FORMAT } from "../diagnostics/share.ts";
 import { REDACTED } from "../llm/redact.ts";
 import { loadStoredSecrets } from "../llm/settings.ts";
 import { registerRequestHistoryRoutes, SHARE_BODY_BYTES } from "../routes/requestHistory.ts";
-import { createResourceTestClient, waitFor } from "./testSupport.ts";
+import { createResourceTestClient, json, waitFor } from "./testSupport.ts";
 
 // A job's requests shared to the diagnostics folder's `shared/`
 // (`server/src/diagnostics/share.ts`), the journal's `shared/` operations and `eventsFor`
@@ -105,8 +106,9 @@ function open(
     } = {},
 ) {
     const root = tempDir();
+    const historyFile = path.join(root, "history.sqlite");
     const history = createRequestHistory({
-        file: path.join(root, "history.sqlite"),
+        file: historyFile,
         now: () => clock,
         limit: options.limit ?? (() => 1000),
     });
@@ -135,12 +137,27 @@ function open(
         dir,
         shared: path.join(dir, "shared"),
         events: path.join(dir, "events"),
+        historyFile,
         history,
         journal,
         shares,
         /** The `state.json` publications a share or withdrawal queued have ended. */
         published: () => writer.settled("diagnostics:state"),
     };
+}
+
+function shareApp({ root, history, shares }: ReturnType<typeof open>) {
+    const app = new Hono<AppEnv>();
+    registerRequestHistoryRoutes(app, {
+        history,
+        shares,
+        auth: createAuthStore(path.join(root, "save"), { bypass: true }),
+        limiter: async (_c, next) => {
+            await next();
+        },
+        shuttingDown: () => false,
+    });
+    return app;
 }
 
 function row(id: string, overrides: Partial<RequestHistoryBegin> = {}): RequestHistoryBegin {
@@ -251,6 +268,33 @@ describe("loadStoredSecrets", () => {
 });
 
 describe("the share module: the copy", () => {
+    it("masks a stored credential in the profile name of a content-off request", () => {
+        const { history, shares, shared } = open({ secrets: () => [SECRET] });
+        const id = REQ(1);
+        const profileName = `Main ${SECRET}`;
+        history.begin(row(id, { content: false, profileName }));
+        expect(history.get(id)?.profileName).toBe(profileName);
+
+        expect(shares.share({ jobId: JOB }).ok).toBe(true);
+        expect(readShare(shared, shareFiles(shared)![0]).requests).toMatchObject([
+            { id, content: false, profileName: `Main ${REDACTED}` },
+        ]);
+    });
+
+    it("masks a stored credential in both copies of a job failure's provider code", async () => {
+        const { history, journal, shares, shared } = open({ secrets: () => [SECRET] });
+        history.begin(row(REQ(1)));
+        journal.record({ kind: "job", phase: "error", jobId: JOB, reason: "failed", providerCode: SECRET });
+        await journal.settled();
+
+        expect(shares.share({ jobId: JOB }).ok).toBe(true);
+        const copy = readShare(shared, shareFiles(shared)![0]);
+        expect(copy).toMatchObject({
+            events: [{ kind: "job", phase: "error", providerCode: REDACTED }],
+            failure: { providerCode: REDACTED },
+        });
+    });
+
     it("keeps interception counts in each shared request summary, including with content capture off", () => {
         const { shared, history, shares } = open();
         for (const [id, content, interceptions] of [
@@ -967,6 +1011,56 @@ describe("the routes", () => {
         return { res, body: (await res.json()) as { items?: unknown[]; error?: string } };
     };
 
+    it("refuses a job one byte over the 32 MiB share cap without copying or marking requests", async () => {
+        const store = open();
+        const { history, historyFile, shared } = store;
+        const first = REQ(1);
+        const second = REQ(2);
+        history.begin(row(first));
+        history.begin(row(second));
+        expect(history.setShared([first], NOON - 1)).toBe(1);
+        const bytes = 32 * 1024 * 1024 + 1;
+        const db = new DatabaseSync(historyFile);
+        try {
+            db.prepare("UPDATE requests SET bytes = ? WHERE id = ?").run(bytes - history.get(first)!.bytes, second);
+        } finally {
+            db.close();
+        }
+        expect(history.get(first)!.bytes + history.get(second)!.bytes).toBe(bytes);
+
+        const app = shareApp(store);
+        const response = await app.request(REQUEST_HISTORY_SHARE_PATH, {
+            ...json({ jobId: JOB, shared: true }),
+            method: "PUT",
+        });
+        expect(response.status).toBe(413);
+        expect(shareFiles(shared)).toBeNull();
+        expect([history.get(first)?.sharedAt, history.get(second)?.sharedAt]).toEqual([NOON - 1, null]);
+    });
+
+    it("rejects a request UUID with a suffix and leaves its file outside bulk withdrawal", async () => {
+        const store = open();
+        const { history, shared, shares } = store;
+        const validId = REQ(1);
+        const suffixedId = `${REQ(2)}-fixture`;
+        history.begin(row(validId, { jobId: null }));
+        expect(shares.share({ requestId: validId }).ok).toBe(true);
+        const otherFile = `${stamp(NOON)}-request-${suffixedId}.json`;
+        writeFileSync(path.join(shared, otherFile), "{}\n");
+
+        const app = shareApp(store);
+        const response = await app.request(REQUEST_HISTORY_SHARE_PATH, {
+            ...json({ requestId: suffixedId, shared: true }),
+            method: "PUT",
+        });
+        const listed = await app.request(REQUEST_HISTORY_SHARES_PATH);
+        const deleted = await app.request(REQUEST_HISTORY_PATH, { method: "DELETE" });
+        expect.soft(response.status).toBe(400);
+        expect.soft(await listed.json()).toEqual({ items: [{ jobId: null, requestId: validId, sharedAt: NOON }] });
+        expect(deleted.status).toBe(204);
+        expect(shareFiles(shared)).toEqual([otherFile]);
+    });
+
     it("shares a job and withdraws it over the routes (`no-store`), lists the folder's shares (also after the rows are pruned), and marks the listed rows", async () => {
         const s = await server();
         seed(s.context.requestHistory);
@@ -1276,16 +1370,7 @@ describe("sharing queued events", () => {
                 await entered.promise;
                 s.journal.record(done);
                 if (drop) s.journal.record(failed);
-                const app = new Hono<AppEnv>();
-                registerRequestHistoryRoutes(app, {
-                    history: s.history,
-                    shares: s.shares,
-                    auth: createAuthStore(path.join(s.root, "save"), { bypass: true }),
-                    limiter: async (_c, next) => {
-                        await next();
-                    },
-                    shuttingDown: () => false,
-                });
+                const app = shareApp(s);
                 let answered = false;
                 const sharing = Promise.resolve(
                     app.request(REQUEST_HISTORY_SHARE_PATH, {
