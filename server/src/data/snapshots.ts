@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { BackupSnapshotInfo } from "../../../shared/resources.ts";
-import { mkdirDurableSync, syncDir, syncFile, writeFileDurable } from "./durableWrite.ts";
+import { mkdirDurableSync, syncDir, syncDirSync, syncFile, writeFileDurable } from "./durableWrite.ts";
 import { ensureFreeSpace, InsufficientStorageError, liveDatabaseBytes, type DiskStatfs } from "../http/diskSpace.ts";
 import { ResourceValidationError, type ResourceStore } from "./resourceStore.ts";
 
@@ -12,6 +12,7 @@ const DEFAULT_KEEP = 20;
 const MAX_PINNED_SNAPSHOTS = 20;
 export const MAX_SNAPSHOT_LABEL_LENGTH = 200;
 const snapshotNameRegex = /^resources-(\d{8}T\d{9}Z)-[0-9a-f]{8}\.sqlite$/;
+const snapshotTempRegex = /^\.resources-\d{8}T\d{9}Z-[0-9a-f]{8}\.sqlite\.tmp$/;
 type SnapshotMetadata = { pinned: boolean; label: string | null };
 
 export class SnapshotConflictError extends Error {
@@ -115,8 +116,9 @@ function parseStamp(value: string): string {
  * imports. A snapshot is written to a hidden temporary name, flushed, renamed into place, and its
  * directory synced; retention keeps the newest `keep` unpinned files plus every pinned file and
  * restore-retained id. Pins (at most 20) and labels live in durable pins.json, outside restores;
- * unreadable metadata refuses startup. Listing prunes missing entries in memory; the next metadata
- * write persists that pruning. Metadata changes and deletions share the lock, and removal listeners
+ * unreadable metadata refuses startup. Startup removes abandoned snapshot temporary files after
+ * reading metadata. Listing prunes missing entries in memory, and the next metadata write persists
+ * that pruning. Metadata changes and deletions share the lock, and removal listeners
  * run synchronously after unlink. stageCopy links a snapshot for work outside the lock.
  * After the maintenance listeners finish, the gate closes while admitted storage writes drain and
  * the maintenance callback runs; resource mutations then answer 503.
@@ -141,6 +143,23 @@ export function createSnapshotManager(options: {
     mkdirDurableSync(dir);
     const metadataFile = path.join(dir, "pins.json");
     let metadata = readMetadata(metadataFile);
+    let removedTemporary = false;
+    for (const name of readdirSync(dir)) {
+        if (!snapshotTempRegex.test(name)) continue;
+        const filePath = path.join(dir, name);
+        try {
+            const stat = lstatSync(filePath, { throwIfNoEntry: false });
+            if (stat?.isFile()) {
+                unlinkSync(filePath);
+                removedTemporary = true;
+            }
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+                console.error("[Server] Failed to remove abandoned snapshot temporary:", filePath, error);
+            }
+        }
+    }
+    if (removedTemporary) syncDirSync(dir);
     let metadataDirty = false;
 
     let tail: Promise<unknown> = Promise.resolve();

@@ -108,6 +108,7 @@ describe("chats in snapshots and archives", () => {
         const snapshot = await s.context.snapshots.snapshotNow();
         const db = new DatabaseSync(path.join(backupsDir(s), `${snapshot.id}.sqlite`));
         try {
+            db.exec("DROP INDEX IF EXISTS chats_active_character_seq");
             db.exec("ALTER TABLE chats DROP COLUMN trashedAt");
         } finally {
             db.close();
@@ -120,6 +121,15 @@ describe("chats in snapshots and archives", () => {
             ["k", null],
             ["k2", null],
         ]);
+        const liveDb = new DatabaseSync(path.join(s.savePath, "data", "resources.sqlite"), { readOnly: true });
+        try {
+            const activeIndexes = liveDb
+                .prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND name = 'chats_active_character_seq'")
+                .all();
+            expect(activeIndexes).toHaveLength(1);
+        } finally {
+            liveDb.close();
+        }
     });
 
     it("restores the most recently trashed chat of an all-trashed character and restamps trash on snapshot and archive installs", async () => {

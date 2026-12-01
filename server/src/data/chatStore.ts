@@ -396,11 +396,16 @@ const MESSAGE_CHECKPOINT_PREDICATE_SQL = `(instr(data, '"scriptstateCheckpoint":
  */
 const MESSAGE_CHECKPOINT_INDEX_SQL = `CREATE INDEX IF NOT EXISTS messages_checkpoints ON messages (chatSeq) WHERE ${MESSAGE_CHECKPOINT_PREDICATE_SQL};`;
 
+/** Lets character-scoped search seek active chats in descending seq order. */
+const CHATS_ACTIVE_CHARACTER_INDEX_SQL = `CREATE INDEX IF NOT EXISTS chats_active_character_seq ON chats (characterId, seq) WHERE trashedAt IS NULL;`;
+
 /**
- * Lets memory rounds seek within one chat in storage order without sorting. Created when missing at
- * open, including staged restores, and outside the snapshot layout; updates keep each record's `seq`.
+ * Lets reads of live memory pages, events, threads, and runs seek within a chat in storage order
+ * without sorting. Created when missing at open, including staged restores, and outside the snapshot layout.
  */
 const MEMORY_ROUND_INDEXES_SQL = `
+    CREATE INDEX IF NOT EXISTS memory_pages_chat_seq ON memory_pages (chatSeq, seq);
+    CREATE INDEX IF NOT EXISTS memory_events_chat_seq ON memory_events (chatSeq, seq);
     CREATE INDEX IF NOT EXISTS memory_runs_chat_seq ON memory_runs (chatSeq, seq);
     CREATE INDEX IF NOT EXISTS memory_threads_chat_seq ON memory_threads (chatSeq, seq);
 `;
@@ -409,7 +414,7 @@ const MEMORY_ROUND_INDEXES_SQL = `
  * What `openChatSchema` adds to `CHAT_TABLES_SQL`, each created when missing, and a staged store's
  * writer too, so a staged file has the live schema.
  */
-export const CHAT_OPEN_SCHEMA_SQL = `${CHAT_GROUP_TABLE_SQL}${CHAT_MEMORY_WRITES_SQL}${CHAT_SUMMARY_TABLE_SQL}${MEMORY_TABLES_SQL}${MEMORY_REBUILD_TABLES_SQL}${MEMORY_EVENT_SOURCES_SQL}${MEMORY_CHAPTERS_SQL}${MESSAGE_ROLE_INDEX_SQL}${MESSAGE_CHECKPOINT_INDEX_SQL}${MEMORY_ROUND_INDEXES_SQL}`;
+export const CHAT_OPEN_SCHEMA_SQL = `${CHAT_GROUP_TABLE_SQL}${CHAT_MEMORY_WRITES_SQL}${CHAT_SUMMARY_TABLE_SQL}${MEMORY_TABLES_SQL}${MEMORY_REBUILD_TABLES_SQL}${MEMORY_EVENT_SOURCES_SQL}${MEMORY_CHAPTERS_SQL}${MESSAGE_ROLE_INDEX_SQL}${MESSAGE_CHECKPOINT_INDEX_SQL}${CHATS_ACTIVE_CHARACTER_INDEX_SQL}${MEMORY_ROUND_INDEXES_SQL}`;
 
 /** A chat's user messages, answered from `messages_role` alone: no message row is read. */
 export const COUNT_USER_TURNS_SQL = `SELECT COUNT(*) AS count FROM messages WHERE chatSeq = ? AND ${MESSAGE_ROLE_SQL} = 'user'`;
@@ -1362,12 +1367,12 @@ function lockedTargets(group: PreparedChatGroup): { chat: boolean; messages: Set
 /**
  * The chat schema past the tables `initialize` creates, in its own transaction, before any statement
  * of `createChatTables` is prepared: creates `chatGroups`, `chatSummaries`, the memory and rebuild tables
- * with their citation relations and triggers, and the `messages_role` and `messages_checkpoints` indexes
- * when missing (on fresh and existing files alike; building the role index parses each message once,
- * while the checkpoint index scans its text), adds `memory_state`'s decline column to a table from before
- * it, where every existing row reads as not declined, and rebuilds the stored projections. `BEGIN IMMEDIATE` holds the
- * look at that column and its `ALTER` together, so a second start, at once or later, finds the column
- * and adds nothing. When the live citation relation was absent, both relations are backfilled from
+ * with their citation relations and triggers, and the derived indexes when missing. Adds `trashedAt`
+ * to older chat tables before creating the active character index. Building the role index parses each
+ * message once, while the checkpoint index scans its text. Adds `memory_state`'s decline column to a
+ * table from before it, where every existing row reads as not declined, and rebuilds the stored
+ * projections. `BEGIN IMMEDIATE` keeps the column checks with their `ALTER`s so a second start finds
+ * the columns already present. When the live citation relation was absent, both relations are backfilled from
  * stored event texts in this transaction, skipping text SQLite cannot parse. Rebuilds every chat's
  * projections when the `meta` table's `summaryProjectionVersion` is missing or differs from
  * `SUMMARY_PROJECTION_VERSION`, otherwise only
@@ -1382,6 +1387,10 @@ export function openChatSchema(db: DatabaseSync): void {
     const hadEventSources = db
         .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'memory_event_sources'")
         .get();
+    const chatColumns = db.prepare("PRAGMA table_xinfo(chats)").all() as { name: string }[];
+    if (!chatColumns.some(({ name }) => name === "trashedAt")) {
+        db.exec("ALTER TABLE chats ADD COLUMN trashedAt INTEGER");
+    }
     db.exec(CHAT_OPEN_SCHEMA_SQL);
     if (!hadEventSources) {
         for (const { events, sources } of MEMORY_EVENT_SOURCE_TABLES) {
@@ -1394,10 +1403,6 @@ export function openChatSchema(db: DatabaseSync): void {
                             AND source.type = 'object' AND json_type(source.value, '$.messageId') = 'text';
             `);
         }
-    }
-    const chatColumns = db.prepare("PRAGMA table_xinfo(chats)").all() as { name: string }[];
-    if (!chatColumns.some(({ name }) => name === "trashedAt")) {
-        db.exec("ALTER TABLE chats ADD COLUMN trashedAt INTEGER");
     }
     const stateColumns = db.prepare("PRAGMA table_xinfo(memory_state)").all() as { name: string }[];
     if (!stateColumns.some(({ name }) => name === "adoptionDeclined")) {
@@ -1708,9 +1713,9 @@ export function createChatTables(
     const searchNextChat = db.prepare(
         "SELECT seq, characterId, id FROM chats WHERE seq < ? AND trashedAt IS NULL ORDER BY seq DESC LIMIT 1",
     );
-    // Unary + keeps SQLite on the descending rowid scan instead of sorting the character/id index.
+    // `chats_active_character_seq` serves the descending seek within one character's active chats.
     const searchNextCharacterChat = db.prepare(
-        "SELECT seq, characterId, id FROM chats WHERE +characterId = ? AND seq < ? AND trashedAt IS NULL ORDER BY seq DESC LIMIT 1",
+        "SELECT seq, characterId, id FROM chats WHERE characterId = ? AND seq < ? AND trashedAt IS NULL ORDER BY seq DESC LIMIT 1",
     );
     const searchChatName = db.prepare("SELECT json_extract(meta, '$.name') AS name FROM chats WHERE seq = ?");
     const searchAnchor = db.prepare("SELECT position FROM messages WHERE chatSeq = ? AND id = ?");

@@ -1,6 +1,16 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
-import { existsSync, copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+    existsSync,
+    copyFileSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -227,6 +237,61 @@ describe("snapshot files", () => {
         store.close();
         await expect(manager.snapshotNow()).rejects.toThrow("Resource store is closed");
         expect(readdirSync(backups)).toEqual([]);
+    });
+
+    it("sweeps only abandoned snapshot temporary regular files on startup and stays idempotent", async () => {
+        const { dir, store, manager, backups } = setup();
+        vi.setSystemTime(new Date("2026-10-21T12:34:56.007Z"));
+        const valid = await manager.snapshotNow();
+        vi.setSystemTime(new Date("2026-10-21T12:34:57.008Z"));
+        const pinned = await manager.snapshotNow();
+        await manager.setPinned(pinned.id, { pinned: true, label: "keep" });
+        await manager.stop();
+
+        const abandonedFile = ".resources-20261021T123456007Z-deadbeef.sqlite.tmp";
+        const unrelatedHiddenTmp = ".other-20261021T123456007Z-deadbeef.sqlite.tmp";
+        const unrelatedTmp = "notes.tmp";
+        const matchingDir = ".resources-20261021T123456008Z-abcdef01.sqlite.tmp";
+        const matchingSymlink = ".resources-20261021T123456009Z-abcdef02.sqlite.tmp";
+        const symlinkTarget = path.join(dir, "keep-target.sqlite");
+
+        writeFileSync(path.join(backups, abandonedFile), "partial");
+        writeFileSync(path.join(backups, unrelatedHiddenTmp), "keep");
+        writeFileSync(path.join(backups, unrelatedTmp), "keep");
+        mkdirSync(path.join(backups, matchingDir));
+        writeFileSync(symlinkTarget, "target");
+        symlinkSync(symlinkTarget, path.join(backups, matchingSymlink));
+
+        const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+        const reopened = createSnapshotManager({ store, dir: backups });
+        managers.push(reopened);
+
+        expect(errorSpy).not.toHaveBeenCalled();
+        expect(existsSync(path.join(backups, abandonedFile))).toBe(false);
+        expect(existsSync(path.join(backups, `${valid.id}.sqlite`))).toBe(true);
+        expect(existsSync(path.join(backups, `${pinned.id}.sqlite`))).toBe(true);
+        expect(existsSync(path.join(backups, "pins.json"))).toBe(true);
+        expect(existsSync(path.join(backups, unrelatedHiddenTmp))).toBe(true);
+        expect(existsSync(path.join(backups, unrelatedTmp))).toBe(true);
+        expect(existsSync(path.join(backups, matchingDir))).toBe(true);
+        expect(existsSync(path.join(backups, matchingSymlink))).toBe(true);
+        expect(readFileSync(symlinkTarget, "utf8")).toBe("target");
+        expect(reopened.list().map(({ id, pinned: isPinned, label }) => ({ id, pinned: isPinned, label }))).toEqual([
+            { id: pinned.id, pinned: true, label: "keep" },
+            { id: valid.id, pinned: false, label: null },
+        ]);
+
+        // Reconstructing again is idempotent and leaves all surviving entries untouched.
+        await reopened.stop();
+        const third = createSnapshotManager({ store, dir: backups });
+        managers.push(third);
+        expect(errorSpy).not.toHaveBeenCalled();
+        expect(existsSync(path.join(backups, `${valid.id}.sqlite`))).toBe(true);
+        expect(existsSync(path.join(backups, `${pinned.id}.sqlite`))).toBe(true);
+        expect(existsSync(path.join(backups, unrelatedHiddenTmp))).toBe(true);
+        expect(existsSync(path.join(backups, unrelatedTmp))).toBe(true);
+        expect(existsSync(path.join(backups, matchingDir))).toBe(true);
+        expect(existsSync(path.join(backups, matchingSymlink))).toBe(true);
     });
 });
 

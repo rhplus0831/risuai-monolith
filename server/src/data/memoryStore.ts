@@ -309,8 +309,9 @@ function prepareTable(db: DatabaseSync, description: MemoryTable) {
         selectContents: db.prepare(
             `SELECT ${listed.join(", ")}, octet_length(data) AS bytes${pendingPatch}${kind} FROM ${table} WHERE chatSeq = ? ORDER BY seq`,
         ),
-        // The (chatSeq, seq) index supplies storage order without a temp sort. Lazy iteration stops
-        // after the first unserved row, so SQLite steps through only the served rows and one lookahead.
+        // Live memory_pages, memory_events, memory_threads, and memory_runs have (chatSeq, seq)
+        // indexes for storage-order reads without a temp sort. Staged rebuild tables lack these indexes.
+        // On live reads, lazy iteration stops after the first unserved row (one lookahead).
         selectPage: {
             asc: db.prepare(
                 `SELECT seq, id, octet_length(data) AS bytes FROM ${table} WHERE chatSeq = ? AND seq >= ? ORDER BY seq LIMIT ?`,

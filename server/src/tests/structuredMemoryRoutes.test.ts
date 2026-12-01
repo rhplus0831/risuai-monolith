@@ -364,6 +364,81 @@ it.each(["runs", "threads"] as const)(
     },
 );
 
+it("reads pages and events in storage order across budgeted rounds using open-time chat indexes without sorting", async () => {
+    const pages = ["p1", "p2", "p3"].map((id) => page(id, "문😀".repeat(id === "p2" ? 400 : 20)));
+    const events = ["e1", "e2", "e3"].map((id) => event(id, "문😀".repeat(id === "e2" ? 400 : 20)));
+    const budget = bytes(pages[0]) + bytes(pages[1]) - 1;
+    const s = await server({ routeLimits: { memoryPackageRoundBytes: budget } });
+    writeMemory(s.store, characterId, "other", {
+        pages: [page("foreign-p")],
+        events: [event("foreign-e")],
+    });
+    const revision = s.write({ pages, events });
+    const db = new DatabaseSync(path.join(s.savePath, "data", "resources.sqlite"), { readOnly: true });
+    cleanups.push(() => db.close());
+
+    const captured = new Map<string, unknown[]>();
+    const servedPages: string[] = [];
+    const servedEvents: string[] = [];
+    const roundShapes: { pages: string[]; events: string[]; next: number | null }[] = [];
+    let cursor: number | null = 0;
+    while (cursor !== null) {
+        const observed = observeMemoryRows();
+        try {
+            const round = await answer(
+                await s.request(`${base}/package?${new URLSearchParams({ cursor: String(cursor), revision })}`),
+            );
+            for (const [sql, args] of observed.statements) captured.set(sql, args);
+            const pageIds = round.pages.map(({ id }: { id: string }) => id);
+            const eventIds = round.events.map(({ id }: { id: string }) => id);
+            servedPages.push(...pageIds);
+            servedEvents.push(...eventIds);
+            roundShapes.push({ pages: pageIds, events: eventIds, next: round.next });
+            cursor = round.next;
+        } finally {
+            observed.restore();
+        }
+    }
+    expect(servedPages).toEqual(["p1", "p2", "p3"]);
+    expect(servedEvents).toEqual(["e1", "e2", "e3"]);
+    expect(roundShapes[0]).toEqual({ pages: ["p1"], events: [], next: 1 });
+    expect(roundShapes[1]).toEqual({ pages: ["p2"], events: [], next: 2 });
+
+    const storyObserved = observeMemoryRows();
+    try {
+        const story = await answer(await s.request(`${base}/story?${new URLSearchParams({ cursor: "0", revision })}`));
+        expect(story.events.map(({ id }: { id: string }) => id)).toEqual(["e1"]);
+        for (const [sql, args] of storyObserved.statements) captured.set(sql, args);
+    } finally {
+        storyObserved.restore();
+    }
+
+    const pageSqls = [...captured.entries()].filter(
+        ([sql]) => /\bFROM\s+memory_pages\b/i.test(sql) && /\bORDER BY seq\b/i.test(sql),
+    );
+    const eventSqls = [...captured.entries()].filter(
+        ([sql]) => /\bFROM\s+memory_events\b/i.test(sql) && /\bORDER BY seq\b/i.test(sql),
+    );
+    expect(pageSqls.length).toBeGreaterThan(0);
+    expect(eventSqls.length).toBeGreaterThan(0);
+    for (const [sql, args] of pageSqls) {
+        const statement = db.prepare(`EXPLAIN QUERY PLAN ${sql}`);
+        const details = (Reflect.apply(statement.all, statement, args) as { detail: string }[])
+            .map(({ detail }) => detail)
+            .join("\n");
+        expect(details).not.toContain("USE TEMP B-TREE");
+        expect(details).toMatch(/USING (?:COVERING )?INDEX memory_pages_chat_seq\b/);
+    }
+    for (const [sql, args] of eventSqls) {
+        const statement = db.prepare(`EXPLAIN QUERY PLAN ${sql}`);
+        const details = (Reflect.apply(statement.all, statement, args) as { detail: string }[])
+            .map(({ detail }) => detail)
+            .join("\n");
+        expect(details).not.toContain("USE TEMP B-TREE");
+        expect(details).toMatch(/USING (?:COVERING )?INDEX memory_events_chat_seq\b/);
+    }
+});
+
 it("serves coverage facts in storage order without reading recorded runs or disclosing bodies", async () => {
     const s = await server();
     const active = { ...event("z"), sources: [{ messageId: "m1", hash: "h", index: 0 }] };

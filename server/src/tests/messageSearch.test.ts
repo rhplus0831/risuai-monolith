@@ -2,6 +2,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ChatOp } from "../../../shared/chats.ts";
 import {
@@ -111,6 +112,7 @@ async function createSearchServer(messageSearch: MessageSearchRouteOptions = {})
     const s = {
         context,
         app: context.app,
+        dbPath: path.join(rootDir, "save", "data", "resources.sqlite"),
         epoch: "",
         async headers(extra: Record<string, string> = {}) {
             return { "risu-auth": await signer.jwt(), ...extra };
@@ -331,6 +333,58 @@ describe("POST /api/chats/search hits", () => {
         expect(refs(await s.page({ query: "hit", characterId: "t" }))).toEqual(["tk/t1"]);
         expect(refs(await s.page({ query: "hit", characterId: "§playground" }))).toEqual(["pk/p1"]);
         expect(refs(await s.page({ query: "hit", characterId: "§playground", chatId: "pk" }))).toEqual(["pk/p1"]);
+    });
+
+    it("uses chats_active_character_seq with constrained characterId and seq bounds on character-scoped search", async () => {
+        const s = await createSearchServer();
+        await s.batch({ ops: [character("c"), character("d")] });
+        await s.batch({ chats: [createChat("c", "c1", [m("m1", "hit c1")])] });
+        await s.batch({ chats: [createChat("d", "d1", [m("m2", "hit d1")])] });
+        const trashed = await s.batch({ chats: [createChat("c", "c2", [m("m3", "hit trashed")])] });
+        await s.batch({ chats: [createChat("d", "d2", [m("m4", "hit d2")])] });
+        await s.batch({ chats: [createChat("c", "c3", [m("m5", "hit c3")])] });
+        const trashRes = await s.json(
+            "/api/chat-trash/trash",
+            { characterId: "c", chatId: "c2", revision: trashed.chats![0].revision! },
+            { headers: { "x-resource-epoch": s.epoch } },
+        );
+        expect(trashRes.status, await trashRes.clone().text()).toBe(200);
+
+        const captured = new Map<string, unknown[]>();
+        const originalGet = StatementSync.prototype.get;
+        const spy = vi.spyOn(StatementSync.prototype, "get").mockImplementation(function (
+            this: StatementSync,
+            ...args: unknown[]
+        ) {
+            if (/\bFROM chats\b/.test(this.sourceSQL) && /\bORDER BY seq DESC LIMIT 1\b/.test(this.sourceSQL)) {
+                captured.set(this.sourceSQL, args);
+            }
+            return Reflect.apply(originalGet, this, args);
+        });
+        let pages: MessageSearchPage[];
+        try {
+            pages = await s.allPages({ query: "hit", characterId: "c", limit: 1 });
+        } finally {
+            spy.mockRestore();
+        }
+        expect(allRefs(pages)).toEqual(["c3/m5", "c1/m1"]);
+        expect(captured.size).toBeGreaterThan(0);
+
+        const db = new DatabaseSync(s.dbPath, { readOnly: true });
+        try {
+            for (const [sql, args] of captured) {
+                const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`);
+                const details = (Reflect.apply(plan.all, plan, args) as { detail: string }[])
+                    .map(({ detail }) => detail)
+                    .join("\n");
+                expect(details).not.toContain("USE TEMP B-TREE");
+                expect(details).toMatch(
+                    /USING (?:COVERING )?INDEX chats_active_character_seq \(characterId=\? AND seq<\?\)/,
+                );
+            }
+        } finally {
+            db.close();
+        }
     });
 
     it("omits group chats from all searches and returns an empty page for either named group scope", async () => {

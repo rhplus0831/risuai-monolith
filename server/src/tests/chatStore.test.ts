@@ -41,6 +41,7 @@ it("opens a pre-trash database and keeps plugin trashedAt metadata separate acro
     original.close();
     const db = new DatabaseSync(path.join(dir, "live.sqlite"));
     try {
+        db.exec("DROP INDEX IF EXISTS chats_active_character_seq");
         db.exec("ALTER TABLE chats DROP COLUMN trashedAt");
     } finally {
         db.close();
@@ -52,6 +53,14 @@ it("opens a pre-trash database and keeps plugin trashedAt metadata separate acro
         expect(migrated.prepare("PRAGMA table_info(chats)").all()).toContainEqual(
             expect.objectContaining({ name: "trashedAt", type: "INTEGER", notnull: 0 }),
         );
+        const indexes = (
+            migrated
+                .prepare(
+                    "SELECT name FROM sqlite_schema WHERE type = 'index' AND name IN ('chats_active_character_seq', 'memory_pages_chat_seq', 'memory_events_chat_seq') ORDER BY name",
+                )
+                .all() as { name: string }[]
+        ).map(({ name }) => name);
+        expect(indexes).toEqual(["chats_active_character_seq", "memory_events_chat_seq", "memory_pages_chat_seq"]);
     } finally {
         migrated.close();
     }
@@ -61,10 +70,29 @@ it("opens a pre-trash database and keeps plugin trashedAt metadata separate acro
     expect(edited).toMatchObject({ trashedAt: null, data: { trashedAt: 41 } });
     const replacement = { ...edited.data, trashedAt: 73 };
     store.applyChanges({ chats: [group("k", edited.revision, [{ op: "replace", chat: replacement }])] });
-    expect(chat(store, "k")).toMatchObject({ trashedAt: null, data: { trashedAt: 73 } });
+    const finalChat = chat(store, "k")!;
+    expect(finalChat).toMatchObject({ trashedAt: null, data: { trashedAt: 73 } });
     expect(
         store.readRefs([], { chatSummaryCollections: ["c"] }).chatSummaryCollections![0].chats[0],
     ).not.toHaveProperty("trashedAt");
+    store.close();
+
+    // Reopening a migrated database is idempotent and preserves records, revisions, and a single index definition.
+    const reopened = fileStore(dir);
+    expect(chat(reopened, "k")).toMatchObject({
+        revision: finalChat.revision,
+        trashedAt: null,
+        data: { trashedAt: 73 },
+    });
+    const afterReopen = new DatabaseSync(path.join(dir, "live.sqlite"), { readOnly: true });
+    try {
+        const activeIndexes = afterReopen
+            .prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND name = 'chats_active_character_seq'")
+            .all();
+        expect(activeIndexes).toHaveLength(1);
+    } finally {
+        afterReopen.close();
+    }
 });
 
 describe("creating characters and chats", () => {
