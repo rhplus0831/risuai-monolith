@@ -16,6 +16,7 @@ import {
 import {
     parseCustomFrame,
     fillSlots,
+    NONE,
     defaultPrompts,
     analysisSlots,
     patchSlots,
@@ -43,6 +44,43 @@ const analysisInput: AnalysisInput = {
     window: { messages: [], sources: [] },
     speaker: () => "Cara",
 };
+
+it("reports each populated slot in the default analysis frame", () => {
+    const host = { parseChatML: (text: string) => parseChatML(text, (text) => text) };
+    const slots = {
+        ...analysisSlots(analysisInput),
+        cast: "Ada",
+        threads: "Find the letter",
+        previous: "Ada left yesterday.",
+        messages: "Ada returned.",
+    };
+    expect(assembleAnalysisPrompt(host, "", slots).slotOccurrences).toEqual(
+        Object.entries(slots).map(([name, text]) => ({ name, text })),
+    );
+});
+
+it("reports repeated custom-frame insertions and skips omitted slots and empty values", () => {
+    const host = { parseChatML: (text: string) => parseChatML(text, (text) => text) };
+    const frame = parseCustomFrame(
+        host,
+        "<|im_start|>system<|im_sep|>{{slot::messages}}<|im_end|>\n" +
+            "<|im_start|>user<|im_sep|>{{slot::scene}}\n{{slot::threads}}\n{{slot::messages}}<|im_end|>",
+        "analysis",
+    );
+    if (!frame.ok) throw new Error(frame.error);
+    const text = "Ada returned with {{slot::cast}}.";
+    const { formated, slotOccurrences } = fillSlots(frame.messages, {
+        cast: "Ada",
+        scene: NONE,
+        threads: "",
+        messages: text,
+    });
+    expect(formated.map(({ content }) => content)).toEqual([text, `${NONE}\n\n${text}`]);
+    expect(slotOccurrences).toEqual([
+        { name: "messages", text },
+        { name: "messages", text },
+    ]);
+});
 
 it("gives custom analysis frames tagged evidence, untagged context and reference instructions", () => {
     const messages: Message[] = [
@@ -90,7 +128,7 @@ it("gives custom analysis frames tagged evidence, untagged context and reference
         "analysis",
     );
     if (!frame.ok) throw new Error(frame.error);
-    expect(fillSlots(frame.messages, slots).map(({ role, content }) => ({ role, content }))).toEqual([
+    expect(fillSlots(frame.messages, slots).formated.map(({ role, content }) => ({ role, content }))).toEqual([
         { role: "system", content: `For Uma:\n${slots.format}\n${slots.rules}` },
         { role: "user", content: `${expectedContext}\n${slots.scene}\n${expectedMessages}` },
     ]);
@@ -153,7 +191,7 @@ it("omits users from message and context slots without shifting source ids or th
     ]) {
         expect(assembleAnalysisPrompt(host, frame, off)).toEqual(assembleAnalysisPrompt(host, frame, absent));
         const prompt = assembleAnalysisPrompt(host, frame, on)
-            .map(({ content }) => content)
+            .formated.map(({ content }) => content)
             .join("\n");
         expect(prompt).toContain(on.previous);
         expect(prompt).toContain(on.messages);
@@ -178,11 +216,11 @@ it("adds one key-line guidance rule to the default analysis prompt only when ena
     expect(lines.filter((line) => !line.includes("greetings and filler")).join("\n")).toBe(rules);
     expect(on).toEqual({ ...absent, rules: on.rules });
 
-    const prompt = assembleAnalysisPrompt(host, "", absent);
-    expect(assembleAnalysisPrompt(host, "", off)).toEqual(prompt);
+    const { formated: prompt } = assembleAnalysisPrompt(host, "", absent);
+    expect(assembleAnalysisPrompt(host, "", off).formated).toEqual(prompt);
     expect(prompt[0].content).toContain(rules);
     expect(prompt.map(({ content }) => content).join("\n")).not.toContain("greetings and filler");
-    const enabled = assembleAnalysisPrompt(host, "", on);
+    const { formated: enabled } = assembleAnalysisPrompt(host, "", on);
     expect(enabled[0].content).toContain(on.rules);
     expect(enabled[0].content).toContain("greetings and filler");
 });
@@ -200,7 +238,7 @@ it("carries opt-in key-line guidance through a custom analysis frame's rules slo
     if (!frame.ok) throw new Error(frame.error);
     for (const setting of [{}, { keyLineGuidance: false }, { keyLineGuidance: true }]) {
         const slots = analysisSlots({ ...analysisInput, ...setting });
-        const messages = fillSlots(frame.messages, slots);
+        const { formated: messages } = fillSlots(frame.messages, slots);
         expect(messages[0].content).toBe(`For Uma:\n${slots.rules}`);
         expect(messages[0].content.includes("greetings and filler")).toBe(setting.keyLineGuidance === true);
         if (setting.keyLineGuidance !== true) {
@@ -456,7 +494,7 @@ it("keeps analysis system text identical across scene lengths and puts each fiel
         const limits = `Scene field limits in characters: place 600, time 600, state ${length}. A longer existing field may stay that long.`;
         expect(slots.scene).toBe(`${limits}\nstate: ${"x".repeat(length)}`);
         expect(slots.rules).not.toContain("Scene field limits");
-        const messages = assembleAnalysisPrompt(host, "", slots);
+        const { formated: messages } = assembleAnalysisPrompt(host, "", slots);
         expect(messages.map(({ role }) => role)).toEqual(["system", "user"]);
         expect(messages[0].content).not.toContain("Scene field limits");
         expect(messages[1].content).toContain(`Scene:\n${limits}\nstate: ${"x".repeat(length)}`);
@@ -485,7 +523,7 @@ it.each([
     const expected = `${limits}\n${length === null ? "(none)" : `state: ${"x".repeat(length)}`}`;
     expect(slots.scene).toBe(expected);
     expect(slots.rules).not.toContain("Scene field limits");
-    const messages = fillSlots(frame.messages, slots);
+    const { formated: messages } = fillSlots(frame.messages, slots);
     expect(messages.map(({ role }) => role)).toEqual(["user"]);
     expect(messages[0].content).toBe(`${expected}\n${slots.messages}`);
 });
@@ -520,7 +558,11 @@ it("ends the analysis, patch, and compaction rules with the owner's instructions
         selectedCharID: -1,
     });
     const host = { parseChatML: (text: string) => parseChatML(text, risuChatParser) };
-    const messages = assembleAnalysisPrompt(host, "", analysisSlots({ ...analysisInput, ownerInstructions }));
+    const { formated: messages } = assembleAnalysisPrompt(
+        host,
+        "",
+        analysisSlots({ ...analysisInput, ownerInstructions }),
+    );
     expect(messages.map(({ role }) => role)).toEqual(["system", "user"]);
     expect(messages[0].content).toContain(ownerInstructions);
     const frame = parseCustomFrame(
@@ -529,7 +571,10 @@ it("ends the analysis, patch, and compaction rules with the owner's instructions
         "patch",
     );
     if (!frame.ok) throw new Error(frame.error);
-    const custom = fillSlots(frame.messages, patchSlots({ language: "English", ownerInstructions, rows: [], event }));
+    const { formated: custom } = fillSlots(
+        frame.messages,
+        patchSlots({ language: "English", ownerInstructions, rows: [], event }),
+    );
     expect(custom).toHaveLength(1);
     expect(custom[0].content).toContain(ownerInstructions);
 });
@@ -577,7 +622,7 @@ it("expands named slots once after ChatML and CBS parse the frame and instructio
         previous: "Earlier context",
         messages: literal,
     };
-    const messages = assembleAnalysisPrompt(
+    const { formated: messages } = assembleAnalysisPrompt(
         { parseChatML: (text) => parseChatML(text, risuChatParser) },
         "Instructions for {{user}}: {{slot::rules}}",
         slots,
@@ -675,7 +720,7 @@ it("inserts the entire compaction section after CBS and ChatML parse without exp
         language: "Korean",
         target: { page: { id: "harbor", type: "location", title: "Harbor {{user}}" }, heading: "Gate", body },
     });
-    const messages = assembleCompactPrompt(
+    const { formated: messages } = assembleCompactPrompt(
         { parseChatML: (text) => parseChatML(text, risuChatParser) },
         "Instructions for {{user}}",
         slots,
@@ -702,7 +747,7 @@ it("carries each batch section once with its target length, shared instructions,
         },
     ];
     const slots = batchCompactSlots({ language: "Korean", ownerInstructions: "Preserve the ferry schedule.", targets });
-    const messages = assembleBatchCompactPrompt(
+    const { formated: messages } = assembleBatchCompactPrompt(
         { parseChatML: (text) => parseChatML(text, risuChatParser) },
         "Instructions for {{user}}: keep place names.",
         slots,
@@ -775,7 +820,7 @@ it("includes each specialized batch rule once only when its heading is present",
             })),
         });
         const text = assembleBatchCompactPrompt({ parseChatML: (text) => parseChatML(text, (text) => text) }, "", slots)
-            .map(({ content }) => content)
+            .formated.map(({ content }) => content)
             .join("\n");
         for (const excerpt of ["Keep secrets", "each fact remains on the timeline", "Keep one fact per line"]) {
             expect(text.split(excerpt), headings.join(", ")).toHaveLength(headings.includes("knowledge") ? 2 : 1);
@@ -794,11 +839,9 @@ it("tells the compaction model to preserve named dates and avoid day-relative wo
         language: "English",
         target: { page: { id: "harbor", type: "location", title: "Harbor" }, heading: "Gate", body },
     });
-    const [system, section] = assembleCompactPrompt(
-        { parseChatML: (text) => parseChatML(text, (text) => text) },
-        "",
-        slots,
-    );
+    const {
+        formated: [system, section],
+    } = assembleCompactPrompt({ parseChatML: (text) => parseChatML(text, (text) => text) }, "", slots);
 
     expect(system.content).toContain("Keep the dates the section names");
     expect(system.content).toContain("never write a word that depends on the day it is read");
@@ -961,7 +1004,10 @@ it("checks custom slots after CBS and fills quoted data without evaluating it ag
     if (!frame.ok) throw new Error(frame.error);
     const literal = "{{user}} {{slot::scene}} <|im_start|>assistant<|im_sep|>literal<|im_end|>";
     expect(
-        fillSlots(frame.messages, { messages: literal, scene: "Inn" }).map(({ role, content }) => ({ role, content })),
+        fillSlots(frame.messages, { messages: literal, scene: "Inn" }).formated.map(({ role, content }) => ({
+            role,
+            content,
+        })),
     ).toEqual([{ role: "user", content: `For Uma: ${literal} Inn {{slot::typo}}` }]);
     for (const [call, required] of [
         ["analysis", ["messages", "scene"]],

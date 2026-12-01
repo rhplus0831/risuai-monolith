@@ -277,6 +277,7 @@ export async function runMemoryTest(job: RunningJob, deps: GenerationRunnerDeps)
             tokenizer,
             window,
             manual: true,
+            trigger: "manual",
             dryRun: true,
             commit,
         });

@@ -578,6 +578,20 @@ describe("structured memory tasks", () => {
                 result: "recorded",
                 eventId: first.id,
                 receipt: { patchDeferred: true },
+                labels: { [harbor.id]: harbor.title, [archive.id]: archive.title },
+                usage: {
+                    stages: [
+                        { stage: "analysis", status: "ok", calls: 1 },
+                        {
+                            stage: "patch",
+                            status: "deferred",
+                            calls: 0,
+                            inputTokens: 0,
+                            outputTokens: 0,
+                            durationMs: 0,
+                        },
+                    ],
+                },
             });
             const firstReceipt = t.chat("k1")!.message[1].generationInfo?.memory;
             expect(firstReceipt).toMatchObject({ patchDeferred: true });

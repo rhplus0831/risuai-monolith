@@ -11,11 +11,13 @@ import {
     isWriterRun,
     type MemoryAnalysisResult,
     type MemoryEvent,
+    type MemoryInputBreakdown,
     type MemoryPage,
     type MemoryPatch,
     type StructuredMemoryFlushResult,
     type MemoryReceipt,
     type MemoryRun,
+    type MemoryStageUsage,
     type MemoryThread,
     greetingCited,
     storedMemoryGreeting,
@@ -85,6 +87,7 @@ import {
     batchCompactSlots,
     compactSlots,
     fillSlots,
+    type FilledPrompt,
     greetingEntry,
     messageEntryLabel,
     parseCustomFrame,
@@ -95,6 +98,7 @@ import {
 import { quoteTags, type QuoteTags } from "./quoteTags.ts";
 import { reconcileEvents } from "./reconcile.ts";
 import { eventVectorTexts } from "./retrieve.ts";
+import { collectRunLabels, measureInputBreakdown, memoryModelName, mergeInputBreakdowns } from "./usage.ts";
 import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWindow } from "./window.ts";
 
 /**
@@ -200,11 +204,15 @@ export type WriterMemory = Pick<ResourceStore["memory"], "readContents" | "readR
 type WriterStore = { memory: WriterMemory } & Pick<ResourceStore, "chatMeta" | "readChatSource">;
 
 type PendingEvent = MemoryEvent & { pendingPatch: NonNullable<MemoryEvent["pendingPatch"]> };
+type WriterStage = "analysis" | "patch" | "compact";
+type StageInput = Pick<MemoryStageUsage, "inputTokens" | "inputBreakdown">;
+type WriterPrompt = Pick<FilledPrompt, "formated"> & Partial<Pick<FilledPrompt, "slotOccurrences">>;
 
 /** A run whose snapshot is stored: what the call and the later commits work from. */
 type OpenedRun = {
     run: MemoryRun;
     formated: OpenAIChat[];
+    analysisInput: StageInput;
     revision: string;
     quoteTags: ReadonlyMap<string, string>;
     analysis?: MemoryAnalysisResult;
@@ -424,7 +432,7 @@ function buildPrompt(
     arg: WriterArg,
     contents: MemoryContents,
     tags: QuoteTags,
-): { formated: OpenAIChat[] } | { invalid: string } {
+): FilledPrompt | { invalid: string } {
     const { scope, host, input, window } = arg;
     const { chaId, chatId } = input.chatRef;
     const settings = writerSettings(host);
@@ -461,9 +469,7 @@ function buildPrompt(
         speaker: speakerLabels(arg, owner?.name ?? ""),
         greetingSpeaker: owner?.name ?? "",
     });
-    return {
-        formated: frame ? fillSlots(frame.messages, slots) : assembleAnalysisPrompt(host, settings.instructions, slots),
-    };
+    return frame ? fillSlots(frame.messages, slots) : assembleAnalysisPrompt(host, settings.instructions, slots);
 }
 
 /**
@@ -484,7 +490,12 @@ function replayedInput(
     arg: WriterArg,
     contents: MemoryContents,
     tags: QuoteTags,
-): { text: string; formated: OpenAIChat[]; analysis?: MemoryAnalysisResult } | null {
+): {
+    text: string;
+    formated: OpenAIChat[];
+    analysis?: MemoryAnalysisResult;
+    inputBreakdown?: MemoryInputBreakdown;
+} | null {
     const { chaId, chatId } = arg.input.chatRef;
     const newest = contents.runs.findLast((run) => isWriterRun(run) && run.result !== "recorded");
     const run = newest && store.memory.readRecord(chaId, chatId, "runs", newest.id)?.data;
@@ -511,8 +522,50 @@ function replayedInput(
                 greetingEntry(owner?.name ?? "", tags.greeting) +
                     (next < 0 ? "" : `\n\n${messageEntryLabel(sources[next].messageId)}`),
             ))
-        ? { text: run.input, formated, analysis: run.result === "failed" ? run.analysis : undefined }
+        ? {
+              text: run.input,
+              formated,
+              analysis: run.result === "failed" ? run.analysis : undefined,
+              inputBreakdown: run.usage?.stages.find(({ stage }) => stage === "analysis")?.inputBreakdown,
+          }
         : null;
+}
+
+function stageUsage(stage: WriterStage, status?: MemoryStageUsage["status"]): MemoryStageUsage {
+    return { stage, calls: 0, inputTokens: 0, outputTokens: 0, durationMs: 0, status };
+}
+
+function recordStage(run: MemoryRun, entry: MemoryStageUsage): MemoryRun {
+    const stages = [...(run.usage?.stages ?? [])];
+    const index = stages.findIndex(({ stage }) => stage === entry.stage);
+    if (index === -1) stages.push(entry);
+    else stages[index] = entry;
+    return {
+        ...run,
+        usage: { stages },
+        inputTokens: stages.reduce((sum, stage) => sum + stage.inputTokens, 0),
+        outputTokens: stages.reduce((sum, stage) => sum + stage.outputTokens, 0),
+    };
+}
+
+async function countStageInput(
+    { tokenizer, host, input }: WriterArg,
+    { formated, slotOccurrences }: WriterPrompt,
+    replayedBreakdown?: MemoryInputBreakdown,
+): Promise<StageInput> {
+    let inputTokens = 0;
+    for (const message of formated) inputTokens += await tokenizer.tokenizeChat(message);
+    const inputBreakdown =
+        slotOccurrences === undefined
+            ? replayedBreakdown
+            : await measureInputBreakdown({
+                  callInputTokens: inputTokens,
+                  formated,
+                  slotOccurrences,
+                  host,
+                  tokenPolicy: input.tokenPolicy,
+              });
+    return { inputTokens, inputBreakdown };
 }
 
 /**
@@ -654,10 +707,15 @@ export function commitWindow(
  * of the pending one; a `MemoryHostFailure` while a custom frame is parsed (a CBS limit) is written so
  * too, then thrown on to end the task as a failed call's does.
  */
-async function openRun(store: WriterStore, arg: WriterArg): Promise<OpenedRun | StructuredMemoryWriterResult> {
-    const { input, tokenizer, commit } = arg;
+async function openRun(
+    store: WriterStore,
+    arg: WriterArg,
+    startedAt: number,
+    now: () => number,
+    memoryModel: ReturnType<typeof resolveScopeMemoryModel>,
+): Promise<OpenedRun | StructuredMemoryWriterResult> {
+    const { input, commit } = arg;
     const { chaId, chatId } = input.chatRef;
-    const memoryModel = resolveScopeMemoryModel(arg.scope);
     const id = randomUUID();
     let expanded = false;
     let tags: QuoteTags | undefined;
@@ -679,11 +737,15 @@ async function openRun(store: WriterStore, arg: WriterArg): Promise<OpenedRun | 
                 interrupted.push({ ...leftover, result: "skipped", reason: "interrupted" });
             }
         }
-        const run: MemoryRun = {
+        let run: MemoryRun = {
             id,
+            startedAt,
+            trigger: arg.trigger,
             window: arg.window.sources,
             ...(arg.window.greeting ? { greeting: arg.window.greeting.source } : {}),
             model: memoryModel.kind === "resolved" ? memoryModel.aiModel : "",
+            modelName: memoryModelName(memoryModel),
+            usage: { stages: [] },
             inputTokens: 0,
             outputTokens: 0,
             durationMs: 0,
@@ -694,7 +756,11 @@ async function openRun(store: WriterStore, arg: WriterArg): Promise<OpenedRun | 
         };
         /** The one write of a run that makes no call; null when a moved revision asks for another try. */
         const unsent = (reason: string, error: string): StructuredMemoryWriterResult | null => {
-            const failed = failedRun(run, reason, clampText(error, LIMITS.runErrorChars));
+            const failed = failedRun(
+                { ...run, durationMs: now() - startedAt },
+                reason,
+                clampText(error, LIMITS.runErrorChars),
+            );
             const answer = commit(contents.revision, { runs: [...interrupted, failed] });
             if (answer.outcome === "committed") {
                 return { outcome: "failed", error: failed.error! };
@@ -702,7 +768,7 @@ async function openRun(store: WriterStore, arg: WriterArg): Promise<OpenedRun | 
             return answer.reason === "revisionConflict" ? null : { outcome: "skipped", reason: answer.reason };
         };
         let replayed: ReturnType<typeof replayedInput> = null;
-        let built: ReturnType<typeof buildPrompt>;
+        let built: WriterPrompt | { invalid: string };
         try {
             if (!expanded && arg.window.greeting) {
                 arg.window.greeting = { ...arg.window.greeting, text: arg.host.parse(arg.window.greeting.text) };
@@ -739,14 +805,21 @@ async function openRun(store: WriterStore, arg: WriterArg): Promise<OpenedRun | 
             }
             continue;
         }
-        if (replayed?.analysis === undefined) {
-            for (const message of formated) {
-                run.inputTokens += await tokenizer.tokenizeChat(message);
-            }
-        }
+        const analysisUsage =
+            replayed?.analysis === undefined
+                ? { ...stageUsage("analysis"), ...(await countStageInput(arg, built, replayed?.inputBreakdown)) }
+                : stageUsage("analysis", "reused");
+        run = recordStage(run, analysisUsage);
         const answer = commit(contents.revision, { runs: [...interrupted, run] });
         if (answer.outcome === "committed") {
-            return { run, formated, revision: answer.revision, quoteTags: tags.values, analysis: replayed?.analysis };
+            return {
+                run,
+                formated,
+                analysisInput: analysisUsage,
+                revision: answer.revision,
+                quoteTags: tags.values,
+                analysis: replayed?.analysis,
+            };
         }
         if (answer.reason !== "revisionConflict") {
             return { outcome: "skipped", reason: answer.reason };
@@ -932,7 +1005,7 @@ async function warmRecords(host: MemoryHost, event: MemoryEventWrite | undefined
 async function compactChanges(
     arg: WriterContext,
     written: Pick<ReturnType<typeof commitPages>, "pages" | "receipts">,
-    call: (messages: OpenAIChat[]) => Promise<{ text: string } | { reason: string; error: string }>,
+    call: (prompt: FilledPrompt) => Promise<{ text: string } | { reason: string; error: string }>,
 ): Promise<{ compactions: Compaction[]; warnings: Warning[] }> {
     const { host } = arg;
     const language = writerLanguage(arg);
@@ -942,8 +1015,8 @@ async function compactChanges(
     compactionWarnings.push(...skipped);
     const compactSingle = async (target: CompactionTarget) => {
         const slots = compactSlots({ language, ownerInstructions: writerOwnerInstructions(arg), target });
-        const formated = assembleCompactPrompt(host, writerSettings(host).instructions, slots);
-        const compactAnswer = await call(formated);
+        const prompt = assembleCompactPrompt(host, writerSettings(host).instructions, slots);
+        const compactAnswer = await call(prompt);
         if ("reason" in compactAnswer) {
             compactionWarnings.push(sectionWarning("compactionFailed", target.page, target.heading));
             return;
@@ -965,8 +1038,8 @@ async function compactChanges(
             ownerInstructions: writerOwnerInstructions(arg),
             targets: chunk,
         });
-        const formated = assembleBatchCompactPrompt(host, writerSettings(host).instructions, slots);
-        const compactAnswer = await call(formated);
+        const prompt = assembleBatchCompactPrompt(host, writerSettings(host).instructions, slots);
+        const compactAnswer = await call(prompt);
         if ("reason" in compactAnswer) {
             for (const target of chunk) {
                 compactionWarnings.push(sectionWarning("compactionFailed", target.page, target.heading));
@@ -1019,7 +1092,7 @@ function buildPatchPrompt(
     arg: WriterContext,
     patch: Pick<Parameters<typeof patchSlots>[0], "rows" | "event" | "earlier">,
     customFrame: typeof parseCustomFrame = parseCustomFrame,
-): { formated: OpenAIChat[] } | { error: string } {
+): FilledPrompt | { error: string } {
     const { host } = arg;
     const settings = writerSettings(host);
     const slots = patchSlots({
@@ -1029,9 +1102,9 @@ function buildPatchPrompt(
     });
     if (settings.fineTuning) {
         const frame = customFrame(host, settings.patchPrompt, "patch");
-        return frame.ok ? { formated: fillSlots(frame.messages, slots) } : { error: frame.error };
+        return frame.ok ? fillSlots(frame.messages, slots) : { error: frame.error };
     }
-    return { formated: assemblePatchPrompt(host, settings.instructions, slots) };
+    return assemblePatchPrompt(host, settings.instructions, slots);
 }
 
 /** What a historical write takes of a model's answer: nothing that moves a thread or the scene. */
@@ -1075,8 +1148,8 @@ function historicalAnalysis(analysis: MemoryAnalysisResult): MemoryAnalysisResul
  * failures and unusable bodies warn, and throws propagate. Prompts and answers are not stored.
  * Each call's input, including a fallback's, is counted before it is
  * sent; output tokens count nonempty successful answers, and duration ends before commit and warming.
- * Named patch or compaction connections add the reported models by stage; the run and receipt still
- * name the last answer's model. A reused analysis reports no model for that stage.
+ * Named patch or compaction connections keep the reported or configured models by stage; the run
+ * and receipt keep the last reported model when available. A reused analysis makes no request.
  * Cross-module admission and compaction use `server/src/prompt/memory/structured/analysis.ts`,
  * `server/src/prompt/memory/structured/patches.ts` and `server/src/prompt/memory/structured/compact.ts`.
  */
@@ -1086,44 +1159,63 @@ export function createStructuredWriter(
 ): StructuredMemoryWriter {
     const now = options.now ?? Date.now;
     return async (arg) => {
+        const startedAt = now();
         // Keep the planner's stored text intact; this run owns its expanded evidence.
         arg = { ...arg, window: { ...arg.window } };
-        const { host, input, tokenizer, window } = arg;
+        const { host, input, window } = arg;
         const { chaId, chatId } = input.chatRef;
         const frozenPages = new Set(arg.historical?.frozenPages);
-        const opened = await openRun(store, arg);
+        const analysisModel = resolveScopeMemoryModel(arg.scope);
+        const opened = await openRun(store, arg, startedAt, now, analysisModel);
         if ("outcome" in opened) {
             return opened;
         }
-        const startedAt = now();
         let run: MemoryRun = { ...opened.run, analysis: opened.analysis };
         const { stageProfiles } = writerSettings(host);
         const keepStageModels = !!(stageProfiles.patch || stageProfiles.compact);
         /** Ends the run `failed`; `answer` is the model's answer when reading it is what failed. */
-        const fail = (reason: string, text: string, answer?: string): StructuredMemoryWriterResult => {
+        const fail = (
+            reason: string,
+            text: string,
+            answer?: string,
+            stage?: WriterStage,
+        ): StructuredMemoryWriterResult => {
             const error = clampText(host.redact(text), LIMITS.runErrorChars);
             const kept = answer === undefined ? {} : { answer: clampText(host.redact(answer), LIMITS.runAnswerChars) };
+            const entry = run.usage?.stages.find((entry) => entry.stage === stage);
+            if (entry) run = recordStage(run, { ...entry, status: "failed" });
             const failed = failedRun({ ...run, durationMs: now() - startedAt, ...kept }, reason, error);
-            const committed = commitFresh(store, arg, opened.revision, () => ({ runs: [failed] }));
+            const committed = commitFresh(store, arg, opened.revision, (fresh) => {
+                const labels = collectRunLabels(failed, fresh);
+                return { runs: [{ ...failed, labels }] };
+            });
             return committed.outcome === "committed" ? { outcome: "failed", error } : committed;
+        };
+        const hostFailed = (error: unknown): never => {
+            if (error instanceof MemoryHostFailure) fail("hostFailure", error.message);
+            throw error;
         };
         /** One model call: its text, or why it gave none, as a stored code and the unredacted error. */
         const call = async (
-            formated: OpenAIChat[],
-            stage: "analysis" | "patch" | "compact" = "analysis",
+            prompt: WriterPrompt,
+            stage: WriterStage,
         ): Promise<{ text: string } | { reason: string; error: string }> => {
+            const resolved =
+                stage === "analysis" ? analysisModel : resolveScopeMemoryModel(arg.scope, stageProfiles[stage]);
+            let model = resolved.kind === "resolved" ? resolved.aiModel : undefined;
+            const modelName = memoryModelName(resolved);
+            const { inputTokens, inputBreakdown } =
+                stage === "analysis" ? opened.analysisInput : await countStageInput(arg, prompt);
+            const stageStartedAt = now();
+            let outputTokens = 0;
+            let status: MemoryStageUsage["status"] = "failed";
             try {
                 const response =
                     stage === "analysis"
-                        ? await host.request(formated)
-                        : await host.request(formated, { profileId: stageProfiles[stage] });
-                run = {
-                    ...run,
-                    model: response.model ?? run.model,
-                    ...(keepStageModels && response.model != null
-                        ? { stageModels: { ...run.stageModels, [stage]: response.model } }
-                        : {}),
-                };
+                        ? await host.request(prompt.formated)
+                        : await host.request(prompt.formated, { profileId: stageProfiles[stage] });
+                model = response.model ?? model;
+                if (response.model != null) run = { ...run, model: response.model, modelName };
                 if (response.type === "fail") {
                     return { reason: "requestFailed", error: response.result };
                 }
@@ -1133,28 +1225,41 @@ export function createStructuredWriter(
                 if (response.result.trim() === "") {
                     return { reason: "emptyResponse", error: "The model's answer is empty" };
                 }
-                run = { ...run, outputTokens: run.outputTokens + (await host.tokenize(response.result)) };
+                outputTokens = await host.tokenize(response.result);
+                status = "ok";
                 return { text: response.result };
-            } catch (error) {
-                if (error instanceof MemoryHostFailure) {
-                    fail("hostFailure", error.message);
+            } finally {
+                if (keepStageModels && model !== undefined) {
+                    run = { ...run, stageModels: { ...run.stageModels, [stage]: model } };
                 }
-                throw error;
+                const prior =
+                    stage === "compact" ? run.usage?.stages.find(({ stage }) => stage === "compact") : undefined;
+                run = recordStage(run, {
+                    stage,
+                    calls: (prior?.calls ?? 0) + 1,
+                    inputTokens: (prior?.inputTokens ?? 0) + inputTokens,
+                    outputTokens: (prior?.outputTokens ?? 0) + outputTokens,
+                    durationMs: (prior?.durationMs ?? 0) + (now() - stageStartedAt),
+                    inputBreakdown: mergeInputBreakdowns(prior?.inputBreakdown, inputBreakdown),
+                    model,
+                    modelName,
+                    status: prior?.status === "ok" ? "ok" : status,
+                });
             }
         };
         /** A call the run needs: its text, or how the run ended. `failure` replaces a failed call's own code. */
         const ask = async (
-            formated: OpenAIChat[],
+            prompt: WriterPrompt,
             stage: "analysis" | "patch" = "analysis",
             failure?: string,
         ): Promise<{ text: string } | { ended: StructuredMemoryWriterResult }> => {
-            const answer = await call(formated, stage);
+            const answer = await call(prompt, stage).catch(hostFailed);
             return "reason" in answer ? { ended: fail(failure ?? answer.reason, answer.error) } : answer;
         };
 
         const answered =
             opened.analysis === undefined
-                ? await ask(opened.formated)
+                ? await ask(opened)
                 : { ok: true as const, analysis: opened.analysis, warnings: [] };
         if ("ended" in answered) {
             return answered.ended;
@@ -1172,7 +1277,7 @@ export function createStructuredWriter(
                       quoteTags: opened.quoteTags,
                   });
         if (!parsed.ok) {
-            return fail(parsed.reason, parsed.error, "text" in answered ? answered.text : undefined);
+            return fail(parsed.reason, parsed.error, "text" in answered ? answered.text : undefined, "analysis");
         }
         const { warnings } = parsed;
         run = { ...run, analysis: parsed.analysis };
@@ -1230,10 +1335,7 @@ export function createStructuredWriter(
                     try {
                         return parseCustomFrame(...args);
                     } catch (error) {
-                        if (error instanceof MemoryHostFailure) {
-                            fail("hostFailure", error.message);
-                        }
-                        throw error;
+                        return hostFailed(error);
                     }
                 },
             );
@@ -1252,16 +1354,13 @@ export function createStructuredWriter(
                     `The patch prompt of ${bytes} bytes is too large to store, so it was not sent`,
                 );
             }
-            for (const message of formated) {
-                run = { ...run, inputTokens: run.inputTokens + (await tokenizer.tokenizeChat(message)) };
-            }
-            const patchAnswer = await ask(formated, "patch", "patchFailed");
+            const patchAnswer = await ask(prompt, "patch", "patchFailed");
             if ("ended" in patchAnswer) {
                 return patchAnswer.ended;
             }
             const patched = parsePatches(patchAnswer.text);
             if (!patched.ok) {
-                return fail("patchFailed", patched.error, patchAnswer.text);
+                return fail("patchFailed", patched.error, patchAnswer.text, "patch");
             }
             run = { ...run, patches: patched.patches };
             patchWarnings = patched.warnings;
@@ -1315,12 +1414,7 @@ export function createStructuredWriter(
                 return { outcome: "skipped", reason: "chatGone" };
             }
             const { written } = attempt(fresh, []);
-            const compacted = await compactChanges(arg, written, async (formated) => {
-                for (const message of formated) {
-                    run = { ...run, inputTokens: run.inputTokens + (await tokenizer.tokenizeChat(message)) };
-                }
-                return call(formated, "compact");
-            });
+            const compacted = await compactChanges(arg, written, (prompt) => call(prompt, "compact").catch(hostFailed));
             compactions.push(...compacted.compactions);
             compactionWarnings.push(...compacted.warnings);
         }
@@ -1366,12 +1460,14 @@ export function createStructuredWriter(
                 ...(run.customPrompt ? { customPrompt: true } : {}),
                 ...(patchDeferred ? { patchDeferred: true } : {}),
             };
+            const settled = patchDeferred ? recordStage(run, stageUsage("patch", "deferred")) : run;
             const recorded: MemoryRun = {
-                ...run,
+                ...settled,
                 result: "recorded",
                 durationMs,
                 eventId: admission.event.id,
                 receipt,
+                labels: collectRunLabels({ analysis: run.analysis, receipt }, fresh, plan.created),
             };
             const current = fresh.heldCandidates ?? [];
             const heldCandidates = updateHeldCandidates({
@@ -1508,7 +1604,7 @@ export async function flushPendingPatches(
     if (patches.length > 0) {
         const fresh = store.memory.readContents(chaId, chatId);
         if (!fresh) return { outcome: "skipped", reason: "chatGone" };
-        const compacted = await compactChanges(arg, attempt(fresh, []), (messages) => call(messages, "compact"));
+        const compacted = await compactChanges(arg, attempt(fresh, []), ({ formated }) => call(formated, "compact"));
         compactions = compacted.compactions;
         compactionWarnings = compacted.warnings;
     }

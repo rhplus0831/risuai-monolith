@@ -21,6 +21,7 @@ import type { SerializableHypaV3Data } from "../../../../shared/memory.ts";
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import {
     type MemoryEvent,
+    type MemoryRunTrigger,
     memoryChatGreeting,
     normalizeStructuredMemorySettings,
     STRUCTURED_MEMORY_ALGORITHM,
@@ -209,6 +210,7 @@ export type StructuredMemoryWriter = (arg: {
     tokenizer: MemoryTokenizer;
     window: WriterWindow;
     manual: boolean;
+    trigger: MemoryRunTrigger;
     historical?: { frozenPages: readonly string[] };
     dryRun?: boolean;
     commit(baseRevision: string, changes: MemoryChanges): StructuredMemoryCommit;
@@ -1257,6 +1259,7 @@ export function createMemoryTasks(deps: {
                 tokenizer,
                 window,
                 manual: task.manual,
+                trigger: window.rerecords ? "rerecord" : task.manual ? "manual" : "auto",
                 ...(historical ? { historical } : {}),
                 commit: commitOf(task, input, window, ceiling),
             });
@@ -1484,6 +1487,7 @@ export function createMemoryTasks(deps: {
                     tokenizer,
                     window: window.window,
                     manual: true,
+                    trigger: mode,
                     ...(historical ? { historical } : {}),
                     commit: commitOfRebuild(task, input, window),
                 });

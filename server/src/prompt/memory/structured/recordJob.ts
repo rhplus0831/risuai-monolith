@@ -264,6 +264,7 @@ async function runWindows(
                 tokenizer,
                 window,
                 manual: true,
+                trigger: arg.reason === "gap" ? "gap" : window.rerecords ? "rerecord" : "manual",
                 ...(historical ? { historical } : {}),
                 commit: commitFor(window),
             });

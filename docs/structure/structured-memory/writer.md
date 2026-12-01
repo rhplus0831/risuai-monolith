@@ -41,6 +41,7 @@
 - `server/src/prompt/memory/structured/writer.ts`: run lifecycle and guarded writes; `createStructuredWriter`,
   `openRun`, `replayedInput`, `commitWindow`, `writerRequestDb`, `writerHostDeps`, `writerSettings`, `writerLanguage`,
   `adoptionHold`, `chatAdoptionHold`, re-exported `writerPaused`.
+- `server/src/prompt/memory/structured/usage.ts`: per-slot token counts, model display names, and run label snapshots.
 - `server/src/prompt/memory/structured/testRun.ts` supplies `detachedHostDeps` for test runs, chapter commands, and
   [thread review](threads.md#review).
 - `server/src/prompt/memory/structured/chapters.ts` owns `chapterUnits`, `readChapter`, `makeChapters`, `remakeChapter`
@@ -147,6 +148,14 @@ Each window saves a `pending` run with its exact analysis input before the model
 run holding parsed `analysis` reuses it without parsing or counting analysis tokens. Every other eligible replay sends
 the saved input again. A dry run builds and sends a fresh prompt. The opening row reserves its margin by leaving reused
 analysis out. The in-memory run keeps the input and analysis so a later failure can retry again.
+
+Writer runs store their start time and trigger. Analysis, patch and compaction usage records the model, request count,
+input and output tokens, and elapsed time by stage. The configured model supplies the id when the provider omits it. Run
+totals add the stage totals. Reused analysis and deferred patches record zero calls and tokens. When a retry sends saved
+input, it keeps the saved input breakdown if available. Local tokenizers count the data slots that were inserted,
+including each repeated occurrence. Google remote counts apportion the existing total by UTF-8 byte length and mark the
+breakdown estimated. Compaction adds usage across batch calls and single-section fallbacks. Recorded and failed runs
+snapshot up to 32 referenced page and thread titles.
 
 Analysis admission uses fresh records and supplies the event for [page updates](page-updates.md#deferring-page-updates).
 `createStructuredWriter` owns closing retries, including stable page IDs and re-admission without another model call. A

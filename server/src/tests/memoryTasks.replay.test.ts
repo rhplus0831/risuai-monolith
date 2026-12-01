@@ -1048,6 +1048,11 @@ describe("structured memory tasks", () => {
         expect(failed).toMatchObject({ result: "failed", receipt: { reason: "patchFailed" } });
         expect(failed.analysis?.event.openThreads.close).toEqual(["promise"]);
         expect(failed.stageModels).toEqual({ analysis: "reported-chat", patch: "reported-patch" });
+        expect(failed.labels).toEqual({ harbor: page.title, promise: "Return" });
+        expect(failed.usage!.stages.map(({ stage, status }) => ({ stage, status }))).toEqual([
+            { stage: "analysis", status: "ok" },
+            { stage: "patch", status: "failed" },
+        ]);
 
         page.sections[0].body = "The freshly repaired gate.";
         writeMemory(t.store, "c", "k1", {
@@ -1083,6 +1088,19 @@ describe("structured memory tasks", () => {
                 inputTokens,
                 outputTokens,
                 receipt: { inputTokens, outputTokens },
+                usage: {
+                    stages: [
+                        {
+                            stage: "analysis",
+                            status: "reused",
+                            calls: 0,
+                            inputTokens: 0,
+                            outputTokens: 0,
+                            durationMs: 0,
+                        },
+                        { stage: "patch", status: fails ? "failed" : "ok", calls: 1, inputTokens, outputTokens },
+                    ],
+                },
             });
         }
         expect(t.provider.requests).toHaveLength(4);
@@ -1313,6 +1331,8 @@ describe("structured memory tasks", () => {
         await t.service.drain();
         const failed = runRecord(t);
         expect(failed).toMatchObject({ result: "failed", receipt: { state: "failed", reason: "requestFailed" } });
+        const priorBreakdown = failed.usage!.stages[0].inputBreakdown!;
+        expect(priorBreakdown.threads).toBeGreaterThan(0);
         expect(contents(t).events).toEqual([]);
         writeMemory(t.store, "c", "k1", {
             threads: [{ id: "promise", title: "Changed promise", who: [], state: "progress" }],
@@ -1327,6 +1347,17 @@ describe("structured memory tasks", () => {
         retry.request.fail("Still unavailable");
         expect((await retry.terminal).status.state).toBe("failed");
         await t.service.drain();
+        expect(runRecord(t).usage!.stages[0].inputBreakdown).toEqual(priorBreakdown);
+
+        const { usage: _usage, ...legacy } = runRecord(t);
+        writeMemory(t.store, "c", "k1", { runs: [legacy] });
+        const legacyRetry = await beginAnalysis(t);
+        expect(legacyRetry.request.rawBody).toBe(first.request.rawBody);
+        legacyRetry.request.fail("Still unavailable");
+        expect((await legacyRetry.terminal).status.state).toBe("failed");
+        await t.service.drain();
+        expect(runRecord(t).usage!.stages[0]).not.toHaveProperty("inputBreakdown");
+
         t.replace("hypaV3Presets", (data) => ({
             ...data,
             items: data.items.map((item: any) => ({
@@ -1346,7 +1377,7 @@ describe("structured memory tasks", () => {
         changed.request.answer(JSON.stringify(analysis()));
         expect((await changed.terminal).status).toMatchObject({ state: "done", done: 1, total: 1 });
         await t.service.drain();
-        expect(contents(t).runs.map(({ result }) => result)).toEqual(["failed", "failed", "recorded"]);
+        expect(contents(t).runs.map(({ result }) => result)).toEqual(["failed", "failed", "failed", "recorded"]);
         expect(contents(t).events).toHaveLength(1);
     });
 

@@ -61,9 +61,30 @@ describe("structured memory tasks", () => {
         expect(t.service.rebuild(beginStagedRun(t, mode, [["m1", "m2"]])).outcome).toBe("queued");
         const request = await nextPatch(t, 0, terminal);
         expect(t.store.memory.chapters.list("c", "k1")).toMatchObject({ chapters: [chapter] });
-        request.answer(JSON.stringify(analysis()));
+        const startedAt = t.clock.now;
+        const answer = JSON.stringify(analysis());
+        t.clock.now += 25;
+        request.answer(answer);
         await finishRecording(t, terminal);
         expect((await terminal).status).toMatchObject({ reason: "rebuilt" });
+        const run = runRecord(t);
+        expect(run).toMatchObject({
+            trigger: mode,
+            startedAt,
+            durationMs: 25,
+            outputTokens: answer.length,
+            usage: {
+                stages: [
+                    {
+                        stage: "analysis",
+                        calls: 1,
+                        durationMs: 25,
+                        inputTokens: run.inputTokens,
+                        outputTokens: answer.length,
+                    },
+                ],
+            },
+        });
         expect(t.store.memory.chapters.list("c", "k1")).toMatchObject({
             chapters: effect === "keeps" ? [chapter] : [],
         });

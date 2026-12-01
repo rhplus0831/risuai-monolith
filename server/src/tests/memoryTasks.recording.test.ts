@@ -3,7 +3,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenAIChat } from "../../../shared/openai.ts";
-import type { MemoryPage } from "../../../shared/structuredMemory.ts";
+import { LLMFlags, LLMFormat, LLMTokenizer } from "../../../shared/llm.ts";
+import { type MemoryPage, STRUCTURED_MEMORY_LIMITS as LIMITS } from "../../../shared/structuredMemory.ts";
 import {
     reconcileEvents,
     reconcileMessageChanges,
@@ -12,6 +13,7 @@ import {
 import { messageSourceHash } from "../data/memoryStore.ts";
 import { HypaProcesser } from "../prompt/embeddings.ts";
 import { createMemoryTasks, type MemoryTaskEvent, type StructuredMemoryWriter } from "../prompt/memory/memoryTasks.ts";
+import { measureInputBreakdown } from "../prompt/memory/structured/usage.ts";
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 import {
     PROXY_KEY,
@@ -42,6 +44,8 @@ import {
     nextPatch,
     finishRecording,
     recordOnly,
+    CHAT_ADDITIONAL,
+    stageConnections,
 } from "./memoryTasksHarness.ts";
 
 // Structured Memory task admission, recording windows, repairs, commit fences, and lifecycle.
@@ -57,6 +61,232 @@ describe("structured memory tasks", () => {
         return { outcome: "recorded" as const };
     };
     const ids = (call: WriterCall) => call.window.messages.map((message) => message.chatId);
+
+    it("keeps input and output usage by stage through batched compaction and single-section fallbacks", async () => {
+        const t = structuredHarness({
+            hypaSettings: {
+                structured: {
+                    cadence: "everyTurn",
+                    fineTuning: true,
+                    analysisPrompt: "<|im_start|>user<|im_sep|>{{slot::scene}}\n--\n{{slot::messages}}<|im_end|>",
+                    patchPrompt: "<|im_start|>user<|im_sep|>{{slot::cast}}\n--\n{{slot::previous}}<|im_end|>",
+                },
+            },
+        });
+        stageConnections(t);
+        vi.mocked(t.hostDeps.llm.runInJob).mockRestore();
+        const request = t.hostDeps.llm.runInJob.bind(t.hostDeps.llm);
+        vi.spyOn(t.hostDeps.llm, "runInJob").mockImplementation(async (spec) => ({
+            ...(await request(spec)),
+            model: undefined,
+        }));
+        const model = "xcustom:::12345678-abcd-4000-8000-123456789abc";
+        const modelName = "Story recorder";
+        t.replace("customModels", () => [
+            {
+                id: model,
+                internalId: "story-recorder",
+                name: modelName,
+                url: "https://mock.test/v1/chat/completions",
+                format: LLMFormat.OpenAICompatible,
+                tokenizer: LLMTokenizer.tiktokenCl100kBase,
+                flags: [LLMFlags.hasFullSystemPrompt],
+                params: "",
+            },
+        ]);
+        t.replace("modelProfiles", (profiles) =>
+            profiles.map((profile: { id: string }) =>
+                profile.id === "chat" ? { ...profile, modelId: model } : profile,
+            ),
+        );
+        const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        writeMemory(t.store, "c", "k1", { pages: [page] });
+
+        const startedAt = t.clock.now;
+        const { request: analysisRequest, terminal } = await beginAnalysis(t);
+        expect(analysisRequest.body.model).toBe("story-recorder");
+        expect(runRecord(t)).toMatchObject({ startedAt, trigger: "auto", model, modelName });
+        const analysisAnswer = JSON.stringify({
+            ...analysis(),
+            pageCandidates: [{ targetId: page.id, confidence: 1, reason: "New facts" }],
+        });
+        t.clock.now += 7;
+        analysisRequest.answer(analysisAnswer);
+        const patchRequest = await nextPatch(t, 1, terminal);
+        const patchAnswer = JSON.stringify({
+            patches: ["Gate", "Hearth"].map((heading) => ({
+                pageId: page.id,
+                heading,
+                op: "upsert",
+                body: "x".repeat(1201),
+            })),
+        });
+        t.clock.now += 11;
+        patchRequest.answer(patchAnswer);
+        const batch = await nextPatch(t, 2, terminal);
+        t.clock.now += 13;
+        batch.answer("Unreadable");
+        const first = await nextPatch(t, 3, terminal);
+        const compactAnswer = '{"body":"Short"}';
+        t.clock.now += 17;
+        first.answer(compactAnswer);
+        const second = await nextPatch(t, 4, terminal);
+        t.clock.now += 19;
+        second.fail("Compaction unavailable");
+        await finishRecording(t, terminal);
+
+        const countInput = ({ body }: typeof analysisRequest) =>
+            body.messages.reduce((sum: number, { content }: OpenAIChat) => sum + content.length + CHAT_ADDITIONAL, 0);
+        const [scene, messages] = t.provider.asked(analysisRequest).split("\n--\n");
+        const [cast, previous] = t.provider.asked(patchRequest).split("\n--\n");
+        const compactInput = countInput(batch) + countInput(first) + countInput(second);
+        const batchData = t.provider.asked(batch).split("\nSections:\n")[1].length;
+        const compactData = [first, second].reduce((sum, request) => {
+            const data = t.provider.asked(request).split("\nPage:\n")[1].split("\n\nSection:\n");
+            return sum + data[0].length + data[1].length;
+        }, batchData);
+        const run = runRecord(t);
+        expect(run).toMatchObject({
+            startedAt,
+            trigger: "auto",
+            durationMs: 67,
+            stageModels: { analysis: model, patch: "reverse_proxy", compact: "reverse_proxy" },
+            model,
+            modelName,
+            labels: { harbor: page.title },
+        });
+        expect(run.usage!.stages).toEqual([
+            {
+                stage: "analysis",
+                model,
+                modelName,
+                calls: 1,
+                status: "ok",
+                durationMs: 7,
+                inputTokens: countInput(analysisRequest),
+                outputTokens: analysisAnswer.length,
+                inputBreakdown: {
+                    system: CHAT_ADDITIONAL + "\n--\n".length,
+                    scene: scene.length,
+                    messages: messages.length,
+                },
+            },
+            {
+                stage: "patch",
+                model: "reverse_proxy",
+                modelName: expect.any(String),
+                calls: 1,
+                status: "ok",
+                durationMs: 11,
+                inputTokens: countInput(patchRequest),
+                outputTokens: patchAnswer.length,
+                inputBreakdown: {
+                    system: CHAT_ADDITIONAL + "\n--\n".length,
+                    cast: cast.length,
+                    previous: previous.length,
+                },
+            },
+            {
+                stage: "compact",
+                model: "reverse_proxy",
+                modelName: expect.any(String),
+                calls: 3,
+                status: "ok",
+                durationMs: 49,
+                inputTokens: compactInput,
+                outputTokens: "Unreadable".length + compactAnswer.length,
+                inputBreakdown: { system: compactInput - compactData, sections: compactData },
+            },
+        ]);
+        expect(run.inputTokens).toBe(run.usage!.stages.reduce((total, stage) => total + stage.inputTokens, 0));
+        expect(run.outputTokens).toBe(run.usage!.stages.reduce((total, stage) => total + stage.outputTokens, 0));
+    });
+
+    it("allocates Google counts by UTF-8 bytes without extra tokenizer calls", async () => {
+        const t = structuredHarness({
+            hypaSettings: {
+                structured: {
+                    cadence: "everyTurn",
+                    fineTuning: true,
+                    analysisPrompt:
+                        "<|im_start|>system<|im_sep|>S<|im_end|>\n" +
+                        "<|im_start|>user<|im_sep|>{{slot::scene}}\n--\n{{slot::messages}}<|im_end|>",
+                },
+            },
+        });
+        t.write("k1", [{ op: "setText", id: "m2", text: "한글🙂".repeat(10) }]);
+        const input = writerInput(t, "m3");
+        Object.assign(input.tokenPolicy.tokenizer, {
+            aiModel: "gemini-test",
+            googleClaudeTokenizing: true,
+            model: { tokenizer: LLMTokenizer.GoogleCloud },
+        });
+        const count = vi.spyOn(t.hostDeps.tokens, "count").mockResolvedValue(7);
+        const { request, terminal } = await beginAnalysis(t, input);
+        const answer = JSON.stringify(analysis());
+        request.answer(answer);
+        await finishRecording(t, terminal);
+        const [system, user] = request.body.messages.map(({ content }: OpenAIChat) => content);
+        expect(count.mock.calls.map(([text]) => text)).toEqual([system, user, answer]);
+        const run = runRecord(t);
+        expect(run.inputTokens).toBe(2 * (7 + CHAT_ADDITIONAL));
+        expect(run.usage!.stages).toMatchObject([
+            {
+                stage: "analysis",
+                calls: 1,
+                inputTokens: run.inputTokens,
+                outputTokens: 7,
+                inputBreakdown: { system: 0, scene: 7, messages: 13, estimated: true },
+            },
+        ]);
+    });
+
+    it("counts unique local slot texts in parallel and charges every occurrence", async () => {
+        const shared = deferred<number>();
+        const distinct = deferred<number>();
+        const host = { tokenize: vi.fn((text: string) => (text === "shared" ? shared.promise : distinct.promise)) };
+        const measured = measureInputBreakdown({
+            callInputTokens: 8,
+            formated: [],
+            slotOccurrences: [
+                { name: "cast", text: "shared" },
+                { name: "messages", text: "shared" },
+                { name: "messages", text: "shared" },
+                { name: "scene", text: "distinct" },
+            ],
+            host,
+        });
+        expect(host.tokenize.mock.calls).toEqual([["shared"], ["distinct"]]);
+        shared.resolve(3);
+        distinct.resolve(2);
+        await expect(measured).resolves.toEqual({ cast: 3, messages: 6, scene: 2, system: 0 });
+    });
+
+    it("bounds the number and length of recorded entity labels", async () => {
+        const t = structuredHarness();
+        const ids = Array.from({ length: 33 }, (_, index) => `page-${index}`);
+        const pages = memoryRecords(ids).pages.map((page) => ({
+            ...page,
+            title: page.id + "x".repeat(LIMITS.labelChars),
+        }));
+        writeMemory(t.store, "c", "k1", { pages });
+        await recordOnly(
+            t,
+            analysis({
+                participants: ids.slice(0, 16),
+                stateChanges: ids
+                    .slice(16, 24)
+                    .map((pageId) => ({ pageId, section: "Gate", before: "", after: "Open", quote: "unverified" })),
+                knowledge: [
+                    { pageId: ids[24], fact: "A secret", stance: "knows", quote: "unverified", knowers: ids.slice(25) },
+                ],
+            }),
+        );
+        const labels = runRecord(t).labels!;
+        expect(Object.keys(labels)).toHaveLength(32);
+        expect(Object.values(labels).every((title) => title.length === LIMITS.labelChars)).toBe(true);
+        expect(pages.filter(({ id, title }) => labels[id] === title.slice(0, LIMITS.labelChars))).toHaveLength(32);
+    });
 
     it("keeps a cancelled recording charged until its outstanding local encode settles", async () => {
         const t = structuredHarness();
@@ -242,6 +472,7 @@ describe("structured memory tasks", () => {
         expect(t.provider.asked(request)).toContain("I CANNOT HELP with that");
         request.answer(JSON.stringify(analysis()));
         await finishRecording(t, manual);
+        expect(runRecord(t).trigger).toBe("rerecord");
         expect(eventRecord(t).sources.map(({ messageId }) => messageId)).toEqual(["m1", "m2"]);
         expect(t.store.memory.readRecord("c", "k1", "events", "old")!.data.status).toBe("retracted");
     });
@@ -275,6 +506,7 @@ describe("structured memory tasks", () => {
             const call = await arriveOrEnd(arrival, terminal);
             expect(ids(call)).toEqual(["m1", "m2"]);
             expect(call.window.rerecords).toBe("old");
+            expect(call.trigger).toBe("rerecord");
             expect(call.window.messages[1].data).toBe("Edited reply");
             expect(eventRecord(t)).toEqual({ ...old, rerecord: true });
             expect(pageRecords(t)).toEqual([page]);
@@ -1058,6 +1290,12 @@ describe("structured memory tasks", () => {
             { kind: "endedThread", detail: "cancelled" },
             { kind: "endedThread", detail: "done" },
         ]);
+        expect(runRecord(t).labels).toEqual({
+            open: "Open promise",
+            done: "Done promise",
+            cancelled: "Cancelled promise",
+            moving: "Moving promise",
+        });
     });
 
     it("records uncovered windows in order, resumes after a service restart, and keeps chat revisions in statuses", async () => {
@@ -1262,6 +1500,7 @@ describe("structured memory tasks", () => {
             const t = structuredHarness({
                 hypaSettings: { structured: { cadence: row.cadence, cadenceTurns: 3 } },
                 structuredWriter: async (call) => {
+                    expect(call.trigger).toBe("manual");
                     seen.push(ids(call));
                     return record(t, call);
                 },

@@ -146,7 +146,7 @@ export type BatchCompactInput = Omit<CompactInput, "target"> & { targets: readon
 
 const SLOT_TOKEN_REGEX = /{{slot::([a-z]+)}}/g;
 /** What an empty list shows, so the model does not read it as a gap in the prompt. */
-const NONE = "(none)";
+export const NONE = "(none)";
 
 const FORMAT = (
     pageCandidatesLimit: number = LIMITS.pageCandidates,
@@ -677,14 +677,22 @@ export function threadReviewSlots({
     };
 }
 
-/** The parsed `messages` with their slots filled in one pass; a name that is no slot stays as it is. */
-export function fillSlots(messages: readonly OpenAIChat[], slots: Record<string, string>): OpenAIChat[] {
-    return messages.map((message) => ({
+export type SlotOccurrence = { name: string; text: string };
+export type FilledPrompt = { formated: OpenAIChat[]; slotOccurrences: SlotOccurrence[] };
+
+/** Fill the parsed messages in one pass and keep each nonempty slot insertion. */
+export function fillSlots(messages: readonly OpenAIChat[], slots: Record<string, string>): FilledPrompt {
+    const slotOccurrences: SlotOccurrence[] = [];
+    const formated = messages.map((message) => ({
         ...message,
-        content: message.content.replace(SLOT_TOKEN_REGEX, (token, name: string) =>
-            Object.hasOwn(slots, name) ? slots[name] : token,
-        ),
+        content: message.content.replace(SLOT_TOKEN_REGEX, (token, name: string) => {
+            if (!Object.hasOwn(slots, name)) return token;
+            const text = slots[name];
+            if (text !== "" && text !== NONE) slotOccurrences.push({ name, text });
+            return text;
+        }),
     }));
+    return { formated, slotOccurrences };
 }
 
 /** `frame` parsed with its slots in place, then the slots filled in one pass. */
@@ -692,7 +700,7 @@ function assemblePrompt<Slots extends Record<string, string>>(
     host: Pick<MemoryHost, "parseChatML">,
     frame: string,
     slots: Slots,
-): OpenAIChat[] {
+): FilledPrompt {
     // Each frame starts with a ChatML marker, so it always parses.
     return fillSlots(host.parseChatML(frame)!, slots);
 }
@@ -762,7 +770,7 @@ export function assembleAnalysisPrompt(
     host: Pick<MemoryHost, "parseChatML">,
     instructions: string,
     slots: AnalysisSlots,
-): OpenAIChat[] {
+): FilledPrompt {
     return assemblePrompt(host, analysisFrame(instructions), slots);
 }
 
@@ -771,7 +779,7 @@ export function assemblePatchPrompt(
     host: Pick<MemoryHost, "parseChatML">,
     instructions: string,
     slots: PatchSlots,
-): OpenAIChat[] {
+): FilledPrompt {
     return assemblePrompt(host, patchFrame(instructions), slots);
 }
 
@@ -780,7 +788,7 @@ export function assembleCompactPrompt(
     host: Pick<MemoryHost, "parseChatML">,
     instructions: string,
     slots: CompactSlots,
-): OpenAIChat[] {
+): FilledPrompt {
     return assemblePrompt(host, compactFrame(instructions), slots);
 }
 
@@ -789,7 +797,7 @@ export function assembleBatchCompactPrompt(
     host: Pick<MemoryHost, "parseChatML">,
     instructions: string,
     slots: BatchCompactSlots,
-): OpenAIChat[] {
+): FilledPrompt {
     return assemblePrompt(host, batchCompactFrame(instructions), slots);
 }
 
@@ -805,7 +813,7 @@ Answer with one JSON object, { "title": "...", "synopsis": "..." }. Use at most 
 Write both in this language: {{slot::language}}${addedInstructions(instructions)}<|im_end|>
 <|im_start|>user<|im_sep|>Events:
 {{slot::events}}<|im_end|>`;
-    return assemblePrompt(host, frame, slots);
+    return assemblePrompt(host, frame, slots).formated;
 }
 
 /** Reviews unresolved threads against the recorded events. Each verdict is a suggestion for the reader. */
@@ -821,5 +829,5 @@ Answer with one JSON object, { "reviews": [{ "threadId": "...", "verdict": "done
 
 Recent events in story order:
 {{slot::events}}<|im_end|>`;
-    return assemblePrompt(host, frame, slots);
+    return assemblePrompt(host, frame, slots).formated;
 }
