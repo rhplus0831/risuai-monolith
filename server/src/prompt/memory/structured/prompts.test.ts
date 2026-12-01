@@ -665,7 +665,7 @@ it("asks for a chapter in the writer language with the preset instructions and e
         } as unknown as Database;
         const { risuChatParser } = createNodeCbsEvaluator(db, { selectedCharID: -1 });
         const host = { db, parseChatML: (text: string) => parseChatML(text, risuChatParser) };
-        return assembleChapterPrompt(host, preset.settings.structured!.instructions, slots);
+        return assembleChapterPrompt(host, preset.settings.structured!.instructions, slots).formated;
     }
     const messages = assemble(false);
     expect(assemble(true)).toEqual(messages);
@@ -696,7 +696,7 @@ it("frames thread review verdicts and reasons with the writer language and bound
         events: [{ title: "The key", summary: "Mira unlocked the gate." }],
     });
     const instructions = "Keep the spelling.".padEnd(LIMITS.promptPatchChars, "x");
-    const messages = assembleThreadReviewPrompt(
+    const { formated: messages } = assembleThreadReviewPrompt(
         { parseChatML: (text) => parseChatML(text, risuChatParser) },
         instructions + "excess instructions",
         slots,

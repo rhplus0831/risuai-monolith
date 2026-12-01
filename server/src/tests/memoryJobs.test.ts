@@ -3,6 +3,10 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { sleep } from "./testSupport.ts";
+import { createResourceStore } from "../data/resourceStore.ts";
+import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
+import { messageSourceHash } from "../data/memoryStore.ts";
+import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 import {
     api,
     batch,
@@ -1077,6 +1081,69 @@ describe("the no-memory trim question", () => {
 });
 
 describe("credentials and the other consumers", () => {
+    it.each(["provider refusal", "invalid patch"])(
+        "logs a failed flush for %s and preserves pending rows",
+        async (failure) => {
+            vi.useFakeTimers({ toFake: ["Date"] });
+            onTestFinished(() => {
+                vi.useRealTimers();
+            });
+            vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+            await patchSettings({ memoryAlgorithmType: "structuredMemory" });
+            onTestFinished(async () => patchSettings({ memoryAlgorithmType: "" }));
+            const chaId = await seedCharacter({
+                messages: [
+                    { chatId: "u1", role: "user", data: "The harbor?" },
+                    { chatId: "a1", role: "char", data: "The crew arrived." },
+                ],
+            });
+            const store = createResourceStore({
+                file: path.join(rootDir, "save", "data", "resources.sqlite"),
+                kinds: createKindRegistry(DEFAULT_RESOURCE_KINDS),
+            });
+            onTestFinished(() => store.close());
+            const {
+                pages: [page],
+                events: [event],
+            } = memoryRecords(["arrival"], "The crew arrived.");
+            event.sources = store.readChatSource(chaId, "k").data!.message.map((message, index) => ({
+                messageId: message.chatId!,
+                index,
+                hash: messageSourceHash(message),
+            }));
+            const pending = { ...event, pendingPatch: { targets: [{ pageId: page.id, reason: "Arrival" }] } };
+            const revision = writeMemory(store, chaId, "k", { pages: [page], events: [pending] });
+            const before = store.memory.readRecord(chaId, "k", "events", event.id)!.data;
+            state.summaries = [
+                failure === "provider refusal" ? { fail: `Patch unavailable for ${EMBED_KEY}` } : '{"other":[]}',
+            ];
+
+            const { terminal } = await job("command", chaId, { mode: "manual" }, { command: { type: "memoryFlush" } });
+
+            const error = failure === "provider refusal" ? /Patch unavailable for \[redacted\]/ : /patch/i;
+            expect(terminal).toMatchObject({ type: "error", message: expect.stringMatching(error) });
+            expect(store.memory.readRecord(chaId, "k", "pages", page.id)!.data).toEqual(page);
+            expect(store.memory.readRecord(chaId, "k", "events", event.id)!.data).toEqual(before);
+            const log = await api(`/api/memory/structured/${chaId}/k/runs`);
+            expect(log.body).toMatchObject({
+                revision,
+                total: 1,
+                runs: [
+                    {
+                        kind: "flush",
+                        trigger: "manual",
+                        result: "failed",
+                        error: expect.stringMatching(error),
+                        startedAt: Date.now(),
+                        window: [],
+                        usage: { stages: [{ stage: "patch", calls: 1, status: "failed" }] },
+                    },
+                ],
+            });
+            expect(JSON.stringify(log.body)).not.toContain(EMBED_KEY);
+        },
+    );
+
     it(
         "an embedding error that echoes the key leaves it out of the job's error, every event, the chat, and the server log",
         async () => {

@@ -4,7 +4,7 @@ import { truncateCheckpointText as clampText } from "../../../../../shared/chatC
 import type { ChatGroup, ChatOp } from "../../../../../shared/chats.ts";
 import type { Chat, Message, character, groupChat } from "../../../../../shared/database.ts";
 import { selectedHypaV3Preset } from "../../../../../shared/hypaV3Presets.ts";
-import type { MemoryChatRef } from "../../../../../shared/jobs.ts";
+import type { MemoryChatRef, MemoryTokenPolicy } from "../../../../../shared/jobs.ts";
 import type { OpenAIChat } from "../../../../../shared/openai.ts";
 import { MAX_READ_RESPONSE_BYTES } from "../../../../../shared/resources.ts";
 import {
@@ -98,14 +98,24 @@ import {
 import { quoteTags, type QuoteTags } from "./quoteTags.ts";
 import { reconcileEvents } from "./reconcile.ts";
 import { eventVectorTexts } from "./retrieve.ts";
-import { collectRunLabels, measureInputBreakdown, memoryModelName, mergeInputBreakdowns } from "./usage.ts";
+import {
+    auxiliaryRun,
+    auxiliaryRunError,
+    collectRunLabels,
+    countStageInput,
+    memoryModelName,
+    mergeInputBreakdowns,
+    requestMemoryStage,
+    type StageInput,
+    stageUsage,
+} from "./usage.ts";
 import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWindow } from "./window.ts";
 
 /**
  * The Structured Memory writer: an analysis call per window unless a failed run supplies its parsed
  * analysis, a patch call when due and a writable target can be shown, and compaction calls for chunks
- * of sections a patch left past its budget. A window has a `memory_runs` row; a flush without a window
- * returns its result directly. The records are the writer's whole state: a restart loses nothing,
+ * of sections a patch left past its budget. Windows and flushes have separate kinds of `memory_runs`
+ * rows. The records are the writer's whole state: a restart loses nothing,
  * and pausing needs no table of its own. Analysis uses the chat's memory connection; patch and
  * compaction can name their own connections in the captured preset.
  *
@@ -151,9 +161,9 @@ import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWi
  *   A failed call ends the run `patchFailed` and leaves pending events waiting. A page it may not touch
  *   is no such failure: that page is listed and the rest commit, clearing even targets that were refused or gone.
  * - Flush without a window: `flushPendingPatches` patches eligible pending events and clears their
- *   fields in one write, with no run, scene rewrite, links, threads, or held-candidate changes. Its
- *   result reports the settled events, pages, refusals, warnings, model and tokens. A failed call writes
- *   nothing. It warms only changed sections after commit and keeps the result if warming fails.
+ *   fields in the same write as the flush run. Its result reports the settled events, pages, refusals,
+ *   warnings, model and tokens. A failed call can report a run to its caller. It warms changed sections
+ *   after commit and keeps the result if warming fails.
  * - Compaction: it comes before the commit, in the one run, so the event, its pages, and the recorded run
  *   stay one commit. A dry commit names the sections, grouped into calls by body length; only an
  *   unreadable batch answer retries each section singly. Every closing attempt recomputes the changes
@@ -194,6 +204,9 @@ type WriterContext = Pick<WriterArg, "host" | "scope"> & {
 };
 type FlushArg = WriterContext &
     Pick<WriterArg, "tokenizer" | "commit"> & {
+        tokenPolicy?: MemoryTokenPolicy;
+        trigger?: "manual" | "rebuild";
+        recordFailure?(run: MemoryRun): void;
         /** The caller's abort, separate from a host failure that can end vector warming. */
         signal: AbortSignal;
     };
@@ -205,7 +218,6 @@ type WriterStore = { memory: WriterMemory } & Pick<ResourceStore, "chatMeta" | "
 
 type PendingEvent = MemoryEvent & { pendingPatch: NonNullable<MemoryEvent["pendingPatch"]> };
 type WriterStage = "analysis" | "patch" | "compact";
-type StageInput = Pick<MemoryStageUsage, "inputTokens" | "inputBreakdown">;
 type WriterPrompt = Pick<FilledPrompt, "formated"> & Partial<Pick<FilledPrompt, "slotOccurrences">>;
 
 /** A run whose snapshot is stored: what the call and the later commits work from. */
@@ -531,10 +543,6 @@ function replayedInput(
         : null;
 }
 
-function stageUsage(stage: WriterStage, status?: MemoryStageUsage["status"]): MemoryStageUsage {
-    return { stage, calls: 0, inputTokens: 0, outputTokens: 0, durationMs: 0, status };
-}
-
 function recordStage(run: MemoryRun, entry: MemoryStageUsage): MemoryRun {
     const stages = [...(run.usage?.stages ?? [])];
     const index = stages.findIndex(({ stage }) => stage === entry.stage);
@@ -548,32 +556,12 @@ function recordStage(run: MemoryRun, entry: MemoryStageUsage): MemoryRun {
     };
 }
 
-async function countStageInput(
-    { tokenizer, host, input }: WriterArg,
-    { formated, slotOccurrences }: WriterPrompt,
-    replayedBreakdown?: MemoryInputBreakdown,
-): Promise<StageInput> {
-    let inputTokens = 0;
-    for (const message of formated) inputTokens += await tokenizer.tokenizeChat(message);
-    const inputBreakdown =
-        slotOccurrences === undefined
-            ? replayedBreakdown
-            : await measureInputBreakdown({
-                  callInputTokens: inputTokens,
-                  formated,
-                  slotOccurrences,
-                  host,
-                  tokenPolicy: input.tokenPolicy,
-              });
-    return { inputTokens, inputBreakdown };
-}
-
 /**
  * `run` as a failure, with the receipt a later reader shows; `reason` is a stored code. A run under a
  * custom prompt says so on its receipt and keeps the error there too, so a person tuning the prompt reads
  * the missing field or slot where the receipt is.
  */
-function failedRun(run: MemoryRun, reason: string, error: string): MemoryRun {
+function failedRun(run: MemoryRun, reason: string, error: string): MemoryRun & { receipt: MemoryReceipt } {
     const receipt: MemoryReceipt = {
         state: "failed",
         reason,
@@ -807,7 +795,14 @@ async function openRun(
         }
         const analysisUsage =
             replayed?.analysis === undefined
-                ? { ...stageUsage("analysis"), ...(await countStageInput(arg, built, replayed?.inputBreakdown)) }
+                ? {
+                      ...stageUsage("analysis"),
+                      ...(await countStageInput(
+                          { ...arg, tokenPolicy: input.tokenPolicy },
+                          built,
+                          replayed?.inputBreakdown,
+                      )),
+                  }
                 : stageUsage("analysis", "reused");
         run = recordStage(run, analysisUsage);
         const answer = commit(contents.revision, { runs: [...interrupted, run] });
@@ -1186,7 +1181,7 @@ export function createStructuredWriter(
             if (entry) run = recordStage(run, { ...entry, status: "failed" });
             const failed = failedRun({ ...run, durationMs: now() - startedAt, ...kept }, reason, error);
             const committed = commitFresh(store, arg, opened.revision, (fresh) => {
-                const labels = collectRunLabels(failed, fresh);
+                const labels = collectRunLabels({ analysis: failed.analysis, receipt: failed.receipt }, fresh);
                 return { runs: [{ ...failed, labels }] };
             });
             return committed.outcome === "committed" ? { outcome: "failed", error } : committed;
@@ -1205,7 +1200,9 @@ export function createStructuredWriter(
             let model = resolved.kind === "resolved" ? resolved.aiModel : undefined;
             const modelName = memoryModelName(resolved);
             const { inputTokens, inputBreakdown } =
-                stage === "analysis" ? opened.analysisInput : await countStageInput(arg, prompt);
+                stage === "analysis"
+                    ? opened.analysisInput
+                    : await countStageInput({ ...arg, tokenPolicy: input.tokenPolicy }, prompt);
             const stageStartedAt = now();
             let outputTokens = 0;
             let status: MemoryStageUsage["status"] = "failed";
@@ -1500,10 +1497,10 @@ export function createStructuredWriter(
 }
 
 /**
- * Applies pending page updates without recording a window or a run. Every closing attempt verifies
+ * Applies pending page updates and logs the flush without recording a window. Every closing attempt verifies
  * the participating events against fresh records and messages; revision retries reuse the answers.
- * Only changed pages and settled events enter the one write. Call failures leave all records intact,
- * and host failures propagate to the caller. Warming after commit cannot discard the result, except
+ * The run, changed pages and settled events enter the one write. Call failures can be logged separately
+ * without changing pages or events. Host failures propagate to the caller. Warming cannot discard the result, except
  * when the caller aborts. The caller owns admission, the writer lease, and the synchronous write fence.
  */
 export async function flushPendingPatches(
@@ -1515,9 +1512,10 @@ export async function flushPendingPatches(
     | { outcome: "failed"; error: string }
     | { outcome: "skipped"; reason: string }
 > {
-    const { host, input, tokenizer, signal } = arg;
+    const { host, input, signal } = arg;
     const { chaId, chatId } = input.chatRef;
     const now = options.now ?? Date.now;
+    const startedAt = now();
     host.fence();
     const contents = store.memory.readContents(chaId, chatId);
     if (!contents) return { outcome: "skipped", reason: "chatGone" };
@@ -1539,16 +1537,41 @@ export async function flushPendingPatches(
             readPages(store, arg, contents),
         ),
     );
-    const { stageProfiles } = writerSettings(host);
+    const { stageProfiles, fineTuning } = writerSettings(host);
+    const patchUsage = stageUsage("patch");
+    const compactUsage = stageUsage("compact");
+    const eventTitles = events.slice(0, 8).map(({ title }) => clampText(storedText(title), LIMITS.eventTitleChars));
+    const settledRun = (pages: number) => ({
+        ...auxiliaryRun({
+            subject: { kind: "flush", events: events.length, pages, eventTitles },
+            trigger: arg.trigger ?? "manual",
+            startedAt,
+            durationMs: now() - startedAt,
+            stages: compactUsage.calls > 0 ? [patchUsage, compactUsage] : [patchUsage],
+        }),
+        ...(fineTuning ? { customPrompt: true } : {}),
+    });
+    const recordFailure = (reason: string, error: unknown, usage: MemoryStageUsage) => {
+        if (usage.stage === "patch" || usage.status !== "ok") usage.status = "failed";
+        if (!arg.recordFailure) return;
+        const run = failedRun(settledRun(0), reason, auxiliaryRunError(host, error));
+        run.receipt.refused = shown.refused;
+        arg.recordFailure({ ...run, labels: collectRunLabels(run, contents) });
+    };
     const call = async (
-        formated: OpenAIChat[],
+        prompt: FilledPrompt,
         stage: "patch" | "compact",
     ): Promise<{ text: string } | { reason: string; error: string }> => {
-        for (const message of formated) {
-            result.inputTokens += await tokenizer.tokenizeChat(message);
-        }
-        const response = await host.request(formated, { profileId: stageProfiles[stage] });
-        result.model = response.model ?? result.model;
+        const usage = stage === "patch" ? patchUsage : compactUsage;
+        const profileId = stageProfiles[stage];
+        const response = await requestMemoryStage(
+            arg,
+            prompt,
+            usage,
+            resolveScopeMemoryModel(arg.scope, profileId),
+            profileId,
+            now,
+        );
         if (response.type === "fail") return { reason: "requestFailed", error: response.result };
         if (response.type !== "success") {
             return { reason: "unexpectedResponse", error: `Unexpected response type: ${response.type}` };
@@ -1556,18 +1579,31 @@ export async function flushPendingPatches(
         if (typeof response.result !== "string" || response.result.trim() === "") {
             return { reason: "emptyResponse", error: "The model's answer is empty" };
         }
-        result.outputTokens += await host.tokenize(response.result);
         return { text: response.result };
     };
     let patches: MemoryPatch[] = [];
     let patchWarnings: Warning[] = [];
     if (shown.rows.length > 0) {
-        const prompt = buildPatchPrompt(arg, { rows: shown.rows, event: newest, earlier: events.slice(0, -1) });
-        if ("error" in prompt) return { outcome: "failed", error: prompt.error };
-        const answer = await call(prompt.formated, "patch");
-        if ("error" in answer) return { outcome: "failed", error: answer.error };
+        let answer: Awaited<ReturnType<typeof call>>;
+        try {
+            const prompt = buildPatchPrompt(arg, { rows: shown.rows, event: newest, earlier: events.slice(0, -1) });
+            answer =
+                "error" in prompt
+                    ? { reason: "customPromptInvalid", error: prompt.error }
+                    : await call(prompt, "patch");
+        } catch (error) {
+            recordFailure("hostFailure", error, patchUsage);
+            throw error;
+        }
+        if ("error" in answer) {
+            recordFailure(answer.reason, answer.error, patchUsage);
+            return { outcome: "failed", error: answer.error };
+        }
         const parsed = parsePatches(answer.text);
-        if (!parsed.ok) return { outcome: "failed", error: parsed.error };
+        if (!parsed.ok) {
+            recordFailure("patchFailed", parsed.error, patchUsage);
+            return { outcome: "failed", error: parsed.error };
+        }
         patches = parsed.patches;
         patchWarnings = parsed.warnings;
     }
@@ -1604,7 +1640,12 @@ export async function flushPendingPatches(
     if (patches.length > 0) {
         const fresh = store.memory.readContents(chaId, chatId);
         if (!fresh) return { outcome: "skipped", reason: "chatGone" };
-        const compacted = await compactChanges(arg, attempt(fresh, []), ({ formated }) => call(formated, "compact"));
+        const compacted = await compactChanges(arg, attempt(fresh, []), (prompt) => call(prompt, "compact")).catch(
+            (error) => {
+                recordFailure("hostFailure", error, compactUsage);
+                throw error;
+            },
+        );
         compactions = compacted.compactions;
         compactionWarnings = compacted.warnings;
     }
@@ -1620,9 +1661,27 @@ export async function flushPendingPatches(
         result.refused = shown.refused;
         result.warnings = [...patchWarnings, ...compactionWarnings, ...written.warnings];
         sectionTexts = written.vectorTexts;
+        const run = settledRun(written.pages.length);
+        const { model, inputTokens, outputTokens } = run;
+        if (model) result.model = model;
+        result.inputTokens = inputTokens;
+        result.outputTokens = outputTokens;
+        const receipt: MemoryReceipt = {
+            state: "recorded",
+            runId: run.id,
+            pages: result.pages,
+            refused: result.refused,
+            warnings: result.warnings,
+            unverified: [],
+            model,
+            inputTokens,
+            outputTokens,
+            ...(run.customPrompt ? { customPrompt: true } : {}),
+        };
         return {
             events: events.map(({ pendingPatch, ...event }) => event),
             ...(written.pages.length > 0 ? { pages: written.pages } : {}),
+            runs: [{ ...run, patches, receipt, labels: collectRunLabels({ patches, receipt }, fresh) }],
         };
     });
     if (answer.outcome !== "committed") return answer;

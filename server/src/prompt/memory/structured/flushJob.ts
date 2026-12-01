@@ -8,6 +8,7 @@ import { createMemoryTaskHost, MemoryHostFailure } from "../memoryTaskHost.ts";
 import { storedMemoryAlgorithm } from "../storedAlgorithm.ts";
 import { admitRecord } from "./recordJob.ts";
 import { detachedHostDeps } from "./testRun.ts";
+import { appendAuxiliaryRun } from "./usage.ts";
 import { chatAdoptionHold, flushPendingPatches, writerHostDeps } from "./writer.ts";
 
 const FLUSH_REFUSALS: Readonly<Record<NonNullable<ReturnType<typeof jobMemoryBlockingReason>>, string>> = {
@@ -16,7 +17,7 @@ const FLUSH_REFUSALS: Readonly<Record<NonNullable<ReturnType<typeof jobMemoryBlo
         "A request trigger applies to this chat's requests, which needs this tab, so it cannot apply pending page updates",
 };
 
-/** Apply pending page updates on the job's writer lease, returning the result without a run or chat write. */
+/** Apply pending page updates on the job's writer lease, with a memory run for the outcome. */
 export async function runMemoryFlush(job: RunningJob, deps: GenerationRunnerDeps): Promise<void> {
     if (job.command?.type !== "memoryFlush") {
         throw new GenerationRunnerError(400, "Expected a memoryFlush command", { stage: "setup" });
@@ -80,7 +81,10 @@ export async function runMemoryFlush(job: RunningJob, deps: GenerationRunnerDeps
             input,
             host,
             tokenizer,
+            tokenPolicy: input.tokenPolicy,
+            trigger: "manual",
             signal: job.signal,
+            recordFailure: (run) => appendAuxiliaryRun(store.memory, input.chatRef, input.epoch, run),
             commit: (baseRevision, changes) => {
                 check();
                 if (!current()) return { outcome: "refused", reason: "staleInput" };

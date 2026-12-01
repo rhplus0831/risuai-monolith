@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { truncateCheckpointText } from "../../../../../shared/chatCheckpoints.ts";
-import type { MemoryTokenPolicy } from "../../../../../shared/jobs.ts";
+import type { MemoryChatRef, MemoryTokenPolicy } from "../../../../../shared/jobs.ts";
 import type { OpenAIChat } from "../../../../../shared/openai.ts";
 import {
     MEMORY_INPUT_BREAKDOWN_BUCKETS,
@@ -7,13 +8,17 @@ import {
     type MemoryInputBreakdownBucket,
     type MemoryPage,
     type MemoryRun,
+    type MemoryRunSubject,
+    type MemoryRunTrigger,
+    type MemoryStageUsage,
     type StructuredMemoryContents,
     STRUCTURED_MEMORY_LIMITS as LIMITS,
 } from "../../../../../shared/structuredMemory.ts";
 import { selectTokenizer } from "../../../../../shared/tokenizerChoice.ts";
+import type { ResourceStore } from "../../../data/resourceStore.ts";
 import type { ResolvedRequestModel } from "../../../llm/request.ts";
-import type { MemoryHost } from "../host.ts";
-import { NONE, type SlotOccurrence } from "./prompts.ts";
+import type { MemoryHost, MemoryTokenizer } from "../host.ts";
+import { NONE, type FilledPrompt, type SlotOccurrence } from "./prompts.ts";
 
 type DataBucket = Exclude<MemoryInputBreakdownBucket, "system">;
 
@@ -110,9 +115,120 @@ export function memoryModelName(model: ResolvedRequestModel): string | undefined
     return name.trim() && name !== model.aiModel ? name : undefined;
 }
 
-/** Snapshots titles for the references a run leaves in its analysis and receipt. */
+type StageCounter = { tokenizer: MemoryTokenizer; host: MemoryHost; tokenPolicy?: MemoryTokenPolicy };
+export type StageInput = Pick<MemoryStageUsage, "inputTokens" | "inputBreakdown">;
+
+export async function countStageInput(
+    { tokenizer, host, tokenPolicy }: StageCounter,
+    { formated, slotOccurrences }: Pick<FilledPrompt, "formated"> & Partial<Pick<FilledPrompt, "slotOccurrences">>,
+    replayedBreakdown?: MemoryInputBreakdown,
+): Promise<StageInput> {
+    let inputTokens = 0;
+    for (const message of formated) inputTokens += await tokenizer.tokenizeChat(message);
+    const inputBreakdown =
+        slotOccurrences === undefined
+            ? replayedBreakdown
+            : await measureInputBreakdown({
+                  callInputTokens: inputTokens,
+                  formated,
+                  slotOccurrences,
+                  host,
+                  tokenPolicy,
+              });
+    return { inputTokens, inputBreakdown };
+}
+
+export function stageUsage(stage: MemoryStageUsage["stage"], status?: MemoryStageUsage["status"]): MemoryStageUsage {
+    return { stage, calls: 0, inputTokens: 0, outputTokens: 0, durationMs: 0, status };
+}
+
+/** Accumulates usage across requests to the same stage, including when a request throws. */
+export async function requestMemoryStage(
+    counter: StageCounter,
+    prompt: FilledPrompt,
+    usage: MemoryStageUsage,
+    model: ResolvedRequestModel,
+    profileId: string | undefined,
+    now: () => number,
+) {
+    usage.model = model.kind === "resolved" ? model.aiModel : undefined;
+    usage.modelName = memoryModelName(model);
+    const { inputTokens, inputBreakdown } = await countStageInput(counter, prompt);
+    usage.inputTokens += inputTokens;
+    usage.inputBreakdown = mergeInputBreakdowns(usage.inputBreakdown, inputBreakdown);
+    const startedAt = now();
+    usage.calls++;
+    usage.status ??= "failed";
+    try {
+        const response = await counter.host.request(prompt.formated, { profileId });
+        usage.model = response.model ?? usage.model;
+        if (response.type === "success" && typeof response.result === "string" && response.result.trim()) {
+            usage.outputTokens += await counter.host.tokenize(response.result);
+            usage.status = "ok";
+        }
+        return response;
+    } finally {
+        usage.durationMs += now() - startedAt;
+    }
+}
+
+export function auxiliaryRun({
+    subject,
+    trigger,
+    stages,
+    startedAt,
+    durationMs,
+    error,
+}: {
+    subject: MemoryRunSubject;
+    trigger: MemoryRunTrigger;
+    stages: MemoryStageUsage[];
+    startedAt: number;
+    durationMs: number;
+    error?: string;
+}): MemoryRun {
+    const last = stages.findLast(({ model }) => model !== undefined);
+    return {
+        id: randomUUID(),
+        kind: subject.kind,
+        trigger,
+        subject,
+        startedAt,
+        window: [],
+        inputTokens: stages.reduce((sum, stage) => sum + stage.inputTokens, 0),
+        outputTokens: stages.reduce((sum, stage) => sum + stage.outputTokens, 0),
+        durationMs,
+        model: last?.model ?? "",
+        modelName: last?.modelName,
+        usage: { stages },
+        result: error === undefined ? "recorded" : "failed",
+        error,
+    };
+}
+
+export function auxiliaryRunError(host: MemoryHost, error: unknown): string {
+    return truncateCheckpointText(
+        host.redact(error instanceof Error ? error.message : String(error)),
+        LIMITS.runErrorChars,
+    );
+}
+
+export function appendAuxiliaryRun(
+    memory: Pick<ResourceStore["memory"], "appendRun">,
+    { chaId, chatId }: MemoryChatRef,
+    epoch: string,
+    run: MemoryRun,
+) {
+    try {
+        memory.appendRun(chaId, chatId, epoch, run);
+    } catch {
+        console.warn(`[memory] could not append the ${run.kind} run`);
+    }
+}
+
+/** Snapshots titles for the references a run leaves in its analysis, patches and receipt. */
 export function collectRunLabels(
-    { analysis, receipt }: Pick<MemoryRun, "analysis" | "receipt">,
+    { analysis, patches, receipt }: Pick<MemoryRun, "analysis" | "patches" | "receipt">,
     contents: Pick<StructuredMemoryContents, "pages" | "trash" | "threads">,
     created: readonly Pick<MemoryPage, "id" | "title">[] = [],
 ): Record<string, string> | undefined {
@@ -138,6 +254,7 @@ export function collectRunLabels(
         for (const { threadId } of event.openThreads.transitions) threadIds.add(threadId);
         for (const { targetId } of pageCandidates) addPage(targetId);
     }
+    for (const { pageId } of patches ?? []) addPage(pageId);
     for (const { candidate } of receipt?.refused ?? []) addPage(candidate.targetId);
     for (const { pageId, detail, kind } of receipt?.warnings ?? []) {
         addPage(pageId);

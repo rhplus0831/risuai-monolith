@@ -5,6 +5,7 @@ import type { MemoryChatRef, MemoryTaskBase } from "../../../../../shared/jobs.t
 import {
     type MemoryChapter,
     type MemoryEvent,
+    type MemoryRunSubject,
     type MemoryStoryDate,
     type StructuredMemoryChaptersResult,
     memoryChapterMark,
@@ -16,21 +17,22 @@ import { isPlainObject } from "../../../../../shared/valueKinds.ts";
 import { orderMemoryEvents } from "../../../data/memoryStore.ts";
 import { ResourceValidationError, type ResourceStore } from "../../../data/resourceStore.ts";
 import { GenerationRunnerError, markFailure, type RunningJob } from "../../../jobs/generationJobs.ts";
-import type { JobScope } from "../../../jobs/jobScope.ts";
+import { resolveScopeMemoryModel, type JobScope } from "../../../jobs/jobScope.ts";
 import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
 import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../../runner.ts";
-import type { MemoryHost } from "../host.ts";
+import type { MemoryHost, MemoryTokenizer } from "../host.ts";
 import { createMemoryTaskHost, MemoryHostFailure } from "../memoryTaskHost.ts";
 import { answerJson } from "./analysis.ts";
 import { storedText } from "./pages.ts";
 import { assembleChapterPrompt, chapterSlots } from "./prompts.ts";
 import { admitRecord } from "./recordJob.ts";
 import { detachedHostDeps } from "./testRun.ts";
+import { appendAuxiliaryRun, auxiliaryRun, auxiliaryRunError, requestMemoryStage, stageUsage } from "./usage.ts";
 import { writerHostDeps, writerLanguage, writerSettings } from "./writer.ts";
 
 /**
  * Makes display chapters from older Timeline events, or remakes a chapter from its surviving
- * members. Each request reads one ordered set of events and writes no writer run or token totals.
+ * members. Each attempt reads one ordered set of events and logs its outcome and token usage.
  * The caller's guard checks cancellation, maintenance, epoch and chat source generation before
  * requests and writes. One process owns the database and its store calls are synchronous, so no
  * writer lease is needed: nothing can write between checking the current ids and marks and saving
@@ -39,10 +41,13 @@ import { writerHostDeps, writerLanguage, writerSettings } from "./writer.ts";
  */
 
 type ChapterStore = Pick<ResourceStore, "memory" | "readChatSource">;
-type ChapterCall = Pick<MemoryTaskBase, "chatRef" | "epoch"> & {
+type ChapterCall = Pick<MemoryTaskBase, "chatRef" | "epoch" | "tokenPolicy"> & {
     store: ChapterStore;
     scope: JobScope;
     host: MemoryHost;
+    tokenizer: MemoryTokenizer;
+    trigger: "auto" | "manual";
+    now?: () => number;
     guard: () => void;
 };
 type ChapterEvent = { id: string; mark: string; date?: MemoryStoryDate; title: string; summary: string };
@@ -99,20 +104,69 @@ export function readChapter(text: string): ChapterText | null {
     return title && synopsis ? { title, synopsis } : null;
 }
 
-async function requestChapter(
-    { host, scope, chatRef, guard }: ChapterCall,
+async function attemptChapter(
+    arg: ChapterCall,
     events: ChapterEvent[],
-): Promise<ChapterText | { reason: string }> {
-    const slots = chapterSlots({ language: writerLanguage({ scope, host, input: { chatRef } }), events });
-    const messages = assembleChapterPrompt(host, writerSettings(host).instructions, slots);
-    guard();
-    const response = await host.request(messages, { profileId: writerSettings(host).stageProfiles.chapter });
-    if (response.type === "fail") return { reason: host.redact(response.result) };
-    if (response.type !== "success") return { reason: host.redact(`Unexpected response type: ${response.type}`) };
-    if (typeof response.result !== "string" || !response.result.trim()) {
-        return { reason: host.redact("The model's answer is empty") };
+    save: (text: ChapterText) => boolean,
+    remakeTitle?: string,
+): Promise<boolean> {
+    const { store, host, scope, chatRef, epoch, guard, now = Date.now } = arg;
+    const startedAt = now();
+    const subject: Extract<MemoryRunSubject, { kind: "chapter" }> = { kind: "chapter", events: events.length };
+    if (remakeTitle !== undefined) {
+        subject.remake = true;
+        subject.title = clampText(storedText(remakeTitle), LIMITS.eventTitleChars);
     }
-    return readChapter(response.result) ?? { reason: host.redact("The answer needs a chapter title and synopsis") };
+    const usage = stageUsage("chapter", "failed");
+    let error: string | undefined;
+    const fail = (reason: unknown) => {
+        error = auxiliaryRunError(host, reason);
+        return false;
+    };
+    try {
+        const { instructions, stageProfiles } = writerSettings(host);
+        const profileId = stageProfiles.chapter;
+        const model = resolveScopeMemoryModel(scope, profileId);
+        const slots = chapterSlots({ language: writerLanguage({ scope, host, input: { chatRef } }), events });
+        const prompt = assembleChapterPrompt(host, instructions, slots);
+        guard();
+        const response = await requestMemoryStage(arg, prompt, usage, model, profileId, now);
+        guard();
+        const answer = chapterAnswer(response);
+        if ("reason" in answer) {
+            usage.status = "failed";
+            return fail(answer.reason);
+        }
+        subject.title = answer.title;
+        try {
+            return save(answer) || fail("The chapter's events changed during the request");
+        } catch (error) {
+            if (!(error instanceof ResourceValidationError)) throw error;
+            return fail(error);
+        }
+    } catch (error) {
+        fail(error);
+        throw error;
+    } finally {
+        const run = auxiliaryRun({
+            subject,
+            trigger: arg.trigger,
+            startedAt,
+            durationMs: now() - startedAt,
+            stages: [usage],
+            error,
+        });
+        appendAuxiliaryRun(store.memory, chatRef, epoch, run);
+    }
+}
+
+function chapterAnswer(response: Awaited<ReturnType<MemoryHost["request"]>>): ChapterText | { reason: string } {
+    if (response.type === "fail") return { reason: response.result };
+    if (response.type !== "success") return { reason: `Unexpected response type: ${response.type}` };
+    if (typeof response.result !== "string" || !response.result.trim()) {
+        return { reason: "The model's answer is empty" };
+    }
+    return readChapter(response.result) ?? { reason: "The answer needs a chapter title and synopsis" };
 }
 
 function sameMembers(current: ChapterEvent[], sent: ChapterEvent[]): boolean {
@@ -155,19 +209,13 @@ export async function makeChapters(arg: ChapterCall & { limit: number }) {
         const unit = attempted.size < limit && units.find((events) => !attempted.has(unitKey(events)));
         if (!unit) return { made, failed, left: units.length };
         attempted.add(unitKey(unit));
-        const answer = await requestChapter(arg, unit);
-        guard();
-        if ("reason" in answer || !chapterUnits(store, chatRef)?.some((events) => sameMembers(events, unit))) {
-            failed++;
-            continue;
-        }
-        try {
+        const saved = await attemptChapter(arg, unit, (answer) => {
+            if (!chapterUnits(store, chatRef)?.some((events) => sameMembers(events, unit))) return false;
             store.memory.chapters.add(chaId, chatId, epoch, newChapter(answer, unit));
-            made++;
-        } catch (error) {
-            if (!(error instanceof ResourceValidationError)) throw error;
-            failed++;
-        }
+            return true;
+        });
+        if (saved) made++;
+        else failed++;
     }
 }
 
@@ -179,7 +227,7 @@ function remakeMembers(store: ChapterStore, chatRef: MemoryChatRef, chapterId: s
     if (!chat) return null;
     const members = new Set(chapter.events.map(({ id }) => id));
     const live = readEvents(store, chatRef, members).filter(({ status }) => status !== "retracted");
-    return { live: live.length, placed: placedEvents(live, chat.message) };
+    return { live: live.length, placed: placedEvents(live, chat.message), title: chapter.title };
 }
 
 /** A repeat after removal answers "removed" without a write. A failed or outdated remake keeps the old chapter. */
@@ -196,18 +244,18 @@ export async function remakeChapter(
         return "removed";
     }
     if (!members.placed.length) return "kept";
-    const answer = await requestChapter(arg, members.placed);
-    guard();
-    if ("reason" in answer) return "kept";
-    const current = remakeMembers(store, chatRef, chapterId);
-    if (!current || !sameMembers(current.placed, members.placed)) return "kept";
-    try {
-        store.memory.chapters.replace(chaId, chatId, epoch, chapterId, newChapter(answer, members.placed));
-        return "replaced";
-    } catch (error) {
-        if (!(error instanceof ResourceValidationError)) throw error;
-        return "kept";
-    }
+    const saved = await attemptChapter(
+        arg,
+        members.placed,
+        (answer) => {
+            const current = remakeMembers(store, chatRef, chapterId);
+            if (!current || !sameMembers(current.placed, members.placed)) return false;
+            store.memory.chapters.replace(chaId, chatId, epoch, chapterId, newChapter(answer, members.placed));
+            return true;
+        },
+        members.title,
+    );
+    return saved ? "replaced" : "kept";
 }
 
 const CHAPTER_REFUSALS: Readonly<Record<NonNullable<ReturnType<typeof jobMemoryBlockingReason>>, string>> = {
@@ -252,7 +300,7 @@ export async function runMemoryChapters(job: RunningJob, deps: GenerationRunnerD
             throw new GenerationRunnerError(409, "The chat changed while making chapters");
         }
     };
-    const { host } = createMemoryTaskHost({
+    const { host, tokenizer } = createMemoryTaskHost({
         scope,
         input: base,
         deps: writerHostDeps(detachedHostDeps(deps), scope.db),
@@ -260,7 +308,17 @@ export async function runMemoryChapters(job: RunningJob, deps: GenerationRunnerD
         fence: guard,
     });
     try {
-        const arg = { store, scope, host, chatRef: base.chatRef, epoch: base.epoch, guard };
+        const arg: ChapterCall = {
+            store,
+            scope,
+            host,
+            tokenizer,
+            tokenPolicy: base.tokenPolicy,
+            trigger: "manual",
+            chatRef: base.chatRef,
+            epoch: base.epoch,
+            guard,
+        };
         const result: StructuredMemoryChaptersResult =
             "limit" in command
                 ? { kind: "memoryChapters", ...(await makeChapters({ ...arg, limit: command.limit })) }

@@ -4,7 +4,9 @@ import { LLMFormat } from "../../../../../shared/llm.ts";
 import { NO_GENERATION_HOOKS } from "../../../../../shared/jobs.ts";
 import { STRUCTURED_MEMORY_LIMITS as LIMITS, type MemoryThreadState } from "../../../../../shared/structuredMemory.ts";
 import { messageSourceHash, type MemoryChanges } from "../../../data/memoryStore.ts";
+import { ResourceConflictError } from "../../../data/resourceStore.ts";
 import type { RunningJob } from "../../../jobs/generationJobs.ts";
+import { resolveScopeMemoryModel } from "../../../jobs/jobScope.ts";
 import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
 import { createFixture } from "../../../tests/fixtures/memory/structured/harness.ts";
 import { generateStory } from "../../../tests/fixtures/memory/structured/story.ts";
@@ -18,7 +20,7 @@ afterEach(() => vi.useRealTimers());
 const story = generateStory({ language: "en", turns: 20, seed: 17 });
 const thread = (id: string, state: MemoryThreadState) => ({ id, title: id, state, who: [] });
 
-function reviewChat(reviewProfile = "") {
+function reviewChat(reviewProfile = "", remote = false) {
     const fixture = createFixture({ story, algorithm: "structuredMemory" });
     onTestFinished(() => fixture.dispose());
     const {
@@ -37,7 +39,7 @@ function reviewChat(reviewProfile = "") {
         ],
     });
     const initial = fixture.jobScope();
-    if (reviewProfile) {
+    if (reviewProfile || remote) {
         const kind = kinds.get("hypaV3Presets")!;
         store.put(
             kind,
@@ -67,7 +69,9 @@ function reviewChat(reviewProfile = "") {
             profiles,
             "main",
             [
-                ...initial.modelProfiles,
+                ...initial.modelProfiles.map((profile, i) =>
+                    remote && i === 0 ? { ...profile, modelId: "dynamic_google_gemini-test" } : profile,
+                ),
                 { ...initial.modelProfiles[0], id: "review", name: "Review" },
                 {
                     ...initial.modelProfiles[0],
@@ -80,6 +84,11 @@ function reviewChat(reviewProfile = "") {
             store.get(profiles, "main")!.revision,
         );
     }
+    if (remote) {
+        const providers = kinds.get("providers")!;
+        const stored = store.get(providers, "main")!;
+        store.put(providers, "main", { ...(stored.data as object), googleClaudeTokenizing: true }, stored.revision);
+    }
     const scope = fixture.jobScope();
     const { host } = fixture.hostOf(scope);
     const request = vi
@@ -88,12 +97,14 @@ function reviewChat(reviewProfile = "") {
     if (reviewProfile === "deleted")
         request.mockImplementation((spec) => host.request(spec.arg.formated, { profileId: spec.arg.profileId }));
     const emit = vi.fn<RunningJob["emit"]>();
+    const count = vi.fn(async (text: string) => text.length);
     const deps = {
         store,
         kinds,
         rootDir: fixture.dir,
         llm: { runInJob: request },
         embeddings: { forJob: () => host.embeddings },
+        tokens: { count },
         cbsTimeLimits: UNHURRIED_CBS,
     } as unknown as GenerationRunnerDeps;
     const review = (threadIds: string[]) =>
@@ -124,6 +135,13 @@ function reviewChat(reviewProfile = "") {
         request,
         emit,
         store,
+        count,
+        model: resolveScopeMemoryModel(scope, reviewProfile || undefined),
+        contents: () => store.memory.readContents(chaId, chatId)!,
+        runs: () =>
+            store.memory
+                .readContents(chaId, chatId)!
+                .runs.map(({ id }) => store.memory.readRecord(chaId, chatId, "runs", id)!.data),
         messages: fixture.messages(),
         write: (changes: MemoryChanges) => writeMemory(store, chaId, chatId, changes),
     };
@@ -133,7 +151,7 @@ it.each(["named", "deleted", "plugin"])("uses the %s review connection without f
     const profile = connection === "named" ? "review" : connection;
     const t = reviewChat(profile);
     t.write({ threads: [thread("gate", "open")] });
-    const writes = t.store.writeCount();
+    const { revision } = t.contents();
     if (profile === "review") {
         await t.review(["gate"]);
         expect(t.request).toHaveBeenCalledTimes(1);
@@ -146,7 +164,18 @@ it.each(["named", "deleted", "plugin"])("uses the %s review connection without f
         expect(t.request).toHaveBeenCalledTimes(profile === "plugin" ? 0 : 1);
         expect(t.emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "done" }));
     }
-    expect(t.store.writeCount()).toBe(writes);
+    expect(t.contents().revision).toBe(revision);
+    expect(t.runs()).toMatchObject(
+        profile === "plugin"
+            ? []
+            : [
+                  {
+                      kind: "threadReview",
+                      trigger: "manual",
+                      result: profile === "review" ? "recorded" : "failed",
+                  },
+              ],
+    );
 });
 
 it("asks once about the unresolved threads with bounded titles and the last twenty placed events in story order", async () => {
@@ -190,7 +219,7 @@ it("asks once about the unresolved threads with bounded titles and the last twen
         ],
     });
     t.write({ events: [early] });
-    const writes = t.store.writeCount();
+    const { revision } = t.contents();
     await t.review(["gate", "unknown", "paused", "done", "cancelled", "ferry", "crew"]);
     expect(t.request).toHaveBeenCalledTimes(1);
     const [{ mode, arg }] = t.request.mock.calls[0];
@@ -231,7 +260,8 @@ it("asks once about the unresolved threads with bounded titles and the last twen
                 : { date: null, title: "Arrival " + i, summary: "Detail " + i };
         }),
     );
-    expect(t.store.writeCount()).toBe(writes);
+    expect(t.contents().revision).toBe(revision);
+    expect(t.runs()).toMatchObject([{ kind: "threadReview", result: "recorded", subject: { threads: 3 } }]);
 });
 
 it("keeps a sent thread's first verdict only if valid and cuts its reason to 200 UTF-16 units", async () => {
@@ -256,10 +286,17 @@ it("keeps a sent thread's first verdict only if valid and cuts its reason to 200
         type: "success",
         result: "Answer:\n```json\n" + JSON.stringify({ reviews }) + "\n```",
     });
-    const writes = t.store.writeCount();
+    const { revision } = t.contents();
     await t.review(ids);
     expect(t.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "done", result: { reviews: kept } }));
-    expect(t.store.writeCount()).toBe(writes);
+    expect(t.contents().revision).toBe(revision);
+    expect(t.runs()).toMatchObject([
+        {
+            kind: "threadReview",
+            result: "recorded",
+            subject: { threads: 5, verdicts: { done: 1, cancelled: 1, keep: 1 } },
+        },
+    ]);
 });
 
 it("finishes with an empty review without contacting the model when no requested thread is unresolved", async () => {
@@ -277,17 +314,119 @@ it("finishes with an empty review without contacting the model when no requested
     expect(t.request).not.toHaveBeenCalled();
     expect(t.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "done", result: { reviews: [] } }));
     expect(t.store.writeCount()).toBe(writes);
+    expect(t.runs()).toEqual([]);
 });
 
 it("fails a review when the extracted object has no reviews list", async () => {
     const t = reviewChat();
     t.write({ threads: [thread("gate", "open")] });
-    const writes = t.store.writeCount();
+    const { revision } = t.contents();
     for (const answer of [{}, { reviews: {} }]) {
         t.request.mockResolvedValueOnce({ type: "success", result: JSON.stringify(answer) });
         await expect(t.review(["gate"])).rejects.toThrow();
     }
     expect(t.request).toHaveBeenCalledTimes(2);
     expect(t.emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "done" }));
-    expect(t.store.writeCount()).toBe(writes);
+    expect(t.contents().revision).toBe(revision);
+    expect(t.runs()).toMatchObject(
+        Array.from({ length: 2 }, () => ({
+            kind: "threadReview",
+            result: "failed",
+            error: "The thread review answer needs a reviews list",
+            usage: {
+                stages: [{ stage: "threadReview", calls: 1, status: "failed", outputTokens: expect.any(Number) }],
+            },
+        })),
+    );
+});
+
+it.each([false, true])("records review timing and token usage with remote counting %s", async (remote) => {
+    const t = reviewChat("review", remote);
+    const event = memoryRecords(["arrival"]).events[0];
+    t.write({
+        threads: [thread("gate", "open")],
+        events: [
+            {
+                ...event,
+                sources: [{ messageId: t.messages[0].chatId!, index: 0, hash: messageSourceHash(t.messages[0]) }],
+            },
+        ],
+    });
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const startedAt = Date.now();
+    const answer = '{"reviews":[]}';
+    t.request.mockImplementationOnce(async () => {
+        vi.setSystemTime(startedAt + 27);
+        return { type: "success", result: answer };
+    });
+    await t.review(["gate"]);
+
+    const [system, user] = t.request.mock.calls[0][0].arg.formated.map(({ content }) => content);
+    expect(t.count.mock.calls.map(([text]) => text)).toEqual(
+        remote
+            ? [system, user, answer]
+            : [system, user, expect.stringContaining("gate"), expect.stringContaining(event.title), answer],
+    );
+    if (t.model.kind !== "resolved") throw new Error("Expected a review model");
+    const {
+        aiModel: model,
+        modelInfo: { name: modelName },
+    } = t.model;
+    const [run] = t.runs();
+    expect(run).toMatchObject({
+        kind: "threadReview",
+        result: "recorded",
+        startedAt,
+        durationMs: 27,
+        model,
+        modelName,
+        window: [],
+        subject: { kind: "threadReview", threads: 1, verdicts: { done: 0, cancelled: 0, keep: 0 } },
+        usage: {
+            stages: [
+                {
+                    stage: "threadReview",
+                    calls: 1,
+                    status: "ok",
+                    durationMs: 27,
+                    model,
+                    modelName,
+                    outputTokens: answer.length,
+                    inputBreakdown: {
+                        system: expect.any(Number),
+                        threads: expect.any(Number),
+                        events: expect.any(Number),
+                        ...(remote ? { estimated: true } : {}),
+                    },
+                },
+            ],
+        },
+    });
+    const { system: rules, threads, events } = run.usage!.stages[0].inputBreakdown!;
+    expect(rules! + threads! + events!).toBe(run.inputTokens);
+});
+
+it("logs a thrown host error and preserves a later review when its append conflicts", async () => {
+    const t = reviewChat();
+    t.write({ threads: [thread("gate", "open")] });
+    const { revision } = t.contents();
+    t.request.mockImplementationOnce(async (spec) => {
+        spec.endJob("Host stopped");
+        return { type: "success", result: '{"reviews":[]}' };
+    });
+    await expect(t.review(["gate"])).rejects.toThrow("Host stopped");
+    expect(t.runs()).toMatchObject([{ kind: "threadReview", result: "failed", error: "Host stopped" }]);
+
+    const append = vi.spyOn(t.store.memory, "appendRun").mockImplementationOnce(() => {
+        throw new ResourceConflictError(null);
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const reviews = [{ threadId: "gate", verdict: "keep", reason: "Still open" }];
+    t.request.mockResolvedValueOnce({ type: "success", result: JSON.stringify({ reviews }) });
+    await t.review(["gate"]);
+    expect(t.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "done", result: { reviews } }));
+    expect(append).toHaveBeenCalledTimes(1);
+    expect(t.runs()).toHaveLength(1);
+    expect(t.contents().revision).toBe(revision);
 });

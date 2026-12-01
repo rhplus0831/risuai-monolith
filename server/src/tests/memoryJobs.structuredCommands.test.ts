@@ -117,7 +117,14 @@ describe("structured memory job hand-offs", () => {
             expect(store.memory.readRecord(chaId, "k", "pages", page.id)!.data.sections).toEqual([
                 expect.objectContaining({ body: "The gate opened.", provenance: [event.id], sources: event.sources }),
             ]);
-            expect(store.memory.readContents(chaId, "k")!.runs).toEqual([]);
+            const rows = store.memory.readContents(chaId, "k")!.runs;
+            expect(rows).toMatchObject([{ kind: "flush", result: "recorded" }]);
+            expect(store.memory.readRecord(chaId, "k", "runs", rows[0].id)!.data).toMatchObject({
+                kind: "flush",
+                trigger: "manual",
+                receipt: { pages: [{ pageId: page.id }] },
+                subject: { events: 1, pages: 1, eventTitles: [event.title] },
+            });
             expect(store.readChatSource(chaId, "k")).toEqual(source);
             expect(summaries()).toHaveLength(1);
             expect(fake.leases).toEqual([{ chatRef: { chaId, chatId: "k" }, ownerId: currentJobId, released: true }]);
@@ -178,11 +185,49 @@ describe("structured memory job hand-offs", () => {
             expect(fake.leases).toEqual([{ chatRef: { chaId, chatId: "k" }, ownerId: currentJobId, released: true }]);
         });
 
-        it("delivers the thread review in done.result without changing the chat or its memory", async () => {
+        it("returns the patch error when a rebuild prevents appending its failed flush", async () => {
+            const { chaId, store } = await pendingFlush();
+            const before = readRecordSet(store.memory, chaId, "k");
+            let entered!: () => void;
+            const arrived = new Promise<void>((resolve) => {
+                entered = resolve;
+            });
+            let release!: () => void;
+            const held = new Promise<void>((resolve) => {
+                release = resolve;
+            });
+            onTestFinished(release);
+            state.holdSummary = async () => {
+                entered();
+                await held;
+            };
+            state.summaries = ['{"other":[]}'];
+            const finished = flushJob(chaId);
+            await Promise.race([
+                arrived,
+                finished.then(() => {
+                    throw new Error("Flush ended before the provider call");
+                }),
+            ]);
+            store.memory.rebuild.begin(chaId, "k", { epoch: store.epoch(), mode: "rebuild", plan: [["u1", "a1"]] }, {});
+            release();
+
+            const { terminal } = await finished;
+            expect(terminal).toMatchObject({
+                type: "error",
+                stage: "request",
+                message: expect.stringMatching(/patch/i),
+            });
+            const after = readRecordSet(store.memory, chaId, "k")!;
+            expect(after).toEqual(before);
+            expect(after.contents.runs).toEqual([]);
+        });
+
+        it("delivers the thread review and logs its verdicts at the same memory revision", async () => {
             const chaId = await seedCharacter({ messages });
             const store = testStore();
             onTestFinished(() => store.close());
-            writeMemory(store, chaId, "k", memoryRecords(["promise"]));
+            const revision = writeMemory(store, chaId, "k", memoryRecords(["promise"]));
             const beforeChat = await readChat(chaId);
             const beforeMemory = readRecordSet(store.memory, chaId, "k");
             const result = { reviews: [{ threadId: "promise", verdict: "done", reason: "The letter arrived." }] };
@@ -199,7 +244,25 @@ describe("structured memory job hand-offs", () => {
             expect(reviewed.terminal?.type === "done" && reviewed.terminal.result).toEqual(result);
             expect(summaries()).toHaveLength(1);
             expect(await readChat(chaId)).toEqual(beforeChat);
-            expect(readRecordSet(store.memory, chaId, "k")).toEqual(beforeMemory);
+            const afterMemory = readRecordSet(store.memory, chaId, "k")!;
+            expect({
+                ...afterMemory,
+                contents: { ...afterMemory.contents, runs: beforeMemory!.contents.runs },
+            }).toEqual(beforeMemory);
+            const log = await api(`/api/memory/structured/${chaId}/k/runs`);
+            expect(log.body).toMatchObject({
+                revision,
+                total: 2,
+                runs: [
+                    {
+                        kind: "threadReview",
+                        trigger: "manual",
+                        result: "recorded",
+                        subject: { threads: 1, verdicts: { done: 1, cancelled: 0, keep: 0 } },
+                    },
+                    { id: "promise" },
+                ],
+            });
         });
 
         it("reports the made chapter in done and remakes it with the same frame under fine-tuning", async () => {
@@ -253,7 +316,25 @@ describe("structured memory job hand-offs", () => {
             expect(JSON.stringify(prompts[0])).toContain("Korean");
             expect(JSON.stringify(prompts[0])).toContain(settings.instructions);
             expect(prompts[1]).toEqual(prompts[0]);
-            expect(store.memory.readContents(chaId, "k")!.runs).toEqual([]);
+            const log = await api(`/api/memory/structured/${chaId}/k/runs`);
+            expect(log.body).toMatchObject({
+                revision,
+                total: 2,
+                runs: [
+                    {
+                        kind: "chapter",
+                        trigger: "manual",
+                        result: "recorded",
+                        subject: { title: second.title, events: 3, remake: true },
+                    },
+                    {
+                        kind: "chapter",
+                        trigger: "manual",
+                        result: "recorded",
+                        subject: { title: first.title, events: 3 },
+                    },
+                ],
+            });
         });
 
         it.each([

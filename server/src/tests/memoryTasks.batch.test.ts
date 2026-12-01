@@ -2,11 +2,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatOp } from "../../../shared/chats.ts";
 import type { character } from "../../../shared/database.ts";
+import { LLMTokenizer } from "../../../shared/llm.ts";
+import type { OpenAIChat } from "../../../shared/openai.ts";
 import {
     CHARACTER_SECTION_SLOTS,
     type MemoryPage,
     type StructuredMemorySettings,
     STRUCTURED_MEMORY_LIMITS as LIMITS,
+    isWriterRun,
+    writerFailing,
 } from "../../../shared/structuredMemory.ts";
 import { flushPendingPatches } from "../prompt/memory/structured/writer.ts";
 import type { RunningJob } from "../jobs/generationJobs.ts";
@@ -92,9 +96,16 @@ describe("structured memory tasks", () => {
             body,
         });
 
-        const flush = (t: Harness) => {
+        const flush = (t: Harness, remote = false) => {
             const scope = t.jobScope("k1");
             const input = writerInput(t);
+            if (remote) {
+                Object.assign(input.tokenPolicy.tokenizer, {
+                    aiModel: "gemini-test",
+                    googleClaudeTokenizing: true,
+                    model: { tokenizer: LLMTokenizer.GoogleCloud },
+                });
+            }
             const signal = new AbortController().signal;
             const { host, tokenizer } = createMemoryTaskHost({
                 scope,
@@ -103,25 +114,36 @@ describe("structured memory tasks", () => {
                 signal,
                 fence: () => {},
             });
-            return flushPendingPatches(t.store, {
-                scope,
-                input,
-                host,
-                tokenizer,
-                signal,
-                commit: (baseRevision, changes) => {
-                    try {
-                        return {
-                            outcome: "committed",
-                            revision: t.store.memory.write("c", "k1", { epoch: input.epoch, baseRevision }, changes),
-                        };
-                    } catch (error) {
-                        if (error instanceof ResourceConflictError)
-                            return { outcome: "refused", reason: "revisionConflict" };
-                        throw error;
-                    }
+            return flushPendingPatches(
+                t.store,
+                {
+                    scope,
+                    input,
+                    host,
+                    tokenizer,
+                    tokenPolicy: input.tokenPolicy,
+                    signal,
+                    recordFailure: (run) => t.store.memory.appendRun("c", "k1", input.epoch, run),
+                    commit: (baseRevision, changes) => {
+                        try {
+                            return {
+                                outcome: "committed",
+                                revision: t.store.memory.write(
+                                    "c",
+                                    "k1",
+                                    { epoch: input.epoch, baseRevision },
+                                    changes,
+                                ),
+                            };
+                        } catch (error) {
+                            if (error instanceof ResourceConflictError)
+                                return { outcome: "refused", reason: "revisionConflict" };
+                            throw error;
+                        }
+                    },
                 },
-            });
+                { now: () => t.clock.now },
+            );
         };
         const flushRequest = (t: Harness, finished: ReturnType<typeof flush>, index = t.provider.requests.length) =>
             Promise.race([
@@ -131,7 +153,7 @@ describe("structured memory tasks", () => {
                 }),
             ]);
 
-        it("flushes pending pages with compaction in one revision without adding a run, even if warming fails", async () => {
+        it.each([false, true])("commits pages and flush usage together with remote counts %s", async (remote) => {
             const t = structuredHarness({ embeddingFail: true });
             stageConnections(t);
             const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
@@ -146,14 +168,19 @@ describe("structured memory tasks", () => {
             const before = contents(t);
             const chat = t.chat("k1");
             const writes = vi.spyOn(t.store.memory, "write");
-            const finished = flush(t);
+            const count = vi.spyOn(t.hostDeps.tokens, "count");
+            if (remote) count.mockImplementation(async (text) => text.length);
+            const startedAt = t.clock.now;
+            const finished = flush(t, remote);
             const patch = await flushRequest(t, finished, 0);
             expect(t.provider.asked(patch)).toContain("Recorded arrival");
             expect(t.provider.asked(patch)).toContain("Recorded opening");
             const patchAnswer = JSON.stringify({ patches: [patchGate(harbor.id, "Long".repeat(400))] });
+            t.clock.now += 11;
             patch.answer(patchAnswer);
             const compact = await flushRequest(t, finished, 1);
             const compactAnswer = JSON.stringify({ body: "The gate opened." });
+            t.clock.now += 19;
             compact.answer(compactAnswer);
             const answer = await finished;
             expect(answer).toMatchObject({
@@ -179,12 +206,74 @@ describe("structured memory tasks", () => {
             expect(answer.outcome === "flushed" && answer.result.inputTokens).toBeGreaterThan(0);
             expect(writes).toHaveBeenCalledTimes(1);
             expect(writes.mock.calls[0][2].baseRevision).toBe(before.revision);
-            expect(writes.mock.calls[0][3]).toEqual({
+            const run = runRecord(t);
+            expect(writes.mock.calls[0][3]).toMatchObject({
                 events: [expect.objectContaining({ id: earlier.id }), expect.objectContaining({ id: later.id })],
                 pages: [expect.objectContaining({ id: harbor.id })],
+                runs: [run],
             });
             expect(Number(contents(t).revision.split(":").at(-1))).toBe(Number(before.revision.split(":").at(-1)) + 1);
-            expect(contents(t).runs).toEqual(before.runs);
+            expect(contents(t).runs.filter(isWriterRun)).toEqual(before.runs);
+            expect(contents(t).runs).toHaveLength(3);
+            expect(run).toMatchObject({
+                kind: "flush",
+                trigger: "manual",
+                result: "recorded",
+                window: [],
+                startedAt,
+                durationMs: 30,
+                subject: { kind: "flush", events: 2, pages: 1, eventTitles: [earlier.title, later.title] },
+                labels: { harbor: "Harbor" },
+                patches: [patchGate(harbor.id, "Long".repeat(400))],
+                receipt: {
+                    runId: run.id,
+                    model: "reported-compact",
+                    state: "recorded",
+                    inputTokens: run.inputTokens,
+                    outputTokens: run.outputTokens,
+                },
+                usage: {
+                    stages: [
+                        {
+                            stage: "patch",
+                            model: "reported-patch",
+                            modelName: expect.any(String),
+                            calls: 1,
+                            status: "ok",
+                            durationMs: 11,
+                            outputTokens: patchAnswer.length,
+                            inputBreakdown: {
+                                system: expect.any(Number),
+                                cast: expect.any(Number),
+                                previous: expect.any(Number),
+                            },
+                        },
+                        {
+                            stage: "compact",
+                            model: "reported-compact",
+                            modelName: expect.any(String),
+                            calls: 1,
+                            status: "ok",
+                            durationMs: 19,
+                            outputTokens: compactAnswer.length,
+                            inputBreakdown: { system: expect.any(Number), sections: expect.any(Number) },
+                        },
+                    ],
+                },
+            });
+            expect(run).not.toHaveProperty("input");
+            expect(run).not.toHaveProperty("patchInput");
+            if (remote) {
+                const messages = (request: typeof patch) =>
+                    request.body.messages.map(({ content }: OpenAIChat) => content);
+                expect(count.mock.calls.map(([text]) => text)).toEqual([
+                    ...messages(patch),
+                    patchAnswer,
+                    ...messages(compact),
+                    compactAnswer,
+                ]);
+                expect(run.usage!.stages.every(({ inputBreakdown }) => inputBreakdown?.estimated)).toBe(true);
+            }
             expect(contents(t).runs.filter(({ result }) => result === "failed")).toHaveLength(2);
             for (const row of runs) expect(t.store.memory.readRecord("c", "k1", "runs", row.id)!.data).toEqual(row);
             for (const row of [earlier, later]) expect(readEvent(t, row.id)).not.toHaveProperty("pendingPatch");
@@ -217,11 +306,17 @@ describe("structured memory tasks", () => {
             writeMemory(t.store, "c", "k1", { events: [earlier], runs });
             const probe = async () => {
                 const terminal = t.nextTerminal("k1");
+                const index = t.provider.requests.length;
                 t.service.handOff(writerInput(t));
-                expect((await terminal).status).toMatchObject({ state: "skipped", reason: "writerPaused" });
+                const paused = await Promise.race([
+                    terminal,
+                    t.provider.request(index).then(() => {
+                        throw new Error("The paused writer requested analysis");
+                    }),
+                ]);
+                expect(paused.status).toMatchObject({ state: "skipped", reason: "writerPaused" });
                 await t.service.drain();
                 const emit = vi.fn<RunningJob["emit"]>();
-                const index = t.provider.requests.length;
                 const finished = runMemoryTest(
                     {
                         id: "test-memory",
@@ -269,6 +364,8 @@ describe("structured memory tasks", () => {
             await probe();
             expect(await flush(t)).toMatchObject({ outcome: "flushed", result: { events: [earlier.id] } });
             await probe();
+            expect(runRecord(t).kind).toBe("flush");
+            expect(writerFailing(contents(t).runs)).toBe(true);
             expect(contents(t).runs.filter(({ result }) => result === "failed")).toHaveLength(5);
             expect(t.provider.requests).toHaveLength(2);
         });
@@ -305,10 +402,15 @@ describe("structured memory tasks", () => {
                 });
                 expect(t.provider.requests).toEqual([]);
                 expect(writes).toHaveBeenCalledTimes(1);
-                expect(Object.keys(writes.mock.calls[0][3])).toEqual(["events"]);
+                expect(Object.keys(writes.mock.calls[0][3])).toEqual(["events", "runs"]);
                 expect(readEvent(t, earlier.id)).not.toHaveProperty("pendingPatch");
                 expect(pageRecords(t)).toEqual(before);
-                expect(contents(t).runs).toEqual([]);
+                expect(runRecord(t)).toMatchObject({
+                    kind: "flush",
+                    result: "recorded",
+                    subject: { events: 1, pages: 0, eventTitles: [earlier.title] },
+                    usage: { stages: [{ stage: "patch", calls: 0 }] },
+                });
             },
         );
 
@@ -331,7 +433,29 @@ describe("structured memory tasks", () => {
             expect(t.provider.requests).toEqual([]);
         });
 
-        it("answers a failed standalone patch without writing any memory", async () => {
+        it("bounds the event titles in a flush run", async () => {
+            const t = batched();
+            const events = Array.from({ length: 10 }, (_, i) => ({
+                ...pending(t, `event-${i}`, [1], ["gone"]),
+                title: `${i} ${"x".repeat(LIMITS.eventTitleChars)}`,
+            }));
+            writeMemory(t.store, "c", "k1", { events });
+
+            const answer = await flush(t);
+            if (answer.outcome !== "flushed") throw new Error("Expected all events to settle");
+            const titles = new Map(events.map(({ id, title }) => [id, title]));
+            expect(answer.result.events).toHaveLength(10);
+            expect(runRecord(t).subject).toEqual({
+                kind: "flush",
+                events: 10,
+                pages: 0,
+                eventTitles: answer.result.events
+                    .slice(0, 8)
+                    .map((id) => titles.get(id)!.slice(0, LIMITS.eventTitleChars)),
+            });
+        });
+
+        it("logs a failed standalone patch without moving the memory revision or changing records", async () => {
             const t = batched();
             const page = memoryRecords(["harbor"]).pages[0];
             writeMemory(t.store, "c", "k1", { pages: [page], events: [pending(t, "arrival", [0, 1], [page.id])] });
@@ -346,7 +470,18 @@ describe("structured memory tasks", () => {
             });
             expect(writes).not.toHaveBeenCalled();
             expect(contents(t).revision).toBe(revision);
-            expect(readMemoryRecords(t.store, "c", "k1")).toEqual(before);
+            const run = runRecord(t);
+            expect(readMemoryRecords(t.store, "c", "k1")).toEqual({
+                ...before,
+                runs: [expect.objectContaining({ id: run.id, kind: "flush", result: "failed" })],
+            });
+            expect(run).toMatchObject({
+                kind: "flush",
+                trigger: "manual",
+                error: expect.stringContaining("Patch unavailable"),
+                usage: { stages: [{ stage: "patch", calls: 1, status: "failed", outputTokens: 0 }] },
+            });
+            expect(writerFailing(contents(t).runs)).toBe(false);
         });
 
         it.each(["edited", "retracted"] as const)(
@@ -454,7 +589,15 @@ describe("structured memory tasks", () => {
             expect(t.provider.requests).toHaveLength(10);
             expect(contents(t).events).toHaveLength(7);
             for (const { id } of contents(t).events) expect(readEvent(t, id)).not.toHaveProperty("pendingPatch");
-            expect(contents(t).runs).toHaveLength(7);
+            expect(contents(t).runs.filter(isWriterRun)).toHaveLength(7);
+            expect(contents(t).runs).toHaveLength(8);
+            expect(runRecord(t)).toMatchObject({
+                kind: "flush",
+                trigger: "rebuild",
+                result: "recorded",
+                window: [],
+                subject: { events: 1, pages: 1, eventTitles: ["Turn 7"] },
+            });
             expect(t.store.memory.readRecord("c", "k1", "pages", page.id)!.data.sections[0].body).toBe(
                 "Final discovery.",
             );
@@ -503,7 +646,12 @@ describe("structured memory tasks", () => {
             const patch = await nextPatch(t, 1, terminal);
             const staged = readRecordSet(t.store.memory.rebuild.staged, "c", "k1");
             patch.fail("Final patch unavailable");
-            expect((await terminal).status).toMatchObject({ state: "failed", done: 1, total: 1 });
+            expect((await terminal).status).toMatchObject({
+                state: "failed",
+                done: 1,
+                total: 1,
+                error: expect.stringContaining("Final patch unavailable"),
+            });
             await t.service.drain();
             expect(readRecordSet(t.store.memory, "c", "k1")).toEqual(before);
             expect(readRecordSet(t.store.memory.rebuild.staged, "c", "k1")).toEqual(staged);
@@ -517,7 +665,8 @@ describe("structured memory tasks", () => {
             await t.service.drain();
             expect(t.provider.requests).toHaveLength(3);
             expect(eventRecord(t)).not.toHaveProperty("pendingPatch");
-            expect(contents(t).runs).toHaveLength(1);
+            expect(contents(t).runs).toHaveLength(2);
+            expect(runRecord(t)).toMatchObject({ kind: "flush", trigger: "rebuild", result: "recorded" });
             expect(t.store.memory.rebuild.status("c", "k1")).toBeNull();
         });
 
@@ -825,16 +974,20 @@ describe("structured memory tasks", () => {
             expect(contents(t).threads).toEqual([]);
             const failed = runRecord(t);
             expect(failed).toMatchObject({ result: "failed", receipt: { reason: "patchFailed" } });
+            const auxiliary = flush(t);
+            (await flushRequest(t, auxiliary, 2)).answer("This is not a patch answer.");
+            expect(await auxiliary).toMatchObject({ outcome: "failed" });
+            expect(runRecord(t)).toMatchObject({ kind: "flush", result: "failed" });
             const retryEnd = t.nextTerminal("k1");
             t.service.handOff(writerInput(t, "m5"));
-            const retry = await nextPatch(t, 2, retryEnd);
+            const retry = await nextPatch(t, 3, retryEnd);
             expect(retry.body.messages).toEqual(patch.body.messages);
             retry.answer(JSON.stringify({ patches: [patchGate(harbor.id)] }));
             await finishRecording(t, retryEnd);
             expect(runRecord(t).analysis).toEqual(failed.analysis);
             expect(readEvent(t, earlier.id)).not.toHaveProperty("pendingPatch");
             expect(contents(t).threads).toEqual([expect.objectContaining({ title: "Find the key" })]);
-            expect(t.provider.requests).toHaveLength(3);
+            expect(t.provider.requests).toHaveLength(4);
         });
 
         it.each(["retracted", "event text edited", "source text edited"] as const)(
@@ -1170,11 +1323,23 @@ describe("structured memory tasks", () => {
             });
             request.answer(JSON.stringify(analysis()));
             const chapterRequest = await nextPatch(t, 1, terminal);
+            const { revision } = contents(t);
+            const startedAt = t.clock.now;
             expect(chapterRequest.body.model).toBe("chapter-model");
+            t.clock.now += 9;
             chapterRequest.answer(JSON.stringify(chapter));
             const status = await finishRecording(t, terminal);
             expect(status).not.toHaveProperty("reason");
             expect(t.provider.requests).toHaveLength(2);
+            expect(contents(t).revision).toBe(revision);
+            expect(runRecord(t)).toMatchObject({
+                kind: "chapter",
+                result: "recorded",
+                trigger: "auto",
+                startedAt,
+                durationMs: 9,
+                subject: { kind: "chapter", events: 3, title: chapter.title },
+            });
             expect(t.store.memory.chapters.list("c", "k1")).toMatchObject({
                 chapters: [{ ...chapter, events: [{ id: "e0" }, { id: "e1" }, { id: "e2" }] }],
             });

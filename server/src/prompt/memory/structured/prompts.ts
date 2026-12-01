@@ -806,14 +806,14 @@ export function assembleChapterPrompt(
     host: Pick<MemoryHost, "parseChatML">,
     instructions: string,
     slots: ReturnType<typeof chapterSlots>,
-): OpenAIChat[] {
+): FilledPrompt {
     const frame = `<|im_start|>system<|im_sep|>Write a chapter synopsis of these events in story order. Say only what the events say. Keep the names and dates they give. Avoid wording relative to the day someone reads the synopsis.
 
 Answer with one JSON object, { "title": "...", "synopsis": "..." }. Use at most ${LIMITS.eventTitleChars} characters for the title and ${LIMITS.chapterSynopsisChars} for the synopsis.
 Write both in this language: {{slot::language}}${addedInstructions(instructions)}<|im_end|>
 <|im_start|>user<|im_sep|>Events:
 {{slot::events}}<|im_end|>`;
-    return assemblePrompt(host, frame, slots).formated;
+    return assemblePrompt(host, frame, slots);
 }
 
 /** Reviews unresolved threads against the recorded events. Each verdict is a suggestion for the reader. */
@@ -821,7 +821,7 @@ export function assembleThreadReviewPrompt(
     host: Pick<MemoryHost, "parseChatML">,
     instructions: string,
     slots: ReturnType<typeof threadReviewSlots>,
-): OpenAIChat[] {
+): FilledPrompt {
     const frame = `<|im_start|>system<|im_sep|>Review each listed thread using the recorded events. Choose "done" if the thread was resolved, "cancelled" if it became moot, or "keep" if it is still open or the evidence is unclear.
 Answer with one JSON object, { "reviews": [{ "threadId": "...", "verdict": "done" | "cancelled" | "keep", "reason": "..." }] }. Use the listed thread ids. Write each reason in at most ${LIMITS.threadReviewReasonChars} characters in this language: {{slot::language}}${addedInstructions(instructions)}<|im_end|>
 <|im_start|>user<|im_sep|>Threads:
@@ -829,5 +829,5 @@ Answer with one JSON object, { "reviews": [{ "threadId": "...", "verdict": "done
 
 Recent events in story order:
 {{slot::events}}<|im_end|>`;
-    return assemblePrompt(host, frame, slots).formated;
+    return assemblePrompt(host, frame, slots);
 }

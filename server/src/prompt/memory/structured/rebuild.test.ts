@@ -22,6 +22,7 @@ import {
     rebuildChanges,
     rebuildPlan,
     rebuildSeed,
+    rebuildStore,
     rebuildWindow,
 } from "./rebuild.ts";
 import { flushPendingPatches } from "./writer.ts";
@@ -198,7 +199,7 @@ it("writes folds in a backfill with or without staged events and returns null on
     expect(rebuildChanges("backfill", live, empty, [])).toBeNull();
 });
 
-it("swaps flushed staged events without pending targets while preserving events that cannot participate", async () => {
+it("swaps the staged flush run and settled events without advancing the rebuild cursor", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     onTestFinished(() => {
         vi.useRealTimers();
@@ -220,10 +221,17 @@ it("swaps flushed staged events without pending targets while preserving events 
     store.memory.rebuild.begin(
         "c",
         "k",
-        { epoch: store.epoch(), mode: "rebuild", plan: [["u1", "a1"]] },
+        {
+            epoch: store.epoch(),
+            mode: "rebuild",
+            plan: [
+                ["u1", "a1"],
+                ["u2", "a2"],
+            ],
+        },
         { pages: [], threads: [] },
     );
-    const staged = store.memory.rebuild.staged;
+    const staged = rebuildStore(store).memory;
     const pending = { targets: [{ pageId: "removed-page", reason: "Arrival" }] };
     const eligible = event("eligible", [], { sources: [anchor(messages[1], 1)], pendingPatch: pending });
     const marked = event("marked", [], { sources: [anchor(messages[3], 3)], pendingPatch: pending, rerecord: true });
@@ -231,8 +239,10 @@ it("swaps flushed staged events without pending targets while preserving events 
         "c",
         "k",
         { epoch: store.epoch(), baseRevision: staged.readContents("c", "k")!.revision },
-        { events: [eligible, marked] },
+        { events: [eligible, marked], runs: [memoryRecords(["writer"]).runs[0]] },
     );
+    const before = store.memory.rebuild.status("c", "k");
+    expect(before).toMatchObject({ done: 1, total: 2 });
     const arg = {
         input: { chatRef: { chaId: "c", chatId: "k" }, rebuild: true },
         host: {
@@ -243,14 +253,26 @@ it("swaps flushed staged events without pending targets while preserving events 
             },
         },
         signal: new AbortController().signal,
+        trigger: "rebuild",
         commit: (baseRevision: string, changes: MemoryChanges) => ({
             outcome: "committed" as const,
             revision: staged.write("c", "k", { epoch: store.epoch(), baseRevision }, changes),
         }),
     } as unknown as Parameters<typeof flushPendingPatches>[1];
-    expect(await flushPendingPatches({ ...store, memory: staged }, arg)).toMatchObject({
+    expect(await flushPendingPatches({ ...store, memory: staged }, arg, { now: () => 123 })).toMatchObject({
         outcome: "flushed",
         result: { events: [eligible.id] },
+    });
+    expect(store.memory.rebuild.status("c", "k")).toMatchObject({ done: 1, total: 2 });
+    const stagedRuns = staged.readContents("c", "k")!.runs;
+    expect(stagedRuns).toMatchObject([{ id: "writer" }, { kind: "flush", result: "recorded" }]);
+    const { id } = stagedRuns[1];
+    const flushRun = staged.readRecord("c", "k", "runs", id)!.data;
+    expect(flushRun).toMatchObject({
+        trigger: "rebuild",
+        startedAt: 123,
+        durationMs: 0,
+        subject: { events: 1, pages: 0 },
     });
     const changes = rebuildChanges(
         "rebuild",
@@ -260,7 +282,14 @@ it("swaps flushed staged events without pending targets while preserving events 
     expect(changes.events).toHaveLength(2);
     expect(changes.events!.find(({ id }) => id === eligible.id)).not.toHaveProperty("pendingPatch");
     expect(changes.events!.find(({ id }) => id === marked.id)).toMatchObject({ pendingPatch: pending, rerecord: true });
-    expect(store.memory.readContents("c", "k")!.events).toEqual([]);
+    const live = store.memory.readContents("c", "k")!;
+    expect(live.events).toEqual([]);
+    expect(live.runs).toEqual([]);
+    store.memory.rebuild.advance("c", "k", store.epoch());
+    store.memory.rebuild.swap("c", "k", { epoch: store.epoch(), baseRevision: live.revision }, changes);
+    expect(store.memory.readContents("c", "k")!.runs).toMatchObject([{ id: "writer" }, stagedRuns[1]]);
+    expect(store.memory.readRecord("c", "k", "runs", id)!.data).toEqual(flushRun);
+    expect(staged.readContents("c", "k")).toBeNull();
 });
 
 it("ignores folds in rebuild and fresh swaps even when nothing was staged", () => {

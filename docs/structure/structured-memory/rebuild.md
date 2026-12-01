@@ -128,8 +128,9 @@ events and new pages. Historical windows patch their own targets and never defer
 
 `rebuildWork` calls [`flushPendingPatches`](page-updates.md#flushing-without-a-window) over staged records before the
 swap if any staged event qualifies. When the window or time share is spent, it queues a continuation first.
-`commitRebuildFlush` checks the rebuild fence, live chat and adoption hold, and staged memory revision. It writes
-without advancing the cursor. A failed flush stops the task with staging intact, so resume tries the flush again.
+`commitRebuildFlush` checks the rebuild fence, live chat and adoption hold, and staged memory revision. It saves the
+settled flush run with the staged pages and events without advancing the cursor. The swap moves that run to the live
+log. A failed flush stops the task with staging intact and leaves the pending events for resume to try again.
 
 `swapRebuild` rechecks the live hold, reads live records and their revision, builds `rebuildChanges`, then calls
 `store.memory.rebuild.swap`. `server/src/data/resourceStore.ts` wraps `server/src/data/memoryStore.ts`'s swap in one

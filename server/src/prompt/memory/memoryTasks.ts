@@ -1175,7 +1175,7 @@ export function createMemoryTasks(deps: {
         const deadline = setTimeout(() => own.abort(), limits.chapterStepMs);
         try {
             deadline.unref?.();
-            const { host } = createMemoryTaskHost({
+            const { host, tokenizer } = createMemoryTaskHost({
                 scope,
                 input,
                 deps: writerHostDeps(trackedHostDeps(task), scope.db),
@@ -1186,6 +1186,10 @@ export function createMemoryTasks(deps: {
                 store,
                 scope,
                 host,
+                tokenizer,
+                tokenPolicy: input.tokenPolicy,
+                trigger: "auto",
+                now,
                 chatRef: input.chatRef,
                 epoch: input.epoch,
                 guard,
@@ -1537,6 +1541,8 @@ export function createMemoryTasks(deps: {
                     input,
                     host,
                     tokenizer,
+                    tokenPolicy: input.tokenPolicy,
+                    trigger: "rebuild",
                     signal: task.controller.signal,
                     commit: commitRebuildFlush(task, input),
                 },

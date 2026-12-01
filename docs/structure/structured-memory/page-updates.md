@@ -112,10 +112,11 @@ from the current event.
 
 ### Flushing without a window
 
-`flushPendingPatches` uses the same eligible events, patch prompt, compaction and fresh-event checks. It commits only
-changed pages and settled events. With only missing or refused targets it clears the events without a model call. With
-no eligible event it returns an empty result. A failed patch request or unreadable patch answer leaves the records
-intact.
+`flushPendingPatches` uses the same eligible events, patch prompt, compaction and fresh-event checks. It commits a
+settled flush run with the changed pages and cleared events. The run keeps stage usage, a page receipt, and up to eight
+event titles. With only missing or refused targets it settles the events and logs the flush without a model call. With
+no eligible event it returns an empty result. A failed patch request or unreadable answer leaves pages, pending events
+and their revision intact. A standalone command attempts to append the failure as a separate run.
 
 The caller supplies admission and the write fence. See [the command](../server-generation.md#prompt-job-execution) for
 the live lease and [the swap](rebuild.md#the-swap) for its staged caller. The
@@ -141,7 +142,8 @@ the live lease and [the swap](rebuild.md#the-swap) for its staged caller. The
   `currentState` and `condition`. The last two are present-only slots in `PRESENT_ONLY_SLOTS`.
 - Keep patch admission tied to the sections the call actually saw. A refusal cancels its page group except for
   `sectionTooLong`, which refuses only that patch. The module header owns conflict and evidence rules.
-- Keep pending-event settlement and page changes in the same memory write. Revision retries reuse the model answers.
+- Keep the successful flush run, pending-event settlement and page changes in the same memory write. Revision retries
+  reuse the model answers.
 
 ## Recipes
 
@@ -181,8 +183,6 @@ the live lease and [the swap](rebuild.md#the-swap) for its staged caller. The
   Writer Cost D27.
 - A failed patch call ends the run and the window stays open, because one page refresh must not close a window. Only its
   analysis is reused. Decision: Structured Memory D3, archive, and Structured Memory Writer Cost D1 (owner, 2026-11-30).
-- A windowless flush has no run in the Log. The command shows its result on completion, and changes remain in page
-  history. Decision: Structured Memory Writer Cost D31 (owner, 2026-11-30).
 - A locked or changed page can refuse its patch group, delaying that page's other changes to a later window. Decision:
   Structured Memory D3, archive.
 - A section whose text is retained by an identical upsert, disputed join, or compaction keeps only the newest

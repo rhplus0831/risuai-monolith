@@ -118,7 +118,8 @@ count uses each event's latest source. See `threadRows`, `threadReviewSlots`, an
 references, bounds, and the answer shape.
 
 `readReviews` filters the model's answer before the job puts `StructuredMemoryThreadReviewResult` in `done.result`. The
-tab's `memoryThreadReviewView` validates that payload as a whole.
+tab's `memoryThreadReviewView` validates that payload as a whole. The server appends one settled review run with model
+usage and counts of accepted verdicts, or a redacted error on failure. The run leaves the memory revision unchanged.
 
 Only Done and Cancel proposals surface in the tab. Accept uses the ordinary state edit and Dismiss drops that row.
 Proposals disappear on edit, when a reread finds the thread absent or no longer unresolved, or when the mounted tab or
@@ -153,7 +154,7 @@ chat changes. A new review replaces proposals for the ids it sent.
 - Keep the report list bounded and keep the total independent of that cap. A later report must expire old observations
   without a completed read bringing them back. Any valid report is a boundary, including one with no Structured Memory
   fields.
-- A review writes neither chat nor memory records. Apply a proposal only through a person's Accept press, one
+- The review run leaves thread state unchanged. Apply a proposal only through a person's Accept press, one
   revision-bound edit at a time.
 
 ## Recipes

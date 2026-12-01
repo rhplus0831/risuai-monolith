@@ -4,13 +4,15 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { JobRequestSpec } from "../../../llm/requests.ts";
 import { NO_GENERATION_HOOKS } from "../../../../../shared/jobs.ts";
-import { LLMFormat } from "../../../../../shared/llm.ts";
+import { LLMFormat, LLMTokenizer } from "../../../../../shared/llm.ts";
 import type { RunningJob } from "../../../jobs/generationJobs.ts";
 import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
 import { UNHURRIED_CBS } from "../../../tests/unhurriedLimits.ts";
 import type { ChatOp } from "../../../../../shared/chats.ts";
 import { memoryChapterMark, type MemoryChapter } from "../../../../../shared/structuredMemory.ts";
 import { messageSourceHash, type MemoryEventWrite } from "../../../data/memoryStore.ts";
+import { ResourceConflictError, ResourceValidationError } from "../../../data/resourceStore.ts";
+import { memoryTokenPolicy, resolveScopeMemoryModel } from "../../../jobs/jobScope.ts";
 import { createFixture } from "../../../tests/fixtures/memory/structured/harness.ts";
 import { generateStory } from "../../../tests/fixtures/memory/structured/story.ts";
 import { memoryRecords, writeMemory } from "../../../tests/memoryFixtures.ts";
@@ -98,6 +100,9 @@ function timeline(count: number, chapterProfile = "") {
     }
     const scope = fixture.jobScope();
     const { host } = fixture.hostOf(scope);
+    const tokenize = vi.spyOn(host, "tokenize").mockImplementation(async (text) => text.length);
+    const tokenizer = { tokenizeChat: vi.fn(async ({ content }: { content: string }) => content.length + 4) };
+    const tokenPolicy = memoryTokenPolicy(scope, 0);
     const request = vi.spyOn(host, "request").mockResolvedValue(reply);
     const controller = new AbortController();
     const epoch = store.epoch();
@@ -107,7 +112,9 @@ function timeline(count: number, chapterProfile = "") {
         store.assertEpoch(epoch);
         if (store.chatSourceGeneration(chaId, chatId) !== generation) throw new Error("Chat was replaced");
     };
-    const arg = { store, chatRef, scope, host, epoch, guard };
+    const arg = { store, chatRef, scope, host, tokenizer, tokenPolicy, trigger: "manual" as const, epoch, guard };
+    const contents = () => store.memory.readContents(chaId, chatId)!;
+    const runs = () => contents().runs.map(({ id }) => store.memory.readRecord(chaId, chatId, "runs", id)!.data);
     const emit = vi.fn<RunningJob["emit"]>();
     const chapters = () => {
         const list = store.memory.chapters.list(chaId, chatId);
@@ -162,6 +169,7 @@ function timeline(count: number, chapterProfile = "") {
                             host.request(spec.arg.formated, { profileId: spec.arg.profileId }),
                     },
                     embeddings: { forJob: () => host.embeddings },
+                    tokens: { count: async (text: string) => text.length },
                 } as unknown as GenerationRunnerDeps,
             ),
         host,
@@ -174,6 +182,12 @@ function timeline(count: number, chapterProfile = "") {
         add,
         store,
         request,
+        contents,
+        runs,
+        tokenize,
+        tokenizer,
+        tokenPolicy,
+        model: resolveScopeMemoryModel(scope, chapterProfile || undefined),
         controller,
         sent,
         make: (limit: number) => makeChapters({ ...arg, limit }),
@@ -190,6 +204,7 @@ it.each(["named", "deleted", "plugin"])(
             await expect(t.command({ type: "memoryChapters", limit: 1 })).rejects.toThrow("plugin model");
             expect(t.request).not.toHaveBeenCalled();
             expect(t.chapters()).toEqual([]);
+            expect(t.runs()).toEqual([]);
             return;
         }
         if (profile === "deleted") t.request.mockRestore();
@@ -217,6 +232,11 @@ it.each(["named", "deleted", "plugin"])(
                 { profileId: "chapter" },
             ]);
         }
+        const result = profile === "deleted" ? "failed" : "recorded";
+        expect(t.runs()).toMatchObject([
+            { kind: "chapter", result, subject: { events: 10 } },
+            { kind: "chapter", result, subject: { events: 10, remake: true } },
+        ]);
     },
 );
 
@@ -233,6 +253,13 @@ it("re-reads the oldest unit after each add, stores the marks sent and leaves th
     const units = [t.events.slice(0, 10), t.events.slice(10, 22)];
     expect(t.sent()).toEqual(units.map((events) => events.map(({ id }) => id)));
     expect(t.chapters()).toEqual(units.map((events) => ({ id: expect.any(String), ...text, events: members(events) })));
+    expect(t.runs()).toMatchObject(
+        units.map((unit) => ({
+            kind: "chapter",
+            result: "recorded",
+            subject: { title: text.title, events: unit.length },
+        })),
+    );
 });
 
 it("skips a unit claimed by a malformed chapter without requesting a synopsis or changing the row", async () => {
@@ -264,11 +291,118 @@ it("counts each unusable reply once and leaves its unit unwritten", async () => 
         { type: "multiline", result: [["char", JSON.stringify(text)]] },
     ];
     for (const response of responses) t.request.mockResolvedValueOnce(response);
-    const writes = t.store.writeCount();
+    const { revision } = t.contents();
     expect(await t.make(20)).toEqual({ made: 0, failed: 5, left: 5 });
     expect(t.sent()).toEqual(responses.map((_, i) => t.events.slice(i * 10, i * 10 + 10).map(({ id }) => id)));
     expect(t.chapters()).toEqual([]);
-    expect(t.store.writeCount()).toBe(writes);
+    expect(t.contents().revision).toBe(revision);
+    expect(t.runs()).toMatchObject(
+        responses.map(() => ({
+            kind: "chapter",
+            result: "failed",
+            error: expect.any(String),
+            usage: { stages: [{ calls: 1, status: "failed" }] },
+        })),
+    );
+});
+
+it.each(["local", "googleCloud"])("records chapter usage with the %s tokenizer", async (kind) => {
+    const t = timeline(20, "chapter");
+    const startedAt = Date.now();
+    const { revision } = t.contents();
+    if (kind === "googleCloud") {
+        Object.assign(t.tokenPolicy.tokenizer, {
+            aiModel: "gemini-test",
+            googleClaudeTokenizing: true,
+            model: { tokenizer: LLMTokenizer.GoogleCloud },
+        });
+    }
+    t.request.mockImplementationOnce(async () => {
+        vi.setSystemTime(startedAt + 17);
+        return reply;
+    });
+
+    expect(await t.make(1)).toMatchObject({ made: 1 });
+    expect(t.contents().revision).toBe(revision);
+    const [messages] = t.request.mock.calls[0];
+    expect(t.tokenizer.tokenizeChat.mock.calls.map(([message]) => message)).toEqual(messages);
+    const inputTokens = messages.reduce((total, { content }) => total + content.length + 4, 0);
+    const calls = t.tokenize.mock.calls.map(([text]) => text);
+    const events = kind === "local" ? calls[0].length : expect.any(Number);
+    expect(calls).toEqual(kind === "local" ? [expect.stringContaining("Entry [0]"), reply.result] : [reply.result]);
+    if (t.model.kind !== "resolved") throw new Error("Expected a chapter model");
+    const model = t.model.aiModel;
+    const modelName = t.model.modelInfo.name;
+    expect(t.runs()).toMatchObject([
+        {
+            kind: "chapter",
+            trigger: "manual",
+            result: "recorded",
+            window: [],
+            subject: { kind: "chapter", title: text.title, events: 10 },
+            model,
+            modelName,
+            startedAt,
+            durationMs: 17,
+            inputTokens,
+            outputTokens: reply.result.length,
+            usage: {
+                stages: [
+                    {
+                        stage: "chapter",
+                        calls: 1,
+                        status: "ok",
+                        durationMs: 17,
+                        model,
+                        modelName,
+                        inputTokens,
+                        outputTokens: reply.result.length,
+                        inputBreakdown: {
+                            system: expect.any(Number),
+                            events,
+                            ...(kind === "googleCloud" ? { estimated: true } : {}),
+                        },
+                    },
+                ],
+            },
+        },
+    ]);
+    const [run] = t.runs();
+    const breakdown = run.usage!.stages[0].inputBreakdown!;
+    expect(breakdown.system! + breakdown.events!).toBe(inputTokens);
+    expect(run).not.toHaveProperty("input");
+});
+
+it("records a redacted validation error when the chapter cannot be saved", async () => {
+    const t = timeline(20);
+    const { revision } = t.contents();
+    vi.spyOn(t.host, "redact").mockImplementation((text) => text.replace("private", "[redacted]"));
+    vi.spyOn(t.store.memory.chapters, "add").mockImplementationOnce(() => {
+        throw new ResourceValidationError("Invalid private record");
+    });
+
+    expect(await t.make(1)).toMatchObject({ made: 0, failed: 1 });
+    expect(t.chapters()).toEqual([]);
+    expect(t.contents().revision).toBe(revision);
+    expect(t.runs()).toMatchObject([{ kind: "chapter", result: "failed", error: "Invalid [redacted] record" }]);
+});
+
+it("returns a saved chapter when its run append conflicts", async () => {
+    const t = timeline(20);
+    let savedAtAppend: MemoryChapter[] = [];
+    const append = vi.spyOn(t.store.memory, "appendRun").mockImplementationOnce(() => {
+        savedAtAppend = t.chapters();
+        throw new ResourceConflictError(null);
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+
+    expect(await t.make(1)).toMatchObject({ made: 1, failed: 0 });
+    expect(append).toHaveBeenCalledTimes(1);
+    expect(savedAtAppend).toMatchObject([text]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("chapter run"));
+    expect(t.chapters()).toMatchObject([text]);
+    expect(t.runs()).toEqual([]);
 });
 
 it.each(["a member is edited", "a member is retracted", "a newest-ten event is retracted"] as const)(
@@ -287,6 +421,9 @@ it.each(["a member is edited", "a member is retracted", "a newest-ten event is r
         expect(await t.make(1)).toEqual({ made: 0, failed: 1, left: change === "a member is edited" ? 1 : 0 });
         expect(t.sent()).toEqual([t.events.slice(0, 10).map(({ id }) => id)]);
         expect(t.chapters()).toEqual([]);
+        expect(t.runs()).toMatchObject([
+            { kind: "chapter", result: "failed", error: expect.stringContaining("events changed") },
+        ]);
     },
 );
 
@@ -302,6 +439,7 @@ it.each(["make", "remake"] as const)(
         await expect(operation === "make" ? t.make(1) : t.remake("old")).rejects.toThrow("Chat was replaced");
         expect(t.request).toHaveBeenCalledTimes(1);
         expect(t.chapters()).toEqual(before);
+        expect(t.runs()).toMatchObject([{ kind: "chapter", result: "failed", error: "Chat was replaced" }]);
     },
 );
 
@@ -324,6 +462,7 @@ it("removes an orphan before requesting and preserves earlier work when the host
     expect(t.request).toHaveBeenCalledTimes(2);
     expect(atFirstRequest).toEqual([kept.id]);
     expect(t.chapters()).toEqual([kept, { ...text, id: expect.any(String), events: members(t.events.slice(0, 10)) }]);
+    expect(t.runs()).toMatchObject([{ result: "recorded" }, { result: "failed", error: "Host stopped" }]);
 });
 
 it("stops before writing an answer received after cancellation", async () => {
@@ -393,6 +532,11 @@ it.each(["failed reply", "no placed member", "lost placement", "changed member o
         expect(await t.remake(old.id)).toBe("kept");
         expect(t.sent()).toEqual(change === "no placed member" ? [] : [["e0", "e1"]]);
         expect(t.chapters()).toEqual([old]);
+        expect(t.runs()).toMatchObject(
+            change === "no placed member"
+                ? []
+                : [{ kind: "chapter", result: "failed", subject: { remake: true, events: 2 } }],
+        );
     },
 );
 

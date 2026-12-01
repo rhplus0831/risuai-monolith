@@ -3,13 +3,14 @@ import type { MemoryChatRef } from "../../../../../shared/jobs.ts";
 import { isValidResourceId } from "../../../../../shared/resources.ts";
 import {
     STRUCTURED_MEMORY_LIMITS as LIMITS,
+    type MemoryRunSubject,
     type MemoryThread,
     type StructuredMemoryThreadReviewResult,
 } from "../../../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../../../shared/valueKinds.ts";
 import type { ResourceStore } from "../../../data/resourceStore.ts";
 import { GenerationRunnerError, markFailure, type RunningJob } from "../../../jobs/generationJobs.ts";
-import { scopeChat } from "../../../jobs/jobScope.ts";
+import { resolveScopeMemoryModel, scopeChat } from "../../../jobs/jobScope.ts";
 import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
 import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../../runner.ts";
 import { createMemoryTaskHost, MemoryHostFailure } from "../memoryTaskHost.ts";
@@ -18,6 +19,7 @@ import { placedEvents, readEvents } from "./chapters.ts";
 import { assembleThreadReviewPrompt, threadReviewSlots } from "./prompts.ts";
 import { admitRecord } from "./recordJob.ts";
 import { detachedHostDeps } from "./testRun.ts";
+import { appendAuxiliaryRun, auxiliaryRun, auxiliaryRunError, requestMemoryStage, stageUsage } from "./usage.ts";
 import { writerHostDeps, writerLanguage, writerSettings } from "./writer.ts";
 
 const REVIEW_REFUSALS: Record<NonNullable<ReturnType<typeof jobMemoryBlockingReason>>, string> = {
@@ -99,7 +101,7 @@ export async function runMemoryThreadReview(job: RunningJob, deps: GenerationRun
             throw new GenerationRunnerError(409, "The chat changed during the thread review");
         }
     };
-    const { host } = createMemoryTaskHost({
+    const { host, tokenizer } = createMemoryTaskHost({
         scope,
         input: base,
         deps: writerHostDeps(detachedHostDeps(deps), scope.db),
@@ -117,23 +119,56 @@ export async function runMemoryThreadReview(job: RunningJob, deps: GenerationRun
         let result: StructuredMemoryThreadReviewResult = { reviews: [] };
         if (threads.length) {
             const { chatRef } = base;
-            const slots = threadReviewSlots({
-                language: writerLanguage({ scope, host, input: { chatRef } }),
-                threads: threadRows(store.memory, chatRef, threads),
-                events: placedEvents(readEvents(store, chatRef), scopeChat(scope)?.message ?? []),
-            });
-            const messages = assembleThreadReviewPrompt(host, writerSettings(host).instructions, slots);
-            guard();
-            const response = await host.request(messages, { profileId: writerSettings(host).stageProfiles.review });
-            guard();
-            const requestFailure = (reason: string) =>
-                new GenerationRunnerError(500, host.redact(reason), { stage: "request" });
-            if (response.type === "fail") throw requestFailure(response.result);
-            if (response.type !== "success") throw requestFailure(`Unexpected response type: ${response.type}`);
-            if (typeof response.result !== "string" || !response.result.trim()) {
-                throw requestFailure("The thread review answer is empty");
+            const now = Date.now;
+            const startedAt = now();
+            const usage = stageUsage("threadReview", "failed");
+            const verdicts = { done: 0, cancelled: 0, keep: 0 };
+            const subject: MemoryRunSubject = { kind: "threadReview", threads: threads.length, verdicts };
+            let error: string | undefined;
+            try {
+                const { instructions, stageProfiles } = writerSettings(host);
+                const profileId = stageProfiles.review;
+                const model = resolveScopeMemoryModel(scope, profileId);
+                const slots = threadReviewSlots({
+                    language: writerLanguage({ scope, host, input: { chatRef } }),
+                    threads: threadRows(store.memory, chatRef, threads),
+                    events: placedEvents(readEvents(store, chatRef), scopeChat(scope)?.message ?? []),
+                });
+                const prompt = assembleThreadReviewPrompt(host, instructions, slots);
+                guard();
+                const response = await requestMemoryStage(
+                    { host, tokenizer, tokenPolicy: base.tokenPolicy },
+                    prompt,
+                    usage,
+                    model,
+                    profileId,
+                    now,
+                );
+                guard();
+                const requestFailure = (reason: string) =>
+                    new GenerationRunnerError(500, host.redact(reason), { stage: "request" });
+                if (response.type === "fail") throw requestFailure(response.result);
+                if (response.type !== "success") throw requestFailure(`Unexpected response type: ${response.type}`);
+                if (typeof response.result !== "string" || !response.result.trim()) {
+                    throw requestFailure("The thread review answer is empty");
+                }
+                result = readReviews(response.result, new Set(threads.map(({ id }) => id)));
+                for (const { verdict } of result.reviews) verdicts[verdict]++;
+            } catch (reason) {
+                usage.status = "failed";
+                error = auxiliaryRunError(host, reason);
+                throw reason;
+            } finally {
+                const run = auxiliaryRun({
+                    subject,
+                    trigger: "manual",
+                    startedAt,
+                    durationMs: now() - startedAt,
+                    stages: [usage],
+                    error,
+                });
+                appendAuxiliaryRun(store.memory, chatRef, base.epoch, run);
             }
-            result = readReviews(response.result, new Set(threads.map(({ id }) => id)));
         }
         job.emit({ type: "done", revision: store.chatRevision(characterId, chatId), result });
     } catch (error) {

@@ -256,7 +256,8 @@ captured scope's language and preset instructions.
   Both return results through the command's `done.result`.
 - The command takes no writer lease. The job guard and fresh check of ordered event IDs and marks run synchronously with
   the [chapter write](records.md#chapter-writes). A refused guard or thrown host failure ends the command and keeps
-  earlier writes. The chapter module's header owns the guard and explains why no writer run or token totals are saved.
+  earlier writes. Each attempt appends a settled chapter run with its token usage and outcome. The append leaves the
+  memory revision unchanged, and an append failure leaves the chapter command's result intact.
 
 ## State
 
@@ -370,9 +371,9 @@ captured scope's language and preset instructions.
 - A retried window replays its snapshot only with unchanged message grouping: cadence regrouping a failed manual partial
   window rebuilds its prompt. A retry that sends the saved input resends the original context. Decision: Structured
   Memory D3, archive.
-- An automatic chapter's failure is silent: the task's status never names it, and the next recording tries again. Only
-  the detached writer task makes one; a record-now press that runs in its job, a send that records inside its job, a
-  rebuild, and a task that ends early or `windowsLeft` make none. Decision: Timeline Chapter Synopses C12.
+- An automatic chapter's failure appears in the Log. The task status reports the recording's outcome, and the next
+  recording can try the chapter again. Only the detached writer task makes automatic chapters, after its last window has
+  recorded.
 - An interrupted run never counts toward the pause, so a model that only ever overruns the task deadline does not pause
   recording. Decision: Structured Memory D3, archive.
 - `due` is captured before the reply, so an edit alone cannot make that send hand off a writer. A hand-off already due
