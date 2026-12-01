@@ -18,6 +18,13 @@ afterEach(() => {
 });
 
 describe("the redactor", () => {
+    it("masks a collected Vertex access token in plain text", () => {
+        const redactor = createRedactor(collectSecrets({ vertexAccessToken: "DUMMY_VERTEX_VALUE" }));
+        expect(redactor.text("The value was DUMMY_VERTEX_VALUE in this message.")).toBe(
+            `The value was ${REDACTED} in this message.`,
+        );
+    });
+
     const weird = 'se/cret"\\end';
 
     it("replaces every form of a credential in a text, however short, and masks the named query parameters", () => {

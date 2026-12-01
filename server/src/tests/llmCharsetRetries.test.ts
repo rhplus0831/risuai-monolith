@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { MinResponseLengthField } from "../../../shared/llm/responseChecks.ts";
 import type { requestDataResponse } from "../llm/request.ts";
 import { requestChatDataOuter, type OuterRequestDeps } from "../llm/outer.ts";
@@ -32,6 +32,7 @@ describe("requestChatDataOuter", () => {
             mode?: Parameters<typeof requestChatDataOuter>[1];
             minimums?: Partial<Record<MinResponseLengthField, number>>;
             requestRetrys?: number;
+            antiServerOverloads?: boolean;
             signal?: AbortSignal;
             onAttempt?: (index: number, arg: Parameters<OuterRequestDeps["attempt"]>[0]) => void;
             input?: Partial<Parameters<typeof requestChatDataOuter>[0]>;
@@ -47,7 +48,7 @@ describe("requestChatDataOuter", () => {
         const result = await requestChatDataOuter({ formated: [], bias: {}, ...options.input }, mode, {
             db: {
                 requestRetrys: options.requestRetrys ?? 2,
-                antiServerOverloads: false,
+                antiServerOverloads: options.antiServerOverloads ?? false,
                 banCharacterset: options.banCharacterset ?? ["Latn"],
                 minResponseLengthModel: 0,
                 minResponseLengthSubmodel: 0,
@@ -73,6 +74,79 @@ describe("requestChatDataOuter", () => {
         });
         return { result, attempts };
     }
+
+    it("discards a success returned by an attempt that aborted the request", async () => {
+        const controller = new AbortController();
+        const afterRequest = vi.fn(async (text: string) => text);
+        const { result } = await run([clean], {
+            signal: controller.signal,
+            onAttempt: () => controller.abort(),
+            banCharacterset: [],
+            afterRequest,
+        });
+        expect(result).toEqual({ type: "fail", result: "Aborted" });
+        expect(afterRequest).not.toHaveBeenCalled();
+    });
+
+    it("cancels an escaped stream on abort before running the after-request hook", async () => {
+        const controller = new AbortController();
+        let markWaiting!: () => void;
+        const waiting = new Promise<void>((resolve) => {
+            markWaiting = resolve;
+        });
+        const cancel = vi.fn();
+        const afterRequest = vi.fn(async (text: string) => text);
+        const stream = new ReadableStream<Record<string, string>>(
+            {
+                start: (streamController) => streamController.enqueue({ "0": "Partial reply" }),
+                pull: () => markWaiting(),
+                cancel,
+            },
+            { highWaterMark: 0 },
+        );
+        const pending = run([{ type: "streaming", result: stream }], {
+            signal: controller.signal,
+            input: { escape: true },
+            banCharacterset: [],
+            afterRequest,
+        });
+        await waiting;
+        controller.abort();
+        expect((await pending).result).toEqual({ type: "fail", result: "Aborted" });
+        expect(cancel).toHaveBeenCalledExactlyOnceWith(controller.signal.reason);
+        expect(afterRequest).not.toHaveBeenCalled();
+    });
+
+    it("retries an escaped stream that errors and returns the next answer", async () => {
+        const stream = new ReadableStream<Record<string, string>>({
+            start: (controller) => controller.error(new Error("stream broke")),
+        });
+        expect(
+            await run([{ type: "streaming", result: stream }, clean], {
+                input: { escape: true },
+                requestRetrys: 1,
+                banCharacterset: [],
+            }),
+        ).toEqual({ result: clean, attempts: 2 });
+    });
+
+    it("allows an extra retry for server errors when overload protection is enabled", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setImmediate"] });
+        try {
+            const failure = { type: "fail", result: "server overloaded", failByServerError: true } as const;
+            for (const [antiServerOverloads, attempts] of [
+                [true, 3],
+                [false, 2],
+            ] as const) {
+                const pending = run([failure, failure, failure], { requestRetrys: 1, antiServerOverloads });
+                const checked = expect(pending).resolves.toEqual({ result: failure, attempts });
+                await vi.runAllTimersAsync();
+                await checked;
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 
     it("reports a retry at the first dispatch only when the caller marks the request as re-sent", async () => {
         const events: string[] = [];

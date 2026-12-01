@@ -294,6 +294,35 @@ describe("convertUpstreamDatabase: characters", () => {
         expect(excluded(out, "group-member-missing")).toBeUndefined();
     });
 
+    it("gives repeated invalid character ids distinct replacements and drops ambiguous references", () => {
+        const out = convert({
+            formatversion: 5,
+            characters: [
+                { chaId: "..", name: "First" },
+                { chaId: "..", name: "Second" },
+                { chaId: "kept", name: "Kept" },
+                {
+                    chaId: "g",
+                    name: "Group",
+                    type: "group",
+                    characters: [".."],
+                    characterTalks: [1],
+                    characterActive: [true],
+                },
+            ],
+            characterOrder: ["..", "kept"],
+        });
+        const ids = [characterNamed(out, "First").id, characterNamed(out, "Second").id];
+        expect(ids.every(isValidResourceId)).toBe(true);
+        expect(new Set(ids).size).toBe(2);
+        expect(characterNamed(out, "Group").data).toMatchObject({
+            characters: [],
+            characterTalks: [],
+            characterActive: [],
+        });
+        expect(record(out, COLLECTION_KIND.characterOrder)).toEqual(["kept"]);
+    });
+
     it("ports prepareNewCharacter: ttsMode, creation_date, globalLore upgrade, a first chat, fmIndex and localLore", () => {
         const out = convert(fixture(), { cold: cold() });
         const a = characterNamed(out, "A").data;
@@ -860,6 +889,19 @@ describe("convertUpstreamDatabase: chats and messages", () => {
         });
         expectForeignFieldsRemoved(messages);
         expect(converted(out, "message-swipes")).toEqual({ code: "message-swipes", count: 5, examples: ["Swipes"] });
+    });
+
+    it("preserves a null after-checkpoint on the newest reply despite the selected swipe's state", () => {
+        const before = { score: 1 };
+        const { messages } = importSwipes([
+            msg("char", "Selected reply", {
+                swipes: ["Other reply", "Selected reply"],
+                swipeId: 1,
+                scriptstateCheckpoint: { before, after: null },
+                scriptstateSwipeCheckpoints: [null, { before, after: { score: 2 } }],
+            }),
+        ]);
+        expect(messages[0].scriptstateCheckpoint).toEqual({ before, after: null });
     });
 
     it("keeps RisuBard variable checkpoints only on the newest non-comment reply and takes each swipe's own after state", () => {

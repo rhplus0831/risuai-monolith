@@ -961,6 +961,52 @@ describe("a reply that completes with no owner tab", () => {
 });
 
 describe("the non-streaming tail", () => {
+    it("rejects a before-request hook answer that is not a message list", async () => {
+        const chaId = await seedCharacter({ name: "Ann" });
+        await withSettings({ useStreaming: false }, async () => {
+            const before = bodies.length;
+            const { events, terminal } = await job(
+                "send",
+                chaId,
+                {},
+                {
+                    hooks: { ...NO_GENERATION_HOOKS, replacers: { beforeRequest: true, afterRequest: false } },
+                    answerCallback: () => ({ outcome: "answered", value: {} }),
+                },
+            );
+            expect(callbacks(events, "replacerbeforeRequest")).toHaveLength(1);
+            expect(terminal).toMatchObject({
+                type: "error",
+                stage: "script",
+                message: "The replacerbeforeRequest answer is not a message list",
+            });
+            expect(bodies).toHaveLength(before);
+        });
+    });
+
+    it("fails the reply when a registered after-request hook answers null", async () => {
+        const chaId = await seedCharacter({ name: "Ann" });
+        await withSettings({ useStreaming: false }, async () => {
+            answers = [{ chunks: ["Provider reply."] }];
+            const { events, terminal } = await job(
+                "send",
+                chaId,
+                {},
+                {
+                    hooks: { ...NO_GENERATION_HOOKS, replacers: { beforeRequest: false, afterRequest: true } },
+                    answerCallback: () => ({ outcome: "answered", value: null }),
+                },
+            );
+            expect(callbacks(events, "replacerafterRequest")).toMatchObject([{ payload: { text: "Provider reply." } }]);
+            expect(terminal).toMatchObject({
+                type: "error",
+                stage: "script",
+                message: "The replacerafterRequest hook failed",
+            });
+            expect(texts(await readChat(chaId))).toEqual(["user:q"]);
+        });
+    });
+
     it(
         "a continue runs editoutput on the new text and again on the continued message plus the new text, stores the second, and keeps the reply open through the tail",
         async () => {

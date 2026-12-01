@@ -915,6 +915,20 @@ describe("the hub: owner absence", () => {
 });
 
 describe("the hub: callbacks and nesting", () => {
+    it("admits body interception according to the interceptor flag", async () => {
+        const h = harness();
+        const enabled = h.open("interception", { hooks: { interceptors: true, chatOutput: false } });
+        const disabled = h.open("output", { hooks: { interceptors: false, chatOutput: true } });
+        const payload = { body: {}, type: "openai" };
+        const accepted = enabled.channel.callback("bodyIntercepter", payload);
+        expect(h.ofType("callback")).toMatchObject([{ job: "interception", name: "bodyIntercepter", payload }]);
+        h.answer(enabled, h.last("callback").id, payload.body);
+        expect(await accepted).toMatchObject({ outcome: "answered" });
+        const refused = disabled.channel.callback("bodyIntercepter", payload);
+        expect(h.ofType("callback")).toHaveLength(1);
+        expect(await refused).toMatchObject({ outcome: "refused", refusal: "unregistered" });
+    });
+
     it("refuses a callback the hook list lacks without sending it, by name, side, mode, provider name, and MCP identifier", async () => {
         const h = harness();
         const link = h.open("a", {

@@ -170,6 +170,23 @@ describe("decodeUpstreamDatabase refusals", () => {
 });
 
 describe("self-contained block saves", () => {
+    it("rejects a CONFIG-only save because it is missing its ROOT block", () => {
+        const config = encodeRawBlock({ type: 0, name: "config", data: Buffer.from("{}") });
+        const error = formatError(() => decodeUpstreamSave(blockSave(config), LIMIT));
+        expect(error.format).toBe("block");
+        expect(error.message).toContain("no ROOT block");
+    });
+
+    it("fills an empty earlier ROOT_COMPONENT field from ROOT", () => {
+        const component = encodeRawBlock({
+            type: 8,
+            name: "username",
+            data: Buffer.from('{"key":"username","data":""}'),
+        });
+        const root = encodeRawBlock({ type: 1, name: "root", data: Buffer.from('{"username":"Example"}') });
+        expect(decodeUpstreamSave(blockSave(component, root), LIMIT).database).toMatchObject({ username: "Example" });
+    });
+
     it("refuses directory entries outside the file and accepts entries present after the root", () => {
         const presets = [{ name: "Preset" }];
         const root = encodeRawBlock({

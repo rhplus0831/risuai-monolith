@@ -135,6 +135,28 @@ describe("a job's in-process request (runInJob)", () => {
         }
     });
 
+    it("sends the intercepted JSON body of a streaming job request", async () => {
+        const records = makeRecords();
+        (records.providers as Record<string, unknown>).useStreaming = true;
+        const frame = JSON.stringify({ choices: [{ delta: { content: "Streamed reply" } }] });
+        const { registry, calls } = harness(records, () => sse([frame]));
+        const { spec } = jobSpec(records, {
+            streaming: true,
+            intercept: { outcome: "answered", value: JSON.stringify({ replacement: "intercepted body" }) },
+        });
+        try {
+            const response = await registry.runInJob(spec);
+            if (response.type !== "streaming") throw new Error(`Expected a stream, got ${response.type}`);
+            let last: StreamResponseChunk | undefined;
+            for await (const snapshot of response.result) last = snapshot;
+            expect(last?.["0"]).toBe("Streamed reply");
+            expect(calls).toHaveLength(1);
+            expect(JSON.parse(calls[0].body)).toEqual({ replacement: "intercepted body" });
+        } finally {
+            await registry.dispose();
+        }
+    });
+
     it("hands a stream back live: read to its end it drains normally; aborted unread, its reader rejects with the reason and the registry drains at once", async () => {
         const records = makeRecords();
         (records.providers as Record<string, unknown>).useStreaming = true;

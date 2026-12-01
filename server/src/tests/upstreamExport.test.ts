@@ -1256,6 +1256,27 @@ describe("buildUpstreamDatabase: assets", () => {
 });
 
 describe("buildUpstreamDatabase: credentials", () => {
+    it("masks credentials in a persona's embedded MCP endpoint in a keys-off export", async () => {
+        const snapshot = await snapshotOf((w) => {
+            w.put(COLLECTION_KIND.personas, "main", [
+                {
+                    id: "u1",
+                    name: "Uma",
+                    embeddedModule: {
+                        id: "em",
+                        name: "Embedded",
+                        mcp: { url: "https://DUMMY_USER:DUMMY_PASSWORD@mcp.example/tool?token=DUMMY_TOKEN&mode=chat" },
+                    },
+                },
+            ]);
+        });
+        expect(exportOf(snapshot).db.personas).toMatchObject([
+            {
+                embeddedModule: { mcp: { url: "https://mcp.example/tool?token=[redacted]&mode=chat" } },
+            },
+        ]);
+    });
+
     it("omits header overrides and masks endpoint credentials in a keys-off export", async () => {
         const url = "https://alice:password@proxy.example/v1?session_id=private&mode=chat";
         const additionalParams = [

@@ -137,6 +137,56 @@ afterEach(() => {
 });
 
 describe("provider response waits", () => {
+    it("rejects an invalid URL before intercepting or fetching the buffered body", async () => {
+        const intercept = vi.fn();
+        const fetchImpl = vi.fn(async () => Response.json({ answer: "unexpected" }));
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        const transport = createTransport({ signal: new AbortController().signal, log() {}, intercept, fetchImpl });
+        expect(await transport.fetchBuffered("https://[", { body: {}, interceptor: "openai" })).toMatchObject({
+            ok: false,
+        });
+        expect(intercept).not.toHaveBeenCalled();
+        expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it("sends an explicit buffered request content type unchanged", async () => {
+        const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ answer: "ok" }));
+        const transport = createTransport({ signal: new AbortController().signal, log() {}, fetchImpl });
+        const contentType = "application/vnd.api+json";
+        const result = await transport.fetchBuffered("https://provider.test/chat", {
+            body: { prompt: "Hello" },
+            headers: { "Content-Type": contentType },
+        });
+        expect(result.ok).toBe(true);
+        expect(new Headers(fetchImpl.mock.calls[0][1]?.headers).get("content-type")).toBe(contentType);
+    });
+
+    it("times out a streaming fetch at its configured header deadline", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const request = new AbortController();
+        const started = deferred<AbortSignal>();
+        const fetchImpl: typeof fetch = async (_url, init) => {
+            const signal = init!.signal!;
+            started.resolve(signal);
+            return new Promise<Response>((_resolve, reject) => {
+                signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            });
+        };
+        const transport = createTransport({ signal: request.signal, log() {}, fetchImpl });
+        const response = transport.fetchStream("https://provider.test/chat", { method: "GET", requestTimeoutMs: 50 });
+        void response.catch(() => {});
+        try {
+            const signal = await started.promise;
+            await vi.advanceTimersByTimeAsync(49);
+            expect(signal.aborted).toBe(false);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(signal.reason).toMatchObject({ name: "TimeoutError" });
+            await expect(response).rejects.toMatchObject({ name: "TimeoutError" });
+        } finally {
+            request.abort();
+        }
+    });
+
     it("providerFetch allows thirty minutes for headers and between chunks, then times out", async () => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
         expect(

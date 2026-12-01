@@ -37,6 +37,17 @@ function defer() {
     return { promise, resolve };
 }
 
+let exportRecordCap: number | undefined;
+vi.mock("../data/archive.ts", async (importOriginal) => {
+    const archive = await importOriginal<typeof import("../data/archive.ts")>();
+    return {
+        ...archive,
+        get MAX_ARCHIVE_RECORDS() {
+            return exportRecordCap ?? archive.MAX_ARCHIVE_RECORDS;
+        },
+    };
+});
+
 vi.mock(import("../data/upstream/exportRunner.ts"), async (importOriginal) => {
     const { createExportRunnerMock } = await import("./exportRunnerMock.ts");
     const { stageUpstreamExport } = await import("../data/upstream/exportStage.ts");
@@ -146,10 +157,10 @@ const decode = (record: { data: Buffer }) =>
     decodeUpstreamDatabase(record.data, { maxDecodedBytes: 64 * 1024 * 1024 }) as Record<string, any>;
 
 describe("POST /api/backups/export-upstream/prepare and GET /download", () => {
-    it("refuses server creation when RISU_UPSTREAM_EXPORT_HEAP_MB is invalid", async () => {
+    it.each(["abc", "0"])("refuses server creation with RISU_UPSTREAM_EXPORT_HEAP_MB=%s", async (heapMb) => {
         const s = await server();
         await s.context.dispose();
-        vi.stubEnv("RISU_UPSTREAM_EXPORT_HEAP_MB", "abc");
+        vi.stubEnv("RISU_UPSTREAM_EXPORT_HEAP_MB", heapMb);
         let started: ReturnType<typeof createTestServer> | undefined;
         try {
             expect(() => {
@@ -158,6 +169,55 @@ describe("POST /api/backups/export-upstream/prepare and GET /download", () => {
         } finally {
             await started?.context.dispose();
             vi.unstubAllEnvs();
+        }
+    });
+
+    it("counts running prepares toward admission before a fifth worker starts", async () => {
+        const s = await server();
+        const worker = vi.mocked(runUpstreamExportWorker);
+        const baseline = worker.mock.calls.length;
+        const release = defer();
+        const requests: Promise<Response>[] = [];
+        try {
+            for (let i = 0; i < 4; i++) {
+                const entered = defer();
+                worker.mockImplementationOnce(async (input) => {
+                    entered.resolve();
+                    await release.promise;
+                    return stageUpstreamExport(input);
+                });
+                const request = prepareRequest(s);
+                requests.push(request);
+                expect(await Promise.race([entered.promise.then(() => "started"), request])).toBe("started");
+            }
+            const refused = await prepareRequest(s);
+            expect(refused.status).toBe(409);
+            expect(await refused.json()).toEqual({ error: UPSTREAM_EXPORT_TOO_MANY_STAGED });
+            expect(worker.mock.calls.length - baseline).toBe(4);
+        } finally {
+            release.resolve();
+            await Promise.allSettled(requests);
+        }
+        expect((await Promise.all(requests)).map((response) => response.status)).toEqual([200, 200, 200, 200]);
+    });
+
+    it("reserves one archive record for the database within the export record cap", async () => {
+        exportRecordCap = 2;
+        try {
+            const s = await server();
+            await seed(s);
+            const { token } = await prepare(s);
+            expect(parseArchive(await download(s, token)).map((record) => record.name)).toEqual([
+                "alice.png",
+                "database.risudat",
+            ]);
+            expect((await writeAsset(s, "assets/gone.png", "Second asset")).status).toBe(200);
+            const refused = await prepareRequest(s);
+            expect(refused.status).toBe(413);
+            expect(await refused.json()).toEqual({ error: "Too many assets for one RisuAI backup" });
+            expect(staged(s)).toEqual([]);
+        } finally {
+            exportRecordCap = undefined;
         }
     });
 

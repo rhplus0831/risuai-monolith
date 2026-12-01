@@ -524,6 +524,21 @@ describe("convertUpstreamDatabase: presets", () => {
         expect(modelPresetNamed(out, "P1").auxSlots).toEqual({});
     });
 
+    it("keeps the root auxiliary model and flag in another preset when separate models are locked", () => {
+        const db = fixture();
+        db.doNotChangeSeperateModels = true;
+        db.seperateModelsForAxModels = true;
+        db.seperateModels = { memory: "gpt-4o" };
+        Object.assign((db.botPresets as Record<string, unknown>[])[1], {
+            seperateModelsForAxModels: false,
+            seperateModels: { memory: "gpt-4o-mini" },
+        });
+        const out = convertUpstreamDatabase(db);
+        const preset = modelPresetNamed(out, "P1");
+        expect(profileOf(out, preset.auxSlots.memory).modelId).toBe("gpt-4o");
+        expect(preset.seperateModelsForAxModels).toBe(true);
+    });
+
     it("repairs a stored preset's network fields before applying it (upstream setDatabase)", () => {
         const db = fixture();
         db.localNetworkMode = true;

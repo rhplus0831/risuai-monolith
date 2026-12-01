@@ -48,6 +48,20 @@ describe("responseRejection", () => {
         minResponseLengthTranslate: 7,
     };
 
+    it("measures only the text between and around complete tool-call records", () => {
+        const answer = "A<tool_call>first</tool_call>B<tool_call>second</tool_call>C";
+        expect(responseRejection(answer, { ...settings, minResponseLengthModel: 4 }, { mode: "model" })).toBe(
+            "The model's answer was shorter than the minimum (3 < 4)",
+        );
+    });
+
+    it("checks later banned scripts when the first script does not match", () => {
+        const checks = { ...settings, banCharacterset: ["Latn", "Han"], minResponseLengthModel: 2 };
+        expect(responseRejection("漢字", checks, { mode: "model" })).toBe(
+            "The model answered in a banned script (Han)",
+        );
+    });
+
     it("reports the banned script before the minimum when both checks reject the answer", () => {
         expect(responseRejection("<Thoughts>漢</Thoughts>", settings, { mode: "model" })).toBe(
             "The model answered in a banned script (Han)",
