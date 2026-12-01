@@ -1276,7 +1276,7 @@ describe("transaction", () => {
 // A batch op may carry a field `patch` of an object record (a client's
 // character save). It is checked before the transaction, applied at its base revision
 // inside it, normalized and stored like a write, and counted as one. What the feed carries for it is
-// in `changeFeed.test.ts`.
+// in `changeFeed.patches.test.ts`.
 describe("field patches", () => {
     /** A normalizer with side effects outside the patch: `temp` is dropped, `count` is derived. */
     const counted: ResourceKind = {

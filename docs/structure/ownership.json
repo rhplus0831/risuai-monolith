@@ -237,12 +237,12 @@
       "guide": "backup-sync-hub"
     },
     { "match": "server/src/tests/upstream{Import,Export}{Route,Worker}.test.ts", "guide": "server-backups" },
-    { "match": "server/src/tests/upstream*.test.ts", "guide": "backup-sync-hub" },
+    { "match": "server/src/tests/{upstream*.test,upstreamExportHarness}.ts", "guide": "backup-sync-hub" },
     { "match": "server/src/tests/swAuth.test.ts", "guide": "build-test-platforms" },
     { "match": "server/src/tests/{cbs*,transformBudget}.test.ts", "guide": "cbs-rendering" },
     { "match": "server/src/tests/importPngCaps.test.ts", "guide": "characters-modules" },
     {
-      "match": "server/src/tests/{{assemble{,.?*},chatTemplate,lore,postProcess,promptTail}.test,assembleHarness}.ts",
+      "match": "server/src/tests/{{assemble{,.?*},chatTemplate,lore,postProcess,promptTail{,.?*}}.test,{assemble,promptTail}Harness}.ts",
       "guide": "chat-pipeline"
     },
     {
@@ -250,7 +250,7 @@
       "guide": "diagnostics"
     },
     {
-      "match": "server/src/tests/{changeFeed,chatFeedPatches,chatMetadataCoalescingEvents,events}.test.ts",
+      "match": "server/src/tests/{{changeFeed{,.?*},chatFeedPatches,chatMetadataCoalescingEvents,events}.test,changeFeedHarness}.ts",
       "guide": "live-update-feed"
     },
     { "match": "server/src/tests/{llm*.test,llm{ProviderAdapters,Requests}Harness}.ts", "guide": "llm-requests" },
@@ -286,7 +286,7 @@
       "part": "span, meter, and dropped-stage output consumed by request history"
     },
     {
-      "match": "server/src/tests/{{chatBinding,completionHolds,dynamicAssets,generation*,jobChannel{,.?*},jobMetadataScope,jobModules,jobRequestModelPreflight,jobScope*,outputMeter,promptRunner{,.?*},thoughts,tokenRoutes,transform,transformService,translate}.test,{generationJobs,jobChannel,promptRunner}Harness}.ts",
+      "match": "server/src/tests/{{chatBinding,completionHolds,dynamicAssets,generation*,jobChannel{,.?*},jobMetadataScope,jobModules,jobRequestModelPreflight,jobScope*,outputMeter,promptRunner{,.?*},thoughts,tokenRoutes,transform,transformService,translate{,.?*}}.test,{generationJobs,jobChannel,promptRunner,translate}Harness}.ts",
       "guide": "server-generation"
     },
     { "match": "server/src/tests/chatHistory*.test.ts", "guide": "chat-history" },
