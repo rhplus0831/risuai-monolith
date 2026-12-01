@@ -3,6 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { Message } from "./database.ts";
 import {
     MEMORY_PATCH_OPS,
+    MEMORY_RUN_KINDS,
+    isWriterRun,
+    writerPaused,
+    writerFailing,
+    type MemoryRun,
     type MemoryEvent,
     type MemoryManifestItem,
     STRUCTURED_MEMORY_LIMITS,
@@ -817,4 +822,31 @@ it("normalizes held candidates and retains active high-mention entries at the ca
     expect(kept).toHaveLength(STRUCTURED_MEMORY_LIMITS.heldCandidates);
     expect(kept[0].id).toBe("active-0");
     expect(kept.some(({ id }) => id === "dismissed-top")).toBe(false);
+});
+
+it("recognizes legacy and explicit writer runs and excludes every auxiliary kind", () => {
+    expect(isWriterRun({})).toBe(true);
+    for (const kind of MEMORY_RUN_KINDS) expect(isWriterRun({ kind })).toBe(kind === "record");
+});
+
+it("counts consecutive writer failures across auxiliary successes and ignores auxiliary failures", () => {
+    const failed = { result: "failed" as const };
+    const failures = Array.from({ length: STRUCTURED_MEMORY_LIMITS.consecutiveFailures }, () => failed);
+    for (const kind of MEMORY_RUN_KINDS.filter((kind) => kind !== "record")) {
+        expect(writerPaused(failures.map(() => ({ ...failed, kind })))).toBe(false);
+        expect(writerPaused(failures.flatMap((run) => [run, { kind, result: "recorded" as const }]))).toBe(true);
+    }
+    expect(writerPaused([...failures, { kind: "record", result: "recorded" }])).toBe(false);
+});
+
+it("reports the latest finished writer result across auxiliary results", () => {
+    for (const kind of MEMORY_RUN_KINDS.filter((kind) => kind !== "record")) {
+        const auxiliary: Pick<MemoryRun, "kind" | "result">[] = [
+            { kind, result: "failed" },
+            { kind, result: "recorded" },
+        ];
+        expect(writerFailing(auxiliary)).toBe(false);
+        expect(writerFailing([{ result: "failed" }, ...auxiliary])).toBe(true);
+        expect(writerFailing([{ kind: "record", result: "recorded" }, auxiliary[0]])).toBe(false);
+    }
 });

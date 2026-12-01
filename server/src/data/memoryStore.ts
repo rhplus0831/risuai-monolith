@@ -7,12 +7,16 @@ import { MAX_READ_RESPONSE_BYTES } from "../../../shared/resources.ts";
 import {
     MEMORY_CHARACTER_SLOT_BUDGETS,
     MEMORY_EVENT_STATUSES,
+    MEMORY_HEALTH_ROUND_BYTES,
     MEMORY_PAGE_TYPES,
     MEMORY_RECORD_KINDS,
     MEMORY_RUN_RESULTS,
+    MEMORY_RUN_KINDS,
+    MEMORY_USAGE_STAGES,
     MEMORY_SECTION_BUDGETS,
     MEMORY_THREAD_STATES,
     isMemoryChapter,
+    isWriterRun,
     memoryChapterMark,
     memoryGreetingHashFields,
     memorySourceHashFields,
@@ -34,6 +38,8 @@ import type {
     MemoryManifest,
     MemoryPage,
     MemoryRun,
+    MemoryRunKind,
+    MemoryUsageStage,
     MemoryThread,
     StructuredMemoryChaptersAnswer,
     StructuredMemoryContents,
@@ -42,6 +48,7 @@ import type {
     StructuredMemoryRebuildMode,
     StructuredMemoryRecordKind,
     StructuredMemoryRecordOf,
+    StructuredMemoryRunsSummary,
 } from "../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { STAGED_CHAT_SEQS } from "./chatStore.ts";
@@ -58,7 +65,8 @@ import {
 /**
  * Structured memory's tables in the resource database (`MEMORY_TABLES_SQL` in
  * `server/src/data/chatStore.ts`): a chat's pages, events, threads, and writer runs, and `memory_state` with
- * the one revision that covers them all and whether a person declined adopting the chat's HypaV3 summaries.
+ * the memory revision and whether a person declined adopting the chat's HypaV3 summaries. Appending an
+ * auxiliary run preserves an existing revision because it changes no projected memory.
  * Every row belongs to a chat's incarnation and goes with it by cascade. `data` holds the whole record, so a
  * page's sections stay embedded in its row. A page in the trash (`trashedAt`) keeps its record and takes
  * `trashed` as its `type` column, which is what lists it apart from the chat's pages without a statement
@@ -287,15 +295,19 @@ function prepareTable(db: DatabaseSync, description: MemoryTable) {
     const pendingPatch = description.sourcesTable
         ? ", CASE WHEN json_valid(data) THEN json_type(data, '$.pendingPatch') = 'object' END AS pendingPatch"
         : "";
+    const kind =
+        description === MEMORY_TABLES.runs || description === MEMORY_STAGED_TABLES.runs
+            ? ", CASE WHEN json_valid(data) THEN json_extract(data, '$.kind') END AS kind"
+            : "";
     // An update leaves `id` and `createdRevision` as the row has them.
     const updates = writtenColumns(description)
         .filter((column) => column !== "id" && column !== "createdRevision")
         .map((column) => `${column} = excluded.${column}`);
     return {
-        // `octet_length` takes the size from the row's header. Only events also read their JSON:
-        // SQLite's reading of an object decides the mark; text it cannot parse leaves it absent.
+        // `octet_length` takes the size from the row's header. Events and runs also read their JSON
+        // for pending marks and run kinds; text SQLite cannot parse leaves those fields absent.
         selectContents: db.prepare(
-            `SELECT ${listed.join(", ")}, octet_length(data) AS bytes${pendingPatch} FROM ${table} WHERE chatSeq = ? ORDER BY seq`,
+            `SELECT ${listed.join(", ")}, octet_length(data) AS bytes${pendingPatch}${kind} FROM ${table} WHERE chatSeq = ? ORDER BY seq`,
         ),
         // The (chatSeq, seq) index supplies storage order without a temp sort. Lazy iteration stops
         // after the first unserved row, so SQLite steps through only the served rows and one lookahead.
@@ -465,19 +477,74 @@ const namesNothing = (kinds: readonly ChangedKind[]) =>
 /** The run fields kept only while a retry can use them (`keptPromptRunIds`). */
 const RUN_PROMPT_FIELDS = ["input", "patchInput"] as const;
 
+/** Listings preserve the older writer-row shape for absent, explicit record, or unrecognized kinds. */
+function listedRunKind(kind: unknown): Exclude<MemoryRunKind, "record"> | undefined {
+    for (const known of MEMORY_RUN_KINDS) {
+        if (known !== "record" && known === kind) return known;
+    }
+    return undefined;
+}
+
+/** One bounded SQL aggregation; record bodies never leave SQLite. */
+function prepareRunSummary(db: DatabaseSync) {
+    const number = (path: string) => `CASE WHEN json_type(data, '${path}') IN ('integer', 'real')
+        AND json_extract(data, '${path}') BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}
+        THEN json_extract(data, '${path}') ELSE 0 END`;
+    const kinds = MEMORY_RUN_KINDS.map((kind) => `'${kind}'`).join(", ");
+    const stages = MEMORY_USAGE_STAGES.map((stage) => `'${stage}'`).join(", ");
+    return db.prepare(`
+        WITH bodies AS MATERIALIZED (
+            SELECT result, CASE WHEN json_valid(data) THEN data ELSE '{}' END AS data
+            FROM memory_runs WHERE chatSeq = ?
+        ), normalized AS MATERIALIZED (
+            SELECT result,
+                CASE WHEN json_extract(data, '$.kind') IN (${kinds})
+                    THEN json_extract(data, '$.kind') ELSE 'record' END AS kind,
+                ${number("$.inputTokens")} AS inputTokens,
+                ${number("$.outputTokens")} AS outputTokens,
+                ${number("$.durationMs")} AS durationMs,
+                CASE WHEN json_type(data, '$.usage.stages') = 'array'
+                    THEN json_extract(data, '$.usage.stages') ELSE '[]' END AS stages,
+                COALESCE(json_type(data, '$.usage.stages') = 'array', 0) AS detailed,
+                COALESCE(json_type(data, '$.receipt.patchDeferred') = 'true', 0) AS deferred
+            FROM bodies
+        ), metrics AS MATERIALIZED (
+            SELECT *, deferred OR EXISTS (
+                SELECT 1 FROM json_each(stages) s
+                WHERE json_extract(CASE WHEN s.type = 'object' THEN s.value ELSE '{}' END, '$.status') = 'deferred'
+            ) AS wasDeferred FROM normalized
+        ), stageBodies AS (
+            SELECT CASE WHEN s.type = 'object' THEN s.value ELSE '{}' END AS data
+            FROM normalized, json_each(stages) s
+        )
+        SELECT 'total' AS category, '' AS name, COUNT(*) AS runs,
+            COALESCE(SUM(inputTokens), 0) AS inputTokens, COALESCE(SUM(outputTokens), 0) AS outputTokens,
+            COALESCE(SUM(durationMs), 0) AS durationMs, COALESCE(SUM(result = 'failed'), 0) AS failedRuns,
+            COALESCE(SUM(wasDeferred), 0) AS deferredRuns, COALESCE(SUM(detailed), 0) AS detailedRuns, 0 AS calls
+        FROM metrics
+        UNION ALL
+        SELECT 'kind', kind, COUNT(*), SUM(inputTokens), SUM(outputTokens), 0, 0, 0, 0, 0
+        FROM metrics GROUP BY kind
+        UNION ALL
+        SELECT 'stage', json_extract(data, '$.stage'), 0,
+            SUM(${number("$.inputTokens")}), SUM(${number("$.outputTokens")}), 0, 0, 0, 0, SUM(${number("$.calls")})
+        FROM stageBodies WHERE json_extract(data, '$.stage') IN (${stages}) GROUP BY json_extract(data, '$.stage')
+    `);
+}
+
 /**
  * The runs of a chat's history, `rows` in storage order, that keep their prompts: every `pending` run,
  * whose prompt is in flight, and the newest run that settled without recording (`failed` or `skipped`),
  * the one `replayedInput` reads once no run is pending. Every other run, recorded or superseded, has no
  * retry left that could send its prompt again.
  */
-export function keptPromptRunIds(rows: readonly { id: string; result: string }[]): Set<string> {
+export function keptPromptRunIds(rows: readonly Pick<MemoryRun, "id" | "result" | "kind">[]): Set<string> {
     const kept = new Set<string>();
-    const settled = rows.findLast(({ result }) => result === "failed" || result === "skipped");
+    const settled = rows.findLast((run) => isWriterRun(run) && (run.result === "failed" || run.result === "skipped"));
     if (settled) {
         kept.add(settled.id);
     }
-    for (const { id, result } of rows) {
+    for (const { id, result } of rows.filter(isWriterRun)) {
         if (result === "pending") {
             kept.add(id);
         }
@@ -618,14 +685,16 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
 
     /**
      * Strips `input` and `patchInput` from every run of chat `seq` that `keptPromptRunIds` does not keep,
-     * over the whole stored history. The keep set comes from the columns, so no body is read for it;
+     * over the whole stored history. The keep set comes from the listing, including each run's kind;
      * only the rows the prefilter names are parsed, and a row is written back only when a field went,
      * serialized as a write serializes a record. After the first prune, only the kept rows match, so a
      * later prune reads at most those.
      */
     function pruneRunPrompts(seq: number): void {
-        const rows = tables.runs.selectContents.all(seq) as { id: string; result: string }[];
-        const kept = JSON.stringify([...keptPromptRunIds(rows)]);
+        const rows = tables.runs.selectContents.all(seq) as (Pick<MemoryRun, "id" | "result"> & { kind: unknown })[];
+        const kept = JSON.stringify([
+            ...keptPromptRunIds(rows.map((row) => ({ ...row, kind: listedRunKind(row.kind) }))),
+        ]);
         for (const { id, data } of selectRunsHoldingPrompts.all(seq, kept) as { id: string; data: string }[]) {
             const record = JSON.parse(data) as Record<string, unknown>;
             if (!RUN_PROMPT_FIELDS.some((field) => field in record)) {
@@ -645,7 +714,7 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
 
         /**
          * Each kind's table of contents, returning no record's body. SQLite reads event JSON for the
-         * pending mark; only a value it reads as an object adds it. `citing` limits only the event list to
+         * pending mark and run JSON for its kind. Only an object adds the pending mark. `citing` limits the event list to
          * events citing any of those message ids, once each. A page row whose column says trashed is
          * listed in `trash`, by id and title alone, so every reader that starts from `pages` leaves it out.
          * With `kinds`, only those tables are read; every other list is empty.
@@ -677,6 +746,10 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
                         : selectCitingEvents.all(seq, seq, JSON.stringify(citing))
                     : []
             ) as (Omit<MemoryContents["events"][number], "pendingPatch"> & { pendingPatch: number | null })[];
+            const runs = (kinds.includes("runs") ? tables.runs.selectContents.all(seq) : []) as (Omit<
+                MemoryContents["runs"][number],
+                "kind"
+            > & { kind: unknown })[];
             return {
                 pages,
                 trash,
@@ -687,7 +760,10 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
                 threads: (kinds.includes("threads")
                     ? tables.threads.selectContents.all(seq)
                     : []) as MemoryContents["threads"],
-                runs: (kinds.includes("runs") ? tables.runs.selectContents.all(seq) : []) as MemoryContents["runs"],
+                runs: runs.map(({ kind, ...row }) => {
+                    const known = listedRunKind(kind);
+                    return { ...row, ...(known ? { kind: known } : {}) };
+                }),
             };
         },
 
@@ -898,6 +974,13 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
         "SELECT revision, adoptionDeclined, heldCandidates FROM memory_state WHERE chatSeq = ?",
     );
     const selectRevision = db.prepare("SELECT revision FROM memory_state WHERE chatSeq = ?");
+    const ensureState = db.prepare(
+        "INSERT OR IGNORE INTO memory_state (chatSeq, revision, adoptionDeclined, heldCandidates) VALUES (?, 1, 0, '[]')",
+    );
+    const sumRunBytes = db.prepare(
+        "SELECT COALESCE(SUM(octet_length(data)), 0) AS bytes FROM memory_runs WHERE chatSeq = ?",
+    );
+    const selectRunSummary = prepareRunSummary(db);
     // A checkpoint load replaces the record tables and keeps the chat's current adoption and held state.
     const upsertRevision = db.prepare(
         "INSERT INTO memory_state (chatSeq, revision) VALUES (?, ?) " +
@@ -940,7 +1023,8 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
     // can read differently here; the badge this feeds is advisory. The live pages', events', and runs'
     // stored bytes bound what one health request scans.
     const selectRunResults = db.prepare(
-        `SELECT result FROM ${MEMORY_TABLES.runs.table} WHERE chatSeq = ? ORDER BY seq`,
+        `SELECT result, CASE WHEN json_valid(data) THEN json_extract(data, '$.kind') END AS kind
+         FROM ${MEMORY_TABLES.runs.table} WHERE chatSeq = ? ORDER BY seq`,
     );
     const countStaleEvents = db.prepare(
         `SELECT COUNT(*) AS count FROM ${MEMORY_TABLES.events.table} WHERE chatSeq = ? AND status = 'stale'`,
@@ -1282,7 +1366,8 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
                 scanned += bytes;
                 const count = (statement: StatementSync) => (statement.get(chat.seq) as { count: number }).count;
                 const sections = countSectionFlags.get(chat.seq) as { unsupported: number; overBudget: number };
-                const runs = selectRunResults.all(chat.seq) as Pick<MemoryRun, "result">[];
+                const rows = selectRunResults.all(chat.seq) as (Pick<MemoryRun, "result"> & { kind: unknown })[];
+                const runs = rows.map((row) => ({ ...row, kind: listedRunKind(row.kind) })).filter(isWriterRun);
                 const pendingPatches = count(countPendingPatches);
                 facts.push({
                     paused: writerPaused(runs),
@@ -1314,6 +1399,67 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
         },
 
         write,
+
+        /** Adds a settled auxiliary run without invalidating existing memory readers. */
+        appendRun(characterId: string, chatId: string, run: MemoryRun): void {
+            const { text, stored } = serialize(run);
+            const row = checkMemoryRow("runs", "runs", text, memoryRowClaims(), 0);
+            const saved = stored as MemoryRun;
+            if (isWriterRun(run) || run.result === "pending" || isWriterRun(saved) || saved.result === "pending") {
+                throw new ResourceValidationError("Only settled auxiliary memory runs can be appended");
+            }
+            if (saved.input !== undefined || saved.patchInput !== undefined) {
+                throw new ResourceValidationError("Auxiliary memory runs cannot retain prompts");
+            }
+            const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
+            if (!chat) throw new ResourceConflictError(null);
+            if (selectRun.get(chat.seq) || live.tables.runs.selectRecord.get(chat.seq, row[0])) {
+                throw new ResourceConflictError(tokens.token(chat.seq, revisionOf(chat.seq)));
+            }
+            ensureState.run(chat.seq);
+            live.tables.runs.insert.run(chat.seq, ...row);
+        },
+
+        /** All stored runs within the byte cap, or unavailable without inspecting their bodies. */
+        summarizeRuns(
+            characterId: string,
+            chatId: string,
+            budgetBytes = MEMORY_HEALTH_ROUND_BYTES,
+        ): StructuredMemoryRunsSummary | "unavailable" | null {
+            const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
+            if (!chat) return null;
+            const { bytes } = sumRunBytes.get(chat.seq) as { bytes: number };
+            if (bytes > budgetBytes) return "unavailable";
+            const [total, ...groups] = selectRunSummary.all(chat.seq) as {
+                category: string;
+                name: string;
+                runs: number;
+                inputTokens: number;
+                outputTokens: number;
+                durationMs: number;
+                failedRuns: number;
+                deferredRuns: number;
+                detailedRuns: number;
+                calls: number;
+            }[];
+            const summary: StructuredMemoryRunsSummary = {
+                totalRuns: total.runs,
+                inputTokens: total.inputTokens,
+                outputTokens: total.outputTokens,
+                durationMs: total.durationMs,
+                failedRuns: total.failedRuns,
+                deferredRuns: total.deferredRuns,
+                detailedRuns: total.detailedRuns,
+                byKind: {},
+                byStage: {},
+            };
+            for (const row of groups) {
+                const tokens = { inputTokens: row.inputTokens, outputTokens: row.outputTokens };
+                if (row.category === "kind") summary.byKind[row.name as MemoryRunKind] = { runs: row.runs, ...tokens };
+                else summary.byStage[row.name as MemoryUsageStage] = { calls: row.calls, ...tokens };
+            }
+            return summary;
+        },
 
         /**
          * Makes `texts` the chat's whole memory: every row of the four kinds is deleted, each text goes in

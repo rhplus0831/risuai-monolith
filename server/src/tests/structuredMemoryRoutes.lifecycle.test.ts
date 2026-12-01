@@ -313,6 +313,17 @@ it.each([false, true])(
         expect(await answer(await s.request(`${base}/runs`))).toEqual({
             revision: inherited.revision,
             total: 0,
+            summary: {
+                totalRuns: 0,
+                inputTokens: 0,
+                outputTokens: 0,
+                durationMs: 0,
+                failedRuns: 0,
+                deferredRuns: 0,
+                detailedRuns: 0,
+                byKind: {},
+                byStage: {},
+            },
             runs: [],
             next: null,
         });
@@ -680,7 +691,23 @@ it("restores chat file records on another store with active whole events, an emp
     expect(imported.message).toEqual(original.message);
     expect(reconcileMemoryEvents(restoredPackage.events, imported.message, messageSourceHash)).toEqual([expectedEvent]);
     const log = await answer(await destination.request(`${importedBase}/runs`));
-    expect(log).toEqual({ revision: restored.revision, runs: [], total: 0, next: null });
+    expect(log).toEqual({
+        revision: restored.revision,
+        runs: [],
+        total: 0,
+        next: null,
+        summary: {
+            totalRuns: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            durationMs: 0,
+            failedRuns: 0,
+            deferredRuns: 0,
+            detailedRuns: 0,
+            byKind: {},
+            byStage: {},
+        },
+    });
     expect(writerPaused(log.runs)).toBe(false);
     expect(memorySnapshot(source, chatId)).toEqual(sourceBefore);
 });

@@ -21,6 +21,7 @@ import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import {
     MEMORY_CALL_OVERHEAD_TOKENS,
+    isWriterRun,
     MEMORY_HEALTH_ROUND_BYTES,
     MEMORY_MANIFEST_LANES,
     STRUCTURED_MEMORY_LANE_SHARES,
@@ -255,7 +256,7 @@ async function runFixture(language, turns) {
         }
         const records = fixture.records();
         const receipts = { warnings: {}, unverified: {}, refused: {}, notRecorded: 0 };
-        for (const row of records.runs) {
+        for (const row of records.runs.filter(isWriterRun)) {
             const run = fixture.store.memory.readRecord(CHARACTER_ID, CHAT_ID, "runs", row.id).data;
             if (run.result !== "recorded") {
                 receipts.notRecorded++;

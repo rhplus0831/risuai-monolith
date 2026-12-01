@@ -6,6 +6,7 @@ import {
     sealedHypaV3DataIntact,
     MEMORY_RUNS_ROUND_ROWS,
     MEMORY_HEALTH_CHATS_MAX,
+    MEMORY_HEALTH_ROUND_BYTES,
     MEMORY_SECTION_BUDGETS,
     MEMORY_REVISION_CHATS_MAX,
     STRUCTURED_MEMORY_LIMITS,
@@ -52,6 +53,18 @@ vi.mock("../../../src/ts/storage/serverAuth.ts", async () => {
 });
 
 setupStructuredMemoryRoutes();
+
+const writerSummary = (runs: number, failedRuns = 0) => ({
+    totalRuns: runs,
+    inputTokens: runs * 11,
+    outputTokens: runs * 7,
+    durationMs: runs * 123,
+    failedRuns,
+    deferredRuns: 0,
+    detailedRuns: 0,
+    byKind: runs ? { record: { runs, inputTokens: runs * 11, outputTokens: runs * 7 } } : {},
+    byStage: {},
+});
 
 it("lists only this chat's metadata and reads every record kind exactly as stored", async () => {
     const s = await server();
@@ -246,7 +259,13 @@ it("reads at most one Log page of metadata per round and serves every run newest
             const expected = newest.slice(offset, offset + MEMORY_RUNS_ROUND_ROWS);
             const older = newest[offset + expected.length];
             const next = older ? seqs.get(older.id)! : null;
-            expect(round).toEqual({ revision, total: runs.length, runs: expected, next });
+            expect(round).toEqual({
+                revision,
+                total: runs.length,
+                runs: expected,
+                next,
+                ...(cursor === 0 ? { summary: writerSummary(runs.length) } : {}),
+            });
             expect(observed.metadata).toEqual({ pages: 0, events: 0, threads: 0, runs: expect.any(Number) });
             expect(observed.metadata.runs).toBeGreaterThanOrEqual(expected.length);
             expect(observed.metadata.runs).toBeLessThanOrEqual(expected.length + (older ? 1 : 0));
@@ -308,6 +327,9 @@ it.each(["runs", "threads"] as const)(
                     revision,
                     [kind]: expected,
                     ...(kind === "runs" ? { total: ordered.length } : {}),
+                    ...(kind === "runs" && cursor === 0
+                        ? { summary: writerSummary(ordered.length, ordered.length) }
+                        : {}),
                     ...(kind === "threads" ? { rebuild: null } : {}),
                     next,
                 });
@@ -811,6 +833,7 @@ it("pages runs newest first with a row cap, total, and no input or settings fing
         revision,
         total: runs.length,
         runs: publicRuns.slice(0, MEMORY_RUNS_ROUND_ROWS),
+        summary: writerSummary(runs.length),
         next: expect.any(Number),
     });
     expect(
@@ -1356,4 +1379,94 @@ it("lists live unsupported pages in contents order and answers none when health 
     } finally {
         spy.mockRestore();
     }
+});
+
+it("keeps recorded language tied to the newest recorded writer run", async () => {
+    const s = await server();
+    const auxiliary = (id: string, kind: MemoryRun["kind"]): MemoryRun => ({
+        ...run(id, "recorded"),
+        kind,
+        language: "French",
+    });
+    s.write({ runs: [auxiliary("chapter-only", "chapter")] });
+    expect(await answer(await s.request(base))).toMatchObject({ recordedLanguage: null });
+    s.write({
+        runs: [
+            { ...run("writer", "recorded"), language: "Korean" },
+            auxiliary("flush", "flush"),
+            auxiliary("chapter", "chapter"),
+            auxiliary("review", "threadReview"),
+        ],
+    });
+    expect(await answer(await s.request(base))).toMatchObject({ recordedLanguage: "Korean" });
+    s.write({
+        runs: [{ ...run("new-writer", "recorded"), kind: "record", language: "English" }, auxiliary("last", "chapter")],
+    });
+    expect(await answer(await s.request(base))).toMatchObject({ recordedLanguage: "English" });
+});
+
+it("excludes auxiliary coverage runs before assigning page cursors", async () => {
+    const s = await server({ routeLimits: { memoryPackageRoundBytes: 1 } });
+    const revision = s.write({
+        runs: [
+            { ...run("aux-first"), kind: "chapter" },
+            run("writer-first"),
+            { ...run("aux-middle"), kind: "flush" },
+            { ...run("writer-last", "skipped"), kind: "record" },
+            { ...run("aux-last"), kind: "threadReview" },
+        ],
+    });
+    const first = await answer(await s.request(`${base}/coverage`));
+    expect(first).toMatchObject({ runs: [{ id: "writer-first" }], next: 1 });
+    expect(first.runs).toHaveLength(1);
+    const last = await answer(await s.request(`${base}/coverage?cursor=1&revision=${encodeURIComponent(revision)}`));
+    expect(last).toMatchObject({ runs: [{ id: "writer-last" }], next: null });
+    expect(last.runs).toHaveLength(1);
+});
+
+it("returns chat-wide run totals only on the first page and keeps older cursors stable across appends", async () => {
+    const s = await server({ routeLimits: { memoryPackageRoundBytes: 1 } });
+    writeMemory(s.store, characterId, "other", { runs: [run("foreign")] });
+    const chapter: MemoryRun = {
+        ...run("chapter", "recorded"),
+        kind: "chapter",
+        input: undefined,
+        settingsFingerprint: undefined,
+        usage: { stages: [{ stage: "chapter", calls: 1, inputTokens: 11, outputTokens: 7, durationMs: 123 }] },
+    };
+    const revision = s.write({ runs: [run("older"), chapter] });
+    const first = await answer(await s.request(`${base}/runs`));
+    expect(first.runs.map(({ id }: MemoryRun) => id)).toEqual(["chapter"]);
+    expect(first.summary).toEqual({
+        totalRuns: 2,
+        inputTokens: 22,
+        outputTokens: 14,
+        durationMs: 246,
+        failedRuns: 1,
+        deferredRuns: 0,
+        detailedRuns: 1,
+        byKind: {
+            record: { runs: 1, inputTokens: 11, outputTokens: 7 },
+            chapter: { runs: 1, inputTokens: 11, outputTokens: 7 },
+        },
+        byStage: { chapter: { calls: 1, inputTokens: 11, outputTokens: 7 } },
+    });
+    s.store.memory.appendRun(characterId, chatId, s.epoch, { ...chapter, id: "newer" });
+    const last = await answer(
+        await s.request(`${base}/runs?cursor=${first.next}&revision=${encodeURIComponent(revision)}`),
+    );
+    expect(last.runs.map(({ id }: MemoryRun) => id)).toEqual(["older"]);
+    expect(last.next).toBeNull();
+    expect(last).not.toHaveProperty("summary");
+    expect(last.revision).toBe(revision);
+    expect((await answer(await s.request(`${base}/runs?cursor=0`))).summary.totalRuns).toBe(3);
+});
+
+it("marks the first run summary unavailable when stored history exceeds the summary budget", async () => {
+    const s = await server({ routeLimits: { memoryPackageRoundBytes: 1 } });
+    const padding = "x".repeat(MEMORY_HEALTH_ROUND_BYTES / 8);
+    s.write({ runs: Array.from({ length: 9 }, (_, i) => ({ ...run(`large-${i}`), input: padding })) });
+    const first = await answer(await s.request(`${base}/runs`));
+    expect(first.summary).toBe("unavailable");
+    expect(first.runs).toHaveLength(1);
 });

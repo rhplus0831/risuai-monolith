@@ -2,6 +2,7 @@ import type { Chat, Message, character, groupChat } from "../../../../../shared/
 import type { GenerationCommand, MemoryChatRef, StructuredMemoryTaskInput } from "../../../../../shared/jobs.ts";
 import { isPlainObject } from "../../../../../shared/valueKinds.ts";
 import {
+    isWriterRun,
     greetingCited,
     memoryCostTokens,
     type MemoryEvent,
@@ -643,7 +644,10 @@ export function rebuildStore(
                 staged.write(
                     chaId,
                     chatId,
-                    { ...options, advance: changes.runs?.some(({ result }) => result === "recorded") ?? false },
+                    {
+                        ...options,
+                        advance: changes.runs?.some((run) => isWriterRun(run) && run.result === "recorded") ?? false,
+                    },
                     changes,
                 ),
             rebuild: { status: () => null },

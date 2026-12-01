@@ -27,6 +27,7 @@ import {
     sealHypaV3Data,
     STRUCTURED_MEMORY_ALGORITHM,
     type MemoryChapter,
+    type MemoryRun,
     type SealedHypaV3Data,
     type StructuredMemoryHealthEntry,
     type StructuredMemorySettings,
@@ -2248,6 +2249,18 @@ export function createResourceStore(options: {
                     }
                     return revision;
                 });
+            },
+            appendRun(characterId: string, chatId: string, epoch: string | undefined, run: MemoryRun) {
+                assertWritable();
+                assertEpochNow(epoch);
+                transactionInScope(() => {
+                    memoryTables.appendRun(characterId, chatId, run);
+                    countWrite();
+                });
+            },
+            summarizeRuns(...args: Parameters<typeof memoryTables.summarizeRuns>) {
+                assertOpen();
+                return memoryTables.summarizeRuns(...args);
             },
             chapters: {
                 list(...args: Parameters<typeof memoryTables.chapters.list>) {

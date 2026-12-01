@@ -61,9 +61,9 @@ A run is a persisted row, outliving tasks and processes. The Structured Memory w
 2. `store.memory.rebuild.begin` and `MemoryTaskService.rebuild` share one synchronous step. Refusing the queue removes a
    run created by that press. The job's `done` acknowledges the queue; recording starts on a later turn. The writer gets
    `rebuildStore`, so its reads, writes, and [failed-window replay](writer.md#a-writer-run) use staged records.
-3. A recorded window and its cursor advance commit together. `commitOfRebuild` checks the live adoption hold before
-   calling `commitWindow` on the staged store. The task service's rebuild contract owns window ceilings, empty windows,
-   chaining, and stop details.
+3. A recorded writer window and its cursor advance commit together; auxiliary runs never advance the window cursor.
+   `commitOfRebuild` checks the live adoption hold before calling `commitWindow` on the staged store. The task service's
+   rebuild contract owns window ceilings, empty windows, chaining, and stop details.
 4. Chaining reuses the task input, and `startChecks` stops it on a settings fingerprint mismatch. Resume uses current
    settings with the stored plan. Staged windows use the normal
    [batching rules](page-updates.md#deferring-page-updates). At the cursor's end, the task flushes eligible staged

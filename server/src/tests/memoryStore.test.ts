@@ -8,7 +8,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatOp } from "../../../shared/chats.ts";
 import type { Chat, Message } from "../../../shared/database.ts";
 import { MAX_READ_RESPONSE_BYTES } from "../../../shared/resources.ts";
-import { memoryChapterMark, sealHypaV3Data, storedMemoryGreeting } from "../../../shared/structuredMemory.ts";
+import {
+    STRUCTURED_MEMORY_LIMITS,
+    memoryChapterMark,
+    sealHypaV3Data,
+    storedMemoryGreeting,
+} from "../../../shared/structuredMemory.ts";
 import type {
     MemoryChapter,
     MemoryEvent,
@@ -19,7 +24,13 @@ import type {
 import { createChangeFeed, type ChangeFeedEvent } from "../data/changeFeed.ts";
 import { createCheckpointService } from "../data/checkpointService.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
-import { greetingSourceHash, messageSourceHash, projectChatMemory, type MemoryChanges } from "../data/memoryStore.ts";
+import {
+    walkMemorySnapshot,
+    greetingSourceHash,
+    messageSourceHash,
+    projectChatMemory,
+    type MemoryChanges,
+} from "../data/memoryStore.ts";
 import {
     createResourceStore,
     ResourceConflictError,
@@ -28,7 +39,7 @@ import {
     ResourceValidationError,
 } from "../data/resourceStore.ts";
 import { chapterUnits } from "../prompt/memory/structured/chapters.ts";
-import { readRecordSet, rebuildChanges } from "../prompt/memory/structured/rebuild.ts";
+import { readRecordSet, rebuildChanges, rebuildStore } from "../prompt/memory/structured/rebuild.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
 import { installSnapshot, stageSnapshot } from "./stagedRestore.ts";
 import { createGenerationLock } from "../jobs/generationLock.ts";
@@ -2152,23 +2163,25 @@ it("projects a greeting event before earlier message sources with a leading null
     ]);
 });
 
+const heldCandidates = [
+    {
+        id: "h1",
+        type: "location" as const,
+        title: "Silver Bridge",
+        aliases: ["Old Bridge"],
+        reason: "Crossing into the upper ward",
+        bestConfidence: 0.7,
+        lastConfidence: 0.7,
+        mentions: 2,
+        firstAt: 10,
+        lastAt: 20,
+    },
+];
+
 it("persists heldCandidates across reopen and migrates a three-column memory_state table cleanly", () => {
     const { store, db, file } = fileStore();
     seed(store);
-    const held = [
-        {
-            id: "h1",
-            type: "location" as const,
-            title: "Silver Bridge",
-            aliases: ["Old Bridge"],
-            reason: "Crossing into the upper ward",
-            bestConfidence: 0.7,
-            lastConfidence: 0.7,
-            mentions: 2,
-            firstAt: 10,
-            lastAt: 20,
-        },
-    ];
+    const held = heldCandidates;
     const rev1 = write(store, contents(store).revision, { heldCandidates: held });
     expect(contents(store).heldCandidates).toEqual(held);
     // Writing the exact same list is a no-op that does not bump revision.
@@ -2204,4 +2217,283 @@ it("persists heldCandidates across reopen and migrates a three-column memory_sta
             .map((col) => col.name),
     ).toContain("heldCandidates");
     expect(contents(migrated).heldCandidates).toBeUndefined();
+});
+
+function auxiliaryRun(id: string, fields: Partial<MemoryRun> = {}): MemoryRun {
+    const { input, ...run } = records([id]).runs[0];
+    return { ...run, kind: "chapter", ...fields };
+}
+
+it("appends auxiliary runs without changing existing memory state, chat revisions, or the feed", () => {
+    const { store, db, events } = fileStore();
+    seed(store);
+    write(store, contents(store).revision, {
+        ...records(["original"]),
+        adoptionDeclined: true,
+        heldCandidates,
+    });
+    const before = contents(store);
+    const state = db.prepare("SELECT * FROM memory_state").all();
+    const chatRevision = store.chatRevision("c", "k");
+    const writes = store.writeCount();
+    events.length = 0;
+    const run = auxiliaryRun("chapter");
+    store.memory.appendRun("c", "k", store.epoch(), run);
+    expect(store.memory.readRecord("c", "k", "runs", run.id)).toEqual({ revision: before.revision, data: run });
+    expect(db.prepare("SELECT * FROM memory_state").all()).toEqual(state);
+    expect(store.chatRevision("c", "k")).toBe(chatRevision);
+    expect(store.writeCount()).toBe(writes + 1);
+    expect(events).toEqual([]);
+    expectConflict(() => store.memory.appendRun("c", "k", store.epoch(), run), before.revision);
+});
+
+it("creates snapshot-valid memory state at revision one for the first auxiliary run", () => {
+    const { store, db } = fileStore();
+    seed(store);
+    const run = auxiliaryRun("first");
+    store.memory.appendRun("c", "k", store.epoch(), run);
+    expect(contents(store).revision).toBe(token(store, db, 1));
+    const state = vi.fn();
+    const record = vi.fn();
+    walkMemorySnapshot(db, new Map([[chatSeq(db), "k"]]), { state, record });
+    expect(state).toHaveBeenCalledWith({
+        chatSeq: chatSeq(db),
+        revision: 1,
+        adoptionDeclined: 0,
+        heldCandidates: "[]",
+    });
+    expect(record).toHaveBeenCalledWith("runs", chatSeq(db), [run.id, run.result, JSON.stringify(run)]);
+});
+
+it("refuses writer, pending, invalid, stale-epoch, missing-chat, and rebuild-held appends atomically", () => {
+    const { store, db } = fileStore();
+    seed(store);
+    const epoch = store.epoch();
+    const run = auxiliaryRun("candidate");
+    const before = memoryRows(db);
+    const writes = store.writeCount();
+    for (const fields of [
+        { kind: undefined },
+        { kind: "record" },
+        { result: "pending" },
+        { id: "" },
+        { input: "private" },
+        { patchInput: "private" },
+        { error: "x".repeat(MAX_READ_RESPONSE_BYTES) },
+        { toJSON: () => ({ ...run, result: "pending" }) },
+    ]) {
+        expect(() => store.memory.appendRun("c", "k", epoch, { ...run, ...fields } as MemoryRun)).toThrow(
+            ResourceValidationError,
+        );
+    }
+    expect(() => store.memory.appendRun("c", "k", "old-epoch", run)).toThrow(ResourceEpochError);
+    expectConflict(() => store.memory.appendRun("c", "missing", epoch, run), null);
+    expect(memoryRows(db)).toEqual(before);
+    expect(store.writeCount()).toBe(writes);
+    store.memory.rebuild.begin("c", "k", { epoch, mode: "rebuild", plan: [["m"]] }, {});
+    expectConflict(() => store.memory.appendRun("c", "k", epoch, run), contents(store).revision);
+    expect(memoryRows(db)).toEqual(before);
+});
+
+it("rolls back a new memory state and write count when appending the run fails", () => {
+    const { store, db, file } = fileStore();
+    seed(store);
+    const writes = store.writeCount();
+    editFile(
+        file,
+        "CREATE TRIGGER refuse_run BEFORE INSERT ON memory_runs BEGIN SELECT RAISE(ABORT, 'run insert failed'); END;",
+    );
+    expect(() => store.memory.appendRun("c", "k", store.epoch(), auxiliaryRun("broken"))).toThrow("run insert failed");
+    expect(db.prepare("SELECT * FROM memory_state").all()).toEqual([]);
+    expect(store.writeCount()).toBe(writes);
+});
+
+it("lists only known auxiliary kinds and preserves legacy and explicit writer row shapes", () => {
+    const { store, file } = fileStore();
+    seed(store);
+    const kinds = [undefined, "record", "flush", "chapter", "threadReview", "future", null];
+    const runs = kinds.map((kind, i) => ({ ...auxiliaryRun(`r${i}`), kind }) as MemoryRun);
+    write(store, contents(store).revision, { runs });
+    expect(contents(store).runs).toEqual(
+        runs.map((run, i) => ({
+            id: run.id,
+            result: run.result,
+            bytes: Buffer.byteLength(JSON.stringify(run)),
+            ...(i >= 2 && i <= 4 ? { kind: run.kind } : {}),
+        })),
+    );
+    editFile(file, "UPDATE memory_runs SET data = 'invalid' WHERE id = 'r0'");
+    expect(contents(store).runs[0]).toEqual({ id: "r0", result: "recorded", bytes: 7 });
+});
+
+it("keeps retry prompts and writer health independent of auxiliary results", () => {
+    const { store } = fileStore();
+    seed(store);
+    const writer = { ...records(["writer"]).runs[0], result: "failed" as const, patchInput: "retry patch" };
+    const auxiliaries = (["flush", "chapter", "threadReview"] as const).map((kind) => ({ ...writer, id: kind, kind }));
+    const save = (runs: MemoryRun[]) =>
+        store.memory.write(
+            "c",
+            "k",
+            { epoch: store.epoch(), baseRevision: contents(store).revision, pruneRunPrompts: true },
+            { runs },
+        );
+    save([writer, ...auxiliaries]);
+    expect(store.memory.readRecord("c", "k", "runs", writer.id)?.data).toEqual(writer);
+    for (const run of auxiliaries) {
+        const saved = store.memory.readRecord("c", "k", "runs", run.id)?.data;
+        expect(saved).not.toHaveProperty("input");
+        expect(saved).not.toHaveProperty("patchInput");
+    }
+    const health = () => store.memory.readHealth([{ characterId: "c", chatId: "k" }])[0];
+    expect(health()).toMatchObject({ paused: false, lastRunFailed: true });
+    save(
+        Array.from({ length: STRUCTURED_MEMORY_LIMITS.consecutiveFailures - 1 }, (_, i) => ({
+            ...writer,
+            id: `failure${i}`,
+        })),
+    );
+    save([auxiliaryRun("latest")]);
+    expect(health()).toMatchObject({ paused: true, lastRunFailed: true });
+});
+
+it("summarizes all run kinds and stage usage once per run without multiplying totals", () => {
+    const { store } = fileStore();
+    seed(store);
+    const legacy = records(["legacy"]).runs[0];
+    const stage = { stage: "analysis" as const, calls: 2, inputTokens: 5, outputTokens: 3, durationMs: 10 };
+    write(store, contents(store).revision, {
+        runs: [
+            legacy,
+            auxiliaryRun("flush", {
+                kind: "flush",
+                result: "failed",
+                usage: { stages: [stage, { ...stage, stage: "patch", status: "deferred" }] },
+            }),
+            auxiliaryRun("chapter", { usage: { stages: [{ ...stage, stage: "chapter" }] } }),
+            auxiliaryRun("review", {
+                kind: "threadReview",
+                usage: { stages: [] },
+                receipt: { patchDeferred: true } as MemoryRun["receipt"],
+            }),
+        ],
+    });
+    expect(store.memory.summarizeRuns("c", "missing")).toBeNull();
+    expect(store.memory.summarizeRuns("c", "k")).toEqual({
+        totalRuns: 4,
+        inputTokens: 40,
+        outputTokens: 80,
+        durationMs: 120,
+        failedRuns: 1,
+        deferredRuns: 2,
+        detailedRuns: 3,
+        byKind: {
+            record: { runs: 1, inputTokens: 10, outputTokens: 20 },
+            flush: { runs: 1, inputTokens: 10, outputTokens: 20 },
+            chapter: { runs: 1, inputTokens: 10, outputTokens: 20 },
+            threadReview: { runs: 1, inputTokens: 10, outputTokens: 20 },
+        },
+        byStage: {
+            analysis: { calls: 2, inputTokens: 5, outputTokens: 3 },
+            patch: { calls: 2, inputTokens: 5, outputTokens: 3 },
+            chapter: { calls: 2, inputTokens: 5, outputTokens: 3 },
+        },
+    });
+});
+
+it("ignores malformed run metrics and stage entries while keeping readable totals", () => {
+    const { store, file } = fileStore();
+    seed(store);
+    const malformed = {
+        ...auxiliaryRun("malformed"),
+        kind: "future",
+        inputTokens: "12",
+        outputTokens: -4,
+        durationMs: null,
+        receipt: { patchDeferred: "true" },
+        usage: {
+            stages: [
+                ...[null, "text", 1, [], true],
+                { stage: "unknown", calls: 90, inputTokens: 90 },
+                { stage: "analysis", calls: "2", inputTokens: -5, outputTokens: true },
+                { stage: "patch", calls: 1, inputTokens: 7, outputTokens: 4, status: "deferred" },
+            ],
+        },
+    } as unknown as MemoryRun;
+    write(store, contents(store).revision, {
+        runs: [
+            malformed,
+            auxiliaryRun("bad-json"),
+            {
+                ...auxiliaryRun("bad-stages"),
+                inputTokens: null,
+                outputTokens: [],
+                durationMs: -1,
+                usage: { stages: { stage: "analysis", calls: 100 } },
+            } as unknown as MemoryRun,
+        ],
+    });
+    editFile(file, "UPDATE memory_runs SET data = 'invalid JSON' WHERE id = 'bad-json'");
+    expect(store.memory.summarizeRuns("c", "k")).toEqual({
+        totalRuns: 3,
+        inputTokens: 0,
+        outputTokens: 0,
+        durationMs: 0,
+        failedRuns: 0,
+        deferredRuns: 1,
+        detailedRuns: 1,
+        byKind: {
+            record: { runs: 2, inputTokens: 0, outputTokens: 0 },
+            chapter: { runs: 1, inputTokens: 0, outputTokens: 0 },
+        },
+        byStage: {
+            analysis: { calls: 0, inputTokens: 0, outputTokens: 0 },
+            patch: { calls: 1, inputTokens: 7, outputTokens: 4 },
+        },
+    });
+});
+
+it("checks stored run bytes before aggregating and admits the exact budget boundary", () => {
+    const { store, db } = fileStore();
+    seed(store);
+    write(store, contents(store).revision, { runs: [auxiliaryRun("bounded")] });
+    const { bytes } = db.prepare("SELECT SUM(octet_length(data)) AS bytes FROM memory_runs").get() as { bytes: number };
+    const all = vi.spyOn(StatementSync.prototype, "all");
+    expect(store.memory.summarizeRuns("c", "k", bytes - 1)).toBe("unavailable");
+    expect(all).not.toHaveBeenCalled();
+    expect(store.memory.summarizeRuns("c", "k", bytes)).toMatchObject({ totalRuns: 1 });
+    expect(all).toHaveBeenCalledTimes(1);
+});
+
+it("advances rebuild windows only for recorded writer runs", () => {
+    const { store } = fileStore();
+    seed(store);
+    const liveRevision = contents(store).revision;
+    const epoch = store.epoch();
+    store.memory.rebuild.begin("c", "k", { epoch, mode: "rebuild", plan: [["m"], ["next"]] }, {});
+    const staged = rebuildStore(store).memory;
+    for (const kind of ["flush", "chapter", "threadReview"] as const) {
+        staged.write(
+            "c",
+            "k",
+            { epoch, baseRevision: staged.readContents("c", "k")!.revision },
+            {
+                runs: [auxiliaryRun(kind, { kind })],
+            },
+        );
+        expect(store.memory.rebuild.status("c", "k")?.done).toBe(0);
+        expect(staged.readContents("c", "k")!.runs.at(-1)?.kind).toBe(kind);
+    }
+    for (const kind of [undefined, "record"] as const) {
+        staged.write(
+            "c",
+            "k",
+            { epoch, baseRevision: staged.readContents("c", "k")!.revision },
+            {
+                runs: [{ ...records([`writer-${kind}`]).runs[0], kind }],
+            },
+        );
+    }
+    expect(store.memory.rebuild.status("c", "k")?.done).toBe(2);
+    expect(contents(store).revision).toBe(liveRevision);
 });

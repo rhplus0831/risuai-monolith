@@ -8,6 +8,7 @@ import type { MemoryChatRef } from "../../../../../shared/jobs.ts";
 import type { OpenAIChat } from "../../../../../shared/openai.ts";
 import { MAX_READ_RESPONSE_BYTES } from "../../../../../shared/resources.ts";
 import {
+    isWriterRun,
     type MemoryAnalysisResult,
     type MemoryEvent,
     type MemoryPage,
@@ -485,7 +486,7 @@ function replayedInput(
     tags: QuoteTags,
 ): { text: string; formated: OpenAIChat[]; analysis?: MemoryAnalysisResult } | null {
     const { chaId, chatId } = arg.input.chatRef;
-    const newest = contents.runs.findLast(({ result }) => result !== "recorded");
+    const newest = contents.runs.findLast((run) => isWriterRun(run) && run.result !== "recorded");
     const run = newest && store.memory.readRecord(chaId, chatId, "runs", newest.id)?.data;
     if (
         !run?.input ||
@@ -672,7 +673,7 @@ async function openRun(store: WriterStore, arg: WriterArg): Promise<OpenedRun | 
             return { outcome: "skipped", reason: "writerPaused" };
         }
         const interrupted: MemoryRun[] = [];
-        for (const row of contents.runs.filter(({ result }) => result === "pending")) {
+        for (const row of contents.runs.filter((run) => isWriterRun(run) && run.result === "pending")) {
             const leftover = store.memory.readRecord(chaId, chatId, "runs", row.id)?.data;
             if (leftover) {
                 interrupted.push({ ...leftover, result: "skipped", reason: "interrupted" });

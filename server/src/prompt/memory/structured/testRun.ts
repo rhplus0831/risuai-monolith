@@ -1,6 +1,7 @@
 import { selectedHypaV3Preset } from "../../../../../shared/hypaV3Presets.ts";
 import type { MemoryTaskBase, StructuredMemoryTaskInput } from "../../../../../shared/jobs.ts";
 import {
+    isWriterRun,
     type MemoryAnchoredSource,
     type MemoryRun,
     memoryScreenReason,
@@ -111,7 +112,7 @@ async function testWindow(
     const { store } = deps;
     const { chaId, chatId } = base.chatRef;
     const messages = scopeChat(scope)?.message ?? [];
-    const newest = store.memory.readContents(chaId, chatId)?.runs.at(-1);
+    const newest = store.memory.readContents(chaId, chatId)?.runs.findLast(isWriterRun);
     const run = newest && store.memory.readRecord(chaId, chatId, "runs", newest.id)?.data;
     const sources = storedMemorySources(run?.window).filter(
         (source): source is MemoryAnchoredSource => source.hash !== null,

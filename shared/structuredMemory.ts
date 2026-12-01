@@ -103,6 +103,48 @@ export type MemoryPatchConflict = (typeof MEMORY_PATCH_CONFLICTS)[number];
 export const MEMORY_RUN_RESULTS = ["pending", "recorded", "failed", "skipped"] as const;
 export type MemoryRunResult = (typeof MEMORY_RUN_RESULTS)[number];
 
+export const MEMORY_RUN_KINDS = ["record", "flush", "chapter", "threadReview"] as const;
+export type MemoryRunKind = (typeof MEMORY_RUN_KINDS)[number];
+export const MEMORY_RUN_TRIGGERS = ["auto", "manual", "rerecord", "gap", "rebuild", "fresh", "backfill"] as const;
+export type MemoryRunTrigger = (typeof MEMORY_RUN_TRIGGERS)[number];
+export const MEMORY_USAGE_STAGES = ["analysis", "patch", "compact", "chapter", "threadReview"] as const;
+export type MemoryUsageStage = (typeof MEMORY_USAGE_STAGES)[number];
+export const MEMORY_USAGE_STATUSES = ["ok", "failed", "reused", "deferred"] as const;
+export type MemoryUsageStatus = (typeof MEMORY_USAGE_STATUSES)[number];
+export const MEMORY_INPUT_BREAKDOWN_BUCKETS = [
+    "system",
+    "cast",
+    "scene",
+    "threads",
+    "previous",
+    "messages",
+    "sections",
+    "events",
+] as const;
+export type MemoryInputBreakdownBucket = (typeof MEMORY_INPUT_BREAKDOWN_BUCKETS)[number];
+export type MemoryInputBreakdown = Partial<Record<MemoryInputBreakdownBucket, number>> & { estimated?: true };
+
+export interface MemoryStageUsage {
+    stage: MemoryUsageStage;
+    calls: number;
+    inputTokens: number;
+    outputTokens: number;
+    durationMs: number;
+    model?: string;
+    modelName?: string;
+    status?: MemoryUsageStatus;
+    inputBreakdown?: MemoryInputBreakdown;
+}
+
+export interface MemoryRunUsage {
+    stages: MemoryStageUsage[];
+}
+
+export type MemoryRunSubject =
+    | { kind: "flush"; events: number; pages: number; eventTitles?: string[] }
+    | { kind: "chapter"; title?: string; events: number; remake?: true }
+    | { kind: "threadReview"; threads: number; verdicts?: { done: number; cancelled: number; keep: number } };
+
 /**
  * The outcome of one turn's recording, stored with its message. `pending` is never stored: only a tab
  * can tell a turn the writer has not reached yet, from the chat's live task.
@@ -967,9 +1009,17 @@ export interface MemoryReceipt {
     error?: string;
 }
 
-/** One writer run. */
+/** One recording or auxiliary memory operation. */
 export interface MemoryRun {
     id: string;
+    /** Absent on older writer runs. */
+    kind?: MemoryRunKind;
+    trigger?: MemoryRunTrigger;
+    startedAt?: number;
+    usage?: MemoryRunUsage;
+    labels?: Record<string, string>;
+    modelName?: string;
+    subject?: MemoryRunSubject;
     /** The messages the run recorded. */
     window: MemoryAnchoredSource[];
     greeting?: MemoryGreetingSource;
@@ -1114,7 +1164,7 @@ export type StructuredMemoryContents = {
     trash: StructuredMemoryContentsRow<MemoryPage, "id" | "title">[];
     events: (StructuredMemoryContentsRow<MemoryEvent, "id" | "title" | "status"> & { pendingPatch?: true })[];
     threads: StructuredMemoryContentsRow<MemoryThread, "id" | "title" | "state">[];
-    runs: StructuredMemoryContentsRow<MemoryRun, "id" | "result">[];
+    runs: (StructuredMemoryContentsRow<MemoryRun, "id" | "result"> & { kind?: Exclude<MemoryRunKind, "record"> })[];
 };
 
 /**
@@ -1691,6 +1741,19 @@ export type StructuredMemoryProjectionAnswer = { revision: string | null; hypaV3
 /** A run as the runs route answers it: the record without what only a retry reads. */
 export type StructuredMemoryLogRun = Omit<MemoryRun, "input" | "settingsFingerprint">;
 
+/** Totals over a chat's stored runs; stage totals cover only runs carrying stage usage. */
+export interface StructuredMemoryRunsSummary {
+    totalRuns: number;
+    inputTokens: number;
+    outputTokens: number;
+    durationMs: number;
+    failedRuns: number;
+    deferredRuns: number;
+    detailedRuns: number;
+    byKind: Partial<Record<MemoryRunKind, { runs: number; inputTokens: number; outputTokens: number }>>;
+    byStage: Partial<Record<MemoryUsageStage, { calls: number; inputTokens: number; outputTokens: number }>>;
+}
+
 /**
  * One round of the runs route, newest first. Cursor 0 starts at the newest run; otherwise it is the
  * inclusive starting storage seq, descending. `total` counts the chat's runs, and `next` is the first
@@ -1701,6 +1764,7 @@ export type StructuredMemoryRunsRound = {
     total: number;
     runs: StructuredMemoryLogRun[];
     next: number | null;
+    summary?: StructuredMemoryRunsSummary | "unavailable";
 };
 
 /** One record a send included. */
@@ -1890,9 +1954,11 @@ export function memoryThreadEnded(state: MemoryThreadState): boolean {
 }
 
 /** How many runs at the end of `runs` failed, recorded ones ending the count; others say nothing. */
-function trailingFailures(runs: readonly Pick<MemoryRun, "result">[]): number {
+function trailingFailures(runs: readonly Pick<MemoryRun, "result" | "kind">[]): number {
     let failures = 0;
-    for (let index = runs.length - 1; index >= 0 && runs[index].result !== "recorded"; index--) {
+    for (let index = runs.length - 1; index >= 0; index--) {
+        if (!isWriterRun(runs[index])) continue;
+        if (runs[index].result === "recorded") break;
         if (runs[index].result === "failed") {
             failures++;
         }
@@ -1901,7 +1967,7 @@ function trailingFailures(runs: readonly Pick<MemoryRun, "result">[]): number {
 }
 
 /** Whether automatic recording is paused: `consecutiveFailures` failed runs at the end of `runs`. */
-export function writerPaused(runs: readonly Pick<MemoryRun, "result">[]): boolean {
+export function writerPaused(runs: readonly Pick<MemoryRun, "result" | "kind">[]): boolean {
     return trailingFailures(runs) >= STRUCTURED_MEMORY_LIMITS.consecutiveFailures;
 }
 
@@ -1909,8 +1975,16 @@ export function writerPaused(runs: readonly Pick<MemoryRun, "result">[]): boolea
  * Whether the writer's newest finished run failed: the newest `recorded` or `failed` one decides, and a
  * skipped or pending run says nothing about the writer. A send's report and the health routes share it.
  */
-export function writerFailing(runs: readonly Pick<MemoryRun, "result">[]): boolean {
-    return runs.findLast(({ result }) => result === "recorded" || result === "failed")?.result === "failed";
+export function writerFailing(runs: readonly Pick<MemoryRun, "result" | "kind">[]): boolean {
+    return (
+        runs.findLast((run) => isWriterRun(run) && (run.result === "recorded" || run.result === "failed"))?.result ===
+        "failed"
+    );
+}
+
+/** Older runs without a kind are recordings too. */
+export function isWriterRun(run: Pick<MemoryRun, "kind">): boolean {
+    return run.kind === undefined || run.kind === "record";
 }
 
 /** Whether the writer reads a message's text; unread messages still belong to their window's sources. */

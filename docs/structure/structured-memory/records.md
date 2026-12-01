@@ -80,6 +80,11 @@ comparison ties rounds together.
   [Prompt fine-tuning](read.md#prompt-fine-tuning) owns that flow. The plugin's batched `POST /revisions` and per-chat
   `GET .../projection` are in [projection](projection.md).
 - The Log and its JSON export expose `patchInput` where it survives [the writer's prune](writer.md#a-writer-run).
+- `/runs` adds `summary` only at cursor 0. `summarizeRuns` checks stored run bytes against `MEMORY_HEALTH_ROUND_BYTES`
+  before aggregating in SQLite; an oversized history answers `"unavailable"`. Totals include all run kinds, while
+  `detailedRuns` counts rows with a stage array and `byStage` totals only known stages. Missing or malformed metrics
+  contribute zero. Deferred runs have a deferred stage or `receipt.patchDeferred`. Coverage and `recordedLanguage`
+  select writer runs before pagination or newest-run selection.
 - `readStructuredMemoryHealth` calls `POST /health` for [the badge](read.md#the-health-badge), charging live pages,
   events and runs, reading no messages. `StructuredMemoryHealthFacts.lastRunFailed` is `writerFailing` over the runs'
   results, the rule a send's `writerState` reports `failed` by. An answer can be a prefix the tab resumes. A chat over
@@ -255,6 +260,14 @@ write when rows change and leaves the memory revision unchanged. See `createChap
   reported name.
 - `StructuredMemoryFlushResult` returns settled event ids, page changes, refusals, warnings, an optional model and total
   input and output tokens in `done.result`.
+- `MemoryRun.kind` distinguishes `record`, `flush`, `chapter`, and `threadReview`; absent means `record`. `isWriterRun`
+  isolates writer retries, health, coverage, and language. Listings attach only known auxiliary kinds, preserving the
+  shape of older writer rows. Optional `trigger`, `startedAt`, `usage.stages`, `labels`, `modelName`, and `subject`
+  carry operation details; stage usage includes calls, tokens, duration, status, model, and input buckets.
+- `store.memory.appendRun` appends a settled auxiliary run under the current epoch, refusing writer or pending runs,
+  retained prompts, duplicate ids, missing chats, and rebuild-held chats. It counts a snapshot write without moving an
+  existing memory revision, chat revision, or feed. The first append creates `memory_state` at revision 1 so native
+  snapshot admission remains valid. Descending run cursors continue through older rows after an append.
 
 ### Memory tables
 
@@ -329,10 +342,10 @@ of the group: no walk reads them.
 - Every stored record must fit `MAX_READ_RESPONSE_BYTES`, including all of a page's embedded sections. Individual input
   limits such as `sectionBodyChars` also apply to edits. The round budget can serve an oversized first row and charges
   the stored representation. See [Limitations](#limitations) for the difference between stored and re-serialized bytes.
-- Table-of-contents statements never return `data`; `octet_length(data)` takes the size from the row's header. Only the
-  events listing reads `data`, in SQLite, for a row's `pendingPatch` mark: an event has the mark when SQLite reads the
-  field as an object, and text its JSON functions reject has none. Column values come from the serialized record, so
-  `toJSON` cannot make a column disagree with `data`.
+- Table-of-contents statements never return `data`; `octet_length(data)` takes the size from the row's header. The
+  events listing reads `data`, in SQLite, for a row's `pendingPatch` mark; runs read their `kind`. An event has the mark
+  when SQLite reads the field as an object, and text its JSON functions reject has none. Column values come from the
+  serialized record, so `toJSON` cannot make a column disagree with `data`.
 - Native snapshot and checkpoint admission use `checkMemoryRow` for row constraints and keep the JSON verbatim.
   `/restore` and Markdown import validate full record shapes with `parseRestoredRecords`. In particular, native rows can
   hold non-object `sources` elements that those routes refuse. Coverage uses `storedMemorySources` to skip them.

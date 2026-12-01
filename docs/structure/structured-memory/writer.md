@@ -153,9 +153,10 @@ Analysis admission uses fresh records and supplies the event for [page updates](
 recorded commit warms the same event and section texts retrieval embeds for [enabled lanes](read.md#the-read-path).
 
 A settling write passes `pruneRunPrompts` from `commitWindow` to the store. `keptPromptRunIds` in
-`server/src/data/memoryStore.ts` retains `input` and `patchInput` on pending runs and the newest failed or skipped run.
-Opening a new run does not prune. The same policy applies to [rebuild staging and swap](rebuild.md#the-swap), while the
-[test run](read.md#the-test-run) captures the unpruned change set without writing it.
+`server/src/data/memoryStore.ts` retains `input` and `patchInput` on pending writer runs and the newest failed or
+skipped writer run. Auxiliary results do not affect replay selection, pending cleanup, pause/failure state, or the test
+window. Opening a new run does not prune. The same policy applies to [rebuild staging and swap](rebuild.md#the-swap),
+while the [test run](read.md#the-test-run) captures the unpruned change set without writing it.
 
 ### Record now
 

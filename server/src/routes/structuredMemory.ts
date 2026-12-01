@@ -10,6 +10,7 @@ import { RESOURCE_KIND, RESOURCE_EPOCH_HEADER } from "../../../shared/resources.
 import {
     type MemoryGreetingSource,
     storedMemoryGreeting,
+    isWriterRun,
     normalizeStructuredMemorySettings,
     memoryEventHasReadableFields,
     hypaV3DataHoldsSummaries,
@@ -924,7 +925,7 @@ export function registerStructuredMemoryRoutes(
                 return c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
             }
             const { adoptionDeclined, ...listed } = contents;
-            const recorded = contents.runs.findLast(({ result }) => result === "recorded");
+            const recorded = contents.runs.findLast((run) => isWriterRun(run) && run.result === "recorded");
             const health = store.memory.readHealth([{ characterId, chatId }], MEMORY_HEALTH_ROUND_BYTES)[0]!;
             return compressedJson(c, {
                 ...listed,
@@ -1083,7 +1084,7 @@ export function registerStructuredMemoryRoutes(
             const listed = [
                 ...contents.events.map(({ id, bytes }) => ({ kind: "events", id, bytes }) as const),
                 ...contents.runs
-                    .filter(({ result }) => result !== "recorded")
+                    .filter((run) => isWriterRun(run) && run.result !== "recorded")
                     .map(({ id, bytes }) => ({ kind: "runs", id, bytes }) as const),
             ];
             const { rows, next } = roundOf(listed, cursor, packageRoundBytes);
@@ -1225,6 +1226,7 @@ export function registerStructuredMemoryRoutes(
             return {
                 revision,
                 total: store.memory.countKind(characterId, chatId, "runs")!,
+                ...(cursor === 0 ? { summary: store.memory.summarizeRuns(characterId, chatId)! } : {}),
                 runs,
                 next,
             } satisfies StructuredMemoryRunsRound;
