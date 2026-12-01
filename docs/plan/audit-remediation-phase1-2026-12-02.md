@@ -1,6 +1,6 @@
 # Audit Remediation Plan — Phase 1 (2026-12-02)
 
-Status: in progress, 2026-12-02 (anchored at `8414a89ad`). Landed: `1` (`e3cad4f4b`), `3` (`e131b6f1e`), `4` (`2cf68b455`), `6` (`fd404771a`). Covers 100% of confirmed P1 defects (9/9), 100% of the hotspot call-site/UI-flow audit (43/43), 100% of static-audit high-ROI quick wins (12/12), core P2 data-loss defects, and safe dead-code/payload cleanup. All nine owner decisions (Q1–Q9) are recorded below.
+Status: in progress, 2026-12-02 (anchored at `8414a89ad`). Landed: `1` (`e3cad4f4b`), `3` (`e131b6f1e`), `4` (`2cf68b455`), `5` (`707b48531`), `6` (`fd404771a`). Covers 100% of confirmed P1 defects (9/9), 100% of the hotspot call-site/UI-flow audit (43/43), 100% of static-audit high-ROI quick wins (12/12), core P2 data-loss defects, and safe dead-code/payload cleanup. All nine owner decisions (Q1–Q9) are recorded below.
 
 Sources: [static-audit-2026-12-02.md](../reports/audits/codebase/static-audit-2026-12-02.md) (baseline `7e7ee3129`), [hotspot-audit-2026-12-02.md](../reports/audits/codebase/hotspot-audit-2026-12-02.md) (follow-up `306487400`), and repository structure guides under `docs/structure/`. For the remaining static-audit P2/P3 durability, large-scale efficiency, and compatibility-gated cleanup items, see [audit-remediation-phase2-2026-12-02.md](audit-remediation-phase2-2026-12-02.md).
 
