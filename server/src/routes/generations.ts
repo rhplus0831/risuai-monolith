@@ -77,8 +77,8 @@ function parseCommand(kind: string, value: unknown): GenerationCommand | undefin
     if (kind !== "command") {
         return value === undefined ? undefined : "command is only for a command job";
     }
-    const invalidShape =
-        'command must be { type: "button", data: string }, { type: "form", key: string, values: Record<string, string | string[]> }, { type: "manual", name: string }, { type: "memoryRecord", messageId?: string }, { type: "memoryTest" }, { type: "memoryFlush" }, { type: "memoryChapters", limit: integer from 1 to 20 }, { type: "memoryChapters", remake: chapterId }, { type: "memoryThreadReview", threadIds: 1 to 40 resource ids }, { type: "memoryRebuild", mode: "rebuild" | "backfill", turns: 1 | 2 }, or { type: "memoryRebuild", resume: true }';
+    const rebuildModes = STRUCTURED_MEMORY_REBUILD_MODES.map((mode) => JSON.stringify(mode)).join(" | ");
+    const invalidShape = `command must be { type: "button", data: string }, { type: "form", key: string, values: Record<string, string | string[]> }, { type: "manual", name: string }, { type: "memoryRecord", messageId?: string }, { type: "memoryTest" }, { type: "memoryFlush" }, { type: "memoryChapters", limit: integer from 1 to 20 }, { type: "memoryChapters", remake: chapterId }, { type: "memoryThreadReview", threadIds: 1 to 40 resource ids }, { type: "memoryRebuild", mode: ${rebuildModes}, turns: 1 | 2 }, or { type: "memoryRebuild", resume: true }`;
     if (isPlainObject(value) && value.type === "memoryRecord") {
         if (value.messageId === undefined) {
             return { type: "memoryRecord" };
@@ -157,6 +157,7 @@ function parseCommand(kind: string, value: unknown): GenerationCommand | undefin
 
 /** The kinds whose job runs the input stage (`userMessageId`). */
 const INPUT_KINDS: readonly string[] = ["send", "continue", "reroll"];
+const CREATE_GENERATION_KINDS: readonly string[] = GENERATION_KINDS.filter((kind) => kind !== "group");
 
 /** Checks a create body, including preview-only OOC ids; returns a reason when it is refused. */
 function parseCreateBody(body: unknown): GenerationCreateBody | string {
@@ -166,8 +167,8 @@ function parseCreateBody(body: unknown): GenerationCreateBody | string {
     if (body.kind === "group") {
         return 'kind "group" is no longer accepted';
     }
-    if (typeof body.kind !== "string" || !GENERATION_KINDS.includes(body.kind as GenerationCreateBody["kind"])) {
-        return "kind must be one of " + GENERATION_KINDS.join(", ");
+    if (typeof body.kind !== "string" || !CREATE_GENERATION_KINDS.includes(body.kind)) {
+        return "kind must be one of " + CREATE_GENERATION_KINDS.join(", ");
     }
     if (!isValidResourceId(body.clientId)) {
         return "clientId must be a valid id";

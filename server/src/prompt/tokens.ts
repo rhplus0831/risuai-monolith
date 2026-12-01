@@ -149,10 +149,15 @@ export function createTokenCounter(options: {
                 },
             );
             if (res.status === 200) {
-                const json = (await res.json()) as { totalTokens: number };
+                const json = (await res.json()) as { totalTokens?: unknown } | null;
                 controller.signal.throwIfAborted();
-                googleCache.set(cacheKey, json.totalTokens);
-                return new Uint32Array(json.totalTokens);
+                const count = json?.totalTokens;
+                if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
+                    throw new Error("Invalid Google token count");
+                }
+                const encoded = new Uint32Array(count);
+                googleCache.set(cacheKey, count);
+                return encoded;
             }
         } finally {
             clearTimeout(timer);

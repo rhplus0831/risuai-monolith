@@ -65,6 +65,16 @@ export function hashJSON(json: unknown): string {
     return createHash("sha256").update(JSON.stringify(json)).digest("hex");
 }
 
+function importPublicKey(jwk: unknown): Promise<webcrypto.CryptoKey> {
+    return webcrypto.subtle.importKey(
+        "jwk",
+        jwk as webcrypto.JsonWebKey,
+        { name: "ECDSA", namedCurve: "P-256" },
+        false,
+        ["verify"],
+    );
+}
+
 /** Authentication checks and route registration backed by one save directory's auth files. */
 export type AuthStore = ReturnType<typeof createAuthStore>;
 
@@ -177,13 +187,7 @@ export function createAuthStore(
             }
             const isValid = await webcrypto.subtle.verify(
                 { name: "ECDSA", hash: { name: "SHA-256" } },
-                await webcrypto.subtle.importKey(
-                    "jwk",
-                    jsonPayload.pub,
-                    { name: "ECDSA", namedCurve: "P-256" },
-                    false,
-                    ["verify"],
-                ),
+                await importPublicKey(jsonPayload.pub),
                 signature,
                 Buffer.from(`${jsonHeaderB64}.${jsonPayloadB64}`),
             );
@@ -234,7 +238,7 @@ export function createAuthStore(
             return c.json({ status: "success" });
         });
 
-        // With the stored password digest, registers the tab's public key and answers
+        // With the stored password digest, validates and registers the tab's P-256 public key and answers
         // `{ status: "success" }` once its hash is durable. It issues no token: the tab signs its own
         // short-lived ES256 JWT over that key (`src/ts/storage/serverAuth.ts` `createAuth`), which
         // `verifyJwt` checks against these hashes.
@@ -251,6 +255,11 @@ export function createAuthStore(
             }
             const body = parsed.body;
             if (typeof body.password === "string" && isStoredPassword(body.password)) {
+                try {
+                    await importPublicKey(body.publicKey);
+                } catch {
+                    return c.json({ error: "Invalid public key" }, 400);
+                }
                 const hash = hashJSON(body.publicKey);
                 await writer.run(KNOWN_KEYS_KEY, async () => {
                     // A tab logging in again with its registered key changes nothing.

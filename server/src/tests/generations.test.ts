@@ -786,6 +786,32 @@ describe("generation jobs over HTTP and WebSocket", () => {
         expect(await observed.promise).toBe("exchange-one");
     });
 
+    it("lists only supported create kinds when a generation kind is invalid", async () => {
+        await listen();
+        const res = await create({
+            kind: "dance",
+            context: await context(),
+            clientId: "tab",
+        });
+
+        expect(res).toEqual({
+            status: 400,
+            body: { error: "kind must be one of send, continue, reroll, preview, previewPrompt, command" },
+        });
+    });
+
+    it("includes fresh mode in the rebuild command error for an invalid turn count", async () => {
+        await listen();
+        const res = await create({
+            kind: "command",
+            context: await context(),
+            clientId: "tab",
+            command: { type: "memoryRebuild", mode: "rebuild", turns: 3 },
+        });
+        expect(res.status).toBe(400);
+        expect(res.body.error).toMatch(/mode: [^}]*"fresh"[^}]*turns: 1 \| 2/);
+    });
+
     it("validates the body and needs a JWT (never the password) on every route", async () => {
         await listen();
         const body = { kind: "send", context: await context(), clientId: "tab" };
@@ -801,7 +827,6 @@ describe("generation jobs over HTTP and WebSocket", () => {
             expect(res.status).not.toBe(404);
         }
         for (const [bad, message] of [
-            [{ ...body, kind: "dance" }, /kind must be one of/],
             [{ ...body, clientId: 5 }, /clientId/],
             [{ ...body, context: "x" }, /context must be an object/],
             [{ ...body, context: { ...body.context, chatId: "" } }, /characterId and chatId/],

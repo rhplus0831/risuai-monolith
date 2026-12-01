@@ -372,6 +372,25 @@ describe("the cache helpers", () => {
         expect(key).toBe("text|||editoutput|||c/chat|||{{setvar::x::1}}|||x0|||g<cbs>|||0");
     });
 
+    it("expands a combined CBS flag in the cache key only when flags are enabled", () => {
+        const pattern = "{{char}}";
+        const flag = "g<cbs,no_end_nl>";
+        const key = (ableFlag: boolean, name: string) =>
+            regexScriptCacheKey(
+                [script({ in: pattern, out: "x", ableFlag, flag })],
+                "text",
+                "editoutput",
+                0,
+                "c/chat",
+                (text) => text.replaceAll(pattern, name),
+            );
+
+        expect(key(true, "Risu")).toContain("|||Risu|||");
+        expect(key(true, "Mira")).not.toBe(key(true, "Risu"));
+        expect(key(false, "Risu")).toContain(`|||${pattern}|||`);
+        expect(key(false, "Mira")).toBe(key(false, "Risu"));
+    });
+
     it("keeps the most recent entries up to its limit and resets", () => {
         const cache = createScriptCache(2);
         cache.set("a", "1");

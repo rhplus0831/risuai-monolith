@@ -68,7 +68,7 @@ import { reconcileMessageChanges } from "./prompt/memory/structured/reconcile.ts
 import { createMcpRegistry } from "./mcp/registry.ts";
 import { createWorkerTokenizers } from "./prompt/tokenizers/workerHost.ts";
 import { createTokenCounter } from "./prompt/tokens.ts";
-import { createTransformers } from "./prompt/transformers.ts";
+import { createTransformers, type TransformersNetworkMode } from "./prompt/transformers.ts";
 import { registerAssetLifecycleRoutes } from "./routes/assetLifecycle.ts";
 import { createAuthStore, CRYPTO_PATH, LOGIN_PATH, SET_PASSWORD_PATH } from "./routes/auth.ts";
 import { CHAT_CHECKPOINTS_PATH, registerChatCheckpointRoutes } from "./routes/chatCheckpoints.ts";
@@ -250,6 +250,8 @@ export function createServerContext(options: {
     rootDir: string;
     savePath?: string;
     authBypass?: boolean;
+    /** Model-worker network mode. The send probe can restrict downloads to loopback. */
+    transformersNetwork?: TransformersNetworkMode;
     /** Raw initial password SHA-256 hex (default `RISU_PASSWORD_SHA256`); seeds only a missing password file. */
     passwordSeed?: string;
     trustProxy?: string;
@@ -536,7 +538,10 @@ export function createServerContext(options: {
         maxBytes: parseRequestHistoryMaxBytes(process.env.RISU_REQUEST_HISTORY_MAX_BYTES),
         limit: () => clampRequestHistoryLimit(readProviders()?.requestHistoryLimit),
     });
-    const transformers = createTransformers({ cacheDir: path.join(savePath, "models", "transformers") });
+    const transformers = createTransformers({
+        cacheDir: path.join(savePath, "models", "transformers"),
+        network: options.transformersNetwork,
+    });
     const thumbnails = createThumbnailService({
         ...options.thumbnailOptions,
         savePath,
@@ -871,9 +876,9 @@ export function createServerContext(options: {
             (c.req.method === "POST" && (fileImportRoute === LOGIN_PATH || fileImportRoute === SET_PASSWORD_PATH)) ||
             ((c.req.method === "PUT" || c.req.method === "DELETE") && fileImportRoute === PUSH_SUBSCRIPTION_PATH);
         // During shutdown every answer closes its connection (`Connection: close`), and a request of the
-        // families above or a token route is refused with 503 `Retry-After: 5`, `no-store`. Every answer
-        // of the request history, chat history, diagnostics, memory task, structured memory, token, and
-        // checkpoint routes is `no-store`, a 429 or 413 included.
+        // families above is refused with 503 `Retry-After: 5`, `no-store`. This middleware also marks every
+        // answer from request history, chat history, diagnostics, memory tasks, structured memory, tokens,
+        // checkpoints, chat trash, remote commands, and asset lifecycle as `no-store`, including 429 and 413.
         if (shuttingDown) {
             c.header("Connection", "close");
         }
@@ -921,6 +926,7 @@ export function createServerContext(options: {
     // are capped by those routes (8 MiB, 16 KiB, 16 KiB, 1 MiB, 4 KiB, 4 KiB, 2 MiB, 32 MiB, 16 KiB, 4 KiB,
     // 4 KiB, 64 KiB (256 KiB for revisions and health) and a restore's 32 MiB, 16 KiB, 2 MiB, 64 KiB,
     // 64 KiB). Only those five chat history paths and its import: the rest of its prefix keeps the app cap.
+    // Chat-trash POSTs cap their bodies at 16 KiB after authentication.
     // Every remote-command POST also caps its own body at 1 MiB after authentication.
     app.use((c, next) => {
         const route = c.req.path.replace(/\/+$/, "");

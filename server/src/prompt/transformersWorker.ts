@@ -17,8 +17,7 @@ type Extractor = Disposable &
 const SUMMARIZER_MODEL = "Xenova/distilbart-cnn-6-6";
 const CAPTION_MODEL = "Xenova/vit-gpt2-image-captioning";
 
-/** The model directory is the first argument (`transformers.ts` forks with it). */
-const cacheDir = process.argv[2];
+const [, , cacheDir, network] = process.argv;
 
 type TransformersModule = typeof import("@huggingface/transformers");
 let loaded: Promise<TransformersModule> | null = null;
@@ -27,6 +26,16 @@ function transformers(): Promise<TransformersModule> {
     loaded ??= import("@huggingface/transformers").then((module) => {
         module.env.cacheDir = cacheDir;
         module.env.allowLocalModels = false;
+        if (network === "none") {
+            // Guard fetch so filesystem cache hits still work. Refuse redirects to keep requests on loopback.
+            const fetch = module.env.fetch;
+            module.env.fetch = async (input, init) => {
+                if (!["localhost", "127.0.0.1", "[::1]"].includes(new URL(input).hostname)) {
+                    throw new TypeError("Model worker: outbound request refused");
+                }
+                return fetch(input, { ...init, redirect: "error" });
+            };
+        }
         return module;
     });
     return loaded;

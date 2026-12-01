@@ -1,5 +1,8 @@
 // @vitest-environment node
 import { fork } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
@@ -14,9 +17,8 @@ import {
 } from "../prompt/transformers.ts";
 
 // The local-model service (`server/src/prompt/transformers.ts`) over injected worker processes
-// (`createTransformers({ spawn })`), so no model is loaded and nothing is forked except in the one
-// real-process case at the end (a task kind the worker answers without a model). The queue: one task
-// at a time in order, the process held only while busy; a task aborted while queued removed without
+// (`createTransformers({ spawn })`). The real-process cases use a no-op task or refuse the model fetch.
+// The queue: one task at a time in order, the process held only while busy; a task aborted while queued removed without
 // a start; one aborted or timed out while running killing the process, the next task waiting for
 // that exit before a new process starts (one process at a time; a late message of the killed one
 // ignored); a failed task not affecting the next; a crash or a process that never started failing
@@ -636,6 +638,25 @@ describe("dispose", () => {
 });
 
 describe("the real worker process", () => {
+    it("refuses a non-loopback model fetch before calling fetch with network disabled", async () => {
+        const cacheDir = mkdtempSync(path.join(tmpdir(), "risu-model-cache-"));
+        // The child has its own fetch. Keep it offline even if the worker's refusal is removed.
+        const preload = encodeURIComponent(
+            'globalThis.fetch = () => { throw new Error("Unexpected network fetch"); };',
+        );
+        vi.stubEnv("NODE_OPTIONS", `${process.env.NODE_OPTIONS ?? ""} --import=data:text/javascript,${preload}`);
+        const service = createTransformers({ cacheDir, network: "none" });
+        try {
+            await expect(service.runSummarizer("A short summary input.")).rejects.toThrow(
+                "Model worker: outbound request refused",
+            );
+        } finally {
+            await service.dispose();
+            vi.unstubAllEnvs();
+            rmSync(cacheDir, { recursive: true, force: true });
+        }
+    });
+
     // A fork of the real `transformersWorker.ts` through an adapter of this test's own (the same
     // primitives as the service's: `fork` with advanced serialization, SIGKILL, the exit event) that
     // rewrites every task to a kind the worker does not know, which it answers `ok` without loading

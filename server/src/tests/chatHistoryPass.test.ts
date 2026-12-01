@@ -292,7 +292,7 @@ it("skips captures on disk shortage, keeps the result, and switches from databas
     const { store, history, pass } = fixture({ databaseBytes: async () => 12345, freeSpace });
     const refused = { at: NOW, captured: 0, skipped: 2, shortage: true, hookErrors: 0, error: null };
     expect(await pass.run()).toEqual({ outcome: "ran", result: refused });
-    expect(freeSpace.mock.calls).toEqual([[12345]]);
+    expect(freeSpace.mock.calls).toEqual([[24690]]);
     expect(history.lastPass()).toEqual(refused);
     expect(history.status()).toMatchObject({ captures: 0, lastPass: refused });
     short = false;
@@ -300,12 +300,12 @@ it("skips captures on disk shortage, keeps the result, and switches from databas
     edit(store, "a", "Edited");
     short = true;
     expect(await pass.run()).toMatchObject({ outcome: "ran", result: { captured: 0, skipped: 1, shortage: true } });
-    expect(freeSpace.mock.calls).toEqual([[12345], [12345], [256 * MIB]]);
+    expect(freeSpace.mock.calls).toEqual([[24690], [24690], [256 * MIB]]);
     expect(captures(history, "a")).toHaveLength(1);
     expect(history.status()).toMatchObject({ lastPass: { shortage: true, captured: 0 } });
     store.applyChanges({ chats: [createChat("new")] });
     expect(await pass.run()).toMatchObject({ outcome: "ran", result: { captured: 0, skipped: 2, shortage: true } });
-    expect(freeSpace.mock.calls).toEqual([[12345], [12345], [256 * MIB], [12345]]);
+    expect(freeSpace.mock.calls).toEqual([[24690], [24690], [256 * MIB], [24690]]);
     expect(captures(history, "new")).toEqual([]);
 });
 

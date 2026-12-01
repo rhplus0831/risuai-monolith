@@ -890,7 +890,7 @@ export function createChatHistoryStore(options: {
             opened.exec("PRAGMA auto_vacuum = INCREMENTAL");
         }
         opened.exec(
-            `PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}; PRAGMA foreign_keys = ON;`,
+            `PRAGMA journal_mode = WAL; PRAGMA journal_size_limit = 67108864; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}; PRAGMA foreign_keys = ON;`,
         );
         if (fresh) {
             opened.exec("BEGIN IMMEDIATE");

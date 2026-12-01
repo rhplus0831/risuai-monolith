@@ -2220,7 +2220,8 @@ export function createResourceStore(options: {
              * the memory revision token; another epoch, or none, is a `ResourceEpochError`. Anything
              * that escapes rolls the whole write back. `pruneRunPrompts`, passed by a commit that settles
              * a run, strips the prompts of the chat's runs that no retry can use in the same transaction.
-             * `dropChapters`, passed by a write that empties the chat's records, deletes its chapters there too.
+             * A whole-memory clear uses `allowSceneRemoval` to remove the scene and `dropChapters` to
+             * delete the chat's chapters in the same transaction.
              */
             write(
                 characterId: string,
@@ -2230,6 +2231,7 @@ export function createResourceStore(options: {
                     baseRevision: string;
                     pruneRunPrompts?: boolean;
                     dropChapters?: boolean;
+                    allowSceneRemoval?: boolean;
                 },
                 changes: MemoryChanges,
             ): string {
@@ -2239,6 +2241,7 @@ export function createResourceStore(options: {
                     const { revision, wrote } = memoryTables.write(characterId, chatId, options.baseRevision, changes, {
                         pruneRunPrompts: options.pruneRunPrompts,
                         dropChapters: options.dropChapters,
+                        allowSceneRemoval: options.allowSceneRemoval,
                     });
                     if (wrote) {
                         countWrite();

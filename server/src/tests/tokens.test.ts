@@ -557,6 +557,21 @@ describe("createTokenCounter", () => {
             });
         });
 
+        it("rejects a missing count without caching it and accepts an explicit zero", async () => {
+            const { tokenizers } = stubTokenizers();
+            const fetchImpl = vi
+                .fn<typeof fetch>()
+                .mockResolvedValueOnce(Response.json({}))
+                .mockResolvedValueOnce(ok(7))
+                .mockResolvedValueOnce(ok(0));
+            const counter = createTokenCounter({ tokenizers, fetchImpl });
+
+            await expect(counter.count("retry", google())).rejects.toThrow("Invalid Google token count");
+            expect(await counter.count("retry", google())).toBe(7);
+            expect(await counter.count("explicit zero", google())).toBe(0);
+            expect(fetchImpl).toHaveBeenCalledTimes(3);
+        });
+
         it("falls back to the Gemma SentencePiece tokenizer on a non-200 answer, without caching it", async () => {
             const { tokenizers, calls } = stubTokenizers();
             const fetchImpl = vi.fn(async () => new Response("quota", { status: 429 }));

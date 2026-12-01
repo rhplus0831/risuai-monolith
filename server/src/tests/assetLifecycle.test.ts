@@ -1122,6 +1122,31 @@ it("previews the same narrowed deletion and inlay decisions without changing fil
     expect(f.ledger().assets).toContainEqual({ key: "assets/orphan", since: NOW + 7 * DAY, bytes: 5 });
 });
 
+it("restarts grace for an asset and inlay found referenced by a real sweep", async () => {
+    const f = fixture();
+    const key = "assets/revived";
+    const id = "revived";
+    const file = f.asset(key);
+    f.put("inlays", id, { asset: "assets/inlay-image", type: "image", name: id, ext: "png" });
+    await mature(f);
+    f.put("pluginStorage", "main", { image: key, text: `{{inlay::${id}}}` });
+
+    const request = { dryRun: false, keys: [key], inlays: [id] };
+    expect(await f.lifecycle.sweep(request)).toMatchObject({
+        skipped: [{ key, reason: "referenced" }],
+        skippedInlays: [{ id, reason: "referenced" }],
+    });
+    f.put("pluginStorage", "main", {});
+    expect(await f.lifecycle.sweep(request)).toMatchObject({ deleted: [], removedInlays: [] });
+    expect(readFileSync(file)).toHaveLength(1);
+    expect(f.store.get(kinds.get("inlays")!, id)).not.toBeNull();
+    expect((await f.lifecycle.scan()).complete).toBe(true);
+    expect(f.ledger()).toEqual({
+        assets: [{ key, since: NOW + 7 * DAY, bytes: 1 }],
+        inlays: [{ id, since: NOW + 7 * DAY }],
+    });
+});
+
 it("keeps rewritten orphan metadata until a full grace after its next complete scan", async () => {
     const f = fixture({ graceMs: 7 * DAY });
     const id = "rewritten-orphan-before-message";

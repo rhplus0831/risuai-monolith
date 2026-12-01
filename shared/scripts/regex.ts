@@ -45,30 +45,35 @@ type ParsedScript = {
     actions: string[];
 };
 
+function parseFlagActions(flag: string): { flag: string; actions: string[] } {
+    const actions: string[] = [];
+    const nativeFlags = flag.replace(/<(.+?)>/g, (_match: string, block: string) => {
+        for (const action of block.split(",")) {
+            actions.push(action.trim());
+        }
+        return "";
+    });
+    return { flag: nativeFlags, actions };
+}
+
 function parseScripts(scripts: customscript[]): ParsedScript[] {
     const parsed: ParsedScript[] = [];
     let orderChanged = false;
     for (const script of scripts) {
         if (script.ableFlag && script.flag?.includes("<")) {
-            const rregex = /<(.+?)>/g;
-            const scriptData = { ...script };
+            const { flag, actions: tokens } = parseFlagActions(script.flag);
             let order = 0;
             const actions: string[] = [];
-            scriptData.flag = scriptData.flag?.replace(rregex, (v: string, p1: string) => {
-                const meta = p1.split(",").map((v) => v.trim());
-                for (const m of meta) {
-                    if (m.startsWith("order ")) {
-                        order = parseInt(m.substring(6));
-                        orderChanged = true;
-                    } else {
-                        actions.push(m);
-                    }
+            for (const token of tokens) {
+                if (token.startsWith("order ")) {
+                    order = parseInt(token.substring(6));
+                    orderChanged = true;
+                } else {
+                    actions.push(token);
                 }
-
-                return "";
-            });
+            }
             parsed.push({
-                script: scriptData,
+                script: { ...script, flag },
                 order,
                 actions,
             });
@@ -267,7 +272,7 @@ export function runRegexScripts(
 
 /**
  * The cache key of a run: the text, the mode, the chat (`chatKey`), and every script of the mode
- * (an enabled `<cbs>` input expanded through `parse`, for the same chat the scripts then run for).
+ * (an enabled `cbs` action expands the input through `parse` for the same chat the scripts run for).
  */
 export function regexScriptCacheKey(
     scripts: customscript[],
@@ -282,7 +287,9 @@ export function regexScriptCacheKey(
         if (script.type !== mode) {
             continue;
         }
-        hash += `${script.ableFlag && script.flag?.includes("<cbs>") ? parse(script.in) : script.in}|||${script.out}${chatID}|||${script.flag ?? ""}|||${script.ableFlag ? 1 : 0}`;
+        const expandPattern =
+            script.ableFlag && script.flag?.includes("<") && parseFlagActions(script.flag).actions.includes("cbs");
+        hash += `${expandPattern ? parse(script.in) : script.in}|||${script.out}${chatID}|||${script.flag ?? ""}|||${script.ableFlag ? 1 : 0}`;
     }
     return hash;
 }

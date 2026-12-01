@@ -625,15 +625,19 @@ describe("request body limits", () => {
 
 describe("auth routes", () => {
     it.each([
-        { route: "/api/login", payload: { password: "pw", publicKey: {} }, password: "pw" },
-        { route: "/api/crypto", payload: { data: "pw" }, password: undefined },
-        { route: "/api/set_password", payload: { password: "pw" }, password: undefined },
+        {
+            route: "/api/login",
+            payload: async () => ({ password: "pw", publicKey: (await createSigner()).publicJwk }),
+            password: "pw",
+        },
+        { route: "/api/crypto", payload: async () => ({ data: "pw" }), password: undefined },
+        { route: "/api/set_password", payload: async () => ({ password: "pw" }), password: undefined },
     ])(
         "$route reads first, refuses 16 KiB plus one, and accepts exactly 16 KiB",
         async ({ route, payload, password }) => {
             const { app, savePath } = freshServer({ password });
             const cap = 16 * 1024;
-            const body = JSON.stringify(payload).padEnd(cap, " ");
+            const body = JSON.stringify(await payload()).padEnd(cap, " ");
             const refused = await app.request(route, {
                 method: "POST",
                 headers: { "content-type": "application/json" },
@@ -695,6 +699,18 @@ describe("auth routes", () => {
         ).toHaveLength(1);
         const success = await app.request("/api/test_auth", { headers: { "risu-auth": await signer.jwt() } });
         expect(await success.json()).toEqual({ status: "success" });
+    });
+
+    it("refuses login without a public key before persisting any key hash", async () => {
+        const { app, savePath } = freshServer({ password: "pw" });
+        const keysPath = path.join(savePath, "server", "known_public_key_hashes.json");
+
+        const response = await app.request("/api/login", json({ password: "pw" }));
+
+        expect(response.status).toBe(400);
+        expect(response.headers.get("content-type")).toMatch(/^application\/json\b/);
+        expect(await response.json()).toEqual({ error: "Invalid public key" });
+        expect(existsSync(keysPath)).toBe(false);
     });
 
     it("quarantines malformed known keys on restart and lets a previously registered browser log in again", async () => {

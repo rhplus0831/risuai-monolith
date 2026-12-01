@@ -186,9 +186,10 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
                     let capturing = candidates.length > 0;
                     if (capturing) {
                         try {
+                            // The first capture of a lineage needs room for the copy and its WAL.
                             await freeSpace(
                                 keys.chats.some((chat) => chat.lineage === "none")
-                                    ? await databaseBytes()
+                                    ? 2 * (await databaseBytes())
                                     : CAPTURE_SPACE_BYTES,
                             );
                             logged.delete("shortage");

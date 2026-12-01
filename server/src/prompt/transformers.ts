@@ -76,9 +76,11 @@ export type TransformersWorkerLike = {
     hold?(busy: boolean): void;
 };
 
+export type TransformersNetworkMode = "allow" | "none";
+
 /** Forks `transformersWorker.ts` with the server's own Node and flags. */
-function forkWorker(cacheDir: string): TransformersWorkerLike {
-    const child = fork(fileURLToPath(new URL("./transformersWorker.ts", import.meta.url)), [cacheDir], {
+function forkWorker(cacheDir: string, network: TransformersNetworkMode): TransformersWorkerLike {
+    const child = fork(fileURLToPath(new URL("./transformersWorker.ts", import.meta.url)), [cacheDir, network], {
         serialization: "advanced",
     });
     // The process is gone when it exited, or when it never started (a failed spawn emits `error` and
@@ -236,6 +238,7 @@ const abortReason = (signal: AbortSignal) => signal.reason ?? new Error("request
 /** The service over one worker process at a time; `spawn` replaces the forked process (tests). */
 export function createTransformers(options: {
     cacheDir: string;
+    network?: TransformersNetworkMode;
     idleMs?: number;
     taskTimeoutMs?: number;
     maxQueuedTasks?: number;
@@ -261,7 +264,8 @@ export function createTransformers(options: {
         TRANSFORMERS_QUEUE_WAIT_MS,
         2147483647,
     );
-    const spawn = options.spawn ?? forkWorker;
+    const network = options.network ?? "allow";
+    const spawn = options.spawn ?? ((cacheDir: string) => forkWorker(cacheDir, network));
 
     const queue: Pending[] = [];
     let worker: TransformersWorkerLike | null = null;
