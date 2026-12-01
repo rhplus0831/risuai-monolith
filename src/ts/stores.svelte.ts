@@ -28,14 +28,12 @@ import { resetTransformEffects } from "./parser/transformClient";
 function updateSize() {
     SizeStore.set({
         w: window.innerWidth,
-        h: window.innerHeight,
     });
     DynamicGUI.set(window.innerWidth <= 1024);
 }
 
 export const SizeStore = writable({
     w: 0,
-    h: 0,
 });
 
 /**

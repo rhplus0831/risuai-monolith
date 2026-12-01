@@ -253,6 +253,5 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - `src/ts/process/serverCommands.ts` `followJobToEnd` accepts the terminal result even when a resumed reply is already
   present and streaming; successful completion need not increase the message count, so recovery must not use that count
   as its success check.
-- `src/lib/Playground/PlaygroundRegex.svelte` is empty.
 - Job `scriptstate` and `note` setters batch until a microtask or explicit flush; yielding or awaiting can split writes.
   Chat writes flush first, so their refusal preserves earlier setters (`createChatMetadata` in `jobScope.ts`).

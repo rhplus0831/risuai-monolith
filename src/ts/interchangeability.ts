@@ -133,20 +133,6 @@ export function convertCharacterToModule(c: Omit<character, "chats" | "chatPage"
     return safeStructuredClone(mod);
 }
 
-export function convertPersonaToCharacter(p: RisuPersona): character {
-    let char = createBlankChar();
-
-    if (p.embeddedModule) {
-        char = convertModuleToCharacter(p.embeddedModule);
-    }
-    char.name = p.name;
-    char.image = p.icon;
-    char.largePortrait = p.largePortrait || false;
-    char.creatorNotes = p.note || "";
-    char.desc = p.personaPrompt;
-    return safeStructuredClone(char);
-}
-
 export function convertCharacterToPersona(c: character): RisuPersona {
     const p: RisuPersona = {
         id: newPersonaId(),

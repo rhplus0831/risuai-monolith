@@ -50,7 +50,7 @@ import { getLocalNetworkRequestOptions, getOpenAIRequestKey, type LocalNetworkRe
  * handshake transport failures return a retryable failure, and malformed legacy success payloads propagate.
  */
 
-export { requestOpenAIResponseAPI, __testResponsesAPI } from "./responses.ts";
+export { requestOpenAIResponseAPI } from "./responses.ts";
 
 function isOfficialOpenAIURL(url: string): boolean {
     try {

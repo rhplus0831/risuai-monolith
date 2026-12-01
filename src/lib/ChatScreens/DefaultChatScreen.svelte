@@ -7,7 +7,6 @@
         CameraIcon,
         StickyNoteIcon,
         DatabaseIcon,
-        DicesIcon,
         GlobeIcon,
         ImagePlusIcon,
         LanguagesIcon,
@@ -1256,12 +1255,12 @@
      * neither landed nor succeeded keeps its text and `userMessageId` (`sendDrafts.settle`), and the text
      * goes back only to an empty main input for its chat. A draft send restores its whole raw composer
      * only when all four parts are empty. Both restore at once when selected, else when shown next
-     * (`takeUnplaced`). The raw snapshot never reaches `sendChat`. Auto mode is `runAutoMode`.
+     * (`takeUnplaced`). The raw snapshot never reaches `sendChat`.
      *
      * `options.askLoreStop`: the send asks its job to stop before the model request when the lore budget
      * leaves an activated entry out, while the setting is on and the chat has not turned the warning off
-     * (`wantsLoreBudgetStop`, read right before the send). Only the send and continue, the in-place reroll,
-     * and the reroll by removal pass it; auto mode and the repeat after a stop do not.
+     * (`wantsLoreBudgetStop`, read right before the send). Send, Continue, and both reroll paths pass it
+     * on the first attempt.
      * `loreStop`: the job stopped that way and no alert was raised for it (`sendChat`'s `onEnd`): the entries
      * left out and the job's English message, for the caller to show (`offerLoreStop`) after its own
      * failure handling.
@@ -1379,64 +1378,9 @@
         if (!selected) {
             return;
         }
-        if (autoRun?.key === chatKeyOf(selected)) {
-            autoRun = null;
-        }
         sendAborts.abort(selected);
         for (const id of ownedJobIds) {
             void abortGenerationJob(id).catch((error) => console.error("[Generation]", error));
-        }
-    }
-
-    // The auto mode loop, bound to the chat it started in (compared by key: `currentChatRef()`
-    // returns a new object each call). Raw state: the loop compares the run by identity.
-    let autoRun: { key: string } | null = $state.raw(null);
-    const autoMode = $derived(autoRun !== null && autoRun.key === chatKey);
-    // Switching to another chat or closing the chat (Go Back, the browser's back) ends the run at
-    // once, so a switch back during the round does not resume it; the round itself finishes.
-    $effect(() => {
-        const key = chatKey;
-        const open = selection.chatOpen;
-        untrack(() => {
-            if (autoRun && (autoRun.key !== key || !open)) {
-                autoRun = null;
-            }
-        });
-    });
-    onDestroy(() => {
-        autoRun = null;
-    });
-
-    /**
-     * Auto mode: rounds of `sendChatMain` in the chat it started in, one after another. It ends on Stop
-     * (`abortChat`), an unsuccessful round (`ok` false: refused, failed, lost, or stopped), toggling it
-     * again, leaving or closing that chat (the `autoRun` effect), or the screen's destruction. Its rounds
-     * never ask to stop over the lore budget: nobody is asked between them.
-     */
-    async function runAutoMode() {
-        const ref = currentChatRef();
-        if (!ref) {
-            return;
-        }
-        const key = chatKeyOf(ref);
-        if (autoRun?.key === key) {
-            autoRun = null;
-            return;
-        }
-        const run = { key };
-        autoRun = run;
-        try {
-            // Each round needs the last one to have run to a reply: a refusal, a failed job, or Stop
-            // ends the loop.
-            while (autoRun === run) {
-                if (!(await sendChatMain(false, ref)).ok) {
-                    break;
-                }
-            }
-        } finally {
-            if (autoRun === run) {
-                autoRun = null;
-            }
         }
     }
 
@@ -1971,7 +1915,7 @@
                             onclick={abortChat}
                             style:height={inputHeight}
                         >
-                            <div class="loadmove chat-process-stage-{processStage}" class:autoload={autoMode}></div>
+                            <div class="loadmove chat-process-stage-{processStage}"></div>
                             {#if inputHookRuns.kindOf(currentChatRef()) === "draft"}
                                 <span class="ml-2 text-sm whitespace-nowrap" role="status"
                                     >{language.inputHooks.runningDraft}</span
@@ -2069,16 +2013,6 @@
                                 e.stopPropagation();
                             }}
                         >
-                            {#if currentCharacter.type === "group"}
-                                <div
-                                    class="flex items-center cursor-pointer hover:text-green-500 transition-colors"
-                                    onclick={runAutoMode}
-                                >
-                                    <DicesIcon />
-                                    <span class="ml-2">{language.autoMode}</span>
-                                </div>
-                            {/if}
-
                             <!-- svelte-ignore block_empty -->
                             {#if currentCharacter.ttsMode}
                                 <div
@@ -2591,9 +2525,8 @@
 {/if}
 
 <style>
-    /* The Stop button's ring by job stage: preparing, memory, generating, finishing. `.autoload` (auto mode)
-       is declared after them, so it wins over every stage. The class names and colors stay as they are:
-       `display.customCSS` can target them. */
+    /* The Stop button's ring for preparing, memory, generating, and finishing.
+       `display.customCSS` can target these classes. */
     .chat-process-stage-1 {
         border-top: 0.4rem solid #60a5fa;
         border-left: 0.4rem solid #60a5fa;
@@ -2612,11 +2545,6 @@
     .chat-process-stage-4 {
         border-top: 0.4rem solid #8b5cf6;
         border-left: 0.4rem solid #8b5cf6;
-    }
-
-    .autoload {
-        border-top: 0.4rem solid #10b981;
-        border-left: 0.4rem solid #10b981;
     }
 
     @keyframes spin {

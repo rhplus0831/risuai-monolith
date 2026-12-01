@@ -83,8 +83,6 @@ export const RUNTIME_ORIGINS = [
     "unhandledrejection",
 ] as const;
 
-export type RuntimeOrigin = (typeof RUNTIME_ORIGINS)[number];
-
 /**
  * A tab's follow of a server job: its socket opened, closed before the end, or never opened; a retry;
  * the end of the follow without the job's end (the server could not be reached); a saved job followed

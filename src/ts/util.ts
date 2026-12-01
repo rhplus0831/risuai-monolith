@@ -1,8 +1,6 @@
 import { characterList, selectedCharacter } from "./storage/characterStore.svelte";
 import { chatEntry, currentChatRef } from "./storage/chatStore.svelte";
 import { settings, activePreset, tabPersonaRecord } from "./storage/settingsViews.svelte";
-import { get, writable, type Writable } from "svelte/store";
-import type { Message } from "./storage/database.svelte";
 import { createBlankChar, getCharImage } from "./characters";
 import { isIOS } from "src/ts/platform";
 import type { Attachment } from "svelte/attachments";
@@ -25,32 +23,6 @@ export { pickHashRand, sfc32 } from "../../shared/hashRand.ts";
 export { parseToggleSyntax } from "../../shared/prompt/toggles.ts";
 /** Sidebar-toggle records returned by shared/prompt/toggles.ts. */
 export type { sidebarToggle, sidebarToggleGroup, sidebarToggleGroupEnd } from "../../shared/prompt/toggles.ts";
-
-/** A displayed message with its original index before `messageForm` reverses and limits the list. */
-export interface Messagec extends Message {
-    index: number;
-}
-
-/** Copies display fields newest first, trims message text and limits to loadPages, keeping original indices. */
-export function messageForm(arg: Message[], loadPages: number) {
-    function reformatContent(data: string) {
-        return data?.trim();
-    }
-
-    let a: Messagec[] = [];
-    for (let i = 0; i < arg.length; i++) {
-        const m = arg[i];
-        a.unshift({
-            role: m.role,
-            data: reformatContent(m.data),
-            index: i,
-            saying: m.saying,
-            chatId: m.chatId ?? "none",
-            generationInfo: m.generationInfo,
-        });
-    }
-    return a.slice(0, loadPages);
-}
 
 /** Resolves after a timeout of ms milliseconds. */
 export function sleep(ms: number) {
@@ -437,11 +409,6 @@ export async function decryptBuffer(data: Uint8Array, keys: string) {
     return result;
 }
 
-/** Creates a Svelte writable store initialized with t. */
-export function toState<T>(t: T): Writable<T> {
-    return writable(t);
-}
-
 /** Decodes bytes as UTF-8 with TextDecoder, using Buffer when the TextDecoder binding is falsy. */
 export function BufferToText(data: Uint8Array) {
     if (!TextDecoder) {
@@ -654,15 +621,6 @@ export const languageCodes = [
     "zh",
     "zu",
 ];
-
-/** Sums UTF-16 code units into a deterministic seed; different ids can collide. */
-export function uuidtoNumber(uuid: string) {
-    let result = 0;
-    for (let i = 0; i < uuid.length; i++) {
-        result += uuid.charCodeAt(i);
-    }
-    return result;
-}
 
 /** Empty or whitespace-only input counts as terminated. */
 export function isLastCharPunctuation(s: string) {

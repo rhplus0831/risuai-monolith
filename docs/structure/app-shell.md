@@ -3,13 +3,12 @@
 ## Scope
 
 - Owns: boot sequence, top-level screen selection, the URL routes and the history, global stores, platform flags,
-  hotkeys, DOM observers, `Mutex`.
+  hotkeys, and DOM observers.
 - Paths: `index.html`, `src/main.ts`, `src/boot.ts`, `src/startApp.ts`, `src/lib/Others/NodeServerRequired.svelte`,
   `src/App.svelte`,
-  `src/ts/{bootstrap,safeBoot,stores.svelte,screenVisibility,popupEditorSession.svelte,pageVisibility.svelte,platform,polyfill,hotkey,ime,defaulthotkeys,observer.svelte,mutex,keepAliveAudio}.ts`,
+  `src/ts/{bootstrap,safeBoot,stores.svelte,screenVisibility,popupEditorSession.svelte,pageVisibility.svelte,platform,polyfill,hotkey,ime,defaulthotkeys,observer.svelte,keepAliveAudio}.ts`,
   `src/ts/router/`, `shared/hotkeys.ts`, `src/types.d.ts`, `src/vite-env.d.ts`, `src/lib/UI/MainMenu.svelte`,
-  `src/lib/UI/Title.svelte`, `src/etc/patchNote.ts`. `bootstrap.ts` `loadData` is shared with resource sync
-  (`pnpm docs:owner`).
+  `src/lib/UI/Title.svelte`. `bootstrap.ts` `loadData` is shared with resource sync (`pnpm docs:owner`).
 - Not here: DB shape and migrations → `persistence.md`. The save loop → [save cycle](resource-sync.md#save-cycle);
   `globalFetch` → [network-jobs](network-jobs.md). Chat UI below `ChatScreen` → `ui-theming.md`. The server's
   client-route fallback (`shared/routes.ts`, `GET *` in `server/src/app.ts`) → `self-host-server.md`. The settings page
@@ -58,7 +57,6 @@
   (`getBrowserName`, `getBrowserOSName`).
 - `src/ts/polyfill.ts` `safeStructuredClone` and the global polyfills; `src/vite-env.d.ts` declares the globals
   (`Buffer`, `safeStructuredClone`, `userScriptFetch`); `src/types.d.ts` holds `DeepPartial<T>` only.
-- `src/ts/mutex.ts` `Mutex`: an unused async lock. See `acquire` and `runExclusive`.
 
 ### Hotkeys and observers
 
@@ -318,9 +316,6 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
 
 ### Gotchas
 
-- `src/etc/patchNote.ts` has no importers; it does not drive the current release UI.
-- `isInStandaloneMode` has no consumers. `bootstrap.ts` recomputes standalone mode locally before calling
-  `navigator.storage.persist`.
 - Keep the first-call guard in the `ReloadGUIPointer` subscriber while the import cycle with `transformClient` remains.
   See the subscriber comment in `stores.svelte.ts` and `stores.importOrder.test.ts`.
 - `activeHotkeys` omits `quickSettings` from configuration. `initHotkey` still dispatches it to

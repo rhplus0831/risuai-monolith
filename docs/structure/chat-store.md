@@ -21,10 +21,9 @@ Module headers and export comments hold the contracts; these lists give lookup i
 - Write through the by-id or metadata operations below. For a bulk edit start at `captureChatBaseline` and
   `applyChatResult`. For synchronization start at `takeChatWork`, `ackChatWork`, `requeueChatWork` and
   `recoverChatConflicts`. The module header groups the other readers, writers and job boundaries.
-- `src/ts/storage/chatEdits.ts` provides copy editors `editChat`, `editChatSync` and `editCurrentChat`, plus the direct
-  metadata helper `setCurrentChatMeta`. For detached reads, see `readChatsDetached` for export and
-  `readChatRefsDetached` for [plugin reads](plugin-data-access.md#files). Their comments describe the save and
-  restore-halt fences.
+- `src/ts/storage/chatEdits.ts` provides copy editors `editChat` and `editChatSync`, plus the direct metadata helper
+  `setCurrentChatMeta`. For detached reads, see `readChatsDetached` for export and `readChatRefsDetached` for
+  [plugin reads](plugin-data-access.md#files). Their comments describe the save and restore-halt fences.
 - `src/ts/chatMemos.ts` provides `listChatMemos`, `chatMemoSourceLine` and [memo writers](#map-merges). See
   [the memo panel](ui-theming.md#files).
 - `src/ts/storage/chatFieldDraft.svelte.ts` (`createChatFieldDraft`, `loreWriteFenced`),

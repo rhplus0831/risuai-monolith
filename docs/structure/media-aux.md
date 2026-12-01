@@ -3,12 +3,12 @@
 ## Scope
 
 Use this guide for speech synthesis and its plugin hooks, image generation, image detection and compression, the
-aux-model selector, playground tools, and the legacy 3D and voice files.
+aux-model selector, and playground tools.
 
 - Playground shell and routing belong to [UI](ui-theming.md#scope) and [app shell](app-shell.md#entry-and-screens).
   Follow [tokenizers](tokenizers.md#tab-token-counting) for `PlaygroundTokenizer`, [memory](memory.md) for
   `PlaygroundEmbedding`, [MCP](mcp.md) for `PlaygroundMCP`, and [scripts and triggers](scripts-triggers.md) for
-  `PlaygroundRegex`, `PlaygroundSyntax`, and `PlaygroundParser`.
+  `PlaygroundSyntax` and `PlaygroundParser`.
 - Follow [translation](translation.md) for translator settings, presets, stored translations and bilingual display,
   [model preset slots](llm-requests.md#model-preset-slots) for request routing, and [inlays](chat-pipeline.md#inlays)
   for inlay storage.
@@ -22,6 +22,7 @@ aux-model selector, playground tools, and the legacy 3D and voice files.
   switch and `playAudio` the buffered hook entry point.
 - `src/ts/process/ttsHooks.ts`: plugin hook registry. Start with `BeforeTTSContext`, `AfterTTSContext`, and
   `runHookPipeline`.
+- Voice configuration defaults are in `src/lib/SideBars/CharConfig.svelte` and `shared/characters.ts`.
 
 ### Image generation
 
@@ -168,10 +169,3 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
   guide's playground tools beyond image-preview retry and inlay-preview/deletion.
 
 ## Known Hazards
-
-### Gotchas
-
-- `src/lib/UI/3DLoader.svelte`, `src/ts/3d/threeload.ts`, and `src/ts/voice.ts` have no importers; confirm intent before
-  wiring them into a feature.
-- `FixNAITTS` in `src/ts/process/tts.ts` has no callers. Voice configuration defaults are in
-  `src/lib/SideBars/CharConfig.svelte` and `shared/characters.ts`.

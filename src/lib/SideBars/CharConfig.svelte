@@ -8,7 +8,7 @@
     import { language } from "../../lang";
     import { countTokens, tokenCountInput, type TokenCountInput } from "../../ts/tokenizer";
     import { createTokenCountField } from "src/ts/tokenCountField";
-    import { saveImage as saveAsset, type character, type groupChat } from "../../ts/storage/database.svelte";
+    import { saveImage as saveAsset, type character } from "../../ts/storage/database.svelte";
     import { setCurrentChatMeta } from "../../ts/storage/chatEdits";
     import { onDestroy, untrack } from "svelte";
     import { characterAssetNames, matchingAssetIndices } from "src/ts/assetList";
@@ -22,7 +22,6 @@
         UserIcon,
         ActivityIcon,
         BookIcon,
-        User,
         Braces,
         Volume2Icon,
         DownloadIcon,
@@ -40,17 +39,14 @@
         getCharImage,
         rmCharEmotion,
         selectCharImg,
-        makeGroupImage,
         removeChar,
         changeCharImage,
     } from "../../ts/characters";
     import LoreBook from "./LoreBook/LoreBookSetting.svelte";
     import { alertError, alertNormal, showHypaV2Alert } from "../../ts/alert";
-    import BarIcon from "./BarIcon.svelte";
     import {
         ASSET_LIST_PAGE,
         assetExtension,
-        findCharacterbyId,
         getAuthorNoteDefaultText,
         selectMultipleFileHandles,
         selectSingleFile,
@@ -65,7 +61,6 @@
         oaiVoices,
         getNovelAIVoices,
     } from "src/ts/process/tts";
-    import { addGroupChar, rmCharFromGroup } from "src/ts/process/group";
     import TextInput from "../UI/GUI/TextInput.svelte";
     import NumberInput from "../UI/GUI/NumberInput.svelte";
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
@@ -88,7 +83,7 @@
     import { convertCharacterToModule } from "src/ts/interchangeability";
 
     /**
-     * The character and group editor of the selected character, its tabs picked by `CharConfigSubMenu`. A
+     * The editor of the selected character, its tabs picked by `CharConfigSubMenu`. A
      * `private`-licensed card hides its card fields and the other tabs (the `licensed` guards);
      * `customNotificationMessage` (a character's or group's completion text for Web Push) sits outside those guards,
      * since it is local and never in a card.
@@ -483,63 +478,6 @@
             bind:value={currentCharacter.firstMessage}
         ></TextAreaInput>
         <span class="text-textcolor2 mb-6 text-sm">{tokens.firstMsg} {language.tokens}</span>
-    {:else if licensed !== "private" && currentCharacter.type === "group"}
-        <TextInput size="xl" marginBottom placeholder="Group Name" bind:value={currentCharacter.name} />
-        <span class="text-textcolor">{language.character}</span>
-        <div class="p-4 gap-2 bg-bgcolor rounded-lg char-grid">
-            {#if (currentCharacter as groupChat).characters.length === 0}
-                <span class="text-textcolor2">No Character</span>
-            {:else}
-                <div></div>
-                <div class="text-center">{language.talkness}</div>
-                <div class="text-center">{language.active}</div>
-                {#each (currentCharacter as groupChat).characters as char, i}
-                    {#await getCharImage(findCharacterbyId(char).image, "css", 256)}
-                        <BarIcon
-                            onClick={() => {
-                                rmCharFromGroup(i);
-                            }}
-                        >
-                            <User />
-                        </BarIcon>
-                    {:then im}
-                        <BarIcon
-                            onClick={() => {
-                                rmCharFromGroup(i);
-                            }}
-                            additionalStyle={im}
-                        />
-                    {/await}
-                    <div class="flex items-center px-2 py-3">
-                        {#each [1, 2, 3, 4, 5, 6] as barIndex}
-                            <button
-                                class="bg-selected h-full flex-1 border-r-bgcolor border-r"
-                                aria-labelledby="loading"
-                                class:bg-green-500={(currentCharacter as groupChat).characterTalks[i] >=
-                                    (1 / 6) * barIndex}
-                                class:bg-selected={(currentCharacter as groupChat).characterTalks[i] <
-                                    (1 / 6) * barIndex}
-                                class:rounded-l-lg={barIndex === 1}
-                                class:rounded-r-lg={barIndex === 6}
-                                onclick={() => {
-                                    if (currentCharacter.type === "group") {
-                                        (currentCharacter as groupChat).characterTalks[i] = (1 / 6) * barIndex;
-                                    }
-                                }}
-                            ></button>
-                        {/each}
-                    </div>
-                    <div class="flex items-center justify-center">
-                        <Check margin={false} bind:check={(currentCharacter as groupChat).characterActive[i]} />
-                    </div>
-                {/each}
-            {/if}
-        </div>
-        <div class="text-textcolor2 mt-1 flex mb-6">
-            <button onclick={addGroupChar} class="hover:text-textcolor cursor-pointer">
-                <PlusIcon />
-            </button>
-        </div>
     {/if}
     <!-- Local to this server, never in a card, so a private card shows it too. -->
     <span class="text-textcolor">{language.customNotificationMessage} <Help key="customNotificationMessage" /></span>
@@ -564,12 +502,6 @@
     {/if}
 
     <Toggles chara={currentCharacter} chatRef={currentChatRef()} />
-
-    {#if currentCharacter.type === "group"}
-        <div class="flex mt-2 items-center">
-            <Check bind:check={(currentCharacter as groupChat).orderByOrder} name={language.orderByOrder} />
-        </div>
-    {/if}
 {:else if licensed === "private"}
     <span>You are not allowed</span>
     {(() => {
@@ -717,12 +649,6 @@
                 <Check bind:check={(currentCharacter as character).largePortrait} name={language.largePortrait} />
             </div>
         {/if}
-
-        {#if currentCharacter.type === "group"}
-            <Button onclick={makeGroupImage}>
-                {language.createGroupImg}
-            </Button>
-        {/if}
     {:else if viewSubMenu === 1}
         <!-- svelte-ignore block_empty -->
 
@@ -739,13 +665,6 @@
                 <OptionInput value="none">{language.none}</OptionInput>
                 <OptionInput value="emotion">{language.emotionImage}</OptionInput>
                 <OptionInput value="imggen">{language.imageGeneration}</OptionInput>
-            </SelectInput>
-        {:else}
-            <SelectInput className="mb-2" bind:value={currentCharacter.viewScreen}>
-                <OptionInput value="none">{language.none}</OptionInput>
-                <OptionInput value="single">{language.singleView}</OptionInput>
-                <OptionInput value="multiple">{language.SpacedView}</OptionInput>
-                <OptionInput value="emp">{language.emphasizedView}</OptionInput>
             </SelectInput>
         {/if}
 
@@ -1916,10 +1835,5 @@
     .tabler td {
         overflow: hidden;
         text-overflow: ellipsis;
-    }
-
-    .char-grid {
-        display: grid;
-        grid-template-columns: auto 1fr auto;
     }
 </style>

@@ -167,29 +167,6 @@ export const secretPathKey = encodeSecretPath;
 // ---------------------------------------------------------------------------------------------
 // Reading and writing a plaintext record (the server's).
 
-export function readSecret(record: Record<string, any>, path: SecretPath): string {
-    let value: unknown;
-    switch (path.kind) {
-        case "flat":
-            value = record[path.field];
-            break;
-        case "nested":
-            value = hasOwn(record[path.field], NESTED_SECRET_FIELDS[path.field])
-                ? record[path.field][NESTED_SECRET_FIELDS[path.field]]
-                : undefined;
-            break;
-        case "map":
-            value = hasOwn(record[path.field], path.id) ? record[path.field][path.id] : undefined;
-            break;
-        case "entry": {
-            const entry = hasOwn(record[path.field], path.id) ? record[path.field][path.id] : undefined;
-            value = hasOwn(entry, SECRET_ENTRY_MAPS[path.field]) ? entry[SECRET_ENTRY_MAPS[path.field]] : undefined;
-            break;
-        }
-    }
-    return typeof value === "string" ? value : "";
-}
-
 /**
  * Returns a copy of `record` with `path` set to `value`; an empty value clears a leaf and removes a
  * map entry. The containers are copied, never mutated.

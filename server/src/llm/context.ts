@@ -2,7 +2,6 @@ import type { LLMModel } from "../../../shared/llm.ts";
 import type { ModelProfile } from "../../../shared/database.ts";
 import type {
     InlaySignature,
-    LlmInlayEvent,
     RPCToolCallContent,
     StreamResponseChunk,
     ToolCallRecord,

@@ -3,7 +3,6 @@ import type { GenerationErrorStage, MemoryGapChoice, MemoryTaskService, SkippedH
 import type { character, Chat } from "../../../shared/database.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import { createScriptCache } from "../../../shared/scripts/regex.ts";
-import { RESOURCE_KIND } from "../../../shared/resources.ts";
 import type { triggerscript } from "../../../shared/triggers.ts";
 import type { ResourceKindRegistry } from "../data/kinds.ts";
 import type { ResourceStore } from "../data/resourceStore.ts";

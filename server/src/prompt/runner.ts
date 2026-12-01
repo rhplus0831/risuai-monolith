@@ -48,7 +48,6 @@ import { interceptionMessages } from "../../../shared/llm/interception.ts";
 import type { StreamResponseChunk } from "../../../shared/llm/request.ts";
 import { responseRejection } from "../../../shared/llm/responseChecks.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
-import type { OpenAIChat } from "../../../shared/openai.ts";
 import { oocTail, oocToggleValues } from "../../../shared/ooc.ts";
 import { ChatTokenCounter } from "../../../shared/prompt/chatTokens.ts";
 import { RESOURCE_KIND } from "../../../shared/resources.ts";

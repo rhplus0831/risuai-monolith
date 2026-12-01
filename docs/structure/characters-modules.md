@@ -227,10 +227,11 @@ files. Both document the dispatch to the card, preset and module importers.
   and recovery draft Apply refuse them.
 - See `repairCharOrder` and `queueRemoteCharOrderRepair` in `src/ts/storage/characterOrder.ts` for group exclusion on
   [local and remote order repair](persistence.md#character-order-repair).
-- Under [STRUCTURE.md D6](../../STRUCTURE.md#data-and-persistence), branches that need a selected or admitted group are
-  dormant. This includes `CharConfig.svelte`'s group editor, `makeGroupImage`, `addGroupChar` and `rmCharFromGroup`.
-  `groupTemplate` and `groupOtherBotRole` stay stored with no Prompt settings controls. New work can assume groups are
-  unavailable. Leave dormant branches unextended or remove them when the data is preserved.
+- Group member lists, talk weights, active flags, speaking order, display modes, and images stay in the archived record.
+  `groupTemplate` and `groupOtherBotRole` stay stored with no Prompt settings controls.
+- Delayed chat creation and settings-copy callbacks in `SideChatList.svelte` still use each member's first message when
+  the captured owner is a group. See [STRUCTURE.md D6](../../STRUCTURE.md#data-and-persistence) for group selection and
+  data preservation.
 
 ### Card formats
 

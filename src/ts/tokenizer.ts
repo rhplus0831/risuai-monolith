@@ -6,7 +6,7 @@ import {
     settings,
     type PresetScope,
 } from "./storage/settingsViews.svelte";
-import type { character, Chat, DeepReadonly } from "./storage/database.svelte";
+import type { Chat, DeepReadonly } from "./storage/database.svelte";
 import type { OpenAIChat } from "./process/index.svelte";
 import { supportsInlayImage } from "./process/files/inlays";
 import { risuChatParser } from "./parser/parser.svelte";
@@ -302,11 +302,6 @@ export async function encodeWithTokenizer(
         throw new Error(`Malformed token ids (status ${status})`);
     }
     return body.ids;
-}
-
-/** Counts the character's name, first message, and description joined by newlines in the main model's scope. */
-export async function tokenizerChar(char: character) {
-    return countTokens(char.name + "\n" + char.firstMessage + "\n" + char.desc);
 }
 
 /** The token count of `data` with the main model of the captured preset scope, or the tab's. */

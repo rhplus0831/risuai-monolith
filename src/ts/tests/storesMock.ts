@@ -17,7 +17,7 @@ type StoresMockOverrides = Omit<Partial<StoresModule>, "popUpEditorStore"> & {
 export function createStoresMock(overrides: StoresMockOverrides = {}): StoresModule {
     const defaults = {
         ...settingsMenu,
-        SizeStore: writable({ w: 0, h: 0 }),
+        SizeStore: writable({ w: 0 }),
         loadedStore: writable(false),
         DynamicGUI: writable(false),
         sideBarClosing: writable(false),

@@ -91,7 +91,6 @@ import {
     type ChatSnapshotSink,
     type ChatWriteChange,
     copyStagedChats,
-    countChatOperations,
     createChatStagingSink,
     createChatTables,
     type MessageSearchChat,

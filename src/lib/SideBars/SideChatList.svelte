@@ -22,13 +22,12 @@
     } from "@lucide/svelte";
 
     import { normalizeChatTrashDays } from "../../../shared/database.ts";
-    import type { Chat, ChatFolder, character, DeepReadonly, groupChat } from "src/ts/storage/database.svelte";
+    import type { Chat, ChatFolder, character, DeepReadonly } from "src/ts/storage/database.svelte";
     import { chatBindingDialog, ReloadGUIPointer } from "src/ts/stores.svelte";
     import { chatBinding, initialChatBinding } from "src/ts/storage/chatBinding.svelte";
     import { initialChatToggles } from "src/ts/toggles/chatToggles.svelte";
     import { initialChatTranslation } from "src/ts/translator/chatTranslation.svelte";
 
-    import CheckInput from "../UI/GUI/CheckInput.svelte";
     import Button from "../UI/GUI/Button.svelte";
     import TextInput from "../UI/GUI/TextInput.svelte";
 
@@ -978,9 +977,4 @@
             </button>
         </div>
     </div>
-    {#if chara.type === "group"}
-        <div class="flex mt-2 items-center">
-            <CheckInput bind:check={chara.orderByOrder} name={language.orderByOrder} />
-        </div>
-    {/if}
 </div>

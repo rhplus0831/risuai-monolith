@@ -191,9 +191,6 @@ const MAX_BODY_BYTES = 100 * 1024 * 1024;
 /** An answer slower than this is an `http` diagnostic event whatever its status. */
 const HTTP_SLOW_MS = 5_000;
 
-/** The app, services, upgrade attachment, background-task startup, and shutdown lifecycle of one server. */
-export type ServerContext = ReturnType<typeof createServerContext>;
-
 /** Lower route caps, so a test reaches them in a few requests; each default is the production value. */
 export type RouteLimits = {
     /** Requests per minute of each 2000-request bucket: the authenticated, storage, and auth routes (default 2000). */

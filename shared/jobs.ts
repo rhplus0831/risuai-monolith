@@ -219,12 +219,6 @@ export type GenerationTakeoverBody = { clientId: string };
 /** A one-use socket attach ticket returned after reserving a handoff offer. */
 export type GenerationTakeoverAnswer = { ticket: string };
 
-/** 409: the chat has a running job (the owner can attach to it). */
-export type GenerationBusyBody = { error: "chatBusy"; jobId: string };
-
-/** 409: the chat changed since the revision the client sent. */
-export type GenerationStaleBody = { error: "stale" };
-
 /** Terminal error reasons, including aborts and server lifecycle interruptions. */
 export const GENERATION_ERROR_REASONS = ["failed", "aborted", "shutdown", "maintenance", "timeout"] as const;
 

@@ -156,10 +156,7 @@ export type ChatHistoryLineagePage = { lineages: ChatHistoryLineageSummary[]; ne
 /** `GET /api/chat-history/captures?characterId&chatId&cursor&limit`: one lineage's captures, newest first. */
 export type ChatHistoryCapturePage = { captures: ChatHistoryCaptureSummary[]; next: number | null };
 
-/** Download a capture as a streamed chat file, optionally including private memos. */
-export type ChatHistoryDownloadRequest = { id: string; includeMemos?: boolean };
 /** Create a fresh chat in the captured character, with an optional localized date label. */
-export type ChatHistoryRestoreRequest = { id: string; createdAtLabel?: string };
 export type ChatHistoryRestoreAnswer = {
     chatId: string;
     characterId: string;
@@ -168,11 +165,7 @@ export type ChatHistoryRestoreAnswer = {
 };
 
 /** `POST /api/chat-history/pin`: sets (`true`) or clears a capture's pin. */
-export type ChatHistoryPinRequest = { id: string; pinned: boolean };
 export type ChatHistoryPinAnswer = { capture: ChatHistoryCaptureSummary };
-
-/** `POST /api/chat-history/delete`'s body is a `ChatHistoryDeleteScope`; pinned captures go too. */
-export type ChatHistoryDeleteRequest = ChatHistoryDeleteScope;
 
 /** What a delete removed: captures, lineages, and the pages only those captures named, with their bytes. */
 export type ChatHistoryDeleteAnswer = { captures: number; lineages: number; pagesRemoved: number; bytesFreed: number };

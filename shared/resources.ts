@@ -215,9 +215,6 @@ export function isChatOrderConflict(conflict: BatchConflict): conflict is ChatOr
 /** Body of a 409 from the batch route. */
 export type ResourceBatchConflictBody = { error: string; conflicts: BatchConflict[] };
 
-/** Body of a 412: the mutation named another database epoch (a restore happened). */
-export type ResourceEpochMismatchBody = { error: "EpochMismatch"; epoch: string };
-
 /**
  * A whole chat read with the server's current generation locks, sampled synchronously with the
  * chat (the same per-chat list as the live-update `hello`). `[]` authoritatively means no locks;

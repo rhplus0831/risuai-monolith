@@ -413,6 +413,3 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `ContextMeter.svelte`'s `estimate` counts displaced old history; for an ordinary next send with nonempty user and
   reply messages, the next report's kept message count is the previous kept count + 2 minus that displacement, because
   `DefaultChatScreen.svelte` sends a new user message and the previous reply joins history.
-- `src/lib/ChatScreens/Message.svelte` is an unused TODO rewrite; `src/lib/UI/GUI/SyntaxHighlightedTextarea.svelte` is
-  empty. Confirm intent before extending either.
-- `LazyPortal` has no active callers found.

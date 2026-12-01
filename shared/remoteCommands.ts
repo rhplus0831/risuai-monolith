@@ -73,10 +73,6 @@ export function remoteCommandAction(command: RemoteCommand) {
     }
 }
 
-export function sameRemoteAction(a: RemoteCommand, b: RemoteCommand): boolean {
-    return JSON.stringify(remoteCommandAction(a)) === JSON.stringify(remoteCommandAction(b));
-}
-
 export const REMOTE_COMMAND_STATES = [
     "queued",
     "delivered",
@@ -119,7 +115,6 @@ export const REMOTE_COMMAND_ERRORS = {
     targetFull: "targetFull",
     invalidTransition: "invalidTransition",
 } as const;
-export type RemoteCommandError = (typeof REMOTE_COMMAND_ERRORS)[keyof typeof REMOTE_COMMAND_ERRORS];
 
 export type RemoteCommandPostBody = {
     clientId: string;
@@ -136,7 +131,6 @@ export type RemoteCommandStateBody = {
     | { state: "uncertain" | "done"; result?: RemoteCommandResult }
     | { state: "refused"; code: RemoteCommandRefusalCode }
 );
-export type RemoteCommandCancelBody = { clientId: string };
 
 export type RemoteCommandStateAnswer = {
     state: RemoteCommandState;
@@ -152,8 +146,7 @@ export type RemoteCommandStatusAnswer = {
     code?: RemoteCommandRefusalCode;
     result?: RemoteCommandResult;
 };
-export type RemoteCommandPostAnswer = RemoteCommandStatusAnswer;
-export type RemoteCommandCancelAnswer = RemoteCommandStateAnswer;
+
 export type RemoteCommandReadAnswer = {
     command: RemoteCommand;
     state: RemoteCommandState;

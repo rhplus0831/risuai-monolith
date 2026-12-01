@@ -31,8 +31,6 @@
  *   import (its portrait and hub-mode assets are still fetched by the tab through `/hub-proxy`).
  */
 
-import type { CharxImportFailure, CharxImportProgress } from "./charxImport.ts";
-
 /** Prepare: download, validate, and stage (see the file comment). */
 export const REALM_IMPORT_PATH = "/api/import/realm";
 /** Commit a staged import: store its assets. */
@@ -97,9 +95,3 @@ export type RealmCommittedCharx = { kind: "charx"; assets: Record<string, string
 export type RealmCommittedPng = { kind: "png"; image: string; assets: Record<string, string> };
 
 export type RealmCommitted = RealmCommittedCharx | RealmCommittedPng;
-
-/** One line of the prepare's NDJSON answer: one prepared line or one failure. */
-export type RealmPrepareLine = RealmPrepared | CharxImportFailure;
-
-/** One line of the commit's NDJSON answer: progress lines, then one committed line or one failure. */
-export type RealmCommitLine = CharxImportProgress | RealmCommitted | CharxImportFailure;

@@ -181,7 +181,6 @@ export async function requestGoogleCloudVertex(arg: RequestDataArgumentExtended)
         const chat = formated[i];
 
         const prevChat = reformatedChat[reformatedChat.length - 1];
-        const qRole = chat.role === "user" ? "user" : chat.role === "assistant" ? "model" : chat.role;
 
         if (chat.multimodals && chat.multimodals.length > 0) {
             let geminiParts: GeminiPart[] = [];

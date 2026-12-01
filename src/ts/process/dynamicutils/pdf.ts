@@ -51,29 +51,3 @@ export async function convertPdfToImages(
 
     return images;
 }
-
-/**
- * The filesystem MCP reader (`src/ts/process/mcp/filesystemclient.ts`) uses `convertPdfToImages`,
- * not this helper.
- */
-export async function extractPdfText(pdfBuffer: ArrayBuffer): Promise<string[]> {
-    const loadingTask = pdfjs.getDocument({
-        data: pdfBuffer,
-        cMapUrl,
-        cMapPacked: true,
-    });
-    const pdf = await loadingTask.promise;
-    const texts: string[] = [];
-
-    for (let i = 1; i <= pdf.numPages; i++) {
-        const page = await pdf.getPage(i);
-        const content = await page.getTextContent();
-        const items = content.items as { str: string }[];
-
-        for (const item of items) {
-            texts.push(item.str);
-        }
-    }
-
-    return texts;
-}

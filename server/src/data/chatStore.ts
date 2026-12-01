@@ -3776,8 +3776,6 @@ export function createChatTables(
     };
 }
 
-export type ChatTables = ReturnType<typeof createChatTables>;
-
 /**
  * Which chats a message search scans: one chat incarnation, one character's chats, or every chat
  * whose character `eligible` admits (`bytes`: what deciding cost, charged to the batch).

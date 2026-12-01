@@ -170,9 +170,3 @@ export async function getDetailedOSLabel(): Promise<string> {
 
     return joinOSLabel(osName, browserVersion ?? getUserAgentOSVersion(osName));
 }
-
-/** Unused: `loadData` in `src/ts/bootstrap.ts` recomputes standalone mode before `navigator.storage.persist`. */
-export const isInStandaloneMode =
-    window.matchMedia("(display-mode: standalone)").matches ||
-    !!browserNavigator.standalone ||
-    document.referrer.includes("android-app://");

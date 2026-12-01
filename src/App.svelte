@@ -155,9 +155,6 @@
     onclick={() => {
         const aliveMode = settings.ui.keepSessionAlive;
         switch (aliveMode) {
-            case "pip": {
-                break;
-            }
             case "sound": {
                 keepAliveAudio.start();
                 break;

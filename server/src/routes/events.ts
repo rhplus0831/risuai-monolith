@@ -27,8 +27,6 @@ const HEARTBEAT_MS = 15_000;
  */
 const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 
-export type EventSockets = ReturnType<typeof createEventSockets>;
-
 /**
  * The live-update socket (`/api/events/ws`): every committed change the resource store
  * publishes goes to every connected client as refs and revisions (`shared/events.ts`). The handshake

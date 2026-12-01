@@ -422,8 +422,6 @@ export async function hypaMemoryV2(
             idx++;
         }
 
-        const endIdx = idx - 1;
-
         // If no chats were added, break to avoid infinite loop
         if (halfData.length === 0) {
             // Case 1: Can't summarize the last 4 chats

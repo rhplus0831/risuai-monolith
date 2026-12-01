@@ -7,16 +7,7 @@ import { chatMemosError } from "../../shared/chatMemos.ts";
 import { greetingText } from "../../shared/greetings.ts";
 import type { StructuredMemoryFileEntry, StructuredMemoryFileRecords } from "../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../shared/valueKinds.ts";
-import {
-    alertAddCharacter,
-    alertClear,
-    alertConfirm,
-    alertError,
-    alertNormal,
-    alertSelect,
-    alertStore,
-    alertWait,
-} from "./alert";
+import { alertAddCharacter, alertConfirm, alertError, alertNormal, alertSelect, alertWait } from "./alert";
 import { language } from "../lang";
 import { checkNullish, findCharacterbyId, getUserName, selectMultipleFileHandles, selectSingleFile } from "./util";
 import { v4 as uuidv4, v4 } from "uuid";
@@ -29,14 +20,7 @@ import {
     updateCharacter,
     characterList,
 } from "./storage/characterStore.svelte";
-import {
-    AppendableBuffer,
-    changeChatTo,
-    downloadFile,
-    getFileSrc,
-    getThumbSrc,
-    recoverDirectAssetElement,
-} from "./globalApi.svelte";
+import { AppendableBuffer, changeChatTo, downloadFile, getFileSrc, getThumbSrc } from "./globalApi.svelte";
 import { parseMarkdownSafe } from "./parser/parser.svelte";
 import { escapeHtml, sanitizeExportHtml } from "./parser/safeHtml";
 import { translateHTML } from "./translator/translator";
@@ -72,7 +56,7 @@ import { PngChunk } from "./pngChunk";
  * Characters in the tab: creation (`createNewCharacter` and the add dialog
  * `addCharacter`), selection (`changeChar`), deletion (`removeChar`, `restoreChar`), a character's chats as files
  * (`importChat` and its v2 importer `importChatEnvelope`, `exportChat`, `exportAllChats`), its images
- * (`selectCharImg`, `changeCharImage`, `makeGroupImage`), and its emotion images (`addCharEmotion`, `rmCharEmotion`).
+ * (`selectCharImg`, `changeCharImage`), and its emotion images (`addCharEmotion`, `rmCharEmotion`).
  *
  * An importer or a creator adds a character only through `addCharacter` of `src/ts/storage/characterStore.svelte.ts`
  * (imported here as `addCharacterRecord`); this module's own `addCharacter` is the add dialog. An action that awaits a
@@ -840,96 +824,6 @@ export function createBlankChar(): character {
         ],
         additionalText: "",
     };
-}
-
-/**
- * Draws the selected group's icon as a grid of its members' portraits and sets it on the group. A member image that
- * fails to load is skipped: the grid holds the images that loaded, in the order they loaded. The loading status is
- * cleared after the save; a dialog that opened meanwhile stays.
- */
-export async function makeGroupImage() {
-    try {
-        const group = selectedCharacter();
-        if (group?.type !== "group") {
-            return;
-        }
-        alertStore.set({
-            type: "wait",
-            msg: `Loading..`,
-        });
-        const chaId = group.chaId;
-
-        const imageUrls = await Promise.all(
-            group.characters.map((v) => {
-                return getCharImage(findCharacterbyId(v).image, "plain");
-            }),
-        );
-
-        const canvas = document.createElement("canvas");
-        canvas.width = 256;
-        canvas.height = 256;
-        const ctx = canvas.getContext("2d");
-
-        // Load the images
-        const images = [];
-        let loadedImages = 0;
-
-        await Promise.all(
-            imageUrls.map(
-                (url) =>
-                    new Promise<void>((resolve) => {
-                        const img = new Image();
-                        img.crossOrigin = "anonymous";
-                        img.onload = () => {
-                            images.push(img);
-                            resolve();
-                        };
-                        img.onerror = async () => {
-                            if (!(await recoverDirectAssetElement(img))) resolve();
-                        };
-                        img.src = url;
-                    }),
-            ),
-        );
-
-        // Calculate dimensions and draw the grid
-        const numImages = images.length;
-        const numCols = Math.ceil(Math.sqrt(images.length));
-        const numRows = Math.ceil(images.length / numCols);
-        const cellWidth = canvas.width / numCols;
-        const cellHeight = canvas.height / numRows;
-
-        for (let row = 0; row < numRows; row++) {
-            for (let col = 0; col < numCols; col++) {
-                const index = row * numCols + col;
-                if (index >= numImages) break;
-                ctx.drawImage(images[index], col * cellWidth, row * cellHeight, cellWidth, cellHeight);
-            }
-        }
-
-        // Return the image URI
-
-        const uri = canvas.toDataURL();
-        canvas.remove();
-        const image = await saveImage(dataURLtoBuffer(uri));
-        const target = characterRecord(chaId);
-        if (target) {
-            target.image = image;
-        }
-        // The loading status only: a dialog that opened meanwhile stays.
-        alertClear();
-    } catch (error) {
-        alertError(error);
-    }
-}
-
-function dataURLtoBuffer(string: string) {
-    const regex = /^data:.+\/(.+);base64,(.*)$/;
-
-    const matches = string.match(regex);
-    const ext = matches[1];
-    const data = matches[2];
-    return Buffer.from(data, "base64");
 }
 
 export async function restoreChar(chaId: string) {

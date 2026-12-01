@@ -97,5 +97,3 @@ export function createTransformCache(
         },
     };
 }
-
-export type TransformCache = ReturnType<typeof createTransformCache>;

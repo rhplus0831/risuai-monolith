@@ -58,14 +58,6 @@ export function editChatSync(ref: ChatRef, edit: (chat: Chat) => void) {
     applyChatResult(baseline, draft);
 }
 
-/** `editChatSync` on the selected character's selected chat (nothing when there is none). */
-export function editCurrentChat(edit: (chat: Chat) => void) {
-    const ref = currentChatRef();
-    if (ref) {
-        editChatSync(ref, edit);
-    }
-}
-
 /**
  * Sets fields of the selected chat (nothing when there is none). While it loads only its list fields
  * can be set (`setChatMeta`).

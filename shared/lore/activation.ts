@@ -360,7 +360,6 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
     const pendingFlags = new Map<string, string>();
     let activatedIndexes: number[] = [];
     let disabledUIPrompts: string[] = [];
-    let matchTimes = 0;
     while (matching) {
         matching = false;
         for (let i = 0; i < fullLore.length; i++) {

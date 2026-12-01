@@ -91,8 +91,6 @@ PDF conversion in MCP tools see [MCP](mcp.md).
 - `src/ts/process/files/multisend.ts`: attachment conversion (`postChatFile`) and PO translation (`sendPofile`). See
   [Attachment and autopilot sends](#attachment-and-autopilot-sends).
 - `src/ts/process/infunctions.ts` binds the shared CBS calculator (`calcString`) to tab variables.
-- `src/ts/process/group.ts`: member edits for [archived groups](characters-modules.md#archived-groups).
-
 - `shared/messageSearch.ts`: message-search wire contract (`MESSAGE_SEARCH_PATH`, `MessageSearchQuery`,
   `MessageSearchPage`). See [server search scope](server-resources.md#message-search-route).
 - `src/ts/messageSearch.svelte.ts`: search requests, panel state, and message jumps (`searchMessages`,
@@ -151,9 +149,9 @@ PDF conversion in MCP tools see [MCP](mcp.md).
    skips an input it already holds under that id. See [Create refusal](#create-refusal-and-request-identity) for the
    separate request id.
 4. When `wantsLoreBudgetStop` is true, Send, Continue and either reroll set `context.stopOverLoreBudget` on the first
-   assembly. Auto mode skips it. The caller handles its own `loreStop` after failed-send or reroll recovery.
-   `offerLoreStop` queues the dialog for the pinned chat. If recovery returned input to the composer or could not
-   restore the removed replies, the screen shows the job's error instead.
+   assembly. The caller handles its own `loreStop` after failed-send or reroll recovery. `offerLoreStop` queues the
+   dialog for the pinned chat. If recovery returned input to the composer or could not restore the removed replies, the
+   screen shows the job's error instead.
 5. Choosing to send again sets `loreBudgetWarnOff` and repeats the same operation with a fresh request id. An input
    repeat keeps its text, original translation and message id. The owner token and chat entry must still match. A later
    manual draft retry reads the main box and translation option again.
@@ -378,8 +376,8 @@ lore.
 - Browser checks: `util/playwright/checkServerSend.mjs`, `checkServerJobMatrix.mjs`, `checkSidebarChatStatus.mjs`, and
   `checkStreamingModes.mjs`. `checkJobProtocol.mjs` drives the job client with a real plugin provider
   ([test-harness](test-harness.md)).
-- Not tested: successful paste upload reaching the mounted attachment list, and auto mode ending when
-  `selection.chatOpen` becomes false. The paste test checks the chat passed to `postChatFile`.
+- The paste test checks the chat passed to `postChatFile`. A successful upload reaching the mounted attachment list
+  lacks coverage.
 - Not tested: IME behavior on real devices (Android Korean, desktop Japanese). `checkServerSend.mjs` checks Stop after a
   reload. Stop on a resumed job beside another chat's send lacks a combined check.
 - Not tested: the DevTool preview and autopilot beyond `src/lib/SideBars/DevTool.test.ts`; check by hand.
