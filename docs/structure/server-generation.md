@@ -34,7 +34,8 @@ script, translation and memory services.
   `server/src/prompt/outputMeter.ts` `createOutputMeter` (a streamed reply's token count);
   `server/src/prompt/assemble.ts` `assemblePrompt`, `AssemblyHost`;
   `server/src/prompt/{commands,scripts,triggers,postProcess,thoughts}.ts` (`createCommandExecutor`,
-  `createScriptProcessor`, `runLuaEdit`, `createTriggerRuntime`, `runEmotionMode`, `stripThoughtsBlock`).
+  `createScriptProcessor`, `createSharedScriptCache`, `runLuaEdit`, `createTriggerRuntime`, `runEmotionMode`,
+  `stripThoughtsBlock`).
 - `server/src/prompt/memory/structured/flushJob.ts` handles `runMemoryFlush` on `acquireJobWriter`. See
   [flushing without a window](structured-memory/page-updates.md#flushing-without-a-window).
 - `src/ts/process/serverCommands.ts` includes `memoryFlush` in `ServerJobLabel` for the panel's `runServerJob` call.
@@ -301,6 +302,10 @@ Rules: the comments of `participantJob`, `attach`, `switchOwner`, `takeover`, `a
   for memory retention and [receipts](#job-receipts) for restart recovery.
 - Epoch changes clear the kept outcomes, request index and cancellation tombstones. An old-epoch ended job stays through
   its grace. The feed's `generationSnapshot` lists only running jobs in the current epoch.
+- Generation jobs share a regex result LRU for `editprocess`. After the plugin hook, input CBS and the job cache lookup,
+  a SHA-256 key covers the parsed text, whether it has a message index, and the ordered scripts with CBS patterns
+  expanded. Only successful worker runs with no host callbacks enter the cache. It holds up to 16 MiB, with a 2 MiB
+  per-entry limit, and clears on restore, import and shutdown.
 - The transform service: its result LRU, pending two-call snapshots and pins, plus `createDisplayScopeLoader` (raw
   configuration and transcript caches, shared read-only, with a fresh projection per request). Maintenance aborts
   renders and empties these caches; shutdown aborts renders and clears the loader ([CBS rendering](cbs-rendering.md),
@@ -351,6 +356,8 @@ measurement and streaming timing checks see the [slow-test table](test-harness.m
   ([test-harness](test-harness.md)); `e2e`: `e2e/multiClientGeneration.spec.ts`, two-client lock.
 - Jobs:
   `pnpm --silent test:agent server/src/tests/{generationJobs*,generationReceipts,generationDeltaChunks,generations,generationBarrier,generationLock,jobChannel,promptRunner*,outputMeter,completionHolds}.test.ts`.
+  `promptRunner.scriptCache.test.ts` covers shared regex cache admission and eviction, and `promptRunner.stages.test.ts`
+  checks which history messages reach the worker across two sends.
 - Transform and translation: `pnpm --silent test:agent server/src/tests/{transform,transformService,translate}.test.ts`.
 - LLM and tokens: `pnpm --silent test:agent server/src/tests/{llmRoutes,llmRequests*,tokenRoutes,tokens}.test.ts`.
 - Job modules and CBS: `pnpm --silent test:agent server/src/tests/{jobModules,dynamicAssets,cbs}.test.ts`.
@@ -373,6 +380,8 @@ Other subsystems' runtime limits live with their owners: [chat-pipeline](chat-pi
 
 ### Limitations
 
+- `editprocess` scripts that call CBS, read a previous message with `@@repeat_back`, or emit an effect still run in the
+  worker on a new send. The regex engine calls CBS for every changed ordinary replacement, including plain text.
 - Direct API calls can name an archived group's chat for translation, display transforms, standalone LLM requests,
   Structured Memory edits, checkpoints, chat trash and resource writes. Decision: owner, 2026-11-23
   ([archive boundary](../../STRUCTURE.md#data-and-persistence)).

@@ -13,6 +13,7 @@ import { createCommandExecutor } from "../prompt/commands.ts";
 import type { EmbeddingsService } from "../prompt/embeddings.ts";
 import type { MemoryVectorWarmer } from "../prompt/memory/memoryTasks.ts";
 import type { HypaV3SeparatorLimits } from "../prompt/memory/host.ts";
+import type { SharedScriptCache } from "../prompt/scripts.ts";
 import type { TokenCounter } from "../prompt/tokens.ts";
 import type { TransformersService } from "../prompt/transformers.ts";
 import {
@@ -56,6 +57,7 @@ export type GenerationRunnerDeps = {
     rootDir: string;
     savePath: string;
     scriptWorkers: ScriptWorkerPool;
+    sharedScriptCache?: SharedScriptCache;
     llm: LlmRequests;
     tokens: TokenCounter;
     /** The embeddings of the memory algorithms and the similarity searches. */

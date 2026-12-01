@@ -219,7 +219,7 @@ const editinputScript = (comment: string) => ({
     flag: "g",
     ableFlag: true,
 });
-/** An `editprocess` script that never matches, so previews reach the script worker. */
+/** A callback-free `editprocess` script for prompt assembly. */
 const editprocessScript = {
     comment: "preset-process",
     in: "never-matches-a-message",
@@ -368,7 +368,7 @@ export async function clientSetText(chaId: string, messageId: string, text: stri
 let attach = 0;
 export type JobOptions = {
     command?: import("../../../shared/jobs.ts").GenerationCommand;
-    /** Hold the first script worker call until attach can replay preparing. */
+    /** Hold the first prompt token count until attach can replay preparing. */
     observeStages?: boolean;
     streamedRows?: boolean;
     onEvent?: (event: GenerationEvent) => void;
@@ -395,20 +395,17 @@ export async function job(
         opened = resolve;
     });
     const ownerAttached = socketOpen;
-    const workers = server.context.scriptWorkers;
-    const runScripts = workers.runScripts.bind(workers);
-    // This preset's regex scripts reach the worker before memory or the request: editinput (sends
-    // with input), or editprocess on the greeting/history (previews).
-    const workerHold = options.observeStages
-        ? vi.spyOn(workers, "runScripts").mockImplementationOnce(async (...args) => {
+    const count = runnerTokens.count.bind(runnerTokens);
+    const countHold = options.observeStages
+        ? vi.spyOn(runnerTokens, "count").mockImplementationOnce(async (...args) => {
               await ownerAttached;
-              return runScripts(...args);
+              return count(...args);
           })
         : undefined;
-    if (workerHold) {
+    if (countHold) {
         onTestFinished(() => {
             opened();
-            workerHold.mockRestore();
+            countHold.mockRestore();
         });
     }
     let socket: WebSocket | undefined;
@@ -498,7 +495,7 @@ export async function job(
         opened();
         clearTimeout(fallback);
         socket?.close();
-        workerHold?.mockRestore();
+        countHold?.mockRestore();
     }
 }
 /**

@@ -53,6 +53,48 @@ import {
 // stored trigger command jobs, input trigger grants, automatic translation of a send's messages,
 // chat activity without character writes, buffered output hooks, and OOC previews.
 
+describe("editprocess reuse across sends", () => {
+    it("sends only new history text to the regex worker on the second send", async () => {
+        const previousMode = providerState.mode;
+        providerState.mode = { chunks: ["First reply."], delayMs: 0 };
+        const runScripts = vi.spyOn(server.context.scriptWorkers, "runScripts");
+        cleanupOnce(() => {
+            runScripts.mockRestore();
+            providerState.mode = previousMode;
+        });
+        const processed = () =>
+            runScripts.mock.calls.flatMap(([input]) => (input.mode === "editprocess" ? [input.data] : []));
+        const chaId = await seedCharacter({
+            name: "Ann",
+            extra: { firstMessage: "Greeting." },
+            messages: [
+                { role: "user", data: "Earlier question.", chatId: "old-user" },
+                { role: "char", data: "Earlier answer.", chatId: "old-reply" },
+            ],
+            customscript: [{ comment: "Keep prose", in: ".+", out: "$&", type: "editprocess" }],
+        });
+
+        const first = await job("send", chaId, { input: "First question.", userMessageId: "first-user" });
+        expect(first.terminal?.type, JSON.stringify(first.terminal)).toBe("done");
+        expect(processed()).toEqual(["Greeting.", "Earlier question.", "Earlier answer.", "First question."]);
+        runScripts.mockClear();
+
+        const second = await job("send", chaId, { input: "Second question.", userMessageId: "second-user" });
+        expect(second.terminal?.type, JSON.stringify(second.terminal)).toBe("done");
+        expect(processed()).toEqual(["First reply.", "Second question."]);
+        expect(bodies.at(-1).messages).toEqual(
+            expect.arrayContaining([
+                { role: "assistant", content: "Greeting." },
+                { role: "user", content: "Earlier question." },
+                { role: "assistant", content: "Earlier answer." },
+                { role: "user", content: "First question." },
+                { role: "assistant", content: "First reply." },
+                { role: "user", content: "Second question." },
+            ]),
+        );
+    });
+});
+
 describe("trigger stage chat copies", () => {
     it("runOnCopy returns null without chat copies only when neither the character nor its modules have triggers", async () => {
         const unusedModelService = () => {

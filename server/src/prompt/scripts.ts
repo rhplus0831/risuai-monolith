@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { CbsConditions } from "../../../shared/cbs/types.ts";
 import type { character, customscript, groupChat } from "../../../shared/database.ts";
 import { greetingText } from "../../../shared/greetings.ts";
@@ -59,6 +60,68 @@ export type ScriptProcessor = {
 
 /** The regex scripts' result cache of a run (`JobRunState.scriptCache`). */
 export type ScriptCache = ReturnType<typeof createScriptCache>;
+
+export type SharedScriptCache = ReturnType<typeof createSharedScriptCache>;
+
+/** Server-wide LRU of callback-free editprocess results, keyed by SHA-256 hex digests. */
+export function createSharedScriptCache({
+    maxBytes = 16 * 1024 * 1024,
+    maxEntryBytes = 2 * 1024 * 1024,
+}: { maxBytes?: number; maxEntryBytes?: number } = {}) {
+    const entries = new Map<string, { value: string; bytes: number }>();
+    let bytes = 0;
+    let hits = 0;
+    let misses = 0;
+    return {
+        get(key: string): string | undefined {
+            const entry = entries.get(key);
+            if (entry === undefined) {
+                misses++;
+                return undefined;
+            }
+            hits++;
+            entries.delete(key);
+            entries.set(key, entry);
+            return entry.value;
+        },
+        set(key: string, value: string): void {
+            const size = Buffer.byteLength(value, "utf8") + 128;
+            if (size > maxEntryBytes || size > maxBytes) {
+                return;
+            }
+            const previous = entries.get(key);
+            if (previous !== undefined) {
+                bytes -= previous.bytes;
+                entries.delete(key);
+            }
+            entries.set(key, { value, bytes: size });
+            bytes += size;
+            for (const [oldest, entry] of entries) {
+                if (bytes <= maxBytes) {
+                    break;
+                }
+                entries.delete(oldest);
+                bytes -= entry.bytes;
+            }
+        },
+        clear(): void {
+            entries.clear();
+            bytes = hits = misses = 0;
+        },
+        stats: () => ({ entries: entries.size, bytes, hits, misses }),
+    };
+}
+
+function sharedScriptKey(data: string, chatID: number, scripts: customscript[], patterns: string[]): string {
+    const hash = createHash("sha256").update(JSON.stringify(["editprocess", chatID !== -1, data]));
+    for (const [index, script] of scripts.entries()) {
+        // The engine skips an empty source pattern before CBS, even if another source expands to the same text.
+        hash.update(
+            JSON.stringify([patterns[index], script.out, script.flag ?? "", script.ableFlag ? 1 : 0, script.in === ""]),
+        );
+    }
+    return hash.digest("hex");
+}
 
 /**
  * `runLuaEditTrigger(char, mode, content, meta)` on a run's setup: the Lua edit hook `mode`
@@ -171,12 +234,18 @@ async function applyDynamicAssets(
  * The part of `processScriptFull` after the plugin hook, on the run's chat: CBS, the regex scripts
  * (`presetRegex`, the character's, the modules') in a script worker with CBS, `@@repeat_back`, and
  * the effects (`applyEffect`) answered here while the worker waits, then the dynamic-asset step;
- * the result cached in `cache` by the client's key (a hit returns at once, applying no effect; an
- * empty result is computed again). A regex worker failure is the run's; a fatal host failure inside
- * the worker's run is latched and raised after it.
+ * the result cached in `cache` by the client's key (a non-empty hit returns at once, applying no
+ * effect). Callback-free `editprocess` results can also be reused across jobs. A regex worker
+ * failure is the run's; a fatal host failure inside the worker's run is latched and raised after it.
  */
 export async function runScriptTail(
-    deps: { setup: RunSetup; scriptWorkers: ScriptWorkerPool; cache: ScriptCache; assetMatches: Map<string, string> },
+    deps: {
+        setup: RunSetup;
+        scriptWorkers: ScriptWorkerPool;
+        cache: ScriptCache;
+        sharedCache?: SharedScriptCache;
+        assetMatches: Map<string, string>;
+    },
     char: character | groupChat,
     input: string,
     mode: RegexScriptMode,
@@ -194,17 +263,42 @@ export async function runScriptTail(
         .concat(char.customscript ?? [])
         .concat(moduleRegexScripts(setup))
         .filter((script) => script.type === mode);
-    const hash = regexScriptCacheKey(scripts, data, mode, chatID, `${chatRef.chaId}/${chatRef.chatId}`, parse);
+    // editprocess has no Lua hook or dynamic asset step, and the plugin and input CBS already ran.
+    const sharedCache = mode === "editprocess" && scripts.length > 0 ? deps.sharedCache : undefined;
+    const patterns: string[] = [];
+    const hash = regexScriptCacheKey(
+        scripts,
+        data,
+        mode,
+        chatID,
+        `${chatRef.chaId}/${chatRef.chatId}`,
+        parse,
+        sharedCache ? (pattern) => patterns.push(pattern) : undefined,
+    );
     const cached = cache.get(hash);
     // The client's `if (cached)`: an empty result is computed again (its effects run again).
     if (cached) {
         return cached;
     }
     if (scripts.length > 0) {
+        const sharedKey = sharedCache && sharedScriptKey(data, chatID, scripts, patterns);
+        if (sharedCache && sharedKey !== undefined) {
+            const hit = sharedCache.get(sharedKey);
+            if (hit !== undefined) {
+                setup.check();
+                if (hit !== "") {
+                    cache.set(hash, hit);
+                }
+                return hit;
+            }
+        }
+
+        let pure = true;
         /** A host answer the engine would swallow: a fatal failure is latched (aborting the run) first. */
         const guarded =
             <A extends unknown[], R>(fn: (...args: A) => R) =>
             (...args: A): R => {
+                pure = false;
                 try {
                     services.fence(nativeCtx);
                     return fn(...args);
@@ -244,6 +338,9 @@ export async function runScriptTail(
         if ("error" in result) {
             throw new GenerationRunnerError(500, `Regex scripts: ${result.error}`, { stage: "script" });
         }
+        if (pure && sharedCache && sharedKey !== undefined) {
+            sharedCache.set(sharedKey, result.data);
+        }
         data = result.data;
     }
     data = await applyDynamicAssets(setup, deps.assetMatches, char, data, mode);
@@ -257,9 +354,8 @@ export async function runScriptTail(
  * hook as a channel callback named the mode when the owner registered one, then `runScriptTail`.
  * `@@emo` becomes an `emotion` notice; `@@inject` writes the message at `chatID` (resolved to its id
  * first), and is skipped while any generation owns that message, this job's included (the client's
- * `setMessageText` without a capability is refused there). The result cache is the job's own, shared
- * by its processors (the client keeps one per tab; a server-wide one would share context-dependent
- * results between tabs), as is the dynamic-asset best-match cache.
+ * `setMessageText` without a capability is refused there). The job's processors share its regex
+ * results and dynamic-asset matches. Callback-free `editprocess` runs also populate the server cache.
  *
  * Failures: as `runLuaEdit` and `runScriptTail`. A plugin hook that failed ends the send, as the
  * client's unguarded `invokeHook` does; a hook no longer registered keeps the text, any other refusal
@@ -275,6 +371,7 @@ export function createScriptProcessor(deps: {
     lock: MessageGuard;
     /** The job's cache (`JobRunState.scriptCache`), shared by every processor of the job. */
     cache: ScriptCache;
+    sharedCache?: SharedScriptCache;
     /** The job's dynamic-asset matches (`JobRunState.assetMatches`): `<chaId>::<name>` to the asset chosen. */
     assetMatches: Map<string, string>;
     /** `@@emo`: the emotion shown (`showEmotion` of the job: its history and the notice). */

@@ -273,6 +273,7 @@ export function runRegexScripts(
 /**
  * The cache key of a run: the text, the mode, the chat (`chatKey`), and every script of the mode
  * (an enabled `cbs` action expands the input through `parse` for the same chat the scripts run for).
+ * `onPattern` shares each effective pattern in declaration order with callers building another key.
  */
 export function regexScriptCacheKey(
     scripts: customscript[],
@@ -281,6 +282,7 @@ export function regexScriptCacheKey(
     chatID: number,
     chatKey: string,
     parse: (text: string) => string,
+    onPattern?: (pattern: string) => void,
 ): string {
     let hash = data + "|||" + mode + "|||" + chatKey + "|||";
     for (const script of scripts) {
@@ -289,7 +291,9 @@ export function regexScriptCacheKey(
         }
         const expandPattern =
             script.ableFlag && script.flag?.includes("<") && parseFlagActions(script.flag).actions.includes("cbs");
-        hash += `${expandPattern ? parse(script.in) : script.in}|||${script.out}${chatID}|||${script.flag ?? ""}|||${script.ableFlag ? 1 : 0}`;
+        const pattern = expandPattern ? parse(script.in) : script.in;
+        onPattern?.(pattern);
+        hash += `${pattern}|||${script.out}${chatID}|||${script.flag ?? ""}|||${script.ableFlag ? 1 : 0}`;
     }
     return hash;
 }

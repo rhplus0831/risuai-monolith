@@ -65,6 +65,7 @@ import { createEmbeddings } from "./prompt/embeddings.ts";
 import type { HypaV3SeparatorLimits } from "./prompt/memory/host.ts";
 import { createMemoryTasks, type MemoryTaskLimits, type MemoryTasks } from "./prompt/memory/memoryTasks.ts";
 import { reconcileMessageChanges } from "./prompt/memory/structured/reconcile.ts";
+import { createSharedScriptCache } from "./prompt/scripts.ts";
 import { createMcpRegistry } from "./mcp/registry.ts";
 import { createWorkerTokenizers } from "./prompt/tokenizers/workerHost.ts";
 import { createTokenCounter } from "./prompt/tokens.ts";
@@ -611,6 +612,9 @@ export function createServerContext(options: {
     const upgradeListeners = new Map<http.Server, (req: http.IncomingMessage, socket: Duplex, head: Buffer) => void>();
     // Workers start on the first task: Lua buttons and manual triggers (`command` jobs) run there.
     const scriptWorkers = createScriptWorkerPool({ rootDir: options.rootDir, ...options.scriptWorkerOptions });
+    const sharedScriptCache = createSharedScriptCache();
+    // The generation registry closes admission and drains jobs in its earlier maintenance listener.
+    snapshots.onMaintenance(async () => sharedScriptCache.clear());
     // Web Push for chat completions: its keys and subscriptions live in `save/server/`, beside the
     // password.
     const push = createPushService({
@@ -653,6 +657,7 @@ export function createServerContext(options: {
         rootDir: options.rootDir,
         savePath,
         scriptWorkers,
+        sharedScriptCache,
         llm: llmRequests,
         tokens: tokenCounter,
         embeddings,
@@ -748,6 +753,7 @@ export function createServerContext(options: {
         memoryTasks?.beginShutdown();
         // Time zero of every job's abort deadline; `dispose` waits for them to end.
         generationJobs.beginShutdown();
+        sharedScriptCache.clear();
         translationRunner.beginShutdown();
         llmRequests.beginShutdown();
         completionHolds.close();
