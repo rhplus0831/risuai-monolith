@@ -2356,6 +2356,7 @@ export const languageKorean = {
             "metatron-settings": "이 앱 전용 설정",
             "character-fields": "이 앱 전용 캐릭터 필드",
             "chat-fields": "이 앱 전용 채팅 필드",
+            "trashed-chats": "휴지통에 있는 채팅 (일반 로컬 백업에는 포함됨)",
             "message-translations": "메시지에 저장된 번역문",
             "message-candidates": "메시지의 다른 응답 후보 (리롤 후보 제외, 현재 선택된 응답만 유지)",
             "persona-modules": "페르소나별 모듈 연결 설정",
@@ -2365,6 +2366,7 @@ export const languageKorean = {
             "memory-unreadable": "구조화 메모리 데이터를 읽을 수 없었던 채팅",
             "memory-pages": "구조화 메모리 문서",
             "memory-threads": "구조화 메모리 스레드",
+            "structured-memory-presets": "프리셋의 사용자 지정 구조화 메모리 설정",
             "asset-names": "원본 RisuAI 백업 규격에 담을 수 없는 이름의 이미지 및 파일",
         },
         memoryOmitted: (pages: number, threads: number) =>

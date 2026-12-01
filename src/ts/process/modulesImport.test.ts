@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { language } from "src/lang";
@@ -284,6 +285,24 @@ describe("importModule adds the module through addModule", () => {
         expect(order()).toEqual(orderBefore);
         expect(alerts.normal).toHaveBeenCalledWith(language.successImport);
         expect(alerts.error).not.toHaveBeenCalled();
+    });
+
+    it("drops a CharX placeholder icon for legacy export and keeps an uploaded icon", async () => {
+        const { imported, modules } = await boot();
+        const card = (moduleNoneImage: boolean) =>
+            cardV3("Module", {
+                assets: [{ type: "icon", name: "main", uri: "embeded://icon.gif", ext: "gif" }],
+                extensions: { risuai: {}, moduleNoneImage },
+            });
+        const files = { "icon.gif": new Uint8Array([71, 73, 70, 56, 57, 97]) };
+        const placeholder = await imported({ name: "placeholder.charx", data: charx(card(true), files) });
+        const uploaded = await imported({ name: "uploaded.charx", data: charx(card(false), files) });
+
+        const iconHash = createHash("sha256").update(files["icon.gif"]).digest("hex");
+        expect(uploaded.module.icon).toBe(`assets/${iconHash}.png`);
+        expect(placeholder.module.icon).toBe("");
+        const bytes = await modules.exportModuleLegacy(placeholder.module, { saveData: false, alertEnd: false });
+        expect(bytes?.[0]).toBe(111);
     });
 
     it("native module JSON: a fresh id, the lowLevelAccess question kept", async () => {

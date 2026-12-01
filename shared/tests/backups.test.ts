@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { selectPartialBackupAssets } from "../backups.ts";
+import { UPSTREAM_EXPORT_EXCLUDED_CODES } from "../upstreamExportReport.ts";
 
 // The partial-backup asset selector (`shared/backups.ts`): the categories the server selects from its
 // archived snapshot and the client labels in its report, over plain resource records.
@@ -53,4 +54,10 @@ describe("selectPartialBackupAssets", () => {
             ]),
         ).toEqual([]);
     });
+});
+
+it("defines report codes for chats in Trash and customized Structured Memory presets left out of an export", () => {
+    expect(UPSTREAM_EXPORT_EXCLUDED_CODES).toEqual(
+        expect.arrayContaining(["trashed-chats", "structured-memory-presets"]),
+    );
 });

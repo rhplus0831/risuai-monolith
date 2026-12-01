@@ -489,6 +489,32 @@ it("preserves current lore text through V3 PNG/JSON and V2 PNG, while unversione
     expect(alerts.error).not.toHaveBeenCalled();
 });
 
+it.each(["png", "json"] as const)("preserves regex lore through V2 %s export and import", async (type) => {
+    const app = await boot();
+    const { PngChunk } = await import("./pngChunk");
+    vi.spyOn(app.globalApi, "readImage").mockResolvedValue(portrait([]));
+    const download = vi.spyOn(app.globalApi, "downloadFile").mockResolvedValue(undefined);
+    const writer = new app.globalApi.VirtualWriter();
+    const lore = {
+        key: "/harbou?r/i",
+        comment: "Harbor",
+        content: "The fog rolls in.",
+        useRegex: true,
+        bookVersion: 2,
+    };
+    await app.cards.exportCharacterCard(fixtureCharacter({ globalLore: [lore] }), type, { spec: "v2", writer });
+
+    const bytes = type === "json" ? (download.mock.calls[0][1] as Uint8Array) : writer.buf.buffer;
+    const json =
+        type === "json"
+            ? new TextDecoder().decode(bytes)
+            : Buffer.from(PngChunk.read(writer.buf.buffer, ["chara"]).chara, "base64").toString("utf-8");
+    expect.soft(JSON.parse(json).data.character_book.entries).toMatchObject([{ use_regex: true, keys: [lore.key] }]);
+    const before = app.ids();
+    await app.cards.importCharacterProcess({ name: `regex.${type}`, data: bytes });
+    expect((await app.saved(before)).globalLore).toMatchObject([lore]);
+});
+
 describe("PNG export from a portrait with other text chunks", () => {
     const text: [string, string][] = [
         ["Comment", "Synthetic portrait"],

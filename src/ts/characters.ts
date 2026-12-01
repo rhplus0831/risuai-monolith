@@ -446,7 +446,7 @@ export async function exportChat(target: string | ChatRef) {
                     </tr>
                     <tr>
                         <td>${escapeHtml(char.name)}</td>
-                        <td>${await htmlChatParse(char.firstMessage)}</td>
+                        <td>${await htmlChatParse(greetingText(char, chat.fmIndex))}</td>
                     </tr>
                     ${chatContentHTML}
                 </table>
@@ -475,7 +475,7 @@ export async function exportChat(target: string | ChatRef) {
                 .join("\n\n");
 
             if (char.type !== "group") {
-                stringl = `--${char.name}\n${char.firstMessage}\n\n` + stringl;
+                stringl = `--${char.name}\n${greetingText(char, chat.fmIndex)}\n\n` + stringl;
             }
 
             await downloadFile(

@@ -625,6 +625,7 @@ describe("buildUpstreamDatabase: settings", () => {
         ["chatHistoryMinutes", 15],
         ["chatHistoryDays", 7],
         ["chatHistoryMaxMb", 0],
+        ["memoMarkdown", true],
         ["realmTermsAccepted", "accepted"],
         ["scrollToReplyStartAfterStreaming", false],
         ["disableAutoPopupMessageEditor", true],
@@ -1074,7 +1075,7 @@ describe("buildUpstreamDatabase: characters and chats", () => {
         }
     });
 
-    it("omits trashed chats before locating the selected chat in the upstream chat order", async () => {
+    it("omits and reports trashed chats before locating the selected chat in upstream order", async () => {
         const snapshot = await snapshotOf(
             (w) => {
                 w.put("characters", "c", { chaId: "c", type: "character", name: "Story" });
@@ -1088,10 +1089,11 @@ describe("buildUpstreamDatabase: characters and chats", () => {
                 },
             },
         );
-        const { db } = exportOf(snapshot, { selectedChat: { characterId: "c", chatId: "selected" } });
+        const { db, report } = exportOf(snapshot, { selectedChat: { characterId: "c", chatId: "selected" } });
         const character = characterNamed(db, "Story");
         expect((character.chats as Root[]).map((chat) => chat.id)).toEqual(["first", "selected"]);
         expect(character.chatPage).toBe(1);
+        expect(excluded(report, "trashed-chats")).toEqual({ code: "trashed-chats", count: 1, examples: [] });
     });
 
     it("rebuilds chats in chatOrders order, strips metatron chat fields and translations, and sets lastDate", async () => {
@@ -1254,6 +1256,33 @@ describe("buildUpstreamDatabase: assets", () => {
 });
 
 describe("buildUpstreamDatabase: credentials", () => {
+    it("omits header overrides and masks endpoint credentials in a keys-off export", async () => {
+        const url = "https://alice:password@proxy.example/v1?session_id=private&mode=chat";
+        const additionalParams = [
+            ["Header::X-Private", "private"],
+            ["temperature", "0.5"],
+        ];
+        const snapshot = await snapshotOf((w) => {
+            w.put(SECTION_KIND.providers, "main", { additionalParams });
+            w.put(COLLECTION_KIND.modelProfiles, "main", [
+                { id: "proxy", name: "Proxy", modelId: "reverse_proxy", forceReplaceUrl: url },
+            ]);
+            w.put(COLLECTION_KIND.modelPresets, "main", [
+                { id: "mpA", name: "Proxy", mainSlot: { profileId: "proxy" }, subSlot: { profileId: "proxy" } },
+            ]);
+        });
+        const masked = "https://proxy.example/v1?session_id=[redacted]&mode=chat";
+        const { db } = exportOf(snapshot);
+        expect.soft(db.additionalParams).toEqual([["temperature", "0.5"]]);
+        expect.soft(db.forceReplaceUrl).toBe(masked);
+        expect.soft(db.botPresets).toMatchObject([{ forceReplaceUrl: masked }]);
+
+        const withKeys = exportOf(snapshot, { includeSecrets: true }).db;
+        expect(withKeys.additionalParams).toEqual(additionalParams);
+        expect(withKeys.forceReplaceUrl).toBe(url);
+        expect(withKeys.botPresets).toMatchObject([{ forceReplaceUrl: url }]);
+    });
+
     it("without includeSecrets leaves no key in the decoded object or the archive payload and reports them", async () => {
         const snapshot = await snapshotOf();
         const { db, report } = exportOf(snapshot);
@@ -1770,6 +1799,28 @@ describe("buildUpstreamDatabase: round trip through the import converter", () =>
 
 describe("Structured Memory export", () => {
     const real = { summaries: [{ text: "Real HypaV3", chatMemos: [], isImportant: false }] };
+    it("reports only customized Structured Memory presets by name as left out", async () => {
+        const snapshot = await snapshotOf((w) => {
+            w.put(COLLECTION_KIND.hypaV3Presets, "main", {
+                items: [
+                    createHypaV3Preset("Default", {}, "default"),
+                    createHypaV3Preset("Korean", { structured: { language: "ko" } }, "korean"),
+                    createHypaV3Preset("Batch pages", { structured: { patchBatchEvents: 3 } }, "batch"),
+                ],
+                selectedId: "default",
+            });
+        });
+        const { db, report } = exportOf(snapshot);
+        for (const { settings } of db.hypaV3Presets as { settings: Root }[]) {
+            expect(settings).not.toHaveProperty("structured");
+        }
+        expect(excluded(report, "structured-memory-presets")).toEqual({
+            code: "structured-memory-presets",
+            count: 2,
+            examples: ["Korean", "Batch pages"],
+        });
+    });
+
     it("counts omitted pages and threads even without events or after a chat changes memory mode", async () => {
         const history = projectionHistory();
         const pages = memoryRecords(["manual", "notes"], "Manual gate notes").pages;

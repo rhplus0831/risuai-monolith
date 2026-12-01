@@ -1883,6 +1883,7 @@ export const languageEnglish = {
             "metatron-settings": "Settings only this app has",
             "character-fields": "Character fields only this app has",
             "chat-fields": "Chat fields only this app has",
+            "trashed-chats": "Chats in Trash (included in native backups)",
             "message-translations": "Stored message translations",
             "message-candidates": "Alternative message replies (reroll candidates; selected reply kept)",
             "persona-modules": "Persona module links",
@@ -1892,6 +1893,7 @@ export const languageEnglish = {
             "memory-unreadable": "Chats whose structured memory could not be read",
             "memory-pages": "Structured Memory pages",
             "memory-threads": "Structured Memory threads",
+            "structured-memory-presets": "Customized Structured Memory settings in presets",
             "asset-names": "Images and files whose name a RisuAI backup cannot hold",
         },
         memoryOmitted: (pages: number, threads: number) =>

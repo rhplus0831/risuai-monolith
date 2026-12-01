@@ -1677,6 +1677,7 @@ function createBaseV2(char: ClientCharacter) {
             name: lore.comment,
             comment: lore.comment,
             case_sensitive: caseSensitive,
+            use_regex: lore.useRegex,
             mode: lore.mode ?? "normal",
             folder: lore.folder,
         });

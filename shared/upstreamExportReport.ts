@@ -41,6 +41,8 @@ export const UPSTREAM_EXPORT_EXCLUDED_CODES = [
     "character-fields",
     /** metatron-only chat fields; counted per chat, the examples are field names. */
     "chat-fields",
+    /** Chats in Trash are included only in native backups. */
+    "trashed-chats",
     /** Stored message translations; counted per message. */
     "message-translations",
     /** Reroll candidates of a reply and its variable checkpoint; counted per message with candidates. */
@@ -62,6 +64,8 @@ export const UPSTREAM_EXPORT_EXCLUDED_CODES = [
     /** Structured Memory pages and threads have no upstream representation; counted per record. */
     "memory-pages",
     "memory-threads",
+    /** Customized Structured Memory settings omitted from HypaV3 presets; examples are preset names. */
+    "structured-memory-presets",
     /**
      * Referenced assets whose file name a RisuAI backup record cannot hold (a `/`, or a name upstream's
      * restore reads as its database or as cold storage); added by the export route, the examples are keys.

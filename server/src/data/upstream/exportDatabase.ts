@@ -13,6 +13,7 @@ import type {
 import { credentialSlotOf, type CredentialSlotName } from "../../../../shared/llm/credentialSlots.ts";
 import { resolveModelInfo } from "../../../../shared/llm/models.ts";
 import { FLAT_SECRET_FIELDS, NESTED_SECRET_FIELDS } from "../../../../shared/llmSecrets.ts";
+import { isAdditionalHeaderParam, redactUrlCredentials } from "../../../../shared/logRedaction.ts";
 import { normalizePersonas } from "../../../../shared/personas.ts";
 import {
     normalizeModelPresets,
@@ -27,6 +28,7 @@ import { RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../../shared/resourc
 import {
     hypaV3DataHoldsSummaries,
     type MemoryEvent,
+    normalizeStructuredMemorySettings,
     STRUCTURED_MEMORY_ALGORITHM,
 } from "../../../../shared/structuredMemory.ts";
 import {
@@ -158,6 +160,7 @@ const METATRON_ONLY_SETTINGS = [
     "chatHistoryMinutes",
     "chatHistoryDays",
     "chatHistoryMaxMb",
+    "memoMarkdown",
     "realmTermsAccepted",
     "scrollToReplyStartAfterStreaming",
     "disableAutoPopupMessageEditor",
@@ -418,7 +421,7 @@ export function buildUpstreamDatabase(
     } as ChatMemorySettings;
     db.hypaV3PresetId = positionOf(db.hypaV3Presets, db.hypaV3PresetId);
     // After `forwardSelectedPreset`: the root `maxContext` is the exported one.
-    db.hypaV3Presets = upstreamHypaV3Presets(db.hypaV3Presets, db.maxContext);
+    db.hypaV3Presets = upstreamHypaV3Presets(db.hypaV3Presets, db.maxContext, report);
     db.characterOrder = repairCharacterOrder(db.characterOrder, report);
     db.loreBook = asList<Root>(db.loreBook).map((page, index) => ({
         ...page,
@@ -443,6 +446,7 @@ export function buildUpstreamDatabase(
 
     if (!options.includeSecrets) {
         clearAuxiliaryKeys(db, report);
+        clearRequestCredentials(db);
     }
 
     // Settings cleanup, after every step that forwards roots.
@@ -805,6 +809,39 @@ function clearAuxiliaryKeys(db: Root, report: UpstreamExportReport): void {
     }
 }
 
+/** Removes header overrides and URL credentials from the request settings carried by the backup. */
+function clearRequestCredentials(db: Root): void {
+    const presets = asList<Root>(db.botPresets);
+    for (const record of [db, ...presets]) {
+        if (Array.isArray(record.additionalParams)) {
+            record.additionalParams = record.additionalParams.filter((entry) => !isAdditionalHeaderParam(entry));
+        }
+    }
+
+    const endpointSettings = [
+        db,
+        ...presets,
+        ...asList<Root>(db.customModels),
+        ...asList<Root>(db.authRefreshes),
+        ...asList<Root>(db.modules).map((module) => module.mcp),
+        ...asList<RisuPersona>(db.personas).map((persona) => persona.embeddedModule?.mcp),
+        ...asList<Root>(db.characters).flatMap((character) => [character.oaiTTSConfig, character.gptSoVitsConfig]),
+        db.deeplXOptions,
+        db.hypaCustomSettings,
+        db.openaiCompatImage,
+    ];
+    for (const record of endpointSettings) {
+        if (!isPlainObject(record)) {
+            continue;
+        }
+        for (const [field, value] of Object.entries(record)) {
+            if (field.toLowerCase().endsWith("url") && typeof value === "string") {
+                record[field] = redactUrlCredentials(value);
+            }
+        }
+    }
+}
+
 /**
  * Upstream translator presets (`{ name, prompt, maxResponse }`, U `translator/presets.ts`): the
  * first enabled step's prompt and response size (the first step when none is enabled). A preset
@@ -850,11 +887,12 @@ function upstreamTranslatorPresets(db: Root, report: UpstreamExportReport): Root
  * `budgetMode`, the token amounts, and `structured` (upstream has no Structured Memory); the result
  * shares no settings object with `value`.
  */
-function upstreamHypaV3Presets(value: unknown, maxContext: unknown): unknown {
+function upstreamHypaV3Presets(value: unknown, maxContext: unknown, report: UpstreamExportReport): unknown {
     if (!Array.isArray(value)) {
         return value;
     }
     const context = typeof maxContext === "number" && Number.isFinite(maxContext) && maxContext > 0 ? maxContext : null;
+    const defaultStructured = JSON.stringify(normalizeStructuredMemorySettings(undefined));
     return value.map((preset: unknown) => {
         if (!isPlainObject(preset) || !isPlainObject(preset.settings)) {
             return preset;
@@ -864,9 +902,16 @@ function upstreamHypaV3Presets(value: unknown, maxContext: unknown): unknown {
             memoryBudgetTokens,
             lookaheadHeadroomTokens,
             extraSummarizationTokens,
-            structured: _structured,
+            structured,
             ...settings
         } = preset.settings;
+        if (JSON.stringify(normalizeStructuredMemorySettings(structured)) !== defaultStructured) {
+            addEntry(
+                report.excluded,
+                "structured-memory-presets",
+                typeof preset.name === "string" ? [preset.name] : [],
+            );
+        }
         if (budgetMode === "tokens" && context !== null) {
             const ratioOf = (tokens: unknown) =>
                 Math.round(((typeof tokens === "number" && tokens > 0 ? tokens : 0) / context) * 100) / 100;
@@ -1018,13 +1063,21 @@ function upstreamCharacters(
         list.push(message);
     }
     const chatsByCharacter = new Map<string, Map<string, (typeof snapshot.chats)[number]>>();
+    let trashedChats = 0;
     for (const chat of snapshot.chats) {
+        if (chat.trashedAt !== null) {
+            trashedChats++;
+            continue;
+        }
         let map = chatsByCharacter.get(chat.characterId);
         if (!map) {
             map = new Map();
             chatsByCharacter.set(chat.characterId, map);
         }
         map.set(chat.id, chat);
+    }
+    if (trashedChats > 0) {
+        addEntry(report.excluded, "trashed-chats", [], trashedChats);
     }
     const orders = new Map<string, string[]>();
     for (const order of snapshot.chatOrders) {
@@ -1047,7 +1100,7 @@ function upstreamCharacters(
             character.globalLore = repairLore(character.globalLore, `characters[${name}].globalLore`, report);
         }
         const stored = chatsByCharacter.get(chaId) ?? new Map();
-        const ids = (orders.get(chaId) ?? [...stored.keys()]).filter((id) => stored.get(id)?.trashedAt === null);
+        const ids = (orders.get(chaId) ?? [...stored.keys()]).filter((id) => stored.has(id));
         const chats = ids.map((id) => {
             const row = stored.get(id)!;
             const metadata = JSON.parse(row.meta);

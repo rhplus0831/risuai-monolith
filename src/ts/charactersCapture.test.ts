@@ -393,6 +393,32 @@ describe("handlers that await keep their target", () => {
     });
 });
 
+it.each([
+    { format: "TXT", mode: "1" },
+    { format: "HTML Embed", mode: "3" },
+])("exports the active alternate greeting as $format", async ({ mode }) => {
+    const { characters, character, chat, downloads } = await boot();
+    const ref = { chaId: "c", chatId: "k" };
+    await chat.ensureChatLoaded(ref);
+    character("c").firstMessage = "Main greeting";
+    character("c").alternateGreetings = ["First alternate", "Chosen alternate"];
+    chat.setChatMeta(ref, { fmIndex: 1 });
+    alerts.select.mockResolvedValueOnce(mode);
+    const write = vi.spyOn(navigator.clipboard, "write").mockResolvedValue();
+    if (mode === "3") alerts.select.mockResolvedValueOnce("1").mockResolvedValueOnce("0");
+
+    await characters.exportChat(ref);
+
+    expect(alerts.error).not.toHaveBeenCalled();
+    if (mode === "1") {
+        expect(downloads[0].data.split("\n")[1]).toBe("Chosen alternate");
+    } else {
+        const html = await (await write.mock.calls[0][0][0].getType("text/html")).text();
+        const doc = new DOMParser().parseFromString(html, "text/html");
+        expect(doc.querySelector("tr:nth-child(2) td:nth-child(2)")?.textContent?.trim()).toBe("Chosen alternate");
+    }
+});
+
 describe("chat memo exports", () => {
     const ref = { chaId: "c", chatId: "k" };
     const other = { chaId: "c", chatId: "j" };

@@ -658,6 +658,9 @@ export async function importModule() {
                 return;
             }
             const module = convertCharacterToModule(char);
+            if (char.extentions?.moduleNoneImage === true) {
+                module.icon = "";
+            }
             if (await prepareModuleImport(module)) {
                 await addImportedModule(module, { announce: true });
             }
