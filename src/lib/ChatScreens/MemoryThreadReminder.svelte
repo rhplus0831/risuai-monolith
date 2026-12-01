@@ -18,7 +18,6 @@
     import { editStructuredMemory, requestMemoryPanelTarget } from "src/ts/process/structuredMemory.svelte";
     import { currentChatRef, findChat, type ChatRef } from "src/ts/storage/chatStore.svelte";
     import { hypaV3ModalOpen } from "src/ts/stores.svelte";
-    import { eligibleHistory } from "../../../shared/eligibleHistory.ts";
     import { isValidResourceId } from "../../../shared/resources.ts";
     import type {
         MemoryThread,
@@ -48,8 +47,14 @@
     const quiet = $derived(memoryQuietThreads(chatRef));
     const unlisted = $derived(memoryQuietUnlisted(chatRef));
     const from = $derived.by(() => {
-        const id = eligibleHistory(findChat(chatRef)?.message ?? []).messages.at(-1)?.chatId;
-        return isValidResourceId(id) ? id : undefined;
+        const messages = findChat(chatRef)?.message ?? [];
+        for (let i = messages.length - 1; i >= 0; i--) {
+            const message = messages[i];
+            if (message.disabled === true) continue;
+            if (message.disabled === "allBefore") return undefined;
+            return isValidResourceId(message.chatId) ? message.chatId : undefined;
+        }
+        return undefined;
     });
 
     // Reads and edits share a single in-flight slot, even if the popover closes and reopens.

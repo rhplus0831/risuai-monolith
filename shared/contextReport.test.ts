@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Message } from "./database.ts";
 import {
     CONTEXT_MEMORY_EXCLUDED,
@@ -352,6 +352,44 @@ describe("eligibleHistory and historyDigest", () => {
         const cut = [base[0], message("u1", "user", "hi", "allBefore"), base[2], message("u2", "user", "fine", true)];
         expect(eligibleHistory(cut)).toEqual({ messages: [cut[2]], reset: true });
         expect(eligibleHistory([])).toEqual({ messages: [], reset: false });
+    });
+
+    it("preserves order, references, and immutability across resets without unshift", () => {
+        const allDisabled = [message("a", "user", "1", true), message("b", "char", "2", true)];
+        expect(eligibleHistory(allDisabled)).toEqual({ messages: [], reset: false });
+
+        const multiReset = [
+            message("m0", "user", "before first cut"),
+            message("r1", "char", "cut 1", "allBefore"),
+            message("m1", "user", "between cuts"),
+            message("r2", "char", "cut 2", "allBefore"),
+            message("m2", "user", "kept first"),
+            message("d1", "char", "skipped", true),
+            message("m3", "char", "kept second"),
+        ];
+        const snapshot = [...multiReset];
+        const unshiftSpy = vi.spyOn(Array.prototype, "unshift");
+        const reverseSpy = vi.spyOn(Array.prototype, "reverse");
+        try {
+            const cutResult = eligibleHistory(multiReset);
+            expect(cutResult.reset).toBe(true);
+            expect(cutResult.messages).toHaveLength(2);
+            expect(cutResult.messages[0]).toBe(multiReset[4]);
+            expect(cutResult.messages[1]).toBe(multiReset[6]);
+            expect(multiReset).toEqual(snapshot);
+            expect(unshiftSpy).not.toHaveBeenCalled();
+            expect(reverseSpy).toHaveBeenCalledTimes(1);
+
+            const fullResult = eligibleHistory(base);
+            expect(fullResult.reset).toBe(false);
+            expect(fullResult.messages).toHaveLength(base.length);
+            for (const [i, entry] of base.entries()) expect(fullResult.messages[i]).toBe(entry);
+            expect(unshiftSpy).not.toHaveBeenCalled();
+            expect(reverseSpy).toHaveBeenCalledTimes(2);
+        } finally {
+            unshiftSpy.mockRestore();
+            reverseSpy.mockRestore();
+        }
     });
 
     it("is stable for equal histories and changes on an edit, a deletion, or a disabled flag", () => {

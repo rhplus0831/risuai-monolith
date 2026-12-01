@@ -55,6 +55,7 @@ import {
     popUpEditorStore,
     popupStore,
     ReloadChatPointer,
+    ScrollToMessageStore,
 } from "src/ts/stores.svelte";
 import { translateHTML } from "src/ts/translator/translator";
 import BookmarkList from "../Others/BookmarkList.svelte";
@@ -68,6 +69,28 @@ import { takeMessageSelection } from "./messageSelection";
 const ref = { chaId: "owner", chatId: "own-chat" };
 const otherRef = { chaId: "other", chatId: "other-chat" };
 const mounted: ReturnType<typeof mount>[] = [];
+
+class TrackedBookmarkMessage {
+    role: "user" | "char";
+    chatId: string;
+    #data = $state("");
+    constructor(role: "user" | "char", chatId: string, initial: string, onRead: (chatId: string) => void) {
+        this.role = role;
+        this.chatId = chatId;
+        this.#data = initial;
+        Object.defineProperty(this, "data", {
+            configurable: true,
+            enumerable: true,
+            get: () => {
+                onRead(chatId);
+                return this.#data;
+            },
+            set: (next: string) => {
+                this.#data = next;
+            },
+        });
+    }
+}
 const markup = `<input name="draft" value="initial">
     <div risu-btn="lua-action"><b>Run button</b></div>
     <span risu-trigger="manual-action"><b>Run trigger</b></span>
@@ -1142,5 +1165,55 @@ describe("bookmark list interactions", () => {
         await settle(1000);
         expect(translateHTML).toHaveBeenCalledOnce();
         expect(element.querySelector(".chattext")?.textContent).toContain("Translated:");
+    });
+
+    it("skips message body reads when no bookmarks exist and ignores unbookmarked stream updates", () => {
+        appendMessage(ref, { role: "char", chatId: "second", data: "Second body" });
+        appendMessage(ref, { role: "char", chatId: "third", data: "Third body" });
+        const liveMessages = findChat(ref)!.message as unknown as unknown[];
+
+        const bodyReads = new Map<string, number>();
+        for (let i = 0; i < liveMessages.length; i++) {
+            const entry = liveMessages[i] as { role: "user" | "char"; chatId: string; data: string };
+            bodyReads.set(entry.chatId, 0);
+            liveMessages[i] = new TrackedBookmarkMessage(entry.role, entry.chatId, entry.data, (chatId) => {
+                bodyReads.set(chatId, (bodyReads.get(chatId) ?? 0) + 1);
+            });
+        }
+
+        // Zero bookmarks: mounting BookmarkList reads zero message bodies.
+        const element = renderBookmarks();
+        expect(element.textContent).toContain(language.noBookmarks);
+        expect([...bodyReads.values()]).toEqual([0, 0, 0]);
+
+        // Bookmarking specific messages in reverse order (with a missing id) reads only bookmarked bodies
+        // and preserves bookmark-list order and original jump indexes.
+        setChatMeta(ref, { bookmarks: ["missing-id", "third", "message"] });
+        flushSync();
+        expect(bodyReads.get("second")).toBe(0);
+        expect(bodyReads.get("third")).toBeGreaterThan(0);
+        expect(bodyReads.get("message")).toBeGreaterThan(0);
+
+        const rowLabels = [...element.querySelectorAll("span.grow")].map((node) => node.textContent);
+        expect(rowLabels).toEqual(["Third body...", expect.stringContaining("...")]);
+
+        // Streaming updates to an unbookmarked message do not trigger BookmarkList reads or rebuild bookmarked rows.
+        const readsBeforeUnbookmarkedStream = new Map(bodyReads);
+        setMessageText(ref, "second", "Streaming unbookmarked chunk");
+        const readsAfterStoreWrite = new Map(bodyReads);
+        flushSync();
+        expect(bodyReads.get("second")).toBe(readsAfterStoreWrite.get("second"));
+        expect(bodyReads.get("third")).toBe(readsBeforeUnbookmarkedStream.get("third"));
+        expect(bodyReads.get("message")).toBe(readsBeforeUnbookmarkedStream.get("message"));
+
+        // Streaming updates to a bookmarked message still update live.
+        setMessageText(ref, "third", "Updated bookmarked chunk");
+        flushSync();
+        expect(element.querySelector("span.grow")?.textContent).toBe("Updated bookmarked chunk...");
+
+        // Jumping to a bookmarked row uses its original chat message index (2, not 0).
+        ScrollToMessageStore.value = -1;
+        click(element, `button[title="${language.goToChat}"]`);
+        expect(ScrollToMessageStore.value).toBe(2);
     });
 });

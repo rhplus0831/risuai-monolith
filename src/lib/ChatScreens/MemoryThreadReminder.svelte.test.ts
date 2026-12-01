@@ -7,7 +7,7 @@ import { language } from "src/lang";
 import { resetChatStatusForTests } from "src/ts/process/chatStatus.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { takeMemoryPanelTarget } from "src/ts/process/structuredMemory.svelte";
-import { patchMessage, selectChat } from "src/ts/storage/chatStore.svelte";
+import { findChat, patchMessage, selectChat } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { authFetch } from "src/ts/storage/serverAuth";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
@@ -30,6 +30,32 @@ const map: MemoryThread = { id: "map", title: "Mend the torn map", who: [], stat
 const from = "latest-eligible";
 let target: HTMLElement;
 let instance: ReturnType<typeof mount>;
+
+class TrackedDisabledMessage {
+    role: "user" | "char";
+    data: string;
+    chatId: string;
+    constructor(
+        entry: { role: "user" | "char"; data: string; chatId: string; disabled?: boolean | "allBefore" },
+        onReadDisabled: () => void,
+    ) {
+        this.role = entry.role;
+        this.data = entry.data;
+        this.chatId = entry.chatId;
+        let disabled = entry.disabled;
+        Object.defineProperty(this, "disabled", {
+            configurable: true,
+            enumerable: true,
+            get() {
+                onReadDisabled();
+                return disabled;
+            },
+            set(next: boolean | "allBefore" | undefined) {
+                disabled = next;
+            },
+        });
+    }
+}
 
 function report(ids: string[], quietTotal = ids.length): ContextReport {
     return {
@@ -402,4 +428,106 @@ it.each([
     } finally {
         stop();
     }
+});
+
+it.each([
+    {
+        name: "omits reminder source when the latest history marker is allBefore",
+        extra: [
+            { role: "char" as const, data: "Reset", chatId: "reset", disabled: "allBefore" as const },
+            { role: "user" as const, data: "Skipped tail", chatId: "tail", disabled: true },
+        ],
+    },
+    {
+        name: "omits reminder source instead of falling back when the latest eligible message has an invalid id",
+        extra: [
+            { role: "user" as const, data: "Invalid id", chatId: ".." },
+            { role: "char" as const, data: "Skipped tail", chatId: "tail", disabled: true },
+        ],
+    },
+])("$name", async ({ extra }) => {
+    const chat = {
+        id: ref.chatId,
+        name: "Quest",
+        note: "",
+        localLore: [],
+        memoryMode: "structuredMemory",
+        memoryEnabled: true,
+        message: [
+            {
+                role: "char" as const,
+                data: "The last reply",
+                chatId: "reply",
+                generationInfo: { context: report(["key"]) },
+            },
+            { role: "user" as const, data: "Valid earlier message", chatId: from },
+            ...extra,
+        ],
+    };
+    installFlatDatabaseWithChats({ characters: [{ chaId: ref.chaId, type: "character", name: "C", chats: [chat] }] });
+    selectCharacter(ref.chaId);
+    selectChat(ref.chaId, ref.chatId);
+    instance = mount(MemoryThreadReminder, { target, props: { chatRef: ref, height: "44px" } });
+    flushSync();
+
+    fetch.mockResolvedValueOnce(threadRead([key]));
+    await open();
+    expect(dialog()!.querySelector(".thread-still-going")).toBeNull();
+
+    fetch.mockResolvedValueOnce(saved({ ...key, state: "done" }));
+    button(labels.done, rows()[0]).click();
+    await settle();
+    expect(sentEdits()).toEqual([
+        { method: "POST", revision: "read-r1", edit: { kind: "thread", threadId: "key", state: "done" } },
+    ]);
+});
+
+it("stops scanning backward once it finds the latest eligible message", async () => {
+    const chat = {
+        id: ref.chatId,
+        name: "Quest",
+        note: "",
+        localLore: [],
+        memoryMode: "structuredMemory",
+        memoryEnabled: true,
+        message: [
+            { role: "user" as const, data: "Older 1", chatId: "old-1" },
+            { role: "char" as const, data: "Older 2", chatId: "old-2" },
+            {
+                role: "char" as const,
+                data: "The last reply",
+                chatId: "reply",
+                generationInfo: { context: report(["key"]) },
+            },
+            { role: "user" as const, data: "After the report", chatId: from },
+            { role: "char" as const, data: "Excluded tail", chatId: "skipped", disabled: true },
+        ],
+    };
+    installFlatDatabaseWithChats({ characters: [{ chaId: ref.chaId, type: "character", name: "C", chats: [chat] }] });
+    selectCharacter(ref.chaId);
+    selectChat(ref.chaId, ref.chatId);
+    const liveMessages = findChat(ref)!.message as unknown as unknown[];
+    let olderDisabledReads = 0;
+    for (const index of [0, 1]) {
+        liveMessages[index] = new TrackedDisabledMessage(chat.message[index], () => {
+            olderDisabledReads++;
+        });
+    }
+
+    instance = mount(MemoryThreadReminder, { target, props: { chatRef: ref, height: "44px" } });
+    flushSync();
+    fetch.mockResolvedValueOnce(threadRead([key]));
+    await open();
+    fetch.mockResolvedValueOnce(saved({ ...key, state: "done", reminder: { from } }));
+    button(labels.done, rows()[0]).click();
+    await settle();
+
+    expect(olderDisabledReads).toBe(0);
+    expect(sentEdits()).toEqual([
+        {
+            method: "POST",
+            revision: "read-r1",
+            edit: { kind: "thread", threadId: "key", state: "done", reminder: { from } },
+        },
+    ]);
 });

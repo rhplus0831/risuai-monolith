@@ -15,15 +15,18 @@ export function eligibleHistory<T extends Pick<Message, "disabled">>(
     messages: readonly T[],
 ): { messages: T[]; reset: boolean } {
     const eligible: T[] = [];
+    let reset = false;
     for (let i = messages.length - 1; i >= 0; i--) {
         const message = messages[i];
         if (message.disabled === true) {
             continue;
         }
         if (message.disabled === "allBefore") {
-            return { messages: eligible, reset: true };
+            reset = true;
+            break;
         }
-        eligible.unshift(message);
+        eligible.push(message);
     }
-    return { messages: eligible, reset: false };
+    eligible.reverse();
+    return { messages: eligible, reset };
 }

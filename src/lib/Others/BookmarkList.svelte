@@ -10,6 +10,7 @@
     import { alertInput, doingAlert, terminalNotice } from "src/ts/alert";
     import { topBindingLayer } from "src/ts/gui/dialogLayers";
     import { setChatOpen } from "src/ts/storage/selection.svelte";
+    import type { DeepReadonly, Message } from "src/ts/storage/database.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import {
         currentChatRef,
@@ -29,40 +30,32 @@
     const avatarThumb: 512 | undefined = $derived(settings.ui.theme === "cardboard" ? undefined : 512);
 
     const messageMap = $derived.by(() => {
-        if (!chara || !currentChat) return new Map();
+        const map = new Map<string, { message: DeepReadonly<Message>; originalIndex: number }>();
+        if (!chara || !currentChat || !currentChat.bookmarks?.length) return map;
 
-        const allMessages = currentChat.message;
-        const ref = chatRef(chara, currentChat);
-        const map = new Map();
-
-        allMessages.forEach((m, index) => {
-            map.set(m.chatId, { ...m, chatRef: ref, originalIndex: index, saying: m.saying ?? "" });
+        currentChat.message.forEach((message, originalIndex) => {
+            const id = message.chatId;
+            if (id !== undefined) map.set(id, { message, originalIndex });
         });
 
         return map;
     });
 
     const bookmarkedMessages = $derived.by(() => {
-        if (!chara || !currentChat) return [];
+        if (!chara || !currentChat || !currentChat.bookmarks?.length) return [];
 
-        const bookmarkIds = currentChat.bookmarks ?? [];
+        const ref = chatRef(chara, currentChat);
         const map = messageMap;
 
-        const messages = bookmarkIds
-            .map((id) => {
-                const message = map.get(id);
-                if (!message) return null;
+        return currentChat.bookmarks.flatMap((id) => {
+            const entry = map.get(id);
+            if (!entry) return [];
 
-                let speaker = null;
-                if (chara.type === "group" && message.saying) {
-                    speaker = findCharacterbyId(message.saying);
-                }
-
-                return { ...message, speaker };
-            })
-            .filter(Boolean);
-
-        return messages;
+            const { message, originalIndex } = entry;
+            const saying = message.saying ?? "";
+            const speaker = chara.type === "group" && saying ? findCharacterbyId(saying) : null;
+            return [{ message, originalIndex, chatRef: ref, chatId: id, saying, speaker }];
+        });
     });
 
     let expandedBookmarks = $state(new Set<string>());
@@ -186,7 +179,8 @@
                             tabindex="0"
                         >
                             <span class="grow text-left truncate"
-                                >{currentChat?.bookmarkNames?.[msg.chatId] || msg.data.substring(0, 30) + "..."}</span
+                                >{currentChat?.bookmarkNames?.[msg.chatId] ||
+                                    msg.message.data.substring(0, 30) + "..."}</span
                             >
                             <div class="shrink-0 flex items-center gap-2 ml-2">
                                 <button
@@ -228,11 +222,11 @@
                                         bookmarkMessageId={msg.chatId}
                                         streamingOverride={isStreamingMessage(msg.chatRef, msg.chatId)}
                                         idx={msg.originalIndex}
-                                        message={msg.data}
+                                        message={msg.message.data}
                                         name={msg.speaker?.name}
                                         img={getCharImage(msg.speaker?.image, "css", avatarThumb)}
-                                        role={msg.role}
-                                        messageGenerationInfo={msg.generationInfo}
+                                        role={msg.message.role}
+                                        messageGenerationInfo={msg.message.generationInfo}
                                         rerollIcon={false}
                                         largePortrait={msg.speaker?.largePortrait}
                                         character={msg.saying}
@@ -244,13 +238,13 @@
                                         bookmarkMessageId={msg.chatId}
                                         streamingOverride={isStreamingMessage(msg.chatRef, msg.chatId)}
                                         idx={msg.originalIndex}
-                                        message={msg.data}
-                                        name={msg.role === "user" ? getUserName() : chara.name}
-                                        img={msg.role === "user"
+                                        message={msg.message.data}
+                                        name={msg.message.role === "user" ? getUserName() : chara.name}
+                                        img={msg.message.role === "user"
                                             ? getCharImage(getUserIcon(), "css", avatarThumb)
                                             : getCharImage(chara.image, "css", avatarThumb)}
-                                        role={msg.role}
-                                        messageGenerationInfo={msg.generationInfo}
+                                        role={msg.message.role}
+                                        messageGenerationInfo={msg.message.generationInfo}
                                         rerollIcon={false}
                                         largePortrait={chara.largePortrait}
                                         character={simpleChar}
