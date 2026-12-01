@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ChatOp } from "../../shared/chats.ts";
 import type { OocExchange } from "../../shared/ooc.ts";
 import { translationSourceHash } from "../../shared/translation/hash.ts";
-import type { DraftJournal } from "./storage/draftJournal";
+import type { DraftJournal, JournalWrite } from "./storage/draftJournal";
 import { settleFlush } from "./storage/tests/flushRetry";
 import { plain } from "./storage/tests/mutationStoresHarness";
 import {
@@ -12,6 +12,7 @@ import {
     flush,
     hideUnsent,
     latch,
+    openPage,
     ops,
     releases,
     server,
@@ -108,6 +109,20 @@ function remoteChat(ops: ChatOp[], chatId = "chat", groupId?: string) {
             ...(groupId ? { groupId } : {}),
         },
     ]);
+}
+
+async function stageBootWrite(
+    write:
+        | Omit<Extract<JournalWrite, { scope: "chat" }>, "epoch" | "version">
+        | Omit<Extract<JournalWrite, { scope: "order" }>, "epoch" | "version">,
+) {
+    const page = await openPage();
+    expect(await page.journal.start()).toBe(true);
+    expect(
+        await page.journal.write([{ ...write, epoch: server.store.epoch(), version: page.journal.nextVersion() }]),
+    ).toEqual(["written"]);
+    const [row] = await page.journal.readOwn();
+    return { page, row };
 }
 
 describe("Apply preserves refused recovery memory", () => {
@@ -702,6 +717,136 @@ describe("recovery of conditional OOC answers", () => {
 });
 
 describe("boot recovery of chat work", () => {
+    it("drafts a candidate selection with a multi-message removal on an unchanged chat", async () => {
+        seedChats();
+        remoteChat([
+            {
+                op: "append",
+                anchor: { end: true },
+                messages: [
+                    { chatId: "question", role: "user", data: "Question" },
+                    {
+                        chatId: "reply",
+                        role: "char",
+                        data: "First reply",
+                        candidates: [
+                            { id: "first", data: "First reply" },
+                            { id: "second", data: "Second reply" },
+                        ],
+                        selected: 0,
+                    },
+                ],
+            },
+        ]);
+        const stored = server.chat("c", "chat")!;
+        const reply = stored.data.message.at(-1)!;
+        expect(reply.candidates?.map(({ id }) => id)).toEqual(["first", "second"]);
+        const { page, row } = await stageBootWrite({
+            scope: "chat",
+            target: "c\0chat",
+            layers: {
+                pending: {
+                    baseRevision: stored.revision,
+                    groupId: "unanswered-selection",
+                    ops: [
+                        {
+                            op: {
+                                op: "selectCandidate",
+                                messageId: "reply",
+                                candidateId: "second",
+                                expect: { candidatesRevision: reply.candidatesRevision ?? 0 },
+                            },
+                        },
+                        { op: { op: "remove", ids: ["m", "n"] } },
+                    ],
+                },
+            },
+        });
+
+        await boot(page);
+        await flush();
+        expect(chatGroups()).toEqual([]);
+        expect(server.chat("c", "chat")).toEqual(stored);
+        expect(await page.journal.listDrafts()).toMatchObject([
+            { scope: "chat", target: row.target, layers: row.layers },
+        ]);
+        expect(await page.journal.readOwn()).toEqual([]);
+    });
+
+    it("keeps an unanswered order as a draft when the server has a different newer order", async () => {
+        seedChats(["a", "b", "c"]);
+        const baseRevision = server.order("c")!.revision;
+        const remoteIds = ["c", "b", "a"];
+        const { page, row } = await stageBootWrite({
+            scope: "order",
+            target: "c",
+            layers: { sent: { baseRevision, ids: ["b", "a", "c"] } },
+        });
+        server.store.applyChanges({ chatOrders: [{ characterId: "c", baseRevision, ids: remoteIds }] });
+
+        await boot(page);
+        await flush();
+        expect(chatOrders()).toEqual([]);
+        expect(page.chat.chatList("c").map(({ id }) => id)).toEqual(remoteIds);
+        expect(server.order("c")?.ids).toEqual(remoteIds);
+        expect(await page.journal.listDrafts()).toMatchObject([{ scope: "order", target: "c", layers: row.layers }]);
+        expect(await page.journal.readOwn()).toEqual([]);
+    });
+
+    it("keeps both chat layers when the journal cannot preserve the dependent edit as a draft", async () => {
+        seedChats();
+        const baseRevision = server.chat("c", "chat")!.revision;
+        const { page, row } = await stageBootWrite({
+            scope: "chat",
+            target: "c\0chat",
+            layers: {
+                resend: {
+                    baseRevision,
+                    groupId: "sent-edit",
+                    seq: 1,
+                    inDoubt: true,
+                    ops: [{ op: "setText", id: "m", text: "sent" }],
+                },
+                pending: {
+                    baseRevision,
+                    groupId: "dependent-edit",
+                    ops: [{ op: { op: "setText", id: "m", text: "next" }, before: { value: "sent" } }],
+                },
+            },
+        });
+        const move = vi.spyOn(page.journal, "moveToDrafts").mockResolvedValueOnce([null]);
+
+        await boot(page);
+        await flush();
+        expect(move).toHaveBeenCalledExactlyOnceWith([
+            { epoch: row.epoch, scope: "chat", target: row.target, version: row.version, layers: ["pending"] },
+        ]);
+        expect(chatGroups()).toEqual([]);
+        expect(await page.journal.readOwn()).toEqual([row]);
+    });
+
+    it("automatically refreshes the displayed chat after an undispatched text edit is recovered and saved", async () => {
+        seedChats();
+        const edit = { op: "setText" as const, id: "m", text: "recovered text" };
+        const { page } = await stageBootWrite({
+            scope: "chat",
+            target: "c\0chat",
+            layers: {
+                pending: {
+                    baseRevision: server.chat("c", "chat")!.revision,
+                    groupId: "unsent-edit",
+                    ops: [{ op: edit, before: { value: "before" } }],
+                },
+            },
+        });
+
+        await boot(page);
+        expect(page.chat.findChat(ref())?.message[0].data).toBe("before");
+        await flush();
+        expect(server.texts("c", "chat")).toEqual([edit.text, "second"]);
+        expect(page.chat.findChat(ref())?.message[0].data).toBe(edit.text);
+    });
+
     it("retries a remembered group with its original request and hands the settled chat to the new journal", async () => {
         seedChats();
         const first = await boot();

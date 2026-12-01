@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { MAX_OOC_EXCHANGE_BYTES } from "../../../../shared/ooc.ts";
 import { StoreBackedServer } from "./storeBackedServer";
 import { setupChatStoreTests, boot, clone, m, texts, type ChatModule } from "./chatStoreHarness";
@@ -26,6 +26,151 @@ vi.mock("../../globalApi.svelte", async () => (await import("../../tests/globalA
 vi.mock("../../alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
 setupChatStoreTests(serverHolder);
+
+function assembleSummaries(chat: ChatModule, server: StoreBackedServer) {
+    const read = server.store.readKinds([server.kind("characters")], { chatSummaries: true });
+    chat.assembleChats([{ chaId: "c" }], read.chatSummaries!, read.chatOrders!);
+}
+
+function holdChatRead(server: StoreBackedServer, reply?: Response) {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    onTestFinished(release);
+    const fetch = server.fetch;
+    const read = vi.spyOn(server, "fetch").mockImplementationOnce(async (path, init) => {
+        const response = reply ?? (await fetch(path, init));
+        await held;
+        return response;
+    });
+    return { read, release };
+}
+
+function trashOnServer(server: StoreBackedServer, ref: { chaId: string; chatId: string }) {
+    const { chaId: characterId, chatId } = ref;
+    const revision = server.chat(characterId, chatId)!.revision;
+    const answer = server.store.changeChatTrash(
+        "trash",
+        { characterId, chatId, revision },
+        server.store.epoch(),
+        server.chatHeld,
+    );
+    if ("error" in answer) throw new Error(answer.error);
+    return answer;
+}
+
+describe("loading chat summaries", () => {
+    it("shares a single body request between concurrent callers for the same chat", async () => {
+        const { chat, server, ref } = await boot();
+        onTestFinished(() => server.close());
+        assembleSummaries(chat, server);
+        expect(chat.findChat(ref)).toBeUndefined();
+        const { read, release } = holdChatRead(server);
+
+        const first = chat.ensureChatLoaded(ref);
+        const second = chat.ensureChatLoaded(ref);
+        release();
+        const [a, b] = await Promise.all([first, second]);
+
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(texts(a)).toEqual(["A", "B", "C"]);
+        expect(a).toBe(chat.findChat(ref));
+        expect(b).toBe(a);
+    });
+
+    it("keeps a response from an earlier owner lifetime out of a reassembled summary", async () => {
+        const { chat, server, ref } = await boot();
+        onTestFinished(() => server.close());
+        assembleSummaries(chat, server);
+        const { read, release } = holdChatRead(server);
+
+        const earlier = chat.ensureChatLoaded(ref);
+        expect(read).toHaveBeenCalledTimes(1);
+        assembleSummaries(chat, server);
+        release();
+
+        expect(await earlier).toBeUndefined();
+        expect(chat.findChat(ref)).toBeUndefined();
+        expect(texts(await chat.ensureChatLoaded(ref))).toEqual(["A", "B", "C"]);
+        expect(read).toHaveBeenCalledTimes(2);
+    });
+
+    it("retries a missing body reply overtaken by a newer trash revision without dropping the member", async () => {
+        const { chat, server, ref, commit } = await boot();
+        onTestFinished(() => server.close());
+        chat.createChat("c", { id: "j", name: "Sibling", note: "", localLore: [], message: [] });
+        commit();
+        assembleSummaries(chat, server);
+        const removed = vi.fn();
+        onTestFinished(chat.onChatRemoved(removed));
+        const target = { characterId: "c", id: "k" };
+        const missing = { ...target, revision: null, data: null };
+        const { read, release } = holdChatRead(
+            server,
+            Response.json({ ...server.store.readRefs([]), chats: [missing] }),
+        );
+
+        const loaded = chat.ensureChatLoaded(ref);
+        const marked = trashOnServer(server, ref);
+        chat.installChatTrashState(ref, marked.revision, marked.trashedAt);
+        release();
+
+        const installed = await loaded;
+        expect(read.mock.calls.map(([, init]) => JSON.parse(init!.body as string).chats)).toEqual([[target], [target]]);
+        expect(texts(installed)).toEqual(["A", "B", "C"]);
+        expect(removed).not.toHaveBeenCalled();
+        expect(chat.chatList("c").map(({ id }) => id)).toEqual(["k", "j"]);
+        expect(chat.isActiveChat(ref)).toBe(false);
+    });
+
+    it("loads a body only once it covers the receipt for a summary edit saved on a stale base", async () => {
+        const { chat, server, ref, commit } = await boot();
+        onTestFinished(() => server.close());
+        assembleSummaries(chat, server);
+        const baseRevision = server.chat("c", "k")!.revision;
+        server.chatBatch([
+            { characterId: "c", chatId: "k", baseRevision, ops: [{ op: "setText", id: "a", text: "Remote" }] },
+        ]);
+        const beforeReceipt = server.store.readRefs([], { chats: [{ characterId: "c", id: "k" }] });
+        chat.setChatMeta(ref, { name: "Saved name" });
+        const { result } = commit();
+        expect(result.chats).toMatchObject([{ stale: true }]);
+        expect(chat.findChat(ref)).toBeUndefined();
+        const installVersion = chat.chatInstallVersion(ref);
+        const read = vi.spyOn(server, "fetch").mockResolvedValueOnce(Response.json(beforeReceipt));
+
+        const loaded = await chat.ensureChatLoaded(ref);
+
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(loaded?.name).toBe("Saved name");
+        expect(texts(loaded)).toEqual(["Remote", "B", "C"]);
+        expect(loaded).toBe(chat.findChat(ref));
+        expect(chat.chatInstallVersion(ref)).toBe(installVersion + 1);
+    });
+
+    it("loads messages while preserving an in-flight rename and pin removal from the summary", async () => {
+        const { chat, server, ref, take, apply, ack } = await boot();
+        onTestFinished(() => server.close());
+        const baseRevision = server.chat("c", "k")!.revision;
+        server.chatBatch([
+            { characterId: "c", chatId: "k", baseRevision, ops: [{ op: "meta", set: { pinned: true } }] },
+        ]);
+        chat.seedChats([server.chat("c", "k")!], [server.order("c")!]);
+        assembleSummaries(chat, server);
+        expect(chat.chatEntry(ref)).toHaveProperty("pinned", true);
+        chat.setChatMeta(ref, { name: "New name" }, ["pinned"]);
+        const saving = take();
+        expect(saving.groups).toHaveLength(1);
+
+        const loaded = await chat.ensureChatLoaded(ref);
+
+        expect(texts(loaded)).toEqual(["A", "B", "C"]);
+        expect(loaded?.name).toBe("New name");
+        expect(loaded).not.toHaveProperty("pinned");
+        ack(saving, apply(saving));
+    });
+});
 
 describe("idle refresh work", () => {
     it("reports work exactly when a loaded or summary refresh is eligible", async () => {
@@ -77,6 +222,32 @@ describe("idle refresh work", () => {
 });
 
 describe("chat membership", () => {
+    it("rejects a collection captured before permanent deletion of a chat with a sibling", async () => {
+        const { chat, server, ref, commit } = await boot();
+        onTestFinished(() => server.close());
+        chat.createChat("c", { id: "j", name: "Sibling", note: "", localLore: [], message: [] });
+        commit();
+        const marked = trashOnServer(server, ref);
+        chat.installChatTrashState(ref, marked.revision, marked.trashedAt);
+        const [earlier] = server.store.readRefs([], { chatCollections: ["c"] }).chatCollections;
+        expect(earlier.chats).toEqual(
+            expect.arrayContaining([expect.objectContaining({ id: "k", revision: marked.revision })]),
+        );
+        const deleted = server.store.changeChatTrash(
+            "delete",
+            { characterId: "c", chatId: "k", revision: marked.revision },
+            server.store.epoch(),
+            server.chatHeld,
+        );
+        expect(deleted).toMatchObject({ revision: marked.revision });
+        chat.settleDeletedChat(ref, marked.revision);
+        expect(chat.chatList("c").map(({ id }) => id)).toEqual(["j"]);
+
+        expect(chat.applyRemoteCollection(earlier)).toBe(false);
+        expect(chat.chatList("c").map(({ id }) => id)).toEqual(["j"]);
+        expect(chat.findChat(ref)).toBeUndefined();
+    });
+
     it("follows inserted, removed, replaced, reordered, and recreated chat lists", async () => {
         const { chat, server, ref, character, commit, take } = await boot();
         const at = (chatId: string) => ({ chaId: "c", chatId });
@@ -676,6 +847,25 @@ describe("mirror and queue", () => {
 });
 
 describe("taking chat work", () => {
+    it("keeps the newer text edit last when an unsent save is requeued", async () => {
+        const { chat, server, ref, take, commit } = await boot();
+        onTestFinished(() => server.close());
+        chat.setMessageText(ref, "a", "Earlier edit");
+        const unsent = take();
+        chat.setMessageText(ref, "a", "Later edit");
+
+        chat.requeueChatWork(unsent);
+        const { work } = commit();
+
+        expect(work.groups.map(({ ops }) => ops)).toEqual([
+            [
+                { op: "setText", id: "a", text: "Earlier edit" },
+                { op: "setText", id: "a", text: "Later edit" },
+            ],
+        ]);
+        expect(server.texts("c", "k")).toEqual(["Later edit", "B", "C"]);
+    });
+
     const emptyChat = (id: string) => ({ id, name: id, message: [], note: "", localLore: [] });
 
     it("takes creates in character and member order with server insertion indexes and order writes", async () => {

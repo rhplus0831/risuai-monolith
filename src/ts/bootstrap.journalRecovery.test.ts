@@ -83,6 +83,55 @@ async function unanswered(page: Awaited<ReturnType<typeof boot>>, edit: () => vo
 }
 
 describe("boot journal recovery", () => {
+    it("recovers the first chat before initializing a chatless character", async () => {
+        expect(server.order("c")?.ids ?? []).toEqual([]);
+        const page = await openPage();
+        expect(await page.journal.start()).toBe(true);
+        const snapshot = { id: "first-chat", name: "Recovered chat", note: "", localLore: [], message: [] };
+        expect(
+            await page.journal.write([
+                {
+                    epoch: server.store.epoch(),
+                    scope: "chat",
+                    target: "c\0first-chat",
+                    version: page.journal.nextVersion(),
+                    layers: {
+                        pending: { baseRevision: null, groupId: "first-create", ops: [], createSnapshot: snapshot },
+                    },
+                },
+            ]),
+        ).toEqual(["written"]);
+
+        await boot(page);
+        await flush();
+        const [stored] = server.store.readRefs([], { chatCollections: ["c"] }).chatCollections;
+        expect(page.chat.chatList("c").map((chat) => chat.id)).toEqual([snapshot.id]);
+        expect(stored.chats.map(({ id }) => id)).toEqual([snapshot.id]);
+        expect(stored.order?.ids).toEqual([snapshot.id]);
+    });
+
+    it("keeps an unanswered create and its later delete together when the character is still absent", async () => {
+        const page = await openPage();
+        const target = "characters\0missing";
+        expect(await page.journal.start()).toBe(true);
+        await put(page.journal, target, {
+            sent: {
+                ...intent(JSON.stringify({ chaId: "missing", name: "Unanswered" }), null),
+                dispatched: true,
+                inDoubt: true,
+            },
+        });
+        await put(page.journal, target, { latest: intent(null, null) });
+        const [row] = await page.journal.readOwn();
+
+        await boot(page);
+        await flush();
+        expect(await page.journal.listDrafts()).toMatchObject([{ scope: "record", target, layers: row.layers }]);
+        expect(await page.journal.readOwn()).toEqual([]);
+        expect(server.record("characters", "missing")).toBeNull();
+        expect(ops("characters")).toEqual([]);
+    });
+
     it.each(["field edit", "untrash"] as const)(
         "drafts an expired-trash %s before maintenance deletes the character",
         async (kind) => {

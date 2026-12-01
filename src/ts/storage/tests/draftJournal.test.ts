@@ -1778,6 +1778,29 @@ describe("chat and order rows reserved for recovery", () => {
 });
 
 describe("partial recovery hand-over", () => {
+    it("keeps narrower retry progress when another tab saves from the same old version", async () => {
+        const h = harness();
+        const { journal: first } = await started(h);
+        const { journal: second } = await started(h);
+        try {
+            const ops = ["a", "b"].map((id) => ({ op: "setText" as const, id, text: "saved text" }));
+            const id = (await first.putDraft({
+                epoch: EPOCH,
+                scope: "chat",
+                target: chatTarget("c1", "chat"),
+                layers: { pending: { groupId: "edits", baseRevision: "r1", ops: ops.map((op) => ({ op })) } },
+            }))!;
+            const [a, b] = await Promise.all([first.readChatDraftRetry(id), second.readChatDraftRetry(id)]);
+            expect([a, b]).toEqual([{ version: 0 }, { version: 0 }]);
+            const retry = { ops: [ops[1]], skipped: [], skippedOps: [] };
+            expect(await first.saveChatDraftRetry(id, a!.version, retry)).toBe(true);
+            expect(await second.saveChatDraftRetry(id, b!.version, { ...retry, ops })).toBe(false);
+            expect(await second.readChatDraftRetry(id)).toEqual({ version: 1, retry });
+        } finally {
+            await Promise.all([first.close(), second.close()]);
+        }
+    });
+
     it("drafts only pending chat work, releases the stored resend and order versions, and permits later writes", async () => {
         const h = harness();
         const old = await started(h);
