@@ -451,11 +451,14 @@ describe("the Realm import through the server (downloadRisuHub)", () => {
         expect(alerts.select).not.toHaveBeenCalled();
         expect(b.globalFetch).not.toHaveBeenCalled();
         expect(b.saveAsset).not.toHaveBeenCalled();
-        expect(alerts.wait).toHaveBeenCalledWith("Downloading...", expect.any(Function), expect.any(Function));
+        expect(alerts.wait).toHaveBeenCalledWith("Downloading...", expect.any(Function), expect.any(Function), {
+            keepAcrossDialogs: true,
+        });
         expect(alerts.wait).toHaveBeenCalledWith(
             "Loading... (Saving Assets 1/1)",
             expect.any(Function),
             expect.any(Function),
+            { keepAcrossDialogs: true },
         );
         expect(alerts.error).not.toHaveBeenCalled();
         expect(b.ids()).toHaveLength(before.length + 1);
@@ -713,6 +716,7 @@ describe("the Realm import through the server (downloadRisuHub)", () => {
                 `Loading... (Saving Assets ${done}/2)`,
                 expect.any(Function),
                 expect.any(Function),
+                { keepAcrossDialogs: true },
             );
             expect(b.ids()).toEqual(before);
         }
@@ -724,7 +728,9 @@ describe("the Realm import through the server (downloadRisuHub)", () => {
 
         b.answer(line(charxPrepared(cardV3("Quiet"))), line(charxCommitted()));
         await b.cards.downloadRisuHub("loud-id");
-        expect(alerts.wait).toHaveBeenLastCalledWith("Loading...", expect.any(Function), expect.any(Function));
+        expect(alerts.wait).toHaveBeenLastCalledWith("Loading...", expect.any(Function), expect.any(Function), {
+            keepAcrossDialogs: true,
+        });
     });
 
     describe("staged cancellation and commit retries", () => {

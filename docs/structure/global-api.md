@@ -77,9 +77,9 @@
 - `openPinnedChat` checks for a selectable owner and an active chat before selecting the chat ahead of the character.
   This order loads the target without loading the owner's previous chat. `changeChatTo` opens the screen and bumps the
   refresh pointer only after selection succeeds.
-- `withServerImportWait` in `src/ts/storage/serverImportClient.ts` passes the same Cancel action to every `alertWait`
-  progress update. The action aborts the request. Cleanup retires the last wait by identity before the importer handles
-  the result.
+- `withServerImportWait` in `src/ts/storage/serverImportClient.ts` passes the same Cancel action and `keepAcrossDialogs`
+  to every `alertWait` progress update, so an intervening dialog cannot drop Cancel while the import waits. The action
+  aborts the request, and cleanup retires the last wait by identity before the importer handles the result.
 
 ## State
 

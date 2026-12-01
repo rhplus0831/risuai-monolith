@@ -161,6 +161,32 @@ describe("alert queue", () => {
         expect(get(alerts)).toEqual({ type: "wait", msg: "Later" });
     });
 
+    it("keeps a keepAcrossDialogs wait across an intervening dialog and clears it cleanly while the dialog is open", async () => {
+        const { alerts } = queue();
+        const cancel = vi.fn();
+        const wait = { type: "wait" as const, msg: "Uploading", onCancel: cancel, keepAcrossDialogs: true };
+        alerts.set(wait);
+
+        // An intervening error dialog hides the wait while open and restores it on dismissal;
+        // a follow-up toast (such as Escape's "Alert Closed") does not displace the active wait.
+        void alerts.open({ type: "error", msg: "Service unavailable" });
+        expect(get(alerts)).toMatchObject({ type: "error", msg: "Service unavailable" });
+        expect(alerts.status()).toBe(wait);
+        alerts.answer("");
+        alerts.set({ type: "toast", msg: "Alert Closed" });
+        expect(get(alerts)).toBe(wait);
+        expect(get(alerts).onCancel).toBe(cancel);
+        await vi.advanceTimersByTimeAsync(NEXT_DIALOG_GAP_MS);
+
+        // Retiring the wait while a dialog is open prevents resurrection after dismissal.
+        void alerts.open({ type: "error", msg: "Another notice" });
+        alerts.clearStatus(wait);
+        expect(alerts.status()).toBeNull();
+        expect(get(alerts)).toMatchObject({ type: "error", msg: "Another notice" });
+        alerts.answer("");
+        expect(get(alerts)).toEqual(none);
+    });
+
     it("folds an identical notice into the last queued one, never a different one or a job failure", async () => {
         const { alerts } = queue({ gapMs: 0 });
         const failed = { message: "Network failed" } as never;

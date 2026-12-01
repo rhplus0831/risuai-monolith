@@ -1015,6 +1015,7 @@ describe("server module file imports", () => {
                 `Loading... (Adding Assets ${done} / 2)`,
                 expect.any(Function),
                 expect.any(Function),
+                { keepAcrossDialogs: true },
             );
             expect(list()).toEqual(before);
             expect(alerts.normal).not.toHaveBeenCalled();

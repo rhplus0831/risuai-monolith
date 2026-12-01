@@ -247,11 +247,13 @@ describe("CharX files through the server and real records", () => {
             language.charxImportUploading,
             expect.any(Function),
             expect.any(Function),
+            { keepAcrossDialogs: true },
         );
         expect(alerts.wait).toHaveBeenCalledWith(
             "Loading... (Saving Assets 1/1)",
             expect.any(Function),
             expect.any(Function),
+            { keepAcrossDialogs: true },
         );
         expect(alerts.error).not.toHaveBeenCalled();
         await b.sync.flushResources();
@@ -392,6 +394,7 @@ describe("CharX files through the server and real records", () => {
             language.charxImportUploading,
             expect.any(Function),
             expect.any(Function),
+            { keepAcrossDialogs: true },
         );
         for (let done = 1; done <= 2; done++) {
             controller.enqueue(new TextEncoder().encode(line({ done, total: 2 })));
@@ -400,6 +403,7 @@ describe("CharX files through the server and real records", () => {
                 `Loading... (Saving Assets ${done}/2)`,
                 expect.any(Function),
                 expect.any(Function),
+                { keepAcrossDialogs: true },
             );
             expect(b.ids()).toEqual(before);
         }

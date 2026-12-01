@@ -82,7 +82,9 @@ export async function withServerImportWait<T>(
         if (active) controller.abort(new ServerImportCancelledError());
     };
     const showWait = (msg: string) => {
-        if (active && !controller.signal.aborted) alertWait(msg, (installed) => (status = installed), cancel);
+        if (active && !controller.signal.aborted) {
+            alertWait(msg, (installed) => (status = installed), cancel, { keepAcrossDialogs: true });
+        }
     };
     try {
         if (message !== undefined) showWait(message);

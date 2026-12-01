@@ -292,3 +292,26 @@ it("removes Cancel when backup prepare opens its report and keeps the restoring 
     await action;
     expect(location.reload).toHaveBeenCalledOnce();
 });
+
+it("keeps Cancel reachable after an intervening error dialog closes during a silent import", async () => {
+    const held = deferred<Response>();
+    answerRequest(MODULE_IMPORT_PATH, held.promise);
+    const settled = vi.fn();
+    const action = modules.importModuleFile(moduleFile).then(settled);
+    await turn();
+    expect(currentWait().onCancel).toBeTypeOf("function");
+
+    alerts.alertError("Service unavailable");
+    expect(get(tab.stores.alertStore)).toMatchObject({ type: "error", msg: "Service unavailable" });
+    tab.stores.alertStore.answer("");
+    // Escape dismissal emits a transient "Alert Closed" toast; it must not displace the active import wait.
+    alerts.alertToast("Alert Closed");
+    await vi.advanceTimersByTimeAsync(NEXT_DIALOG_GAP_MS);
+
+    const restored = currentWait();
+    expect(restored.onCancel).toBeTypeOf("function");
+    restored.onCancel!();
+    await turn();
+    expect(settled).toHaveBeenCalledWith(null);
+    await action;
+});

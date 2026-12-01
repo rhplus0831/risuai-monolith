@@ -58,6 +58,8 @@ export interface alertData {
     msg: string;
     /** `wait`: cancels the operation whose status is shown. */
     onCancel?: () => void;
+    /** `wait`: when true, stays in the status slot across dialogs and toasts, reappearing when dialogs clear, until cleared or replaced. */
+    keepAcrossDialogs?: boolean;
     /**
      * `error`: a hint; `progress`: a numeric percentage string without `%` (for example `50.00`);
      * other text dialogs may show a subtitle.
@@ -372,11 +374,17 @@ export function alertToast(msg: string, onInstall?: (status: alertData) => void)
  * Shows a wait with an optional Cancel button. `onInstall` receives the exact status before installation
  * so the caller can retire its most recent update with `alertClear(expected)`.
  */
-export function alertWait(msg: string, onInstall?: (status: alertData) => void, onCancel?: () => void) {
+export function alertWait(
+    msg: string,
+    onInstall?: (status: alertData) => void,
+    onCancel?: () => void,
+    options?: { keepAcrossDialogs?: boolean },
+) {
     const data: alertData = {
         type: "wait",
         msg: msg,
         ...(onCancel && { onCancel }),
+        ...(options?.keepAcrossDialogs && { keepAcrossDialogs: true }),
     };
     onInstall?.(data);
     alertStoreImported.set(data);

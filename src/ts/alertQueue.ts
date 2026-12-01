@@ -152,8 +152,10 @@ export function createAlertQueue(initial: alertData, options: { gapMs?: number }
         entry.settle(msg);
     }
     function open(value: alertData): AlertDialog {
-        // A dialog supersedes the status set before it, as a result replaces its loading overlay.
-        status = null;
+        // A dialog normally replaces the loading overlay that preceded it.
+        if (!status?.keepAcrossDialogs) {
+            status = null;
+        }
         const last = dialogs.at(-1);
         if (last && REPEATABLE_TYPES.has(value.type) && sameNotice(last.data, value)) {
             publish();
@@ -190,6 +192,9 @@ export function createAlertQueue(initial: alertData, options: { gapMs?: number }
                 publish(value.msg);
             }
         } else if (STATUS_TYPES.has(value.type)) {
+            if (value.type === "toast" && status?.keepAcrossDialogs) {
+                return;
+            }
             status = value;
             publish();
         } else {
