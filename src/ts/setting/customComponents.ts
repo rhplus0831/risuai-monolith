@@ -1,3 +1,4 @@
+import CssImportHosts from "src/lib/Setting/Pages/Display/CssImportHosts.svelte";
 /**
  * Custom Component Registry
  *
@@ -58,6 +59,7 @@ export const customComponents: Record<string, Component<any>> = {
     StorageOwners,
     StorageDetails,
     ColorSchemeSelect: ColorSchemeSelect,
+    CssImportHosts,
     CustomColorSchemeEditor: CustomColorSchemeEditor,
     CustomTextThemeEditor: CustomTextThemeEditor,
     CustomBackgroundToggle: CustomBackgroundToggle,

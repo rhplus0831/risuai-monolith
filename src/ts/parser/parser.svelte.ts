@@ -1,3 +1,5 @@
+import { classifyCssImport } from "../../../shared/cssImportPolicy.ts";
+import { currentCssImportHosts, onCssImportPolicyChange, recordBlockedCssImport } from "./cssImportTrust.svelte";
 import { boundedDistance } from "./assetSearch";
 import type { ChatStyle } from "./chatStyles";
 import { escapeHtml, sanitizeExportHtml } from "./safeHtml";
@@ -1329,7 +1331,17 @@ function encodeStyle(txt: string) {
     });
 }
 
-function decodeStyleRule(rule: CssAtRuleAST) {
+type BlockedCssImport = { host: string; url: string };
+function decodeStyleRule(
+    rule: CssAtRuleAST,
+    hosts: readonly string[],
+    blocked: Map<string, BlockedCssImport>,
+): CssAtRuleAST | null {
+    if (rule.type === "import") {
+        const result = classifyCssImport(rule.import, hosts);
+        if (result.outcome === "prompt") blocked.set(result.host, { host: result.host, url: result.url });
+        return result.outcome === "allow" ? rule : null;
+    }
     if (rule.type === "rule") {
         if (rule.selectors) {
             for (let i = 0; i < rule.selectors.length; i++) {
@@ -1368,54 +1380,62 @@ function decodeStyleRule(rule: CssAtRuleAST) {
     // Grouping rules carry nested style rules. Statement layers have no rules,
     // while keyframes and declaration blocks use different AST fields.
     if ("rules" in rule && rule.rules) {
-        for (let i = 0; i < rule.rules.length; i++) {
-            rule.rules[i] = decodeStyleRule(rule.rules[i]);
-        }
-    }
-    if (rule.type === "import") {
-        if (rule.import.startsWith("data:")) {
-            rule.import = "data:,";
-        }
+        rule.rules = rule.rules.flatMap((child) => {
+            const decoded = decodeStyleRule(child, hosts, blocked);
+            return decoded ? [decoded] : [];
+        });
     }
     return rule;
 }
 
 const SCOPED_CSS_MAX_ENTRIES = 256;
 const SCOPED_CSS_MAX_BYTES = 4 * 1024 * 1024;
-const scopedCssCache = new Map<string, string>();
+const scopedCssCache = new Map<string, { css: string; blocked: BlockedCssImport[]; size: number }>();
 let scopedCssCacheBytes = 0;
+onCssImportPolicyChange(() => {
+    scopedCssCache.clear();
+    scopedCssCacheBytes = 0;
+});
 
 /** Scopes post-CBS CSS; successful strings use an LRU bounded by entries and UTF-16 key/value bytes. */
 function scopeCss(text: string): string {
-    // Anything decodeStyleRule or the stringify reads must join this exact post-CBS key.
+    const hosts = currentCssImportHosts();
     const cached = scopedCssCache.get(text);
     if (cached !== undefined) {
         scopedCssCache.delete(text);
         scopedCssCache.set(text, cached);
-        return cached;
+        for (const { host, url } of cached.blocked) recordBlockedCssImport(host, url);
+        return cached.css;
     }
 
+    const blocked = new Map<string, BlockedCssImport>();
     const ast = css.parse(text);
     const rules = ast?.stylesheet?.rules;
     if (rules) {
-        for (let i = 0; i < rules.length; i++) {
-            rules[i] = decodeStyleRule(rules[i]);
-        }
-        ast.stylesheet.rules = rules;
+        ast.stylesheet.rules = rules.flatMap((rule) => {
+            const decoded = decodeStyleRule(rule, hosts, blocked);
+            return decoded ? [decoded] : [];
+        });
     }
     const scoped = css.stringify(ast, {
         indent: "",
         compress: true,
     });
-    const size = (text.length + scoped.length) * 2;
+    const blockedHosts = [...blocked.values()];
+    for (const { host, url } of blockedHosts) recordBlockedCssImport(host, url);
+    const size =
+        (text.length +
+            scoped.length +
+            blockedHosts.reduce((sum, item) => sum + item.host.length + item.url.length, 0)) *
+        2;
     if (size > SCOPED_CSS_MAX_BYTES) return scoped;
 
     while (scopedCssCache.size >= SCOPED_CSS_MAX_ENTRIES || scopedCssCacheBytes + size > SCOPED_CSS_MAX_BYTES) {
         const oldest = scopedCssCache.keys().next().value!;
-        scopedCssCacheBytes -= (oldest.length + scopedCssCache.get(oldest)!.length) * 2;
+        scopedCssCacheBytes -= scopedCssCache.get(oldest)!.size;
         scopedCssCache.delete(oldest);
     }
-    scopedCssCache.set(text, scoped);
+    scopedCssCache.set(text, { css: scoped, blocked: blockedHosts, size });
     scopedCssCacheBytes += size;
     return scoped;
 }

@@ -4,6 +4,22 @@ const memoryCostText = (calls: number, tokens: number) =>
 
 /** Korean `DeepPartial` overrides of `src/lang/en.ts`; missing strings inherit English. */
 export const languageKorean = {
+    cssImportTrust: {
+        title: "CSS 가져오기를 허용한 도메인",
+        blockedTitle: "외부 스타일시트를 차단했습니다",
+        warning:
+            "도메인을 허용하면 해당 스타일시트가 채팅 말풍선뿐 아니라 앱 전체의 모양을 바꿀 수 있습니다. 신뢰하는 도메인만 허용해 주세요.",
+        description:
+            "알려진 글꼴 서비스와 일부 한글 글꼴 CDN 경로는 기본으로 허용합니다. 그 밖의 HTTPS 스타일시트는 승인이 필요하며, 허용한 도메인은 모든 채팅에 적용됩니다.",
+        domain: "도메인 또는 HTTPS URL",
+        allow: "도메인 허용",
+        ignore: "무시",
+        add: "추가",
+        remove: "삭제",
+        invalid: "인증 정보, 포트, 와일드카드, IP 주소가 없는 올바른 도메인 또는 HTTPS URL을 입력해 주세요.",
+        duplicate: "이미 허용한 도메인입니다.",
+        limit: "도메인은 최대 100개까지 허용할 수 있습니다. 화면 설정에서 기존 도메인을 삭제한 뒤 추가해 주세요.",
+    },
     oocPanel: {
         title: "OOC 세션",
         close: "OOC 세션 닫기",

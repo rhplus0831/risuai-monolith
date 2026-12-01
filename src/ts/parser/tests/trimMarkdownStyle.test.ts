@@ -21,10 +21,19 @@ vi.mock(import("../../stores.svelte"), async () => (await import("src/ts/tests/s
 
 //#endregion
 
+import {
+    allowCssImportHost,
+    removeCssImportHost,
+    cssImportTrust,
+    dismissPendingCssImportHost,
+    resetCssImportTrustState,
+} from "../cssImportTrust.svelte";
 import { settings } from "../../storage/settingsViews.svelte";
 
 beforeEach(() => {
     vi.spyOn(performance, "now").mockReturnValue(0);
+    settings.ui.allowedCssImportHosts = [];
+    resetCssImportTrustState();
 });
 afterEach(() => {
     vi.restoreAllMocks();
@@ -329,6 +338,63 @@ describe.each([
         },
     ],
 ] as const)("%s style boundaries", (_name, trim) => {
+    it.each([
+        '"data:text/css,body"',
+        'url("data:text/css,body")',
+        "url(DATA:text/css,body)",
+        String.raw`"\64 ata:text/css,body"`,
+        '"http://evil.example/a.css"',
+    ])("removes unsafe imports completely: %s", (target) => {
+        const result = trim(`<style>@import ${target};.probe{color:red}</style><p>x</p>`);
+        expect(result).not.toContain("@import");
+        expect(result).toContain(".chattext .x-risu-probe{color:red;}");
+        expect(cssImportTrust.pendingCssImportHosts).toEqual([]);
+    });
+
+    it.each([
+        "https://fonts.googleapis.com/css2?family=Roboto",
+        "https://cdn.jsdelivr.net/gh/projectnoonnu/font/style.css",
+    ])("preserves built-in imports: %s", (url) => {
+        expect(trim(`<style>@import url("${url}");</style>`)).toContain(`@import url("${url}");`);
+        expect(cssImportTrust.pendingCssImportHosts).toEqual([]);
+    });
+
+    it("invalidates cached CSS when a host is allowed, removed, or replaced directly in settings", () => {
+        const source = '<style>@import "https://evil.example/a.css"; .probe{color:red}</style>';
+        expect(trim(source)).not.toContain("@import");
+        expect(cssImportTrust.pendingCssImportHosts).toEqual([
+            { host: "evil.example", sampleUrl: "https://evil.example/a.css" },
+        ]);
+        allowCssImportHost("evil.example");
+        expect(settings.ui.allowedCssImportHosts).toEqual(["evil.example"]);
+        expect(cssImportTrust.pendingCssImportHosts).toEqual([]);
+        expect(trim(source)).toContain('@import "https://evil.example/a.css";');
+        removeCssImportHost("evil.example");
+        expect(trim(source)).not.toContain("@import");
+        settings.ui.allowedCssImportHosts = ["evil.example"];
+        expect(trim(source)).toContain('@import "https://evil.example/a.css";');
+        settings.ui.allowedCssImportHosts = [];
+        expect(trim(source)).not.toContain("@import");
+    });
+
+    it("replays cached blocked hosts in a fresh session and respects dismissal", () => {
+        const source = '<style>@import "https://cached.example/a.css";</style>';
+        trim(source);
+        dismissPendingCssImportHost("cached.example");
+        expect(trim(source)).not.toContain("@import");
+        expect(cssImportTrust.pendingCssImportHosts).toEqual([]);
+        resetCssImportTrustState();
+        trim(source);
+        expect(cssImportTrust.pendingCssImportHosts.map(({ host }) => host)).toEqual(["cached.example"]);
+    });
+
+    it.each(["@media all", "@supports (display:grid)", "@layer fonts"])("filters nested imports inside %s", (group) => {
+        const result = trim(`<style>${group}{@import "https://nested.example/a.css";.probe{color:red}}</style>`);
+        expect(result).not.toContain("@import");
+        expect(result).toContain(".chattext .x-risu-probe{color:red;}");
+        expect(cssImportTrust.pendingCssImportHosts.map(({ host }) => host)).toEqual(["nested.example"]);
+    });
+
     it.each(["style", "STYLE"])("scopes %s with attributes after Markdown parsing", async (tag) => {
         const md = await ParseMarkdown(
             `<${tag} media="all" onload="bad()">body{display:none}.probe{color:red}</${tag}><p>x</p>`,

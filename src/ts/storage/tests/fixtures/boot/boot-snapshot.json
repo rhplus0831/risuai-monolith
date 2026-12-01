@@ -440,6 +440,7 @@
   "falModel": "fal-ai/flux/dev",
   "falLoraScale": 1,
   "customCSS": "",
+  "allowedCssImportHosts": [],
   "jsonSchemaEnabled": false,
   "jsonSchema": "",
   "strictJsonSchema": true,

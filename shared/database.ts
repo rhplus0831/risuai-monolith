@@ -471,6 +471,7 @@ export interface Database {
     falLoraScale: number;
     moduleIntergration: string;
     customCSS: string;
+    allowedCssImportHosts: string[];
     jsonSchemaEnabled: boolean;
     jsonSchema: string;
     strictJsonSchema: boolean;

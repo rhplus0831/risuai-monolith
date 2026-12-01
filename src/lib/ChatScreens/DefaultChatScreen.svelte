@@ -102,6 +102,7 @@
     import CreatorQuote from "./CreatorQuote.svelte";
     import { stopTTS } from "src/ts/process/tts";
     import MainMenu from "../UI/MainMenu.svelte";
+    import CssImportBanner from "./CssImportBanner.svelte";
     import RefusedDataBanner from "../UI/RefusedDataBanner.svelte";
     import ClosedChatScreen from "./ClosedChatScreen.svelte";
     import { selection } from "src/ts/storage/selection.svelte";
@@ -1785,6 +1786,7 @@
         {@const draftSendDisabled = !composer.draft.trim() || screenBusy}
         {#if displayedChat}
             <div class="chat-screen-content-width" style:--chat-screen-width="{settings.ui.chatScreenWidth ?? 900}px">
+                <CssImportBanner />
                 <RefusedDataBanner form="chat" chaId={displayedChat.chaId} chatId={displayedChat.chatId} />
             </div>
         {/if}

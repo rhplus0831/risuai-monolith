@@ -35,7 +35,6 @@ Sources the entries name (drop a line when no entry names it any more):
 ## Contents
 
 - [Models and tools](#models-and-tools): 1
-- [Rendering](#rendering): 1
 
 ## Models and tools
 
@@ -54,25 +53,3 @@ can deliberately rely on `sendName` + `groupTemplate`/`groupOtherBotRole` format
 **Suggested handling:** Owner decision — decide whether to retire/hide `sendName` for single-character presets, keep it
 for imported presets only, or expose dedicated single-character speaker-prefix controls without changing existing
 imported presets' emitted roles.
-
-## Rendering
-
-### An `@import` in card or message CSS is installed without scoping
-
-`scopeCss` rewrites the rules of its own tree and blanks an `import` rule only when its target starts with `data:`
-(`src/ts/parser/parser.svelte.ts`, the `rule.type === "import"` branch). The CSS parser keeps the quotes or the
-`url(...)` wrapper, so `@import "data:text/css,…"` and `@import url(https://…)` pass the check, and `restoreStyles`
-installs them through both trim functions; the imported sheet is never parsed or scoped. Found 2026-11-14 by the wide
-review (cut I6, P1) and confirmed by a second reader: a greeting with
-`<style>@import "data:text/css,.outside%7Bcolor%3Ared%7D";</style>` kept the import in the returned stylesheet, where
-every other rule is rewritten under `.chattext`.
-
-**Why it matters:** a card, a model reply, a module's display content, or a hub page's extra HTML can style the whole
-app, not only its own message, and an `https:` import makes a request to a host of the author's choice when the chat
-opens. No plugin and no low-level grant is needed.
-
-**Suggested handling:** the owner's decision, since it costs compatibility: dropping every import closes it and also
-stops cards that load web fonts this way; allowing only known font hosts (whose sheets hold `@font-face` rules) keeps
-most of those; loading and scoping the imported sheet is a larger change.
-
-**Decision:** owner, 2026-11-15: left as it is; the owner will deal with it separately. Do not fix it in passing.

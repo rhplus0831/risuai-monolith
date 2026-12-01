@@ -71,6 +71,23 @@ function expectIdempotent(normalize: Normalizer, input: unknown) {
 }
 
 describe("every section normalizer", () => {
+    it("normalizes and deduplicates CSS import approvals, defaulting old or malformed records to no grants", () => {
+        expect(normalizeUi({}).allowedCssImportHosts).toEqual([]);
+        expect(normalizeUi({ allowedCssImportHosts: "example.com" }).allowedCssImportHosts).toEqual([]);
+        const input = {
+            allowedCssImportHosts: [
+                "Fonts.Example.COM",
+                "https://fonts.example.com/a.css",
+                "other.example",
+                5,
+                null,
+                "http://bad.example",
+                "*.example.com",
+            ],
+        };
+        expect(normalizeUi(input).allowedCssImportHosts).toEqual(["fonts.example.com", "other.example"]);
+        expectIdempotent(normalizeUi, input);
+    });
     it("defaults Half Streaming off and preserves an explicit provider preference", () => {
         expect(normalizeProviders(undefined).halfStreaming).toBe(false);
         expect(normalizeProviders({}).halfStreaming).toBe(false);
@@ -213,6 +230,7 @@ function mutationTolerant(section: SectionKind, kept: Record<string, unknown>): 
         out.customTextTheme = { marker: "customTextTheme", FontColorQuote1: "#8BE9FD", FontColorQuote2: "#FFB86C" };
         // An entry without an id is not a blocked creator.
         out.blockedRealmCreators = [];
+        out.allowedCssImportHosts = [];
     }
     if (section === "providers") {
         // A marker object is not a Unicode Script name.

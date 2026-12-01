@@ -240,6 +240,10 @@ Pages live in `src/lib/Setting/Pages/`.
   takes `componentProps: { noAccordion: true }` in a collapsible section.
 - Keep a conditional item with the item its condition reads. A page-wide gate such as `translator` or `translatorType`
   can span sections, including Translation's Behavior and Cache.
+- Display's Custom CSS section includes `Display/CssImportHosts.svelte`. It validates exact domains or HTTPS URLs
+  through `shared/cssImportPolicy.ts`, then writes `ui.allowedCssImportHosts` through the CSS trust actions so chat
+  styles update immediately. The approval policy and session banner belong to
+  [CSS rendering](cbs-rendering.md#shared-styles).
 - See `getSettingValue` and `setSettingValue` in `src/ts/setting/utils.ts` for read and write precedence.
 - `SettingCheck` leaves an absent optional field unset on mount, including in collapsed groups. `CheckInput` displays it
   as false until a user edit.

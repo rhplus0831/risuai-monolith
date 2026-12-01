@@ -261,6 +261,7 @@ export const SECTION_FIELDS = {
         "unformatQuotes",
         "enableDevTools",
         "customCSS",
+        "allowedCssImportHosts",
         "customQuotes",
         "customQuotesData",
         "guiHTML",

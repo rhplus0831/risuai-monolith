@@ -1,4 +1,5 @@
 import { DEFAULT_NEW_CHAT_BINDING, isNewChatBinding } from "../../../../shared/chatBinding.ts";
+import { normalizeAllowedCssImportHosts } from "../../../../shared/cssImportPolicy.ts";
 import { defaultColorScheme } from "../../../../shared/colorScheme.ts";
 import {
     DEFAULT_CHAT_LOAD_ADDITIONAL_PAGES,
@@ -97,6 +98,7 @@ const spec: SectionSpec<"ui"> = {
     unformatQuotes: ["boolean", false],
     enableDevTools: ["boolean"],
     customCSS: ["string", ""],
+    allowedCssImportHosts: ["array", []],
     customQuotes: ["boolean", false],
     customQuotesData: ["array", ["“", "”", "‘", "’"]],
     guiHTML: ["string"],
@@ -158,6 +160,7 @@ const spec: SectionSpec<"ui"> = {
 
 export function normalizeUi(input: unknown): SectionResource<"ui"> {
     const record = normalizeSection("ui", spec, input);
+    record.allowedCssImportHosts = normalizeAllowedCssImportHosts(record.allowedCssImportHosts);
     const creatorIds = new Set<string>();
     record.blockedRealmCreators = (record.blockedRealmCreators as unknown[]).flatMap((creator) => {
         if (!isPlainObject(creator) || typeof creator.id !== "string" || !creator.id || creatorIds.has(creator.id)) {

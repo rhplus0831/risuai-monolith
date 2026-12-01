@@ -157,6 +157,7 @@ const METATRON_ONLY_SETTINGS = [
     "completionWaitMaxSeconds",
     "chatTrashDays",
     "chatHistoryEnabled",
+    "allowedCssImportHosts",
     "chatHistoryMinutes",
     "chatHistoryDays",
     "chatHistoryMaxMb",

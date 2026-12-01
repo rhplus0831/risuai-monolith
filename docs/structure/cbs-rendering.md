@@ -39,6 +39,9 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
   `src/lib/ChatScreens/ChatBody.svelte`'s image prefix scan (`findAssetPrefix`).
 - `src/ts/parser/safeHtml.ts`: `escapeHtml` for scalar names and `sanitizeExportHtml`, the final HTML export policy
   shared with `parseMarkdownSafe`.
+- `shared/cssImportPolicy.ts`: CSS import target decoding, hostname normalization and the font allowlist.
+  `src/ts/parser/cssImportTrust.svelte.ts` owns session prompts and policy invalidation;
+  `src/lib/ChatScreens/CssImportBanner.svelte` offers host approval and session dismissal.
 - `src/lib/Playground/PlaygroundSyntax.svelte` runs `risuChatParser` and `src/lib/Playground/PlaygroundParser.svelte`
   runs `ParseMarkdown`.
 
@@ -161,6 +164,11 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
 - `trimMarkdownSharingStyles` and the `src/ts/parser/chatStyles.ts` header have the placeholder, ordering, and
   retained-sheet rules. See [Bilingual rendering](translation.md#bilingual-rendering) for pruning order.
 - Equal CSS after CBS is scoped once ([Caches](#caches)) and reaches the registry as one `css` string.
+- `scopeCss` removes denied and unapproved `@import` nodes, including inside grouping rules. Built-in font hosts and
+  selected Korean font paths on jsDelivr remain allowed. Other HTTPS hosts require approval through the chat banner or
+  Display → Theme → Custom CSS. `ui.allowedCssImportHosts` stores exact host grants; Ignore only hides the prompt for
+  the session. Removing a grant blocks it again. `ChatBody` observes the policy version when preparing both pending and
+  settled HTML, updating inline and shared sheets without reloading or remounting rows.
 - Retained layer sheets keep the first declaration order of layers. The shared-sheet position still matters for
   conflicts the layer step leaves tied. `scopeCss` sends unsupported `@scope` syntax to the CSS error fallback.
 - The registry's hidden container sits at the end of `.default-chat-screen`, after the rows, greeting, `BackgroundDom`,
@@ -196,6 +204,9 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
   `scopedEvaluators` and the `syncAssetsCache` maps. Controller loss in `src/ts/bootstrap.ts` clears `fileSrcCache`
   through `invalidateFileSrcCache`. The tab's other caches include `mediaObjectUrls` in `src/ts/process/files/inlays.ts`
   and `CSS.highlights` in `src/ts/gui/highlight.ts`.
+- Scoped CSS entries include blocked host metadata, replayed on cache hits. A changed normalized `allowedCssImportHosts`
+  snapshot clears the cache and advances `cssImportPolicyVersion`, including synchronized settings changes. Session
+  prompts deduplicate by host and retain at most 20 entries; saved grants cap at 100.
 - The server result LRU stores text and emotions (`server/src/prompt/transformCache.ts` `createTransformCache`). Its key
   includes the stored chat revision, so a remount after a save misses the old server result. See `baseKey`, `targetKey`
   and `cachedResults` in `server/src/prompt/transform.ts`.
@@ -240,8 +251,10 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
 - `trimPurifyConfig` admits the script attributes and DOMPurify keeps form controls while stripping event handlers and
   `javascript:` values. `Chat.svelte`'s `handleFormTriggerWithin` prevents navigation on every row form submit.
 - Both trim functions use `restoreStyles` for encoded and ordinary styles in the sanitized tree. `decodeStyleRule` must
-  keep nested rules scoped and preserve the scope on a second trim of translated HTML. Imported stylesheets remain an
-  [open exception](../backlog/found-issues.md#an-import-in-card-or-message-css-is-installed-without-scoping).
+  keep nested rules scoped and preserve the scope on a second trim of translated HTML. CSS import targets are decoded
+  before classification: `data:`, other non-HTTPS schemes, relative URLs, credentials, malformed targets and path
+  traversal are always stripped without prompting. Built-in CDN path checks use URL-normalized paths and repository or
+  package boundaries, never a blanket grant for jsDelivr. User grants match exact normalized DNS hostnames.
 - Code that serializes or clones a row (plugins reading `.chattext`, `html-to-image` screenshots, which inline computed
   styles) gets the placeholders without the shared CSS, plus any retained sheets.
 - A row whose sheet was removed after a real gap (a `{#key}` reload, a remount) gets a new one. Rows `Chats` trims are
@@ -299,6 +312,11 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md).
   `pnpm --silent test:agent server/src/tests/{transform,transformService,transformBudget,dynamicAssets}.test.ts`.
 - Shared toggles: `pnpm --silent test:agent shared/prompt/toggles.test.ts`.
 - `src/lib/ChatScreens/Chat.controls.test.ts` exercises GUI name substitutions against ordinary CBS output.
+- CSS import policy and live approval: `shared/tests/cssImportPolicy.test.ts`,
+  `src/ts/parser/tests/trimMarkdownStyle.test.ts`, `src/lib/ChatScreens/CssImportBanner.svelte.test.ts`,
+  `src/lib/ChatScreens/ChatBody.styles.svelte.test.ts`, and
+  `src/lib/Setting/Pages/Display/CssImportHosts.svelte.test.ts` cover stripping, cache replay, approval/revocation,
+  mounted shared sheets, settings validation and English/Korean key parity.
 - Editor component checks (`src/lib/ChatScreens/PartialEditController.test.ts`,
   `src/lib/ChatScreens/tests/PartialEditControllerIme.test.ts`, `src/lib/Others/MonacoEditor.test.ts`) run with the
   [UI checks](ui-theming.md#tests).
@@ -340,6 +358,9 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md).
 
 ### Limitations
 
+- Approved imported stylesheets are loaded by the browser and can affect the whole app; their contents, redirects and
+  transitive imports are not fetched or scoped by the parser. The banner and Display domain manager explain this trust
+  boundary. Built-in exceptions are limited to dedicated font hosts and selected font repository/package paths.
 - `{{// ...}}` stays literal everywhere in rendered and prompt text: `shared/cbs/registry.ts` registers it `doc_only`,
   so the evaluator leaves it. Only lore key matching strips it (`shared/lore/activation.ts`). Decision: client/server
   and upstream parity (`server/src/tests/fixtures/cbs-parity.json`).

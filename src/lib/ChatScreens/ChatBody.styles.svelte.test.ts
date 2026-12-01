@@ -25,6 +25,8 @@ vi.mock("src/ts/alert", async (original) => ({
     alertError: vi.fn(),
 }));
 
+import { settings } from "src/ts/storage/settingsViews.svelte";
+import { allowCssImportHost, removeCssImportHost, resetCssImportTrustState } from "src/ts/parser/cssImportTrust.svelte";
 import ChatBody from "./ChatBody.svelte";
 import ChatStyleProviderFixture from "./tests/ChatStyleProviderFixture.svelte";
 import { ChatStyleRegistry } from "src/ts/parser/chatStyles";
@@ -44,6 +46,8 @@ let registry: ChatStyleRegistry;
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.spyOn(performance, "now").mockReturnValue(0);
+    settings.ui.allowedCssImportHosts = [];
+    resetCssImportTrustState();
 });
 afterEach(async () => {
     for (const instance of mounted.splice(0)) await unmount(instance);
@@ -80,6 +84,23 @@ function render(bodies: Body[]) {
 }
 
 describe("ChatBody under a chat style registry", () => {
+    it("refreshes shared styles immediately on approval, revocation, and synchronized grants", async () => {
+        const imported = '@import "https://live.example/a.css";';
+        const { target } = render([{ id: "a", idx: 0, msgDisplay: styled(imported + ".probe{color:red}", "hello") }]);
+        await until(() => rendered(target, "a"));
+        const body = target.querySelector('[data-body="a"]');
+        expect(sheets()).toEqual([RED]);
+        allowCssImportHost("live.example");
+        await until(() => sheets().some((css) => css?.includes(imported) === true));
+        expect(sheets()).toEqual([imported + RED]);
+        removeCssImportHost("live.example");
+        await until(() => sheets().length === 1 && sheets()[0] === RED);
+        settings.ui.allowedCssImportHosts = ["live.example"];
+        await until(() => sheets().some((css) => css?.includes(imported) === true));
+        settings.ui.allowedCssImportHosts = [];
+        await until(() => sheets().length === 1 && sheets()[0] === RED);
+        expect(target.querySelector('[data-body="a"]')).toBe(body);
+    });
     it("shares scoped CSS and sanitized attributes from an attributed message style", async () => {
         const { target } = render([
             {

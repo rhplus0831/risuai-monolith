@@ -18,6 +18,7 @@
 </script>
 
 <script lang="ts">
+    import { cssImportTrust } from "src/ts/parser/cssImportTrust.svelte";
     import { onDestroy, tick } from "svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import isEqual from "lodash/isEqual";
@@ -54,7 +55,8 @@
      * goes in through `{@html}`. While a render is pending the body shows `lastParsed`: the last finished render,
      * or the loading markup a translation sets with `showTranslationLoading`.
      * `prepareShownBody` reuses the last prepared body while pending only for the same source and
-     * `hideAllImages`; `:then` always prepares again and refreshes it, so CBS variables read inside a pending
+     * `hideAllImages` and the CSS import policy version; `:then` always prepares again and refreshes it,
+     * so CBS variables read inside a pending
      * body update on the next run.
      *
      * Each render run owns an `AbortController` (`parseController`), aborted when the next run starts in
@@ -603,17 +605,24 @@
         | {
               source: string;
               hideImages: boolean;
+              policyVersion: number;
               body: ReturnType<typeof shownBody>;
           }
         | undefined;
 
     function prepareShownBody(source: string, pending = false) {
         const hideImages = settings.ui.hideAllImages;
-        if (pending && shownMemo?.source === source && shownMemo.hideImages === hideImages) {
+        const policyVersion = cssImportTrust.cssImportPolicyVersion;
+        if (
+            pending &&
+            shownMemo?.source === source &&
+            shownMemo.hideImages === hideImages &&
+            shownMemo.policyVersion === policyVersion
+        ) {
             return shownMemo.body;
         }
         const body = shownBody(source);
-        shownMemo = { source, hideImages, body };
+        shownMemo = { source, hideImages, policyVersion, body };
         return body;
     }
 

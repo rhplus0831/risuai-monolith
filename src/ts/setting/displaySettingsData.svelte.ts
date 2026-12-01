@@ -146,6 +146,14 @@ export const displaySettingsItems: SettingItem[] = [
         keywords: ["custom", "css"],
     },
 
+    {
+        id: "display.allowedCssImportHosts",
+        type: "custom",
+        labelKey: "cssImportTrust.title",
+        componentId: "CssImportHosts",
+        keywords: ["css", "import", "font", "domain", "allowlist"],
+    },
+
     // Layout & sizing tab: Element sizes
     {
         id: "display.zoomsize",
@@ -559,7 +567,7 @@ export const displaySettingsTabs: DisplaySettingsTab[] = [
                 labelKey: "settingsSectionCustomCSS",
                 descriptionKey: "settingsSectionCustomCSSDesc",
                 collapsible: true,
-                items: itemsById(displaySettingsItems, ["display.customCSS"]),
+                items: itemsById(displaySettingsItems, ["display.customCSS", "display.allowedCssImportHosts"]),
             },
         ],
     },

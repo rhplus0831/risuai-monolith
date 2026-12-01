@@ -97,7 +97,11 @@ describe("trimMarkdownSharingStyles", () => {
 
     it.each([
         ["@layer", "@layer c2a { .probe { color: red } }", "@layer c2a{.chattext .x-risu-probe{color:red;}}"],
-        ["layer()", "@import url(x.css) layer(a);", "@import url(x.css) layer(a);"],
+        [
+            "layer()",
+            "@import url(https://fonts.bunny.net/css) layer(a);",
+            "@import url(https://fonts.bunny.net/css) layer(a);",
+        ],
     ])("keeps a prepared sheet with %s inline", async (_name, css, scoped) => {
         const md = await notrim(`<STYLE>${css}</STYLE><span class="probe">x</span>`);
         const shared = trimMarkdownSharingStyles(md);

@@ -7,6 +7,22 @@ const memoryCostText = (calls: number, tokens: number) =>
 
 /** Complete UI string catalog and source type; other `src/lang/` locales supply `DeepPartial` overrides. */
 export const languageEnglish = {
+    cssImportTrust: {
+        title: "Allowed CSS import domains",
+        blockedTitle: "External stylesheet blocked",
+        warning:
+            "Allowing a domain lets its stylesheets affect the whole app, beyond chat bubbles. Only allow domains you trust.",
+        description:
+            "Known font services and selected Korean font CDN paths are allowed by default. Other HTTPS stylesheets need your approval; saved domains apply to all chats.",
+        domain: "Domain or HTTPS URL",
+        allow: "Allow domain",
+        ignore: "Ignore",
+        add: "Add",
+        remove: "Remove",
+        invalid: "Enter a valid domain or HTTPS URL without credentials, ports, wildcards, or IP addresses.",
+        duplicate: "This domain is already allowed.",
+        limit: "You can allow up to 100 domains. Remove one in Display settings to add another.",
+    },
     oocPanel: {
         title: "OOC session",
         close: "Close OOC session",
