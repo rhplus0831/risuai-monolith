@@ -1,6 +1,7 @@
 import fc from "fast-check";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { InlayResource } from "../../../../../shared/resources.ts";
+import { ASSET_LEASE_MS } from "../../../../../shared/assetLifecycle.ts";
 import { FakeResourceServer } from "../../../storage/tests/fakeResourceServer";
 import { warmModules } from "../../../storage/tests/mutationStoresHarness";
 import type { InlayAsset } from "../inlays";
@@ -114,8 +115,36 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+    I.seedInlays([]);
     vi.useRealTimers();
     vi.clearAllMocks();
+});
+
+describe("created inlay lease renewal", () => {
+    test.each(["removeInlayAsset", "noteRemoteInlay", "seedInlays"] as const)(
+        "renews metadata at half the lease and stops after %s",
+        async (stop) => {
+            vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+            await I.setInlayAsset("pending", image(blobOf("unsent")));
+            const reads = () =>
+                fake.requests.filter((r) => r.method === "GET" && r.path === "/api/resources/inlays/pending");
+            const initialReads = reads().length;
+            await vi.advanceTimersByTimeAsync(ASSET_LEASE_MS / 2 - 1);
+            expect(reads()).toHaveLength(initialReads);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(reads()).toHaveLength(initialReads + 1);
+            expect(vi.getTimerCount()).toBe(1);
+
+            if (stop === "removeInlayAsset") await I.removeInlayAsset("pending");
+            else if (stop === "noteRemoteInlay") I.noteRemoteInlay("pending", null);
+            else I.seedInlays([]);
+            const stoppedReads = reads().length;
+            expect(vi.getTimerCount()).toBe(0);
+            await vi.advanceTimersByTimeAsync(2 * ASSET_LEASE_MS);
+            expect(reads()).toHaveLength(stoppedReads);
+            expect(vi.getTimerCount()).toBe(0);
+        },
+    );
 });
 
 describe("setInlayAsset", () => {

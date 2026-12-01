@@ -10,7 +10,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import zlib from "node:zlib";
 import { afterEach, expect, it, vi } from "vitest";
-import { ASSET_LIST_CAP } from "../../../shared/assetLifecycle.ts";
+import { ASSET_LEASE_MS, ASSET_LIST_CAP } from "../../../shared/assetLifecycle.ts";
 import { COMPRESS_MIN_BYTES } from "../http/compressedJson.ts";
 import { createAssetLifecycle, recognize, walkJson, type AssetLifecycleOptions } from "../data/assetLifecycle.ts";
 import { createChatHistoryStore, type ChatHistoryStore } from "../data/chatHistoryStore.ts";
@@ -646,6 +646,66 @@ function captureHistory(history: ChatHistoryStore) {
     if (result.outcome !== "captured") throw new Error("Expected a chat history capture");
     return result.capture;
 }
+
+it("retains captured character mappings and inlay assets after their live records are deleted", async () => {
+    const f = fixture({ history: true });
+    const mapped = "assets/captured-emotion.png";
+    const attached = "assets/captured-inlay.png";
+    f.asset(mapped);
+    f.asset(attached);
+    f.chat({}, [{ role: "user", chatId: "m", data: "{{inlay::captured-inlay}}" }]);
+    f.put("characters", "alice", { chaId: "alice", emotionImages: [["happy", mapped]] });
+    f.put("inlays", "captured-inlay", { name: "Photo", type: "image", ext: "png", asset: attached });
+    const capture = captureHistory(f.history!);
+    for (const [kind, id] of [
+        ["characters", "alice"],
+        ["inlays", "captured-inlay"],
+    ]) {
+        const definition = kinds.get(kind)!;
+        f.store.delete(definition, id, f.store.get(definition, id)!.revision);
+        expect(f.store.get(definition, id)).toBeNull();
+    }
+    expect(f.store.chatRevision("alice", "chat")).toBeNull();
+    const protectedScan = await f.lifecycle.scan();
+    expect(protectedScan.complete, protectedScan.reasons.join("\n")).toBe(true);
+    expect(f.ledger().assets).toEqual([]);
+    expect(protectedScan.unreferenced.candidates).toEqual([]);
+    expect(f.history!.delete({ scope: "captures", ids: [capture.id] })).toMatchObject({ outcome: "ok" });
+    expect((await f.lifecycle.scan()).complete).toBe(true);
+    expect(
+        f
+            .ledger()
+            .assets.map(({ key }) => key)
+            .sort(),
+    ).toEqual([mapped, attached].sort());
+});
+
+it("excludes claimed and targeted-read inlays from orphan scans while bulk and boot reads leave orphans sweepable", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    const clock = sweepClock();
+    const s = await createResourceTestClient({ assetLifecycle: clock.options });
+    cleanups.push(() => s.close());
+    const ids = ["scan-claimed", "scan-targeted", "scan-bulk", "scan-boot"];
+    for (const id of ids) {
+        await s.create("inlays", id, { name: id, type: "image", ext: "png", asset: `assets/${id}.png` });
+    }
+    // Expire the creation claims; only the reads below may renew them.
+    vi.advanceTimersByTime(ASSET_LEASE_MS + 1);
+    claimInlayId("scan-claimed");
+    expect((await s.get("inlays", "scan-targeted")).status).toBe(200);
+    expect((await s.request("/api/resources?kinds=inlays")).status).toBe(200);
+    expect((await s.json("/api/resources/boot", { kinds: ["inlays"] })).status).toBe(200);
+    await matureSweep(s, clock);
+    const scan = await s.context.assetLifecycle.scan();
+    expect(scan.complete, scan.reasons.join("\n")).toBe(true);
+    expect(scan.orphanInlays.records.map(({ id }) => id).sort()).toEqual(["scan-boot", "scan-bulk"]);
+    const swept = await s.context.assetLifecycle.sweep({ dryRun: false, keys: [], inlays: ids });
+    expect(swept.removedInlays.sort()).toEqual(["scan-boot", "scan-bulk"]);
+    expect((await s.get("inlays", "scan-boot")).status).toBe(404);
+    expect((await s.get("inlays", "scan-bulk")).status).toBe(404);
+    expect((await s.get("inlays", "scan-claimed")).status).toBe(200);
+    expect((await s.get("inlays", "scan-targeted")).status).toBe(200);
+});
 
 function captureOnlyNote(f: ReturnType<typeof fixture>, note: string) {
     // Use the fixture's SQL connection so only the history counter advances. A live-store

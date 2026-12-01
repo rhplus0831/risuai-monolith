@@ -1902,6 +1902,7 @@ export const languageEnglish = {
             "plugin-storage": "Plugin data RisuAI keeps in the browser",
             inlays: "Chats with inlay images (the images are not in the file)",
             "memory-unreadable": "Chats whose structured memory could not be read",
+            checkpoints: "Chat checkpoints",
             "memory-pages": "Structured Memory pages",
             "memory-threads": "Structured Memory threads",
             "structured-memory-presets": "Customized Structured Memory settings in presets",

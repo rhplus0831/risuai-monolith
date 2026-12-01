@@ -548,6 +548,46 @@ describe("periodic snapshots", () => {
         await manager.exclusive(async () => {});
     }
 
+    it("snapshots an unsaved pre-restart write once and persists the scheduler separately from pins", async () => {
+        const { dir, store, manager, backups } = setup({ intervalMs: 30 });
+        store.put(docs, "durable", { text: "Before restart" }, null);
+        expect(manager.list()).toEqual([]);
+        await manager.stop();
+        store.close();
+        const pinsFile = path.join(backups, "pins.json");
+        const pins = JSON.stringify({ version: 1, entries: {} });
+        writeFileSync(pinsFile, pins);
+        const file = path.join(dir, "data", "resources.sqlite");
+        const reopen = () => {
+            const store = createResourceStore({ file, kinds });
+            stores.push(store);
+            const manager = createSnapshotManager({ store, dir: backups, intervalMs: 30 });
+            managers.push(manager);
+            manager.start();
+            return { store, manager };
+        };
+        const restarted = reopen();
+        expect(restarted.store.writeCount()).toBe(0);
+        await tick(restarted.manager);
+        const [snapshot] = restarted.manager.list();
+        expect(restarted.manager.list()).toHaveLength(1);
+        expect(readSnapshotFile(path.join(backups, `${snapshot.id}.sqlite`), kinds).rows).toMatchObject([
+            { id: "durable", text: JSON.stringify({ text: "Before restart" }) },
+        ]);
+        const schedulerFile = path.join(backups, "scheduler.json");
+        const scheduler = readFileSync(schedulerFile, "utf8");
+        expect(JSON.parse(scheduler)).toEqual({ epoch: restarted.store.epoch(), durableWrites: 1 });
+        expect(readFileSync(pinsFile, "utf8")).toBe(pins);
+        await restarted.manager.stop();
+        restarted.store.close();
+
+        const covered = reopen();
+        await tick(covered.manager);
+        expect(covered.manager.list()).toEqual([snapshot]);
+        expect(readFileSync(schedulerFile, "utf8")).toBe(scheduler);
+        expect(readFileSync(pinsFile, "utf8")).toBe(pins);
+    });
+
     it("snapshot only after a committed write since the last one", async () => {
         const { store, manager } = setup({ intervalMs: 30 });
         manager.start();

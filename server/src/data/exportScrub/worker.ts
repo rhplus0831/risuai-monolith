@@ -3,6 +3,8 @@ import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
 import { selectPartialBackupAssets } from "../../../../shared/backups.ts";
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
+import { isAssetStorageKey } from "../../routes/storage.ts";
+import { collectAssetReferences } from "../upstream/assetReferences.ts";
 import type { ExportScrubInput, ExportScrubResult } from "./runner.ts";
 
 export type ExportScrubWorkerMessage = { type: "done"; result: ExportScrubResult } | { type: "error"; message: string };
@@ -20,6 +22,7 @@ try {
     }
     const archived = new DatabaseSync(output);
     let selectedKeys: string[] = [];
+    const referenced = new Set<string>();
     try {
         // Like backupTo's copy, the archive is one self-contained rollback-journal database.
         archived.exec("PRAGMA journal_mode = DELETE");
@@ -37,11 +40,70 @@ try {
             selectedKeys = selectPartialBackupAssets(
                 rows.map((row) => ({ kind: row.kind as string, data: JSON.parse(row.data as string) })),
             ).map((asset) => asset.key);
+        } else {
+            const walk = (input: unknown, mappedKeys: ReadonlySet<string> = new Set()) => {
+                const pending = [input];
+                while (pending.length) {
+                    const value = pending.pop();
+                    if (typeof value === "string") {
+                        // Storage permits spaces and punctuation in file names. Only mapped asset
+                        // fields establish that a whole string containing prose delimiters is a key.
+                        if (isAssetStorageKey(value) && (mappedKeys.has(value) || !/[\s"'<>`{}\[\](),;]/.test(value))) {
+                            referenced.add(value);
+                        } else {
+                            for (const match of value.matchAll(/assets\/[^\s"'<>`{}\[\](),;]+/g)) {
+                                const trimmed = match[0].replace(/\.+$/, "");
+                                const key = isAssetStorageKey(match[0]) ? match[0] : trimmed;
+                                if (isAssetStorageKey(key)) referenced.add(key);
+                            }
+                        }
+                        for (const match of value.matchAll(/\/(?:api\/asset|sw\/img)\/([0-9a-f]+)/gi)) {
+                            const key = Buffer.from(match[1], "hex").toString("utf8");
+                            if (isAssetStorageKey(key)) referenced.add(key);
+                        }
+                        if (/^\s*[\[{]/.test(value)) {
+                            try {
+                                pending.push(JSON.parse(value));
+                            } catch {
+                                /* Plain prose. */
+                            }
+                        }
+                    } else if (value && typeof value === "object") {
+                        for (const [key, child] of Object.entries(value)) {
+                            pending.push(key);
+                            if ((key === "asset" || key === "uri") && isAssetStorageKey(child)) referenced.add(child);
+                            else pending.push(child);
+                        }
+                    }
+                }
+            };
+            for (const row of archived.prepare("SELECT kind, data FROM resources").iterate()) {
+                const data: unknown = JSON.parse(row.data as string);
+                const mappedKeys = new Set(
+                    collectAssetReferences([{ kind: row.kind as string, data }])
+                        // Plugin values are arbitrary text, so the generic walk tokenizes them.
+                        .filter((ref) => ref.role !== "plugin" && isAssetStorageKey(ref.key))
+                        .map((ref) => ref.key),
+                );
+                for (const key of mappedKeys) referenced.add(key);
+                walk(data, mappedKeys);
+            }
+            const needles = ["assets/", "/api/asset/", "/sw/img/", "\\u", "\\/"];
+            for (const [table, column] of [
+                ["chats", "meta"],
+                ["messages", "data"],
+            ]) {
+                const filter = needles.map(() => `instr(${column}, ?) > 0`).join(" OR ");
+                for (const row of archived
+                    .prepare(`SELECT ${column} AS data FROM ${table} WHERE ${filter}`)
+                    .iterate(...needles))
+                    walk(JSON.parse(row.data as string));
+            }
         }
     } finally {
         archived.close();
     }
-    post({ type: "done", result: { selectedKeys } });
+    post({ type: "done", result: { selectedKeys, referencedKeys: [...referenced].sort() } });
 } catch (error) {
     post({ type: "error", message: error instanceof Error ? error.message : String(error) });
 }

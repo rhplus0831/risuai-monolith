@@ -26,8 +26,8 @@ const knownCharacters = new Set<string>();
 /**
  * Checks and updates the character order in the database (the `characterOrder` mutation: every
  * character add, remove, restore, and import ends here). Live unordered characters except
- * `§playground` are appended. Trashed characters and archived groups leave the order, as do
- * previously observed characters now absent. Unknown ids keep their place and folder: another tab's order
+ * `§playground` are appended. Trashed and previously observed characters now absent leave the order.
+ * Archived groups retain existing placement but are never appended. Unknown ids keep their place and folder: another tab's order
  * can arrive before its characters. Each walk remembers all current ids,
  * then forgets ids absent from both the list and the resulting order. A folder is dropped when it is
  * empty before its members are filtered, so a folder emptied by the filtering goes on the next call;
@@ -76,10 +76,9 @@ function repairCharOrder(completeInventory: boolean) {
         const charId = char.chaId;
         currentIds.add(charId);
         knownCharacters.add(charId);
-        if (char.trashTime || isArchivedGroup(char)) {
-            continue;
-        }
+        if (char.trashTime) continue;
         charIdSet.add(charId);
+        if (isArchivedGroup(char)) continue;
         if (!ordered.has(charId) && charId !== "§playground") {
             order.push(charId);
         }

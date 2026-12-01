@@ -444,6 +444,79 @@ describe("a card's depth prompt survives import", () => {
     });
 });
 
+it.each(["json", "png", "charx"] as const)(
+    "round-trips VITS bytes and file mappings with Structured Memory instructions through V3 %s",
+    async (type) => {
+        const app = await boot();
+        const instructions = "Keep speaker identities.\nPreserve 한글 and literal {{char}}.";
+        const files = { "voice.onnx": "assets/voice.bin", "config.json": "assets/config.json" };
+        const source = new Map([
+            [files["voice.onnx"], new Uint8Array([0, 255, 17, 128, 42])],
+            [files["config.json"], encode({ speaker: "한글", scale: 0.75 })],
+        ]);
+        const saved = new Map<string, Uint8Array>();
+        vi.spyOn(app.globalApi, "readImage").mockResolvedValue(portrait([]));
+        vi.spyOn(app.globalApi, "loadAssets").mockImplementation(async (keys) => keys.map((key) => source.get(key)!));
+        vi.mocked(app.globalApi.saveAsset).mockImplementation(async (bytes) => {
+            const key = `assets/imported-${saved.size}.bin`;
+            saved.set(key, new Uint8Array(bytes));
+            return key;
+        });
+        // Data-URI/PNG imports use batch saves; give different payloads distinct real asset keys.
+        vi.spyOn(app.globalApi, "assetKey").mockImplementation(
+            async (bytes) => `assets/${Buffer.from(bytes).toString("hex")}.bin`,
+        );
+        vi.spyOn(app.globalApi, "saveAssetBatch").mockImplementation(async (items) => {
+            for (const { key, bytes } of items) saved.set(key, new Uint8Array(bytes));
+        });
+        const media = await import("./media");
+        // A binary routed through image compression must fail the byte comparison.
+        vi.mocked(media.compressImage).mockImplementation(async (bytes) =>
+            [...source.values()].some((value) => Buffer.from(value).equals(Buffer.from(bytes)))
+                ? new Uint8Array([99])
+                : bytes,
+        );
+        const download = vi.spyOn(app.globalApi, "downloadFile").mockResolvedValue(undefined);
+        const writer = new app.globalApi.VirtualWriter();
+        await app.cards.exportCharacterCard(
+            fixtureCharacter({
+                ttsMode: "vits",
+                vits: { id: "voice", name: "Voice", files },
+                structuredMemoryInstructions: instructions,
+            }),
+            type,
+            { spec: "v3", writer },
+        );
+        const data = type === "json" ? (download.mock.calls[0][1] as Uint8Array) : writer.buf.buffer;
+        const before = app.ids();
+        await app.cards.importCharacterProcess({ name: `voice.${type}`, data });
+        const imported = await app.saved(before);
+        expect(alerts.error).not.toHaveBeenCalled();
+        expect(imported.ttsMode).toBe("vits");
+        expect(imported.structuredMemoryInstructions).toBe(instructions);
+        expect(Object.keys(imported.vits.files).sort()).toEqual(Object.keys(files).sort());
+        for (const [name, key] of Object.entries(files)) {
+            expect(saved.get(imported.vits.files[name]), name).toEqual(source.get(key));
+        }
+        expect(imported.ccAssets ?? []).toEqual([]);
+    },
+);
+
+it("round-trips Structured Memory instructions through V2 JSON", async () => {
+    const app = await boot();
+    vi.spyOn(app.globalApi, "readImage").mockResolvedValue(portrait([]));
+    const download = vi.spyOn(app.globalApi, "downloadFile").mockResolvedValue(undefined);
+    const instructions = "Remember commitments.\nKeep 한글 and {{user}} intact.";
+    await app.cards.exportCharacterCard(fixtureCharacter({ structuredMemoryInstructions: instructions }), "json", {
+        spec: "v2",
+        writer: new app.globalApi.VirtualWriter(),
+    });
+    const before = app.ids();
+    await app.cards.importCharacterProcess({ name: "memory-v2.json", data: download.mock.calls[0][1] as Uint8Array });
+    expect((await app.saved(before)).structuredMemoryInstructions).toBe(instructions);
+    expect(alerts.error).not.toHaveBeenCalled();
+});
+
 it("preserves current lore text through V3 PNG/JSON and V2 PNG, while unversioned cards still migrate", async () => {
     const app = await boot();
     vi.spyOn(app.globalApi, "readImage").mockResolvedValue(portrait([]));

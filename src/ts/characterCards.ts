@@ -1280,6 +1280,7 @@ async function importCharacterCardSpec<T extends boolean = false>(
     }
     if (card.spec === "chara_card_v3") {
         const data = card.data; //required for type checking
+        const resolvedAssets = new Map<string, string>();
         if (data.assets) {
             // First pass: resolve the referenced keys and queue the `data:` URIs; the second pass
             // (after the saves) builds the records in card order, `ccdefault:` reading `im` as it is
@@ -1339,7 +1340,10 @@ async function importCharacterCardSpec<T extends boolean = false>(
                 }
                 const imgp =
                     source.kind === "key" ? source.path : source.kind === "ccdefault" ? im : saved[source.item];
-                if (data.assets[i].type === "emotion") {
+                resolvedAssets.set(data.assets[i].uri, imgp);
+                if (data.assets[i].type === "x-risu-vits") {
+                    // Restored from the extension mapping below, never duplicated as a generic card asset.
+                } else if (data.assets[i].type === "emotion") {
                     emotions.push([fileName, imgp]);
                 } else if (data.assets[i].type === "x-risu-asset") {
                     extAssets.push([fileName, imgp, data.assets[i].ext ?? "unknown"]);
@@ -1354,6 +1358,16 @@ async function importCharacterCardSpec<T extends boolean = false>(
                     });
                 }
             }
+        }
+
+        if (risuext?.vits && typeof risuext.vits === "object") {
+            const files: Record<string, string> = Object.create(null);
+            for (const [name, uri] of Object.entries(risuext.vits)) {
+                if (typeof uri !== "string" || !resolvedAssets.has(uri))
+                    throw new Error("Error while importing, VITS asset " + name + " not found");
+                files[name] = resolvedAssets.get(uri)!;
+            }
+            if (Object.keys(files).length) vits = { name: "Imported VITS", files, id: uuidv4().replace(/-/g, "") };
         }
 
         if (risuext) {
@@ -1450,6 +1464,9 @@ async function importCharacterCardSpec<T extends boolean = false>(
         lorePlus: data?.extensions?.risuai?.lorePlus ?? false,
         inlayViewScreen: data?.extensions?.risuai?.inlayViewScreen ?? false,
         newGenData: data?.extensions?.risuai?.newGenData ?? undefined,
+        ...(typeof risuext?.structuredMemoryInstructions === "string"
+            ? { structuredMemoryInstructions: risuext.structuredMemoryInstructions }
+            : {}),
         vits: vits,
         ttsMode: vits ? "vits" : "normal",
         imported: true,
@@ -1727,6 +1744,9 @@ function createBaseV2(char: ClientCharacter) {
                     lorePlus: char.lorePlus,
                     inlayViewScreen: char.inlayViewScreen,
                     newGenData: char.newGenData,
+                    ...(typeof char.structuredMemoryInstructions === "string"
+                        ? { structuredMemoryInstructions: char.structuredMemoryInstructions }
+                        : {}),
                     vits: {},
                 },
                 depth_prompt: char.depth_prompt,
@@ -1964,11 +1984,15 @@ export async function exportCharacterCard(
                         }
                         assetIndex++;
                         if (type === "png") {
-                            const b64encoded = Buffer.from(await compressExportImage(rData)).toString("base64");
+                            const b64encoded = Buffer.from(
+                                card.data.assets[i].type === "x-risu-vits" ? rData : await compressExportImage(rData),
+                            ).toString("base64");
                             card.data.assets[i].uri = `__asset:${assetIndex}`;
                             await writer.write("chara-ext-asset_:" + assetIndex, b64encoded);
                         } else if (type === "json") {
-                            const b64encoded = Buffer.from(await compressExportImage(rData)).toString("base64");
+                            const b64encoded = Buffer.from(
+                                card.data.assets[i].type === "x-risu-vits" ? rData : await compressExportImage(rData),
+                            ).toString("base64");
                             if (b64encoded.length >= CARD_DATA_URI_BASE64_LIMIT) {
                                 throw new Error(
                                     language.jsonExportAssetTooLarge.replace("{name}", card.data.assets[i].name),
@@ -2039,7 +2063,12 @@ export async function exportCharacterCard(
                             const name = Array.from(card.data.assets[i].name || `asset_${assetIndex}`)
                                 .slice(0, 100)
                                 .join("");
-                            const ext = card.data.assets[i].ext === "unknown" ? "png" : card.data.assets[i].ext;
+                            // CharX readers ignore non-card `.json` entries (`x_meta/*.json`), so VITS JSON files use `.bin`.
+                            const rawExt = card.data.assets[i].ext === "unknown" ? "png" : card.data.assets[i].ext;
+                            const ext =
+                                card.data.assets[i].type === "x-risu-vits" && rawExt.toLowerCase() === "json"
+                                    ? "bin"
+                                    : rawExt;
                             const baseDir =
                                 card.data.assets[i].ext === "unknown"
                                     ? `assets/${type}/image`
@@ -2092,8 +2121,18 @@ export async function exportCharacterCard(
                                     6,
                                 );
                             }
-                            const writtenPath = await writer.write(path, Buffer.from(await compressExportImage(rData)));
+                            const writtenPath = await writer.write(
+                                path,
+                                Buffer.from(
+                                    card.data.assets[i].type === "x-risu-vits"
+                                        ? rData
+                                        : await compressExportImage(rData),
+                                ),
+                            );
                             card.data.assets[i].uri = "embeded://" + writtenPath;
+                        }
+                        if (card.data.assets[i].type === "x-risu-vits") {
+                            card.data.extensions.risuai.vits[card.data.assets[i].name] = card.data.assets[i].uri;
                         }
                     }
                 } finally {
@@ -2199,6 +2238,19 @@ export function createBaseV3(char: ClientCharacter) {
         });
     }
 
+    const vits: Record<string, string> = Object.create(null);
+    if (char.vits && char.ttsMode === "vits") {
+        for (const [name, uri] of Object.entries(char.vits.files)) {
+            assets.push({
+                type: "x-risu-vits",
+                uri,
+                name,
+                ext: name.includes(".") ? name.split(".").pop() || "bin" : "bin",
+            });
+            vits[name] = uri;
+        }
+    }
+
     for (const lore of char.globalLore) {
         let ext: {
             risu_case_sensitive?: boolean;
@@ -2277,7 +2329,10 @@ export function createBaseV3(char: ClientCharacter) {
                     lorePlus: char.lorePlus,
                     inlayViewScreen: char.inlayViewScreen,
                     newGenData: char.newGenData,
-                    vits: {},
+                    ...(typeof char.structuredMemoryInstructions === "string"
+                        ? { structuredMemoryInstructions: char.structuredMemoryInstructions }
+                        : {}),
+                    vits,
                     lowLevelAccess: char.lowLevelAccess ?? false,
                     defaultVariables: char.defaultVariables ?? "",
                     prebuiltAssetCommand: char.prebuiltAssetCommand ?? "",
@@ -2600,6 +2655,7 @@ type CharacterCardV2Risu = {
                     emotionInstructions: string;
                 };
                 vits?: { [key: string]: string };
+                structuredMemoryInstructions?: string;
             };
             depth_prompt?: { depth: number; prompt: string };
         };

@@ -95,6 +95,7 @@ export type UpstreamExportChats = {
     /** The structured memory events (`ValidatedSnapshot`), null when the memory tables could not be read. */
     readonly memoryEvents?: readonly MemoryEventRow[] | null;
     /** Stored pages and threads omitted regardless of the chat's current memory mode. */
+    readonly checkpointCount?: number;
     readonly memoryCounts?: { readonly pages: number; readonly threads: number };
 };
 
@@ -438,6 +439,7 @@ export function buildUpstreamDatabase(
     db.pluginCustomStorage = upstreamPluginStorage(records.get(RESOURCE_KIND.pluginStorage), plugins, report);
 
     db.characters = upstreamCharacters(characterRecords, chats, options, now, memorySettings, report);
+    if (chats.checkpointCount) addEntry(report.excluded, "checkpoints", [], chats.checkpointCount);
     if (chats.memoryCounts?.pages) {
         addEntry(report.excluded, "memory-pages", [], chats.memoryCounts.pages);
     }

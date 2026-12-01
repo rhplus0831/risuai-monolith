@@ -15,7 +15,12 @@ import {
 } from "../data/archive.ts";
 import { mkdirDurable, syncDir, syncFile } from "../data/durableWrite.ts";
 import { runExportScrubWorker } from "../data/exportScrub/runner.ts";
-import { ResourceEpochError, type ResourceStore, ResourceValidationError } from "../data/resourceStore.ts";
+import {
+    omittedStagedRebuilds,
+    ResourceEpochError,
+    type ResourceStore,
+    ResourceValidationError,
+} from "../data/resourceStore.ts";
 import { type StagedFileReport, verifyStagedFile } from "../data/restore/stageValidatedSnapshot.ts";
 import type { RestoreRunner } from "../data/restore/validateRunner.ts";
 import {
@@ -198,19 +203,22 @@ export function registerBackupRoutes(
         try {
             store.assertEpoch(expectedEpoch);
             const id = c.req.param("id");
-            const epoch = await snapshots.track(() => restoreQueue.run(() => restoreSnapshot(id, expectedEpoch)));
-            if (epoch === null) {
+            const restored = await snapshots.track(() => restoreQueue.run(() => restoreSnapshot(id, expectedEpoch)));
+            if (restored === null) {
                 return c.json({ error: "Snapshot not found" }, 404);
             }
             recordSafely(diagnostics, { kind: "lifecycle", phase: "restore" });
-            return c.json({ epoch });
+            return c.json(restored);
         } catch (error) {
             return backupErrorResponse(c, error);
         }
     });
 
     /** A snapshot restore's turn of the queue (see `registerBackupRoutes`); null for an unlisted snapshot. */
-    async function restoreSnapshot(id: string, expectedEpoch: string | undefined): Promise<string | null> {
+    async function restoreSnapshot(
+        id: string,
+        expectedEpoch: string | undefined,
+    ): Promise<{ epoch: string; omittedStagedRebuilds?: number } | null> {
         restoreSignal.throwIfAborted();
         // Again at the turn: a restore queued behind another one is stale, and nothing of it (a worker,
         // a safety snapshot) should run.
@@ -255,7 +263,7 @@ export function registerBackupRoutes(
                 // past shutdown or for a restore that went stale meanwhile.
                 restoreSignal.throwIfAborted();
                 store.assertEpoch(expectedEpoch);
-                const { epoch } = await restoreValidated({
+                const result = await restoreValidated({
                     store,
                     assetsPath,
                     expectedEpoch,
@@ -265,7 +273,10 @@ export function registerBackupRoutes(
                     assets: [],
                     signal: restoreSignal,
                 });
-                return epoch;
+                return {
+                    epoch: result.epoch,
+                    ...(result.omittedStagedRebuilds ? { omittedStagedRebuilds: result.omittedStagedRebuilds } : {}),
+                };
             });
         } finally {
             if (staging) await fs.rm(staging, { recursive: true, force: true }).catch(() => {});
@@ -339,7 +350,7 @@ export function registerBackupRoutes(
             }
             // The worker removes llmSecrets and uses VACUUM INTO to write only live rows to the archive
             // database, leaving no deleted credential bytes in its pages. Server snapshots keep the record.
-            const { selectedKeys } = await runExportScrubWorker({
+            const { selectedKeys, referencedKeys } = await runExportScrubWorker({
                 source: copyFile,
                 output: databaseFile,
                 partial: partial === true,
@@ -350,7 +361,7 @@ export function registerBackupRoutes(
             }
             const keys =
                 partial === undefined
-                    ? await listAssetKeys(assetsPath)
+                    ? [...new Set([...(await listAssetKeys(assetsPath)), ...referencedKeys])].sort()
                     : partial === true
                       ? selectedKeys
                       : [...new Set(partial as string[])];
@@ -418,7 +429,7 @@ export function registerBackupRoutes(
             createdAt: new Date().toISOString(),
             partial: partial !== undefined,
             assets: assets.map((asset) => asset.key),
-            missing,
+            missing: [...new Set(missing)].sort(),
         };
 
         async function* records(): AsyncGenerator<Uint8Array> {
@@ -634,7 +645,7 @@ export async function restoreValidated(arg: {
     assets: readonly RestoreAsset[];
     /** Aborted at shutdown: nothing is replaced past it. */
     signal?: AbortSignal;
-}): Promise<{ epoch: string; assetsWritten: number; assetsSkipped: number }> {
+}): Promise<{ epoch: string; assetsWritten: number; assetsSkipped: number; omittedStagedRebuilds?: number }> {
     const { store, expectedEpoch } = arg;
     await arg.snapshot();
     await mkdirDurable(arg.assetsPath);
@@ -686,8 +697,14 @@ export async function restoreValidated(arg: {
     }
     arg.signal?.throwIfAborted();
     store.assertEpoch(expectedEpoch);
+    const omitted = omittedStagedRebuilds(arg.stagedFile);
     const epoch = store.replaceAll(arg.stagedFile, arg.stagedReport);
-    return { epoch, assetsWritten: written, assetsSkipped: skipped };
+    return {
+        epoch,
+        assetsWritten: written,
+        assetsSkipped: skipped,
+        ...(omitted > 0 ? { omittedStagedRebuilds: omitted } : {}),
+    };
 }
 
 /** Every logical key of the `assets` namespace, sorted (also the upstream export's inventory). */

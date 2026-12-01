@@ -2338,6 +2338,7 @@ export const languageKorean = {
             "plugin-storage": "원본 RisuAI가 브라우저 로컬에만 보관하는 플러그인 데이터",
             inlays: "인레이 이미지가 포함된 채팅 (인레이 이미지 파일은 백업에 포함되지 않음)",
             "memory-unreadable": "구조화 메모리 데이터를 읽을 수 없었던 채팅",
+            checkpoints: "채팅 체크포인트",
             "memory-pages": "구조화 메모리 문서",
             "memory-threads": "구조화 메모리 스레드",
             "structured-memory-presets": "프리셋의 사용자 지정 구조화 메모리 설정",

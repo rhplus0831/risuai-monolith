@@ -1,10 +1,15 @@
 // @vitest-environment node
 import type { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
 import { RESOURCE_KIND } from "../../../shared/resources.ts";
 import { COLLECTION_KIND, DROPPED_FIELDS, SECTION_KIND } from "../../../shared/sections.ts";
 import { collectAssetReferences, collectUpstreamAssetReferences } from "../data/upstream/assetReferences.ts";
+import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
+import { createResourceStore, readSnapshotFile } from "../data/resourceStore.ts";
 import { buildUpstreamDatabase, type UpstreamExportOptions } from "../data/upstream/exportDatabase.ts";
 import { decodeUpstreamDatabase, encodeUpstreamDatabase } from "../data/upstream/risuSave.ts";
 import { memoryRecords, projectionHistory, writeMemory } from "./memoryFixtures.ts";
@@ -468,6 +473,43 @@ describe("buildUpstreamDatabase: HypaV3 budgets", () => {
 });
 
 describe("buildUpstreamDatabase: characters and chats", () => {
+    it("reports skipped checkpoint counts without loading payloads and omits a zero count", async () => {
+        const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+        const store = createResourceStore({ file: ":memory:", kinds, now: () => NOW });
+        const dir = mkdtempSync(path.join(os.tmpdir(), "risu-export-checkpoints-"));
+        const file = path.join(dir, "copy.sqlite");
+        try {
+            store.put(kinds.get("characters")!, "c", { chaId: "c", name: "Guide" }, null);
+            store.applyChanges({
+                chats: [
+                    {
+                        characterId: "c",
+                        chatId: "k",
+                        baseRevision: null,
+                        ops: [{ op: "create", chat: { message: [{ chatId: "m", role: "user", data: "Hello" }] } }],
+                    },
+                ],
+            });
+            await store.backupTo(file);
+            const empty = readSnapshotFile(file, kinds, { checkpoints: false });
+            expect(excluded(exportOf(empty).report, "checkpoints")).toBeUndefined();
+            expect(store.checkpoints.save("c", "k", "First", "manual")).not.toBeNull();
+            expect(store.checkpoints.save("c", "k", "Second", "manual")).not.toBeNull();
+            rmSync(file);
+            await store.backupTo(file);
+            const captured = readSnapshotFile(file, kinds, { checkpoints: false });
+            expect(captured).not.toHaveProperty("checkpoints");
+            expect(excluded(exportOf(captured).report, "checkpoints")).toEqual({
+                code: "checkpoints",
+                count: 2,
+                examples: [],
+            });
+        } finally {
+            store.close();
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     it("strips reroll fields from every message, keeps selected text, and counts messages with candidates once", async () => {
         const { db, report } = exportOf(await candidateSnapshot());
         const messages = (db.characters as Root[]).flatMap((character) =>

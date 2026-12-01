@@ -123,7 +123,7 @@ function parseStamp(value: string): string {
  * After the maintenance listeners finish, the gate closes while admitted storage writes drain and
  * the maintenance callback runs; resource mutations then answer 503.
  * Defaults: a ten-minute timer and the newest 20 unpinned snapshots. A periodic tick writes only when the
- * committed store.writeCount changed since the previous periodic snapshot; starting the timer alone
+ * committed store.durableWriteCount changed since the previous periodic snapshot; starting the timer alone
  * takes no initial snapshot. A disk preflight includes main + WAL; a shortage logs once and skips
  * without advancing the write count. Restore retention holds keep their sources listed as asset roots.
  * Manual snapshots run the same disk preflight and propagate a shortage. Safety snapshots skip it;
@@ -172,8 +172,17 @@ export function createSnapshotManager(options: {
     const active = new Set<Promise<unknown>>();
     /** Run by `withMaintenance` before mutations close (the generation jobs end there). */
     const maintenanceListeners = new Set<() => Promise<(() => void) | void>>();
-    /** `store.writeCount()` covered by the last periodic snapshot (none is taken before the first write). */
-    let snapshotWrites = store.writeCount();
+    const schedulerFile = path.join(dir, "scheduler.json");
+    let snapshotEpoch = store.epoch();
+    let snapshotWrites = store.durableWriteCount() === 0 ? 0 : -1;
+    try {
+        const saved = JSON.parse(readFileSync(schedulerFile, "utf8"));
+        if (saved.epoch === snapshotEpoch && Number.isSafeInteger(saved.durableWrites) && saved.durableWrites >= 0) {
+            snapshotWrites = saved.durableWrites;
+        }
+    } catch {
+        // A missing or damaged baseline conservatively schedules a snapshot of existing writes.
+    }
     let shortDiskLogged = false;
     const retained = new Map<string, number>();
     const removalListeners = new Set<(id: string) => void>();
@@ -362,8 +371,9 @@ export function createSnapshotManager(options: {
         tickQueued = true;
         void exclusive(async () => {
             tickQueued = false;
-            const writes = store.writeCount();
-            if (stopped || writes === snapshotWrites) {
+            const epoch = store.epoch();
+            const writes = store.durableWriteCount();
+            if (stopped || (epoch === snapshotEpoch && writes === snapshotWrites)) {
                 return;
             }
             if (options.databaseFile) {
@@ -383,6 +393,9 @@ export function createSnapshotManager(options: {
                 }
             }
             await takeLocked();
+            // Taken before backupTo, so writes racing the copy remain eligible for the next tick.
+            await writeFileDurable(schedulerFile, JSON.stringify({ epoch, durableWrites: writes }));
+            snapshotEpoch = epoch;
             snapshotWrites = writes;
         }).catch((error) => {
             console.error("[Server] Resource snapshot failed:", error);

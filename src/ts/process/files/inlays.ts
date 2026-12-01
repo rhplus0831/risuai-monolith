@@ -1,3 +1,4 @@
+import { ASSET_LEASE_MS } from "../../../../shared/assetLifecycle.ts";
 import { activePreset } from "../../storage/settingsViews.svelte";
 import { v4 } from "uuid";
 import { getImageType } from "src/ts/media";
@@ -51,7 +52,7 @@ const MAX_BLOB_CACHE_BYTES = 64 * 1024 * 1024;
 /** How long an id is remembered as missing before it is asked for again (another tab may create it). */
 const MISSING_ID_TTL_MS = 30_000;
 
-type Meta = { revision: string; data: InlayResource };
+type Meta = { revision: string; data: InlayResource; claimedAt?: number };
 
 /**
  * Metadata cache. Metadata is mutable (a same-id rewrite, a deletion), so the cache is only as fresh
@@ -70,12 +71,54 @@ const pendingBlobs = new Map<string, Promise<Blob | null>>();
 /** Every public write to one id (preparation, upload, and metadata) runs after the previous one. */
 const writeQueues = new Map<string, Promise<unknown>>();
 
+/** Recently created attachments remain claimed while they wait unsent in this tab. */
+const createdClaims = new Set<string>();
+let claimTimer: ReturnType<typeof setTimeout> | undefined;
+function dropCreatedClaim(id: string) {
+    createdClaims.delete(id);
+    if (!createdClaims.size && claimTimer !== undefined) {
+        clearTimeout(claimTimer);
+        claimTimer = undefined;
+    }
+}
+function renewCreatedInlay(id: string) {
+    createdClaims.delete(id);
+    createdClaims.add(id);
+    if (createdClaims.size > 512) createdClaims.delete(createdClaims.values().next().value!);
+    scheduleClaims();
+}
+function scheduleClaims() {
+    if (claimTimer !== undefined || !createdClaims.size) return;
+    claimTimer = setTimeout(() => {
+        claimTimer = undefined;
+        void (async () => {
+            for (const id of [...createdClaims]) {
+                if (!createdClaims.has(id)) continue;
+                try {
+                    if (!(await getMeta(id))) dropCreatedClaim(id);
+                } catch {
+                    /* Retry on the next renewal after transient disconnection. */
+                }
+            }
+            scheduleClaims();
+        })();
+    }, ASSET_LEASE_MS / 2);
+    (claimTimer as { unref?: () => void })?.unref?.();
+}
+
 /** Seeds the metadata cache from the boot read. */
 export function seedInlays(records: readonly ResourceRecord[]) {
+    createdClaims.clear();
+    if (claimTimer !== undefined) clearTimeout(claimTimer);
+    claimTimer = undefined;
     metaCache.clear();
     missingIds.clear();
     for (const record of records) {
-        metaCache.set(record.id, { revision: record.revision, data: record.data as InlayResource });
+        metaCache.set(record.id, {
+            revision: record.revision,
+            data: record.data as InlayResource,
+            claimedAt: Date.now(),
+        });
     }
 }
 
@@ -111,7 +154,7 @@ function fillMeta(id: string, meta: Meta, issuedAt: number): boolean {
     if (cached && (compareRevision(cached.revision, meta.revision) ?? 0) > 0) {
         return false;
     }
-    metaCache.set(id, meta);
+    metaCache.set(id, { ...meta, claimedAt: Date.now() });
     return true;
 }
 
@@ -120,6 +163,7 @@ function fillMeta(id: string, meta: Meta, issuedAt: number): boolean {
  * cached metadata is dropped unless it is that revision or newer; the next read asks the server.
  */
 export function noteRemoteInlay(id: string, revision: string | null) {
+    if (revision === null) dropCreatedClaim(id);
     const cached = metaCache.get(id);
     if (revision !== null && cached && (compareRevision(cached.revision, revision) ?? -1) >= 0) {
         return;
@@ -137,6 +181,9 @@ export function noteRemoteInlay(id: string, revision: string | null) {
 export function reconcileInlays(listed: ReadonlyMap<string, string>) {
     changeCount += 1;
     reconciledAt = changeCount;
+    for (const id of [...createdClaims]) {
+        if (!listed.has(id)) dropCreatedClaim(id);
+    }
     for (const [id, meta] of [...metaCache]) {
         const revision = listed.get(id);
         if (revision === undefined || (compareRevision(meta.revision, revision) ?? -1) < 0) {
@@ -171,7 +218,7 @@ function mimeOf(meta: InlayResource): string {
 
 async function getMeta(id: string): Promise<Meta | null> {
     const cached = metaCache.get(id);
-    if (cached) {
+    if (cached && Date.now() - (cached.claimedAt ?? 0) < ASSET_LEASE_MS / 2) {
         return cached;
     }
     const missingUntil = missingIds.get(id);
@@ -291,7 +338,8 @@ function putMeta(id: string, data: InlayResource, check?: () => void): Promise<v
             try {
                 const saved = await putResource(RESOURCE_KIND.inlays, id, data, base);
                 markChanged(id);
-                metaCache.set(id, { revision: saved.revision, data });
+                metaCache.set(id, { revision: saved.revision, data, claimedAt: Date.now() });
+                renewCreatedInlay(id);
                 missingIds.delete(id);
                 return;
             } catch (error) {
@@ -652,10 +700,12 @@ export function removeInlayAsset(id: string) {
         for (let attempt = 0; attempt < 2; attempt += 1) {
             const meta = await getMeta(id);
             if (!meta) {
+                dropCreatedClaim(id);
                 return;
             }
             try {
                 await deleteResource(RESOURCE_KIND.inlays, id, meta.revision);
+                dropCreatedClaim(id);
                 markChanged(id);
                 metaCache.delete(id);
                 missingIds.set(id, Date.now() + MISSING_ID_TTL_MS);

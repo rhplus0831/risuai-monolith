@@ -1019,6 +1019,54 @@ async function restoredChat(client: ResourceTestClient, chatId: string) {
     return collection.chats.find((chat) => chat.id === chatId)!.data!;
 }
 
+it("restores missing inlays atomically with the chat and preserves existing inlay records", async () => {
+    const client = await start();
+    const revision = await seed(client);
+    const missing = { type: "image", name: "Captured", ext: "png", asset: "assets/captured.png" };
+    const missingRevision = await client.create("inlays", "missing", missing);
+    const existingRevision = await client.create("inlays", "existing", missing);
+    const message = { ...reply, data: "{{inlay::missing}} {{inlay::existing}}" };
+    await answer(
+        await client.json("/api/resources/batch", {
+            chats: [
+                {
+                    ...active,
+                    baseRevision: revision,
+                    ops: [{ op: "append", messages: [message], anchor: { end: true } }],
+                },
+            ],
+        }),
+    );
+    await answer(await run(client));
+    const {
+        captures: [capture],
+    } = await captures(client);
+    await answer(await client.remove("inlays", "missing", `?baseRevision=${missingRevision}`));
+    const existing = { ...missing, name: "Live replacement", asset: "assets/live.png" };
+    await answer(await client.put("inlays", "existing", { baseRevision: existingRevision, data: existing }));
+    const liveRecord = await answer(await client.get("inlays", "existing"));
+
+    const db = new DatabaseSync(join(client.savePath, "data", "resources.sqlite"));
+    try {
+        db.exec(
+            "CREATE TRIGGER refuse_restored_chat BEFORE INSERT ON chats BEGIN SELECT RAISE(ABORT, 'test rollback'); END",
+        );
+        await answer(await client.json(history("restore"), { id: capture.id }, {}, null), 500);
+        expect((await client.get("inlays", "missing")).status).toBe(404);
+        expect(db.prepare("SELECT id FROM chats").all()).toEqual([{ id: active.chatId }]);
+        db.exec("DROP TRIGGER refuse_restored_chat");
+
+        const restored = await answer<ChatHistoryRestoreAnswer>(
+            await client.json(history("restore"), { id: capture.id }, {}, null),
+        );
+        expect((await restoredChat(client, restored.chatId)).message).toEqual([firstMessage, message]);
+        expect(await answer(await client.get("inlays", "missing"))).toMatchObject({ data: missing });
+        expect(await answer(await client.get("inlays", "existing"))).toEqual(liveRecord);
+    } finally {
+        db.close();
+    }
+});
+
 it.each([true, false])(
     "restores import sanitization against live settings with existing references=%s",
     async (keep) => {

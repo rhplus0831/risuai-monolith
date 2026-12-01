@@ -24,6 +24,7 @@ import type { ResourceKind } from "./kinds.ts";
 import { freeBytes, type DiskStatfs } from "../http/diskSpace.ts";
 import { listAssetFiles } from "../routes/backups.ts";
 import { createExportHolds, type ExportHolds } from "../routes/backupsUpstreamExport.ts";
+import { validHistoryDependencies } from "./chatHistoryStore.ts";
 import type { ChatHistoryReferenceChunk, ChatHistoryReferenceSource, ChatHistoryStore } from "./chatHistoryStore.ts";
 import { mkdirDurableSync } from "./durableWrite.ts";
 import type { ResourceStore } from "./resourceStore.ts";
@@ -68,7 +69,7 @@ import { collectUpstreamAssetReferences } from "./upstream/assetReferences.ts";
 
 const DAY_MS = 86_400_000;
 const NEEDLES = ["assets/", "/api/asset/", "/sw/img/", "{{inlay"];
-const JSON_NEEDLES = [...NEEDLES, "\\u", "\\/"];
+const JSON_NEEDLES = [...NEEDLES, "\\u", "\\/", '"dependencies"'];
 const MEMORY_TABLES = [
     "memory_pages",
     "memory_events",
@@ -217,6 +218,9 @@ export function walkJson(value: unknown, sink: AssetReferenceSink): void {
 function walkStoredJson(text: string, sink: AssetReferenceSink): void {
     const value: unknown = JSON.parse(text);
     walkJson(value, sink);
+    if (isPlainObject(value) && validHistoryDependencies(value.dependencies)) {
+        for (const id of Object.keys(value.dependencies.inlays)) sink.inlay(id);
+    }
     if (Array.isArray(value)) {
         for (const child of value) {
             if (typeof child === "string" && selectedJson(child)) {
@@ -902,7 +906,7 @@ export function createAssetLifecycle(
                 naming[0].heldBytes += file.bytes;
             }
         }
-        const orphan = [...root.inlays].filter(([id]) => !allIds.has(id));
+        const orphan = [...root.inlays].filter(([id]) => !allIds.has(id) && !inlayClaimed(id));
         if (!reasons.length) {
             const unreferencedKeys = new Set(unreferenced.map((file) => file.key));
             const orphanIds = new Set(orphan.map(([id]) => id));

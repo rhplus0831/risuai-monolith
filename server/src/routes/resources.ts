@@ -1,6 +1,9 @@
+import { bumpAssetLease, claimInlayId } from "../http/assetLeases.ts";
+import { resolveStorageKey } from "./storage.ts";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import type { ChatStreamingSnapshot } from "../../../shared/events.ts";
 import {
+    RESOURCE_KIND,
     MAX_BOOT_BODY_BYTES,
     MAX_READ_RESPONSE_BYTES,
     RESOURCE_BOOT_PATH,
@@ -86,6 +89,16 @@ export function registerResourceRoutes(
         readBodyBytes = MAX_READ_BODY_BYTES,
         readResponseBytes = MAX_READ_RESPONSE_BYTES,
     } = arg;
+
+    const claimInlay = (kind: string, id: string, data: unknown) => {
+        if (kind !== RESOURCE_KIND.inlays) return;
+        claimInlayId(id);
+        const directory = store.storageDirectory();
+        if (directory && isPlainObject(data) && typeof data.asset === "string") {
+            const fullPath = resolveStorageKey(directory, data.asset);
+            if (fullPath) bumpAssetLease(fullPath);
+        }
+    };
 
     const noStore: MiddlewareHandler<AppEnv> = async (c, next) => {
         await next();
@@ -304,6 +317,9 @@ export function registerResourceRoutes(
                 canContinue === true
                     ? store.readRefsWithinBudget(named, options, readResponseBytes)
                     : store.readRefs(named, options);
+            for (const item of read.items) {
+                if (item.revision !== null) claimInlay(item.kind, item.id, item.data);
+            }
             addStreaming(read);
             return compressedJson(c, {
                 ...read,
@@ -396,6 +412,12 @@ export function registerResourceRoutes(
                 }
             }
             const applied = store.applyChanges({ ops: operations, chats, chatOrders });
+            for (const result of applied.results) {
+                if (result.kind === RESOURCE_KIND.inlays && result.revision !== null) {
+                    const saved = store.get(kinds.get(result.kind)!, result.id);
+                    if (saved) claimInlay(result.kind, result.id, saved.data);
+                }
+            }
             return c.json({ epoch: store.epoch(), ...applied });
         } catch (error) {
             return storeErrorResponse(c, error);
@@ -463,6 +485,7 @@ export function registerResourceRoutes(
         let resource: { revision: string; data: unknown } | null;
         try {
             resource = store.get(kind, id);
+            if (resource) claimInlay(kind.name, id, resource.data);
         } catch (error) {
             return storeErrorResponse(c, error);
         }
@@ -512,6 +535,7 @@ export function registerResourceRoutes(
         try {
             assertMutable(c);
             const saved = store.put(kind, id, prepare(kind, id, body.data), body.baseRevision);
+            claimInlay(kind.name, id, saved.data);
             return c.json({ epoch: store.epoch(), revision: saved.revision, data: project(kind, saved.data) });
         } catch (error) {
             return storeErrorResponse(c, error);

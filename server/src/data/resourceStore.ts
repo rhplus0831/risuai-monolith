@@ -321,6 +321,7 @@ export type ResourceBatchOperation = {
 export type ValidatedSnapshot = {
     readonly rows: readonly { kind: string; id: string; revision: number; schemaVersion: number; text: string }[];
     readonly checkpoints?: CheckpointSnapshotRows;
+    readonly checkpointCount?: number;
     readonly memoryEvents?: readonly MemoryEventRow[] | null;
     /** Stored pages and threads, which the upstream export cannot carry. */
     readonly memoryCounts?: { readonly pages: number; readonly threads: number };
@@ -337,6 +338,8 @@ export type SnapshotSink = ChatSnapshotSink & {
     checkpoints?: CheckpointSnapshotSink;
     memory?: MemorySnapshotSink;
     memoryFailed?(error: unknown): void;
+    stagedRebuilds?(count: number): void;
+    checkpointCount?(count: number): void;
 };
 
 /** What `applyChanges` wrote: resource tokens in op order, chat group results, and every changed chat order. */
@@ -641,6 +644,18 @@ export function walkSnapshotFile(
             }
             throw new ResourceValidationError(NOT_A_RESOURCE_DATABASE);
         }
+        const hasTable = (name: string) =>
+            source.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name);
+        if (sink.stagedRebuilds && hasTable("memory_rebuilds")) {
+            sink.stagedRebuilds(
+                (source.prepare("SELECT COUNT(*) AS count FROM memory_rebuilds").get() as { count: number }).count,
+            );
+        }
+        if (sink.checkpointCount && hasTable("chatCheckpoints")) {
+            sink.checkpointCount(
+                (source.prepare("SELECT COUNT(*) AS count FROM chatCheckpoints").get() as { count: number }).count,
+            );
+        }
         const seen = new Set<string>();
         const characterIds = new Set<string>();
         for (const [row, number] of snapshotRows(
@@ -721,7 +736,8 @@ export function walkSnapshotFile(
 
 /**
  * Reads and checks a snapshot file (`walkSnapshotFile`) into memory. With `checkpoints: false`,
- * checkpoint tables are neither read nor validated and the result omits `checkpoints`. Of the memory
+ * only checkpoint rows are counted; their page payloads are neither read nor validated and the result
+ * omits `checkpoints`. Of the memory
  * tables, which are walked and checked as in a restore, it keeps events for the upstream export's
  * projection and counts pages and threads for its omission report. A memory table problem must not stop it,
  * so unlike in a restore a failure there is no refusal: what the walk collected is dropped, and
@@ -740,12 +756,16 @@ export function readSnapshotFile(
     const memoryEvents: MemoryEventRow[] = [];
     const memoryCounts = { pages: 0, threads: 0 };
     let memoryFailed = false;
+    let checkpointCount = 0;
     walkSnapshotFile(file, kinds, {
         resource: (row) => void rows.push(row),
         chat: (row) => void chats.push(row),
         message: (row) => void messages.push(row),
         chatOrder: (row) => void chatOrders.push(row),
         checkpoints: collected?.sink,
+        checkpointCount: (count) => {
+            checkpointCount = count;
+        },
         memory: {
             state() {},
             record(kind, chatSeq, row) {
@@ -768,6 +788,7 @@ export function readSnapshotFile(
         messages,
         chatOrders,
         ...(checkpoints ? { checkpoints } : {}),
+        ...(checkpointCount > 0 ? { checkpointCount } : {}),
         ...(memoryFailed ? { memoryEvents: null } : memoryEvents.length > 0 ? { memoryEvents } : {}),
         ...(!memoryFailed && (memoryCounts.pages > 0 || memoryCounts.threads > 0) ? { memoryCounts } : {}),
     };
@@ -821,10 +842,29 @@ export function writeValidatedStore(
                 ...createChatStagingSink(db),
                 checkpoints: createCheckpointStagingSink(db),
                 memory: createMemoryStagingSink(db),
+                stagedRebuilds(count) {
+                    if (count > 0)
+                        db.prepare("INSERT INTO meta (key, value) VALUES ('omittedStagedRebuilds', ?)").run(
+                            String(count),
+                        );
+                },
             },
             signal,
         );
         db.exec("COMMIT");
+    } finally {
+        db.close();
+    }
+}
+
+/** Disclosure carried by the validated staging file, never copied to the live store. */
+export function omittedStagedRebuilds(file: string): number {
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+        const row = db.prepare("SELECT value FROM meta WHERE key = 'omittedStagedRebuilds'").get() as
+            { value: string } | undefined;
+        const count = Number(row?.value ?? 0);
+        return Number.isSafeInteger(count) && count > 0 ? count : 0;
     } finally {
         db.close();
     }
@@ -1079,15 +1119,22 @@ export function createResourceStore(options: {
     }
 
     let closed = false;
-    /** Committed writes since the store opened; the snapshot scheduler compares it. */
+    const readDurableWrites = db.prepare("SELECT value FROM meta WHERE key = 'durableWriteCount'");
+    const addDurableWrites = db.prepare(
+        "INSERT INTO meta (key, value) VALUES ('durableWriteCount', CAST(? AS TEXT)) " +
+            "ON CONFLICT (key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + CAST(excluded.value AS INTEGER) AS TEXT)",
+    );
+    /** Committed writes since this process opened; deliberately independent of the durable counter. */
     let writeCount = 0;
     try {
         db.exec("BEGIN IMMEDIATE");
+        const hadRecords = db.prepare("SELECT 1 FROM resources LIMIT 1").get() !== undefined;
         const stored = selectStamp.get() as { value: string } | undefined;
         writeCount =
             ownStamp !== null && stored?.value === ownStamp
                 ? deleteRetiredKinds() + materializeSingletons()
                 : normalizeStoredRecords();
+        if (hadRecords && writeCount > 0) addDurableWrites.run(writeCount);
         db.exec("COMMIT");
         openChatSchema(db);
         // Reconnect history is created on every open, outside the snapshot layout and restore copy.
@@ -1489,8 +1536,15 @@ export function createResourceStore(options: {
             projectsMode(modeAfter, legacyStructuredMemorySelected()) && memoryTables.hasEvents(chatSeq),
         beforeChatLoss: options.beforeChatLoss,
     });
-    if (checkpointTables.sweep() > 0) {
-        countWrite();
+    db.exec("BEGIN IMMEDIATE");
+    try {
+        const removed = checkpointTables.sweep();
+        if (removed > 0) addDurableWrites.run(1);
+        db.exec("COMMIT");
+        if (removed > 0) writeCount += 1;
+    } catch (error) {
+        if (db.isTransaction) db.exec("ROLLBACK");
+        throw error;
     }
     const isCharacterKind = (kind: ResourceKind) => kind.name === RESOURCE_KIND.characters;
 
@@ -1662,6 +1716,7 @@ export function createResourceStore(options: {
     }
 
     function countWrite() {
+        addDurableWrites.run(1);
         if (transactionState) {
             transactionState.writes += 1;
         } else {
@@ -2062,9 +2117,11 @@ export function createResourceStore(options: {
             for (const order of chatOutcome.orders) {
                 recordOrder(order.characterId, order.revision);
             }
+            const writtenCount = prepared.length + chatOutcome.applied + checkpointWrites;
+            if (writtenCount > 0) addDurableWrites.run(writtenCount);
             commitTransaction();
             committed = true;
-            writeCount += prepared.length + chatOutcome.applied + checkpointWrites;
+            writeCount += writtenCount;
             if (written && chatOutcome.changes) {
                 written.chats = chatOutcome.changes;
             }
@@ -2131,6 +2188,14 @@ export function createResourceStore(options: {
         /** Committed writes since the store opened. */
         writeCount(): number {
             return writeCount;
+        },
+        durableWriteCount(): number {
+            assertOpen();
+            return Number((readDurableWrites.get() as { value: string } | undefined)?.value ?? 0);
+        },
+        /** The storage root beside data/resources.sqlite, for media lease guards. */
+        storageDirectory(): string | null {
+            return options.file === ":memory:" ? null : path.resolve(path.dirname(options.file), "..");
         },
 
         /**
@@ -3618,6 +3683,19 @@ export function createResourceStore(options: {
                             AND json_extract(data, '$.trashTime') = 0)
                 `,
                 ).run(now(), RESOURCE_KIND.characters);
+                // Cascades normally empty these. Explicit deletion also removes any legacy orphan rows.
+                for (const table of [
+                    "memory_staged_event_sources",
+                    "memory_staged_pages",
+                    "memory_staged_events",
+                    "memory_staged_threads",
+                    "memory_staged_runs",
+                    "memory_rebuilds",
+                ]) {
+                    db.exec(`DELETE FROM main.${table}`);
+                    if (db.prepare(`SELECT 1 FROM main.${table} LIMIT 1`).get())
+                        throw new ResourceValidationError("Restore left staged memory rows");
+                }
                 copyStagedChats(db);
                 copyStagedMemory(db);
                 copyStagedCheckpoints(db);
@@ -3626,6 +3704,7 @@ export function createResourceStore(options: {
                 materializeSingletons();
                 setEpoch.run(nextEpoch);
                 writeNormalizationStamp();
+                addDurableWrites.run(1);
                 db.exec("COMMIT");
                 committed = true;
             } finally {

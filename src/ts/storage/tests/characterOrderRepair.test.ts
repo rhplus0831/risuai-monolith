@@ -160,23 +160,27 @@ describe("local and boot character order repair", () => {
         expect(stores.assignments).toEqual([[]]);
     });
 
-    it("removes groups at boot, drops the emptied folder on the next repair and leaves a settled order alone", async () => {
+    it("preserves archived groups and their folders across boot and repairs without appending unordered groups", async () => {
         const folder = { id: "f", name: "Folder", color: "", data: ["member-group"] };
         const { checkCharOrderAtBoot, checkCharOrder, plain } = await load({
             characters: ["solo"],
             order: ["root-group", "solo", folder],
         });
-        stores.characters.push({ chaId: "root-group", type: "group" }, { chaId: "member-group", type: "group" });
+        stores.characters.push(
+            { chaId: "root-group", type: "group" },
+            { chaId: "member-group", type: "group" },
+            { chaId: "unordered-group", type: "group" },
+        );
         checkCharOrderAtBoot();
-        const first = ["solo", { ...folder, data: [] }];
-        expect(plain()).toEqual(first);
+        const expected = ["root-group", "solo", folder];
+        expect(plain()).toEqual(expected);
         checkCharOrderAtBoot();
-        expect(plain()).toEqual(["solo"]);
-        checkCharOrderAtBoot();
+        expect(plain()).toEqual(expected);
         stores.characters.push({ chaId: "imported-group", type: "group" });
         checkCharOrder();
-        expect(plain()).toEqual(["solo"]);
-        expect(stores.assignments).toEqual([first, ["solo"]]);
+        checkCharOrder();
+        expect(plain()).toEqual(expected);
+        expect(stores.assignments).toEqual([]);
     });
 
     it("boot drops never-observed ids against the complete inventory and appends only live unordered characters", async () => {

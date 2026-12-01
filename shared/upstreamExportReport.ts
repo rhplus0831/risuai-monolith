@@ -43,6 +43,8 @@ export const UPSTREAM_EXPORT_EXCLUDED_CODES = [
     "chat-fields",
     /** Chats in Trash are included only in native backups. */
     "trashed-chats",
+    /** Checkpoints are retained only by native backups; counted without reading their pages. */
+    "checkpoints",
     /** Stored message translations; counted per message. */
     "message-translations",
     /** Reroll candidates of a reply and its variable checkpoint; counted per message with candidates. */

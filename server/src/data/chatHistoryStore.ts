@@ -24,10 +24,12 @@ import type {
 } from "../../../shared/chatHistory.ts";
 import type { Chat, Message } from "../../../shared/database.ts";
 import { normalizeCandidateFields } from "../../../shared/rerollCandidates.ts";
-import { RESOURCE_KIND } from "../../../shared/resources.ts";
+import { isValidResourceId, type InlayResource, RESOURCE_KIND } from "../../../shared/resources.ts";
 import type { MemoryEvent, MemoryPage, MemoryThread } from "../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { COUNT_USER_TURNS_SQL } from "./chatStore.ts";
+import { isAssetStorageKey } from "../routes/storage.ts";
+import { collectUpstreamAssetReferences } from "./upstream/assetReferences.ts";
 import { contentPageHash, cutRowPages } from "./contentPages.ts";
 import { MEMORY_RECORD_TABLES } from "./memoryStore.ts";
 import { BUSY_TIMEOUT_MS } from "./resourceStore.ts";
@@ -47,7 +49,10 @@ import { BUSY_TIMEOUT_MS } from "./resourceStore.ts";
  * export removes the messages' memory receipts of a chat that did. Memory runs, chapters, a rebuild's
  * staged rows, `memory_state`, the trash mark, generation fences, checkpoints, and the checkpoint policy
  * are not captured. Rows are cut into pages by the checkpoint store's rule (`contentPages.ts`), so a
- * chat that only grew adds only its last pages.
+ * chat that only grew adds only its last pages. The memory manifest may also hold dependencies:
+ * resolved character asset keys and the inlay records referenced by messages or metadata. This
+ * optional extension leaves older v1 manifests readable and keeps dependencies in the content hash,
+ * byte accounting, page references, and asset retention walk.
  *
  * A lineage is the captures of one `(characterId, chatId)`. It keeps the key its chat was last examined
  * at, `(epoch, chats.seq, chats.revision, memory_state.revision)`, the last 0 for a chat without that
@@ -108,7 +113,36 @@ export const CAPTURED_MEMORY_KINDS = ["pages", "events", "threads"] as const;
 type CapturedMemoryKind = (typeof CAPTURED_MEMORY_KINDS)[number];
 
 /** A capture's memory: each captured kind's chunk page hashes, in order. */
-type HistoryMemoryManifest = Record<CapturedMemoryKind, string[]>;
+export type HistoryDependencies = { assets: string[]; inlays: Record<string, InlayResource> };
+type HistoryMemoryManifest = Record<CapturedMemoryKind, string[]> & { dependencies?: HistoryDependencies };
+
+/** Capture preparation and file validation admit exactly the same inlay records. */
+function isValidHistoryInlay(id: string, row: unknown): row is InlayResource {
+    return (
+        isValidResourceId(id) &&
+        isPlainObject(row) &&
+        typeof row.name === "string" &&
+        typeof row.ext === "string" &&
+        typeof row.type === "string" &&
+        ["image", "video", "audio", "signature"].includes(row.type) &&
+        (row.type === "signature" ? typeof row.text === "string" : isAssetStorageKey(row.asset)) &&
+        ["width", "height", "size"].every(
+            (key) => row[key] === undefined || (typeof row[key] === "number" && Number.isFinite(row[key])),
+        )
+    );
+}
+
+/** Optional on v1 manifests, so old files remain readable without a schema rewrite. */
+export function validHistoryDependencies(value: unknown): value is HistoryDependencies {
+    return (
+        isPlainObject(value) &&
+        Object.keys(value).length === 2 &&
+        Array.isArray(value.assets) &&
+        value.assets.every(isAssetStorageKey) &&
+        isPlainObject(value.inlays) &&
+        Object.entries(value.inlays).every(([id, row]) => isValidHistoryInlay(id, row))
+    );
+}
 
 /** The history file's tables; a history file's import takes only a file with exactly this layout. */
 export const HISTORY_TABLES_SQL = `
@@ -588,7 +622,10 @@ function parseFields(text: string | undefined): Map<string, string> | undefined 
 function parseManifest(text: string | undefined): HistoryMemoryManifest | undefined {
     const value = parseStored(text);
     return isPlainObject(value) &&
-        Object.keys(value).length === CAPTURED_MEMORY_KINDS.length &&
+        Object.keys(value).every(
+            (key) => CAPTURED_MEMORY_KINDS.includes(key as CapturedMemoryKind) || key === "dependencies",
+        ) &&
+        (value.dependencies === undefined || validHistoryDependencies(value.dependencies)) &&
         CAPTURED_MEMORY_KINDS.every((kind) => isHashes(value[kind]))
         ? (value as HistoryMemoryManifest)
         : undefined;
@@ -667,8 +704,9 @@ function prepareSource(db: DatabaseSync) {
             `SELECT ${kinds.map(([, table]) => `EXISTS (SELECT 1 FROM ${table} WHERE chatSeq = ?)`).join(" OR ")} AS present`,
         ),
         memoryRowsKinds: kinds.length,
+        resource: db.prepare("SELECT data FROM resources WHERE kind = ? AND id = ?"),
         characterName: db.prepare(
-            "SELECT json_extract(data, '$.name') AS name FROM resources WHERE kind = ? AND id = ?",
+            "SELECT json_extract(data, '$.name') AS name, data FROM resources WHERE kind = ? AND id = ?",
         ),
         characterExists: db.prepare("SELECT 1 AS present FROM resources WHERE kind = ? AND id = ?"),
         keys: db.prepare(
@@ -851,6 +889,27 @@ export function createChatHistoryStore(options: {
     let source: { db: DatabaseSync; statements: SourceStatements } | null = null;
     let reason: string | null = null;
     let writes = 0;
+
+    // A bounded cache avoids hashing identical reusable pages again. Equality is still checked
+    // against SQLite on every preparation and commit, including after another connection replaces a page.
+    const verifiedPageTexts = new Map<string, string>();
+    let verifiedPageBytes = 0;
+    function rememberPage(hash: string, text: string) {
+        if (verifiedPageTexts.get(hash) === text) return;
+        if (text.length > 4 * MEBIBYTE) return;
+        if (verifiedPageBytes + text.length * 2 > 8 * MEBIBYTE) {
+            verifiedPageTexts.clear();
+            verifiedPageBytes = 0;
+        }
+        verifiedPageBytes += text.length * 2;
+        verifiedPageTexts.set(hash, text);
+    }
+    function validPageText(hash: string, text: string): boolean {
+        if (verifiedPageTexts.get(hash) === text) return true;
+        if (contentPageHash(text) !== hash) return false;
+        rememberPage(hash, text);
+        return true;
+    }
 
     // Never throws: it runs where the store must not throw.
     function becomeUnavailable(why: string, error?: unknown): void {
@@ -1105,9 +1164,9 @@ export function createChatHistoryStore(options: {
         requested: "timed" | "beforeLoss",
     ): ChatHistoryExamineResult {
         let changed = false;
-        // Take the history writer lock before the resource snapshot or lineage reads. A worker and
-        // a synchronous before-loss capture must not publish an older snapshot over a newer key.
-        const result = write((s): ChatHistoryExamineResult => {
+        const s = statements!;
+        // All source reads, page cutting, hashing and preview work precede the writer lock.
+        const prepare = (): ChatHistoryExamineResult => {
             const epochRow = src.epoch.get() as { value: string } | undefined;
             if (!epochRow) {
                 throw new Error("The resource store has no epoch");
@@ -1130,34 +1189,25 @@ export function createChatHistoryStore(options: {
             if (lineage && sameKey(lineage, key) && newest) {
                 return { outcome: "upToDate" };
             }
-            let pagesAdded = 0;
-            let bytesAdded = 0;
+            const staged = new Map<string, { text: string; bytes: number }>();
             const refs = new Set<string>();
-            const putPage = (text: string): string => {
-                const hash = contentPageHash(text);
-                const bytes = Buffer.byteLength(text, "utf8");
-                if (Number(s.insertPage.run(hash, bytes, text).changes) > 0) {
-                    pagesAdded += 1;
-                    bytesAdded += bytes;
-                } else {
-                    const old = s.page.get(hash) as { text: string; bytes: number };
-                    if (old.text !== text) {
-                        s.repairPage.run(text, bytes, hash);
-                        s.addBytes.run(bytes - old.bytes);
-                        changed = true;
-                    }
-                }
+            const retain = (hash: string, text: string) => {
+                staged.set(hash, { text, bytes: Buffer.byteLength(text, "utf8") });
                 refs.add(hash);
                 return hash;
+            };
+            const putPage = (text: string): string => {
+                const hash = contentPageHash(text);
+                rememberPage(hash, text);
+                return retain(hash, text);
             };
 
             const invalidPages = new Set<string>();
             const pageText = (hash: string) => (s.page.get(hash) as { text: string } | undefined)?.text;
             const reusePage = (text: string, previous: string | undefined): string => {
                 const oldText = previous === undefined || invalidPages.has(previous) ? undefined : pageText(previous);
-                if (oldText !== undefined && oldText.length === text.length && oldText === text) {
-                    refs.add(previous!);
-                    return previous!;
+                if (oldText !== undefined && oldText === text && validPageText(previous!, oldText)) {
+                    return retain(previous!, oldText);
                 }
                 return putPage(text);
             };
@@ -1167,8 +1217,9 @@ export function createChatHistoryStore(options: {
             };
             const validPage = (hash: string) => {
                 const text = pageText(hash);
-                const valid = text !== undefined && contentPageHash(text) === hash;
+                const valid = text !== undefined && validPageText(hash, text);
                 if (!valid) invalidPages.add(hash);
+                else staged.set(hash, { text, bytes: Buffer.byteLength(text, "utf8") });
                 return valid;
             };
             const prevPages = parseHashes(newest?.pages);
@@ -1270,95 +1321,192 @@ export function createChatHistoryStore(options: {
                     ).present === 1;
             }
 
-            const nameRow = src.characterName.get(RESOURCE_KIND.characters, characterId) as
-                { name: unknown } | undefined;
-            const characterName = typeof nameRow?.name === "string" ? nameRow.name : "";
-            const contentHash = captureContentHash({ pages, fields, memory, memoryRows });
-            if (lineage && newest?.contentHash === contentHash) {
-                // Equal content names only pages the newest capture names; one it lacked is stored again.
-                s.moveKey.run(key.epoch, key.chatSeq, key.revision, key.memoryRevision, lineage.seq);
-                if (bytesAdded > 0) {
-                    s.addBytes.run(bytesAdded);
-                    changed = true;
+            const characterRow = src.characterName.get(RESOURCE_KIND.characters, characterId) as
+                { name: unknown; data: string } | undefined;
+            const character = characterRow ? JSON.parse(characterRow.data) : {};
+            const characterName = typeof character.name === "string" ? character.name : "";
+            const assets = new Set(
+                collectUpstreamAssetReferences({ characters: [character] })
+                    .map(({ key }) => key)
+                    .filter(isAssetStorageKey),
+            );
+            const inlayIds = new Set<string>();
+            const findInlays = (value: unknown) => {
+                const pending = [value];
+                while (pending.length) {
+                    const value = pending.pop();
+                    if (typeof value === "string") {
+                        // Forward-only suffix searches keep malformed, repeated openings linear.
+                        const openings = /{{(?:inlay|inlayed|inlayeddata)::/g;
+                        const lines = /[\n\r\u2028\u2029]/g;
+                        let closing = -1;
+                        let line = -1;
+                        while (openings.exec(value)) {
+                            const start = openings.lastIndex;
+                            if (closing < start + 1) closing = value.indexOf("}}", start + 1);
+                            if (closing < 0) break;
+                            if (line < start) {
+                                lines.lastIndex = start;
+                                line = lines.exec(value)?.index ?? value.length;
+                            }
+                            if (line < closing) continue;
+                            inlayIds.add(value.slice(start, closing));
+                            openings.lastIndex = closing + 2;
+                        }
+                    } else if (value && typeof value === "object") {
+                        for (const [key, child] of Object.entries(value)) pending.push(key, child);
+                    }
                 }
-                if (changed) rotateGeneration(s);
-                return { outcome: "unchanged" };
+            };
+            for (const hash of [...pages, ...fields.values()]) {
+                const text = staged.get(hash)!.text;
+                if (text.includes("{{inlay") || text.includes("\\u")) findInlays(JSON.parse(text));
             }
+            for (const field of fields.keys()) findInlays(field);
+            const inlays: Record<string, InlayResource> = Object.create(null);
+            for (const id of [...inlayIds].sort()) {
+                const row = src.resource.get(RESOURCE_KIND.inlays, id) as { data: string } | undefined;
+                if (!row) continue;
+                const inlay = parseStored(row.data);
+                if (!isValidHistoryInlay(id, inlay)) continue;
+                inlays[id] = inlay;
+                if (isAssetStorageKey(inlay.asset)) assets.add(inlay.asset);
+            }
+            const manifest = JSON.parse(staged.get(memory)!.text) as HistoryMemoryManifest;
+            delete manifest.dependencies;
+            if (assets.size || Object.keys(inlays).length)
+                manifest.dependencies = { assets: [...assets].sort(), inlays };
+            memory = putPage(JSON.stringify(manifest));
+            refs.clear();
+            for (const hash of [
+                ...pages,
+                ...fields.values(),
+                memory,
+                ...CAPTURED_MEMORY_KINDS.flatMap((kind) => manifest[kind]),
+            ])
+                refs.add(hash);
+            const contentHash = captureContentHash({ pages, fields, memory, memoryRows });
+            const pagesText = JSON.stringify(pages);
+            const fieldsText = JSON.stringify(Object.fromEntries(fields));
+            const memoHash = fields.get("memos");
+            const memos = memoHash ? JSON.parse(staged.get(memoHash)!.text) : null;
+            const hasMemos = isPlainObject(memos) && Object.keys(memos).length > 0;
+            return write((s): ChatHistoryExamineResult => {
+                const lineage = s.lineage.get(characterId, chatId) as LineageRow | undefined;
+                const newest = lineage && (s.newest.get(lineage.seq) as NewestCaptureRow | undefined);
+                if (
+                    lineage &&
+                    newest &&
+                    (sameKey(lineage, key) ||
+                        (lineage.keyEpoch === key.epoch &&
+                            lineage.keyChatSeq === key.chatSeq &&
+                            (lineage.keyRevision! > key.revision ||
+                                (lineage.keyRevision === key.revision &&
+                                    lineage.keyMemoryRevision! > key.memoryRevision))))
+                ) {
+                    return { outcome: "upToDate" };
+                }
+                let pagesAdded = 0;
+                let bytesAdded = 0;
+                // Retained text makes reuse safe even if cleanup removed or damaged a page during preparation.
+                for (const hash of refs) {
+                    const { text, bytes } = staged.get(hash)!;
+                    const old = s.page.get(hash) as { text: string; bytes: number } | undefined;
+                    if (!old) {
+                        s.insertPage.run(hash, bytes, text);
+                        pagesAdded++;
+                        bytesAdded += bytes;
+                    } else if (old.text !== text || old.bytes !== bytes) {
+                        s.repairPage.run(text, bytes, hash);
+                        s.addBytes.run(bytes - old.bytes);
+                        changed = true;
+                    }
+                }
+                if (lineage && newest?.contentHash === contentHash) {
+                    // Equal content names only pages the newest capture names; one it lacked is stored again.
+                    s.moveKey.run(key.epoch, key.chatSeq, key.revision, key.memoryRevision, lineage.seq);
+                    if (bytesAdded > 0) {
+                        s.addBytes.run(bytesAdded);
+                        changed = true;
+                    }
+                    if (changed) rotateGeneration(s);
+                    return { outcome: "unchanged" };
+                }
 
-            let lineageSeq: number;
-            if (lineage) {
-                lineageSeq = lineage.seq;
-                s.captureLineage.run(
-                    chatName,
-                    characterName,
-                    key.epoch,
-                    key.chatSeq,
-                    key.revision,
-                    key.memoryRevision,
-                    lineageSeq,
-                );
-            } else {
-                lineageSeq = Number(
-                    s.insertLineage.run(
-                        characterId,
-                        chatId,
+                let lineageSeq: number;
+                if (lineage) {
+                    lineageSeq = lineage.seq;
+                    s.captureLineage.run(
                         chatName,
                         characterName,
                         key.epoch,
                         key.chatSeq,
                         key.revision,
                         key.memoryRevision,
+                        lineageSeq,
+                    );
+                } else {
+                    lineageSeq = Number(
+                        s.insertLineage.run(
+                            characterId,
+                            chatId,
+                            chatName,
+                            characterName,
+                            key.epoch,
+                            key.chatSeq,
+                            key.revision,
+                            key.memoryRevision,
+                        ).lastInsertRowid,
+                    );
+                }
+                const reason: ChatHistoryReason = requested === "timed" && !lineage ? "first" : requested;
+                const id = randomUUID();
+                const createdAt = now();
+                const captureSeq = Number(
+                    s.insertCapture.run(
+                        id,
+                        lineageSeq,
+                        createdAt,
+                        reason,
+                        messageCount,
+                        userTurns,
+                        previewText,
+                        pagesText,
+                        fieldsText,
+                        memory,
+                        memoryRows ? 1 : 0,
+                        contentHash,
                     ).lastInsertRowid,
                 );
-            }
-            const reason: ChatHistoryReason = requested === "timed" && !lineage ? "first" : requested;
-            const id = randomUUID();
-            const createdAt = now();
-            const captureSeq = Number(
-                s.insertCapture.run(
-                    id,
-                    lineageSeq,
-                    createdAt,
-                    reason,
-                    messageCount,
-                    userTurns,
-                    previewText,
-                    JSON.stringify(pages),
-                    JSON.stringify(Object.fromEntries(fields)),
-                    memory,
-                    memoryRows ? 1 : 0,
-                    contentHash,
-                ).lastInsertRowid,
-            );
-            for (const hash of refs) {
-                s.insertRef.run(captureSeq, hash);
-            }
-            if (bytesAdded > 0) {
-                s.addBytes.run(bytesAdded);
-            }
-            rotateGeneration(s);
-            changed = true;
-            return {
-                outcome: "captured",
-                capture: {
-                    id,
-                    characterId,
-                    chatId,
-                    createdAt,
-                    reason,
-                    pinned: false,
-                    hasMemos: summary(s, s.capture.get(id) as StoredCaptureRow).hasMemos,
-                    messageCount,
-                    userTurns,
-                    preview,
-                },
-                pagesAdded,
-                bytesAdded,
-            };
-        });
-        if (changed) {
-            writes += 1;
-        }
+                for (const hash of refs) {
+                    s.insertRef.run(captureSeq, hash);
+                }
+                if (bytesAdded > 0) {
+                    s.addBytes.run(bytesAdded);
+                }
+                rotateGeneration(s);
+                changed = true;
+                return {
+                    outcome: "captured",
+                    capture: {
+                        id,
+                        characterId,
+                        chatId,
+                        createdAt,
+                        reason,
+                        pinned: false,
+                        hasMemos,
+                        messageCount,
+                        userTurns,
+                        preview,
+                    },
+                    pagesAdded,
+                    bytesAdded,
+                };
+            });
+        };
+        const result = prepare();
+        if (changed) writes += 1;
         return result;
     }
 

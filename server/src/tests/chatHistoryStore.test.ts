@@ -126,10 +126,36 @@ function pages(file: string): Record<string, string> {
     );
 }
 
+function validateCopy(file: string) {
+    const copy = path.join(path.dirname(file), "validated.sqlite");
+    copyChatHistoryFile(file, copy);
+    return validateChatHistoryFile(copy);
+}
+
 const hash = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
 const pageBytes = (stored: Record<string, string>) =>
     Object.values(stored).reduce((total, text) => total + bytes(text), 0);
+
+/** Interleave another connection after page preparation, without a thread or a timer. */
+function duringPreparation(work: () => void) {
+    const run = vi.fn(work);
+    const get = StatementSync.prototype.get;
+    vi.spyOn(StatementSync.prototype, "get").mockImplementation(function (this: StatementSync, ...args) {
+        const result = get.apply(this, args);
+        if (!run.mock.calls.length && this.sourceSQL.includes("json_extract(data, '$.name')")) run();
+        return result;
+    });
+    return run;
+}
+
+/** A lock regression must fail immediately instead of waiting for SQLite's busy timeout. */
+function noBusyWait() {
+    const exec = DatabaseSync.prototype.exec;
+    vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql) {
+        return exec.call(this, sql.replace(/busy_timeout = \d+/g, "busy_timeout = 0"));
+    });
+}
 
 /** Observe executed statements, including statements prepared before observation began. */
 function sourceReads() {
@@ -188,6 +214,98 @@ function expectColdCapture(
 }
 
 describe("chat history store", () => {
+    it("allows foreground pin and beforeLoss capture during preparation and fences the stale lineage key", () => {
+        noBusyWait();
+        const { store, history, file, databaseFile } = fixture();
+        seed(store);
+        const first = capture(history).capture;
+        const foreground = openHistory(file, databaseFile);
+        expect(foreground.status()).toMatchObject({ outcome: "ok" });
+        edit(store, [{ op: "meta", set: { note: "Slow capture" } }]);
+        let newestId = "";
+        const interleaved = duringPreparation(() => {
+            expect(foreground.pin(first.id, true)).toMatchObject({ outcome: "ok", capture: { pinned: true } });
+            edit(store, [{ op: "meta", set: { note: "Newer capture" } }]);
+            const newer = foreground.examine("c", "k", "beforeLoss");
+            expect(newer.outcome).toBe("captured");
+            if (newer.outcome !== "captured") throw new Error("Expected foreground capture");
+            newestId = newer.capture.id;
+        });
+        expect(history.examine("c", "k", "timed")).toEqual({ outcome: "upToDate" });
+        expect(interleaved).toHaveBeenCalledTimes(1);
+        expect(history.examine("c", "k", "timed")).toEqual({ outcome: "upToDate" });
+        expect(history.listCaptures("c", "k")).toMatchObject({
+            captures: [
+                { id: newestId, reason: "beforeLoss" },
+                { id: first.id, pinned: true },
+            ],
+        });
+        expect(read(history, newestId).envelope.data.note).toBe("Newer capture");
+        expect(validateCopy(file)).toMatchObject({ captures: 2 });
+    });
+
+    it("re-inserts retained page text when concurrent cleanup removes a reused page before commit", () => {
+        noBusyWait();
+        const { store, history, file, databaseFile } = fixture();
+        seed(store);
+        const previous = capture(history).capture;
+        const baseline = pages(file);
+        const reused = JSON.parse(capturedContent(file).row!.fields as string).note as string;
+        writeMemory(store, "c", "k", { pages: memoryRecords(["new-memory"]).pages });
+        const foreground = openHistory(file, databaseFile);
+        expect(foreground.status()).toMatchObject({ outcome: "ok" });
+        const interleaved = duringPreparation(() => {
+            expect(foreground.delete({ scope: "captures", ids: [previous.id] })).toMatchObject({
+                outcome: "ok",
+                captures: 1,
+            });
+            expect(pages(file)[reused]).toBeUndefined();
+        });
+        const saved = capture(history);
+        expect(interleaved).toHaveBeenCalledTimes(1);
+        expect(pages(file)[reused]).toBe(baseline[reused]);
+        expect(read(history, saved.capture.id).envelope.data.note).toBe("The gate is open.");
+        const countedBytes = pageBytes(pages(file));
+        expect(saved.bytesAdded).toBe(countedBytes);
+        expect(history.status()).toMatchObject({ countedBytes });
+        expect(validateCopy(file)).toMatchObject({ captures: 1, countedBytes });
+    });
+
+    it("captures resolved character assets and valid inlays while skipping malformed legacy inlays", () => {
+        const { store, history, file, databaseFile } = fixture();
+        seed(store, chat({ message: [message("media", "{{inlay::valid}} {{inlay::legacy}}")] }));
+        const character = store.get(characters, "c")!;
+        store.put(
+            characters,
+            "c",
+            {
+                ...(character.data as object),
+                emotionImages: [["happy", "assets/emotion.png"]],
+                additionalAssets: [["prop", "assets/prop.png", "png"]],
+                ccAssets: [{ type: "background", name: "room", uri: "assets/room.png", ext: "png" }],
+            },
+            character.revision,
+        );
+        const inlay = { name: "Photo", ext: "png", type: "image", asset: "assets/inlay.png", width: 2, height: 1 };
+        store.put(kinds.get("inlays")!, "valid", inlay, null);
+        // Legacy rows can predate validation; insert one at the storage boundary.
+        withDatabase(databaseFile, false, (db) => {
+            db.prepare(
+                "INSERT INTO resources (kind, id, revision, schemaVersion, data) VALUES ('inlays', 'legacy', 1, 1, ?)",
+            ).run(JSON.stringify({ ...inlay, width: "broken" }));
+        });
+        const saved = capture(history);
+        const manifest = JSON.parse(pages(file)[capturedContent(file).row!.memory as string]);
+        expect(manifest.dependencies).toEqual({
+            assets: ["assets/emotion.png", "assets/inlay.png", "assets/prop.png", "assets/room.png"],
+            inlays: { valid: inlay },
+        });
+        expect(read(history, saved.capture.id).envelope.data.message).toEqual([
+            message("media", "{{inlay::valid}} {{inlay::legacy}}"),
+        ]);
+        expect(validateCopy(file)).toMatchObject({ captures: 1, countedBytes: pageBytes(pages(file)) });
+    });
+
     it("keeps the generation on a failed install and creates a fresh local generation on retry", () => {
         const source = fixture();
         seed(source.store, chat({ note: "Imported chat" }));

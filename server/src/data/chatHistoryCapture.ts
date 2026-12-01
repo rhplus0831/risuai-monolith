@@ -10,6 +10,8 @@ import { isSealedHypaV3Data } from "../../../shared/structuredMemory.ts";
 import { resolveTranslatorPreset } from "../../../shared/translation/chatSettings.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { parseRestoredRecords } from "../prompt/memory/structured/restore.ts";
+import { RESOURCE_KIND } from "../../../shared/resources.ts";
+import { validHistoryDependencies } from "./chatHistoryStore.ts";
 import { contentPageHash } from "./contentPages.ts";
 import type { ResourceKindRegistry } from "./kinds.ts";
 import { checkMemoryRow, memoryRowClaims } from "./memoryStore.ts";
@@ -81,7 +83,13 @@ export function openCapture(file: string, id: string) {
             return parse(page.text);
         };
         const manifest = read(row.memory);
-        if (!isPlainObject(manifest) || Object.keys(manifest).length !== 3) throw new CaptureRefusal("corrupt");
+        if (
+            !isPlainObject(manifest) ||
+            Object.keys(manifest).some((key) => ![...memoryKinds, "dependencies"].includes(key)) ||
+            (manifest.dependencies !== undefined && !validHistoryDependencies(manifest.dependencies))
+        )
+            throw new CaptureRefusal("corrupt");
+        const dependencies = validHistoryDependencies(manifest.dependencies) ? manifest.dependencies : undefined;
         for (const kind of memoryKinds) hashes(manifest[kind]);
         const memory = manifest as Manifest;
         let closed = false;
@@ -127,6 +135,7 @@ export function openCapture(file: string, id: string) {
             }
         }
         return {
+            dependencies,
             characterId: row.characterId,
             chatName: row.chatName,
             close,
@@ -275,6 +284,12 @@ export async function restoreCapture(
     if (!has("modelProfiles", chat.memoryProfileId)) delete chat.memoryProfileId;
     store.applyChanges(
         {
+            ops: Object.entries(capture.dependencies?.inlays ?? {})
+                .filter(([id]) => {
+                    const kind = kinds.get(RESOURCE_KIND.inlays);
+                    return kind && !store.get(kind, id);
+                })
+                .map(([id, data]) => ({ kind: kinds.get(RESOURCE_KIND.inlays)!, id, baseRevision: null, data })),
             chats: [
                 {
                     characterId: capture.characterId,

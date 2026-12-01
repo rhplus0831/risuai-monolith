@@ -3,7 +3,7 @@ import { Worker } from "node:worker_threads";
 import type { ExportScrubWorkerMessage } from "./worker.ts";
 
 export type ExportScrubInput = { source: string; output: string; partial: boolean };
-export type ExportScrubResult = { selectedKeys: string[] };
+export type ExportScrubResult = { selectedKeys: string[]; referencedKeys: string[] };
 
 export function runExportScrubWorker(input: ExportScrubInput): Promise<ExportScrubResult> {
     return new Promise((resolve, reject) => {

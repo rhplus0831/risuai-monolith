@@ -9,6 +9,9 @@ import sharp from "sharp";
 import { describe, expect, it, vi } from "vitest";
 import type { BackupArchiveManifest } from "../../../shared/resources.ts";
 import { MAX_ARCHIVE_RECORDS } from "../data/archive.ts";
+import { createResourceStore } from "../data/resourceStore.ts";
+import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
+import { memoryRecords } from "./memoryFixtures.ts";
 import { resolveStorageKey } from "../routes/storage.ts";
 import { diskNeeded, diskWithFree, liveBytes, matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
 import {
@@ -35,6 +38,47 @@ import { buildArchive, hex, parseArchive, testRestoreRunner, waitFor } from "./t
 const { defaultServer, reader } = createBackupHarness();
 
 describe("POST /api/backups/export", () => {
+    it("reports sorted unique missing references in a full backup without treating prose as an asset key", async () => {
+        const s = await defaultServer();
+        await s.create(
+            "characters",
+            "c",
+            character("c", {
+                image: "assets/missing_ref.png",
+                emotionImages: [["missing", "assets/missing_ref.png"]],
+            }),
+        );
+        const created = await s.json("/api/resources/batch", {
+            chats: [
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: null,
+                    ops: [
+                        {
+                            op: "create",
+                            chat: {
+                                message: [
+                                    { chatId: "prose", role: "user", data: "assets/absent.png is mentioned" },
+                                    { chatId: "key", role: "char", data: "assets/missing_ref.png" },
+                                ],
+                            },
+                        },
+                    ],
+                },
+            ],
+        });
+        expect(created.status).toBe(200);
+        expect(assetFiles(s)).toEqual([]);
+        const records = parseArchive(await exportArchive(s, {}));
+        expect(records.map(({ name }) => name)).toEqual(["manifest.json", "resources.sqlite"]);
+        expect(JSON.parse(records[0].data.toString("utf8"))).toMatchObject({
+            partial: false,
+            assets: [],
+            missing: ["assets/absent.png", "assets/missing_ref.png"],
+        });
+    });
+
     it("exports a readable partial archive without running VACUUM on the serving thread", async () => {
         const s = await defaultServer();
         await s.create("characters", "alice", character("alice", { image: "assets/alice.png" }));
@@ -383,6 +427,60 @@ describe("POST /api/backups/export", () => {
 });
 
 describe("POST /api/backups/import", () => {
+    it("discards unfinished rebuilds and staged rows on backup import and reports only nonzero omissions", async () => {
+        const s = await defaultServer();
+        const file = path.join(s.savePath, "data", "resources.sqlite");
+        const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+        const store = createResourceStore({ file, kinds });
+        try {
+            store.put(kinds.get("characters")!, "c", character("c"), null);
+            store.applyChanges({
+                chats: [
+                    {
+                        characterId: "c",
+                        chatId: "k",
+                        baseRevision: null,
+                        ops: [{ op: "create", chat: { message: [{ chatId: "m", role: "user", data: "Hello" }] } }],
+                    },
+                ],
+            });
+            store.memory.rebuild.begin("c", "k", { epoch: store.epoch(), mode: "rebuild", plan: [["m"]] }, {});
+            const staged = store.memory.rebuild.staged;
+            staged.write(
+                "c",
+                "k",
+                { epoch: store.epoch(), baseRevision: staged.readContents("c", "k")!.revision },
+                memoryRecords(["staged"]),
+            );
+            expect(staged.readContents("c", "k")!.pages).toHaveLength(1);
+        } finally {
+            store.close();
+        }
+        const archive = archiveOf(await databaseBytes(s));
+        const response = await importArchive(s, archive);
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ omittedStagedRebuilds: 1 });
+        const db = new DatabaseSync(file, { readOnly: true });
+        try {
+            for (const table of [
+                "memory_rebuilds",
+                "memory_staged_pages",
+                "memory_staged_events",
+                "memory_staged_threads",
+                "memory_staged_runs",
+                "memory_staged_event_sources",
+            ]) {
+                expect(db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get(), table).toEqual({ count: 0 });
+            }
+        } finally {
+            db.close();
+        }
+        await s.readEpoch();
+        const clean = await importArchive(s, archiveOf(await databaseBytes(s)));
+        expect(clean.status).toBe(200);
+        expect(await clean.json()).not.toHaveProperty("omittedStagedRebuilds");
+    });
+
     it("restores the resources and adds only the missing assets of an exported archive", async () => {
         const source = await defaultServer();
         await source.create("characters", "a", character("a"));

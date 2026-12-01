@@ -11,6 +11,7 @@ import { isPlainObject } from "../../../../shared/valueKinds.ts";
 import {
     CAPTURED_MEMORY_KINDS,
     captureContentHash,
+    validHistoryDependencies,
     type ChatHistoryFileReport,
     HISTORY_TABLES_SQL,
     SCHEMA_VERSION,
@@ -229,7 +230,8 @@ function checkManifest(text: string): Record<(typeof CAPTURED_MEMORY_KINDS)[numb
     const manifest = parseContent(text);
     if (
         !isPlainObject(manifest) ||
-        Object.keys(manifest).length !== CAPTURED_MEMORY_KINDS.length ||
+        Object.keys(manifest).some((key) => ![...CAPTURED_MEMORY_KINDS, "dependencies"].includes(key)) ||
+        (manifest.dependencies !== undefined && !validHistoryDependencies(manifest.dependencies)) ||
         !CAPTURED_MEMORY_KINDS.every((kind) => {
             const chunks = manifest[kind];
             return Array.isArray(chunks) && chunks.every((hash) => typeof hash === "string");
