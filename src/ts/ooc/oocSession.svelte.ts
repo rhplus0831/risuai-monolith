@@ -13,6 +13,8 @@ import {
     heldMessageById,
     isActiveChat,
     mergeChatMeta,
+    onChatRemoved,
+    onChatTrashed,
     pinChat,
     setChatMeta,
     type ChatRef,
@@ -85,6 +87,17 @@ type Flight = {
 const states = new Map<string, OocSessionState>();
 const flights = new Map<string, Flight>();
 const callerErrorCodes = ["oocExchangeGone", "oocAnchorGone", "oocMemoryAhead"] as const;
+
+onChatTrashed(stopOoc);
+onChatRemoved(({ chaId, chatId }) => {
+    for (const key of states.keys()) {
+        const [ownerId, sessionChatId] = key.split("\u0000");
+        if (ownerId !== chaId || (chatId !== null && sessionChatId !== chatId)) continue;
+        stopOoc({ chaId, chatId: sessionChatId });
+        flights.delete(key);
+        states.delete(key);
+    }
+});
 
 function stateOf(ref: ChatRef): OocSessionState {
     const key = chatStatusKey(ref);
@@ -226,7 +239,7 @@ async function runQuestion(
             flight.exchangeId,
         );
     } finally {
-        flights.delete(key);
+        if (flights.get(key) === flight) flights.delete(key);
         state.busy = false;
         release();
     }

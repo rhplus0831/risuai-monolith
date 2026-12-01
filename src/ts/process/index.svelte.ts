@@ -1,3 +1,4 @@
+import { get } from "svelte/store";
 import { type ChatRef, chatEntry, currentChatRef } from "../storage/chatStore.svelte";
 import { type ContextReport, parseContextReport } from "../../../shared/contextReport.ts";
 import type { GenerationPreviewResult } from "../../../shared/jobs.ts";
@@ -6,6 +7,7 @@ import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { sendChatOnServer, type ServerSendArg, type ServerSendResult } from "./serverGeneration";
 import { beginLocalSend } from "./localSends";
 import { remoteSendEligible, sendChatRemotely } from "../network/remoteSend";
+import { hostMode, prepareHostCompletionHold } from "../network/remoteHost";
 
 /**
  * The tab's side of a send: the generation runs as a server job (`sendChatOnServer`;
@@ -136,6 +138,14 @@ async function runSend(arg: SendChatArg): Promise<{ ok: boolean; result?: unknow
     }
     try {
         const sendArg = target ? { ...arg, target } : arg;
+        const remote = remoteSendEligible(sendArg);
+        const completionHold =
+            !remote && get(hostMode) && !arg.preview && !arg.previewPrompt && arg.completionHoldMs === undefined
+                ? await prepareHostCompletionHold(arg.requestId)
+                : undefined;
+        const localArg = completionHold
+            ? { ...sendArg, requestId: completionHold.requestId, completionHoldMs: completionHold.completionHoldMs }
+            : sendArg;
         const {
             ok,
             result,
@@ -147,7 +157,8 @@ async function runSend(arg: SendChatArg): Promise<{ ok: boolean; result?: unknow
             reconciled,
             loreStop,
             reportShownElsewhere,
-        } = await (remoteSendEligible(sendArg) ? sendChatRemotely(sendArg) : sendChatOnServer(sendArg));
+        } = await (remote ? sendChatRemotely(sendArg) : sendChatOnServer(localArg));
+        completionHold?.releaseAfter({ ok, settled });
         if (refusal) {
             arg.onServerRefused?.(refusal === "ambiguous");
         }

@@ -1,4 +1,5 @@
 import { get, readonly, writable } from "svelte/store";
+import { v4 as uuid } from "uuid";
 import {
     MAX_REMOTE_COMMAND_BODY_BYTES,
     REMOTE_COMMAND_OPEN_DROP_MS,
@@ -117,6 +118,49 @@ let epochHalted = false;
 /** Resolves once every pending detached completion release has settled. */
 export async function completionReleasesSettled(): Promise<void> {
     while (completionReleases.size) await Promise.all(completionReleases);
+}
+
+/** Captures the host's plugin policy and pending writes before a local or relayed send. */
+export async function prepareHostCompletionHold(requestId = uuid()) {
+    const epoch = getResourceEpoch();
+    if (!get(hostMode) || epochHalted || !epoch) return;
+    const [{ settings }, plugins, quiet, resources, transport] = await Promise.all([
+        import("../storage/settingsViews.svelte"),
+        import("../plugins/apiV3/v3.svelte"),
+        import("../plugins/pluginQuiet"),
+        import("../storage/resourceSync.svelte"),
+        loadTransport(),
+    ]);
+    if (epochHalted || epoch !== getResourceEpoch() || !get(hostMode) || !settings.ui.notification) return;
+    const targets = (settings.plugins ?? []).flatMap((entry) => {
+        if (!entry.enabled || entry.version !== "3.0") return [];
+        const quietMs = pluginCompletionQuietMs(entry);
+        return quietMs !== null && plugins.getV3PluginInstance(entry.name) ? [{ name: entry.name, quietMs }] : [];
+    });
+    if (!targets.length) return;
+    const mark = resources.beginMutationScope();
+    const configured = settings.ui.completionWaitMaxSeconds;
+    const seconds =
+        typeof configured === "number" && Number.isFinite(configured)
+            ? configured
+            : COMPLETION_WAIT_MAX_SECONDS.default;
+    const capMs =
+        Math.min(COMPLETION_WAIT_MAX_SECONDS.max, Math.max(COMPLETION_WAIT_MAX_SECONDS.min, Math.floor(seconds))) *
+        1000;
+    const hold: CompletionHold = { capMs, mark, targets, plugins, quiet, resources };
+    return {
+        requestId,
+        completionHoldMs: capMs + COMPLETION_HOLD_MARGIN_MS,
+        releaseAfter({ ok, settled }: { ok: boolean; settled: boolean }): void {
+            if (!settled) return;
+            // A plugin's send RPC counts as busy until it returns, so never await this release in the send.
+            const pending = waitForCompletionRelease(requestId, epoch, ok, hold, transport).catch(() => {
+                // The server's deadline covers a wait that could not finish.
+            });
+            completionReleases.add(pending);
+            void pending.then(() => completionReleases.delete(pending));
+        },
+    };
 }
 
 async function loadTransport() {
@@ -469,13 +513,10 @@ async function runHostCommand(run: HostRun) {
         const { pluginsStarted } = await import("../plugins/plugins.svelte");
         await pluginsReady(pluginsStarted, run.controller.signal);
         if (run.controller.signal.aborted) return refuse("stopped");
-        const [stores, { sendChat }, { settings }, plugins, quiet, resources] = await Promise.all([
+        const [stores, { sendChat }, completionHold] = await Promise.all([
             import("../stores.svelte"),
             import("../process/index.svelte"),
-            import("../storage/settingsViews.svelte"),
-            import("../plugins/apiV3/v3.svelte"),
-            import("../plugins/pluginQuiet"),
-            import("../storage/resourceSync.svelte"),
+            prepareHostCompletionHold(command.requestId),
         ]);
         if (epochHalted || run.epoch !== getResourceEpoch()) return;
         if (run.controller.signal.aborted) return refuse("stopped");
@@ -495,26 +536,6 @@ async function runHostCommand(run: HostRun) {
             outcome: "unknown",
             blockedChats: [],
         };
-        const targets = (settings.plugins ?? []).flatMap((entry) => {
-            if (!entry.enabled || entry.version !== "3.0") return [];
-            const quietMs = pluginCompletionQuietMs(entry);
-            return quietMs !== null && plugins.getV3PluginInstance(entry.name) ? [{ name: entry.name, quietMs }] : [];
-        });
-        let completionHold: CompletionHold | undefined;
-        if (targets.length && settings.ui.notification) {
-            const mark = resources.beginMutationScope();
-            const configured = settings.ui.completionWaitMaxSeconds;
-            const seconds =
-                typeof configured === "number" && Number.isFinite(configured)
-                    ? configured
-                    : COMPLETION_WAIT_MAX_SECONDS.default;
-            const capMs =
-                Math.min(
-                    COMPLETION_WAIT_MAX_SECONDS.max,
-                    Math.max(COMPLETION_WAIT_MAX_SECONDS.min, Math.floor(seconds)),
-                ) * 1000;
-            completionHold = { capMs, mark, targets, plugins, quiet, resources };
-        }
         const ok = await sendChat(-1, {
             target,
             input: command.input,
@@ -530,7 +551,7 @@ async function runHostCommand(run: HostRun) {
             localOnly: true,
             noHandoffPreference: true,
             reports,
-            ...(completionHold ? { completionHoldMs: completionHold.capMs + COMPLETION_HOLD_MARGIN_MS } : {}),
+            ...(completionHold ? { completionHoldMs: completionHold.completionHoldMs } : {}),
             ...(read.attempted ? { requestUncertain: true } : {}),
             onServerRefused: (ambiguous) => {
                 refusal = ambiguous ? "ambiguous" : "definite";
@@ -541,15 +562,7 @@ async function runHostCommand(run: HostRun) {
         });
         const result: RemoteSendResult = { ...end, ok, ...(refusal ? { refusal } : {}), reports };
         queueReport(reporter, { state: result.settled ? "done" : "uncertain", result });
-        if (completionHold && result.settled) {
-            const pending = waitForCompletionRelease(command.requestId, run.epoch, ok, completionHold, transport).catch(
-                () => {
-                    // The server's deadline covers a wait that could not finish.
-                },
-            );
-            completionReleases.add(pending);
-            void pending.then(() => completionReleases.delete(pending));
-        }
+        completionHold?.releaseAfter(result);
     } catch (error) {
         if (!epochHalted && run.epoch === getResourceEpoch()) {
             reports.push({ kind: "error", text: error instanceof Error ? error.message : String(error) });

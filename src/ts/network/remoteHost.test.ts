@@ -568,6 +568,44 @@ describe("remote host completion holds", () => {
         expect(stubs.releaseCompletion).toHaveBeenCalledExactlyOnceWith("sender-request", EPOCH);
     });
 
+    it("returns a local plugin send before waiting for quiet and flushing its completion hold", async () => {
+        const generation = await import("../process/serverGeneration");
+        const serverSend = vi.spyOn(generation, "sendChatOnServer").mockResolvedValue({ ...end, ok: true });
+        const { sendChat } = await vi.importActual<typeof import("../process/index.svelte")>("../process/index.svelte");
+        const save = deferred<Awaited<ReturnType<typeof stubs.flush>>>();
+        stubs.flush.mockReturnValueOnce(save.promise);
+        stubs.busy.mockReturnValue(true);
+        const finished = vi.fn();
+        void sendChat(-1, { target, input: "Plugin prompt", requestId: "plugin-send", localOnly: true }).then((ok) => {
+            finished(ok);
+            stubs.busy.mockReturnValue(false);
+            activity();
+        });
+
+        try {
+            await drain();
+            expect(finished).toHaveBeenCalledExactlyOnceWith(true);
+            expect(serverSend).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({
+                    target,
+                    requestId: "plugin-send",
+                    completionHoldMs: 40_000,
+                }),
+            );
+            await vi.advanceTimersByTimeAsync(2_999);
+            expect(stubs.flush).not.toHaveBeenCalled();
+            expect(stubs.releaseCompletion).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+            expect(stubs.flush).toHaveBeenCalledExactlyOnceWith({ scope: { resource: 11, chat: 17 } });
+            expect(stubs.releaseCompletion).not.toHaveBeenCalled();
+            save.resolve(clean);
+            await host.completionReleasesSettled();
+            expect(stubs.releaseCompletion).toHaveBeenCalledExactlyOnceWith("plugin-send", EPOCH);
+        } finally {
+            save.resolve(clean);
+        }
+    });
+
     it("waits for quiet and the pre-send scope's flush independently of reporting and send cleanup", async () => {
         const report = deferred<Response>();
         const save = deferred<Awaited<ReturnType<typeof stubs.flush>>>();

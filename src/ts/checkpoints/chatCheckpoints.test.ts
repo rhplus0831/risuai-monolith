@@ -603,6 +603,31 @@ describe("chat checkpoints over the server store", () => {
         expect(checkpointRequests("load")).toHaveLength(1);
     });
 
+    it("refreshes the chat and reports a definite conflict when a checkpoint load is refused as trashed", async () => {
+        const checkpoint = await checkpointThenChange();
+        const held = server.holdLoad("request");
+        const loading = tab.checkpoints.loadCheckpoint(ref, checkpoint.id);
+        let revision: string | null = null;
+        try {
+            await held.entered;
+            const current = server.resources.chat(ref.chaId, ref.chatId)!;
+            const answer = server.store.changeChatTrash(
+                "trash",
+                { ...address, revision: current.revision },
+                server.store.epoch(),
+                server.resources.chatHeld,
+            );
+            expect(answer).toMatchObject({ trashedAt: expect.any(Number) });
+            revision = answer.revision;
+        } finally {
+            held.release();
+        }
+        const result = await loading;
+        expect(loadAnswer()).toEqual({ status: 409, body: { reason: "chatTrashed", revision } });
+        expect(tab.chat.isActiveChat(ref)).toBe(false);
+        expect(result).toEqual({ status: "error", reason: "conflict" });
+    });
+
     it("halts on an epoch mismatch and sends nothing after the reload notice", async () => {
         const acknowledge = deferred();
         mocks.terminal.mockReturnValue(acknowledge.promise);

@@ -418,6 +418,39 @@ describe("OOC questions", () => {
         expect(m.ooc.readOocState(ref)).toMatchObject({ busy: false, error: { kind: "stopped" } });
     });
 
+    it.each(["trash and restore", "permanent removal"] as const)(
+        "aborts an OOC reply on %s after leaving its chat open in the background",
+        async (action) => {
+            const answer = deferred<requestDataResponse>();
+            io.request.mockReturnValueOnce(answer.promise);
+            const run = m.ooc.askOoc(ref, "Question");
+            await settle();
+            const signal = io.request.mock.calls[0][2]!;
+            m.chat.selectChat(other.chaId, other.chatId);
+            expect(signal.aborted).toBe(false);
+            expect(m.ooc.readOocState(ref).busy).toBe(true);
+
+            if (action === "trash and restore") {
+                m.chat.installChatTrashState(ref, `${chatEpoch}:1:2`, Date.now());
+                expect(m.chat.isActiveChat(ref)).toBe(false);
+                m.chat.installChatTrashState(ref, `${chatEpoch}:1:3`, null);
+                expect(m.chat.isActiveChat(ref)).toBe(true);
+            } else {
+                m.chat.settleDeletedChat(ref, `${chatEpoch}:1:1`);
+                expect(m.chat.findChat(ref)).toBeUndefined();
+                expect
+                    .soft(m.ooc.readOocState(ref))
+                    .toMatchObject({ busy: false, error: null, streamingExchangeId: null });
+            }
+            expect.soft(signal.aborted).toBe(true);
+            answer.resolve({ type: "success", result: "Late answer" });
+
+            expect(await run).toMatchObject({ status: "failed", error: { kind: "stopped" } });
+            if (action === "trash and restore") expect(onlyExchange()).not.toHaveProperty("answer");
+            else expect(m.ooc.readOocState(ref)).toMatchObject({ busy: false, error: null, streamingExchangeId: null });
+        },
+    );
+
     it("aborts the reply and cancels its stream without storing partial text", async () => {
         const stream = streamAnswer();
         const run = m.ooc.askOoc(ref, "Question");

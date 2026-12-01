@@ -31,8 +31,8 @@ import { prepare, request, type Answer } from "./chatRequest";
  *   after preparation (`null`: `unsaved`), and sends one `POST .../load` with it as `chatBaseRevision`.
  *   On 200 it re-reads through `loadChat(ref)`: `loaded` needs the refresh not to throw, a well-formed
  *   `chatRevision`, and a held revision equal or newer. Every other 200, including a body timeout,
- *   is `refresh-pending`. A 409 `generating` returns without a refresh. A 409 with a string `error`
- *   and a null or string `revision` re-reads and returns `conflict`, so the caller may retry.
+ *   is `refresh-pending`. A 409 `generating` returns without a refresh. A 409 with `reason: chatTrashed`
+ *   or a string `error`, and a null or string `revision`, re-reads and returns `conflict`.
  *   400/404/413 return `invalid`/`missing`/`tooLarge`. A malformed 409, a network failure after dispatch,
  *   a 5xx, or any other answer re-reads and returns `unknown`. A failed refresh leaves the outcome intact.
  * - Rename, delete, and `writeCheckpointPolicy` skip the preparation. Rename and delete send the row's
@@ -251,7 +251,7 @@ export async function loadCheckpoint(ref: ChatRef, id: string): Promise<Checkpoi
             if (answer.status === 409 && answer.body?.reason === "generating") return failure(answer);
             if (
                 answer.status === 409 &&
-                typeof answer.body?.error === "string" &&
+                (answer.body?.reason === "chatTrashed" || typeof answer.body?.error === "string") &&
                 (answer.body.revision === null || typeof answer.body.revision === "string")
             ) {
                 await refresh(ref);
