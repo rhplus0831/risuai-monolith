@@ -20,7 +20,6 @@ import { moduleUpdate } from "./process/modules";
 import { invalidateWorkerFileSources, setDirectAssets, setUsingSw } from "./globalApi.svelte";
 import { invalidateFileSrcCache } from "./parser/parser.svelte";
 import { RESOURCE_KIND, type ResourceReadKindsResult, SINGLETON_RESOURCE_ID } from "../../shared/resources.ts";
-import { isCharacterTrashExpired } from "../../shared/characters.ts";
 import { readWithDeadline } from "./storage/readDeadline";
 import { readBoot, readKinds } from "./storage/resourceClient";
 import { indexedDbBootCacheStore, loadBootSnapshot, scheduleBootCacheCommit } from "./storage/bootCache";
@@ -33,7 +32,6 @@ import {
     setRemoteResourceOwner,
     startResourceSync,
 } from "./storage/resourceSync.svelte";
-import { characterList, removeCharacters } from "./storage/characterStore.svelte";
 import { checkCharOrderAtBoot, queueRemoteCharOrderRepair } from "./storage/characterOrder";
 import { importBrowserLocalData } from "./storage/browserLocalImport";
 import { assembleChats, initializeChats, seedChats, setRemoteChatListener } from "./storage/chatStore.svelte";
@@ -485,19 +483,8 @@ function updateHeightMode() {
     }
 }
 
-/**
- * The boot's maintenance of the installed characters: those in the trash for more than three days
- * are deleted (one change of the list), and the character order is repaired against the complete
- * inventory, dropping dangling ids before saving and the event feed start. The characters arrive
- * normalized by the server (`normalizeCharacter`); the client applies no default at boot.
- */
+/** Repair character order against the complete inventory; the server alone expires character trash. */
 function maintainCharacters() {
-    const now = Date.now();
-    removeCharacters(
-        characterList()
-            .filter((v) => isCharacterTrashExpired(v, now))
-            .map((v) => v.chaId),
-    );
     checkCharOrderAtBoot();
 }
 

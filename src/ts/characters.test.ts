@@ -1,23 +1,26 @@
 import { tick } from "svelte";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RESOURCE_KIND } from "../../shared/resources.ts";
-import { FakeResourceServer } from "./storage/tests/fakeResourceServer";
+import { characterTrashTransport, deferred } from "./storage/tests/fakeResourceServer";
+import { StoreBackedServer } from "./storage/tests/storeBackedServer";
 import { warmMutationGraph } from "./storage/tests/mutationStoresHarness";
-import { materialize } from "./storage/tests/serverKinds";
 
-// `removeChar` (trash) and `restoreChar` against the save adapter: both write `trashTime` on a
-// character that is usually not the selected one (the catalog opens from the home screen), so the
-// write must be marked dirty or it never reaches the server and the character is either back
-// after a reload or, three days later, deleted for good by the boot pass.
+// Trash actions run against the real store so confirmations guard both characters and their chats.
+const NOW = 2_000_000_000_000;
 
 const { server, alerts } = vi.hoisted(() => ({
     server: { current: null as any },
     alerts: { error: vi.fn(), normal: vi.fn(), normalWait: vi.fn(async () => undefined), confirm: vi.fn() },
 }));
 
-vi.mock("./storage/serverAuth", () => ({
-    authFetch: (path: string, init?: RequestInit) => server.current.fetch(path, init),
-}));
+vi.mock("./storage/serverAuth", async () =>
+    (await import("./storage/tests/serverAuthMock")).createServerAuthMock({
+        authFetch: (path, init, options) => {
+            options?.beforeDispatch?.();
+            return server.current.fetch(path, init);
+        },
+    }),
+);
 vi.mock("./alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertError: alerts.error,
@@ -28,7 +31,19 @@ vi.mock("./alert", async () =>
     }),
 );
 vi.mock("src/lang", () => ({
-    language: { resourceReloaded: "reloaded", resourceRestored: "restored", removeConfirm: "?", removeConfirm2: "?" },
+    language: {
+        resourceReloaded: "reloaded",
+        resourceRestored: "restored",
+        removeConfirm: "?",
+        removeConfirm2: "?",
+        characterTrash: {
+            changed: "changed",
+            unknown: "unknown",
+            notSent: "not sent",
+            saving: "saving",
+            useTrash: "use trash",
+        },
+    },
     changeLanguage: vi.fn(),
 }));
 vi.mock("./process/modules", () => ({
@@ -61,12 +76,13 @@ type CharacterStore = typeof import("./storage/characterStore.svelte");
 type SelectionModule = typeof import("./storage/selection.svelte");
 
 function character(chaId: string, name: string, extra: Record<string, unknown> = {}) {
-    return { chaId, name, type: "character", chats: [], chatPage: 0, ...extra };
+    return { chaId, name, type: "character", ...extra };
 }
 
 async function boot() {
     vi.resetModules();
-    const fake = new FakeResourceServer();
+    const fake = await StoreBackedServer.create();
+    onTestFinished(() => fake.close());
     // There is no `root` record; the character order is a collection record of its own.
     fake.set("characterOrder", "main", ["a", "b"]);
     fake.set("presets", "main", [{ name: "p1" }]);
@@ -75,8 +91,26 @@ async function boot() {
     fake.set("pluginStorage", "main", {});
     fake.set("characters", "a", character("a", "Alice"));
     fake.set("characters", "b", character("b", "Bob"));
-    await materialize(fake);
-    server.current = fake;
+    fake.chatBatch(
+        ["a", "b"].map((characterId) => ({
+            characterId,
+            chatId: "story",
+            baseRevision: null,
+            ops: [
+                {
+                    op: "create",
+                    chat: {
+                        name: "Story",
+                        note: "",
+                        localLore: [],
+                        message: [{ chatId: "m", role: "user", data: "Keep this story" }],
+                    },
+                },
+            ],
+        })),
+    );
+    const transport = characterTrashTransport(fake);
+    server.current = transport;
 
     const client: Client = await import("./storage/resourceClient");
     const sync: Sync = await import("./storage/resourceSync.svelte");
@@ -86,8 +120,11 @@ async function boot() {
     const selectionModule: SelectionModule = await import("./storage/selection.svelte");
     vi.spyOn(await import("./util"), "selectMultipleFileHandles").mockImplementation(() => picker.current());
 
-    const snapshot = await client.readKinds(Object.values(RESOURCE_KIND));
+    const snapshot = await client.readKinds(Object.values(RESOURCE_KIND), { chats: true });
     sync.seedResources(snapshot);
+    const chat = await import("./storage/chatStore.svelte");
+    chat.seedChats(snapshot.chats ?? [], snapshot.chatOrders ?? []);
+    onTestFinished(() => sync.stopResourceSync());
     // The real boot installs the records; the tab starts at home.
     bootstrap.installBootRecords(snapshot);
     selectionModule.selectCharacter(null);
@@ -96,7 +133,7 @@ async function boot() {
     await tick();
     await sync.flushResources();
     fake.requests.length = 0;
-    return { fake, sync, characters, characterList: () => characterStore.characterList() as any[] };
+    return { fake, sync, characters, chat, transport, characterList: () => characterStore.characterList() as any[] };
 }
 
 beforeAll(
@@ -105,7 +142,7 @@ beforeAll(
 );
 
 beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"], now: NOW });
     vi.stubGlobal("location", { reload: vi.fn() });
     alerts.confirm.mockResolvedValue(true);
 });
@@ -118,26 +155,39 @@ afterEach(() => {
 });
 
 describe("trash and restore", () => {
-    it("saves the trash time of a character that is not selected", async () => {
+    it("adopts server trash time for an unselected character and repairs order without echoing it", async () => {
         const { fake, sync, characters, characterList } = await boot();
         await characters.removeChar("b", "Bob", "normal");
-        expect(characterList()[1].trashTime).toEqual(expect.any(Number));
+        expect(characterList()[1].trashTime).toBe(NOW);
         await sync.flushResources();
-        expect(fake.data("characters", "b").trashTime).toEqual(expect.any(Number));
-        expect(fake.data("characterOrder", "main")).toEqual(["a"]);
+        expect(fake.record("characters", "b")!.data.trashTime).toBe(NOW);
+        expect(fake.record("characterOrder", "main")!.data).toEqual(["a"]);
+        expect(
+            fake
+                .batchBodies()
+                .flatMap((b) => b.ops ?? [])
+                .filter((op) => op.kind === "characters"),
+        ).toEqual([]);
+        expect(alerts.error).not.toHaveBeenCalled();
     });
 
-    it("saves a restore from the trash, so the character is not deleted by a later boot", async () => {
+    it("adopts a canonical restore and puts the character back in order without a trashTime edit", async () => {
         const { fake, sync, characters, characterList } = await boot();
         await characters.removeChar("b", "Bob", "normal");
         await sync.flushResources();
-        expect(fake.data("characters", "b").trashTime).toEqual(expect.any(Number));
+        expect(fake.record("characters", "b")!.data.trashTime).toBe(NOW);
 
-        characters.restoreChar("b");
+        await characters.restoreChar("b");
         expect(characterList()[1].trashTime).toBeUndefined();
         await sync.flushResources();
-        expect(fake.data("characters", "b").trashTime).toBeUndefined();
-        expect(fake.data("characterOrder", "main")).toEqual(["a", "b"]);
+        expect(fake.record("characters", "b")!.data.trashTime).toBeUndefined();
+        expect(fake.record("characterOrder", "main")!.data).toEqual(["a", "b"]);
+        expect(
+            fake
+                .batchBodies()
+                .flatMap((b) => b.ops ?? [])
+                .filter((op) => op.kind === "characters"),
+        ).toEqual([]);
     });
 });
 
@@ -170,7 +220,7 @@ describe("emotion images and portraits", () => {
             ["sad", "emotions/sad.png"],
         ]);
         await sync.flushResources();
-        expect(fake.data("characters", "a").emotionImages).toEqual([
+        expect(fake.record("characters", "a")!.data.emotionImages).toEqual([
             ["joy", "emotions/joy.png"],
             ["sad", "emotions/sad.png"],
         ]);
@@ -192,7 +242,7 @@ describe("emotion images and portraits", () => {
         ]);
         expect(records.isFrozenAssetList(a().emotionImages)).toBe(true);
         await sync.flushResources();
-        expect(fake.data("characters", "a").emotionImages).toEqual(plain(a().emotionImages));
+        expect(fake.record("characters", "a")!.data.emotionImages).toEqual(plain(a().emotionImages));
 
         // A character removed while the picker is open gets nothing, and nothing throws.
         picker.current = () => new Promise((resolve) => (release = resolve));
@@ -224,7 +274,10 @@ describe("emotion images and portraits", () => {
         expect(a().ccAssets[0]).toBe(before[1]);
         expect(Object.isFrozen(a().ccAssets[1])).toBe(true);
         await sync.flushResources();
-        expect(fake.data("characters", "a")).toMatchObject({ image: "icons/first.png", ccAssets: plain(a().ccAssets) });
+        expect(fake.record("characters", "a")!.data).toMatchObject({
+            image: "icons/first.png",
+            ccAssets: plain(a().ccAssets),
+        });
 
         // Without a portrait there is nothing to dump; with one, it is appended and the portrait cleared.
         a().image = "";
@@ -246,6 +299,125 @@ describe("emotion images and portraits", () => {
         expect(plain(b().ccAssets)).toEqual([{ type: "icon", name: "iconx", uri: "portrait-b", ext: "png" }]);
         expect(records.isFrozenAssetList(b().ccAssets)).toBe(true);
         await sync.flushResources();
-        expect(fake.data("characters", "b").ccAssets).toEqual(plain(b().ccAssets));
+        expect(fake.record("characters", "b")!.data.ccAssets).toEqual(plain(b().ccAssets));
     });
+});
+
+describe("permanent delete confirmations", () => {
+    async function remote(booted: Awaited<ReturnType<typeof boot>>, action: "restore" | "trash", deliver: boolean) {
+        const { fake, transport, sync } = booted;
+        const response = await transport.fetch(`/api/character-trash/${action}`, {
+            method: "POST",
+            headers: { "x-resource-epoch": fake.store.epoch() },
+            body: JSON.stringify({ characterId: "b", revision: fake.record("characters", "b")!.revision }),
+        });
+        expect(response.status).toBe(200);
+        if (deliver) {
+            const record = fake.record("characters", "b")!;
+            sync.applyHydration({ kind: "characters", id: "b", ...record });
+            await sync.flushResources();
+        }
+    }
+
+    it.each([
+        { retrash: false, deliver: true },
+        { retrash: true, deliver: true },
+        { retrash: true, deliver: false },
+    ])(
+        "invalidates the held confirmation after remote restore (retrash=$retrash, delivered=$deliver)",
+        async ({ retrash, deliver }) => {
+            const state = await boot();
+            const { fake, sync, characters } = state;
+            await characters.removeChar("b", "Bob", "normal");
+            await sync.flushResources();
+            const captured = fake.record("characters", "b")!.revision;
+            const reached = deferred<void>();
+            const confirmation = deferred<boolean>();
+            onTestFinished(() => confirmation.resolve(false));
+            alerts.confirm.mockResolvedValueOnce(true).mockImplementationOnce(() => {
+                reached.resolve();
+                return confirmation.promise;
+            });
+            const removing = characters.removeChar("b", "Bob", "permanent");
+            await reached.promise;
+            await remote(state, "restore", deliver);
+            if (retrash) await remote(state, "trash", deliver);
+            const current = fake.record("characters", "b")!.revision;
+            expect(current).not.toBe(captured);
+            fake.requests.length = 0;
+            confirmation.resolve(true);
+            await removing;
+            await sync.flushResources();
+            expect(fake.record("characters", "b")).toMatchObject({ revision: current, data: { name: "Bob" } });
+            expect(fake.record("characters", "b")!.data.trashTime).toBe(retrash ? NOW : undefined);
+            expect(fake.texts("b", "story")).toEqual(["Keep this story"]);
+            const deletes = fake.requests.filter((r) => r.path === "/api/character-trash/delete");
+            expect(deletes.map((r) => r.body)).toEqual(deliver ? [] : [{ characterId: "b", revision: captured }]);
+            expect(alerts.error).toHaveBeenCalledWith("changed");
+            expect(sync.heldRecordRevision("characters", "b")).toBe(current);
+        },
+    );
+
+    it("treats normal removal of existing trash as idempotent trash, never permanent deletion", async () => {
+        const { fake, sync, characters } = await boot();
+        await characters.removeChar("b", "Bob", "normal");
+        const marked = fake.record("characters", "b")!;
+        fake.requests.length = 0;
+        vi.setSystemTime(NOW + 1000);
+        await characters.removeChar("b", "Bob", "normal");
+        await sync.flushResources();
+        expect(fake.record("characters", "b")).toEqual(marked);
+        expect(fake.texts("b", "story")).toEqual(["Keep this story"]);
+        expect(fake.requests.filter((r) => r.path.startsWith("/api/character-trash/")).map((r) => r.path)).toEqual([
+            "/api/character-trash/trash",
+        ]);
+    });
+
+    it.each(["network", "5xx", "unreadable"] as const)(
+        "refreshes identity after an uncertain %s delete and never retries against a recreation",
+        async (failure) => {
+            const { fake, sync, characters, transport, characterList } = await boot();
+            await characters.removeChar("b", "Bob", "normal");
+            await sync.flushResources();
+            const old = fake.record("characters", "b")!.revision;
+            const send = vi.fn(async (path: string, init?: RequestInit) => {
+                const response = await transport.fetch(path, init);
+                if (path !== "/api/character-trash/delete") return response;
+                expect(response.status).toBe(200);
+                fake.set("characters", "b", { chaId: "b", name: "Recreated Bob", trashTime: NOW });
+                fake.chatBatch([
+                    {
+                        characterId: "b",
+                        chatId: "story",
+                        baseRevision: null,
+                        ops: [
+                            {
+                                op: "create",
+                                chat: {
+                                    name: "New",
+                                    note: "",
+                                    localLore: [],
+                                    message: [{ chatId: "new", role: "user", data: "New incarnation" }],
+                                },
+                            },
+                        ],
+                    },
+                ]);
+                if (failure === "network") throw new TypeError("Connection lost");
+                return failure === "5xx"
+                    ? Response.json({ error: "Unavailable" }, { status: 503 })
+                    : new Response("unreadable", { status: 200 });
+            });
+            server.current = { fetch: send };
+            await characters.removeChar("b", "Bob", "permanent");
+            await sync.flushResources();
+            const current = fake.record("characters", "b")!;
+            expect(current.revision).not.toBe(old);
+            expect(characterList().find((c) => c.chaId === "b").name).toBe("Recreated Bob");
+            expect(sync.heldRecordRevision("characters", "b")).toBe(current.revision);
+            expect(fake.texts("b", "story")).toEqual(["New incarnation"]);
+            expect(send.mock.calls.filter(([path]) => path === "/api/character-trash/delete")).toHaveLength(1);
+            expect(alerts.error).toHaveBeenCalledWith("unknown");
+        },
+    );
 });

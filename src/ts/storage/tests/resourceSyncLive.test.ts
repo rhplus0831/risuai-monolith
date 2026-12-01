@@ -10,6 +10,7 @@ import {
     type ResourceRevisionListing,
 } from "../../../../shared/resources.ts";
 import { recoverOldDelete, warmMutationGraph } from "./mutationStoresHarness";
+import { characterTrashTransport } from "./fakeResourceServer";
 import { type ServerFeedEvent, StoreBackedServer } from "./storeBackedServer";
 
 // Live updates over the real server store and its real change feed: every commit "another tab" (or
@@ -1763,7 +1764,13 @@ describe("the character order another writer replaced", () => {
     it("does not append a character the server holds as trashed while this tab's copy is still live", async () => {
         const { fake, sync, live, flushFeed, settings, character } = await bootWithOrder(["c", "d"]);
         live.paused = true;
-        fake.set("characters", "d", { ...fake.record("characters", "d")!.data, trashTime: 1 });
+        const trashed = await characterTrashTransport(fake).fetch("/api/character-trash/trash", {
+            method: "POST",
+            headers: { "x-resource-epoch": fake.store.epoch() },
+            body: JSON.stringify({ characterId: "d", revision: fake.record("characters", "d")!.revision }),
+        });
+        expect(trashed.status).toBe(200);
+        const { trashTime } = await trashed.json();
         live.paused = false;
         fake.set("characterOrder", "main", ["c"]);
         await settleRepair(fake);
@@ -1773,7 +1780,7 @@ describe("the character order another writer replaced", () => {
         expect(fake.batchCount()).toBe(0);
         flushFeed();
         await settleRepair(fake);
-        expect(character("d").trashTime).toBe(1);
+        expect(character("d").trashTime).toBe(trashTime);
         expect(plainOrder(settings)).toEqual(["c"]);
         expect(fake.batchCount()).toBe(0);
         expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
@@ -1790,7 +1797,13 @@ describe("the character order another writer replaced", () => {
         expect(repairReads(fake)).toHaveLength(1);
         // Meanwhile another tab trashes `d` (this tab hears of it only later) and writes the same order again.
         live.paused = true;
-        fake.set("characters", "d", { ...fake.record("characters", "d")!.data, trashTime: 1 });
+        const trashed = await characterTrashTransport(fake).fetch("/api/character-trash/trash", {
+            method: "POST",
+            headers: { "x-resource-epoch": fake.store.epoch() },
+            body: JSON.stringify({ characterId: "d", revision: fake.record("characters", "d")!.revision }),
+        });
+        expect(trashed.status).toBe(200);
+        const { trashTime } = await trashed.json();
         live.paused = false;
         fake.set("characterOrder", "main", ["c"]);
         await vi.advanceTimersByTimeAsync(1500);
@@ -1804,7 +1817,7 @@ describe("the character order another writer replaced", () => {
         expect(fake.batchCount()).toBe(0);
         flushFeed();
         await settleRepair(fake);
-        expect(character("d").trashTime).toBe(1);
+        expect(character("d").trashTime).toBe(trashTime);
         expect(fake.batchCount()).toBe(0);
         expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
         noNotice();

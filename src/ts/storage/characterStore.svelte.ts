@@ -9,6 +9,8 @@ import type { Chat } from "../../../shared/database.ts";
 import {
     adoptCharacter,
     forgetCharacterChats,
+    forgetCharacter,
+    noteMirrorReplaced,
     installCharacterChats,
     requestChatListRefresh,
     isCharacterGenerating,
@@ -26,6 +28,7 @@ import {
     writeEntries,
 } from "./mutationValidation";
 import {
+    applyRawCharacter,
     batchRecordWrites,
     insertCharacterRecords,
     removeCharacterRecords,
@@ -46,7 +49,7 @@ import { settings } from "./settingsViews.svelte";
  * (`adoptCharacter`). The records hold no chats.
  */
 
-export { selectCharacter };
+export { selectCharacter, checkCharOrder as repairCharacterOrder };
 
 type AnyCharacter = character | groupChat;
 
@@ -376,10 +379,22 @@ export function replaceCharacterAt(index: number, char: unknown): string {
     return chaId;
 }
 
+/** Applies a synced record without queuing an optimistic structural write. */
+export function applySyncedCharacter(chaId: string, data: Record<string, unknown> | null): boolean {
+    const existed = indexOf(chaId) !== -1;
+    noteMirrorReplaced();
+    if (data === null && !existed) {
+        forgetCharacter(chaId);
+        return false;
+    }
+    applyRawCharacter(chaId, data);
+    return data === null ? forgetCharacter(chaId, { discard: true }) : false;
+}
+
 /**
  * Deletes a character for good (with its chats) and drops it from the character order. Refused
  * while it is generating a reply. The selection keeps its character (it is held by id); removing
- * the selected character selects home. Trash and restore are `updateCharacter(chaId, { trashTime })`.
+ * the selected character selects home. User trash and restore go through the server-backed resource sync operations.
  * Returns `false` when no character has `chaId`.
  */
 export function removeCharacter(chaId: string): boolean {
@@ -398,7 +413,7 @@ export function removeCharacter(chaId: string): boolean {
 }
 
 /**
- * Deletes several characters for good in one change of the list (the boot's trash pruning): the
+ * Deletes several characters structurally in one change of the list: the
  * ones generating a reply are kept. The order is repaired once. Returns the ids it removed.
  */
 export function removeCharacters(ids: readonly string[]): string[] {

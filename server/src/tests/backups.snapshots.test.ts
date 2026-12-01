@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
+import { CHARACTER_TRASH_RETENTION_MS } from "../../../shared/characters.ts";
 import { CHAT_TABLES_SQL } from "../data/chatStore.ts";
 import { ResourceValidationError } from "../data/resourceStore.ts";
 import { diskNeeded, diskWithFree, liveBytes } from "./assetSweepFixtures.ts";
@@ -128,6 +129,38 @@ describe("snapshot controls", () => {
 });
 
 describe("POST /api/backups/:id/restore", () => {
+    it("gives restored character trash a fresh server retention window while preserving active zero and archived groups", async () => {
+        const oldTime = 2_000_000_000_000;
+        const restoreTime = oldTime + 10 * CHARACTER_TRASH_RETENTION_MS;
+        vi.useFakeTimers({ toFake: ["Date"], now: oldTime });
+        const s = await defaultServer();
+        await s.create("characters", "trash", character("trash", { trashTime: 1 }));
+        await s.create("characters", "active", character("active", { trashTime: 0 }));
+        await s.create("characters", "group", {
+            chaId: "group",
+            type: "group",
+            name: "Archived",
+            characters: ["trash", "active"],
+            characterTalks: [0.7, 0.3],
+            customField: "keep",
+        });
+        const groupBefore = (await (await s.get("characters", "group")).json()) as { data: unknown };
+        const snapshot = await s.context.snapshots.snapshotNow();
+        vi.setSystemTime(restoreTime);
+        expect((await restore(s, snapshot.id)).status).toBe(200);
+        await s.readEpoch();
+        expect(await (await s.get("characters", "trash")).json()).toMatchObject({ data: { trashTime: restoreTime } });
+        expect(await (await s.get("characters", "active")).json()).toMatchObject({ data: { trashTime: 0 } });
+        expect(await (await s.get("characters", "group")).json()).toMatchObject({ data: groupBefore.data });
+        await s.context.characterTrashPurge.run();
+        expect((await s.get("characters", "trash")).status).toBe(200);
+        vi.setSystemTime(restoreTime + CHARACTER_TRASH_RETENTION_MS + 1);
+        await s.context.characterTrashPurge.run();
+        expect((await s.get("characters", "trash")).status).toBe(404);
+        expect((await s.get("characters", "active")).status).toBe(200);
+        expect(await (await s.get("characters", "group")).json()).toMatchObject({ data: groupBefore.data });
+    });
+
     it("replaces every resource with the snapshot under a new epoch, after a safety snapshot", async () => {
         const s = await defaultServer();
         const a = await s.create("characters", "a", character("a"));

@@ -18,6 +18,15 @@ import type {
     ChatTrashConflict,
     ChatTrashRequest,
 } from "../../../shared/chats.ts";
+import {
+    isCharacterTrashExpired,
+    isValidCharacterTrashTime,
+    type CharacterTrashAction,
+    type CharacterTrashRequest,
+    type CharacterTrashResult,
+    type CharacterTrashConflict,
+    type CharacterTrashResourceConflict,
+} from "../../../shared/characters.ts";
 import type { character, groupChat, Message } from "../../../shared/database.ts";
 import { HIDDEN_HYDRATION_KINDS } from "../../../shared/jobs.ts";
 import type { HypaV3Preset } from "../../../shared/memory.ts";
@@ -180,8 +189,8 @@ export class ResourceStoreClosedError extends Error {
 export class ResourceConflictError extends Error {
     /** The current revision token, or null when the record does not exist. */
     readonly current: string | null;
-    readonly reason: "generating" | undefined;
-    constructor(current: string | null, reason?: "generating") {
+    readonly reason: "generating" | "useCharacterTrash" | undefined;
+    constructor(current: string | null, reason?: "generating" | "useCharacterTrash") {
         super("Revision conflict");
         this.name = "ResourceConflictError";
         this.current = current;
@@ -209,9 +218,11 @@ export class CommittedWriteError extends Error {
 }
 
 /** A batch named revisions that are not current (resources, chats, or chat orders); nothing in it was applied. */
-export class ResourceBatchConflictError extends Error {
-    readonly conflicts: BatchConflict[];
-    constructor(conflicts: BatchConflict[]) {
+export class ResourceBatchConflictError<
+    Conflict extends BatchConflict | CharacterTrashResourceConflict = BatchConflict,
+> extends Error {
+    readonly conflicts: Conflict[];
+    constructor(conflicts: Conflict[]) {
         super("Revision conflict");
         this.name = "ResourceBatchConflictError";
         this.conflicts = conflicts;
@@ -882,6 +893,7 @@ export function createResourceStore(options: {
     file: string;
     kinds: ResourceKindRegistry;
     guard?: MessageGuard;
+    now?: () => number;
     /** Where committed changes are published (the live updates). */
     feed?: ChangeFeed;
     /** The `patchBases` cache's budget in estimated units (default `PATCH_BASES_MAX_UNITS`; tests lower it). */
@@ -909,7 +921,7 @@ export function createResourceStore(options: {
      */
     inspectStoredText?: (read: (kind: ResourceKind, id: string) => string | undefined) => void;
 }) {
-    const { kinds, guard, feed, normalizationIdentity: identity } = options;
+    const { kinds, guard, feed, normalizationIdentity: identity, now = () => Date.now() } = options;
     const patchBaseMaxUnits = options.patchBaseMaxUnits ?? PATCH_BASES_MAX_UNITS;
     const changeLogLimit = options.changeLogLimit ?? 20_000;
     if (!Number.isSafeInteger(changeLogLimit) || changeLogLimit < 0) {
@@ -934,6 +946,10 @@ export function createResourceStore(options: {
     const selectRevisions = db.prepare("SELECT kind, id, seq, revision FROM resources ORDER BY seq");
     const selectKindRevisions = db.prepare("SELECT id, seq, revision FROM resources WHERE kind = ? ORDER BY seq");
     const selectRevision = db.prepare("SELECT seq, revision FROM resources WHERE kind = ? AND id = ?");
+    const selectCharacterTrash = db.prepare(
+        "SELECT id, seq, revision, json_extract(data, '$.trashTime') AS trashTime FROM resources WHERE kind = ? " +
+            "AND json_type(data, '$.trashTime') IN ('integer', 'real')",
+    );
     // A character's name and eligibility fields for message search, without parsing the record in JavaScript.
     const selectSearchCharacter = db.prepare(
         "SELECT json_extract(data, '$.name') AS name, json_extract(data, '$.trashTime') AS trashTime, " +
@@ -1479,6 +1495,39 @@ export function createResourceStore(options: {
     }
     const isCharacterKind = (kind: ResourceKind) => kind.name === RESOURCE_KIND.characters;
 
+    /** Called inside the write transaction: ordinary edits never change the stored trash mark. */
+    function ownCharacterTrashTime(kind: ResourceKind, id: string, input: unknown): unknown {
+        if (!isCharacterKind(kind) || !isPlainObject(input)) return input;
+        const row = selectOne.get(kind.name, id) as { data: string } | undefined;
+        const mark: unknown = row ? JSON.parse(row.data).trashTime : input.trashTime;
+        const data = { ...input };
+        if (isValidCharacterTrashTime(mark)) data.trashTime = row ? mark : now();
+        else if (mark === 0)
+            data.trashTime = 0; // Legacy active sentinel, never a retention mark.
+        else delete data.trashTime;
+        return data;
+    }
+
+    /** Invalid incoming marks are ignored before JSON validation, including NaN and Infinity. */
+    function normalizeWriteInput(kind: ResourceKind, input: unknown, id: string): unknown {
+        if (
+            isCharacterKind(kind) &&
+            isPlainObject(input) &&
+            input.trashTime !== 0 &&
+            !isValidCharacterTrashTime(input.trashTime)
+        ) {
+            const copy = { ...input };
+            delete copy.trashTime;
+            input = copy;
+        }
+        return normalizeInput(kind, input, id);
+    }
+
+    function characterTrashed(id: string): boolean {
+        const row = selectOne.get(RESOURCE_KIND.characters, id) as { data: string } | undefined;
+        return !!row && isValidCharacterTrashTime(JSON.parse(row.data).trashTime);
+    }
+
     function assertOpen() {
         if (closed) {
             throw new ResourceStoreClosedError();
@@ -1626,7 +1675,7 @@ export function createResourceStore(options: {
         return row ? token(row.seq, row.revision) : null;
     }
 
-    function conflict(kind: ResourceKind, id: string, reason?: "generating"): never {
+    function conflict(kind: ResourceKind, id: string, reason?: "generating" | "useCharacterTrash"): never {
         const error = new ResourceConflictError(currentToken(kind, id), reason);
         if (transactionState && !transactionState.conflict) {
             transactionState.conflict = error;
@@ -1812,7 +1861,11 @@ export function createResourceStore(options: {
                     }
                     return { operation, mode: "delete" };
                 }
-                return { operation, mode: "write", text: serialize(normalizeInput(kind, operation.data, id)).text };
+                return {
+                    operation,
+                    mode: "write",
+                    text: serialize(normalizeWriteInput(kind, operation.data, id)).text,
+                };
             } catch (error) {
                 if (error instanceof ResourceValidationError) {
                     throw new ResourceValidationError(`ops[${index}]: ${error.message}`);
@@ -1907,7 +1960,7 @@ export function createResourceStore(options: {
             if (options.inTransaction?.before) {
                 runCheckpointCallback(options.inTransaction.before);
             }
-            const conflicts: BatchConflict[] = [];
+            const conflicts: (BatchConflict | CharacterTrashResourceConflict)[] = [];
             const bases = prepared.map(({ operation: { kind, id, baseRevision }, mode }) => {
                 const row = selectRevision.get(kind.name, id) as { seq: number; revision: number } | undefined;
                 const base = baseRevision === null ? null : parseToken(baseRevision);
@@ -1926,6 +1979,14 @@ export function createResourceStore(options: {
                         : !!row && !!base && base.seq === row.seq && base.revision === row.revision;
                 if (!current) {
                     conflicts.push({ kind: kind.name, id, revision: row ? token(row.seq, row.revision) : null });
+                }
+                if (current && mode === "delete" && isCharacterKind(kind) && characterTrashed(id)) {
+                    conflicts.push({
+                        kind: kind.name,
+                        id,
+                        revision: token(row!.seq, row!.revision),
+                        reason: "useCharacterTrash",
+                    });
                 }
                 return base;
             });
@@ -1954,7 +2015,9 @@ export function createResourceStore(options: {
                               }
                               return { kind: kind.name, id, revision: token(base!.seq, revision) };
                           }
-                          const { text } = entry;
+                          const text = isCharacterKind(kind)
+                              ? serialize(ownCharacterTrashTime(kind, id, JSON.parse(entry.text))).text
+                              : entry.text;
                           if (base === null) {
                               const result = insert.run(kind.name, id, kind.schemaVersion, text);
                               if (isCharacterKind(kind)) {
@@ -2785,9 +2848,11 @@ export function createResourceStore(options: {
             assertWritable();
             assertKind(kind);
             assertId(kind, id);
-            const { text, stored } = serialize(normalizeInput(kind, input, id));
+            const normalized = normalizeWriteInput(kind, input, id);
+            const prepared = isCharacterKind(kind) ? null : serialize(normalized);
             return publishing(() =>
                 atomically(() => {
+                    const { text, stored } = prepared ?? serialize(ownCharacterTrashTime(kind, id, normalized));
                     let seq: number;
                     let revision: number;
                     if (baseRevision === null) {
@@ -2840,7 +2905,9 @@ export function createResourceStore(options: {
                         conflict(kind, id, "generating");
                     }
                     const base = parseToken(baseRevision);
-                    if (!base || remove.run(kind.name, id, base.seq, base.revision).changes === 0) {
+                    if (!base || currentToken(kind, id) !== baseRevision) conflict(kind, id);
+                    if (isCharacterKind(kind) && characterTrashed(id)) conflict(kind, id, "useCharacterTrash");
+                    if (remove.run(kind.name, id, base.seq, base.revision).changes === 0) {
                         conflict(kind, id);
                     }
                     if (isCharacterKind(kind)) {
@@ -2959,6 +3026,101 @@ export function createResourceStore(options: {
         chatRevision(characterId: string, id: string): string | null {
             assertOpen();
             return chatTables.chatRevision(characterId, id);
+        },
+
+        /** Server retention candidates carry both the exact revision and the scanned trash mark. */
+        expiredTrashedCharacters(at: number) {
+            assertOpen();
+            const rows = selectCharacterTrash.all(RESOURCE_KIND.characters) as {
+                id: string;
+                seq: number;
+                revision: number;
+                trashTime: unknown;
+            }[];
+            return rows
+                .flatMap((row) => {
+                    return isCharacterTrashExpired(row, at)
+                        ? [
+                              {
+                                  characterId: row.id,
+                                  revision: token(row.seq, row.revision),
+                                  trashTime: row.trashTime as number,
+                              },
+                          ]
+                        : [];
+                })
+                .sort((a, b) => a.trashTime - b.trashTime);
+        },
+
+        /** Incarnation, exact delete revision, membership, ownership and cascade share one transaction. */
+        changeCharacterTrash(
+            action: CharacterTrashAction,
+            { characterId, revision }: CharacterTrashRequest,
+            expectedEpoch: string | undefined,
+            characterHeld: (characterId: string) => boolean,
+            purge?: { trashTime: number; now: number },
+        ): CharacterTrashResult {
+            return store.transaction((): CharacterTrashResult => {
+                assertEpochNow(expectedEpoch);
+                const kind = kinds.get(RESOURCE_KIND.characters);
+                if (!kind) return { error: "stale", revision: null };
+                assertId(kind, characterId);
+                const row = selectOne.get(kind.name, characterId) as
+                    { seq: number; revision: number; data: string } | undefined;
+                if (!row) return { error: "stale", revision: null };
+                const data = JSON.parse(row.data) as Record<string, unknown>;
+                const trashTime = isValidCharacterTrashTime(data.trashTime) ? data.trashTime : null;
+                const current = token(row.seq, row.revision);
+                const refused = (error: CharacterTrashConflict["error"]): CharacterTrashConflict => ({
+                    error,
+                    revision: current,
+                    trashTime,
+                });
+                const base = parseToken(revision);
+                if (
+                    !base ||
+                    base.seq !== row.seq ||
+                    base.revision > row.revision ||
+                    (action === "delete" && revision !== current)
+                ) {
+                    return refused("stale");
+                }
+                if (action === "delete" && trashTime === null) return refused("notTrashed");
+                if (
+                    action === "delete" &&
+                    purge &&
+                    (trashTime !== purge.trashTime || !isCharacterTrashExpired(data, purge.now))
+                )
+                    return refused("stale");
+                if (
+                    (action === "trash" && trashTime !== null) ||
+                    (action === "restore" && (!Object.hasOwn(data, "trashTime") || data.trashTime === 0))
+                ) {
+                    return { characterId, revision: current, trashTime, data };
+                }
+                if (action !== "restore" && (characterHeld(characterId) || chatTables.characterLocked(characterId))) {
+                    return refused("generating");
+                }
+                if (action === "delete") {
+                    remove.run(kind.name, characterId, row.seq, row.revision);
+                    recordCharacterCascade(characterId, chatTables.deleteCharacter(characterId));
+                    recordResource(kind.name, characterId, null);
+                    countWrite();
+                    return { characterId, revision: current, trashTime, deleted: true };
+                }
+                if (action === "trash") data.trashTime = now();
+                else delete data.trashTime;
+                const next = token(row.seq, nextRevision(row.revision, 1));
+                update.run(kind.schemaVersion, serialize(data).text, kind.name, characterId, row.seq, row.revision);
+                recordResource(kind.name, characterId, next);
+                countWrite();
+                return {
+                    characterId,
+                    revision: next,
+                    trashTime: action === "trash" ? (data.trashTime as number) : null,
+                    data,
+                };
+            });
         },
 
         /** Revision and trash mark without reading metadata, the projection, or messages. */
@@ -3436,6 +3598,21 @@ export function createResourceStore(options: {
                     INSERT INTO main.resources (kind, id, revision, schemaVersion, data)
                         SELECT kind, id, revision, schemaVersion, data FROM staged.resources ORDER BY seq;
                 `);
+                // Inspect marks in SQLite: one restore timestamp, unchanged counters and archived group fields.
+                // Zero is the legacy active sentinel. Other invalid marks are removed, never aged into deletion.
+                db.prepare(
+                    `
+                    UPDATE main.resources SET data = CASE
+                        WHEN json_type(data, '$.trashTime') IN ('integer', 'real')
+                            AND json_extract(data, '$.trashTime') > 0
+                            AND json_extract(data, '$.trashTime') <= 8640000000000000
+                        THEN json_set(data, '$.trashTime', ?)
+                        ELSE json_remove(data, '$.trashTime') END
+                    WHERE kind = ? AND json_type(data, '$.trashTime') IS NOT NULL
+                        AND NOT (json_type(data, '$.trashTime') IN ('integer', 'real')
+                            AND json_extract(data, '$.trashTime') = 0)
+                `,
+                ).run(now(), RESOURCE_KIND.characters);
                 copyStagedChats(db);
                 copyStagedMemory(db);
                 copyStagedCheckpoints(db);
@@ -3505,7 +3682,16 @@ function preparePatch(kind: ResourceKind, patch: unknown): PreparedPatch {
         throw new ResourceValidationError(`${kind.name} takes no patch`);
     }
     try {
-        return checkRecordWritePatch(patch, kind);
+        const checked = checkRecordWritePatch(patch, kind);
+        if (kind.name === RESOURCE_KIND.characters && checked.type === "fields") {
+            return {
+                ...checked,
+                set: checked.set.filter(([field]) => field !== "trashTime"),
+                remove: checked.remove.filter((field) => field !== "trashTime"),
+                nested: checked.nested.filter(([field]) => field !== "trashTime"),
+            };
+        }
+        return checked;
     } catch (error) {
         if (error instanceof RecordPatchError) {
             throw new ResourceValidationError(error.message);

@@ -12,7 +12,8 @@ import {
     RecordPatchError,
 } from "../../../../shared/recordPatch.ts";
 import { PLUGIN_STORAGE_DICTIONARIES } from "../../../../shared/pluginStorage.ts";
-import { RESOURCE_EPOCH_HEADER, type ResourceConflict } from "../../../../shared/resources.ts";
+import { isValidCharacterTrashTime, type CharacterTrashResourceConflict } from "../../../../shared/characters.ts";
+import { isValidResourceId, RESOURCE_EPOCH_HEADER, type ResourceConflict } from "../../../../shared/resources.ts";
 
 /**
  * An in-memory stand-in for the server's `/api/resources` routes, with the same contract the client
@@ -24,11 +25,12 @@ import { RESOURCE_EPOCH_HEADER, type ResourceConflict } from "../../../../shared
  * patch of outer fields and declared nested dictionaries, or an item patch of a list with unique
  * item ids (optionally names for plugins), applied with the shared helpers (`shared/recordPatch.ts`)
  * to the record at its base revision and refused (400 naming the op) as the store refuses it; the fake has
- * no normalizers, so the patch's result is stored as it is. Tests plug it in as `authFetch` and use
+ * no normalizers. Character trash timestamps are server-owned on both puts and patches, and
+ * `/api/character-trash/*` fences membership changes by epoch and incarnation. Tests use `authFetch` and
  * the hooks to hold a batch, drop a response after it was applied, or fail requests.
  */
 export class FakeResourceServer {
-    epoch = "epoch-1";
+    constructor(public epoch = "epoch-1") {}
     records = new Map<string, { revision: string; data: unknown }>();
     requests: { method: string; path: string; body: unknown }[] = [];
     maxBodyBytes = Infinity;
@@ -45,7 +47,12 @@ export class FakeResourceServer {
     readEpoch: string | null = null;
     /** Runs before the next batch is applied (something another tab does meanwhile); one-shot. */
     beforeNextBatch: (() => Promise<void> | void) | null = null;
+    /** An independent server clock and generation hold, controlled by each test. */
+    now: () => number = Date.now;
+    characterHeld: (id: string) => boolean = () => false;
     private revisionCounter = 0;
+    private incarnations = new Map<string, string>();
+    private revisionOwners = new Map<string, string>();
 
     key(kind: string, id: string) {
         return `${kind}/${id}`;
@@ -61,8 +68,12 @@ export class FakeResourceServer {
 
     /** A write from "another tab": a new revision, no epoch check. */
     set(kind: string, id: string, data: unknown): string {
-        const revision = `r${++this.revisionCounter}`;
-        this.records.set(this.key(kind, id), { revision, data: JSON.parse(JSON.stringify(data)) });
+        const key = this.key(kind, id);
+        const counter = ++this.revisionCounter;
+        if (!this.records.has(key)) this.incarnations.set(key, String(counter));
+        const revision = `${this.epoch}:${this.incarnations.get(key)}:${counter}`;
+        this.revisionOwners.set(revision, this.incarnations.get(key)!);
+        this.records.set(key, { revision, data: JSON.parse(JSON.stringify(data)) });
         return revision;
     }
 
@@ -99,6 +110,15 @@ export class FakeResourceServer {
 
     /** A plain write's data: an `llmSecrets` write may carry no credential and keeps the stored ones. */
     private prepareWrite(kind: string, id: string, data: unknown): unknown {
+        if (kind === "characters" && data && typeof data === "object") {
+            const next = { ...data } as Record<string, unknown>;
+            const current = this.data<Record<string, unknown>>(kind, id);
+            const mark = current ? current.trashTime : next.trashTime;
+            if (isValidCharacterTrashTime(mark)) next.trashTime = current ? mark : this.now();
+            else if (mark === 0) next.trashTime = 0;
+            else delete next.trashTime;
+            return next;
+        }
         if (kind !== "llmSecrets") {
             return data;
         }
@@ -135,9 +155,11 @@ export class FakeResourceServer {
                 nestedFields: op.kind === "pluginStorage" ? PLUGIN_STORAGE_DICTIONARIES : undefined,
                 itemKey: op.kind === "plugins" ? "name" : undefined,
             });
-            return checked.type === "fields"
-                ? applyFieldPatch(old, checked)
-                : applyItemPatch(old, checked, checked.itemKey);
+            const next =
+                checked.type === "fields"
+                    ? applyFieldPatch(old, checked)
+                    : applyItemPatch(old, checked, checked.itemKey);
+            return this.prepareWrite(op.kind, op.id, next);
         } catch (error) {
             if (error instanceof RecordPatchError) {
                 throw new FakeValidationError(error.message);
@@ -191,6 +213,53 @@ export class FakeResourceServer {
             }
             return null;
         };
+
+        const trashRoute = url.pathname.match(/^\/api\/character-trash\/(trash|restore|delete)$/);
+        if (trashRoute && method === "POST") {
+            const mismatch = assertEpoch();
+            if (mismatch) return mismatch;
+            if (
+                !isValidResourceId(body?.characterId) ||
+                typeof body?.revision !== "string" ||
+                Object.keys(body).some((key) => !["characterId", "revision"].includes(key))
+            ) {
+                return Response.json({ error: "InvalidCharacterTrashRequest" }, { status: 400 });
+            }
+            const { characterId, revision } = body;
+            const action = trashRoute[1];
+            const current = this.get("characters", characterId);
+            if (!current) return Response.json({ error: "stale", revision: null }, { status: 409 });
+            const data = { ...(current.data as Record<string, unknown>) };
+            const trashTime = isValidCharacterTrashTime(data.trashTime) ? data.trashTime : null;
+            const refused = (error: string) =>
+                Response.json({ error, revision: current.revision, trashTime }, { status: 409 });
+            if (
+                !revision.startsWith(`${this.epoch}:`) ||
+                this.revisionOwners.get(revision) !== this.incarnations.get(this.key("characters", characterId)) ||
+                (action === "delete" && revision !== current.revision)
+            )
+                return refused("stale");
+            if (action === "delete" && trashTime === null) return refused("notTrashed");
+            if (
+                (action === "trash" && trashTime !== null) ||
+                (action === "restore" && (!Object.hasOwn(data, "trashTime") || data.trashTime === 0))
+            ) {
+                return Response.json({ characterId, revision: current.revision, trashTime, data });
+            }
+            if (action !== "restore" && this.characterHeld(characterId)) return refused("generating");
+            if (action === "delete") {
+                this.delete("characters", characterId);
+                return Response.json({ characterId, revision, trashTime, deleted: true });
+            }
+            if (action === "trash") data.trashTime = this.now();
+            else delete data.trashTime;
+            return Response.json({
+                characterId,
+                revision: this.set("characters", characterId, data),
+                trashTime: action === "trash" ? data.trashTime : null,
+                data,
+            });
+        }
 
         if (url.pathname === "/api/resources" && method === "GET") {
             const kinds = (url.searchParams.get("kinds") ?? "").split(",");
@@ -279,10 +348,21 @@ export class FakeResourceServer {
                 delete?: true;
                 patch?: unknown;
             }[];
-            const conflicts: ResourceConflict[] = [];
+            const conflicts: (ResourceConflict | CharacterTrashResourceConflict)[] = [];
             for (const op of ops) {
                 const current = this.get(op.kind, op.id);
-                if ((current?.revision ?? null) !== op.baseRevision) {
+                if (
+                    op.kind === "characters" &&
+                    op.delete &&
+                    isValidCharacterTrashTime(this.data(op.kind, op.id)?.trashTime)
+                ) {
+                    conflicts.push({
+                        kind: op.kind,
+                        id: op.id,
+                        revision: current!.revision,
+                        reason: "useCharacterTrash",
+                    });
+                } else if ((current?.revision ?? null) !== op.baseRevision) {
                     conflicts.push({ kind: op.kind, id: op.id, revision: current?.revision ?? null });
                 }
             }
@@ -375,6 +455,12 @@ export class FakeResourceServer {
                         { status: 409 },
                     );
                 }
+                if (kind === "characters" && isValidCharacterTrashTime(this.data(kind, id)?.trashTime)) {
+                    return Response.json(
+                        { error: "Revision conflict", revision: current.revision, reason: "useCharacterTrash" },
+                        { status: 409 },
+                    );
+                }
                 this.delete(kind, id);
                 return Response.json({ success: true, epoch: this.epoch });
             }
@@ -409,3 +495,43 @@ export class FakeResourceServer {
 
 /** A refused write of the fake's own write rule (the server's `ResourceValidationError`). */
 class FakeValidationError extends Error {}
+
+/** Adds the character trash route to the store-backed transport without replacing its chat routes. */
+export function characterTrashTransport(server: import("./storeBackedServer").StoreBackedServer) {
+    type TrashStore = {
+        changeCharacterTrash(
+            action: import("../../../../shared/characters.ts").CharacterTrashAction,
+            request: import("../../../../shared/characters.ts").CharacterTrashRequest,
+            epoch: string,
+            held: (id: string) => boolean,
+        ): import("../../../../shared/characters.ts").CharacterTrashResult;
+    };
+    const store = server.store as typeof server.store & TrashStore;
+    return {
+        async fetch(path: string, init: RequestInit = {}) {
+            const route = path.match(/^\/api\/character-trash\/(trash|restore|delete)$/);
+            if (!route || init.method !== "POST") return server.fetch(path, init);
+            const body = JSON.parse(String(init.body));
+            server.requests.push({ method: "POST", path, body });
+            const epoch = new Headers(init.headers).get(RESOURCE_EPOCH_HEADER);
+            if (epoch !== store.epoch())
+                return Response.json({ error: "EpochMismatch", epoch: store.epoch() }, { status: 412 });
+            const result = store.changeCharacterTrash(
+                route[1] as import("../../../../shared/characters.ts").CharacterTrashAction,
+                body,
+                epoch,
+                () => false,
+            );
+            return Response.json(result, { status: "error" in result ? 409 : 200 });
+        },
+    } satisfies Pick<import("./storeBackedServer").StoreBackedServer, "fetch">;
+}
+
+/** Explicit transport/confirmation synchronization without a timer or a polling loop. */
+export function deferred<T = void>() {
+    let resolve!: (value: T | PromiseLike<T>) => void;
+    const promise = new Promise<T>((done) => {
+        resolve = done;
+    });
+    return { promise, resolve };
+}

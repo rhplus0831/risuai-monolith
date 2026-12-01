@@ -552,11 +552,12 @@ describe("POST /api/chats/search paging", () => {
             revision: string;
             data: Record<string, unknown>;
         };
-        await s.batch({
-            ops: [
-                { kind: "characters", id: "c", baseRevision: record.revision, data: { ...record.data, trashTime: 5 } },
-            ],
+        const trashed = await s.request("/api/character-trash/trash", {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-resource-epoch": s.epoch },
+            body: JSON.stringify({ characterId: "c", revision: record.revision }),
         });
+        expect(trashed.status).toBe(200);
 
         const rest = await s.allPages({ query: "hit", limit: 1, cursor: first.next });
         expect(allRefs(rest)).toEqual(["dk/d1"]);

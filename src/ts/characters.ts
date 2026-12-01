@@ -18,21 +18,13 @@ import {
     alertWait,
 } from "./alert";
 import { language } from "../lang";
-import {
-    checkNullish,
-    findCharacterbyId,
-    findCharacterIndexbyId,
-    getUserName,
-    selectMultipleFileHandles,
-    selectSingleFile,
-} from "./util";
+import { checkNullish, findCharacterbyId, getUserName, selectMultipleFileHandles, selectSingleFile } from "./util";
 import { v4 as uuidv4, v4 } from "uuid";
 import { getImageType } from "./media";
 import { OpenRealmStore } from "./stores.svelte";
 import {
     addCharacter as addCharacterRecord,
     findCharacter,
-    removeCharacter,
     selectedCharacter,
     updateCharacter,
     characterList,
@@ -40,7 +32,6 @@ import {
 import {
     AppendableBuffer,
     changeChatTo,
-    checkCharOrder,
     downloadFile,
     getFileSrc,
     getThumbSrc,
@@ -55,7 +46,6 @@ import {
     ensureChat,
     ensureChatLoaded,
     findChat,
-    isCharacterGenerating,
     pinChat,
     validateChatInput,
     type ChatRef,
@@ -64,7 +54,14 @@ import { importedChatBinding } from "./storage/chatBinding.svelte";
 import { importedChatTranslation } from "./translator/chatTranslation.svelte";
 import { importedChatTogglePreset } from "./toggles/chatToggles.svelte";
 import { readChatsDetached } from "./storage/chatEdits";
-import { beginMutationScope } from "./storage/resourceSync.svelte";
+import {
+    beginMutationScope,
+    captureCharacterTrash,
+    deleteCharacterForever,
+    restoreCharacter,
+    trashCharacter,
+    type CharacterTrashCapture,
+} from "./storage/resourceSync.svelte";
 import { type ChatMemoryRestore, restoreChatMemory } from "./process/chatMemoryInherit.svelte";
 import { chatFileMemory, exportChatMemory, readStructuredMemoryFile } from "./process/structuredMemory.svelte";
 import { importCharacter } from "./characterCards";
@@ -935,52 +932,34 @@ function dataURLtoBuffer(string: string) {
     return Buffer.from(data, "base64");
 }
 
-export function restoreChar(chaId: string) {
-    if (!updateCharacter(chaId, { trashTime: undefined })) {
-        return;
-    }
-    checkCharOrder();
+export async function restoreChar(chaId: string) {
+    await restoreCharacter(chaId);
 }
 
-/**
- * Deletes a character after two confirmations (`permanentForce` asks none), found by its id after them (an index
- * `identifier` is read before them): `normal` is a soft delete (`trashTime`, undone by `restoreChar`), `permanent`
- * and `permanentForce` remove it for good and are refused while a reply is generated for it. A deletion clears the
- * selection.
- */
+/** The delete identity is captured before either dialog and never refreshed by the confirmation. */
 export async function removeChar(
     identifier: string | number,
     name: string,
     type: "normal" | "permanent" | "permanentForce" = "normal",
 ) {
-    // The character is resolved by id after the confirmations (the list may change meanwhile).
     const chaId = typeof identifier === "string" ? identifier : characterList()[identifier]?.chaId;
+    if (chaId === undefined || !findCharacter(chaId)) return;
+    const permanent = type !== "normal";
+    let captured: CharacterTrashCapture | undefined;
+    if (permanent) {
+        try {
+            captured = await captureCharacterTrash(chaId);
+        } catch (error) {
+            alertError(error instanceof Error ? error.message : language.characterTrash.notSent);
+            return;
+        }
+    }
     if (type !== "permanentForce") {
-        const conf = await alertConfirm(language.removeConfirm + name);
-        if (!conf) {
-            return;
-        }
-        const conf2 = await alertConfirm(language.removeConfirm2 + name);
-        if (!conf2) {
-            return;
-        }
+        if (!(await alertConfirm(language.removeConfirm + name))) return;
+        if (!(await alertConfirm(language.removeConfirm2 + name))) return;
     }
-    const index = chaId === undefined ? -1 : findCharacterIndexbyId(chaId);
-    if (index === -1) {
-        return;
-    }
-    if (type !== "normal" && isCharacterGenerating(chaId)) {
-        // Deleting it would delete the chat a reply is being written to.
-        alertError(language.characterGenerating);
-        return;
-    }
-    if (type === "normal") {
-        updateCharacter(chaId, { trashTime: Date.now() });
-        checkCharOrder();
-    } else {
-        removeCharacter(chaId);
-    }
-    selectCharacter(null);
+    const changed = captured ? await deleteCharacterForever(captured) : await trashCharacter(chaId);
+    if (changed) selectCharacter(null);
 }
 
 /**

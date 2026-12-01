@@ -1,4 +1,25 @@
 import type { character, groupChat } from "./database.ts";
+import type { ResourceConflict } from "./resources.ts";
+
+export const CHARACTER_TRASH_RETENTION_MS = 1000 * 60 * 60 * 24 * 3;
+
+/** A positive timestamp within JavaScript's valid date range. Invalid legacy marks never expire. */
+export function isValidCharacterTrashTime(value: unknown): value is number {
+    return typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 8_640_000_000_000_000;
+}
+
+export type CharacterTrashAction = "trash" | "restore" | "delete";
+export type CharacterTrashRequest = { characterId: string; revision: string };
+/** Deletes echo the exact observed revision; other actions return the canonical character fields. */
+export type CharacterTrashAnswer = { characterId: string; revision: string; trashTime: number | null } & (
+    { deleted: true } | { data: Record<string, unknown> }
+);
+export type CharacterTrashConflict =
+    | { error: "stale"; revision: null }
+    | { error: "stale" | "notTrashed" | "generating"; revision: string; trashTime: number | null };
+export type CharacterTrashResult = CharacterTrashAnswer | CharacterTrashConflict;
+/** A generic resource deletion must use the revision captured by the Character Trash confirmation. */
+export type CharacterTrashResourceConflict = Omit<ResourceConflict, "reason"> & { reason: "useCharacterTrash" };
 
 /**
  * The character defaults: one pure helper the client applies when a character is created or
@@ -8,10 +29,10 @@ import type { character, groupChat } from "./database.ts";
  * (`characterStore.svelte.ts`'s `prepareNewCharacter`).
  */
 
-/** The boot's existing three-day trash threshold, shared with recovery to keep edits from being pruned. */
+/** Server retention uses a strict boundary: the character survives at exactly three days. */
 export function isCharacterTrashExpired(value: { trashTime?: unknown } | undefined, now: number): boolean {
     const time = value?.trashTime;
-    return typeof time === "number" && !!time && time + 1000 * 60 * 60 * 24 * 3 < now;
+    return isValidCharacterTrashTime(time) && Number.isFinite(now) && time + CHARACTER_TRASH_RETENTION_MS < now;
 }
 
 /** Thrown when a character's shape cannot be normalized (a group whose `characters` is not a list). */

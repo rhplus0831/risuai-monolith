@@ -1,6 +1,7 @@
 import { get } from "svelte/store";
 import { describe, expect, it, vi } from "vitest";
 import type { DraftJournal, LayerWrites } from "./storage/draftJournal";
+import { characterTrashTransport } from "./storage/tests/fakeResourceServer";
 import { plain } from "./storage/tests/mutationStoresHarness";
 import {
     batchPath,
@@ -47,6 +48,25 @@ const { boot, reload } = setupBootstrapJournalRecoveryTests(io);
 
 const UI = "ui\0main";
 const CHARACTER = "characters\0c";
+const DAY = 86_400_000;
+
+// Only HTTP runs on the frozen server clock; boot and journal recovery see the skewed browser.
+function freezeServerClock(now: number) {
+    const fetch = io.fetch!;
+    let active = 0;
+    let browserTime = Date.now();
+    io.fetch = async (path, init) => {
+        if (active++ === 0) {
+            browserTime = Date.now();
+            vi.setSystemTime(now);
+        }
+        try {
+            return await fetch(path, init);
+        } finally {
+            if (--active === 0) vi.setSystemTime(browserTime);
+        }
+    };
+}
 
 // Assert the whole outgoing value whether the normal cycle chooses data or a field patch.
 function writes(kind: string, base: Record<string, unknown>) {
@@ -133,60 +153,86 @@ describe("boot journal recovery", () => {
     });
 
     it.each(["field edit", "untrash"] as const)(
-        "drafts an expired-trash %s before maintenance deletes the character",
+        "replays a recoverable %s despite a browser clock four days ahead without deleting server trash",
         async (kind) => {
-            const trashTime = Date.now() - 3 * 24 * 60 * 60 * 1000 - 1;
-            server.set("characters", "c", { chaId: "c", name: "Expired", desc: "server", trashTime });
+            const serverTime = Date.now();
+            const marked = await characterTrashTransport(server).fetch("/api/character-trash/trash", {
+                method: "POST",
+                headers: { "x-resource-epoch": server.store.epoch() },
+                body: JSON.stringify({ characterId: "c", revision: server.record("characters", "c")!.revision }),
+            });
+            expect(marked.status).toBe(200);
             const stored = server.record("characters", "c")!;
+            vi.setSystemTime(serverTime + 4 * DAY);
             const page = await openPage();
             expect(await page.journal.start()).toBe(true);
-            const intended = {
-                ...plain(stored.data),
-                desc: "recover this edit",
-                ...(kind === "untrash" ? { trashTime: 0 } : {}),
-            };
-            await put(page.journal, CHARACTER, { latest: intent(JSON.stringify(intended), stored.revision) });
-            const [source] = await page.journal.readOwn();
-
+            await put(page.journal, CHARACTER, {
+                latest: intent(
+                    JSON.stringify({
+                        ...plain(stored.data),
+                        desc: "recover this edit",
+                        ...(kind === "untrash" ? { trashTime: 0 } : {}),
+                    }),
+                    stored.revision,
+                ),
+            });
+            freezeServerClock(serverTime);
+            vi.setSystemTime(serverTime + 4 * DAY);
             await boot(page);
-            expect(page.characters.findCharacter("c")).toBeUndefined();
-            expect(await page.journal.readOwn()).toEqual([]);
-            expect(await page.journal.listDrafts()).toMatchObject([
-                { scope: "record", target: CHARACTER, createdAt: source.createdAt, layers: source.layers },
-            ]);
-            expect(page.recoveryDrafts.entries).toMatchObject([{ target: CHARACTER, layers: source.layers }]);
             await flush();
-            expect(server.record("characters", "c")).toBeNull();
-            expect(ops("characters")).toEqual([expect.objectContaining({ id: "c", delete: true })]);
+            expect(page.characters.findCharacter("c")).toMatchObject({
+                desc: "recover this edit",
+                trashTime: serverTime,
+            });
+            expect(server.record("characters", "c")!.data).toMatchObject({
+                desc: "recover this edit",
+                trashTime: serverTime,
+            });
+            expect(await page.journal.listDrafts()).toEqual([]);
+            expect(await page.journal.readOwn()).toEqual([]);
+            expect(ops("characters").filter((op) => op.delete)).toEqual([]);
         },
     );
 
-    it("drafts an expired-trash create without recreating a missing character", async () => {
-        const page = await openPage();
-        expect(await page.journal.start()).toBe(true);
-        const target = "characters\0missing";
-        await put(page.journal, target, {
-            latest: intent(
-                JSON.stringify({
-                    chaId: "missing",
-                    name: "Gone",
-                    desc: "keep",
-                    trashTime: Date.now() - 3 * 24 * 60 * 60 * 1000 - 1,
-                }),
-                null,
-            ),
-        });
-        const [source] = await page.journal.readOwn();
-        await boot(page);
-        expect(page.characters.findCharacter("missing")).toBeUndefined();
-        expect(await page.journal.listDrafts()).toMatchObject([{ target, layers: source.layers }]);
-        await flush();
-        expect(server.record("characters", "missing")).toBeNull();
-        expect(ops("characters").filter((op) => op.id === "missing")).toEqual([]);
-    });
+    it.each(["create", "missing update", "conflicting update"] as const)(
+        "uses normal journal rules for an old trash %s instead of browser expiry",
+        async (kind) => {
+            const serverTime = Date.now();
+            vi.setSystemTime(serverTime + 4 * DAY);
+            const page = await openPage();
+            expect(await page.journal.start()).toBe(true);
+            const id = kind === "conflicting update" ? "c" : "missing";
+            const target = `characters\0${id}`;
+            const base = kind === "create" ? null : server.record("characters", "c")!.revision;
+            await put(page.journal, target, {
+                latest: intent(
+                    JSON.stringify({ chaId: id, name: "Recovered", desc: "keep", trashTime: serverTime }),
+                    base,
+                ),
+            });
+            const [source] = await page.journal.readOwn();
+            if (kind === "conflicting update") server.set("characters", "c", { chaId: "c", name: "Remote edit" });
+            freezeServerClock(serverTime);
+            vi.setSystemTime(serverTime + 4 * DAY);
+            await boot(page);
+            await flush();
+            if (kind === "create") {
+                expect(server.record("characters", id)!.data).toMatchObject({ desc: "keep", trashTime: serverTime });
+                expect(await page.journal.listDrafts()).toEqual([]);
+            } else {
+                expect(await page.journal.listDrafts()).toMatchObject([{ target, layers: source.layers }]);
+                expect(server.record("characters", id)?.data.name ?? null).toBe(
+                    kind === "missing update" ? null : "Remote edit",
+                );
+                expect(ops("characters").filter((op) => op.id === id)).toEqual([]);
+            }
+            expect(ops("characters").filter((op) => op.delete)).toEqual([]);
+        },
+    );
 
-    it("replays trash edits just under and exactly at three days, drafting only the edit beyond the boundary", async () => {
-        const age = 3 * 24 * 60 * 60 * 1000;
+    it("replays edits at every server retention boundary without browser boot pruning", async () => {
+        const serverTime = Date.now();
+        vi.setSystemTime(serverTime + 4 * DAY);
         const page = await openPage();
         expect(await page.journal.start()).toBe(true);
         for (const [id, offset] of [
@@ -194,20 +240,24 @@ describe("boot journal recovery", () => {
             ["exact", 0],
             ["over", 1],
         ] as const) {
-            server.set("characters", id, { chaId: id, name: id, trashTime: Date.now() - age - offset });
+            vi.setSystemTime(serverTime - 3 * DAY - offset);
+            server.set("characters", id, { chaId: id, name: id, trashTime: 1 });
             const record = server.record("characters", id)!;
+            vi.setSystemTime(serverTime + 4 * DAY);
             await put(page.journal, `characters\0${id}`, {
                 latest: intent(JSON.stringify({ ...plain(record.data), desc: "local edit" }), record.revision),
             });
         }
+        freezeServerClock(serverTime);
+        vi.setSystemTime(serverTime + 4 * DAY);
         await boot(page);
-        for (const id of ["under", "exact"])
-            expect(page.characters.findCharacter(id)).toMatchObject({ desc: "local edit" });
-        expect(page.characters.findCharacter("over")).toBeUndefined();
-        expect((await page.journal.listDrafts()).map((entry) => entry.target)).toEqual(["characters\0over"]);
         await flush();
-        for (const id of ["under", "exact"]) expect(server.record("characters", id)!.data.desc).toBe("local edit");
-        expect(server.record("characters", "over")).toBeNull();
+        for (const id of ["under", "exact", "over"]) {
+            expect(page.characters.findCharacter(id)).toMatchObject({ desc: "local edit" });
+            expect(server.record("characters", id)!.data.desc).toBe("local edit");
+        }
+        expect(await page.journal.listDrafts()).toEqual([]);
+        expect(ops("characters").filter((op) => op.delete)).toEqual([]);
     });
 
     it("applying a recovered ui draft repaints colors, text, custom CSS, speed, and sizes without reloading", async () => {

@@ -71,6 +71,7 @@ export async function createResourceClientMock(
             data,
         })) as unknown as ResourceClientModule["putResource"],
         deleteResource: vi.fn(async () => {}),
+        changeCharacterTrash: vi.fn<ResourceClientModule["changeCharacterTrash"]>(),
         sendSecretRequest: vi.fn(async () => ({ revision: "", data: null })),
         applyBatchText: vi.fn(async () => ({ epoch: "", results: [] })),
         prepareUnloadAuth: vi.fn(),

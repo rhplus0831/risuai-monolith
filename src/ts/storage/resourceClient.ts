@@ -1,4 +1,13 @@
 import {
+    isValidCharacterTrashTime,
+    type CharacterTrashAction,
+    type CharacterTrashRequest,
+    type CharacterTrashResult,
+    type CharacterTrashResourceConflict,
+} from "../../../shared/characters.ts";
+import { compareRevision, parseRevisionToken } from "../../../shared/resources.ts";
+import { isPlainObject } from "../../../shared/valueKinds.ts";
+import {
     type BackupSnapshotInfo,
     type BatchConflict,
     RESOURCE_BOOT_PATH,
@@ -28,8 +37,8 @@ import { clearTransformResults } from "../parser/transformResults";
 
 /** A write named a stale revision; `conflicts` has the current revision of each record, chat, or chat order. */
 export class ResourceConflictError extends Error {
-    readonly conflicts: BatchConflict[];
-    constructor(conflicts: BatchConflict[]) {
+    readonly conflicts: (BatchConflict | CharacterTrashResourceConflict)[];
+    constructor(conflicts: (BatchConflict | CharacterTrashResourceConflict)[]) {
         super("Revision conflict");
         this.name = "ResourceConflictError";
         this.conflicts = conflicts;
@@ -148,7 +157,14 @@ function checkedEpoch<T extends { epoch?: string }>(result: T): T {
     return result;
 }
 
-type ResourceRequestInit = RequestInit & { mutation?: boolean; conflictAsRequestError?: boolean };
+type ResourceRequestInit = RequestInit & {
+    mutation?: boolean;
+    conflictAsRequestError?: boolean;
+    /** A confirmation's captured epoch must never be replaced by the tab's newer epoch. */
+    epoch?: string;
+    characterTrash?: boolean;
+    beforeDispatch?: () => void;
+};
 type DispatchState = { sent: boolean; onDispatch?: () => void };
 
 /** Records dispatch after auth, signing and admission. An observer cannot interrupt the request. */
@@ -159,7 +175,7 @@ async function send(
 ): Promise<Response> {
     const headers = new Headers(init.headers);
     if (init.mutation) {
-        headers.set(RESOURCE_EPOCH_HEADER, currentEpoch);
+        headers.set(RESOURCE_EPOCH_HEADER, init.epoch ?? currentEpoch);
     }
     let response: Response;
     try {
@@ -171,6 +187,7 @@ async function send(
                     if (init.mutation && mutationAdmission && !mutationAdmission()) {
                         throw new Error("Saving stopped: the server data was restored");
                     }
+                    init.beforeDispatch?.();
                     dispatch.sent = true;
                     try {
                         dispatch.onDispatch?.();
@@ -183,15 +200,15 @@ async function send(
     } catch (error) {
         throw new ResourceRequestError(0, error instanceof Error ? error.message : String(error), null, !dispatch.sent);
     }
-    if (response.ok) {
+    if (response.ok || (init.characterTrash && response.status === 409)) {
         return response;
     }
     let body: {
         error?: string;
         epoch?: string;
-        conflicts?: BatchConflict[];
+        conflicts?: (BatchConflict | CharacterTrashResourceConflict)[];
         revision?: string | null;
-        reason?: "generating";
+        reason?: "generating" | "useCharacterTrash";
     } = {};
     try {
         body = await response.json();
@@ -207,14 +224,7 @@ async function send(
         throw new ResourceConflictError(
             Array.isArray(body.conflicts)
                 ? body.conflicts
-                : [
-                      {
-                          kind: "",
-                          id: "",
-                          revision: body.revision ?? null,
-                          ...(body.reason === "generating" ? { reason: body.reason } : {}),
-                      },
-                  ],
+                : [resourceConflict("", "", body.revision ?? null, body.reason)],
         );
     }
     const serverError = typeof body.error === "string" ? body.error : null;
@@ -431,6 +441,71 @@ export async function getResource<T>(
     }
 }
 
+/** One attempt only, carrying the confirmation's epoch and revision, including through authentication. */
+export async function changeCharacterTrash(
+    action: CharacterTrashAction,
+    request: CharacterTrashRequest,
+    epoch: string,
+    options: { beforeDispatch?: () => void } = {},
+): Promise<CharacterTrashResult> {
+    const body = JSON.stringify({ characterId: request.characterId, revision: request.revision });
+    const controller = new AbortController();
+    const dispatch = { sent: false };
+    const timer = setTimeout(() => controller.abort(), requestAllowanceMs(utf8ByteLength(body), 0));
+    try {
+        const response = await send(
+            `/api/character-trash/${action}`,
+            {
+                method: "POST",
+                headers: jsonHeaders,
+                body,
+                mutation: true,
+                epoch,
+                characterTrash: true,
+                signal: controller.signal,
+                beforeDispatch: options.beforeDispatch,
+            },
+            dispatch,
+        );
+        const answer: unknown = await response.json();
+        if (isPlainObject(answer)) {
+            if (
+                response.status === 409 &&
+                ((answer.error === "stale" && answer.revision === null) ||
+                    (["stale", "notTrashed", "generating"].includes(String(answer.error)) &&
+                        typeof answer.revision === "string" &&
+                        (answer.trashTime === null || isValidCharacterTrashTime(answer.trashTime))))
+            ) {
+                return answer as CharacterTrashResult;
+            }
+            const comparison = compareRevision(answer.revision, request.revision);
+            if (
+                response.status === 200 &&
+                answer.characterId === request.characterId &&
+                comparison !== null &&
+                comparison >= 0 &&
+                parseRevisionToken(answer.revision)?.epoch === epoch &&
+                parseRevisionToken(answer.revision)?.seq === parseRevisionToken(request.revision)?.seq &&
+                (action === "restore" ? answer.trashTime === null : isValidCharacterTrashTime(answer.trashTime)) &&
+                (action === "delete"
+                    ? answer.deleted === true && comparison === 0
+                    : isPlainObject(answer.data) &&
+                      answer.data.chaId === request.characterId &&
+                      (answer.data.trashTime === 0 ? null : (answer.data.trashTime ?? null)) === answer.trashTime)
+            ) {
+                return answer as CharacterTrashResult;
+            }
+        }
+        throw new ResourceRequestError(0, "Unreadable character trash response");
+    } catch (error) {
+        if (controller.signal.aborted) throw new ResourceRequestDeadlineError(!dispatch.sent);
+        if (error instanceof ResourceRequestError || error instanceof ResourceEpochMismatchError) throw error;
+        throw new ResourceRequestError(0, error instanceof Error ? error.message : String(error), null, !dispatch.sent);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 /** Creates (`baseRevision` null) or updates one record. A stale revision throws `ResourceConflictError`. */
 export async function putResource<T>(
     kind: string,
@@ -461,14 +536,23 @@ export async function deleteResource(kind: string, id: string, baseRevision: str
     }
 }
 
+function resourceConflict(
+    kind: string,
+    id: string,
+    revision: string | null,
+    reason: unknown,
+): BatchConflict | CharacterTrashResourceConflict {
+    return reason === "useCharacterTrash"
+        ? { kind, id, revision, reason }
+        : { kind, id, revision, ...(reason === "generating" ? { reason } : {}) };
+}
+
 /** The single-record routes answer a conflict as `{ revision, reason? }`; name the record in it. */
 function singleConflict(error: unknown, kind: string, id: string): unknown {
     if (error instanceof ResourceConflictError) {
         const first = error.conflicts[0];
         const reason = first && "reason" in first ? first.reason : undefined;
-        return new ResourceConflictError([
-            { kind, id, revision: first?.revision ?? null, ...(reason === "generating" ? { reason } : {}) },
-        ]);
+        return new ResourceConflictError([resourceConflict(kind, id, first?.revision ?? null, reason)]);
     }
     return error;
 }

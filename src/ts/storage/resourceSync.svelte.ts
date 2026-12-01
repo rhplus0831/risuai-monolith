@@ -78,11 +78,15 @@ import {
     checkRecordWritePatch,
     itemIds,
 } from "../../../shared/recordPatch.ts";
-import { CHARACTER_SHAPE_FIELDS, normalizeCharacter } from "../../../shared/characters.ts";
+import {
+    CHARACTER_SHAPE_FIELDS,
+    normalizeCharacter,
+    isValidCharacterTrashTime,
+    type CharacterTrashAction,
+} from "../../../shared/characters.ts";
 import { reconcileSelection } from "./settingsViews.svelte";
 import {
     applyRaw,
-    applyRawCharacter,
     characterData,
     characterFieldStamp,
     moduleItemFieldStamp,
@@ -141,7 +145,6 @@ import {
     type RefusedChatItem,
     isCharacterStreamedHere,
     isChatDeferred,
-    noteMirrorReplaced,
     onChatRemoved,
     quarantineChat,
     quarantineChatOrder,
@@ -174,6 +177,7 @@ import {
     unsettledChatObligations,
 } from "./chatStore.svelte";
 import {
+    changeCharacterTrash as requestCharacterTrash,
     applyBatchText,
     getResource,
     getResourceEpoch,
@@ -191,6 +195,7 @@ import {
     setResourceEpoch,
     UNLOAD_BODY_LIMIT,
 } from "./resourceClient";
+import { applySyncedCharacter, repairCharacterOrder } from "./characterStore.svelte";
 import { utf8ByteLength } from "./utf8ByteLength";
 
 export { utf8ByteLength };
@@ -483,6 +488,12 @@ const listRefresh = new Set<string>();
 /** List refreshes parked while the character is absent locally; a same-id re-add resumes them. */
 const parkedListRefresh = new Set<string>();
 let inFlight: Promise<boolean> | null = null;
+/** A direct trash request serializes with the save loop; edits made meanwhile remain queued. */
+let characterTrashWrite: { characterId: string; done: Promise<void> } | null = null;
+const submittedCharacterDeletes = new WeakSet<CharacterTrashCapture>();
+const characterTrashOwners = new WeakMap<CharacterTrashCapture, string>();
+/** Batch creates return only tokens; imported trash needs its server-stamped canonical fields. */
+const characterTrashReadbacks = new Set<string>();
 let refreshInFlight: Promise<void> | null = null;
 let refreshFailures = 0;
 const reportedRefreshErrors = new WeakSet<object>();
@@ -1305,6 +1316,7 @@ export function seedResources(result: ResourceReadKindsResult) {
     inDoubt.clear();
     settleSaveAttempt();
     parkedListRefresh.clear();
+    characterTrashReadbacks.clear();
     characterTexts.clear();
     moduleTexts = null;
     for (const [kind, records] of Object.entries(result.kinds)) {
@@ -1725,6 +1737,9 @@ function hasPendingWork(): boolean {
 
 function hasRefreshWork(): boolean {
     return (
+        (!inFlight &&
+            !characterTrashWrite &&
+            [...characterTrashReadbacks].some((id) => !inDoubt.has(characterKey(id)))) ||
         [...hydrate].some((id) => !isCharacterStreamedHere(id)) ||
         listRefresh.size > 0 ||
         [...parkedListRefresh].some((id) => findMirrorCharacter(id)) ||
@@ -1837,6 +1852,7 @@ function runRefresh(): Promise<void> {
                 reloadDeferredChats(),
                 hydrateCharacters(),
                 applyRemoteUpdates(),
+                refreshCharacterTrashReadbacks(),
                 refreshIdleSummaries(),
                 readIdleChats(
                     idleChatRefreshes()
@@ -1888,6 +1904,10 @@ function fenceCharacterWrites(ops: readonly PendingOp[], work: ChatWork, enterin
         ...work.groups.map((group) => group.characterId),
         ...work.orders.map((order) => order.characterId),
     ]);
+    fenceCharacterWriteIds(ids, entering);
+}
+
+function fenceCharacterWriteIds(ids: Iterable<string>, entering: boolean) {
     for (const id of ids) {
         characterWriteSerials.set(id, (characterWriteSerials.get(id) ?? 0) + 1);
         const count = (writingCharacters.get(id) ?? 0) + (entering ? 1 : -1);
@@ -2389,6 +2409,24 @@ function canonicalCharacter(id: string, projection: Projection): Projection {
         }
     } catch {
         return projection;
+    }
+    const held = persisted.get(characterKey(id));
+    if (held) {
+        const parts = baseParts(RESOURCE_KIND.characters, held);
+        const span = parts?.type === "fields" ? parts.fields.find(([field]) => field === "trashTime") : undefined;
+        const mark: unknown =
+            parts?.type === "fields"
+                ? span
+                    ? JSON.parse(parts.source.slice(span[1], span[2]))
+                    : undefined
+                : JSON.parse(held.text).trashTime;
+        const local = findMirrorCharacter(id)?.trashTime;
+        const canonical = mark === 0 || isValidCharacterTrashTime(mark) ? mark : undefined;
+        if (local !== canonical) changes.push(["trashTime", canonical ?? REMOVE_FIELD]);
+    } else {
+        const mark = findMirrorCharacter(id)?.trashTime;
+        if (mark !== undefined && mark !== 0 && !isValidCharacterTrashTime(mark))
+            changes.push(["trashTime", REMOVE_FIELD]);
     }
     if (changes.length === 0) {
         return projection;
@@ -3183,6 +3221,7 @@ function runCycle(): Promise<boolean> {
     if (halted) {
         return Promise.resolve(false);
     }
+    if (characterTrashWrite) return characterTrashWrite.done.then(runCycle);
     if (inFlight) {
         return inFlight;
     }
@@ -3418,6 +3457,16 @@ async function cycle() {
                         acknowledgeRecoveryValue(op.key, op.text);
                     journalSettled(op.key);
                 });
+                for (const op of batch.ops) {
+                    if (
+                        op.kind === RESOURCE_KIND.characters &&
+                        op.baseRevision === null &&
+                        op.text !== null &&
+                        isValidCharacterTrashTime(JSON.parse(op.text).trashTime)
+                    ) {
+                        characterTrashReadbacks.add(op.id);
+                    }
+                }
                 if (recoveryValues.size) {
                     for (const order of result.chatOrders ?? [])
                         acknowledgeRecoveryValue(recordKey("chats", order.characterId), JSON.stringify(order.ids));
@@ -4511,6 +4560,12 @@ async function recoverConflictedWork(
     // The diagnostics' counts by category; `generating` is a subset of them.
     const counted = { records: 0, chats: 0, orders: 0, generating: 0 };
     for (const conflict of error.conflicts) {
+        if ("reason" in conflict && conflict.reason === "useCharacterTrash") {
+            counted.records++;
+            refs.push({ kind: conflict.kind, id: conflict.id });
+            alertReloadNotice(language.characterTrash.useTrash);
+            continue;
+        }
         if (isChatConflict(conflict)) {
             counted.chats++;
         } else if (isChatOrderConflict(conflict)) {
@@ -5064,27 +5119,12 @@ function applyToMirror(kind: string, id: string, data: unknown): boolean {
             }
             return false;
         case RESOURCE_KIND.characters: {
-            const existed = findMirrorCharacter(id) !== undefined;
-            noteMirrorReplaced();
             if (data === null) {
                 listRefresh.delete(id);
                 parkedListRefresh.delete(id);
-            }
-            if (data === null && !existed) {
-                // Removed here too (its deletion collected, its chats' work settled): what this
-                // client held of its chats is forgotten.
-                forgetCharacter(id);
-                return false;
-            }
-            // The raw path: the server record has only the character's own fields, so its render key
-            // is kept and its chats stay the chat module's; a new one's chats arrive with a
-            // collection read (`recoverFromConflict`). A removed selected character selects home.
-            applyRawCharacter(id, data as Record<string, unknown> | null);
-            if (data === null) {
                 characterTexts.delete(id);
-                return forgetCharacter(id, { discard: true });
             }
-            return false;
+            return applySyncedCharacter(id, data as Record<string, unknown> | null);
         }
     }
     return false;
@@ -5712,6 +5752,7 @@ function applyCollectionPatch(kind: string, id: string, heldText: string, patch:
  * (`applyPluginStorageEntryPatch`); queued refresh work still compares the whole projection here.
  */
 function canApplyRemote(key: string, entry: { kind: string; id: string; blockedLocal?: string }): boolean {
+    if (characterTrashWrite?.characterId === entry.id && entry.kind === RESOURCE_KIND.characters) return false;
     if (sendingKeys.has(key) || recordQuarantine(key) || isRecordJobBlocked(key) || inDoubt.has(key)) {
         return false;
     }
@@ -6003,6 +6044,7 @@ export function applyHydration(record: HydrationRecord): boolean {
         return false;
     }
     if (
+        (record.kind === RESOURCE_KIND.characters && characterTrashWrite?.characterId === record.id) ||
         sendingKeys.has(key) ||
         isRecordJobBlocked(key) ||
         inDoubt.has(key) ||
@@ -6140,6 +6182,7 @@ export function resourceSyncIdle(): boolean {
         return false;
     }
     return (
+        characterTrashWrite === null &&
         timer === null &&
         inFlight === null &&
         refreshTimer === null &&
@@ -6148,6 +6191,246 @@ export function resourceSyncIdle(): boolean {
         !hasRefreshWork()
     );
 }
+
+/** The delete confirmation's immutable identity, captured before opening its first dialog. */
+export type CharacterTrashCapture = Readonly<{
+    characterId: string;
+    epoch: string;
+    revision: string;
+    trashTime: number | null;
+}>;
+
+/** Adopt canonical fields while merging later edits, or preserve conflicting work as recovery drafts. */
+function adoptCharacterTrashRecord(item: RemoteItem) {
+    const key = characterKey(item.id);
+    const held = persisted.get(key);
+    if (held && item.revision && (compareRevision(item.revision, held.revision) ?? -1) < 0) return;
+    const sameIncarnation =
+        held && item.revision && parseRevisionToken(held.revision)?.seq === parseRevisionToken(item.revision)?.seq;
+    const abandoned = captureRecordConflict(key, undefined, item.revision === null);
+    if (sameIncarnation && findMirrorCharacter(item.id) && isPlainObject(item.data)) {
+        // This field has no local write intent. The rest of the record still uses a three-way merge.
+        patchRawCharacter(item.id, [
+            [
+                "trashTime",
+                item.data.trashTime === 0 || isValidCharacterTrashTime(item.data.trashTime)
+                    ? item.data.trashTime
+                    : REMOVE_FIELD,
+            ],
+        ]);
+        if (mergeConcurrentChange(item, key)) {
+            if (projectRecord(item.kind, item.id) === persisted.get(key)?.text) {
+                settle(key, generation);
+                dirty.delete(key);
+                journalSettled(key);
+            }
+            repairCharacterOrder();
+            return;
+        }
+    }
+    if (abandoned) queueConflictDraft(abandoned);
+    if (held && item.revision && !sameIncarnation) {
+        forgetCharacter(item.id, { capture: true });
+        queueCharacterRefresh(item.id, "hydrate");
+    } else if (item.revision && !findMirrorCharacter(item.id)) {
+        queueCharacterRefresh(item.id, "hydrate");
+    }
+    acceptRemote(item);
+    repairCharacterOrder();
+}
+
+/** Read back identity as well as fields: an uncertain delete can never be replayed against a recreation. */
+async function refreshCharacterTrash(characterId: string): Promise<boolean> {
+    const key = characterKey(characterId);
+    const issued = persisted.get(key)?.revision;
+    const owner = chatOwnerToken(characterId);
+    const read = await deadlineRead((signal) =>
+        readRefs([{ kind: RESOURCE_KIND.characters, id: characterId }], { signal }),
+    );
+    assertSaveAdmission();
+    if (
+        persisted.get(key)?.revision !== issued ||
+        chatOwnerToken(characterId) !== owner ||
+        inFlight ||
+        inDoubt.has(key)
+    )
+        return false;
+    const item = read.items.find((item) => item.kind === RESOURCE_KIND.characters && item.id === characterId);
+    if (!item) throw new Error(language.characterTrash.unknown);
+    adoptCharacterTrashRecord(item);
+    characterTrashReadbacks.delete(characterId);
+    return true;
+}
+
+async function refreshCharacterTrashReadbacks(): Promise<boolean> {
+    for (const id of [...characterTrashReadbacks].slice(0, MAX_REMOTE_READS)) {
+        if (inFlight || characterTrashWrite) break;
+        if (!inDoubt.has(characterKey(id))) await refreshCharacterTrash(id);
+    }
+    return false;
+}
+
+/** Settle pending work and obtain the exact synced identity before a permanent-delete confirmation. */
+export async function captureCharacterTrash(
+    characterId: string,
+    requireTrashed = true,
+): Promise<CharacterTrashCapture> {
+    const result = await flushResources();
+    const targets = (key: string) =>
+        key === `characters/${characterId}` ||
+        key === `chats/${characterId}` ||
+        key.startsWith(`chats/${characterId}/`);
+    if ([...result.discarded, ...result.refused].some(targets)) throw new Error(language.characterTrash.changed);
+    if (inFlight) await inFlight;
+    if (characterTrashWrite) await characterTrashWrite.done;
+    if (!(await refreshCharacterTrash(characterId))) throw new Error(language.characterTrash.changed);
+    const key = characterKey(characterId);
+    const held = persisted.get(key);
+    const character = findMirrorCharacter(characterId);
+    const epoch = getResourceEpoch();
+    const trashTime = isValidCharacterTrashTime(character?.trashTime) ? character.trashTime : null;
+    if (
+        !held ||
+        !character ||
+        parseRevisionToken(held.revision)?.epoch !== epoch ||
+        inDoubt.has(key) ||
+        sendingKeys.has(key) ||
+        recordQuarantine(key) ||
+        projectRecord(RESOURCE_KIND.characters, characterId) !== held.text
+    ) {
+        throw new Error(language.characterTrash.saving);
+    }
+    if (requireTrashed && trashTime === null) throw new Error(language.characterTrash.changed);
+    const captured = Object.freeze({ characterId, epoch, revision: held.revision, trashTime });
+    characterTrashOwners.set(captured, chatOwnerToken(characterId));
+    assertCharacterTrashCapture(captured);
+    return captured;
+}
+
+/** Also checks received-but-not-yet-adopted feed/job revisions and unsaved local changes. */
+function assertCharacterTrashCapture(captured: CharacterTrashCapture) {
+    assertSaveAdmission();
+    const { characterId, epoch, revision, trashTime } = captured;
+    const key = characterKey(characterId);
+    const held = persisted.get(key);
+    const character = findMirrorCharacter(characterId);
+    const notice = remoteRecords.get(key);
+    const deferred = deferredHydrations.get(key);
+    if (
+        epoch !== getResourceEpoch() ||
+        !held ||
+        held.revision !== revision ||
+        (characterTrashOwners.has(captured) && characterTrashOwners.get(captured) !== chatOwnerToken(characterId)) ||
+        !character ||
+        (isValidCharacterTrashTime(character.trashTime) ? character.trashTime : null) !== trashTime ||
+        inDoubt.has(key) ||
+        sendingKeys.has(key) ||
+        recordQuarantine(key) ||
+        projectRecord(RESOURCE_KIND.characters, characterId) !== held.text ||
+        (notice && (notice.revision === null || (compareRevision(notice.revision, revision) ?? 1) > 0)) ||
+        (deferred && (compareRevision(deferred.revision, revision) ?? 1) > 0)
+    ) {
+        throw new Error(language.characterTrash.changed);
+    }
+}
+
+/** Serializes one direct request with saves; never refreshes its request token or retries a refusal. */
+async function submitCharacterTrash(action: CharacterTrashAction, captured: CharacterTrashCapture): Promise<boolean> {
+    const { characterId, epoch, revision } = captured;
+    let release: (() => void) | undefined;
+    let localChanged = false;
+    let succeeded = false;
+    let message: string = language.characterTrash.unknown;
+    try {
+        if (action === "delete") {
+            if (submittedCharacterDeletes.has(captured) || captured.trashTime === null)
+                throw new Error(language.characterTrash.changed);
+            submittedCharacterDeletes.add(captured);
+        }
+        // An unrelated save may have started while the dialogs were open. Joining it changes no captured token.
+        while (inFlight || characterTrashWrite) {
+            if (characterTrashWrite) await characterTrashWrite.done;
+            else if (inFlight) await inFlight;
+        }
+        assertCharacterTrashCapture(captured);
+        const owner = chatOwnerToken(characterId);
+        const done = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        characterTrashWrite = { characterId, done };
+        fenceCharacterWriteIds([characterId], true);
+        const answer = await requestCharacterTrash(action, { characterId, revision }, epoch, {
+            beforeDispatch: () => {
+                try {
+                    assertCharacterTrashCapture(captured);
+                } catch (error) {
+                    localChanged = true;
+                    throw error;
+                }
+            },
+        });
+        assertSaveAdmission();
+        if ("error" in answer) {
+            message = answer.error === "generating" ? language.characterGenerating : language.characterTrash.changed;
+        } else if (chatOwnerToken(characterId) !== owner) {
+            message = language.characterTrash.changed;
+        } else {
+            adoptCharacterTrashRecord({
+                kind: RESOURCE_KIND.characters,
+                id: characterId,
+                revision: "deleted" in answer ? null : answer.revision,
+                data: "data" in answer ? answer.data : null,
+            });
+            succeeded = true;
+            return true;
+        }
+    } catch (error) {
+        message =
+            localChanged || (error instanceof Error && error.message === language.characterTrash.changed)
+                ? language.characterTrash.changed
+                : error instanceof ResourceEpochMismatchError || halted
+                  ? language.resourceRestored
+                  : error instanceof ResourceRequestError && error.notSent
+                    ? language.characterTrash.notSent
+                    : language.characterTrash.unknown;
+    } finally {
+        if (!succeeded && !halted) {
+            characterTrashReadbacks.add(characterId);
+            try {
+                await refreshCharacterTrash(characterId);
+            } catch {
+                /* An unavailable read cannot establish whether the request committed. */
+            }
+        }
+        if (release) {
+            fenceCharacterWriteIds([characterId], false);
+            characterTrashWrite = null;
+            release();
+            schedule(0);
+            scheduleRefresh(0);
+            for (const record of [...deferredHydrations.values()]) {
+                deferredHydrations.delete(recordKey(record.kind, record.id));
+                applyHydration(record);
+            }
+        }
+    }
+    if (!halted) alertError(message);
+    return false;
+}
+
+export const deleteCharacterForever = (captured: CharacterTrashCapture) => submitCharacterTrash("delete", captured);
+
+async function changeCharacterTrashMembership(action: "trash" | "restore", characterId: string): Promise<boolean> {
+    try {
+        return await submitCharacterTrash(action, await captureCharacterTrash(characterId, false));
+    } catch (error) {
+        if (!halted) alertError(error instanceof Error ? error.message : language.characterTrash.notSent);
+        return false;
+    }
+}
+
+export const trashCharacter = (characterId: string) => changeCharacterTrashMembership("trash", characterId);
+export const restoreCharacter = (characterId: string) => changeCharacterTrashMembership("restore", characterId);
 
 /**
  * Settles changes queued before this call. Reports keys discarded since the call (with `scope`,
@@ -6171,6 +6454,7 @@ export function resourceSyncIdle(): boolean {
 export async function flushResources(
     options: { scope?: MutationScope } = {},
 ): Promise<{ discarded: string[]; refused: string[] }> {
+    if (characterTrashWrite) await characterTrashWrite.done;
     await tick();
     assertSaveAdmission();
     const refused = quarantineReason();
@@ -6360,7 +6644,7 @@ function collectMembershipChanges(): boolean {
 
 /**
  * Starts saving. Every collection and every character is marked once, and the membership once, so
- * the client's load-time writes (the boot's defaults, its trash pruning and order repair) reach
+ * the client's load-time writes (the boot's defaults and order repair) reach
  * the server; unchanged records compare equal and are not sent.
  * Hidden visibility bypasses debounce/backoff, joining a running cycle and following it with one
  * more only if work remains and it did not fail. `beforeunload` protects refused content too, but
@@ -6485,6 +6769,7 @@ export function startResourceSync() {
             return;
         }
         void flushJournal(true);
+        if (characterTrashWrite) return;
         try {
             for (const request of unloadPendingChatWork(UNLOAD_BODY_LIMIT - unloadBytes)) {
                 sendUnload(request);
@@ -6528,6 +6813,7 @@ export function startResourceSync() {
 export function stopResourceSync() {
     stopped = true;
     halted = true;
+    characterTrashReadbacks.clear();
     stopSecretQueueWatch?.();
     stopSecretQueueWatch = null;
     settleSaveAttempt();

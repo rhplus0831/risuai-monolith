@@ -294,11 +294,12 @@ export function createUpstreamExportHarness() {
     async function snapshotOf(
         seed: (w: Writer) => void = seedLibrary,
         options: {
+            now?: () => number;
             populate?: (store: ReturnType<typeof createResourceStore>) => void;
             editCopy?: (db: DatabaseSync) => void;
         } = {},
     ): Promise<ValidatedSnapshot> {
-        const store = createResourceStore({ file: ":memory:", kinds });
+        const store = createResourceStore({ file: ":memory:", kinds, now: options.now ?? (() => 1000) });
         try {
             const w: Writer = {
                 put(kind, id, data) {
@@ -379,7 +380,7 @@ export function createUpstreamExportHarness() {
 
     /** Writes a conversion into a fresh store in the converter's hand-off order and reads its `backupTo` copy back. */
     async function stage(out: UpstreamConversion): Promise<ValidatedSnapshot> {
-        const store = createResourceStore({ file: ":memory:", kinds });
+        const store = createResourceStore({ file: ":memory:", kinds, now: () => NOW });
         try {
             for (const resource of out.resources) {
                 const kind = kinds.get(resource.kind)!;

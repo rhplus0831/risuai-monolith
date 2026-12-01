@@ -19,6 +19,7 @@ import {
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
 import { INJECTED_COPY_FAILURE, installSnapshot, stageSnapshot, withFailingInstallCopy } from "./stagedRestore.ts";
 import { verifyStagedFile } from "../data/restore/stageValidatedSnapshot.ts";
+import { CHARACTER_TRASH_RETENTION_MS } from "../../../shared/characters.ts";
 import type { ChatOp } from "../../../shared/chats.ts";
 import { parseRevisionToken, type ChangeSet } from "../../../shared/resources.ts";
 
@@ -1869,5 +1870,127 @@ it("reads asset reference text synchronously from the writer including escaped J
         );
         expect(seen).toHaveLength(3);
         expect(seen).toEqual(expect.arrayContaining([values[0], values[1], { text: "assets/inside" }]));
+    });
+});
+
+describe("server-owned character trash", () => {
+    function setup() {
+        const clock = { now: 2_000_000_000_000 };
+        const registry = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+        const characters = registry.get("characters")!;
+        const feed = createChangeFeed();
+        const store = createResourceStore({ file: ":memory:", kinds: registry, feed, now: () => clock.now });
+        stores.push(store);
+        return { clock, characters, feed, store };
+    }
+
+    it("owns the timestamp on put and patch, and scans only strictly expired captured revisions", () => {
+        const { clock, characters, store } = setup();
+        const first = store.put(characters, "c", { chaId: "c", trashTime: 1 }, null);
+        expect(first.data).toMatchObject({ trashTime: clock.now });
+        const changed = store.put(characters, "c", { chaId: "c", name: "Edited", trashTime: 0 }, first.revision);
+        expect(changed.data).toMatchObject({ name: "Edited", trashTime: clock.now });
+        store.applyChanges({
+            ops: [
+                {
+                    kind: characters,
+                    id: "c",
+                    baseRevision: changed.revision,
+                    patch: { remove: ["trashTime"], set: { desc: "Keep edit" } },
+                },
+            ],
+        });
+        const current = store.get(characters, "c")!;
+        expect(current.data).toMatchObject({ trashTime: clock.now, desc: "Keep edit" });
+        expect(store.expiredTrashedCharacters(clock.now + CHARACTER_TRASH_RETENTION_MS)).toEqual([]);
+        expect(store.expiredTrashedCharacters(clock.now + CHARACTER_TRASH_RETENTION_MS + 1)).toEqual([
+            { characterId: "c", revision: current.revision, trashTime: clock.now },
+        ]);
+        for (const [id, mark] of [
+            ["nan", NaN],
+            ["negative", -1],
+            ["string", "1"],
+        ] as const) {
+            expect(store.put(characters, id, { chaId: id, trashTime: mark }, null).data).not.toHaveProperty(
+                "trashTime",
+            );
+        }
+        const zero = store.put(characters, "zero", { chaId: "zero", trashTime: 0 }, null);
+        expect(zero.data).toMatchObject({ trashTime: 0 });
+        expect(
+            store.put(characters, "zero", { chaId: "zero", name: "Still active" }, zero.revision).data,
+        ).toMatchObject({ trashTime: 0, name: "Still active" });
+    });
+
+    it("refuses generic deletion of trash and publishes its explicit cascade with chat invalidations", () => {
+        const { clock, characters, feed, store } = setup();
+        const active = store.put(characters, "c", { chaId: "c" }, null);
+        store.applyChanges({
+            chats: ["one", "two"].map((chatId) => ({
+                characterId: "c",
+                chatId,
+                baseRevision: null,
+                ops: [{ op: "create", chat: { name: chatId } }],
+            })),
+        });
+        const marked = store.changeCharacterTrash(
+            "trash",
+            { characterId: "c", revision: active.revision },
+            store.epoch(),
+            () => false,
+        );
+        if ("error" in marked) throw new Error(marked.error);
+        expect(marked.trashTime).toBe(clock.now);
+        expect(() => store.delete(characters, "c", marked.revision)).toThrow(
+            expect.objectContaining({ reason: "useCharacterTrash" }),
+        );
+        expect(() =>
+            store.applyChanges({ ops: [{ kind: characters, id: "c", baseRevision: marked.revision, delete: true }] }),
+        ).toThrow(
+            expect.objectContaining({
+                conflicts: [{ kind: "characters", id: "c", revision: marked.revision, reason: "useCharacterTrash" }],
+            }),
+        );
+        const invalidated = vi.fn();
+        const published = vi.fn();
+        const stopInvalidation = store.onChatInvalidated(invalidated);
+        const stopFeed = feed.subscribe(published);
+        try {
+            expect(
+                store.changeCharacterTrash(
+                    "delete",
+                    { characterId: "c", revision: active.revision },
+                    store.epoch(),
+                    () => false,
+                ),
+            ).toMatchObject({ error: "stale" });
+            expect(published).not.toHaveBeenCalled();
+            expect(
+                store.changeCharacterTrash(
+                    "delete",
+                    { characterId: "c", revision: marked.revision },
+                    store.epoch(),
+                    () => false,
+                ),
+            ).toMatchObject({ deleted: true });
+            expect(store.get(characters, "c")).toBeNull();
+            expect(store.readRefs([], { chatCollections: ["c"] }).chatCollections).toEqual([
+                { characterId: "c", order: null, chats: [] },
+            ]);
+            expect(invalidated.mock.calls.map(([notice]) => notice.id).sort()).toEqual(["one", "two"]);
+            expect(published).toHaveBeenCalledExactlyOnceWith({
+                type: "change",
+                epoch: store.epoch(),
+                cursor: store.cursor(),
+                changes: {
+                    resources: [{ kind: "characters", id: "c", revision: null }],
+                    chats: ["one", "two"].map((id) => ({ characterId: "c", id, revision: null })),
+                    chatOrders: [{ characterId: "c", revision: null }],
+                },
+            });
+        } finally {
+            stopInvalidation();
+            stopFeed();
+        }
     });
 });

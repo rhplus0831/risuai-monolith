@@ -11,8 +11,8 @@ import { StoreBackedServer } from "./storeBackedServer";
 // same-id replacement through the public setter (`replaceCharacterFields`) with an editor's nested
 // wrapper held; the snapshot getter; the selection by index (`selectCharacterAt`, `selectedIndex`)
 // both ways; the chat module's work (creation, streaming, hydration, selection, local lore) and a
-// plain selection saving no character; the boot's trash pruning through `removeCharacters` writing
-// the deletions once (generating characters kept) and a settled boot writing nothing. Live updates
+// plain selection saving no character; boot order repair preserving server-owned trash and direct
+// structural deletion of active characters. Live updates
 // and job hydrations of a character are in `resourceSyncLive.test.ts` and
 // `resourceSyncHydration.test.ts`.
 
@@ -63,7 +63,10 @@ beforeAll(() => warmMutationGraph(), 60_000);
 beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    vi.useFakeTimers({
+        toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+        now: 2_000_000_000_000,
+    });
     vi.stubGlobal("location", { reload: vi.fn() });
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -279,7 +282,7 @@ describe("work outside the character record", () => {
     });
 });
 
-describe("the boot's trash pruning (removeCharacters)", () => {
+describe("boot order repair and server-owned retention", () => {
     const DAY = 1000 * 60 * 60 * 24;
 
     /** The `loadData` data sequence on `fake`, with `beforeStart` where `maintainCharacters` runs (before saving starts). */
@@ -299,6 +302,7 @@ describe("the boot's trash pruning (removeCharacters)", () => {
         selectionModule.selectCharacter(null);
         const modules = { sync, chat, characterStore, characters: () => characterStore.characterList() as any[] };
         beforeStart(modules);
+        (await import("../characterOrder")).checkCharOrderAtBoot();
         chat.initializeChats();
         fake.requests.length = 0;
         sync.startResourceSync();
@@ -307,94 +311,41 @@ describe("the boot's trash pruning (removeCharacters)", () => {
         return modules;
     }
 
-    it("writes the expired characters' deletions once, keeps a generating one, and a settled boot then writes nothing", async () => {
+    it("keeps trash when the browser advances four days and repairs order without sending character deletes", async () => {
         const fake = await StoreBackedServer.create();
-        fake.set("presets", "main", [{ name: "p1" }]);
-        fake.set("modules", "main", []);
-        fake.set("plugins", "main", []);
-        fake.set("pluginStorage", "main", {});
-        const old = Date.now() - 4 * DAY;
-        const kind = fake.kind("characters");
+        const serverTime = Date.now();
+        for (const id of ["expired", "active", "remove"])
+            fake.set("characters", id, { chaId: id, name: id, ...(id === "expired" ? { trashTime: 1 } : {}) });
         fake.store.applyChanges({
-            ops: [
-                { kind, id: "x1", baseRevision: null, data: { chaId: "x1", name: "X1", trashTime: old } },
-                { kind, id: "x2", baseRevision: null, data: { chaId: "x2", name: "X2", trashTime: old } },
-                { kind, id: "gen", baseRevision: null, data: { chaId: "gen", name: "G", trashTime: old } },
-                { kind, id: "recent", baseRevision: null, data: { chaId: "recent", name: "R", trashTime: Date.now() } },
-                { kind, id: "keep", baseRevision: null, data: { chaId: "keep", name: "K" } },
-            ],
-            chats: ["x1", "x2", "gen", "recent", "keep"].map((id) => ({
-                characterId: id,
-                chatId: `k${id}`,
+            chats: ["expired", "active", "remove"].map((characterId) => ({
+                characterId,
+                chatId: "k",
                 baseRevision: null,
-                ops: [
-                    {
-                        op: "create",
-                        chat: {
-                            id: `k${id}`,
-                            name: "K",
-                            note: "",
-                            localLore: [],
-                            message: [m("a", "A", "char")],
-                        } as any,
-                    },
-                ],
+                ops: [{ op: "create", chat: { name: "Keep", message: [m("a", "A", "char")] } }],
             })),
         });
-        fake.set("characterOrder", "main", ["x1", "x2", "gen", "recent", "keep"]);
-
-        let removed: string[] = [];
-        const first = await bootOn(fake, ({ chat, characterStore, characters }) => {
-            // `gen` is generating a reply: the pruning keeps it.
-            expect(
-                chat.applyServerGeneration(
-                    { chaId: "gen", chatId: "kgen" },
-                    { jobId: "J", messageId: "a", generationId: "g", text: "so far", seq: 0 },
-                ),
-            ).toBe(true);
-            const expired = characters()
-                .filter((entry: any) => entry.trashTime && entry.trashTime + 3 * DAY < Date.now())
-                .map((entry: any) => entry.chaId);
-            expect(expired).toEqual(["x1", "x2", "gen"]);
-            removed = characterStore.removeCharacters(expired);
-        });
-        expect(removed).toEqual(["x1", "x2"]);
-        expect(first.characters().map((entry: any) => entry.chaId)).toEqual(["gen", "recent", "keep"]);
-        expect(fake.record("characters", "x1")).toBeNull();
-        expect(fake.record("characters", "x2")).toBeNull();
-        expect(fake.chat("x1", "kx1")).toBeNull();
-        // Each deletion went out once, and no other character was written.
-        expect(characterOps(fake)).toEqual([
-            expect.objectContaining({ id: "x1", delete: true }),
-            expect.objectContaining({ id: "x2", delete: true }),
-        ]);
-        first.chat.endServerJob("J");
+        fake.set("characterOrder", "main", ["expired", "missing", "active", "remove"]);
+        vi.setSystemTime(serverTime + 4 * DAY);
+        const first = await bootOn(fake);
+        expect(first.characters().map((c) => c.chaId)).toEqual(["expired", "active", "remove"]);
+        expect(fake.record("characters", "expired")!.data.trashTime).toBe(serverTime);
+        expect(fake.texts("expired", "k")).toEqual(["A"]);
+        expect(fake.record("characterOrder", "main")!.data).toEqual(["active", "remove"]);
+        expect(characterOps(fake)).toEqual([]);
         fake.requests.length = 0;
         await first.sync.flushResources();
         expect(fake.batchCount()).toBe(0);
 
-        // A settled boot (the same data, nothing new to prune but `gen`, which is no longer generating
-        // and is pruned now) and then one with nothing to prune write nothing more.
-        const second = await bootOn(fake, ({ characterStore, characters }) => {
-            characterStore.removeCharacters(
-                characters()
-                    .filter((entry: any) => entry.trashTime && entry.trashTime + 3 * DAY < Date.now())
-                    .map((entry: any) => entry.chaId),
-            );
-        });
-        expect(characterOps(fake)).toEqual([expect.objectContaining({ id: "gen", delete: true })]);
-        fake.requests.length = 0;
-        await second.sync.flushResources();
+        // Direct structural deletion still removes active records and their chats.
+        expect(first.characterStore.removeCharacters(["remove"])).toEqual(["remove"]);
+        await first.sync.flushResources();
+        expect(fake.record("characters", "remove")).toBeNull();
+        expect(fake.chat("remove", "k")).toBeNull();
+        expect(characterOps(fake)).toEqual([expect.objectContaining({ id: "remove", delete: true })]);
+        first.sync.stopResourceSync();
+        const second = await bootOn(fake);
+        expect(fake.record("characters", "expired")).not.toBeNull();
         expect(fake.batchCount()).toBe(0);
-        await bootOn(fake, ({ characterStore, characters }) => {
-            expect(
-                characterStore.removeCharacters(
-                    characters()
-                        .filter((entry: any) => entry.trashTime && entry.trashTime + 3 * DAY < Date.now())
-                        .map((entry: any) => entry.chaId),
-                ),
-            ).toEqual([]);
-        });
-        expect(fake.batchCount()).toBe(0);
+        second.sync.stopResourceSync();
     });
 });

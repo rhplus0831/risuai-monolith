@@ -676,3 +676,85 @@ describe("continued reads", () => {
         expect(calls).toHaveLength(1);
     });
 });
+
+describe("character trash transport", () => {
+    const epoch = "00000000-0000-4000-8000-000000000001";
+    const stamp = 2_000_000_000_000;
+    function seed() {
+        fake.epoch = epoch;
+        fake.now = () => stamp;
+        return { characterId: "c", revision: fake.set("characters", "c", { chaId: "c", name: "Keep" }) };
+    }
+
+    it("sends the captured epoch instead of the tab epoch and adopts canonical trash, restore and deletion answers", async () => {
+        const request = seed();
+        client.setResourceEpoch("a-new-tab-epoch");
+        const marked = await client.changeCharacterTrash("trash", request, epoch);
+        expect(marked).toEqual({
+            characterId: "c",
+            revision: fake.get("characters", "c")!.revision,
+            trashTime: stamp,
+            data: { chaId: "c", name: "Keep", trashTime: stamp },
+        });
+        expect(calls[0].path).toBe("/api/character-trash/trash");
+        expect(JSON.parse(String(calls[0].init.body))).toEqual(request);
+        expect(header(calls[0])).toBe(epoch);
+        const restored = await client.changeCharacterTrash("restore", request, epoch);
+        expect(restored).toMatchObject({ trashTime: null, data: { chaId: "c", name: "Keep" } });
+        expect(restored).not.toHaveProperty("data.trashTime");
+        await client.changeCharacterTrash("trash", request, epoch);
+        const revision = fake.get("characters", "c")!.revision;
+        expect(await client.changeCharacterTrash("delete", { ...request, revision }, epoch)).toEqual({
+            characterId: "c",
+            revision,
+            trashTime: stamp,
+            deleted: true,
+        });
+        expect(fake.get("characters", "c")).toBeNull();
+    });
+
+    it.each(["stale", "notTrashed", "generating"] as const)(
+        "returns a %s conflict without throwing or retrying",
+        async (reason) => {
+            const request = seed();
+            if (reason !== "notTrashed") await client.changeCharacterTrash("trash", request, epoch);
+            fake.characterHeld = () => reason === "generating";
+            const revision = fake.get("characters", "c")!.revision;
+            calls.length = 0;
+            expect(
+                await client.changeCharacterTrash(
+                    "delete",
+                    { ...request, revision: reason === "stale" ? request.revision : revision },
+                    epoch,
+                ),
+            ).toEqual({ error: reason, revision, trashTime: reason === "notTrashed" ? null : stamp });
+            expect(calls).toHaveLength(1);
+            expect(fake.get("characters", "c")).not.toBeNull();
+        },
+    );
+
+    it("throws the typed epoch error on 412", async () => {
+        const request = seed();
+        await expect(client.changeCharacterTrash("trash", request, "old-epoch")).rejects.toBeInstanceOf(
+            client.ResourceEpochMismatchError,
+        );
+        expect(fake.data("characters", "c")).not.toHaveProperty("trashTime");
+    });
+
+    it.each(["unreadable", "5xx"] as const)(
+        "classifies a %s response as an uncertain request error",
+        async (failure) => {
+            const request = seed();
+            server.current = {
+                fetch: async () =>
+                    failure === "unreadable"
+                        ? new Response("not JSON")
+                        : Response.json({ error: "Unavailable" }, { status: 503 }),
+            };
+            await expect(client.changeCharacterTrash("delete", request, epoch)).rejects.toBeInstanceOf(
+                client.ResourceRequestError,
+            );
+            expect(calls).toHaveLength(1);
+        },
+    );
+});

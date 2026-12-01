@@ -24,6 +24,7 @@ import { createAssetLifecycle, type AssetLifecycleOptions } from "./data/assetLi
 import { createChatLossCapture, type ChatLossCapture } from "./data/chatHistoryLoss.ts";
 import { createChatHistoryPass, type ChatHistoryPassTestOptions } from "./data/chatHistoryPass.ts";
 import { createChatHistoryStore } from "./data/chatHistoryStore.ts";
+import { createCharacterTrashPurge } from "./data/characterTrashPurge.ts";
 import { createChatTrashPurge } from "./data/chatTrashPurge.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS, type ResourceKind } from "./data/kinds.ts";
 import { createChangeFeed } from "./data/changeFeed.ts";
@@ -73,6 +74,7 @@ import { createTransformers, type TransformersNetworkMode } from "./prompt/trans
 import { registerAssetLifecycleRoutes } from "./routes/assetLifecycle.ts";
 import { createAuthStore, CRYPTO_PATH, LOGIN_PATH, SET_PASSWORD_PATH } from "./routes/auth.ts";
 import { CHAT_CHECKPOINTS_PATH, registerChatCheckpointRoutes } from "./routes/chatCheckpoints.ts";
+import { CHARACTER_TRASH_PATH, registerCharacterTrashRoutes } from "./routes/characterTrash.ts";
 import { CHAT_TRASH_PATH, registerChatTrashRoutes } from "./routes/chatTrash.ts";
 import {
     CHAT_HISTORY_IMPORT_PATH,
@@ -318,6 +320,8 @@ export function createServerContext(options: {
     assetLifecycle?: AssetLifecycleOptions;
     /** The chat trash purge's clock and timer delays (tests). */
     chatTrashPurge?: { now?: () => number; firstRunDelayMs?: number; intervalMs?: number };
+    /** Character trash clock (also used for writes/restores) and purge timer delays. */
+    characterTrashPurge?: { now?: () => number; firstRunDelayMs?: number; intervalMs?: number };
     /** The chat history pass's clock, first delay, free-space check, database size, yield, and log (tests). */
     chatHistoryPass?: ChatHistoryPassTestOptions;
 }) {
@@ -385,6 +389,7 @@ export function createServerContext(options: {
         file: path.join(savePath, "data", "resources.sqlite"),
         kinds: resourceKinds,
         guard: generationLock,
+        now: options.characterTrashPurge?.now,
         feed: changeFeed,
         synchronous: parseSqliteSynchronous(process.env.RISU_SQLITE_SYNCHRONOUS),
         beforeChatLoss: (characterId, chatId) => chatLossCapture?.beforeChatLoss(characterId, chatId),
@@ -745,6 +750,7 @@ export function createServerContext(options: {
         thumbnailSweepController.abort();
         assetLifecycle.beginShutdown();
         chatTrashPurge.beginShutdown();
+        characterTrashPurge.beginShutdown();
         chatHistoryPass.beginShutdown();
         diagnostics.record({ kind: "lifecycle", phase: "shutdown" });
         // The memory tasks end `cancelled` (`shutdown`) first, before the jobs' aborts release their
@@ -840,6 +846,7 @@ export function createServerContext(options: {
         const structuredMemory =
             c.req.path === STRUCTURED_MEMORY_PATH || c.req.path.startsWith(`${STRUCTURED_MEMORY_PATH}/`);
         const checkpoint = c.req.path === CHAT_CHECKPOINTS_PATH || c.req.path.startsWith(`${CHAT_CHECKPOINTS_PATH}/`);
+        const characterTrash = c.req.path === CHARACTER_TRASH_PATH || c.req.path.startsWith(`${CHARACTER_TRASH_PATH}/`);
         const chatTrash = c.req.path === CHAT_TRASH_PATH || c.req.path.startsWith(`${CHAT_TRASH_PATH}/`);
         const remoteCommand = c.req.path === REMOTE_COMMANDS_PATH || c.req.path.startsWith(`${REMOTE_COMMANDS_PATH}/`);
         const resource =
@@ -849,6 +856,7 @@ export function createServerContext(options: {
             structuredMemory ||
             checkpoint ||
             chatTrash ||
+            characterTrash ||
             remoteCommand;
         const backup = /^\/api\/backups(?:\/|$)/.test(c.req.path);
         // The module, CharX, and Realm imports are refused like the backup routes.
@@ -913,6 +921,7 @@ export function createServerContext(options: {
                 tokenRoute ||
                 checkpoint ||
                 chatTrash ||
+                characterTrash ||
                 assetLifecycleRoute ||
                 remoteCommand
             ) {
@@ -955,6 +964,7 @@ export function createServerContext(options: {
                     route.startsWith(`${STRUCTURED_MEMORY_PATH}/`) ||
                     route.startsWith(`${CHAT_CHECKPOINTS_PATH}/`) ||
                     route.startsWith(`${CHAT_TRASH_PATH}/`) ||
+                    route.startsWith(`${CHARACTER_TRASH_PATH}/`) ||
                     CHAT_HISTORY_POST_PATHS.includes(route) ||
                     route === TOKEN_COUNT_PATH ||
                     route === TOKEN_ENCODE_PATH ||
@@ -1067,6 +1077,15 @@ export function createServerContext(options: {
     // A job of any kind holds the chat, and a generation job owns its message.
     const chatHeld = (characterId: string, chatId: string) =>
         generationJobs.chatBusy(characterId, chatId) || generationLock.chatHolders(characterId, chatId).size > 0;
+    const characterHeld = (characterId: string) =>
+        generationLock.characterHolders(characterId).size > 0 ||
+        generationJobs.generationSnapshot().some((job) => job.characterId === characterId);
+    const characterTrashPurge = createCharacterTrashPurge({
+        ...options.characterTrashPurge,
+        store: resources,
+        gate: snapshots.gate,
+        characterHeld,
+    });
     const chatTrashPurge = createChatTrashPurge({
         ...options.chatTrashPurge,
         store: resources,
@@ -1187,6 +1206,13 @@ export function createServerContext(options: {
         auth,
         limiter: authenticatedRouteLimiter.middleware,
         maintenance: snapshots.gate,
+    });
+    registerCharacterTrashRoutes(app, {
+        store: resources,
+        auth,
+        limiter: authenticatedRouteLimiter.middleware,
+        maintenance: snapshots.gate,
+        characterHeld,
     });
     registerChatTrashRoutes(app, {
         store: resources,
@@ -1346,6 +1372,7 @@ export function createServerContext(options: {
         upstreamExportStaging,
         assetLifecycle,
         chatTrashPurge,
+        characterTrashPurge,
         /** The chat history store; unavailable when its file cannot be used. */
         chatHistory,
         chatHistoryPass,
@@ -1382,6 +1409,7 @@ export function createServerContext(options: {
             if (!shuttingDown) {
                 assetLifecycle.start();
                 chatTrashPurge.start();
+                characterTrashPurge.start();
                 chatHistoryPass.start();
                 if (!assetOffsetLogged && clockOffsetMs !== 0) {
                     assetOffsetLogged = true;
@@ -1413,6 +1441,7 @@ export function createServerContext(options: {
                 memoryTasks?.drain(),
                 llmRequests.dispose(),
                 chatTrashPurge.close(),
+                characterTrashPurge.close(),
                 chatHistoryPass.close(),
                 transforms.close(),
                 thumbnailSweep,

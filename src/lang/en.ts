@@ -2008,6 +2008,13 @@ export const languageEnglish = {
         "Could not confirm whether these recovered changes were saved. Retry only if you want to apply them again.",
     resourceRestored: "Data was restored from a backup. Reloading now.",
     characterGenerating: "This character is generating a reply. Wait until it finishes.",
+    characterTrash: {
+        changed: "The character changed. Check its current state and try again.",
+        notSent: "The request was not sent. Check that your changes have been saved and try again.",
+        saving: "This character is still saving. Try again when it finishes.",
+        unknown: "The request may have been applied. Check the character before trying again.",
+        useTrash: "The character is in the trash. Open Trash to delete it forever.",
+    },
     chatTrash: {
         open: "Trash",
         title: (count: number) => `Trash (${count})`,

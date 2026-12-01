@@ -671,14 +671,17 @@ describe("buildUpstreamDatabase: characters and chats", () => {
 
     it("leaves a recent trash time alone", async () => {
         const { db, report } = exportOf(
-            await snapshotOf((w) => {
-                w.put(RESOURCE_KIND.characters, "c", {
-                    chaId: "c",
-                    type: "character",
-                    name: "Recent",
-                    trashTime: NOW - THREE_DAYS + 1,
-                });
-            }),
+            await snapshotOf(
+                (w) => {
+                    w.put(RESOURCE_KIND.characters, "c", {
+                        chaId: "c",
+                        type: "character",
+                        name: "Recent",
+                        trashTime: NOW - THREE_DAYS + 1,
+                    });
+                },
+                { now: () => NOW - THREE_DAYS + 1 },
+            ),
         );
         expect(characterNamed(db, "Recent").trashTime).toBe(NOW - THREE_DAYS + 1);
         expect(converted(report, "trash-time-refreshed")).toBeUndefined();

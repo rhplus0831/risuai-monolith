@@ -1,7 +1,7 @@
 import { tick } from "svelte";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
-import { FakeResourceServer } from "./fakeResourceServer";
+import { FakeResourceServer, deferred } from "./fakeResourceServer";
 import { settleFlush } from "./flushRetry";
 import { SAVE_DEBOUNCE_MS, warmMutationGraph } from "./mutationStoresHarness";
 import { materialize } from "./serverKinds";
@@ -40,7 +40,17 @@ vi.mock("../../alert", async () =>
 );
 
 vi.mock("src/lang", () => ({
-    language: { resourceReloaded: "reloaded", resourceRestored: "restored" },
+    language: {
+        resourceReloaded: "reloaded",
+        resourceRestored: "restored",
+        characterTrash: {
+            changed: "changed",
+            unknown: "unknown",
+            notSent: "not sent",
+            saving: "saving",
+            useTrash: "use trash",
+        },
+    },
     changeLanguage: vi.fn(),
 }));
 
@@ -78,13 +88,14 @@ function character(chaId: string, name: string, extra: Record<string, unknown> =
  */
 async function boot(
     options: {
+        epoch?: string;
         prepare?: (server: FakeResourceServer) => void;
         snapshot?: (snapshot: Awaited<ReturnType<Client["readKinds"]>>) => void;
         installed?: (views: Views) => void;
     } = {},
 ) {
     vi.resetModules();
-    const fake = new FakeResourceServer();
+    const fake = new FakeResourceServer(options.epoch);
     // There is no `root` record: the sections and collections are the records the server
     // materializes (`materialize` below); the sample singleton edit of these tests is `ui.theme`.
     fake.set("presets", "main", [{ name: "p1" }]);
@@ -1101,5 +1112,83 @@ describe("plugin storage keys", () => {
         expect(Object.hasOwn(saved, "__proto__")).toBe(true);
         expect(saved.__proto__).toEqual({ probe: "value" });
         expect(saved.ordinary).toBe(1);
+    });
+});
+
+describe("canonical character trash updates", () => {
+    const epoch = "00000000-0000-4000-8000-000000000001";
+    const stamp = 2_000_000_000_000;
+    it.each(["trash", "restore"] as const)(
+        "adopts %s without echoing trashTime and preserves edits made while its response is pending",
+        async (action) => {
+            const { fake, sync, characterList, settings } = await boot({
+                epoch,
+                prepare: (fake) => {
+                    fake.now = () => stamp;
+                    if (action === "restore") fake.set("characters", "b", character("b", "Bob", { trashTime: stamp }));
+                },
+            });
+            const reached = deferred<void>();
+            const release = deferred<void>();
+            onTestFinished(() => release.resolve());
+            server.current = {
+                fetch: async (path: string, init?: RequestInit) => {
+                    const response = await fake.fetch(path, init);
+                    if (path === `/api/character-trash/${action}`) {
+                        reached.resolve();
+                        await release.promise;
+                    }
+                    return response;
+                },
+            };
+            const changing = action === "trash" ? sync.trashCharacter("b") : sync.restoreCharacter("b");
+            await reached.promise;
+            (characterList().find((c) => c.chaId === "b") as any).desc = "Edited during request";
+            settings.ui.theme = "pending theme";
+            release.resolve();
+            expect(await changing).toBe(true);
+            expect((characterList().find((c) => c.chaId === "b") as any).trashTime).toBe(
+                action === "trash" ? stamp : undefined,
+            );
+            await sync.flushResources();
+            expect(fake.data("characters", "b")).toMatchObject({ desc: "Edited during request" });
+            expect(fake.data("characters", "b").trashTime).toBe(action === "trash" ? stamp : undefined);
+            expect(fake.data("ui", "main").theme).toBe("pending theme");
+            const writes = fake
+                .batchBodies()
+                .flatMap((batch) => batch.ops)
+                .filter((op) => op.kind === "characters");
+            expect(writes).toHaveLength(1);
+            expect(writes[0]).toMatchObject({ id: "b", patch: { set: { desc: "Edited during request" } } });
+            expect(writes[0].patch.set).not.toHaveProperty("trashTime");
+            expect(writes[0].patch.remove ?? []).not.toContain("trashTime");
+            fake.requests.length = 0;
+            await sync.flushResources();
+            expect(fake.batchCount()).toBe(0);
+            expect(alerts.error).not.toHaveBeenCalled();
+        },
+    );
+
+    it("reloads a generic delete refused with useCharacterTrash without losing the trashed character", async () => {
+        const { fake, sync, characterStore, characterList } = await boot({
+            epoch,
+            prepare: (fake) => {
+                fake.set("characters", "b", character("b", "Bob", { trashTime: stamp }));
+            },
+        });
+        const revision = fake.get("characters", "b")!.revision;
+        expect(characterStore.removeCharacters(["b"])).toEqual(["b"]);
+        await sync.flushResources();
+        expect(alerts.normal).toHaveBeenCalledWith("use trash");
+        expect(fake.get("characters", "b")!.revision).toBe(revision);
+        expect(characterList().find((c) => c.chaId === "b")).toMatchObject({ name: "Bob", trashTime: stamp });
+        const deletes = fake
+            .batchBodies()
+            .flatMap((batch) => batch.ops)
+            .filter((op) => op.delete);
+        expect(deletes).toEqual([{ kind: "characters", id: "b", baseRevision: revision, delete: true }]);
+        fake.requests.length = 0;
+        await sync.flushResources();
+        expect(fake.batchCount()).toBe(0);
     });
 });
