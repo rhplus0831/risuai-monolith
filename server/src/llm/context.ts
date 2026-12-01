@@ -73,8 +73,8 @@ export type RequestContext = {
     parseCbs: (text: string, chatRef?: { chaId: string; chatId: string } | null) => Promise<string>;
     tools: {
         /**
-         * A job's request only: called for every tool call a model asks for, before the
-         * adapter looks the tool up; it throws once the job's tool budget is spent.
+         * Called for every requested tool call before lookup or argument parsing. Jobs own their
+         * tool budget; standalone requests share one cumulative budget across all continuations.
          */
         attempt?: () => void;
         call: (name: string, args: unknown) => Promise<RPCToolCallContent[]>;

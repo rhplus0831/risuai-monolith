@@ -676,7 +676,11 @@ describe("the server provider adapters", () => {
             ],
             // The adapter's failure text (this context's `redactText` keeps the key; the request
             // layer redacts it before the tab sees it).
-            result: { type: "fail", result: `Error: error in request:Incorrect API key ${SECRETS.proxyKey}` },
+            result: {
+                type: "fail",
+                result: `Error: error in request:Incorrect API key ${SECRETS.proxyKey}`,
+                noRetry: true,
+            },
             logs: [PROVIDER],
         });
 

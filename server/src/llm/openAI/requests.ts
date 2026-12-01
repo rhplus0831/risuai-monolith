@@ -8,14 +8,22 @@ import {
 } from "../../../../shared/llm/providers/nanogpt.ts";
 import { getFreeOpenRouterModels } from "../openrouter.ts";
 import { defaultCredentialKey } from "../credentials.ts";
-import { textifyReadableStream } from "../transport.ts";
 import { simplifySchema, sleep, toolRetryDelay } from "../util.ts";
 import { SseLines } from "../sseLines.ts";
 
 import { extractJSON, getOpenAIJSONSchema } from "../jsonSchema.ts";
 import { applyChatTemplate } from "../chatTemplate.ts";
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from "../request.ts";
-import { applyAdditionalParameters, applyParameters, getAdditionalParameters } from "../shared.ts";
+import {
+    applyAdditionalParameters,
+    applyParameters,
+    getAdditionalParameters,
+    hasNoRetry,
+    normalizeGPT5Sampling,
+    providerFailureOptions,
+    ProviderResponseError,
+    requestProviderStream,
+} from "../shared.ts";
 
 import type { Contents, OpenAIChatExtra, OpenAIChatFull, ToolCall } from "./types.ts";
 
@@ -37,8 +45,9 @@ import { getLocalNetworkRequestOptions, getOpenAIRequestKey, type LocalNetworkRe
  * server/src/llm/messages.ts. Initial streaming HTTP or content-type failures return the raw body as `fail` text;
  * a missing Content-Type counts as unsupported. Streaming tool follow-ups retry unsupported responses, then fail
  * the stream with the last body text if the final response is HTTP 200 and the request is not aborted. Exhausted
- * non-200 or aborted follow-ups alert and retain the accumulated answer, as do exhausted buffered follow-ups.
- * Body read failures reject the stream; initial transport throws and malformed legacy success payloads propagate.
+ * retryable non-200 or aborted follow-ups alert and retain the accumulated answer, as do exhausted buffered
+ * follow-ups. Permanent failures propagate without another send. Body read failures reject the stream;
+ * handshake transport failures return a retryable failure, and malformed legacy success payloads propagate.
  */
 
 export { requestOpenAIResponseAPI, __testResponsesAPI } from "./responses.ts";
@@ -54,6 +63,48 @@ function isOfficialOpenAIURL(url: string): boolean {
 function shouldUseOpenAIFlexProcessing(aiModel: string, url: string, provider: LLMProvider): boolean {
     const isCustomEndpoint = aiModel === "reverse_proxy" || aiModel.startsWith("xcustom:::");
     return provider === LLMProvider.OpenAI || (isCustomEndpoint && isOfficialOpenAIURL(url));
+}
+
+function isOpenRouterURL(url: string): boolean {
+    try {
+        return new URL(url).hostname === "openrouter.ai";
+    } catch {
+        return false;
+    }
+}
+
+function sanitizeChatCachePoints(messages: any, openrouter: boolean): void {
+    if (!Array.isArray(messages)) return;
+    for (const message of messages) {
+        if (!message || typeof message !== "object") continue;
+        if (openrouter && message.cachePoint) {
+            if (typeof message.content === "string") {
+                message.content = [{ type: "text", text: message.content, cache_control: { type: "ephemeral" } }];
+            } else if (Array.isArray(message.content)) {
+                const block = message.content.findLast(
+                    (item: any) => item?.type === "text" || item?.type === "image_url",
+                );
+                if (block) block.cache_control = { type: "ephemeral" };
+            }
+        }
+        delete message.cachePoint;
+    }
+}
+
+/** Opt in on known compatible routes; local/Ooba and unknown custom servers keep their existing wire contract. */
+function supportsStreamingUsage(url: string, provider: LLMProvider, localNetwork: boolean, ooba: boolean): boolean {
+    if (localNetwork || ooba) return false;
+    try {
+        const host = new URL(url).hostname;
+        return (
+            isOfficialOpenAIURL(url) ||
+            isOpenRouterURL(url) ||
+            ["api.deepseek.com", "api.deepinfra.com", "nano-gpt.com"].includes(host) ||
+            (provider === LLMProvider.OpenAI && host.endsWith(".openai.azure.com"))
+        );
+    } catch {
+        return false;
+    }
 }
 
 /**
@@ -196,7 +247,6 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
             delete formatedChat[i].attr;
             delete formatedChat[i].multimodals;
             delete formatedChat[i].thoughts;
-            delete formatedChat[i].cachePoint;
         }
         if (aiModel === "reverse_proxy" && db.reverseProxyOobaMode && formatedChat[i].role === "system") {
             const cont = formatedChat[i].content;
@@ -365,6 +415,7 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
                 return {
                     type: "fail",
                     result: language.errors.httpError + `${JSON.stringify(dat)}`,
+                    ...providerFailureOptions(dat, res.status),
                 };
             }
         } else {
@@ -372,11 +423,13 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
                 return {
                     type: "fail",
                     result: language.errors.httpError + `${dat.error.message}`,
+                    ...providerFailureOptions(dat, res.status),
                 };
             } else {
                 return {
                     type: "fail",
                     result: language.errors.httpError + `${JSON.stringify(res.data)}`,
+                    ...providerFailureOptions(dat, res.status),
                 };
             }
         }
@@ -521,18 +574,23 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
         arg.ctx.db,
     );
 
+    if (aiModel === "reverse_proxy" || aiModel.startsWith("xcustom:::")) {
+        normalizeGPT5Sampling(body, arg.modelInfo.parameters);
+    }
+
     if (arg.modelInfo.flags.includes(LLMFlags.deepSeekThinkingToggle)) {
         if (db.deepseekThinkingType === "enabled") {
             body.thinking = {
                 type: "enabled",
-                reasoning_effort: db.deepseekReasoningEffort ?? "high",
             };
+            body.reasoning_effort = db.deepseekReasoningEffort ?? "high";
             delete body.temperature;
             delete body.top_p;
             delete body.frequency_penalty;
             delete body.presence_penalty;
         } else {
             body.thinking = { type: "disabled" };
+            delete body.reasoning_effort;
         }
     }
 
@@ -642,6 +700,10 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
     }
 
     body = applyAdditionalParameters(body, headers, getAdditionalParameters(arg.ctx.db, aiModel));
+    if (aiModel !== "reverse_proxy" && !aiModel.startsWith("xcustom:::")) {
+        normalizeGPT5Sampling(body, arg.modelInfo.parameters);
+    }
+    sanitizeChatCachePoints(body.messages, aiModel === "openrouter" || isOpenRouterURL(replacerURL));
 
     // Some aux flows are intentionally non-streaming (e.g. memory/translate).
     // If custom Additional Parameters contains stream=true, force non-stream mode back.
@@ -654,6 +716,19 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
 
     if (arg.useStreaming) {
         body.stream = true;
+        if (
+            supportsStreamingUsage(
+                replacerURL,
+                arg.modelInfo.provider,
+                streamingLocalNetworkOptions.networkRoute === "local_network",
+                aiModel === "reverse_proxy" && db.reverseProxyOobaMode,
+            )
+        ) {
+            body.stream_options = {
+                include_usage: true,
+                ...(body.stream_options && typeof body.stream_options === "object" ? body.stream_options : {}),
+            };
+        }
 
         if (arg.previewBody) {
             return {
@@ -665,7 +740,7 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
                 }),
             };
         }
-        const da = await arg.ctx.transport.fetchStream(replacerURL, {
+        const handshake = await requestProviderStream(arg.ctx.transport, replacerURL, {
             body: JSON.stringify(body),
             method: "POST",
             headers: headers,
@@ -676,19 +751,14 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
             requestTimeoutMs: streamingLocalNetworkOptions.requestTimeoutMs,
         });
 
-        if (da.status !== 200) {
+        if (!handshake.ok) {
             return {
                 type: "fail",
-                result: await textifyReadableStream(da.body!),
+                result: handshake.error.message,
+                ...(handshake.error.noRetry ? { noRetry: true } : {}),
             };
         }
-
-        if (!(da.headers.get("Content-Type") ?? "").includes("text/event-stream")) {
-            return {
-                type: "fail",
-                result: await textifyReadableStream(da.body!),
-            };
-        }
+        const da = handshake.response;
 
         // `fetchStream` logged and records this call itself.
 
@@ -721,7 +791,8 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
 /**
  * Sends a prepared buffered Chat/Completions body and reads text, reasoning, JSON extraction, or multiple choices.
  * Tool responses append to `body.messages` and recurse, retrying failed follow-ups up to `db.requestRetrys` times;
- * exhausted follow-ups alert and return the text/remembered markers from the preceding round as a success.
+ * exhausted retryable follow-ups alert and return the preceding round's text/remembered markers as a success.
+ * Permanent failures stop the entire continuation immediately.
  * Malformed successful payloads return `fail` with the HTTP error prefix from server/src/llm/messages.ts.
  */
 export async function requestHTTPOpenAI(
@@ -786,7 +857,7 @@ export async function requestHTTPOpenAI(
 
     const dat = res.data as any;
 
-    if (res.ok) {
+    if (res.ok && !dat?.error) {
         try {
             // Collect all tool_calls from all choices
             let allToolCalls: ToolCall[] = [];
@@ -842,7 +913,7 @@ export async function requestHTTPOpenAI(
                             if (x.length > 0) {
                                 messages.push({
                                     role: "tool",
-                                    content: x[0].text,
+                                    content: x.map((block) => block.text).join("\n"),
                                     tool_call_id: toolCall.id,
                                 });
                                 if (arg.rememberToolUsage) {
@@ -866,6 +937,7 @@ export async function requestHTTPOpenAI(
                             }
                         }
                     } catch (error) {
+                        if (hasNoRetry(error)) throw error;
                         messages.push({
                             role: "tool",
                             content: "Tool call failed with error: " + error,
@@ -885,7 +957,7 @@ export async function requestHTTPOpenAI(
                     if (attempt > 1) arg.ctx.reportRetry?.();
                     resRec = await requestHTTPOpenAI(replacerURL, body, headers, arg, networkOptions);
 
-                    if (resRec.type != "fail") {
+                    if (resRec.type != "fail" || resRec.noRetry) {
                         break;
                     }
                     if (attempt <= db.requestRetrys) {
@@ -895,6 +967,8 @@ export async function requestHTTPOpenAI(
                         }
                     }
                 } while (attempt <= db.requestRetrys); // Retry up to db.requestRetrys times
+
+                if (resRec.type === "fail" && resRec.noRetry) return resRec;
 
                 const callCode = callCodes.join("\n\n");
 
@@ -946,6 +1020,9 @@ export async function requestHTTPOpenAI(
                 result: result,
             };
         } catch (error) {
+            if (hasNoRetry(error)) {
+                return { type: "fail", result: error instanceof Error ? error.message : String(error), noRetry: true };
+            }
             return {
                 type: "fail",
                 result: language.errors.httpError + `${JSON.stringify(dat)}`,
@@ -953,16 +1030,18 @@ export async function requestHTTPOpenAI(
         }
     }
 
-    if (dat.error && dat.error.message) {
+    if (dat?.error && dat.error.message) {
         return {
             type: "fail",
             result: language.errors.httpError + `${dat.error.message}`,
+            ...providerFailureOptions(dat, res.status),
         };
     }
 
     return {
         type: "fail",
         result: language.errors.httpError + `${JSON.stringify(res.data)}`,
+        ...providerFailureOptions(dat, res.status),
     };
 }
 
@@ -1054,6 +1133,7 @@ export async function requestOpenAILegacyInstruct(arg: RequestDataArgumentExtend
         return {
             type: "fail",
             result: language.errors.httpError + `${JSON.stringify(response.data)}`,
+            ...providerFailureOptions(response.data, response.status),
         };
     }
     const text: string = response.data.choices[0].text;
@@ -1103,14 +1183,18 @@ function getTranStream(arg: RequestDataArgumentExtended): TransformStream<Uint8A
                 const event = JSON.parse(data);
                 if (event && typeof event === "object" && event.error) {
                     done = true;
-                    failure = new Error(
+                    failure = new ProviderResponseError(
                         typeof event.error === "string"
                             ? event.error
                             : typeof event.error.message === "string"
                               ? event.error.message
                               : JSON.stringify(event.error),
+                        providerFailureOptions(event),
                     );
                     break;
+                }
+                if (event.usage && typeof event.usage === "object") {
+                    readed["__usage"] = JSON.stringify(event.usage);
                 }
                 for (const choice of event.choices ?? []) {
                     const delta = choice.delta;
@@ -1160,6 +1244,7 @@ function getTranStream(arg: RequestDataArgumentExtended): TransformStream<Uint8A
         }
         if (arg.extractJson && (db.jsonSchemaEnabled || arg.schema)) {
             for (const key in snapshot) {
+                if (key.startsWith("__")) continue;
                 snapshot[key] = await extractJSON(snapshot[key], arg.extractJson, arg.ctx);
             }
         }
@@ -1280,7 +1365,7 @@ function wrapToolStream(
                                     if (x.length > 0) {
                                         messages.push({
                                             role: "tool",
-                                            content: x[0].text,
+                                            content: x.map((block) => block.text).join("\n"),
                                             tool_call_id: toolCall.id,
                                         });
                                         if (arg.rememberToolUsage) {
@@ -1304,6 +1389,7 @@ function wrapToolStream(
                                     }
                                 }
                             } catch (error) {
+                                if (hasNoRetry(error)) throw error;
                                 messages.push({
                                     role: "tool",
                                     content: "Tool call failed with error: " + error,
@@ -1314,14 +1400,15 @@ function wrapToolStream(
 
                         body.messages = messages;
 
-                        let resRec;
+                        let resRec: Response | undefined;
                         let attempt = 0;
-                        let errorFlag = true;
+                        let failure: ProviderResponseError | undefined;
+                        let failureStatus: number | undefined;
 
                         do {
                             attempt++;
                             if (attempt > 1) arg.ctx.reportRetry?.();
-                            resRec = await arg.ctx.transport.fetchStream(replacerURL, {
+                            const handshake = await requestProviderStream(arg.ctx.transport, replacerURL, {
                                 body: JSON.stringify(body),
                                 method: "POST",
                                 headers: headers,
@@ -1332,14 +1419,13 @@ function wrapToolStream(
                                 requestTimeoutMs: networkOptions.requestTimeoutMs,
                             });
 
-                            if (
-                                resRec.status == 200 &&
-                                (resRec.headers.get("Content-Type") ?? "").includes("text/event-stream")
-                            ) {
-                                // `fetchStream` logged and records this call itself.
-                                errorFlag = false;
+                            if (handshake.ok) {
+                                resRec = handshake.response;
                                 break;
                             }
+                            failure = handshake.error;
+                            failureStatus = handshake.status;
+                            if (failure.noRetry) throw failure;
                             if (attempt <= db.requestRetrys) {
                                 await sleep(toolRetryDelay(attempt), arg.abortSignal);
                                 if (arg.abortSignal?.aborted) {
@@ -1348,9 +1434,9 @@ function wrapToolStream(
                             }
                         } while (attempt <= db.requestRetrys); // Retry up to db.requestRetrys times
 
-                        if (errorFlag) {
-                            if (resRec.status === 200 && !arg.abortSignal?.aborted) {
-                                throw new Error(await textifyReadableStream(resRec.body!));
+                        if (!resRec) {
+                            if ((failureStatus === 200 || failureStatus === undefined) && !arg.abortSignal?.aborted) {
+                                throw new Error(failure?.message);
                             }
                             arg.ctx.alertError(`Failed to fetch model response after tool execution`);
                             return controller.close();

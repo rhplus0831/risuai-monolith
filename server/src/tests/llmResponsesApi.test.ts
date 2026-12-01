@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer } from "../../../shared/llm.ts";
 import type { RequestContext } from "../llm/context.ts";
 import { __testResponsesAPI, requestOpenAIResponseAPI } from "../llm/openAI/responses.ts";
+import { requestChatDataOuter } from "../llm/outer.ts";
 import type { RequestDataArgumentExtended } from "../llm/request.ts";
 import type { RequestDb } from "../llm/settings.ts";
 
@@ -201,8 +202,6 @@ describe("OpenAI Responses API helpers", () => {
             model: "gpt-5",
             max_output_tokens: 321,
             store: false,
-            temperature: 0.7,
-            top_p: 0.9,
             reasoning: { effort: "high", summary: "auto" },
             text: {
                 verbosity: "low",
@@ -213,6 +212,8 @@ describe("OpenAI Responses API helpers", () => {
                 },
             },
         });
+        expect(body).not.toHaveProperty("temperature");
+        expect(body).not.toHaveProperty("top_p");
         expect(body.input[0]).toMatchObject({
             role: "developer",
             content: [{ type: "input_text", text: "Follow policy." }],
@@ -469,19 +470,101 @@ describe("OpenAI Responses API helpers", () => {
         expect(text).toBe("Only final answer.");
     });
 
-    it("treats incomplete non-streaming Responses results as failures even when partial text exists", async () => {
-        transport.fetchBuffered.mockResolvedValueOnce({
-            ok: true,
-            data: {
-                status: "incomplete",
-                incomplete_details: { reason: "max_output_tokens" },
-                output_text: "partial",
-            },
+    it("treats incomplete non-streaming Responses results as non-retryable failures without running tools", async () => {
+        for (const reason of ["max_output_tokens", "content_filter"] as const) {
+            transport.fetchBuffered.mockReset();
+            tools.call.mockReset();
+            db.requestRetrys = 2;
+            transport.fetchBuffered.mockResolvedValue({
+                ok: true,
+                status: 200,
+                data: {
+                    status: "incomplete",
+                    incomplete_details: { reason },
+                    output_text: '{"truncated":',
+                    output: [
+                        {
+                            type: "function_call",
+                            call_id: "call_skipped",
+                            name: "lookup",
+                            arguments: '{"query":"x"}',
+                            status: "completed",
+                        },
+                    ],
+                },
+            });
+
+            const result = await requestChatDataOuter(
+                baseArg({
+                    extractJson: "answer",
+                    schema: '{"type":"object","properties":{"answer":{"type":"string"}}}',
+                    tools: [
+                        {
+                            name: "lookup",
+                            description: "Lookup data",
+                            inputSchema: { type: "object", properties: { query: { type: "string" } } },
+                        },
+                    ],
+                }),
+                "model",
+                {
+                    db: db as unknown as RequestDb,
+                    signal: new AbortController().signal,
+                    attempt: (attemptArg) =>
+                        requestOpenAIResponseAPI(attemptArg as unknown as RequestDataArgumentExtended),
+                },
+            );
+
+            expect(result).toEqual({
+                type: "fail",
+                result: `Incomplete response: ${reason}\n{"truncated":`,
+                noRetry: true,
+            });
+            expect(transport.fetchBuffered).toHaveBeenCalledTimes(1);
+            expect(tools.call).not.toHaveBeenCalled();
+        }
+    });
+
+    it("fails streaming Responses on response.incomplete with noRetry and preserves partial text diagnostics", async () => {
+        db.requestRetrys = 2;
+        transport.fetchStream.mockResolvedValue(
+            streamResponse([
+                'data: {"type":"response.output_text.delta","delta":"partial stream"}\n\n',
+                'data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"call_incomplete","name":"lookup","arguments":"{}","status":"completed"}}\n\n',
+                'data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output_text":"partial stream"}}\n\n',
+            ]),
+        );
+
+        const live = await requestOpenAIResponseAPI(
+            baseArg({
+                useStreaming: true,
+                tools: [{ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }],
+            }),
+        );
+        expect(live.type).toBe("streaming");
+        await expect(collectStream(live.result as ReadableStream<Record<string, string>>)).rejects.toMatchObject({
+            message: "Incomplete response: max_output_tokens\npartial stream",
+            noRetry: true,
         });
+        expect(tools.call).not.toHaveBeenCalled();
 
-        const result = await requestOpenAIResponseAPI(baseArg());
-
-        expect(result).toEqual({ type: "fail", result: "Incomplete response: max_output_tokens\npartial" });
+        transport.fetchStream.mockClear();
+        transport.fetchStream.mockResolvedValue(
+            streamResponse([
+                'data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"content_filter"},"output_text":"cut off"}}\n\n',
+            ]),
+        );
+        const buffered = await requestChatDataOuter(baseArg({ useStreaming: true, escape: true }), "model", {
+            db: db as unknown as RequestDb,
+            signal: new AbortController().signal,
+            attempt: () => requestOpenAIResponseAPI(baseArg({ useStreaming: true })),
+        });
+        expect(buffered).toEqual({
+            type: "fail",
+            result: "Incomplete response: content_filter\ncut off",
+            noRetry: true,
+        });
+        expect(transport.fetchStream).toHaveBeenCalledTimes(1);
     });
 
     it("treats failed non-streaming Responses results as useful failures", async () => {
@@ -564,7 +647,7 @@ describe("OpenAI Responses API helpers", () => {
         expect(preview.body.metadata.source).toBe("risu");
     });
 
-    it("strips internal Responses continuation state from external request bodies", () => {
+    it("strips internal state and unencrypted reasoning while keeping self-contained encrypted reasoning", () => {
         const body: any = {
             model: "gpt-5",
             store: false,
@@ -574,6 +657,13 @@ describe("OpenAI Responses API helpers", () => {
                     type: "reasoning",
                     content: [{ type: "reasoning_text", text: "private reasoning" }],
                     summary: [],
+                },
+                {
+                    id: "rs_encrypted_ok",
+                    type: "reasoning",
+                    summary: [{ type: "summary_text", text: "plan" }],
+                    encrypted_content: "opaque-ciphertext",
+                    extra_invalid: "drop-me",
                 },
                 {
                     id: "fc_bad",
@@ -593,23 +683,45 @@ describe("OpenAI Responses API helpers", () => {
         expect(external).toEqual({
             model: "gpt-5",
             store: false,
-            input: [{ type: "function_call", call_id: "call_1", name: "lookup", arguments: "{}", status: "completed" }],
+            input: [
+                {
+                    id: "rs_encrypted_ok",
+                    type: "reasoning",
+                    summary: [{ type: "summary_text", text: "plan" }],
+                    encrypted_content: "opaque-ciphertext",
+                },
+                { type: "function_call", call_id: "call_1", name: "lookup", arguments: "{}", status: "completed" },
+            ],
         });
         expect(JSON.stringify(external.input)).not.toContain("rs_reasoning_bad");
         expect(JSON.stringify(external.input)).not.toContain("private reasoning");
+        expect(JSON.stringify(external.input)).not.toContain("extra_invalid");
     });
 
-    it("sanitizes non-streaming Responses tool continuation input with reasoning before a function call for store false", async () => {
-        tools.call.mockResolvedValueOnce([{ type: "text", text: "tool result" }]);
+    it("preserves encrypted reasoning and multi-block tool outputs across non-streaming Responses continuations", async () => {
+        db.applyAdditionalParamsToAll = true;
+        db.additionalParams = [["include", 'json::["web_search_call.action.sources"]']];
+        tools.call.mockResolvedValueOnce([
+            { type: "text", text: "first" },
+            { type: "image", data: "base64img", mimeType: "image/png" },
+            { type: "text", text: "second" },
+        ]);
         transport.fetchBuffered
             .mockResolvedValueOnce({
                 ok: true,
+                status: 200,
                 data: {
                     output: [
                         {
-                            id: "rs_reasoning_bad",
+                            id: "rs_unbacked",
                             type: "reasoning",
                             summary: [],
+                        },
+                        {
+                            id: "rs_1",
+                            type: "reasoning",
+                            summary: [],
+                            encrypted_content: "opaque-buffered",
                         },
                         {
                             id: "fc_allowed_server_id",
@@ -624,6 +736,7 @@ describe("OpenAI Responses API helpers", () => {
             })
             .mockResolvedValueOnce({
                 ok: true,
+                status: 200,
                 data: { output_text: "final answer" },
             });
 
@@ -644,34 +757,47 @@ describe("OpenAI Responses API helpers", () => {
 
         expect(result).toEqual({ type: "success", result: "final answer" });
         expect(transport.fetchBuffered).toHaveBeenCalledTimes(2);
+        const firstBody = transport.fetchBuffered.mock.calls[0][1].body;
+        expect(firstBody.include).toEqual(["web_search_call.action.sources", "reasoning.encrypted_content"]);
         const followupBody = transport.fetchBuffered.mock.calls[1][1].body;
         const followupInputJSON = JSON.stringify(followupBody.input);
-        expect(followupInputJSON).not.toContain("rs_reasoning_bad");
+        expect(followupInputJSON).not.toContain("rs_unbacked");
         expect(followupInputJSON).not.toContain("fc_allowed_server_id");
-        expect(followupBody.input).toEqual(
-            expect.arrayContaining([
-                {
-                    type: "function_call",
-                    call_id: "call_lookup_1",
-                    name: "lookup",
-                    arguments: '{"count":100,"offset":0}',
-                    status: "completed",
-                },
-                {
-                    type: "function_call_output",
-                    call_id: "call_lookup_1",
-                    output: "tool result",
-                },
-            ]),
-        );
+        expect(followupBody.input.slice(-3)).toEqual([
+            {
+                id: "rs_1",
+                type: "reasoning",
+                summary: [],
+                encrypted_content: "opaque-buffered",
+            },
+            {
+                type: "function_call",
+                call_id: "call_lookup_1",
+                name: "lookup",
+                arguments: '{"count":100,"offset":0}',
+                status: "completed",
+            },
+            {
+                type: "function_call_output",
+                call_id: "call_lookup_1",
+                output: "first\nsecond",
+            },
+        ]);
     });
 
-    it("sanitizes streaming Responses tool continuation input for store false", async () => {
-        tools.call.mockResolvedValueOnce([{ type: "text", text: "stream tool result" }]);
+    it("preserves deduplicated ordered reasoning, message, and function_call items across streaming Responses continuations", async () => {
+        tools.call.mockResolvedValueOnce([
+            { type: "text", text: "first" },
+            { type: "image", data: "base64img", mimeType: "image/png" },
+            { type: "text", text: "second" },
+        ]);
         transport.fetchStream
             .mockResolvedValueOnce(
                 streamResponse([
-                    'data: {"type":"response.completed","response":{"output_text":"Need a lookup","output":[{"id":"rs_stream_ignored","type":"function_call","call_id":"call_stream_1","name":"lookup","arguments":"{\\"query\\":\\"x\\"}","status":"completed"}]}}\n\n',
+                    'data: {"type":"response.output_item.done","output_index":0,"item":{"id":"rs_stream_1","type":"reasoning","summary":[],"encrypted_content":"opaque-stream"}}\n\n',
+                    'data: {"type":"response.output_item.done","output_index":1,"item":{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Need a lookup","annotations":[]}]}}\n\n',
+                    'data: {"type":"response.output_item.done","output_index":2,"item":{"id":"rs_stream_ignored","type":"function_call","call_id":"call_stream_1","name":"lookup","arguments":"{\\"query\\":\\"x\\"}","status":"completed"}}\n\n',
+                    'data: {"type":"response.completed","response":{"output_text":"Need a lookup","output":[{"id":"rs_stream_1","type":"reasoning","summary":[],"encrypted_content":"opaque-stream"},{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Need a lookup","annotations":[]}]},{"id":"rs_stream_ignored","type":"function_call","call_id":"call_stream_1","name":"lookup","arguments":"{\\"query\\":\\"x\\"}","status":"completed"}]}}\n\n',
                 ]),
             )
             .mockResolvedValueOnce(
@@ -694,27 +820,138 @@ describe("OpenAI Responses API helpers", () => {
         );
 
         expect(result.type).toBe("streaming");
-        await collectStream(result.result as ReadableStream<Record<string, string>>);
+        const chunks = await collectStream(result.result as ReadableStream<Record<string, string>>);
+        expect(JSON.stringify(chunks)).not.toContain("opaque-stream");
         expect(transport.fetchStream).toHaveBeenCalledTimes(2);
         const followupBody = JSON.parse(transport.fetchStream.mock.calls[1][1].body as string);
         expect(JSON.stringify(followupBody.input)).not.toContain("rs_stream_ignored");
-        expect(followupBody.input).toEqual(
-            expect.arrayContaining([
-                expect.objectContaining({
-                    type: "function_call",
-                    call_id: "call_stream_1",
-                    name: "lookup",
-                    arguments: '{"query":"x"}',
-                    status: "completed",
-                }),
-                expect.objectContaining({
-                    type: "function_call_output",
-                    call_id: "call_stream_1",
-                    output: "stream tool result",
-                }),
-            ]),
-        );
+        expect(followupBody.input.slice(-4)).toEqual([
+            {
+                id: "rs_stream_1",
+                type: "reasoning",
+                summary: [],
+                encrypted_content: "opaque-stream",
+            },
+            {
+                type: "message",
+                role: "assistant",
+                status: "completed",
+                content: [{ type: "output_text", text: "Need a lookup", annotations: [] }],
+            },
+            {
+                type: "function_call",
+                call_id: "call_stream_1",
+                name: "lookup",
+                arguments: '{"query":"x"}',
+                status: "completed",
+            },
+            {
+                type: "function_call_output",
+                call_id: "call_stream_1",
+                output: "first\nsecond",
+            },
+        ]);
         expect(followupBody.input.find((item: any) => item.type === "function_call")).not.toHaveProperty("id");
+    });
+
+    it("applies global additional parameters to direct OpenAI and NanoGPT Responses while preserving opt-out and custom isolation", async () => {
+        db.applyAdditionalParamsToAll = true;
+        db.additionalParams = [
+            ["header::X-Global", "yes"],
+            ["metadata.tag", "global"],
+        ];
+        db.customModels = [{ id: "xcustom:::1", params: "metadata.tag=custom\nheader::X-Custom=only" }];
+
+        const direct = await requestOpenAIResponseAPI(baseArg({ previewBody: true }));
+        expect(direct.type).toBe("success");
+        const directPreview = JSON.parse(direct.result as string);
+        expect(directPreview.headers["X-Global"]).toBe("yes");
+        expect(directPreview.body.metadata).toEqual({ tag: "global" });
+
+        const nanogpt = await requestOpenAIResponseAPI(
+            baseArg({
+                aiModel: "nanogpt",
+                previewBody: true,
+                modelInfo: { ...baseArg().modelInfo, internalID: "nanogpt", format: LLMFormat.NanoGPTResponses },
+            }),
+        );
+        expect(nanogpt.type).toBe("success");
+        const nanoPreview = JSON.parse(nanogpt.result as string);
+        expect(nanoPreview.headers["X-Global"]).toBe("yes");
+        expect(nanoPreview.body.metadata).toEqual({ tag: "global" });
+
+        const custom = await requestOpenAIResponseAPI(
+            baseArg({ aiModel: "xcustom:::1", customURL: "https://custom.example/v1/responses", previewBody: true }),
+        );
+        expect(custom.type).toBe("success");
+        const customPreview = JSON.parse(custom.result as string);
+        expect(customPreview.headers["X-Custom"]).toBe("only");
+        expect(customPreview.headers["X-Global"]).toBeUndefined();
+        expect(customPreview.body.metadata).toEqual({ tag: "custom" });
+
+        db.applyAdditionalParamsToAll = false;
+        const optOut = await requestOpenAIResponseAPI(baseArg({ previewBody: true }));
+        const optOutPreview = JSON.parse(optOut.result as string);
+        expect(optOutPreview.headers["X-Global"]).toBeUndefined();
+        expect(optOutPreview.body.metadata).toBeUndefined();
+    });
+
+    it("normalizes GPT-5 Responses sampling by wire capability and effort while allowing proxy overrides", async () => {
+        db.applyAdditionalParamsToAll = true;
+        db.additionalParams = [
+            ["temperature", "0.5"],
+            ["top_p", "0.8"],
+            ["top_logprobs", "3"],
+        ];
+
+        // gpt-5 does not support reasoning "none": minimal effort still strips sampling on direct OpenAI.
+        db.reasoningEffort = -1;
+        const gpt5Minimal = await requestOpenAIResponseAPI(baseArg({ previewBody: true }));
+        const gpt5MinimalBody = JSON.parse(gpt5Minimal.result as string).body;
+        expect(gpt5MinimalBody.reasoning.effort).toBe("minimal");
+        expect(gpt5MinimalBody.temperature).toBeUndefined();
+        expect(gpt5MinimalBody.top_p).toBeUndefined();
+        expect(gpt5MinimalBody.top_logprobs).toBeUndefined();
+
+        // gpt-5.2 supports reasoning "none": sampling is permitted at none, stripped at high.
+        const gpt52Info = {
+            ...baseArg().modelInfo,
+            id: "gpt-5.2",
+            internalID: "gpt-5.2",
+            parameters: ["temperature", "top_p", "reasoning_effort", "reasoning_effort_none", "verbosity"] as any,
+        };
+        const gpt52None = await requestOpenAIResponseAPI(
+            baseArg({ aiModel: "gpt-5.2", modelInfo: gpt52Info, previewBody: true }),
+        );
+        const gpt52NoneBody = JSON.parse(gpt52None.result as string).body;
+        expect(gpt52NoneBody.reasoning.effort).toBe("none");
+        expect(gpt52NoneBody.temperature).toBe(0.5);
+        expect(gpt52NoneBody.top_p).toBe(0.8);
+        expect(gpt52NoneBody.top_logprobs).toBe(3);
+
+        db.reasoningEffort = 2;
+        const gpt52High = await requestOpenAIResponseAPI(
+            baseArg({ aiModel: "gpt-5.2", modelInfo: gpt52Info, previewBody: true }),
+        );
+        const gpt52HighBody = JSON.parse(gpt52High.result as string).body;
+        expect(gpt52HighBody.reasoning.effort).toBe("high");
+        expect(gpt52HighBody.temperature).toBeUndefined();
+        expect(gpt52HighBody.top_p).toBeUndefined();
+        expect(gpt52HighBody.top_logprobs).toBeUndefined();
+
+        // reverse_proxy preserves explicit custom parameter overrides.
+        const proxy = await requestOpenAIResponseAPI(
+            baseArg({
+                aiModel: "reverse_proxy",
+                customURL: "https://proxy.example/v1/responses",
+                modelInfo: { ...gpt52Info, internalID: "gpt-5" },
+                previewBody: true,
+            }),
+        );
+        const proxyBody = JSON.parse(proxy.result as string).body;
+        expect(proxyBody.temperature).toBe(0.5);
+        expect(proxyBody.top_p).toBe(0.8);
+        expect(proxyBody.top_logprobs).toBe(3);
     });
 
     it("parses split CRLF SSE chunks, final unterminated events, text deltas, and function call deltas", async () => {

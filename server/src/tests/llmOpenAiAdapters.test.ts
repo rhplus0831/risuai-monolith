@@ -1,0 +1,390 @@
+// @vitest-environment node
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LLMFormat } from "../../../shared/llm.ts";
+import { chat, createAdapterRuns, json, prompt, ROLL_DICE, sse } from "./llmProviderAdaptersHarness.ts";
+
+// Focused OpenAI Chat adapter contract tests: structured permanent vs retryable failure
+// classification across initial and tool-follow-up paths, multi-block tool text serialization,
+// GPT-5 sampling normalization, DeepSeek V4 root reasoning effort, OpenRouter cache_control
+// translation, and streaming usage capture.
+
+const ids = { next: 0 };
+const { run } = createAdapterRuns(ids);
+
+beforeEach(() => {
+    ids.next = 0;
+});
+
+afterEach(() => {
+    vi.useRealTimers();
+});
+
+describe("OpenAI Chat permanent vs retryable failure classification", () => {
+    const cases = [
+        {
+            name: "HTTP 401 authentication error",
+            status: 401,
+            payload: { error: { message: "bad key", type: "authentication_error" } },
+            permanent: true,
+        },
+        {
+            name: "HTTP 400 invalid request",
+            status: 400,
+            payload: { error: { message: "bad parameter", code: "invalid_request_error" } },
+            permanent: true,
+        },
+        {
+            name: "HTTP 429 exhausted quota overrides retryable 429",
+            status: 429,
+            payload: { error: { message: "quota reached", code: "insufficient_quota" } },
+            permanent: true,
+        },
+        {
+            name: "HTTP 429 transient rate limit stays retryable",
+            status: 429,
+            payload: { error: { message: "slow down", code: "rate_limit_exceeded" } },
+            permanent: false,
+        },
+        {
+            name: "HTTP 503 service unavailable stays retryable",
+            status: 503,
+            payload: { error: { message: "overloaded" } },
+            permanent: false,
+        },
+    ];
+
+    it.each(cases)(
+        "classifies initial buffered and streaming handshakes for $name",
+        async ({ status, payload, permanent }) => {
+            for (const useStreaming of [false, true]) {
+                const recorded = await run({
+                    settings: { providers: { requestRetrys: 0, useStreaming } },
+                    arg: { ...prompt(), useStreaming },
+                    upstream: () => json(payload, status),
+                });
+                expect(recorded.calls).toHaveLength(1);
+                expect(recorded.result).toMatchObject({ type: "fail" });
+                expect((recorded.result as { noRetry?: boolean }).noRetry).toBe(permanent ? true : undefined);
+            }
+        },
+    );
+
+    it("propagates buffered tool follow-up permanent failures instead of converting them to success", async () => {
+        const call = { id: "call_1", type: "function", function: { name: "rollDice", arguments: '{"sides":6}' } };
+        const recorded = await run({
+            settings: { providers: { requestRetrys: 2 } },
+            arg: { ...prompt(), rememberToolUsage: true },
+            tools: [ROLL_DICE],
+            toolAnswer: [{ type: "text", text: "4" }],
+            upstream: (req) => {
+                const body = req.body as { messages: Array<{ role: string }> };
+                if (body.messages.some((m) => m.role === "tool")) {
+                    return json({ error: { message: "invalid context", code: "context_length_exceeded" } }, 400);
+                }
+                return chat("Rolling...", { tool_calls: [call] });
+            },
+        });
+
+        expect(recorded.calls).toHaveLength(2);
+        expect(recorded.result).toEqual({
+            type: "fail",
+            result: "Error: error in request:invalid context",
+            noRetry: true,
+        });
+        expect(recorded.alerts).toEqual([]);
+    });
+});
+
+describe("OpenAI Chat multi-block tool text serialization", () => {
+    it.each([false, true])(
+        "joins all text tool blocks with newlines and preserves remembered blocks (streaming=%s)",
+        async (useStreaming) => {
+            const call = {
+                id: "call_multi",
+                type: "function",
+                function: { name: "rollDice", arguments: '{"sides":6}' },
+            };
+            const recorded = await run({
+                settings: { providers: { useStreaming } },
+                arg: { ...prompt(), useStreaming, rememberToolUsage: true },
+                tools: [ROLL_DICE],
+                toolAnswer: [
+                    { type: "text", text: "first" },
+                    { type: "image", data: "base64img", mimeType: "image/png" },
+                    { type: "text", text: "second" },
+                ] as unknown as { type: "text"; text: string }[],
+                upstream: (req) => {
+                    const body = req.body as { messages: Array<{ role: string }> };
+                    const isFollowUp = body.messages.some((m) => m.role === "tool");
+                    if (!isFollowUp) {
+                        return useStreaming
+                            ? sse([{ choices: [{ delta: { tool_calls: [{ index: 0, ...call }] } }] }, "[DONE]"])
+                            : chat("", { tool_calls: [call] });
+                    }
+                    return useStreaming ? sse([{ choices: [{ delta: { content: "done" } }] }, "[DONE]"]) : chat("done");
+                },
+            });
+
+            expect(recorded.calls).toHaveLength(2);
+            const followUpBody = recorded.calls[1].body as {
+                messages: Array<{ role: string; content: string; tool_call_id?: string }>;
+            };
+            const toolMsg = followUpBody.messages.find((m) => m.role === "tool");
+            expect(toolMsg).toEqual({
+                role: "tool",
+                content: "first\nsecond",
+                tool_call_id: "call_multi",
+            });
+            expect(recorded.records).toEqual([
+                {
+                    call: { id: "call_multi", name: "rollDice", arg: '{"sides":6}' },
+                    response: [
+                        { type: "text", text: "first" },
+                        { type: "text", text: "second" },
+                    ],
+                },
+            ]);
+        },
+    );
+});
+
+describe("GPT-5 Chat sampling normalization", () => {
+    it("strips temperature, top_p, and logprobs whenever reasoning is active, including minimal", async () => {
+        const cases = [
+            { model: "gpt-5", reasoningEffort: 2, expectedEffort: "high", keepsSampling: false },
+            { model: "gpt-5", reasoningEffort: -1, expectedEffort: "minimal", keepsSampling: false },
+            { model: "gpt-5.2", reasoningEffort: 2, expectedEffort: "high", keepsSampling: false },
+            { model: "gpt-5.2", reasoningEffort: -1, expectedEffort: "none", keepsSampling: true },
+            { model: "gpt-5-chat-latest", reasoningEffort: 2, expectedEffort: undefined, keepsSampling: true },
+        ] as const;
+
+        for (const { model, reasoningEffort, expectedEffort, keepsSampling } of cases) {
+            const recorded = await run({
+                settings: {
+                    preset: {
+                        aiModel: model,
+                        reasonEffort: reasoningEffort,
+                        temperature: 75,
+                        top_p: 0.85,
+                    },
+                    providers: {
+                        applyAdditionalParamsToAll: true,
+                        additionalParams: [
+                            ["logprobs", "true"],
+                            ["top_logprobs", "2"],
+                        ],
+                    },
+                },
+                arg: prompt(),
+                upstream: () => chat("ok"),
+            });
+
+            const sent = recorded.calls[0].body as Record<string, unknown>;
+            expect(sent.reasoning_effort, `${model} effort=${reasoningEffort}`).toBe(expectedEffort);
+            if (keepsSampling) {
+                expect(sent.temperature).toBe(0.75);
+                expect(sent.top_p).toBe(0.85);
+                expect(sent.logprobs).toBe(true);
+                expect(sent.top_logprobs).toBe(2);
+            } else {
+                expect(sent.temperature).toBeUndefined();
+                expect(sent.top_p).toBeUndefined();
+                expect(sent.logprobs).toBeUndefined();
+                expect(sent.top_logprobs).toBeUndefined();
+            }
+        }
+    });
+
+    it("resolves GPT-5 wire model on proxies while preserving deliberate proxy parameter overrides", async () => {
+        const strippedProxy = await run({
+            settings: {
+                preset: {
+                    aiModel: "reverse_proxy",
+                    customProxyRequestModel: "openai/gpt-5",
+                    temperature: 70,
+                    top_p: 0.9,
+                },
+            },
+            arg: prompt(),
+            upstream: () => chat("ok"),
+        });
+        const strippedBody = strippedProxy.calls[0].body as Record<string, unknown>;
+        expect(strippedBody.temperature).toBeUndefined();
+        expect(strippedBody.top_p).toBeUndefined();
+
+        const overriddenProxy = await run({
+            settings: {
+                preset: {
+                    aiModel: "reverse_proxy",
+                    customProxyRequestModel: "gpt-5",
+                    temperature: 70,
+                    top_p: 0.9,
+                },
+                providers: {
+                    additionalParams: [
+                        ["temperature", "0.4"],
+                        ["top_p", "0.6"],
+                        ["logprobs", "true"],
+                    ],
+                },
+            },
+            arg: prompt(),
+            upstream: () => chat("ok"),
+        });
+        const overriddenBody = overriddenProxy.calls[0].body as Record<string, unknown>;
+        expect(overriddenBody.temperature).toBe(0.4);
+        expect(overriddenBody.top_p).toBe(0.6);
+        expect(overriddenBody.logprobs).toBe(true);
+    });
+});
+
+describe("DeepSeek V4 thinking and root reasoning_effort", () => {
+    it("emits root reasoning_effort with sampling suppressed when enabled and omits stale effort when disabled", async () => {
+        const enabled = await run({
+            settings: {
+                preset: {
+                    aiModel: "deepseek-v4-pro",
+                    deepseekThinkingType: "enabled",
+                    deepseekReasoningEffort: "high",
+                    temperature: 80,
+                    top_p: 0.9,
+                },
+                secrets: { OaiCompAPIKeys: { deepseek: "ds-key" } },
+            },
+            arg: prompt(),
+            upstream: (req) => {
+                const body = req.body as Record<string, any>;
+                if (body.thinking && "reasoning_effort" in body.thinking) {
+                    return json({ error: { message: "nested reasoning_effort rejected" } }, 400);
+                }
+                return chat("thoughtful answer");
+            },
+        });
+        expect(enabled.result).toEqual({ type: "success", result: "thoughtful answer" });
+        const enabledBody = enabled.calls[0].body as Record<string, any>;
+        expect(enabledBody.thinking).toEqual({ type: "enabled" });
+        expect(enabledBody.reasoning_effort).toBe("high");
+        expect(enabledBody.temperature).toBeUndefined();
+        expect(enabledBody.top_p).toBeUndefined();
+
+        const disabled = await run({
+            settings: {
+                preset: {
+                    aiModel: "deepseek-v4-pro",
+                    deepseekThinkingType: "disabled",
+                    deepseekReasoningEffort: "high",
+                    temperature: 80,
+                },
+                secrets: { OaiCompAPIKeys: { deepseek: "ds-key" } },
+            },
+            arg: prompt(),
+            upstream: () => chat("direct answer"),
+        });
+        expect(disabled.result).toEqual({ type: "success", result: "direct answer" });
+        const disabledBody = disabled.calls[0].body as Record<string, any>;
+        expect(disabledBody.thinking).toEqual({ type: "disabled" });
+        expect(disabledBody.reasoning_effort).toBeUndefined();
+        expect(disabledBody.temperature).toBe(0.8);
+    });
+});
+
+describe("OpenRouter Chat cache_control translation", () => {
+    it("translates cachePoint into cache_control on OpenRouter Chat and strips it on ordinary OpenAI", async () => {
+        const markedPrompt = () => ({
+            ...prompt(),
+            formated: [
+                { role: "system" as const, content: "Long system prompt", cachePoint: true },
+                {
+                    role: "user" as const,
+                    content: "Look at this image",
+                    multimodals: [{ type: "image" as const, base64: "data:image/png;base64,abc" }],
+                    cachePoint: true,
+                },
+                { role: "user" as const, content: "Unmarked follow-up" },
+            ],
+        });
+
+        const openrouter = await run({
+            settings: {
+                preset: { aiModel: "openrouter", openrouterRequestModel: "anthropic/claude-sonnet-4.5" },
+                secrets: { openrouterKey: "or-key" },
+            },
+            arg: markedPrompt(),
+            upstream: () => chat("cached"),
+        });
+        const orMessages = (openrouter.calls[0].body as { messages: any[] }).messages;
+        expect(orMessages).toEqual([
+            {
+                role: "system",
+                content: [{ type: "text", text: "Long system prompt", cache_control: { type: "ephemeral" } }],
+            },
+            {
+                role: "user",
+                content: [
+                    { type: "image_url", image_url: { url: "data:image/png;base64,abc", detail: "low" } },
+                    { type: "text", text: "Look at this image", cache_control: { type: "ephemeral" } },
+                ],
+            },
+            { role: "user", content: "Unmarked follow-up" },
+        ]);
+        expect(JSON.stringify(orMessages)).not.toContain("cachePoint");
+
+        const openai = await run({
+            settings: { preset: { aiModel: "gpt41" } },
+            arg: markedPrompt(),
+            upstream: () => chat("plain"),
+        });
+        const oaiMessages = (openai.calls[0].body as { messages: any[] }).messages;
+        expect(oaiMessages[0]).toEqual({ role: "system", content: "Long system prompt" });
+        expect(JSON.stringify(oaiMessages)).not.toContain("cache_control");
+        expect(JSON.stringify(oaiMessages)).not.toContain("cachePoint");
+    });
+});
+
+describe("OpenAI Chat streaming usage", () => {
+    it("requests stream_options.include_usage on supported routes, preserves other options, and captures usage-only chunks", async () => {
+        const recorded = await run({
+            settings: {
+                preset: { aiModel: "gpt41" },
+                providers: {
+                    useStreaming: true,
+                    applyAdditionalParamsToAll: true,
+                    additionalParams: [["stream_options.continuous_usage_stats", "true"]],
+                },
+            },
+            arg: { ...prompt(), useStreaming: true },
+            upstream: () =>
+                sse([
+                    { choices: [{ index: 0, delta: { content: "Hello" } }] },
+                    { choices: [{ index: 0, delta: { content: " world" } }] },
+                    {
+                        choices: [],
+                        usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 },
+                    },
+                    "[DONE]",
+                ]),
+        });
+
+        const sentBody = recorded.calls[0].body as Record<string, any>;
+        expect(sentBody.stream).toBe(true);
+        expect(sentBody.stream_options).toEqual({
+            include_usage: true,
+            continuous_usage_stats: true,
+        });
+        expect(recorded.chunks.at(-1)).toMatchObject({
+            "0": "Hello world",
+            __usage: JSON.stringify({ prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 }),
+        });
+
+        // Unknown custom proxy or Ooba mode keeps its wire contract without injecting stream_options.
+        const customProxy = await run({
+            settings: {
+                preset: { aiModel: "reverse_proxy", customAPIFormat: LLMFormat.OpenAICompatible },
+                providers: { useStreaming: true },
+            },
+            arg: { ...prompt(), useStreaming: true },
+            upstream: () => sse([{ choices: [{ index: 0, delta: { content: "hi" } }] }, "[DONE]"]),
+        });
+        expect((customProxy.calls[0].body as Record<string, any>).stream_options).toBeUndefined();
+    });
+});

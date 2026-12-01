@@ -4,6 +4,7 @@ import { responseRejection, type MinResponseLengthField } from "../../../shared/
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import type { requestDataResponse } from "./request.ts";
 import type { RequestDb } from "./settings.ts";
+import { hasNoRetry } from "./shared.ts";
 
 /**
  * Wraps server request attempts with the client's retry and hook ordering, used by job, Lua, memory, and translation
@@ -68,7 +69,12 @@ async function bufferStreamedAnswer(
     try {
         return { ...fields, type: "success", result: await collectStreamingText(stream, signal) };
     } catch (error) {
-        return { ...fields, type: "fail", result: error instanceof Error ? error.message : `${error}` };
+        return {
+            ...fields,
+            type: "fail",
+            result: error instanceof Error ? error.message : `${error}`,
+            ...(hasNoRetry(error) ? { noRetry: true } : {}),
+        };
     }
 }
 

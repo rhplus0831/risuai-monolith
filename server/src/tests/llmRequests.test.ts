@@ -365,7 +365,7 @@ describe("request interceptions at the provider", () => {
         });
         records.providers = normalizeProviders({ requestInterceptions, requestRetrys: 1 });
         const { registry, calls } = harness(records, (_call, index) =>
-            index === 0 ? json({ error: { message: "Please retry" } }, 400) : chat("answer"),
+            index === 0 ? json({ error: { message: "Please retry" } }, 503) : chat("answer"),
         );
         const { spec } = jobSpec(records);
         spec.mode = "memory";
@@ -1291,5 +1291,197 @@ describe("discovered model token scopes", () => {
             expect.objectContaining({ method: "POST" }),
         );
         expect(encode).not.toHaveBeenCalled();
+    });
+});
+
+describe("standalone request budgets", () => {
+    const pingTool = {
+        name: "ping",
+        description: "ping",
+        inputSchema: { type: "object", properties: {} },
+    };
+
+    it.each([false, true])(
+        "caps standalone requests at 64 tool calls including unknown and malformed calls when requestRetrys=0 (streaming=%s)",
+        async (streaming) => {
+            const records = makeRecords();
+            records.providers = normalizeProviders({ requestRetrys: 0, useStreaming: streaming });
+            let round = 0;
+            const { registry, calls } = harness(records, () => {
+                round += 1;
+                if (round > 70) {
+                    return streaming
+                        ? sse([JSON.stringify({ choices: [{ delta: { content: "runaway" } }] }), "[DONE]"])
+                        : chat("runaway");
+                }
+                // Round 1 sends 3 calls: known, unknown, malformed JSON. Subsequent rounds send 1 known call each.
+                const toolCalls =
+                    round === 1
+                        ? [
+                              { id: "c1", type: "function", function: { name: "ping", arguments: "{}" } },
+                              { id: "c2", type: "function", function: { name: "missing_tool", arguments: "{}" } },
+                              { id: "c3", type: "function", function: { name: "ping", arguments: "{bad json" } },
+                          ]
+                        : [{ id: `r${round}`, type: "function", function: { name: "ping", arguments: "{}" } }];
+                return streaming
+                    ? sse([
+                          JSON.stringify({
+                              choices: [
+                                  {
+                                      delta: {
+                                          tool_calls: toolCalls.map((call, index) => ({ index, ...call })),
+                                      },
+                                  },
+                              ],
+                          }),
+                          "[DONE]",
+                      ])
+                    : chat("", { tool_calls: toolCalls });
+            });
+
+            let mcpCallbacks = 0;
+            try {
+                const { events } = await run(
+                    registry,
+                    body({ useStreaming: streaming }, { tools: [pingTool] }),
+                    (event, id) => {
+                        if (event.type === "callback" && event.name === "mcpTool") {
+                            mcpCallbacks += 1;
+                            answer(registry, id, event.id, [{ type: "text", text: "ok" }]);
+                        }
+                    },
+                );
+                // Round 1 had 3 requested calls (1 known, 1 unknown, 1 malformed -> 3 counted, 1 callback).
+                // Rounds 2..62 add 61 known calls (total 64 permitted, 62 callbacks).
+                // Round 63 requests the 65th tool call, which is refused before lookup/callback/resend.
+                expect(calls).toHaveLength(63);
+                expect(mcpCallbacks).toBe(62);
+                const [end] = terminal(events);
+                expect(terminal(events)).toHaveLength(1);
+                if (streaming) {
+                    expect(events.filter((event) => event.type === "error")).toHaveLength(1);
+                    expect(end).toMatchObject({ type: "error", message: expect.stringContaining("64") });
+                } else {
+                    expect(end).toMatchObject({
+                        type: "result",
+                        response: { type: "fail", noRetry: true, result: expect.stringContaining("64") },
+                    });
+                }
+            } finally {
+                await registry.dispose();
+            }
+        },
+    );
+
+    it.each([false, true])(
+        "caps standalone requests at 65 cumulative generation POSTs across continuations and transient retries (streaming=%s)",
+        async (streaming) => {
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            const records = makeRecords();
+            records.providers = normalizeProviders({ requestRetrys: 2, useStreaming: streaming });
+            let postIndex = 0;
+            let toolRound = 0;
+            const { registry, calls } = harness(records, () => {
+                postIndex += 1;
+                if (postIndex > 70) {
+                    return streaming
+                        ? sse([JSON.stringify({ choices: [{ delta: { content: "runaway" } }] }), "[DONE]"])
+                        : chat("runaway");
+                }
+                // Every even POST fails transiently (503) to consume retries without increasing tool calls past 64.
+                if (postIndex > 1 && postIndex % 2 === 0) {
+                    return json({ error: { message: "busy" } }, 503);
+                }
+                toolRound += 1;
+                const call = { id: `t${toolRound}`, type: "function", function: { name: "ping", arguments: "{}" } };
+                return streaming
+                    ? sse([JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, ...call }] } }] }), "[DONE]"])
+                    : chat("", { tool_calls: [call] });
+            });
+
+            try {
+                const pending = run(registry, body({ useStreaming: streaming }, { tools: [pingTool] }), (event, id) => {
+                    if (event.type === "callback" && event.name === "mcpTool") {
+                        answer(registry, id, event.id, [{ type: "text", text: "ok" }]);
+                    }
+                });
+                // Advance fake timers deterministically so all 1s transient retry backoffs fire without real delay.
+                let settled = false;
+                pending.finally(() => {
+                    settled = true;
+                });
+                while (!settled) {
+                    await vi.advanceTimersByTimeAsync(1000);
+                }
+                const { events } = await pending;
+                expect(calls).toHaveLength(65);
+                const [end] = terminal(events);
+                expect(terminal(events)).toHaveLength(1);
+                if (streaming) {
+                    expect(events.filter((event) => event.type === "error")).toHaveLength(1);
+                    expect(end).toMatchObject({ type: "error", message: expect.stringContaining("65") });
+                } else {
+                    expect(end).toMatchObject({
+                        type: "result",
+                        response: { type: "fail", noRetry: true, result: expect.stringContaining("65") },
+                    });
+                }
+            } finally {
+                await registry.dispose();
+            }
+        },
+    );
+
+    it("does not charge GET status polls or cleanup cancel requests against the standalone generation POST cap", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const records = makeRecords({
+            preset: { aiModel: "claude-sonnet-4-5-20250929" },
+            secrets: { claudeAPIKey: "sk-ant-test" },
+        });
+        records.providers = normalizeProviders({ claudeBatching: true });
+        let polls = 0;
+        const { registry, calls } = harness(records, (call) => {
+            if (call.method === "POST" && call.url.endsWith("/messages/batches")) {
+                return json({ id: "batch_1", processing_status: "in_progress" });
+            }
+            if (call.method === "GET" && call.url.endsWith("/messages/batches/batch_1")) {
+                polls += 1;
+                if (polls <= 66) {
+                    return json({ id: "batch_1", processing_status: "in_progress" });
+                }
+                return json({
+                    id: "batch_1",
+                    processing_status: "ended",
+                    results_url: "https://api.anthropic.com/v1/messages/batches/batch_1/results",
+                });
+            }
+            if (call.method === "GET" && call.url.endsWith("/results")) {
+                return new Response(
+                    JSON.stringify({
+                        result: { type: "succeeded", message: { content: [{ type: "text", text: "batch done" }] } },
+                    }),
+                    { status: 200, headers: { "content-type": "application/x-jsonl" } },
+                );
+            }
+            return json({ id: "batch_1", processing_status: "canceling" });
+        });
+
+        try {
+            const pending = run(registry, body());
+            let settled = false;
+            pending.finally(() => {
+                settled = true;
+            });
+            while (!settled) {
+                await vi.advanceTimersByTimeAsync(5000);
+            }
+            const { events } = await pending;
+            expect(polls).toBe(67);
+            expect(calls.filter((call) => call.method === "GET")).toHaveLength(68);
+            expect(calls.filter((call) => call.method === "POST")).toHaveLength(1);
+            expect(terminal(events)).toEqual([{ type: "end" }]);
+        } finally {
+            await registry.dispose();
+        }
     });
 });

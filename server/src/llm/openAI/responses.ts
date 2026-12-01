@@ -1,7 +1,6 @@
 // Port of the former `src/ts/process/request/openAI/responses.ts` (the client's dependencies are `arg.ctx`'s).
 import { messages as language } from "../messages.ts";
 import { LLMFlags } from "../../../../shared/llm.ts";
-import { textifyReadableStream } from "../transport.ts";
 import { simplifySchema, sleep, toolRetryDelay } from "../util.ts";
 import { NANOGPT_RESPONSES_ENDPOINT } from "../../../../shared/llm/providers/nanogpt.ts";
 
@@ -12,6 +11,12 @@ import {
     applyParameters,
     getAdditionalParameters,
     isReasoningCapabilityParameter,
+    hasNoRetry,
+    normalizeGPT5Sampling,
+    openAIWireParameters,
+    providerFailureOptions,
+    ProviderResponseError,
+    requestProviderStream,
 } from "../shared.ts";
 
 import type {
@@ -260,6 +265,30 @@ function getResponsesRequestModel(arg: RequestDataArgumentExtended): string {
 }
 
 function sanitizeResponsesContinuationItem(item: any): ResponseItem | null {
+    if (item?.type === "reasoning") {
+        const summary = Array.isArray(item.summary)
+            ? item.summary
+                  .filter((part: any) => part?.type === "summary_text" && typeof part.text === "string")
+                  .map((part: any) => ({ type: "summary_text", text: part.text }))
+            : [];
+        const content = Array.isArray(item.content)
+            ? item.content
+                  .filter((part: any) => part?.type === "reasoning_text" && typeof part.text === "string")
+                  .map((part: any) => ({ type: "reasoning_text", text: part.text }))
+            : [];
+        const encrypted = typeof item.encrypted_content === "string" && item.encrypted_content.length > 0;
+        // With storage disabled, replay requires encrypted reasoning even when summary or content text is present.
+        if (!encrypted) return null;
+        const reasoning = {
+            type: "reasoning" as const,
+            ...(typeof item.id === "string" ? { id: item.id } : {}),
+            ...(["in_progress", "completed", "incomplete"].includes(item.status) ? { status: item.status } : {}),
+            summary,
+            ...(content.length ? { content } : {}),
+            encrypted_content: item.encrypted_content,
+        };
+        return reasoning;
+    }
     if (item?.type === "function_call" && item.call_id && item.name) {
         return {
             type: "function_call",
@@ -383,7 +412,23 @@ async function buildResponsesBody(arg: RequestDataArgumentExtended): Promise<Rec
         };
     }
 
+    normalizeGPT5Sampling(body, arg.modelInfo.parameters, "responses");
     return body;
+}
+
+class IncompleteResponseError extends ProviderResponseError {
+    readonly reason: string;
+    readonly partialText: string;
+    constructor(reason: string, partialText: string) {
+        super(`Incomplete response: ${reason}${partialText ? `\n${partialText}` : ""}`, { noRetry: true });
+        this.reason = reason;
+        this.partialText = partialText;
+    }
+}
+
+async function incompleteResponseError(data: any, arg: RequestDataArgumentExtended, fallback = "") {
+    const partialText = await extractResponsesText(data, { ...arg, extractJson: undefined });
+    return new IncompleteResponseError(data?.incomplete_details?.reason ?? "unknown", partialText || fallback);
 }
 
 function collectResponsesReasoningText(value: any): string[] {
@@ -479,10 +524,11 @@ async function appendResponsesToolOutputs(
     calls: ResponseFunctionCallItem[],
     arg: RequestDataArgumentExtended,
     assistantText: string,
+    outputItems: any[],
 ): Promise<string> {
     const db = arg.ctx.db;
     const input = body.input as ResponseItem[];
-    for (const item of body.__lastOutput ?? []) {
+    for (const item of outputItems) {
         const sanitized = sanitizeResponsesContinuationItem(item);
         if (!sanitized) {
             continue;
@@ -506,7 +552,7 @@ async function appendResponsesToolOutputs(
             } else {
                 const used = (await arg.ctx.tools.call(tool.name, parsed)).filter((m) => m.type === "text");
                 if (used.length > 0) {
-                    output = used[0].text;
+                    output = used.map((block) => block.text).join("\n");
                     if (arg.rememberToolUsage) {
                         callCodes.push(
                             await arg.ctx.tools.encode({
@@ -522,6 +568,7 @@ async function appendResponsesToolOutputs(
                 }
             }
         } catch (error) {
+            if (hasNoRetry(error)) throw error;
             output = "Tool call failed with error: " + error;
         }
         input.push({
@@ -558,27 +605,27 @@ async function requestHTTPResponsesAPI(
         return {
             type: "fail",
             result: language.errors.httpError + `${JSON.stringify(response.data)}`,
+            ...providerFailureOptions(response.data, response.status),
         };
     }
 
     const data = response.data as any;
     if (data?.status === "failed" || data?.error) {
-        return { type: "fail", result: JSON.stringify(data.error ?? data) };
+        return {
+            type: "fail",
+            result: JSON.stringify(data.error ?? data),
+            ...providerFailureOptions(data, response.status),
+        };
     }
     if (data?.status === "incomplete") {
-        const result = await extractResponsesText(data, arg);
-        const reason = data?.incomplete_details?.reason
-            ? `Incomplete response: ${data.incomplete_details.reason}`
-            : "Incomplete response";
-        return { type: "fail", result: result ? `${reason}\n${result}` : reason };
+        const error = await incompleteResponseError(data, arg);
+        return { type: "fail", result: error.message, noRetry: true };
     }
 
     const calls = extractResponsesFunctionCalls(data);
     if (calls.length > 0) {
-        body.__lastOutput = data.output ?? [];
         const assistantText = await extractResponsesText(data, arg);
-        const prefix = await appendResponsesToolOutputs(body, calls, arg, assistantText);
-        delete body.__lastOutput;
+        const prefix = await appendResponsesToolOutputs(body, calls, arg, assistantText, data.output ?? []);
 
         let resRec: requestDataResponse;
         let attempt = 0;
@@ -586,7 +633,7 @@ async function requestHTTPResponsesAPI(
             attempt++;
             if (attempt > 1) arg.ctx.reportRetry?.();
             resRec = await requestHTTPResponsesAPI(requestURL, body, headers, arg, networkOptions);
-            if (resRec.type !== "fail") {
+            if (resRec.type !== "fail" || resRec.noRetry) {
                 break;
             }
             if (attempt <= db.requestRetrys) {
@@ -614,7 +661,12 @@ async function requestHTTPResponsesAPI(
     return { type: "success", result };
 }
 
-function getResponsesTranStream(arg: RequestDataArgumentExtended): TransformStream<Uint8Array, StreamResponseChunk> {
+type ResponsesStreamState = { output: any[] };
+
+function getResponsesTranStream(
+    arg: RequestDataArgumentExtended,
+    state: ResponsesStreamState = { output: [] },
+): TransformStream<Uint8Array, StreamResponseChunk> {
     const db = arg.ctx.db;
     const decoder = new TextDecoder();
     let buffer = "";
@@ -622,6 +674,25 @@ function getResponsesTranStream(arg: RequestDataArgumentExtended): TransformStre
     let reasoning = "";
     let error = "";
     const calls: Record<string, ResponseFunctionCallItem> = {};
+
+    const retainOutput = (item: any, position?: number) => {
+        if (!item || !["reasoning", "message", "function_call"].includes(item.type)) return;
+        const existing = state.output.findIndex(
+            (previous) =>
+                previous &&
+                ((item.id && previous.id === item.id) || (item.call_id && previous.call_id === item.call_id)),
+        );
+        const index =
+            Number.isInteger(position) && position! >= 0 ? position! : existing >= 0 ? existing : state.output.length;
+        const previous = existing >= 0 ? state.output[existing] : state.output[index];
+        if (existing >= 0 && existing !== index) delete state.output[existing];
+        state.output[index] = { ...previous, ...item };
+        if (item.type === "function_call") {
+            for (const key of [item.id, item.call_id, String(index)]) delete calls[key];
+            const call = sanitizeResponsesContinuationItem(state.output[index]);
+            if (call && "type" in call && call.type === "function_call") calls[call.call_id] = call;
+        }
+    };
 
     const appendReasoning = (incoming?: string) => {
         if (!incoming) {
@@ -671,30 +742,21 @@ function getResponsesTranStream(arg: RequestDataArgumentExtended): TransformStre
             const key = event.call_id ?? event.item_id ?? event.output_index?.toString() ?? "0";
             calls[key] ??= { type: "function_call", call_id: event.call_id ?? key, name: "", arguments: "" };
             calls[key].arguments += event.delta ?? "";
-        } else if (type === "response.output_item.done" && event.item?.type === "function_call") {
-            if (event.item.id) {
-                delete calls[event.item.id];
-            }
-            calls[event.item.call_id] = {
-                type: "function_call",
-                call_id: event.item.call_id,
-                name: event.item.name,
-                arguments: event.item.arguments ?? "",
-                status: event.item.status,
-            };
+        } else if (type === "response.output_item.done") {
+            retainOutput(event.item, event.output_index);
+        } else if (type === "response.incomplete" || event.response?.status === "incomplete") {
+            throw await incompleteResponseError(event.response, arg, text);
         } else if (type === "response.failed" || type === "response.error" || type === "error") {
             // A provider error becomes the answer text (as on the client), without the credentials.
             error = arg.ctx.redactText(JSON.stringify(event.error ?? event));
         } else if (type === "response.completed") {
+            for (const [index, item] of (event.response?.output ?? []).entries()) retainOutput(item, index);
             const finalText = await extractResponsesText(event.response, arg);
             if (finalText) {
                 text = finalText;
                 if (finalText.startsWith("<Thoughts>")) {
                     reasoning = "";
                 }
-            }
-            for (const call of extractResponsesFunctionCalls(event.response)) {
-                calls[call.call_id] = call;
             }
         }
     };
@@ -727,7 +789,9 @@ function getResponsesTranStream(arg: RequestDataArgumentExtended): TransformStre
             }
             try {
                 await applyEvent(JSON.parse(data));
-            } catch {}
+            } catch (error) {
+                if (hasNoRetry(error)) throw error;
+            }
             await emit(controller);
             emitted = true;
         }
@@ -766,6 +830,7 @@ function wrapResponsesToolStream(
     requestURL: string,
     arg: RequestDataArgumentExtended,
     networkOptions: LocalNetworkRequestOptions,
+    state: ResponsesStreamState,
 ): ReadableStream<StreamResponseChunk> {
     return new ReadableStream<StreamResponseChunk>({
         async start(controller) {
@@ -790,27 +855,30 @@ function wrapResponsesToolStream(
                     return;
                 }
 
-                body.__lastOutput = calls.map((call) => ({
-                    type: "function_call",
-                    call_id: call.call_id,
-                    name: call.name,
-                    arguments: call.arguments,
-                    status: "completed",
-                }));
-                const callPrefix = await appendResponsesToolOutputs(body, calls, arg, lastValue?.["0"] ?? "");
-                delete body.__lastOutput;
+                const outputItems = state.output.filter(Boolean);
+                for (const call of calls) {
+                    if (!outputItems.some((item) => item.type === "function_call" && item.call_id === call.call_id)) {
+                        outputItems.push(call);
+                    }
+                }
+                const callPrefix = await appendResponsesToolOutputs(
+                    body,
+                    calls,
+                    arg,
+                    lastValue?.["0"] ?? "",
+                    outputItems,
+                );
                 prefix += (prefix && callPrefix ? "\n\n" : "") + callPrefix;
                 if (prefix) {
                     controller.enqueue({ "0": prefix });
                 }
 
-                let resRec: Response;
+                let resRec: Response | undefined;
                 let attempt = 0;
-                let ok = false;
                 do {
                     attempt++;
                     if (attempt > 1) arg.ctx.reportRetry?.();
-                    resRec = await arg.ctx.transport.fetchStream(requestURL, {
+                    const handshake = await requestProviderStream(arg.ctx.transport, requestURL, {
                         body: JSON.stringify(toExternalResponsesBody(body)),
                         method: "POST",
                         headers: headers,
@@ -820,23 +888,30 @@ function wrapResponsesToolStream(
                         networkRoute: networkOptions.networkRoute,
                         requestTimeoutMs: networkOptions.requestTimeoutMs,
                     });
-                    ok = resRec.status === 200 && !!resRec.headers.get("Content-Type")?.includes("text/event-stream");
-                    if (!ok && attempt <= db.requestRetrys) {
+                    if (handshake.ok) {
+                        resRec = handshake.response;
+                        break;
+                    }
+                    if (handshake.error.noRetry || (handshake.status === undefined && attempt > db.requestRetrys)) {
+                        throw handshake.error;
+                    }
+                    if (attempt <= db.requestRetrys) {
                         await sleep(toolRetryDelay(attempt), arg.abortSignal);
                         if (arg.abortSignal?.aborted) {
                             break;
                         }
                     }
-                } while (!ok && attempt <= db.requestRetrys);
+                } while (attempt <= db.requestRetrys);
 
-                if (!ok) {
+                if (!resRec) {
                     arg.ctx.alertError(`Failed to fetch model response after tool execution`);
                     controller.close();
                     return;
                 }
 
                 // `fetchStream` logged and records this call itself.
-                const transtream = getResponsesTranStream(arg);
+                state = { output: [] };
+                const transtream = getResponsesTranStream(arg, state);
                 // An aborted or failed body errors the transform\'s readable side, which the reader sees;
                 // unhandled, the rejected pipe would end the server process.
                 resRec.body!.pipeTo(transtream.writable).catch(() => {});
@@ -854,8 +929,17 @@ export async function requestOpenAIResponseAPI(arg: RequestDataArgumentExtended)
     const { requestURL, risuIdentify } = getResponsesRequestURL(arg);
     const headers = buildResponsesHeaders(arg, risuIdentify);
 
-    if (aiModel === "reverse_proxy" || aiModel?.startsWith("xcustom:::")) {
-        body = applyAdditionalParameters(body, headers, getAdditionalParameters(arg.ctx.db, aiModel));
+    body = applyAdditionalParameters(body, headers, getAdditionalParameters(arg.ctx.db, aiModel));
+    if (aiModel !== "reverse_proxy" && !aiModel?.startsWith("xcustom:::")) {
+        normalizeGPT5Sampling(body, arg.modelInfo.parameters, "responses");
+    }
+    if (
+        body.store === false &&
+        openAIWireParameters(body.model, arg.modelInfo.parameters).includes("reasoning_effort")
+    ) {
+        body.include = [
+            ...new Set([...(Array.isArray(body.include) ? body.include : []), "reasoning.encrypted_content"]),
+        ];
     }
     if (!arg.useStreaming) {
         body.stream = false;
@@ -877,7 +961,7 @@ export async function requestOpenAIResponseAPI(arg: RequestDataArgumentExtended)
 
     if (arg.useStreaming) {
         body.stream = true;
-        const response = await arg.ctx.transport.fetchStream(requestURL, {
+        const handshake = await requestProviderStream(arg.ctx.transport, requestURL, {
             body: JSON.stringify(toExternalResponsesBody(body)),
             method: "POST",
             headers: headers,
@@ -888,15 +972,18 @@ export async function requestOpenAIResponseAPI(arg: RequestDataArgumentExtended)
             requestTimeoutMs: streamingLocalNetworkOptions.requestTimeoutMs,
         });
 
-        if (response.status !== 200) {
-            return { type: "fail", result: await textifyReadableStream(response.body!) };
+        if (!handshake.ok) {
+            return {
+                type: "fail",
+                result: handshake.error.message,
+                ...(handshake.error.noRetry ? { noRetry: true } : {}),
+            };
         }
-        if (!response.headers.get("Content-Type")?.includes("text/event-stream")) {
-            return { type: "fail", result: await textifyReadableStream(response.body!) };
-        }
+        const response = handshake.response;
 
         // `fetchStream` logged and records this call itself.
-        const transtream = getResponsesTranStream(arg);
+        const state: ResponsesStreamState = { output: [] };
+        const transtream = getResponsesTranStream(arg, state);
         // An aborted or failed body errors the transform\'s readable side, which the reader sees;
         // unhandled, the rejected pipe would end the server process.
         response.body!.pipeTo(transtream.writable).catch(() => {});
@@ -909,6 +996,7 @@ export async function requestOpenAIResponseAPI(arg: RequestDataArgumentExtended)
                 requestURL,
                 arg,
                 streamingLocalNetworkOptions,
+                state,
             ),
         };
     }

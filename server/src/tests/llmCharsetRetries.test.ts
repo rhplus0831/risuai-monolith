@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { MinResponseLengthField } from "../../../shared/llm/responseChecks.ts";
 import type { requestDataResponse } from "../llm/request.ts";
 import { requestChatDataOuter, type OuterRequestDeps } from "../llm/outer.ts";
+import { ProviderResponseError } from "../llm/shared.ts";
 
 // A `banCharacterset` rejection in the outer request loop counts against `requestRetrys` and ends
 // with a failure, and the loop yields a turn of the event loop before every attempt, so a model that
@@ -224,6 +225,61 @@ describe("requestChatDataOuter", () => {
             }),
         ).toEqual({ result: { type: "fail", result: "Aborted" }, attempts: 1 });
         expect(reports).toEqual([]);
+    });
+
+    it("stops without retrying when a buffered stream errors with noRetry", async () => {
+        const reports: string[] = [];
+        const erroredStream = (): requestDataResponse => ({
+            type: "streaming",
+            result: new ReadableStream({
+                start(controller) {
+                    controller.enqueue({ "0": "partial text" });
+                    controller.error(
+                        new ProviderResponseError("Incomplete response: max_output_tokens\npartial text", {
+                            noRetry: true,
+                        }),
+                    );
+                },
+            }),
+        });
+        const retryableStream = (): requestDataResponse => ({
+            type: "streaming",
+            result: new ReadableStream({
+                start(controller) {
+                    controller.error(new ProviderResponseError("transient stream drop"));
+                },
+            }),
+        });
+
+        // Escape forces `outer.ts` to buffer the stream; `noRetry` must survive buffering and halt retries.
+        const permanent = await run([erroredStream()], {
+            input: { escape: true, forceStreaming: true, useStreaming: true },
+            banCharacterset: [],
+            requestRetrys: 3,
+            reportRetry: () => reports.push("retry"),
+        });
+        expect(permanent).toEqual({
+            result: {
+                type: "fail",
+                result: "Incomplete response: max_output_tokens\npartial text",
+                noRetry: true,
+            },
+            attempts: 1,
+        });
+        expect(reports).toEqual([]);
+
+        // Without `noRetry`, buffering an errored stream still retries up to `requestRetrys`.
+        const retried = await run([retryableStream(), { type: "success", result: "recovered" }], {
+            input: { escape: true, forceStreaming: true, useStreaming: true },
+            banCharacterset: [],
+            requestRetrys: 2,
+            reportRetry: () => reports.push("retry"),
+        });
+        expect(retried).toEqual({
+            result: { type: "success", result: "recovered" },
+            attempts: 2,
+        });
+        expect(reports).toEqual(["retry"]);
     });
 
     it("disables both streaming flags for an escape request even with forceStreaming and escapes its success", async () => {

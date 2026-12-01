@@ -353,6 +353,7 @@ describe("the OpenAI and Responses retries after a tool call (crosscheck side fi
         streaming: boolean,
         failures: number,
         controller?: AbortController,
+        failResponse: () => ReturnType<typeof json> = busy,
     ) {
         const state = { followUps: 0, ended: false };
         const pending = run({
@@ -379,7 +380,7 @@ describe("the OpenAI and Responses retries after a tool call (crosscheck side fi
                 }
                 state.followUps += 1;
                 if (state.followUps <= failures) {
-                    return busy();
+                    return failResponse();
                 }
                 if (format === "chat") {
                     return streaming
@@ -437,6 +438,26 @@ describe("the OpenAI and Responses retries after a tool call (crosscheck side fi
                 expect(state.followUps).toBe(1);
                 expect(recorded.calls).toHaveLength(2);
                 expect(vi.getTimerCount()).toBe(0);
+            });
+
+            it(`bypasses backoff and stops immediately on permanent follow-up failures (${label})`, async () => {
+                const permanentResponses = [
+                    () => json({ error: { message: "bad key", type: "authentication_error" } }, 401),
+                    () => json({ error: { message: "bad param", code: "invalid_request_error" } }, 400),
+                    () => json({ error: { message: "quota spent", code: "insufficient_quota" } }, 429),
+                ];
+                for (const permanent of permanentResponses) {
+                    const { state, pending } = roundTrip(format, streaming, 3, undefined, permanent);
+                    if (streaming) {
+                        await expect(pending).rejects.toMatchObject({ noRetry: true });
+                    } else {
+                        const recorded = await pending;
+                        expect(recorded.result).toMatchObject({ type: "fail", noRetry: true });
+                        expect(recorded.calls).toHaveLength(2);
+                    }
+                    expect(state.followUps).toBe(1);
+                    expect(vi.getTimerCount()).toBe(0);
+                }
             });
         }
     }

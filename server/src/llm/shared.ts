@@ -4,6 +4,8 @@ import type { RequestDb } from "./settings.ts";
 
 import type { LLMParameter } from "../../../shared/llm.ts";
 import type { ModelModeExtended } from "../../../shared/llm/request.ts";
+import { OpenAIModels } from "../../../shared/llm/providers/openai.ts";
+import type { StreamFetchArgs, Transport } from "./transport.ts";
 
 /**
  * Applies request-local preset parameters and provider-specific additional parameters to adapter bodies/headers.
@@ -15,11 +17,138 @@ import type { ModelModeExtended } from "../../../shared/llm/request.ts";
  * may still force fields afterwards. Only body values are parsed, via server/src/llm/additionalParams.ts for `json::`.
  * Dotted writes refuse `__proto__`, `constructor`, or `prototype` segments with a warning before any mutation.
  * They traverse own properties only, creating objects for missing, inherited, or falsy intermediates; traversal
- * through a truthy primitive can throw. Provider-specific response/error handling remains in the adapters, with
- * shared user-facing strings in server/src/llm/messages.ts.
+ * through a truthy primitive can throw. Adapters share structured failure classification and GPT-5 sampling rules
+ * here; provider-specific wire parsing stays in the adapters, with user-facing strings in server/src/llm/messages.ts.
  */
 
 export type { LLMParameter, ModelModeExtended };
+
+const permanentProviderStatuses = new Set([400, 401, 403, 404, 405, 413, 422]);
+const permanentProviderCodes = new Set([
+    "authentication_error",
+    "authentication_failed",
+    "invalid_api_key",
+    "invalid_authentication",
+    "unauthorized",
+    "permission_error",
+    "permission_denied",
+    "access_denied",
+    "forbidden",
+    "invalid_request",
+    "invalid_request_error",
+    "bad_request",
+    "model_not_found",
+    "context_length_exceeded",
+    "context_window_exceeded",
+    "context_limit_exceeded",
+    "max_context_length_exceeded",
+    "unsupported_parameter",
+    "unsupported_value",
+    "unknown_parameter",
+    "invalid_parameter",
+    "insufficient_quota",
+    "quota_exceeded",
+    "quota_exhausted",
+    "exceeded_quota",
+    "insufficient_credits",
+    "insufficient_credit",
+    "credits_exhausted",
+    "credit_balance_too_low",
+    "insufficient_balance",
+    "billing_hard_limit_reached",
+    "billing_not_active",
+    "usage_limit_reached",
+]);
+
+/** Only structured provider fields and HTTP status determine permanence; message prose is diagnostic only. */
+export function providerFailureOptions(data: unknown, status?: number): { noRetry?: true } {
+    if (typeof data === "string") {
+        try {
+            data = JSON.parse(data);
+        } catch {
+            data = undefined;
+        }
+    }
+    const root = data && typeof data === "object" ? (data as Record<string, any>) : {};
+    const errors = [root, root.error, root.response?.error].filter((value) => value && typeof value === "object");
+    if (
+        permanentProviderStatuses.has(status ?? 0) ||
+        errors.some(
+            (error) =>
+                permanentProviderStatuses.has(Number(error.status ?? error.status_code)) ||
+                [error.code, error.type].some(
+                    (code) => typeof code === "string" && permanentProviderCodes.has(code.toLowerCase()),
+                ),
+        )
+    ) {
+        return { noRetry: true };
+    }
+    return {};
+}
+
+/** Internal stream errors keep the same retry decision as buffered provider failures. */
+export class ProviderResponseError extends Error {
+    readonly noRetry?: true;
+    constructor(message: string, options: { noRetry?: true } = {}) {
+        super(message);
+        this.name = "ProviderResponseError";
+        this.noRetry = options.noRetry;
+    }
+}
+
+export function hasNoRetry(error: unknown): error is { noRetry: true } {
+    return !!error && typeof error === "object" && "noRetry" in error && error.noRetry === true;
+}
+
+/** A handshake failure has the same retry contract whether fetch throws or returns a provider error body. */
+export async function requestProviderStream(
+    transport: Transport,
+    url: string,
+    arg: StreamFetchArgs,
+): Promise<{ ok: true; response: Response } | { ok: false; error: ProviderResponseError; status?: number }> {
+    let status: number | undefined;
+    try {
+        const response = await transport.fetchStream(url, arg);
+        status = response.status;
+        if (status === 200 && response.headers.get("Content-Type")?.includes("text/event-stream")) {
+            return { ok: true, response };
+        }
+        const text = await response.text();
+        return { ok: false, error: new ProviderResponseError(text, providerFailureOptions(text, status)), status };
+    } catch (error) {
+        return {
+            ok: false,
+            error: new ProviderResponseError(
+                error instanceof Error ? error.message : String(error),
+                hasNoRetry(error) ? { noRetry: true } : providerFailureOptions(error, status),
+            ),
+            status,
+        };
+    }
+}
+
+/** Resolve capabilities from the wire model, since a proxy/profile may name a different catalogue model. */
+export function openAIWireParameters(model: unknown, fallback: LLMParameter[]): LLMParameter[] {
+    const id = typeof model === "string" ? model.replace(/^openai\//, "") : "";
+    return OpenAIModels.find((entry) => entry.internalID === id || entry.id === id)?.parameters ?? fallback;
+}
+
+/** Minimal effort still reasons. Only models advertising `none` may sample with reasoning disabled. */
+export function normalizeGPT5Sampling(
+    body: Record<string, any>,
+    fallback: LLMParameter[],
+    format: "chat" | "responses" = "chat",
+): void {
+    if (typeof body.model !== "string" || !/^(?:openai\/)?gpt-5(?:[.-]|$)/.test(body.model)) return;
+    const parameters = openAIWireParameters(body.model, fallback);
+    if (!parameters.includes("reasoning_effort")) return;
+    const effort = format === "responses" ? body.reasoning?.effort : body.reasoning_effort;
+    if (parameters.includes("reasoning_effort_none") && effort === "none") return;
+    delete body.temperature;
+    delete body.top_p;
+    delete body.logprobs;
+    delete body.top_logprobs;
+}
 
 const reasoningCapabilityParameters: LLMParameter[] = [
     "reasoning_effort_min_medium",

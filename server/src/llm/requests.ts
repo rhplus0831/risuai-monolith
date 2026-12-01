@@ -33,7 +33,8 @@ import { collectSecrets, createRedactor, redactHeaderText, type Redactor } from 
 import { providerCodeOf } from "./providerCode.ts";
 import { requestChatDataMain, type requestDataResponse, requestModelLookup } from "./request.ts";
 import { type LoadedRequestDb, loadRequestDb, RequestTargetGoneError } from "./settings.ts";
-import { createTransport, type ExchangeDetail, type FetchLogEntry } from "./transport.ts";
+import { createTransport, type ExchangeDetail, type FetchLogEntry, type TransportOptions } from "./transport.ts";
+import { hasNoRetry } from "./shared.ts";
 import type { VertexTokenCache } from "./vertexToken.ts";
 
 /**
@@ -52,6 +53,8 @@ import type { VertexTokenCache } from "./vertexToken.ts";
 
 /** Live requests one client may hold at once. */
 export const MAX_REQUESTS_PER_CLIENT = 32;
+const MAX_STANDALONE_TOOL_CALLS = 64;
+const MAX_STANDALONE_GENERATION_POSTS = 65;
 /** Unread event bytes a request may queue before it is ended (a reader that stopped reading). */
 export const MAX_QUEUED_EVENT_BYTES = 64 * 1024 * 1024;
 /**
@@ -207,6 +210,7 @@ class CallbackFailedError extends Error {
  * terminal is an error even when the adapter would have returned a success.
  */
 class FatalRequestError extends Error {
+    readonly noRetry = true;
     constructor(message: string) {
         super(message);
         this.name = "FatalRequestError";
@@ -642,7 +646,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
         const tokenizerKey = tokenizerIdentityKey(p.tokenScope);
         const { tracker } = p;
         const exchange = tracker.exchange;
-        const transport = createTransport({
+        const transportOptions: TransportOptions = {
             signal: p.controller.signal,
             log: (entry: FetchLogEntry) => p.log({ ...entry, header: redactHeaderText(entry.header) }),
             intercept: p.intercept,
@@ -668,14 +672,28 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                   }
                 : {}),
             fetchImpl: options.fetchImpl,
-        });
+        };
+        const transport = createTransport(transportOptions);
+        const fetchBuffered: RequestContext["transport"]["fetchBuffered"] = async (url, arg) => {
+            let receivedBody = false;
+            const result = await createTransport({
+                ...transportOptions,
+                log: (entry) => {
+                    receivedBody = true;
+                    transportOptions.log(entry);
+                },
+            }).fetchBuffered(url, arg);
+            // The legacy transport uses 400 for local/network failures too. Only a read provider
+            // body emits its buffered log; preserve that distinction without inspecting error prose.
+            return receivedBody ? result : { ...result, status: 0 };
+        };
         return {
             db,
             selectedCharacterName: p.loaded.selectedCharacterName,
             speakerName: p.loaded.speakerName,
             userName: p.loaded.userName,
             signal: p.controller.signal,
-            transport,
+            transport: { ...transport, fetchBuffered },
             ...(p.reportRetry ? { reportRetry: p.reportRetry } : {}),
             ...(tracker.hook ? { firstByte: tracker.hook } : {}),
             describe: (model) => {
@@ -1131,7 +1149,12 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                         const status = controller.signal.aborted ? endStatus(reason) : "error";
                         end(status, text);
                         // After `end`: the captures are flushed, so the body's error event is seen.
-                        out.error(new JobRequestError(text, id, status === "error" ? tracker.providerCode() : null));
+                        out.error(
+                            Object.assign(
+                                new JobRequestError(text, id, status === "error" ? tracker.providerCode() : null),
+                                hasNoRetry(reason) ? { noRetry: true } : {},
+                            ),
+                        );
                     }
                 },
                 cancel(reason) {
@@ -1193,6 +1216,11 @@ export function createLlmRequests(options: LlmRequestsOptions) {
 
         const id = randomUUID();
         const controller = new AbortController();
+        // These counters belong to admission, so recursive adapters and retries cannot reset them.
+        let requestedToolCalls = 0;
+        let generationPosts = 0;
+        let budgetError: FatalRequestError | undefined;
+        let streamingDelivery = false;
         const live: LiveRequest = {
             id,
             clientId: body.clientId,
@@ -1329,7 +1357,14 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                 controller.abort(new Error("The request finished"));
             } else if (!terminalSent) {
                 // Ended from outside the adapter's flow: the reason is the terminal.
-                emitRedacted({ type: "error", message: errorText(controller.signal.reason) });
+                if (budgetError && !streamingDelivery) {
+                    emitRedacted({
+                        type: "result",
+                        response: { type: "fail", result: budgetError.message, noRetry: true },
+                    });
+                } else {
+                    emitRedacted({ type: "error", message: errorText(controller.signal.reason) });
+                }
             }
             for (const [callbackId, pending] of live.callbacks) {
                 clearTimeout(pending.timer);
@@ -1355,6 +1390,24 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             const error = new FatalRequestError(message);
             controller.abort(error);
             return error;
+        };
+
+        const charge = (kind: "tool" | "generation") => {
+            if (controller.signal.aborted) throw controller.signal.reason;
+            const exhausted =
+                kind === "tool"
+                    ? ++requestedToolCalls > MAX_STANDALONE_TOOL_CALLS
+                    : ++generationPosts > MAX_STANDALONE_GENERATION_POSTS;
+            if (exhausted) {
+                budgetError ??= new FatalRequestError(
+                    kind === "tool"
+                        ? `The request reached its tool call limit (${MAX_STANDALONE_TOOL_CALLS})`
+                        : `The request reached its generation request limit (${MAX_STANDALONE_GENERATION_POSTS})`,
+                );
+                // Finalization publishes the latched outcome before an adapter can swallow the throw.
+                controller.abort(budgetError);
+                throw budgetError;
+            }
         };
 
         function callback<N extends LlmCallbackName>(name: N, payload: LlmCallbackPayloads[N]): Promise<unknown> {
@@ -1475,6 +1528,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                     return value;
                 },
                 tools: {
+                    attempt: () => charge("tool"),
                     call: async (name, args) => {
                         // A tool's own error (the tab answered `failed`) goes back to the model, as the
                         // adapters handle a throwing `callTool`; a timeout or a malformed answer is fatal.
@@ -1518,6 +1572,24 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                 supportsInlayImage: () => body.context.mainModel.imageInput,
             });
 
+            const transport = ctx.transport;
+            const beforeDispatch = (arg: { method?: string; cleanup?: boolean }) => {
+                if (arg.cleanup === true) return;
+                if (controller.signal.aborted) throw controller.signal.reason;
+                if ((arg.method ?? "POST").toUpperCase() === "POST") charge("generation");
+            };
+            ctx.transport = {
+                ...transport,
+                fetchBuffered: async (url, arg = {}) => {
+                    beforeDispatch(arg);
+                    return transport.fetchBuffered(url, arg);
+                },
+                fetchStream: async (url, arg) => {
+                    beforeDispatch(arg);
+                    return transport.fetchStream(url, arg);
+                },
+            };
+
             const response = await requestChatDataMain({ ...body.arg, tools: body.tools }, body.mode, ctx);
             await deliver(response);
         };
@@ -1545,6 +1617,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                 }
                 return;
             }
+            streamingDelivery = true;
             emit({
                 type: "streaming",
                 ...(response.special ? { special: response.special } : {}),
