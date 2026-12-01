@@ -141,7 +141,12 @@ function chatInput(ops: ChatOp[], chatId = "k"): DraftInput & { scope: "chat" } 
     };
 }
 
-async function remainder(source: DraftEntry, ops: ChatOp[], chatId = "k") {
+async function remainder(
+    source: DraftEntry,
+    ops: ChatOp[],
+    chatId = "k",
+    baseRevision = h.fake.chat("c", chatId)!.revision,
+) {
     const rows = await journal.listDrafts();
     expect(rows).toHaveLength(1);
     const [kept] = rows;
@@ -156,7 +161,7 @@ async function remainder(source: DraftEntry, ops: ChatOp[], chatId = "k") {
     expect(Object.keys(kept.layers)).toEqual(["pending"]);
     expect(kept.layers.pending!.value).toEqual({
         ops: ops.map((op) => ({ op })),
-        baseRevision: h.fake.chat("c", chatId)!.revision,
+        baseRevision,
         groupId: expect.any(String),
     });
     expect(kept.layers.pending!.value.groupId).not.toBe("old-page-group");
@@ -856,6 +861,93 @@ describe("recovery drafts", () => {
         },
     );
 
+    it.each(["written", "failed"] as const)(
+        "retains an Apply edit reported missing by the server when filing is %s",
+        async (filing) => {
+            const op = { op: "setText", id: "b", text: "Keep the lost edit" } satisfies ChatOp;
+            const entry = await put(chatInput([op]));
+            const baseRevision = h.fake.chat("c", "k")!.revision;
+            await h.chat.ensureChatLoaded(refK);
+            // The target exists during Apply, then another tab removes it before the batch reaches the server.
+            h.fake.beforeNextBatch = () => {
+                h.fake.chatBatch([
+                    {
+                        characterId: "c",
+                        chatId: "k",
+                        baseRevision: h.fake.chat("c", "k")!.revision,
+                        ops: [{ op: "remove", ids: ["b"] }],
+                    },
+                ]);
+            };
+            const ack = vi.spyOn(h.chat, "ackChatWork");
+            const putDraft = vi.spyOn(journal, "putDraft");
+            if (filing === "failed") putDraft.mockResolvedValue(null);
+            const applying = recovery.applyRecoveryDraft(entry);
+            if (filing === "written") {
+                expect(await applying).toEqual({ skipped: ["setText: b"], kept: true });
+                await remainder(entry, [op], "k", baseRevision);
+            } else {
+                await expect(applying).rejects.toThrow(language.recoveryDrafts.appliedNotRemoved);
+                expect(await journal.listDrafts()).toMatchObject([{ id: entry.id, layers: entry.layers }]);
+                expect(drafts.recoveryDrafts.entries).toMatchObject([{ id: entry.id, layers: entry.layers }]);
+            }
+            expect(chatGroups()).toMatchObject([{ ops: [op] }]);
+            expect(ack).toHaveBeenCalledWith(
+                expect.anything(),
+                [expect.objectContaining({ targets: ["missing"] })],
+                expect.anything(),
+            );
+            // Apply alone owns this remainder; ackChatWork must not file a second conflict draft.
+            expect(putDraft).toHaveBeenCalledOnce();
+            expect(await journal.listDrafts()).toHaveLength(1);
+        },
+    );
+
+    it("retains a pure whole-chat replacement and reports skipped content without an applied notice", async () => {
+        const entry = await put(chatInput([{ op: "replace", chat: snapshot() }]));
+        const source = await journal.listDrafts();
+        expect(await recovery.applyRecoveryDraft(entry)).toEqual({ skipped: ["replace"], kept: true, applied: false });
+        expect(h.fake.batchCount()).toBe(0);
+        expect(await journal.listDrafts()).toEqual(source);
+        expect(drafts.recoveryDrafts.entries).toEqual([entry]);
+        await render();
+        const notified = deferred<void>();
+        io.normal.mockImplementationOnce(() => notified.resolve());
+        button(language.apply, row()).click();
+        await notified.promise;
+        await settle();
+        expect(io.normal).toHaveBeenCalledExactlyOnceWith(
+            `${language.recoveryDrafts.skipped}\nreplace\n\n${language.recoveryDrafts.skippedKept}`,
+        );
+        expect(io.normal.mock.calls[0][0]).not.toContain(language.recoveryDrafts.applied);
+        expect(h.fake.batchCount()).toBe(0);
+        expect(await journal.listDrafts()).toEqual(source);
+        expect(drafts.recoveryDrafts.entries).toEqual([entry]);
+    });
+
+    it("durably files a conflicting replacement before deleting the source after a by-id edit saves", async () => {
+        const replace = { op: "replace", chat: snapshot() } satisfies ChatOp;
+        const edit = { op: "setText", id: "b", text: "Saved alongside replacement" } satisfies ChatOp;
+        const entry = await put(chatInput([replace, edit]));
+        const remove = journal.removeDraft.bind(journal);
+        const deletion = vi.spyOn(journal, "removeDraft").mockImplementation(async (id) => {
+            expect(id).toBe(entry.id);
+            const durable = await journal.listDrafts();
+            expect(durable).toHaveLength(2);
+            expect(durable).toContainEqual(expect.objectContaining({ id: entry.id }));
+            expect(durable.find((draft) => draft.id !== entry.id)).toMatchObject({
+                scope: "chat",
+                layers: { pending: { value: { ops: [{ op: replace }] } } },
+            });
+            return remove(id);
+        });
+        expect(await recovery.applyRecoveryDraft(entry)).toEqual({ skipped: ["replace"], kept: true });
+        expect(deletion).toHaveBeenCalledOnce();
+        expect(chatGroups()).toMatchObject([{ ops: [edit] }]);
+        expect(h.fake.texts("c", "k")).toEqual(["A", edit.text, "C"]);
+        await remainder(entry, [replace]);
+    });
+
     it("excludes landed appends and deliberate skips from the retained content", async () => {
         const missing = { op: "setText", id: "missing", text: "Keep only this" } satisfies ChatOp;
         const entry = await put(
@@ -868,7 +960,6 @@ describe("recovery drafts", () => {
                     expect: { candidatesRevision: 0 },
                 },
                 { op: "create", chat: snapshot() },
-                { op: "replace", chat: snapshot() },
                 { op: "delete" },
                 { op: "remove", ids: ["already-removed"] },
                 { op: "append", anchor: { end: true }, messages: [m("a", "A", "char")] },
@@ -880,7 +971,6 @@ describe("recovery drafts", () => {
             skipped: [
                 "selectCandidate: a",
                 "create",
-                "replace",
                 "delete",
                 "remove: already-removed",
                 "append: a",

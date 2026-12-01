@@ -27,6 +27,33 @@ vi.mock("../../alert", async () => (await import("src/ts/tests/alertMock")).crea
 setupChatStoreTests(serverHolder);
 
 describe("conflict recovery", () => {
+    it.each(["retry", "edit"] as const)(
+        "keeps compact refused operations on an oversized loaded chat after %s",
+        async (action) => {
+            const { chat, ref, server, take } = await boot();
+            const { journalValueSize, MAX_JOURNAL_ENTRY_BYTES } = await import("../draftJournal");
+            const loaded = clone(server.chat("c", "k")!);
+            loaded.data.message[0].data = "x".repeat(MAX_JOURNAL_ENTRY_BYTES);
+            expect(chat.hydrateChat(loaded)).toBe(true);
+            expect(journalValueSize({ op: "replace", chat: loaded.data })).toBeGreaterThan(MAX_JOURNAL_ENTRY_BYTES);
+            chat.setMessageText(ref, "b", "compact refused edit");
+            const [sent] = take().groups;
+            expect(sent.ops).toEqual([{ op: "setText", id: "b", text: "compact refused edit" }]);
+            chat.quarantineChat(sent);
+            expect(take().groups).toEqual([]);
+            const expected = [...sent.ops];
+            if (action === "retry") expect(chat.retryRefusedChat(chat.refusedChatItems()[0].key)).toBe(true);
+            else {
+                chat.setMessageText(ref, "c", "new local edit");
+                expected.push({ op: "setText", id: "c", text: "new local edit" });
+            }
+            const pending = take().groups;
+            expect(pending).toHaveLength(1);
+            expect(pending[0].ops).toEqual(expected);
+            expect(journalValueSize(pending[0])).toBeLessThan(4096);
+        },
+    );
+
     it("keeps a chat whose create the server refused: quarantined with an alert, not dropped", async () => {
         const { server, chat, records } = await boot();
         const alert = await import("../../alert");

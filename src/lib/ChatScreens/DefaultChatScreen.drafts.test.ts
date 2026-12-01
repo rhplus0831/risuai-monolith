@@ -199,7 +199,7 @@ it("journals screen sends, restores on switch, flushes on hide, and tracks attac
     expect(attached).toMatchObject({ input: "A to send", files: [expect.any(String)] });
     click(target.querySelector("audio")!.parentElement!.querySelector("button"));
     hide();
-    expect(await drive(journal.readComposer(a))).toEqual({ input: "A to send", translate: "", files: [] });
+    expect(await drive(journal.readComposer(a))).toMatchObject({ input: "A to send", translate: "", files: [] });
     // Add again so the send must hand off both text and its queued attachment.
     menu();
     await attach();
@@ -236,7 +236,11 @@ it("journals screen sends, restores on switch, flushes on hide, and tracks attac
     await until(() => input().value === "B from a previous page");
     type("B edited before hide");
     hide();
-    expect(await drive(journal.readComposer(b))).toEqual({ input: "B edited before hide", translate: "", files: [] });
+    expect(await drive(journal.readComposer(b))).toMatchObject({
+        input: "B edited before hide",
+        translate: "",
+        files: [],
+    });
     refuse(new Error("response lost"));
     await tick();
     await vi.advanceTimersByTimeAsync(1);
@@ -249,7 +253,7 @@ it("journals screen sends, restores on switch, flushes on hide, and tracks attac
     hide();
     // The create had no answer: the recovered row keeps the attempt's request id for its retry.
     expect(await drive(journal.readComposerSend(a))).toBeNull();
-    expect(await drive(journal.readComposer(a))).toEqual({
+    expect(await drive(journal.readComposer(a))).toMatchObject({
         input: `A to send{{inlayed::${sendFiles[0]}}}`,
         translate: "",
         files: [],
@@ -368,7 +372,7 @@ it("journals Continue's text and message id without a request id, including afte
     await vi.advanceTimersByTimeAsync(7000);
     await until(() => input().value === text && target.querySelector(".button-icon-send") !== null);
     window.dispatchEvent(new Event("pagehide"));
-    expect(await drive(journal.readComposer(a))).toEqual({
+    expect(await drive(journal.readComposer(a))).toMatchObject({
         input: text,
         translate: "",
         files: [],
@@ -564,7 +568,7 @@ it("runs a lone BTW hook even with empty main text without changing the composer
         ui.enter(ui.input(), content);
         ui.hide();
         const saved = { input: content, draft: "existing draft", translate: "existing translation", files };
-        expect(await drive(ui.journal.readComposer(a))).toEqual(saved);
+        expect(await drive(ui.journal.readComposer(a))).toMatchObject(saved);
         await drive(flushResources());
         const requestStart = io.server!.requests.length;
         const pending = holdHook();
@@ -591,7 +595,7 @@ it("runs a lone BTW hook even with empty main text without changing the composer
         expect(ui.target.querySelector("audio")).not.toBeNull();
         ui.hide();
         await drive(flushResources());
-        expect(await drive(ui.journal.readComposer(a))).toEqual(saved);
+        expect(await drive(ui.journal.readComposer(a))).toMatchObject(saved);
         expect(await drive(ui.journal.readComposerSend(a))).toBeNull();
         expect(await drive(ui.journal.listDrafts())).toEqual([]);
         expect((await drive(ui.journal.readOwn())).filter((row) => row.scope === "chat")).toEqual([]);
@@ -748,7 +752,7 @@ it("runs the currently chosen hook without sending, preserves main text, and rel
     expect(io.createJob).not.toHaveBeenCalled();
     expect(findChat({ chaId: "c", chatId: "a" })).toEqual(before);
     ui.hide();
-    expect(await drive(ui.journal.readComposer(a))).toEqual({
+    expect(await drive(ui.journal.readComposer(a))).toMatchObject({
         input: "original main",
         draft: "converted draft",
         translate: "",
@@ -783,7 +787,7 @@ it.each(["empty", "failure", "abort"] as const)(
         await until(() => ui.target.querySelector('[aria-labelledby="cancel"]') === null);
         expect(ui.boxes()).toEqual(["original main", "existing draft", "existing translation"]);
         ui.hide();
-        expect(await drive(ui.journal.readComposer(a))).toEqual({
+        expect(await drive(ui.journal.readComposer(a))).toMatchObject({
             input: "original main",
             draft: "existing draft",
             translate: "existing translation",
@@ -1026,7 +1030,7 @@ it("applies displaced draft text without its deleted attachment and sends with f
     const { applyRecoveryDraft } = await import("src/ts/storage/journalRecovery");
     await drive(applyRecoveryDraft(entry));
     expect(ui.boxes()).toEqual([restored.input, restored.draft, restored.translate]);
-    expect(await drive(ui.journal.readComposer(a))).toEqual(restored);
+    expect(await drive(ui.journal.readComposer(a))).toMatchObject(restored);
 
     io.createJob.mockRejectedValueOnce(new GenerationCreateError(new Error("create refused"), false));
     ui.click(ui.sendDraft());

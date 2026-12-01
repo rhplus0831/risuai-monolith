@@ -9,6 +9,7 @@ import { alertConfirm, alertSelect, alertError, doingAlert, terminalNotice } fro
 import * as jumps from "src/ts/messageSearch.svelte";
 import { hostMode } from "src/ts/network/remoteHost";
 import * as chatStore from "src/ts/storage/chatStore.svelte";
+import * as resourceSync from "src/ts/storage/resourceSync.svelte";
 import * as selection from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
@@ -129,6 +130,38 @@ function escape() {
     flushSync();
     return event;
 }
+
+it.each(["revert", "save", "discard", "unmount"] as const)(
+    "holds unload only for changed memo text and releases exactly once on %s",
+    async (finish) => {
+        const release = vi.fn();
+        const hold = vi.spyOn(resourceSync, "holdUnloadWarning").mockReturnValue(release);
+        install({ original });
+        open();
+        click(button(labels.edit));
+        expect(editor().value).toBe(original.text);
+        expect(hold).not.toHaveBeenCalled();
+        await type("Unsaved memo");
+        await type("Unsaved memo edited again");
+        expect(hold).toHaveBeenCalledOnce();
+        expect(release).not.toHaveBeenCalled();
+        if (finish === "revert") await type(original.text);
+        else if (finish === "save") click(button(labels.save));
+        else if (finish === "discard") click(button(labels.cancel));
+        else {
+            await unmount(instance!);
+            instance = undefined;
+        }
+        expect(release).toHaveBeenCalledOnce();
+        expect(chatStore.findChat(ref)?.memos?.original.text).toBe(
+            finish === "save" ? "Unsaved memo edited again" : original.text,
+        );
+        if (instance) await unmount(instance);
+        instance = undefined;
+        expect(hold).toHaveBeenCalledOnce();
+        expect(release).toHaveBeenCalledOnce();
+    },
+);
 
 it("shows the empty state and explains that memos are not in the prompt", () => {
     open();

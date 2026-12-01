@@ -45,6 +45,7 @@
     import { currentChatRef, chatOwnerToken } from "src/ts/storage/chatStore.svelte";
     import { setChatOpen } from "src/ts/storage/selection.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
+    import { holdUnloadWarning } from "src/ts/storage/resourceSync.svelte";
     import { findCharacterbyId, getUserName } from "src/ts/util";
     import CheckInput from "../UI/GUI/CheckInput.svelte";
 
@@ -63,6 +64,12 @@
         original: { text: string; messageIds: string[] };
     };
     let draft = $state<MemoDraft | null>(null);
+    const hasUnsavedDraft = $derived(
+        draft !== null && !sameDraft(draft.original, { text: draft.text, messageIds: draft.messageIds }),
+    );
+    $effect(() => {
+        if (hasUnsavedDraft) return holdUnloadWarning();
+    });
     const draftScope = createEditorDraftScope();
     setContext(draftScopeContext, draftScope);
     const lifetime = ref ? { ...ref, owner: chatOwnerToken(ref.chaId) } : null;

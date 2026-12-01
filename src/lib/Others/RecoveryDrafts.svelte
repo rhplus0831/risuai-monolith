@@ -93,14 +93,14 @@
                 !(await alertConfirm(language.recoveryDrafts.applyConfirm(name)))
             )
                 return;
-            const { skipped, memoryKept, kept, superseded } = await applyRecoveryDraft(entry);
+            const { skipped, memoryKept, kept, superseded, applied } = await applyRecoveryDraft(entry);
             if (superseded) {
                 alertError(language.recoveryDrafts.superseded);
                 return;
             }
             let notice =
                 skipped.length > 0
-                    ? `${language.recoveryDrafts.applied}\n\n${language.recoveryDrafts.skipped}\n${skipped.join("\n")}`
+                    ? `${applied === false ? "" : `${language.recoveryDrafts.applied}\n\n`}${language.recoveryDrafts.skipped}\n${skipped.join("\n")}`
                     : language.recoveryDrafts.applied;
             if (memoryKept) {
                 notice += `\n\n${memoryKept === "filed" ? language.recoveryDrafts.memoryFiled : language.recoveryDrafts.memoryKept}`;

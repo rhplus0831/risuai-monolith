@@ -1,9 +1,12 @@
 import { findChat, onChatRemoved, type ChatRef, type ChatRemoval } from "../storage/chatStore.svelte";
+import { v4 as uuidv4 } from "uuid";
+import { holdUnloadWarning } from "../storage/resourceSync.svelte";
 import { canSelectCharacter } from "../storage/selection.svelte";
 import {
     pageDraftJournal,
     type ComposerRecovery,
     type ComposerValue,
+    type ComposerMatch,
     type DraftJournal,
 } from "../storage/draftJournal";
 import { composerSendText, sameComposerSnapshot, type ComposerRetry, type SendDraft } from "./sendDraft";
@@ -16,9 +19,12 @@ import { getInlayMetadata } from "./files/inlays";
  * writes, and opening an empty composer is not an edit. A separate text revision invalidates hook
  * results after main or draft text changes, but not translation or attachment changes.
  *
- * Without a journal everything stays in memory. With one (the screen passes `pageDraftJournal()`), edits
+ * Unsaved typing holds the tab's unload warning until written, cleared or handed off durably. Without
+ * a journal everything stays in memory. With one (the screen passes `pageDraftJournal()`), edits
  * are journaled after `debounceMs` (500 ms) of quiet per chat, and every dirty chat flushes on page hide
  * and when the screen is destroyed. A chat has a draft row and a send's hand-off row:
+ * Editable writes carry an instance writer id and increasing per-chat version. Clear/send consumes
+ * only the last observed version, including another tab's restored draft, never that tab's later edit.
  *
  * - `beginSend` journals the consumed composer at once as the hand-off, with its message id and, when
  *   the caller passes one (an ordinary Send; Continue passes none), its request id and the current
@@ -152,12 +158,54 @@ export function createComposer({
     const textRevisions = new Map<string, number>();
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
     const lastWritten = new Map<string, string>();
+    const observed = new Map<string, ComposerMatch>();
+    const writerVersions = new Map<string, number>();
+    let writerId = uuidv4();
+    const undurableSends = new Map<string, Set<string>>();
+    let releaseUnload: (() => void) | undefined;
     const removedKeys = new Set<string>();
     const removedCharacters = new Set<string>();
     const reopened = new Set<string>();
     let shown: string | null = null;
     let generation = 0;
     let destroyed = false;
+
+    function updateUnloadHold() {
+        const unsaved =
+            !destroyed &&
+            (undurableSends.size > 0 || [...dirty].some((key) => !removed(key) && !empty(snapshot(read(key)))));
+        if (unsaved) releaseUnload ??= holdUnloadWarning();
+        else {
+            releaseUnload?.();
+            releaseUnload = undefined;
+        }
+    }
+    function finishSendHold(key: string, id: string) {
+        undurableSends.get(key)?.delete(id);
+        if (undurableSends.get(key)?.size === 0) undurableSends.delete(key);
+        updateUnloadHold();
+    }
+    const contentText = ({ writerId, writerVersion, ...value }: ComposerValue) =>
+        JSON.stringify({ ...value, draft: value.draft ?? "" });
+    function remember(key: string, value: ComposerValue) {
+        observed.set(
+            key,
+            value.writerId !== undefined && value.writerVersion !== undefined
+                ? { writerId: value.writerId, writerVersion: value.writerVersion }
+                : { legacy: structuredClone(value) },
+        );
+        if (value.writerId === writerId && value.writerVersion !== undefined)
+            writerVersions.set(key, Math.max(writerVersions.get(key) ?? 0, value.writerVersion));
+    }
+    function stamp(key: string) {
+        if (writerVersions.get(key) === Number.MAX_SAFE_INTEGER) {
+            writerId = uuidv4();
+            writerVersions.clear();
+        }
+        const writerVersion = (writerVersions.get(key) ?? 0) + 1;
+        writerVersions.set(key, writerVersion);
+        return { writerId, writerVersion };
+    }
 
     const read = (key: string) => (key === shown ? live : drafts.get(key));
     const version = (key: string) => edits.get(key) ?? 0;
@@ -181,9 +229,11 @@ export function createComposer({
         schedule(key);
     }
     function schedule(key: string) {
-        if (!journal || destroyed || removed(key)) return;
+        if (destroyed || removed(key)) return;
         dirty.add(key);
+        updateUnloadHold();
         cancelTimer(key);
+        if (!journal) return;
         timers.set(
             key,
             setTimeout(() => void write(key), debounceMs),
@@ -202,7 +252,8 @@ export function createComposer({
         if (empty(draft)) {
             lastWritten.delete(key);
             dirty.delete(key);
-            await journal.removeComposer(key);
+            updateUnloadHold();
+            await journal.removeComposer(key, { expected: observed.get(key) });
             return;
         }
         const retry = retryIdFor?.(key, draft);
@@ -216,17 +267,31 @@ export function createComposer({
                       ...(retry.sent ? { sent: retry.sent } : {}),
                   }),
         };
-        const text = JSON.stringify(value);
+        const text = contentText(value);
         if (takeOver === undefined && lastWritten.get(key) === text) {
             dirty.delete(key);
+            updateUnloadHold();
             return;
         }
+        await persist(key, value, edit, takeOver);
+    }
+
+    async function persist(key: string, value: ComposerValue, edit: number, takeOver?: string) {
+        if (!journal) return;
+        const stamped = { ...value, ...stamp(key) };
+        // Remember before awaiting: a clear/send queued behind this write must consume its version.
+        remember(key, stamped);
+        const expected = observed.get(key);
+        dirty.add(key);
+        updateUnloadHold();
         lastWritten.delete(key);
-        const outcome = await journal.putComposer(key, value, takeOver);
-        if (outcome === "written" && version(key) === edit && !removed(key)) {
-            lastWritten.set(key, text);
+        const outcome = await journal.putComposer(key, stamped, takeOver);
+        if (outcome === "written" && takeOver !== undefined) finishSendHold(key, takeOver);
+        if (outcome === "written" && version(key) === edit && observed.get(key) === expected && !removed(key)) {
+            lastWritten.set(key, contentText(value));
             dirty.delete(key);
         }
+        updateUnloadHold();
     }
 
     async function flush(): Promise<void> {
@@ -332,29 +397,39 @@ export function createComposer({
         const ids = sending.get(key) ?? new Set<string>();
         ids.add(send.userMessageId);
         sending.set(key, ids);
-        void journal?.putComposerSend(
-            key,
-            {
-                ...snapshot(send.snapshot),
-                state: "sending",
-                userMessageId: send.userMessageId,
-                ...requestIdentity(send.requestId),
-                ...(send.sent ? { sent: send.sent } : {}),
-            },
-            {
-                landed: (id) => {
-                    const [chaId, chatId] = key.split("\u0000");
-                    return (
-                        findChat({ chaId, chatId })?.message.some((m) => m.role === "user" && m.chatId === id) ?? false
-                    );
+        const unsaved = undurableSends.get(key) ?? new Set<string>();
+        unsaved.add(send.userMessageId);
+        undurableSends.set(key, unsaved);
+        updateUnloadHold();
+        void journal
+            ?.putComposerSend(
+                key,
+                {
+                    ...snapshot(send.snapshot),
+                    state: "sending",
+                    userMessageId: send.userMessageId,
+                    ...requestIdentity(send.requestId),
+                    ...(send.sent ? { sent: send.sent } : {}),
                 },
-                notify: () => {
-                    void import("../storage/recoveryDrafts.svelte").then(({ recoveryDrafts }) =>
-                        recoveryDrafts.refresh(),
-                    );
+                {
+                    landed: (id) => {
+                        const [chaId, chatId] = key.split("\u0000");
+                        return (
+                            findChat({ chaId, chatId })?.message.some((m) => m.role === "user" && m.chatId === id) ??
+                            false
+                        );
+                    },
+                    notify: () => {
+                        void import("../storage/recoveryDrafts.svelte").then(({ recoveryDrafts }) =>
+                            recoveryDrafts.refresh(),
+                        );
+                    },
                 },
-            },
-        );
+                observed.get(key),
+            )
+            .then((outcome) => {
+                if (outcome === "written") finishSendHold(key, send.userMessageId);
+            });
     }
 
     function settleSend(
@@ -365,6 +440,7 @@ export function createComposer({
     ): void {
         sending.get(key)?.delete(userMessageId);
         if (sending.get(key)?.size === 0) sending.delete(key);
+        if (landed) finishSendHold(key, userMessageId);
         if (!removed(key)) {
             lastWritten.delete(key);
             // A failed send's hand-off stays until its text is placed back in the composer.
@@ -384,10 +460,13 @@ export function createComposer({
      * an ordinary send leaves queued files alone, making a new input without the send's ids.
      */
     function placeSend(key: string, send: SendDraft): void {
+        if (destroyed || removed(key)) return;
         if (send.composer) Object.assign(at(key), snapshot(send.composer));
         else at(key).input = send.input;
-        if (!journal || destroyed || removed(key)) return;
         dirty.add(key);
+        // The editable draft now owns these bytes and its hold, even if the journal is unavailable.
+        finishSendHold(key, send.userMessageId);
+        if (!journal) return;
         void write(key, send.userMessageId);
     }
 
@@ -421,7 +500,13 @@ export function createComposer({
             if (!current()) return;
             if (landed) {
                 if (handoff) await journal.settleComposerSend(key, handoff.userMessageId);
-                else await journal.removeComposer(key, { userMessageId: value.userMessageId });
+                else {
+                    remember(key, value);
+                    await journal.removeComposer(key, {
+                        userMessageId: value.userMessageId,
+                        expected: observed.get(key),
+                    });
+                }
                 return;
             }
             // Older pages could stamp a different original with the hand-off's id when only the sent text matched.
@@ -437,18 +522,16 @@ export function createComposer({
         const files = value.files.filter((id) => !missing.has(id));
         Object.assign(live, snapshot({ ...value, files }));
         textChanged(key);
+        if (draft) remember(key, draft);
         if (handoff) {
             // The restored draft replaces the hand-off at once, so neither an edit nor clearing the
             // composer can bring the send's text back later. A dropped attachment drops both ids.
             const { state, ...sent } = handoff;
             const restored: ComposerValue = files.length === value.files.length ? sent : snapshot(live);
-            const text = JSON.stringify(restored);
-            void journal.putComposer(key, restored, handoff.userMessageId).then((outcome) => {
-                if (outcome === "written" && version(key) === edit && !removed(key)) lastWritten.set(key, text);
-            });
+            void persist(key, restored, edit, handoff.userMessageId);
         }
         if (files.length === value.files.length) {
-            if (!handoff) lastWritten.set(key, JSON.stringify(value));
+            if (!handoff) lastWritten.set(key, contentText(value));
             if (value.userMessageId !== undefined)
                 return {
                     userMessageId: value.userMessageId,
@@ -475,6 +558,8 @@ export function createComposer({
             ...drafts.keys(),
             ...edits.keys(),
             ...textRevisions.keys(),
+            ...undurableSends.keys(),
+            ...observed.keys(),
             ...reopened,
             ...(shown === null ? [] : [shown]),
         ])) {
@@ -485,8 +570,11 @@ export function createComposer({
             dirty.delete(candidate);
             drafts.delete(candidate);
             lastWritten.delete(candidate);
+            observed.delete(candidate);
+            undurableSends.delete(candidate);
             reopened.delete(candidate);
         }
+        updateUnloadHold();
     }
 
     async function restoreRecovered(entry: ComposerRecovery): Promise<boolean> {
@@ -505,7 +593,8 @@ export function createComposer({
         // A just-cleared box can still have an editable row until its debounce fires.
         if (dirty.has(key)) await write(key);
         const missing = await missingInlays(entry.value.files);
-        return journal.restoreComposerDraft(
+        let placed: ComposerValue | undefined;
+        const restored = await journal.restoreComposerDraft(
             entry,
             (value) => {
                 if (!current()) return false;
@@ -518,6 +607,11 @@ export function createComposer({
                 edits.set(key, edit + 1);
                 textChanged(key);
                 Object.assign(live, snapshot(value));
+                placed = value;
+                remember(key, value);
+                dirty.add(key);
+                finishSendHold(key, entry.value.userMessageId);
+                updateUnloadHold();
                 lastWritten.delete(key);
                 if (value.userMessageId !== undefined)
                     adopt?.(key, {
@@ -531,6 +625,9 @@ export function createComposer({
             },
             missing,
         );
+        if (placed && version(key) === edit + 1 && !removed(key) && !destroyed) await persist(key, placed, edit + 1);
+        else if (dirty.has(key)) await write(key);
+        return restored;
     }
 
     const registration = { journal, flush, forget, restoreRecovered };
@@ -540,6 +637,7 @@ export function createComposer({
         if (destroyed) return;
         void flush();
         destroyed = true;
+        updateUnloadHold();
         generation++;
         for (const key of timers.keys()) cancelTimer(key);
         composers.delete(registration);

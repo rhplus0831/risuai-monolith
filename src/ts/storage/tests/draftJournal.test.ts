@@ -1667,10 +1667,10 @@ describe("adopting orphans", () => {
     });
 });
 
-// Recovery owns prior-page chat/order rows, including after orphan adoption; record rows stay writable.
-describe("chat and order rows reserved for recovery", () => {
+// Recovery owns prior-page mutation rows, including after orphan adoption.
+describe("mutation rows reserved for recovery", () => {
     it.each(["reload", "orphan adoption"] as const)(
-        "preserves previous chat and order layers through new-page writes and removals after %s",
+        "preserves previous mutation layers through new-page writes and removals after %s",
         async (arrival) => {
             const h = harness();
             const old = await started(h);
@@ -1714,7 +1714,7 @@ describe("chat and order rows reserved for recovery", () => {
             const next = await started(h, arrival === "reload" ? { storage: () => old.storage } : {});
             if (arrival === "orphan adoption") expect(await next.journal.adoptOrphans()).toBe(3);
             else expect(next.journal.tabId).toBe(old.journal.tabId);
-            const reserved = (await next.journal.readOwn()).filter((row) => row.scope !== "record");
+            const reserved = await next.journal.readOwn();
             expect(
                 reserved.map((row) => [
                     row.scope,
@@ -1722,13 +1722,11 @@ describe("chat and order rows reserved for recovery", () => {
                     Object.fromEntries(Object.entries(row.layers).map(([key, layer]) => [key, layer.value])),
                 ]),
             ).toEqual(
-                original
-                    .filter((row) => row.scope !== "record")
-                    .map((row) => [
-                        row.scope,
-                        row.target,
-                        Object.fromEntries(Object.entries(row.layers).map(([key, layer]) => [key, layer.value])),
-                    ]),
+                original.map((row) => [
+                    row.scope,
+                    row.target,
+                    Object.fromEntries(Object.entries(row.layers).map(([key, layer]) => [key, layer.value])),
+                ]),
             );
             expect(
                 await next.journal.write([
@@ -1762,16 +1760,20 @@ describe("chat and order rows reserved for recovery", () => {
                     },
                     characterWrite(next.journal.nextVersion(), { latest: latest("new record") }),
                 ]),
-            ).toEqual(["skipped", "skipped", "written"]);
-            expect((await next.journal.readOwn()).filter((row) => row.scope !== "record")).toEqual(reserved);
-            const record = (await next.journal.readOwn()).find((row) => row.scope === "record");
-            expect(record?.scope === "record" && record.layers.latest?.value).toEqual(latest("new record"));
+            ).toEqual(["skipped", "skipped", "skipped"]);
+            expect(await next.journal.readOwn()).toEqual(reserved);
             await next.journal.remove([
                 { epoch: EPOCH, scope: "chat", target: chatKey, version: next.journal.nextVersion() },
                 { epoch: EPOCH, scope: "order", target: orderKey, version: next.journal.nextVersion() },
                 { epoch: EPOCH, scope: "record", target: CHARACTER, version: next.journal.nextVersion() },
             ]);
             expect(await next.journal.readOwn()).toEqual(reserved);
+            expect(await next.journal.release(reserved)).toHaveLength(3);
+            expect(
+                await next.journal.write([characterWrite(next.journal.nextVersion(), { latest: latest("released") })]),
+            ).toEqual(["written"]);
+            const record = (await next.journal.readOwn()).find((row) => row.scope === "record");
+            expect(record?.scope === "record" && record.layers.latest?.value).toEqual(latest("released"));
             await next.journal.close();
         },
     );

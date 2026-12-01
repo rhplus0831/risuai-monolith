@@ -754,11 +754,43 @@ describe("boot recovery ownership and isolation", () => {
         ]);
     });
 
-    it("continues boot at the recovery deadline, closes the journal and rejects a late installation", async () => {
+    it("reports a failed record move and reserves the surviving last copy against later writes", async () => {
+        const page = await openPage();
+        expect(await page.journal.start()).toBe(true);
+        const ui = plain(server.record("ui", "main"));
+        await put(page.journal, UI, {
+            refused: { op: "update", text: JSON.stringify({ ...ui.data, theme: "last copy" }), reason: "refused" },
+        });
+        const reserved = await page.journal.readOwn();
+        const move = vi.spyOn(page.journal, "moveToDrafts").mockResolvedValueOnce([null]);
+        const diagnostics = await import("./diagnostics/collector");
+        const event = vi.spyOn(diagnostics, "recordClientEvent");
+        await boot(page);
+        expect(move).toHaveBeenCalledWith([
+            expect.objectContaining({ scope: "record", target: UI, epoch: server.store.epoch() }),
+        ]);
+        expect(event).toHaveBeenCalledWith({ kind: "sync", phase: "journalFailed", reason: "write", entries: 1 });
+        expect(await page.journal.listDrafts()).toEqual([]);
+        expect(
+            await page.journal.write([
+                {
+                    epoch: server.store.epoch(),
+                    scope: "record",
+                    target: UI,
+                    version: page.journal.nextVersion(),
+                    layers: { latest: intent(JSON.stringify({ ...ui.data, theme: "newer" }), ui.revision) },
+                },
+            ]),
+        ).toEqual(["skipped"]);
+        expect(await page.journal.readOwn()).toEqual(reserved);
+    });
+
+    it("continues boot at the recovery deadline with reserved mutations and a working composer journal", async () => {
         const page = await openPage();
         expect(await page.journal.start()).toBe(true);
         const ui = plain(server.record("ui", "main"));
         await put(page.journal, UI, { latest: intent(JSON.stringify({ ...ui.data, theme: "too late" }), ui.revision) });
+        const reserved = await page.journal.readOwn();
         const list = page.journal.listDrafts.bind(page.journal);
         const reached = latch();
         const release = latch();
@@ -776,8 +808,8 @@ describe("boot recovery ownership and isolation", () => {
         await vi.advanceTimersByTimeAsync(1);
         await loading;
         expect(get(page.stores.loadedStore)).toBe(true);
-        expect(page.journal.enabled).toBe(false);
-        expect(locks.held()).toEqual([]);
+        expect(page.journal.enabled).toBe(true);
+        expect(locks.held()).toContain(`risu-journal-owner:${page.journal.tabId}`);
         expect(page.settings.ui.theme).toBe(ui.data.theme);
         release.resolve();
         await drain();
@@ -785,5 +817,36 @@ describe("boot recovery ownership and isolation", () => {
         expect(page.recoveryDrafts.entries).toEqual([]);
         await flush();
         expect(ops("ui")).toEqual([]);
+        expect(
+            await page.journal.write([
+                {
+                    epoch: server.store.epoch(),
+                    scope: "record",
+                    target: UI,
+                    version: page.journal.nextVersion(),
+                    layers: { latest: intent(JSON.stringify({ ...ui.data, theme: "overwrite" }), ui.revision) },
+                },
+            ]),
+        ).toEqual(["skipped"]);
+        await page.journal.remove([
+            { epoch: server.store.epoch(), scope: "record", target: UI, version: page.journal.nextVersion() },
+        ]);
+        expect(await page.journal.readOwn()).toEqual(reserved);
+        const { createComposer } = await import("./process/composerDrafts.svelte");
+        const composer = createComposer({ journal: page.journal });
+        try {
+            composer.switchTo("c\0composer-after-timeout");
+            composer.input = "Typed after the recovery deadline";
+            await vi.advanceTimersByTimeAsync(500);
+            await drain();
+            expect(await page.journal.readComposer("c\0composer-after-timeout")).toMatchObject({
+                input: "Typed after the recovery deadline",
+                writerId: expect.any(String),
+                writerVersion: expect.any(Number),
+            });
+            expect(await page.journal.readOwn()).toEqual(reserved);
+        } finally {
+            composer.destroy();
+        }
     });
 });

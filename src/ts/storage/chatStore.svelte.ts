@@ -71,6 +71,8 @@ import { characterData, setCharacterChatView } from "./records.svelte";
 import { readRefs } from "./resourceClient";
 import {
     chatTarget,
+    journalValueSize,
+    MAX_JOURNAL_ENTRY_BYTES,
     orderTarget,
     type ChatLayerValues,
     type OrderLayerValues,
@@ -1881,10 +1883,11 @@ const beforeValues = new WeakMap<ChatOp, JournalBefore>();
 /** Whole replacements that implicitly unset candidate fields on a retained message. */
 const candidateFieldRemovals = new WeakSet<ChatOp>();
 
-/** The part of this Apply write still owed. Null is saved; undefined is an ambiguous legacy receipt. */
+/** The part still owed; null is settled, with skipped content owned by Apply. Undefined is ambiguous. */
 export type RecoveryChatWrite = {
     remaining: ChatOp | null | undefined;
     ignoredTranslation?: Extract<ChatOp, { op: "setTranslation" }>;
+    missingTarget?: Extract<ChatOp, { op: "setText" | "setMessage" | "patchMessage" | "setTranslation" }>;
     answered?: true;
     onAnswer?: () => void;
 };
@@ -5537,7 +5540,8 @@ export function hasRefusedChatWork(): boolean {
 
 /**
  * Releases only at an explicit edit/retry. A loaded chat sends its whole current copy on the held
- * revision; an unloaded chat replays retained metadata ops without inventing an empty transcript.
+ * revision, unless a compact refusal's snapshot cannot fit the journal; an unloaded chat replays
+ * retained metadata ops without inventing an empty transcript.
  * Recovered work is replayed from its ops, since its effects are not in the boot mirror.
  */
 function releaseChatRefusal(ref: ChatRef): "snapshot" | "ops" | false {
@@ -5547,6 +5551,7 @@ function releaseChatRefusal(ref: ChatRef): "snapshot" | "ops" | false {
     const chat = heldChat(ref);
     const entry = pendingFor(ref, true);
     const seq = nextSeq();
+    let snapshotRetry = !!chat && !refused.recovered;
     if (refused.recovered && chatRevisions.has(key)) {
         entry.create = false;
         entry.resend = null;
@@ -5571,18 +5576,33 @@ function releaseChatRefusal(ref: ChatRef): "snapshot" | "ops" | false {
     } else {
         entry.create = refused.create;
         entry.resend = null;
-        entry.ops =
-            chat && !refused.recovered
-                ? refused.create
-                    ? []
-                    : [{ op: "replace", chat: sendChat(chat) }]
-                : [...refused.ops, ...entry.ops];
+        const replacement: ChatOp | undefined =
+            snapshotRetry && !refused.create ? { op: "replace", chat: sendChat(chat!) } : undefined;
+        const compact =
+            !refused.create &&
+            !refused.delete &&
+            refused.ops.length > 0 &&
+            refused.ops.every((op) => op.op !== "create" && op.op !== "replace" && op.op !== "delete");
+        // Leave room for the mutation envelope, versions and retry identity. Retain the original
+        // by-id ops if a full snapshot cannot fit; enqueueLocalEdit must still append the new edit.
+        if (
+            replacement &&
+            compact &&
+            journalValueSize({
+                ops: [{ op: replacement }],
+                baseRevision: chatRevisions.get(key) ?? null,
+                groupId: entry.groupId,
+            }) >
+                MAX_JOURNAL_ENTRY_BYTES - 64 * 1024
+        )
+            snapshotRetry = false;
+        entry.ops = snapshotRetry ? (replacement ? [replacement] : []) : [...refused.ops, ...entry.ops];
         entry.seq = seq;
     }
     clearChatRefusal(key);
     dirtyChatJournal(key, "pending");
     dirtyChatJournal(key, "resend");
-    return chat && !refused.recovered ? "snapshot" : "ops";
+    return snapshotRetry ? "snapshot" : "ops";
 }
 
 /** Explicit retry of one chat or order from the refusal inventory. */
@@ -6452,14 +6472,21 @@ function settleRecoveryWrites(group: SentChatGroup, result: ChatGroupResult) {
               )
             : [];
     let translationIndex = 0;
+    let targetIndex = 0;
     let listeners: Set<() => void> | undefined;
     group.ops.forEach((op, index) => {
         const translation = op.op === "setTranslation" ? result.translations?.[translationIndex++] : undefined;
+        const target =
+            op.op === "setText" || op.op === "setMessage" || op.op === "patchMessage" || op.op === "setTranslation"
+                ? op
+                : undefined;
+        const missing = target && result.targets?.[targetIndex++] === "missing";
         const receipt = recoveryReceipts.get(op);
         if (!receipt) return;
         if (receipt.onAnswer) (listeners ??= new Set()).add(receipt.onAnswer);
         receipt.answered = true;
         if (op.op === "setTranslation" && translation === "ignored") receipt.ignoredTranslation = op;
+        if (missing && !receipt.ignoredTranslation) receipt.missingTarget = target;
         const detail = refused?.get(index);
         const fields =
             detail?.memoryFields ??
@@ -6527,7 +6554,9 @@ export function ackChatWork(
                     )
                         return false;
                     return (
-                        result.targets![targetIndex++] === "missing" && !recoveryReceipts.get(op)?.ignoredTranslation
+                        result.targets![targetIndex++] === "missing" &&
+                        !recoveryReceipts.get(op)?.ignoredTranslation &&
+                        !recoveryReceipts.get(op)?.missingTarget
                     );
                 });
                 if (missingOps.length) {

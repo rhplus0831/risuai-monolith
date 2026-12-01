@@ -42,7 +42,7 @@ import { isJournalEligible } from "./journalEligibility";
  *   Its optional conflict captures use stable draft ids and the source row's creation time, read
  *   before cleanup. These drafts cannot evict one another or be evicted by this transaction's writes.
  *   An over-budget draft is skipped and reported while the surrounding cleanup still commits.
- *   Startup and adopted chat/order keys are reserved until recovery installs them and calls
+ *   Startup and adopted mutation keys are reserved until recovery installs them and calls
  *   `release`. A committed whole move to drafts or expiry also frees the reservation; a partial
  *   move atomically drafts only its named layers and leaves the remaining row reserved.
  * - Eligibility: every record text goes through `isJournalEligible`. An ineligible layer is not
@@ -51,7 +51,8 @@ import { isJournalEligible } from "./journalEligibility";
  * - Budgets (16 MiB per entry, 64 MiB total; UTF-8 bytes, `journalValueSize`): an entry over
  *   `MAX_JOURNAL_ENTRY_BYTES`, or a write that would take the store over `MAX_JOURNAL_TOTAL_BYTES` after
  *   eviction, is not written (`journalSkipped` `tooLarge` or `budget`; the layers it named are
- *   removed). Eviction for space removes recovery drafts and expired composer drafts, oldest first;
+ *   removed, except that same-key removals paired with a replacement are retained if it cannot fit).
+ *   Eviction for space removes recovery drafts and expired composer drafts, oldest first;
  *   never a mutation entry (its owner is alive or its rows wait for adoption) and never an unreadable
  *   row. `putDraft` reclaims only expired drafts and composer drafts. A row without a finite,
  *   nonnegative `size` is not counted.
@@ -201,7 +202,12 @@ export type ComposerValue = {
     sent?: "draft";
     requestId?: string;
     requestEpoch?: string;
+    writerId?: string;
+    writerVersion?: number;
 };
+
+/** The exact editable row observed or written by a composer; legacy rows compare their whole value. */
+export type ComposerMatch = { writerId: string; writerVersion: number } | { legacy: ComposerValue };
 
 /** A composer draft of one chat, shared by the browser's tabs. */
 export type ComposerEntry = Omit<RowBase, "format"> & {
@@ -386,6 +392,11 @@ function checkComposerValue(value: unknown): value is ComposerValue {
         (value.state === undefined || value.state === "sending") &&
         (value.userMessageId === undefined || isString(value.userMessageId)) &&
         (value.state !== "sending" || isString(value.userMessageId)) &&
+        ((value.writerId === undefined && value.writerVersion === undefined) ||
+            (isString(value.writerId) &&
+                value.writerId.length > 0 &&
+                isVersion(value.writerVersion) &&
+                value.writerVersion > 0)) &&
         ((value.requestId === undefined && value.requestEpoch === undefined) ||
             (isString(value.requestId) && isString(value.requestEpoch) && isString(value.userMessageId)))
     );
@@ -467,7 +478,7 @@ export type JournalWriteResult = { committed: boolean; writes: WriteOutcome[]; d
 /** Moves the named layers (all when omitted) to a draft unless one was written after `version`. */
 export type DraftMove = JournalRemoval;
 
-export type JournalRelease = { epoch: string; scope: "chat" | "order"; target: string };
+export type JournalRelease = { epoch: string; scope: JournalScope; target: string };
 
 /** A send's hand-off: the consumed composer with the attempt's ids. */
 export type ComposerSend = ComposerValue & { state: "sending"; userMessageId: string };
@@ -500,8 +511,8 @@ export interface DraftJournal {
     write(items: JournalWrite[], removals: JournalRemoval[], drafts: ConflictDraft[]): Promise<JournalWriteResult>;
     /** Applies the removals in one transaction. */
     remove(items: JournalRemoval[]): Promise<void>;
-    /** This tab's mutation entries that have not expired. */
-    readOwn(): Promise<KeyedEntry<MutationEntry>[]>;
+    /** This tab's unexpired mutations; recovery can also reserve rows added since startup. */
+    readOwn(options?: { reserve?: boolean }): Promise<KeyedEntry<MutationEntry>[]>;
     /**
      * Re-keys closed tabs' rows, one transaction per tab under the recover lock (at most 5 s waiting
      * for it). A destination already held here drafts the orphan; expired or ineligible rows are deleted.
@@ -512,9 +523,9 @@ export interface DraftJournal {
     /** Converts entries to drafts, each in the same transaction as its removal; answers each draft's id or null. */
     moveToDrafts(items: DraftMove[]): Promise<(string | null)[]>;
     /**
-     * Startup and adopted chat/order keys are reserved; writes and removals skip the whole key,
-     * rechecking after the transaction's row read. Record keys are not reserved. Release reads stored
-     * layers and versions before freeing keys after commit; failure keeps them reserved. Expired rows
+     * Startup and adopted mutation keys are reserved; writes and removals skip the whole key,
+     * rechecking after the transaction's row read. Release reads chat/order layers and versions
+     * before freeing installed keys after commit; failure keeps them reserved. Expired rows
      * are fenced/deleted. Empty answer on failure or off.
      */
     release(items: JournalRelease[]): Promise<(StoredLayers<"chat"> | StoredLayers<"order"> | null)[]>;
@@ -540,7 +551,12 @@ export interface DraftJournal {
      */
     putComposer(chatKey: string, value: ComposerValue, takeOver?: string): Promise<WriteOutcome>;
     /** The consumed draft, displaced hand-off and new hand-off change in one transaction. */
-    putComposerSend(chatKey: string, value: ComposerSend, recovery?: ComposerRecoveryChecks): Promise<WriteOutcome>;
+    putComposerSend(
+        chatKey: string,
+        value: ComposerSend,
+        recovery?: ComposerRecoveryChecks,
+        expected?: ComposerMatch,
+    ): Promise<WriteOutcome>;
     /**
      * Updates both rows in one write transaction, checking message id and any stored request id.
      * Clears a known attempt's identity or adds retained identity only to a matching row without it;
@@ -558,8 +574,8 @@ export interface DraftJournal {
      * the draft row is deleted too.
      */
     settleComposerSend(chatKey: string, userMessageId: string): Promise<void>;
-    /** Deletes the chat's draft, only while it carries `userMessageId` when one is given. */
-    removeComposer(chatKey: string, condition?: { userMessageId?: string }): Promise<void>;
+    /** Deletes only the observed editable row, additionally checking `userMessageId` when supplied. */
+    removeComposer(chatKey: string, condition?: { userMessageId?: string; expected?: ComposerMatch }): Promise<void>;
     /** Deletes the draft and hand-off of one chat, or of every chat of the character. */
     removeComposersOf(chaId: string, chatId?: string): Promise<void>;
     /** Deletes this tab's expired entries and every expired draft and composer draft; answers how many. */
@@ -769,7 +785,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
     const transactions = new Map<IDBTransaction, () => void>();
     /** Removal fences: `key` (every layer) or `key\0layer` → the version removed through. */
     const fences = new Map<string, number>();
-    /** Chat/order rows held before this page's writes still belong to recovery. */
+    /** Mutation rows held before this page's writes still belong to recovery. */
     const reserved = new Set<string>();
 
     const report = (event: DiagnosticEventInput) => {
@@ -940,9 +956,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                     const row = checkJournalRow(cursor.value);
                     if (row?.type === "mutation") {
                         highest = Math.max(highest, row.version);
-                        if (row.scope === "chat" || row.scope === "order") {
-                            reserved.add(String(cursor.primaryKey));
-                        }
+                        reserved.add(String(cursor.primaryKey));
                     } else if (isPlainObject(cursor.value) && cursor.value.format === JOURNAL_FORMAT) {
                         malformed++;
                     }
@@ -1023,6 +1037,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         item: JournalWrite,
         eligible: Set<string>,
         createdAt?: number,
+        removals: { version: number; layers: readonly string[] | null }[] = [],
     ): { row: MutationEntry | null; changed: boolean; ineligible: boolean; touched: string[] } {
         const layers: Record<string, StoredLayer<unknown>> = { ...(existing?.layers ?? {}) };
         let changed = false;
@@ -1044,7 +1059,16 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                 }
                 continue;
             }
-            if (item.version <= fenceOf(key, name) || (stored && stored.version >= item.version)) {
+            const removalFence = Math.max(
+                -Infinity,
+                ...removals
+                    .filter(({ layers }) => layers === null || layers.includes(name))
+                    .map(({ version }) => version),
+            );
+            if (
+                item.version <= Math.max(fenceOf(key, name), removalFence) ||
+                (stored && stored.version >= item.version)
+            ) {
                 continue;
             }
             layers[name] = { version: item.version, value };
@@ -1176,7 +1200,6 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
             reportFailure(error, "uncloneable");
             return Promise.resolve(outcome("failed"));
         }
-        const preparedRemovals = prepareRemovals(removals);
         // Copy at the call (the caller's objects may change while the database opens) and decide
         // eligibility and fences now, in call order.
         const prepared = items.map((item) => {
@@ -1230,6 +1253,24 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
             }
             return { item: copy, key, eligible, excluded };
         });
+        // A replacement must pass admission before its same-key cleanup becomes durable or fenced.
+        // Ineligible and uncloneable writes retain their existing removal semantics.
+        const replacements = new Set(
+            prepared.flatMap((entry) =>
+                "item" in entry &&
+                !entry.excluded &&
+                Object.entries(entry.item.layers).some(([name, value]) => value != null && entry.eligible.has(name))
+                    ? [entry.key]
+                    : [],
+            ),
+        );
+        const preparedRemovals = prepareRemovals(removals, replacements);
+        const groups = new Map<string, { entry: (typeof prepared)[number]; index: number }[]>();
+        prepared.forEach((entry, index) => {
+            const group = groups.get(entry.key) ?? [];
+            group.push({ entry, index });
+            groups.set(entry.key, group);
+        });
         return tracked(outcome("off"), async (): Promise<JournalWriteResult> => {
             const events: DiagnosticEventInput[] = [];
             try {
@@ -1259,9 +1300,12 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                                 (previous?.type !== "draft" || previous.format === PARTIAL_CHAT_DRAFT_FORMAT),
                         });
                     }
-                    const removed = await removeRows(store, preparedRemovals);
+                    const removed = await removeRows(
+                        store,
+                        preparedRemovals.filter(({ key }) => !replacements.has(key)),
+                    );
                     let total = await totalSize(store);
-                    const answers: WriteOutcome[] = [];
+                    const answers: WriteOutcome[] = new Array(items.length);
                     const draftAnswers: WriteOutcome[] = [];
                     const protectedDrafts = new Set(captures.map(({ key }) => key));
                     for (const { row, key, previous, eligible, blocked } of captures) {
@@ -1285,15 +1329,61 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                         total += row.size - (previous?.size ?? 0);
                         draftAnswers.push("written");
                     }
-                    for (const entry of prepared) {
-                        if ("uncloneable" in entry) {
-                            const { key, version, names } = entry;
-                            const existing = reserved.has(key)
-                                ? null
-                                : checkJournalRow(await requestValue(store.get(key)));
-                            if (existing?.type === "mutation") {
-                                const kept = trimThrough(existing, version, names);
-                                if (kept !== existing) {
+                    for (const [key, group] of groups) {
+                        const deferred = replacements.has(key)
+                            ? preparedRemovals.filter((item) => item.key === key)
+                            : [];
+                        const original = deferred.length ? checkJournalRow(await requestValue(store.get(key))) : null;
+                        if (deferred.length) {
+                            const times = await removeRows(store, deferred);
+                            if (times.has(key)) removed.set(key, times.get(key)!);
+                            // Deferred removals can free budget for their replacement, within this transaction.
+                            const kept = checkJournalRow(await requestValue(store.get(key)));
+                            total += (kept?.size ?? 0) - (original?.size ?? 0);
+                        }
+                        const groupAnswers: WriteOutcome[] = [];
+                        let budgetSkipped = false;
+                        for (const { entry } of group) {
+                            if ("uncloneable" in entry) {
+                                const { key, version, names } = entry;
+                                const existing = reserved.has(key)
+                                    ? null
+                                    : checkJournalRow(await requestValue(store.get(key)));
+                                if (existing?.type === "mutation") {
+                                    const kept = trimThrough(existing, version, names);
+                                    if (kept !== existing) {
+                                        total -= existing.size;
+                                        if (kept) {
+                                            store.put(kept, key);
+                                            total += kept.size;
+                                        } else {
+                                            store.delete(key);
+                                        }
+                                    }
+                                }
+                                groupAnswers.push("failed");
+                                continue;
+                            }
+                            const { item, key, eligible, excluded } = entry;
+                            const raw: unknown = await requestValue(store.get(key));
+                            // Adoption may have reserved it while this transaction waited to run.
+                            if (reserved.has(key)) {
+                                groupAnswers.push("skipped");
+                                continue;
+                            }
+                            let existing: MutationEntry | undefined;
+                            if (raw !== undefined) {
+                                const checked = checkJournalRow(raw);
+                                if (checked?.type !== "mutation") {
+                                    // An unknown row holds the key: it is kept as it is.
+                                    groupAnswers.push("skipped");
+                                    continue;
+                                }
+                                existing = checked;
+                            }
+                            if (excluded) {
+                                const kept = existing ? trimThrough(existing, item.version, null) : null;
+                                if (existing) {
                                     total -= existing.size;
                                     if (kept) {
                                         store.put(kept, key);
@@ -1302,79 +1392,67 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                                         store.delete(key);
                                     }
                                 }
-                            }
-                            answers.push("failed");
-                            continue;
-                        }
-                        const { item, key, eligible, excluded } = entry;
-                        const raw: unknown = await requestValue(store.get(key));
-                        // Adoption may have reserved it while this transaction waited to run.
-                        if (reserved.has(key)) {
-                            answers.push("skipped");
-                            continue;
-                        }
-                        let existing: MutationEntry | undefined;
-                        if (raw !== undefined) {
-                            const checked = checkJournalRow(raw);
-                            if (checked?.type !== "mutation") {
-                                // An unknown row holds the key: it is kept as it is.
-                                answers.push("skipped");
+                                groupAnswers.push("ineligible");
                                 continue;
                             }
-                            existing = checked;
-                        }
-                        if (excluded) {
-                            const kept = existing ? trimThrough(existing, item.version, null) : null;
-                            if (existing) {
-                                total -= existing.size;
-                                if (kept) {
-                                    store.put(kept, key);
-                                    total += kept.size;
-                                } else {
-                                    store.delete(key);
+                            const result = applyWrite(existing, key, item, eligible, removed.get(key), deferred);
+                            let { row } = result;
+                            let skipped: SyncReason | null = null;
+                            if (row && result.touched.length > 0 && row.size > MAX_JOURNAL_ENTRY_BYTES) {
+                                skipped = "tooLarge";
+                            } else if (row && result.touched.length > 0) {
+                                const after = total - (existing?.size ?? 0) + row.size;
+                                if (after > MAX_JOURNAL_TOTAL_BYTES) {
+                                    total -= await evict(
+                                        store,
+                                        after - MAX_JOURNAL_TOTAL_BYTES,
+                                        new Set([key, ...protectedDrafts]),
+                                    );
+                                    if (total - (existing?.size ?? 0) + row.size > MAX_JOURNAL_TOTAL_BYTES) {
+                                        skipped = "budget";
+                                    }
                                 }
                             }
-                            answers.push("ineligible");
-                            continue;
-                        }
-                        const result = applyWrite(existing, key, item, eligible, removed.get(key));
-                        let { row } = result;
-                        let skipped: SyncReason | null = null;
-                        if (row && result.touched.length > 0 && row.size > MAX_JOURNAL_ENTRY_BYTES) {
-                            skipped = "tooLarge";
-                        } else if (row && result.touched.length > 0) {
-                            const after = total - (existing?.size ?? 0) + row.size;
-                            if (after > MAX_JOURNAL_TOTAL_BYTES) {
-                                total -= await evict(
-                                    store,
-                                    after - MAX_JOURNAL_TOTAL_BYTES,
-                                    new Set([key, ...protectedDrafts]),
-                                );
-                                if (total - (existing?.size ?? 0) + row.size > MAX_JOURNAL_TOTAL_BYTES) {
-                                    skipped = "budget";
+                            if (skipped && deferred.length > 0) {
+                                // Roll back this key's entire swap, including earlier writes in this batch.
+                                // Its compact source is still the last durable copy of the refused edits.
+                                budgetSkipped = true;
+                                events.push({ kind: "sync", phase: "journalSkipped", reason: skipped, entries: 1 });
+                                break;
+                            }
+                            if (skipped) {
+                                // The newer values are not written; their older values go too.
+                                for (const name of result.touched) {
+                                    raiseFence(`${key}${NUL}${name}`, item.version);
                                 }
+                                row = row ? trimThrough(row, item.version, result.touched) : null;
+                                events.push({ kind: "sync", phase: "journalSkipped", reason: skipped, entries: 1 });
                             }
-                        }
-                        if (skipped) {
-                            // The newer values are not written; their older values go too.
-                            for (const name of result.touched) {
-                                raiseFence(`${key}${NUL}${name}`, item.version);
+                            if (!result.changed && !skipped) {
+                                groupAnswers.push(result.ineligible ? "ineligible" : "stale");
+                                continue;
                             }
-                            row = row ? trimThrough(row, item.version, result.touched) : null;
-                            events.push({ kind: "sync", phase: "journalSkipped", reason: skipped, entries: 1 });
+                            total -= existing?.size ?? 0;
+                            if (row) {
+                                store.put(row, key);
+                                total += row.size;
+                            } else if (existing) {
+                                store.delete(key);
+                            }
+                            groupAnswers.push(skipped ? "skipped" : result.ineligible ? "ineligible" : "written");
                         }
-                        if (!result.changed && !skipped) {
-                            answers.push(result.ineligible ? "ineligible" : "stale");
-                            continue;
+                        if (budgetSkipped) {
+                            const current = checkJournalRow(await requestValue(store.get(key)));
+                            total += (original?.size ?? 0) - (current?.size ?? 0);
+                            if (original) store.put(original, key);
+                            else store.delete(key);
+                            for (const { index } of group) answers[index] = "skipped";
+                        } else {
+                            for (const removal of deferred) fenceRemoval(removal);
+                            group.forEach(({ index }, offset) => {
+                                answers[index] = groupAnswers[offset];
+                            });
                         }
-                        total -= existing?.size ?? 0;
-                        if (row) {
-                            store.put(row, key);
-                            total += row.size;
-                        } else if (existing) {
-                            store.delete(key);
-                        }
-                        answers.push(skipped ? "skipped" : result.ineligible ? "ineligible" : "written");
                     }
                     return { committed: true, writes: answers, drafts: draftAnswers };
                 });
@@ -1412,17 +1490,24 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         return trimmed;
     }
 
-    function prepareRemovals(items: JournalRemoval[]) {
+    function fenceRemoval({
+        key,
+        version,
+        layers,
+    }: {
+        key: string;
+        version: number;
+        layers: readonly string[] | null;
+    }) {
+        for (const name of layers ?? [null]) raiseFence(name === null ? key : `${key}${NUL}${name}`, version);
+    }
+
+    function prepareRemovals(items: JournalRemoval[], deferred: ReadonlySet<string> = new Set()) {
         return items.map((item) => {
             const key = mutationKey(item.epoch, tabId!, item.scope, item.target);
-            if (item.layers) {
-                for (const name of item.layers) {
-                    raiseFence(`${key}${NUL}${name}`, item.version);
-                }
-            } else {
-                raiseFence(key, item.version);
-            }
-            return { key, version: item.version, layers: item.layers ? [...item.layers] : null };
+            const removal = { key, version: item.version, layers: item.layers ? [...item.layers] : null };
+            if (!deferred.has(key)) fenceRemoval(removal);
+            return removal;
         });
     }
 
@@ -1459,7 +1544,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         });
     }
 
-    function readOwn(): Promise<KeyedEntry<MutationEntry>[]> {
+    function readOwn({ reserve = false }: { reserve?: boolean } = {}): Promise<KeyedEntry<MutationEntry>[]> {
         return tracked([], async () => {
             const own = tabId!;
             try {
@@ -1469,6 +1554,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                     await eachCursor(store.index(INDEXES.tabId).openCursor(IDBKeyRange.only(own)), (cursor) => {
                         const row = checkJournalRow(cursor.value);
                         if (row?.type === "mutation" && !isExpired(row.createdAt, time)) {
+                            if (reserve) reserved.add(String(cursor.primaryKey));
                             rows.push({ ...row, key: String(cursor.primaryKey) });
                         }
                     });
@@ -1530,9 +1616,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                         const id = mintId();
                         store.put(draftOf(row, id), draftKey(id));
                     } else {
-                        if (row.scope === "chat" || row.scope === "order") {
-                            reserved.add(target);
-                        }
+                        reserved.add(target);
                         const adopted = { ...row, tabId: own, version, layers, updatedAt: time } as MutationEntry;
                         adopted.size = sizeOf(adopted);
                         store.put(adopted, target);
@@ -1687,12 +1771,12 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                     const answers: (StoredLayers<"chat"> | StoredLayers<"order"> | null)[] = [];
                     for (const key of keys) {
                         const row = checkJournalRow(await requestValue(store.get(key)));
-                        if (row?.type === "mutation" && row.scope !== "record") {
+                        if (row?.type === "mutation") {
                             if (isExpired(row.createdAt, now())) {
                                 raiseFence(key, version);
                                 store.delete(key);
                                 answers.push(null);
-                            } else answers.push(row.layers);
+                            } else answers.push(row.scope === "record" ? null : row.layers);
                         } else answers.push(null);
                     }
                     return answers;
@@ -2014,7 +2098,13 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                 store,
                 composerKey(chatKey),
                 chatKey,
-                () => copy,
+                (row) =>
+                    row &&
+                    row.value.writerId === copy.writerId &&
+                    copy.writerVersion !== undefined &&
+                    (row.value.writerVersion ?? 0) >= copy.writerVersion
+                        ? undefined
+                        : copy,
                 skip,
                 replaced,
                 sourceKey,
@@ -2028,6 +2118,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         chatKey: string,
         value: ComposerSend,
         recovery?: ComposerRecoveryChecks,
+        expected?: ComposerMatch,
     ): Promise<WriteOutcome> {
         const copy = copyComposer(value);
         if (!copy) return "failed";
@@ -2062,7 +2153,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                 movedId = displaced.id;
             }
             const editable = composerKey(chatKey);
-            const consumed = await composerRowIf(store, editable, () => true);
+            const consumed = await composerRowIf(store, editable, (draft) => matchesComposer(draft, expected));
             const result = await putComposerRow(
                 store,
                 sendKey,
@@ -2266,12 +2357,37 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         if (await composerRowIf(store, key, matches)) store.delete(key);
     }
 
-    function removeComposer(chatKey: string, { userMessageId }: { userMessageId?: string } = {}): Promise<void> {
+    function matchesComposer(value: ComposerValue, expected?: ComposerMatch): boolean {
+        if (!expected) return false;
+        if ("writerId" in expected)
+            return value.writerId === expected.writerId && value.writerVersion === expected.writerVersion;
+        if (value.writerId !== undefined || value.writerVersion !== undefined) return false;
+        const observed = expected.legacy;
+        return (
+            value.input === observed.input &&
+            (value.draft ?? "") === (observed.draft ?? "") &&
+            value.translate === observed.translate &&
+            value.files.length === observed.files.length &&
+            value.files.every((id, index) => id === observed.files[index]) &&
+            value.state === observed.state &&
+            value.sent === observed.sent &&
+            value.userMessageId === observed.userMessageId &&
+            value.requestId === observed.requestId &&
+            value.requestEpoch === observed.requestEpoch
+        );
+    }
+
+    function removeComposer(
+        chatKey: string,
+        { userMessageId, expected }: { userMessageId?: string; expected?: ComposerMatch } = {},
+    ): Promise<void> {
         return composerTransaction<void>(undefined, undefined, (store) =>
             deleteComposerRow(
                 store,
                 composerKey(chatKey),
-                (draft) => userMessageId === undefined || draft.userMessageId === userMessageId,
+                (draft) =>
+                    matchesComposer(draft, expected) &&
+                    (userMessageId === undefined || draft.userMessageId === userMessageId),
             ),
         );
     }

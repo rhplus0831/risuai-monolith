@@ -107,7 +107,7 @@ import { reconcileSelection, settings } from "./settingsViews.svelte";
  * server baseline or the boot cache's captured texts. src/ts/storage/resourceSync.svelte.ts adopts
  * the stored layers and versions before saving starts; its first flush reconciles them durably.
  *
- * Chat/order rows handed back to saving remain reserved until synchronous installation and adapter
+ * Mutation rows handed back to saving remain reserved until synchronous installation and adapter
  * adoption succeed, then release frees them. Failed installations retain their reservations.
  * Committed whole-row moves to drafts and expiry cleanup also free reservations; partial moves
  * retain reservations for remaining layers. A whole chat/order move that produces no draft aborts
@@ -867,8 +867,9 @@ export function recoveryDraftDetails(entry: DraftEntry): {
 /**
  * Explicit Apply makes fresh by-id writes: append only absent messages and remove only present ids.
  * Returns skipped strings for reporting and narrowed ops for content that did not land, so the
- * caller can keep that content after saving. Deliberate skips of control/whole-chat ops and absent
- * removals are report-only, as are appends whose exact content is already present. Metadata uses
+ * caller can keep that content after saving. A conflicting whole-chat replacement is retained;
+ * control/create/delete skips and absent removals are report-only, as are appends whose exact
+ * content is already present. Metadata uses
  * the recovery source, without plugin notices. The last meta naming hypaV3Data wins, including
  * an unset; only a final refused unsealed value is returned for the caller to preserve as a draft.
  */
@@ -888,6 +889,7 @@ function applyChatOps(
         }
         if (op.op === "create" || op.op === "replace" || op.op === "delete") {
             skipped.push(op.op);
+            if (op.op === "replace") skippedOps.push(op);
             continue;
         }
         if (op.op === "append") {
@@ -1132,7 +1134,13 @@ function assertCurrentChatForApply(ref: ChatRef, owner: string, epoch: string) {
     if (isChatBehind(ref)) throw new Error(language.recoveryDrafts.notSaved);
 }
 
-type ApplyResult = { skipped: string[]; memoryKept?: "filed" | "kept"; kept?: true; superseded?: true };
+type ApplyResult = {
+    skipped: string[];
+    memoryKept?: "filed" | "kept";
+    kept?: true;
+    superseded?: true;
+    applied?: false;
+};
 export type RecoveryApplyAttempt = {
     expiresAt: number;
     running?: Promise<ApplyResult>;
@@ -1279,6 +1287,10 @@ async function writeRecoveryDraft(
                     skipped = retry.skipped.concat(skipped);
                     skippedOps = retry.skippedOps.concat(skippedOps);
                 }
+                // No write can resolve a whole-chat conflict against an existing chat. Keep the
+                // original snapshot and its identity available for Export or Discard.
+                if (writes.length === 0 && skippedOps.some((op) => op.op === "replace"))
+                    return { skipped, kept: true, applied: false };
                 if (refusedHypaV3Data !== undefined && !snapshot && onlyHypaV3Data(ops)) {
                     return { skipped, memoryKept: "kept" };
                 }
@@ -1306,12 +1318,14 @@ async function writeRecoveryDraft(
         let retryWrite: Promise<boolean> | undefined;
         let contentSaved: Promise<boolean> | undefined;
         const remainingWork = (): ChatDraftRetry => {
-            const ignored = writes.flatMap(({ ignoredTranslation }) =>
-                ignoredTranslation ? [ignoredTranslation] : [],
+            const ignored = writes.flatMap(({ ignoredTranslation, missingTarget }) =>
+                ignoredTranslation ? [ignoredTranslation] : missingTarget ? [missingTarget] : [],
             );
             return {
                 ops: writes.flatMap(({ remaining }) => (remaining ? [remaining] : [])),
-                skipped: skipped.concat(ignored.map((op) => `setTranslation: ${op.id}`)),
+                skipped: skipped.concat(
+                    ignored.map((op) => `${op.op}: ${op.op === "setMessage" ? op.message.chatId : op.id}`),
+                ),
                 skippedOps: skippedOps.concat(ignored),
                 memoryKept,
             };
@@ -1332,7 +1346,9 @@ async function writeRecoveryDraft(
             if (
                 partial ||
                 retry ||
-                writes.some((write) => write.answered && (write.remaining || write.ignoredTranslation))
+                writes.some(
+                    (write) => write.answered && (write.remaining || write.ignoredTranslation || write.missingTarget),
+                )
             )
                 persist(remainingWork());
         };
@@ -1420,7 +1436,8 @@ class RecoveryTimeout extends Error {}
 
 /**
  * Claims and classifies durable intent before any recovered local write. The deadline covers all
- * reads, moves, and handoff; failure closes the journal (its bounded drain adds at most its open timeout).
+ * reads, moves, and handoff. Once opened, the journal outlives this boot walk: unresolved mutations
+ * remain reserved while composer durability stays available, including after a recovery timeout.
  * Lifetime checks after awaits prevent late results from installing intent after timeout or failure;
  * journalFailed is reported and boot continues. Malformed rows are isolated from other targets.
  * Successful decisions emit journalRecovered with entries, separately from adoption's orphan event.
@@ -1446,7 +1463,7 @@ export async function recoverJournal(
         check();
         await journal.purgeExpired();
         check();
-        const rows = await journal.readOwn();
+        const rows = await journal.readOwn({ reserve: true });
         check();
         const epoch = getResourceEpoch();
         const moves: DraftMove[] = [];
@@ -1628,6 +1645,22 @@ export async function recoverJournal(
         if (moves.some((move, index) => move.scope !== "record" && !move.layers && !moved[index])) {
             throw new Error("Chat recovery could not preserve its drafts");
         }
+        if (moves.some((move, index) => move.scope === "record" && !moved[index])) {
+            // Null also means an ineligible row was deleted. Only surviving sources failed their
+            // conversion; their startup/adoption reservations must remain held for another boot.
+            const remaining = await journal.readOwn();
+            check();
+            const failed = moves.filter(
+                (move, index) =>
+                    move.scope === "record" &&
+                    !moved[index] &&
+                    remaining.some(
+                        (row) => row.scope === move.scope && row.epoch === move.epoch && row.target === move.target,
+                    ),
+            );
+            if (failed.length > 0)
+                recordClientEvent({ kind: "sync", phase: "journalFailed", reason: "write", entries: failed.length });
+        }
         // Adoption may itself have drafted a collision, even when this tab has no mutation rows.
         const drafts = await journal.listDrafts();
         check();
@@ -1637,9 +1670,11 @@ export async function recoverJournal(
         installations.sort((a, b) => rank(a.kind) - rank(b.kind));
         let recovered = moved.filter((id) => id !== null).length;
         const failedParents = new Set<string>();
+        const released: JournalRelease[] = [];
         for (const item of installations) {
             try {
                 install(item);
+                released.push(item.entry);
                 recovered += 1;
             } catch {
                 if (item.kind === "characters") failedParents.add(item.id);
@@ -1648,7 +1683,6 @@ export async function recoverJournal(
                 recordClientEvent({ kind: "sync", phase: "journalSkipped", reason: "format", entries: 1 });
             }
         }
-        const released: JournalRelease[] = [];
         for (const { entry, ref, decision, splitIndex } of chats) {
             try {
                 if (failedParents.has(ref.chaId) || !findCharacter(ref.chaId))
@@ -1693,7 +1727,7 @@ export async function recoverJournal(
         if (released.length > 0) {
             const layers = await journal.release(released);
             check();
-            if (layers.length !== released.length) throw new Error("Chat recovery could not release installed rows");
+            if (layers.length !== released.length) throw new Error("Recovery could not release installed rows");
         }
         // Adoption has its own reason: orphan. This count describes only this boot's decisions.
         if (recovered > 0) recordClientEvent({ kind: "sync", phase: "journalRecovered", entries: recovered });
@@ -1715,9 +1749,9 @@ export async function recoverJournal(
             phase: "journalFailed",
             reason: error instanceof RecoveryTimeout ? "timeout" : "readFailed",
         });
-        // close() disables calls synchronously before waiting for its bounded drain. A late read
-        // cannot pass check(), and the save adapter checks enabled beside start()'s cached answer.
-        await journal.close();
+        // A late read cannot pass check(). Healthy IDB remains available for page-lifetime composer
+        // writes; startup/adopted mutations stay reserved until a later boot resolves them.
+        if (!journal.enabled) await journal.close();
     } finally {
         active = false;
         clearTimeout(timer);

@@ -18,6 +18,7 @@ import {
 } from "../storage/chatStore.svelte";
 import { composerSendText, createSendDrafts } from "./sendDraft";
 import { createComposer } from "./composerDrafts.svelte";
+import * as resourceSync from "../storage/resourceSync.svelte";
 
 // The chat screen's per-chat composer (`composerDrafts.svelte.ts`): the text, the translation
 // draft, and the queued attachments stay with the chat they were typed in across chat switches,
@@ -181,6 +182,108 @@ describe("durable composers", () => {
         vi.restoreAllMocks();
     });
 
+    it.each([
+        ["send", "stale"],
+        ["clear", "stale"],
+        ["send", "restored"],
+        ["clear", "restored"],
+        ["send", "edited after restore"],
+        ["clear", "edited after restore"],
+    ] as const)("lets tab A %s only its observed draft when %s", async (action, state) => {
+        const tabA = composer();
+        const tabB = composer();
+        tabA.switchTo(a);
+        tabB.switchTo(a);
+        if (state === "stale") {
+            tabA.input = "draft X";
+            await drive(tabA.flush());
+        }
+        tabB.input = "draft Y";
+        await drive(tabB.flush());
+        if (state !== "stale") {
+            await drive(tabA.restore(a, checks));
+            expect(tabA.input).toBe("draft Y");
+        }
+        if (state === "edited after restore") {
+            tabB.input = "newer draft Y";
+            await drive(tabB.flush());
+        }
+        const newer = await drive(journal.readComposer(a));
+        const sentText = tabA.input;
+        if (action === "send")
+            tabA.beginSend(a, { snapshot: { ...snapshot(tabA), draft: tabA.draft }, userMessageId: "tab-a-send" });
+        tabA.input = "";
+        await drive(tabA.flush());
+        expect((await drive(row(factory, a)))?.value ?? null).toEqual(state === "restored" ? null : newer);
+        if (action === "send")
+            expect(await drive(journal.readComposerSend(a))).toMatchObject({
+                input: sentText,
+                userMessageId: "tab-a-send",
+            });
+    });
+
+    it("holds unload while typing and awaiting durability, then releases on commit or empty input", async () => {
+        const release = vi.fn();
+        const hold = vi.spyOn(resourceSync, "holdUnloadWarning").mockReturnValue(release);
+        const current = composer();
+        current.switchTo(a);
+        expect(hold).not.toHaveBeenCalled();
+        let finish!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            finish = resolve;
+        });
+        const put = journal.putComposer.bind(journal);
+        const writing = vi.spyOn(journal, "putComposer").mockImplementationOnce(async (...args) => {
+            await gate;
+            return put(...args);
+        });
+        current.input = "unsaved";
+        current.input += " text";
+        expect(hold).toHaveBeenCalledOnce();
+        const flushing = current.flush();
+        expect(writing).toHaveBeenCalledOnce();
+        expect(release).not.toHaveBeenCalled();
+        expect(await drive(journal.readComposer(a))).toBeNull();
+        finish();
+        await drive(flushing);
+        expect(await drive(journal.readComposer(a))).toMatchObject({ input: "unsaved text" });
+        expect(release).toHaveBeenCalledOnce();
+        current.input = "another edit";
+        expect(hold).toHaveBeenCalledTimes(2);
+        current.input = "";
+        expect(release).toHaveBeenCalledTimes(2);
+        await drive(current.flush());
+        expect(await drive(journal.readComposer(a))).toBeNull();
+        current.destroy();
+        expect(release).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+        ["failed", "destroy"],
+        ["skipped", "remove"],
+        ["absent", "clear"],
+        ["absent", "destroy"],
+        ["absent", "remove"],
+    ] as const)("keeps unload held with a %s journal until %s", async (outcome, finish) => {
+        const release = vi.fn();
+        const hold = vi.spyOn(resourceSync, "holdUnloadWarning").mockReturnValue(release);
+        if (outcome !== "absent") vi.spyOn(journal, "putComposer").mockResolvedValue(outcome);
+        const current = outcome === "absent" ? createComposer() : composer();
+        if (outcome === "absent") mounted.push(current);
+        current.switchTo(a);
+        current.input = "only copy";
+        await drive(current.flush());
+        expect(hold).toHaveBeenCalledOnce();
+        expect(release).not.toHaveBeenCalled();
+        expect(await drive(journal.readComposer(a))).toBeNull();
+        if (finish === "clear") current.input = "";
+        else if (finish === "remove") forgetCharacter("c", { discard: true });
+        else current.destroy();
+        expect(release).toHaveBeenCalledOnce();
+        current.destroy();
+        expect(release).toHaveBeenCalledOnce();
+    });
+
     it("journals draft-only edits across switches and reloads and defaults old rows to an empty draft", async () => {
         const first = composer();
         first.switchTo(a);
@@ -190,7 +293,7 @@ describe("durable composers", () => {
         first.switchTo(a);
         expect(first.draft).toBe("edited while away");
         await drive(first.flush());
-        expect(await drive(journal.readComposer(a))).toEqual({
+        expect(await drive(journal.readComposer(a))).toMatchObject({
             input: "",
             draft: "edited while away",
             translate: "",
@@ -237,7 +340,7 @@ describe("durable composers", () => {
         });
         expect({ ...snapshot(reloaded), draft: reloaded.draft }).toEqual(saved);
         expect(await drive(journal.readComposerSend(a))).toBeNull();
-        expect(await drive(journal.readComposer(a))).toEqual({
+        expect(await drive(journal.readComposer(a))).toMatchObject({
             ...saved,
             userMessageId: "draft-message",
             sent: "draft",
@@ -277,7 +380,7 @@ describe("durable composers", () => {
         first.placeSend(a, send);
         expect({ ...snapshot(first), draft: first.draft }).toEqual(saved);
         expect(await drive(journal.readComposerSend(a))).toBeNull();
-        expect(await drive(journal.readComposer(a))).toEqual({
+        expect(await drive(journal.readComposer(a))).toMatchObject({
             ...saved,
             sent: "draft",
             userMessageId: "draft-message",
@@ -402,12 +505,12 @@ describe("durable composers", () => {
         await vi.advanceTimersByTimeAsync(490);
         expect(await drive(journal.readComposer(a))).toBeNull();
         await vi.advanceTimersByTimeAsync(500 - (Date.now() - lastEdit));
-        expect(await drive(journal.readComposer(a))).toEqual({
+        expect(await drive(journal.readComposer(a))).toMatchObject({
             input: "written while stashed",
             translate: "translation draft",
             files: ["keep"],
         });
-        expect(await drive(journal.readComposer(b))).toEqual({ input: "B draft", translate: "", files: [] });
+        expect(await drive(journal.readComposer(b))).toMatchObject({ input: "B draft", translate: "", files: [] });
         first.destroy();
 
         const reloaded = composer();
@@ -501,7 +604,7 @@ describe("durable composers", () => {
                 expect(drafts.takeUnplaced({ chaId: "c", chatId: "a" })).toBeUndefined();
                 reloaded.translate = "edited translation";
                 await drive(reloaded.flush());
-                expect(await drive(journal.readComposer(a))).toEqual({
+                expect(await drive(journal.readComposer(a))).toMatchObject({
                     input: "unconfirmed",
                     translate: "edited translation",
                     files: ["attachment"],
@@ -520,7 +623,7 @@ describe("durable composers", () => {
         first.input = "";
         first.input = "follow-up";
         await drive(first.flush());
-        expect(await drive(journal.readComposer(a))).toEqual({ input: "follow-up", translate: "", files: [] });
+        expect(await drive(journal.readComposer(a))).toMatchObject({ input: "follow-up", translate: "", files: [] });
         first.input = "";
         await drive(first.flush());
         expect(await drive(journal.readComposer(a))).toBeNull();
@@ -547,7 +650,7 @@ describe("durable composers", () => {
         expect(reloaded.input).toBe("original");
         // The restored draft took over the hand-off, so clearing it cannot bring the text back.
         expect(await drive(journal.readComposerSend(a))).toBeNull();
-        expect(await drive(journal.readComposer(a))).toEqual({
+        expect(await drive(journal.readComposer(a))).toMatchObject({
             input: "original",
             translate: "",
             files: [],
@@ -574,7 +677,7 @@ describe("durable composers", () => {
         first.placeSend(a, attempt);
         expect(await drive(journal.readComposerSend(a))).toBeNull();
         // The queued file makes it another input: the draft keeps both, without the send's ids.
-        expect(await drive(journal.readComposer(a))).toEqual({
+        expect(await drive(journal.readComposer(a))).toMatchObject({
             input: "original{{inlayed::old-file}}",
             translate: "",
             files: ["new-file"],
@@ -606,7 +709,7 @@ describe("durable composers", () => {
         drafts.settle(ref, attempt, { landed: true, ok: true, selected: true, composerEmpty: false });
         first.settleSend(a, attempt.userMessageId, true);
         expect(await drive(journal.readComposerSend(a))).toBeNull();
-        expect(await drive(journal.readComposer(a))).toEqual({ input: "continue", translate: "", files: [] });
+        expect(await drive(journal.readComposer(a))).toMatchObject({ input: "continue", translate: "", files: [] });
         first.destroy();
         const reloaded = composer();
         reloaded.switchTo(a);
@@ -649,7 +752,7 @@ describe("durable composers", () => {
         await drive(reloaded.restore(a, { ...checks, inlayExists: async (id) => id === "present" }));
         expect(snapshot(reloaded)).toEqual({ input: "saved", translate: "translation", files: ["present"] });
         await drive(reloaded.flush());
-        expect(await drive(journal.readComposer(a))).toEqual({
+        expect(await drive(journal.readComposer(a))).toMatchObject({
             input: "saved",
             translate: "translation",
             files: ["present"],
