@@ -44,6 +44,7 @@ vi.mock("src/ts/storage/serverAuth", async () =>
 
 import { language } from "src/lang";
 import { chatHistoryDialog } from "src/ts/checkpoints/chatHistory.svelte";
+import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { setStorageController } from "./storageContext";
 import { StorageController } from "./storageController.svelte";
 import StorageChatHistory from "./StorageChatHistory.svelte";
@@ -435,4 +436,42 @@ describe("Storage chat history", () => {
             expect(button(labels.importFile).disabled).toBe(false);
         },
     );
+
+    it("labels active and trashed backups of archived groups distinctly without changing normal character labels", async () => {
+        installFlatDatabaseWithChats({
+            characters: [
+                { chaId: "character-a", type: "character", name: "Harbor keeper", chats: [] },
+                { chaId: "group-1", type: "group", name: "Old party", characters: [], chats: [] },
+            ],
+        });
+        try {
+            const archivedActive: ChatHistoryLineageSummary = {
+                ...connected,
+                characterId: "group-1",
+                chatId: "group-chat-active",
+                characterName: "Old party",
+                chatName: "Campfire",
+                state: "active",
+            };
+            const archivedTrashed: ChatHistoryLineageSummary = {
+                ...connected,
+                characterId: "group-1",
+                chatId: "group-chat-trashed",
+                characterName: "Old party",
+                chatName: "Ruins",
+                state: "trashed",
+            };
+            mocks.list.mockResolvedValueOnce({
+                outcome: "ok",
+                value: { lineages: [connected, archivedActive, archivedTrashed], next: null },
+            });
+            await open();
+            expect(row("Arrival").textContent).toContain(labels.states.active);
+            expect(row("Campfire").textContent).toContain(labels.states.archivedGroup);
+            expect(row("Campfire").textContent).not.toContain(labels.states.active);
+            expect(row("Ruins").textContent).toContain(labels.states.archivedGroupTrashed);
+        } finally {
+            installFlatDatabaseWithChats({ characters: [] });
+        }
+    });
 });

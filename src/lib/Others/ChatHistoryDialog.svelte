@@ -3,6 +3,7 @@
     import { onMount } from "svelte";
     import { language } from "src/lang";
     import { alertConfirm, alertError, alertNormal } from "src/ts/alert";
+    import { isArchivedGroup } from "src/ts/storage/archivedGroup";
     import { findCharacter } from "src/ts/storage/characterStore.svelte";
     import {
         chatHistoryBusy,
@@ -22,10 +23,10 @@
      * The capture dialog of one lineage (`chatHistoryDialog`, `src/ts/checkpoints/chatHistory.svelte.ts`): its
      * captures newest first, grouped by local day, one page at a time with "Load more" following the page's
      * `next`. An action takes the selected row when pressed and holds `chatHistoryBusy` until the list is read
-     * again, as far as it was shown; one runs at a time. "New chat" shows only while the lineage's character
-     * exists, and the client checks it again after its read; "Save as file", pin and delete stay available when
-     * the character or chat is gone, and the dialog stays open when the chat goes. A capture whose read answers
-     * `corrupt` stays listed, marked damaged.
+     * again, as far as it was shown; one runs at a time. "New chat" requires an existing, non-archived
+     * character, and the client checks again after its read. Preview, "Save as file", pin and delete are
+     * available even for archived groups or deleted characters. A capture whose read answers `corrupt`
+     * stays listed, marked damaged.
      */
 
     interface Props {
@@ -42,7 +43,9 @@
     let damaged: string[] = $state([]);
     let pending = $state(true);
     const disabled = $derived(pending || $chatHistoryBusy);
-    const characterThere = $derived(findCharacter(target.characterId) !== undefined);
+    const owner = $derived(findCharacter(target.characterId));
+    const ownerArchived = $derived(isArchivedGroup(owner));
+    const characterThere = $derived(owner !== undefined && !ownerArchived);
     const days = $derived(groupByDay(captures));
     let closeButton: HTMLButtonElement | undefined = $state();
     let active = true;
@@ -161,6 +164,9 @@
                 case "characterGone":
                     alertError(strings.errors.characterGone);
                     return;
+                case "groupArchived":
+                    alertError(strings.errors.groupArchived);
+                    return;
                 default:
                     failed(row, result);
             }
@@ -238,7 +244,9 @@
                 onclick={remove}>{strings.delete}</button
             >
         </div>
-        {#if !characterThere}<p class="text-xs text-textcolor2">{strings.characterGone}</p>{/if}
+        {#if !characterThere}
+            <p class="text-xs text-textcolor2">{ownerArchived ? strings.groupArchived : strings.characterGone}</p>
+        {/if}
         {#if pending}<p role="status" class="text-textcolor2">{strings.working}</p>{/if}
         {#if captures.length === 0 && !pending}<p class="text-textcolor2">{strings.empty}</p>{/if}
         <div class="grid md:grid-cols-2 gap-4">

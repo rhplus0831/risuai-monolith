@@ -28,10 +28,11 @@ import {
     type ChatHistoryStatusAnswer,
 } from "../../../shared/chatHistory.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
-import { importChatEnvelope } from "../characters";
+import { confirmExportChatMemos, importChatEnvelope } from "../characters";
 import { streamToFile } from "../drive/streamToFile";
 import { downloadFile } from "../globalApi.svelte";
 import { chatFileMemory, exportChatMemory } from "../process/structuredMemory.svelte";
+import { isArchivedGroup } from "../storage/archivedGroup";
 import { findCharacter } from "../storage/characterStore.svelte";
 import { readWithDeadline } from "../storage/readDeadline";
 import { authFetch, ensureAuth } from "../storage/serverAuth";
@@ -55,12 +56,13 @@ import { selectSingleFileHandle } from "../util";
  * server route, and each action reads the capture again, since the import changes the envelope it gets:
  * - `newChatFromCapture` removes from the read chat what a chat file leaves out (`exportChatMemory`: a
  *   sealed `hypaV3Data` always, the messages' and candidates' memory receipts when the chat held memory
- *   rows), then without an await finds the lineage's character (`characterGone`, writing nothing), names the
- *   chat after the capture's local date and time, drops a `folderId` the character has no folder for, and
- *   imports the envelope with `importChatEnvelope`: a fresh chat id, no pin, its bindings reviewed, its
- *   memory restored from the envelope's entry for the captured chat id. The selection stays.
+ *   rows), then without an await checks the lineage's character (`characterGone` or `groupArchived` writes
+ *   nothing), names the chat after the capture's local date and time, drops a `folderId` the character has no
+ *   folder for, and imports the envelope with `importChatEnvelope`: a fresh chat id, no pin, its bindings
+ *   reviewed, captured memos kept, and its memory restored from the envelope's entry for the captured chat
+ *   id. The selection stays.
  * - `saveCaptureFile` downloads the read chat with the same removals as a `risuChat` v2 file named as a
- *   chat export names one; it needs no character.
+ *   chat export names one. It needs no character and includes memos only on explicit opt-in.
  */
 
 /** A capture dialog's lineage, with the names its title and a saved file use after the chat or character is gone. */
@@ -93,9 +95,12 @@ export type ChatHistoryFailure =
 
 export type ChatHistoryResult<T> = { outcome: "ok"; value: T } | ChatHistoryFailure;
 
-/** How "New chat from this capture" ended: the created chat, a gone character (nothing written), or a failed read. */
+/** How "New chat from this capture" ended: a created chat, a missing or archived owner, or a failed read. */
 export type ChatHistoryNewChatResult =
-    { outcome: "ok"; chatId: string; name: string } | { outcome: "characterGone" } | ChatHistoryFailure;
+    | { outcome: "ok"; chatId: string; name: string }
+    | { outcome: "characterGone" }
+    | { outcome: "groupArchived" }
+    | ChatHistoryFailure;
 
 /** How "Save as file" ended: the file was handed to the download, or the read failed. */
 export type ChatHistorySaveResult = { outcome: "ok" } | ChatHistoryFailure;
@@ -567,6 +572,9 @@ export async function newChatFromCapture(
     stripForChatFile(read.value);
     // No await from here to the import: the character found is the one written.
     const character = findCharacter(target.characterId);
+    if (isArchivedGroup(character)) {
+        return { outcome: "groupArchived" };
+    }
     if (!character) {
         return { outcome: "characterGone" };
     }
@@ -586,7 +594,8 @@ export async function newChatFromCapture(
 
 /**
  * Downloads capture `captureId`, read for this call, as a `risuChat` v2 file under a chat export's name
- * for the lineage's character. Its id, pin, name, bindings, folder, and memos stay as captured.
+ * for the lineage's character. Its id, pin, name, bindings, and folder stay as captured. Non-empty
+ * memos are included only when the user opts in through the same prompt as a JSON chat export.
  */
 export async function saveCaptureFile(
     target: ChatHistoryDialogTarget,
@@ -597,10 +606,18 @@ export async function saveCaptureFile(
         return read;
     }
     const { entry } = stripForChatFile(read.value);
+    const chat = read.value.envelope.data;
+    const includeMemos =
+        isPlainObject(chat.memos) &&
+        Object.keys(chat.memos).length > 0 &&
+        (await confirmExportChatMemos(language.chatMemos.exportQuestion));
+    if (!includeMemos) {
+        delete chat.memos;
+    }
     const file = {
         type: "risuChat",
         ver: 2,
-        data: read.value.envelope.data,
+        data: chat,
         folders: [],
         ...(entry ? { structuredMemory: [entry] } : {}),
     };

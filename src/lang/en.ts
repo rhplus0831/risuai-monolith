@@ -155,7 +155,7 @@ export const languageEnglish = {
         chatTrashDays:
             "Permanently deletes trashed chats after this many days (checked hourly). Lowering it may purge older trashed chats on the next check.",
         chatHistoryEnabled:
-            "Automatically saves dated backups of each chat whenever it changes, separate from full backups. Turning this off stops new backups while keeping existing ones.",
+            "Automatically backs up changed chats separately from full backups. Turning this off stops new backups, but existing backups are still cleaned up based on age and size limits.",
         chatHistoryMinutes: "How often (in minutes) to check for changed chats, save new backups, and run cleanup.",
         chatHistoryDays:
             "Deletes backups older than this many days on cleanup. Each existing chat's newest backup and pinned backups are always kept.",
@@ -2388,9 +2388,9 @@ export const languageEnglish = {
         deleteConfirm: (name: string) => `Delete checkpoint “${name}”?\n\nThis cannot be undone.`,
         loaded: "Checkpoint loaded.",
         refreshPending:
-            "Checkpoint loaded, but this tab still has unsaved changes from the previous state. Those changes will be discarded and the chat will refresh shortly.",
+            "Checkpoint loaded on the server. Could not confirm that this tab shows the restored chat.\n\nCheck the chat and reload if needed. Refreshing discards any unsaved edits in this tab.",
         loadUnknown:
-            "Could not confirm whether the checkpoint finished loading; refreshing the chat. Check the chat and safety checkpoints before retrying.",
+            "Could not confirm whether the checkpoint loaded. A chat refresh was attempted. Check the chat and safety checkpoints before retrying.",
         autoPolicy: "Automatic checkpoints",
         off: "Off",
         on: "On",
@@ -3603,8 +3603,8 @@ export const languageEnglish = {
                 openPanel: "Open memory panel",
                 unlisted: (count: number) =>
                     count === 1
-                        ? "1 more quiet thread will appear after you handle these."
-                        : `${count} more quiet threads will appear after you handle these.`,
+                        ? "1 more quiet thread can appear on a later reply once space opens."
+                        : `${count} more quiet threads can appear on a later reply once space opens.`,
             },
             done: "Done",
             cancel: "Cancel",
@@ -3653,14 +3653,14 @@ export const languageEnglish = {
             resetNothing: "No saved HypaV3 summaries to clear.",
         },
         rebuild: {
-            offer: "Fill gaps: missed turns · Rebuild: keep your edits · Start over: reset all",
+            offer: "Fill gaps: missed turns · Rebuild: keep locked, pinned, or edited pages and threads you added · Start over: reset all",
             languageChanged: (recorded: string, current: string) =>
                 `Existing records are in “${recorded}”, while current language is “${current}”. Rebuild to apply the new language.`,
             rebuild: "Rebuild",
             fresh: "Start over",
             fillGaps: "Fill gaps",
             confirmRebuild: (cost: string) =>
-                `Rebuild this chat's memory from its messages?\n\nPages and threads will be rewritten while keeping your locked, pinned, edited, or added items. Replies are blocked until it finishes or is abandoned.\n\n${cost}`,
+                `Rebuild this chat's memory from its messages?\n\nLocked, pinned, or edited pages and threads you added stay. Automatically created threads are rewritten and their status and reminder edits are lost.\n\nReplies are blocked until Rebuild finishes or is abandoned.\n\n${cost}`,
             confirmFresh: (cost: string) =>
                 `Discard all memory records and rebuild from scratch?\n\nEvery page, event, thread (including your edits), and trash will be replaced. Replies are blocked until it finishes or is abandoned. This cannot be undone.\n\n${cost}`,
             confirmBackfill: (cost: string) =>
@@ -4344,6 +4344,8 @@ export const languageEnglish = {
                 states: {
                     active: "In chat list",
                     trashed: "In trash",
+                    archivedGroup: "Archived group",
+                    archivedGroupTrashed: "Archived group · In trash",
                     chatGone: "Chat deleted",
                     characterGone: "Character deleted",
                 },
@@ -4402,9 +4404,11 @@ export const languageEnglish = {
                 created: (name: string) => `Created chat “${name}”.`,
                 characterGone:
                     "This character was deleted, so backups can only be saved as files and imported from a character's chat list.",
+                groupArchived: "New chats cannot be created in this archived group. You can save backups as files.",
                 errors: {
                     characterGone:
                         "Character no longer exists, so no chat was created. Save the backup as a file instead.",
+                    groupArchived: "Could not create a chat in this archived group. Save the backup as a file.",
                     missing: "This backup no longer exists.",
                     corrupt: "This backup is damaged and cannot be read. Delete it to remove it from the list.",
                     pinLimit: (max: number) => `At most ${max} backups can be pinned. Unpin another one first.`,

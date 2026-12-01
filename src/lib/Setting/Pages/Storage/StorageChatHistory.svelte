@@ -18,6 +18,8 @@
         runChatHistoryPass,
         type ChatHistoryFailure,
     } from "src/ts/checkpoints/chatHistory.svelte";
+    import { isArchivedGroup } from "src/ts/storage/archivedGroup";
+    import { findCharacter } from "src/ts/storage/characterStore.svelte";
     import {
         CHAT_HISTORY_LIST_LIMIT,
         type ChatHistoryLineageSummary,
@@ -97,6 +99,15 @@
 
     function shownName(name: string): string {
         return name === "" ? strings.unnamed : name;
+    }
+
+    function lineageStateLabel(lineage: ChatHistoryLineageSummary): string {
+        const owner = findCharacter(lineage.characterId);
+        if (isArchivedGroup(owner)) {
+            if (lineage.state === "active") return strings.states.archivedGroup;
+            if (lineage.state === "trashed") return strings.states.archivedGroupTrashed;
+        }
+        return strings.states[lineage.state];
     }
 
     function clearList() {
@@ -379,7 +390,7 @@
                                     <span class="truncate">{shownName(lineage.characterName)}</span>
                                     <span
                                         class:text-draculared={lineage.state === "chatGone" ||
-                                            lineage.state === "characterGone"}>{strings.states[lineage.state]}</span
+                                            lineage.state === "characterGone"}>{lineageStateLabel(lineage)}</span
                                     >
                                     <span>{strings.copyCount(lineage.captureCount)}</span>
                                     <span class="wrap-anywhere"

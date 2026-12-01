@@ -249,7 +249,7 @@ export function rmCharEmotion(chaId: string, emotionId: number) {
     }
 }
 
-async function confirmExportChatMemos(question: string) {
+export async function confirmExportChatMemos(question: string) {
     const { exportLeaveOut, exportInclude } = language.chatMemos;
     return (await alertSelect([exportLeaveOut, exportInclude], question)) === "1";
 }

@@ -142,11 +142,12 @@
   `exportChatMemory` to the read chat as a successful memory read whose `rows` is `memoryRows`: a sealed `hypaV3Data`
   always goes, and the `generationInfo.memory` receipts of messages and candidates go only when the chat held memory
   rows, so a `notAutomatic` receipt written without a run stays otherwise.
-- "New chat from this capture" then, without an await, finds the lineage's character (`characterGone`: nothing written),
-  names the chat `<name> (<capture's local date and time>)`, drops a `folderId` the character has no folder for, and
-  calls `importChatEnvelope`: a fresh chat id also when the captured id is free, no pin, bindings to review, and the
-  envelope's memory restored through `restoreChatMemory`.
-- "Save as file" downloads the read chat as a `risuChat` v2 file under a chat export's name; it needs no character.
+- "New chat from backup" then, without an await, checks the lineage's character (`characterGone` or `groupArchived`
+  writes nothing), names the chat `<name> (<capture's local date and time>)`, drops an unknown `folderId`, and calls
+  `importChatEnvelope` with a fresh chat ID, no pin, bindings to review, captured memos, and memory restored through
+  `restoreChatMemory`. The dialog hides this action for archived groups and deleted characters.
+- "Save as file" downloads a `risuChat` v2 file under a chat export's name. No character is required. Non-empty memos
+  are included only when the user opts in through the JSON chat export prompt.
 - `POST run` awaits `pass.run()` and answers when the pass ends: 409 for `running` and `maintenance`, 503 for `closed`
   (with `Retry-After: 5`) and `unavailable`. On every route but `status`, an unavailable store is 503 and a failed one
   500; a refusal names a `ChatHistoryErrorCode`.
@@ -155,7 +156,8 @@
   closes. "Load more" follows `next`; a newer read drops an older one's answer.
 - It shows the setting, the counts, both byte totals, the last pass or none, and notices for `shortage` and `overCap`;
   an unavailable store or a failed status read leaves only Refresh. A row shows a lineage's names, state, capture count
-  and newest capture's time, and opens its capture dialog through `chatHistoryDialog`.
+  and newest capture's time, and opens its capture dialog through `chatHistoryDialog`. Active or trashed chats of
+  archived groups get distinct row labels. Filtering and bulk deletion use the server's lineage state.
 - Its actions run one at a time: "Run now", a lineage's delete, the `notConnected` and `all` deletes, each delete after
   one `alertConfirm`, and the file's export and import. The run request has no deadline, so "Run now" stays disabled
   until the pass ends; a pass running already, timed or from another tab, is refused `running`.

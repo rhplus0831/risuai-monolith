@@ -9,11 +9,12 @@ import { deferred } from "./tests/checkpointServer";
 const mocks = vi.hoisted(() => ({
     fetch: vi.fn<typeof import("../storage/serverAuth").authFetch>(),
     download: vi.fn<typeof import("../globalApi.svelte").downloadFile>(),
+    select: vi.fn<typeof import("../alert").alertSelect>(),
 }));
 vi.mock("../storage/serverAuth", async () =>
     (await import("../storage/tests/serverAuthMock")).createServerAuthMock({ authFetch: mocks.fetch }),
 );
-vi.mock("../alert", async () => (await import("../tests/alertMock")).createAlertMock());
+vi.mock("../alert", async () => (await import("../tests/alertMock")).createAlertMock({ alertSelect: mocks.select }));
 vi.mock("../globalApi.svelte", async () =>
     (await import("../tests/globalApiMock")).createGlobalApiMock({ downloadFile: mocks.download }),
 );
@@ -230,6 +231,41 @@ describe("chat history", () => {
         expect(b.fake.requests.filter((request) => request.method === "POST")).toEqual([]);
         expect(b.chat.chatList("c")).toEqual([]);
         expect(memoryRequests).toEqual([]);
+    });
+
+    it("refuses to create a chat from a capture owned by an archived group and writes nothing", async () => {
+        const groupId = b.characterStore.addCharacter({
+            name: "Old group",
+            type: "group",
+            characters: [],
+            chats: [],
+        });
+        await b.sync.flushResources();
+        const before = b.serverText();
+        const chatsBefore = b.chat.chatList(groupId).map((chat) => chat.id);
+        b.fake.requests.length = 0;
+        const groupTarget = { characterId: groupId, chatId: "k", characterName: "Old group", chatName: "Story" };
+        expect(await client.newChatFromCapture(groupTarget, capture.id)).toEqual({ outcome: "groupArchived" });
+        await b.sync.flushResources();
+        expect(b.serverText()).toBe(before);
+        expect(b.fake.requests.filter((request) => request.method === "POST")).toEqual([]);
+        expect(b.chat.chatList(groupId).map((chat) => chat.id)).toEqual(chatsBefore);
+        expect(memoryRequests).toEqual([]);
+    });
+
+    it.each([
+        { label: "leaves memos out when declined", choice: "0", expectMemos: false },
+        { label: "includes memos only on explicit opt-in", choice: "1", expectMemos: true },
+    ])("saveCaptureFile asks before exporting private memos and $label", async ({ choice, expectMemos }) => {
+        const memos = { "note-1": { text: "Private note", createdAt: 1, updatedAt: 2 } };
+        answer = readAnswer(false, false);
+        answer.envelope.data.memos = memos;
+        mocks.select.mockResolvedValueOnce(choice);
+        expect(await client.saveCaptureFile(target, capture.id)).toEqual({ outcome: "ok" });
+        expect(mocks.select).toHaveBeenCalledTimes(1);
+        const file = JSON.parse(mocks.download.mock.calls[0][1] as string);
+        if (expectMemos) expect(file.data.memos).toEqual(memos);
+        else expect(file.data).not.toHaveProperty("memos");
     });
 
     it.each([

@@ -237,4 +237,20 @@ describe("chat history dialog", () => {
         expect(target.querySelector("li")?.textContent).toContain(labels.damaged);
         expect(close).not.toHaveBeenCalled();
     });
+
+    it("hides New chat and explains why for an archived group while keeping Save as file", async () => {
+        installFlatDatabaseWithChats({
+            characters: [{ chaId: "c", type: "group", name: "Old group", characters: [], chats: [] }],
+        });
+        rows = [row(0)];
+        mocks.save.mockResolvedValue({ outcome: "ok" });
+        await render();
+        select(rows[0]);
+        expect(findButton(labels.newChat)).toBeUndefined();
+        expect(target.textContent).toContain(labels.groupArchived);
+        expect(target.textContent).not.toContain(labels.characterGone);
+        button(labels.saveFile).click();
+        await settle();
+        expect(mocks.save).toHaveBeenCalledExactlyOnceWith(lineage, rows[0].id);
+    });
 });
