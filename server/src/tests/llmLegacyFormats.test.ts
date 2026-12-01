@@ -185,6 +185,20 @@ describe("the legacy formats on the server", () => {
         await registry.dispose();
     });
 
+    it("trims NovelAI output at the first speaker marker before a later system marker", async () => {
+        const { registry } = harness({ aiModel: "novelai_kayra" }, {}, () =>
+            json({ output: "A story\nUma: next turn\nsystem: later" }),
+        );
+        try {
+            expect(await run(registry, body())).toEqual({
+                type: "result",
+                response: { type: "success", result: "A story" },
+            });
+        } finally {
+            await registry.dispose();
+        }
+    });
+
     it("Kobold: the templated prompt at `api/v1/generate` with the sampler parameters", async () => {
         const { registry, calls } = harness(
             { aiModel: "kobold", koboldURL: "http://kobold.test/", maxContext: 4000, top_p: 0.9, top_k: 40 },

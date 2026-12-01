@@ -11,6 +11,7 @@ import { LLMTokenizer } from "../../../shared/llm.ts";
 import { encodeSecretPath } from "../../../shared/llmSecrets.ts";
 import type { TabTokenScope } from "../../../shared/tokenizerChoice.ts";
 import { createServerContext } from "../app.ts";
+import { MaintenanceError } from "../data/snapshots.ts";
 import { createTokenizers, type Tokenizers } from "../prompt/tokenizers/index.ts";
 import { createTokenCounter, GOOGLE_COUNT_TIMEOUT_MS, type TokenCountScope } from "../prompt/tokens.ts";
 import { createAuthStore } from "../routes/auth.ts";
@@ -141,6 +142,61 @@ async function listenForTokenRequests(app: Hono<AppEnv>, routeCounter: typeof co
 }
 
 describe("token routes", () => {
+    it("returns 503 without counting when maintenance begins during an authenticated body read", async () => {
+        const count = vi.fn(async () => 1);
+        const app = new Hono<AppEnv>();
+        app.onError((error, c) => {
+            if (error instanceof MaintenanceError) return c.json({ error: error.message }, 503);
+            throw error;
+        });
+        registerTokenRoutes(app, {
+            counter: { ...counter, count },
+            tokenizers,
+            googleAccessToken: () => undefined,
+            auth: createAuthStore(savePath),
+            limiter: async (_c, next) => next(),
+            maintenance: context.snapshots.gate,
+            shuttingDown: () => false,
+        });
+        const reading = deferred<void>();
+        const finish = deferred<void>();
+        const fragments = [`{"scope":${JSON.stringify(tabScope)},`, '"texts":["hello"]}'];
+        const body = new ReadableStream<Uint8Array>(
+            {
+                async pull(controller) {
+                    if (fragments.length === 1) {
+                        reading.resolve();
+                        await finish.promise;
+                    }
+                    controller.enqueue(Buffer.from(fragments.shift()!));
+                    if (fragments.length === 0) controller.close();
+                },
+            },
+            { highWaterMark: 0 },
+        );
+        const pending = app.request(TOKEN_COUNT_PATH, {
+            method: "POST",
+            headers: { ...headers, "content-type": "application/json" },
+            body,
+            duplex: "half",
+        } as RequestInit);
+
+        try {
+            expect(await Promise.race([reading.promise, pending])).toBeUndefined();
+            await context.snapshots.withMaintenance(async () => {
+                finish.resolve();
+                const response = await pending;
+                expect({ status: response.status, countCalls: count.mock.calls.length }).toEqual({
+                    status: 503,
+                    countCalls: 0,
+                });
+            });
+        } finally {
+            finish.resolve();
+            await pending;
+        }
+    });
+
     it("shares eight in-flight slots across count and encode, and releases a failed request's slot", async () => {
         const allEntered = deferred<void>();
         const failOne = deferred<void>();

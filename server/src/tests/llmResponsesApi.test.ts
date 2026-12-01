@@ -752,6 +752,26 @@ describe("OpenAI Responses API helpers", () => {
         });
     });
 
+    it("keys a completed streaming tool call by call_id after deltas keyed by item_id", async () => {
+        const call = {
+            type: "function_call",
+            call_id: "call_1",
+            name: "lookup",
+            arguments: '{"q":"x"}',
+            status: "completed",
+        };
+        const events = [
+            { type: "response.function_call_arguments.delta", item_id: "item_1", delta: '{"q":' },
+            { type: "response.output_item.done", item: { id: "item_1", ...call } },
+        ].map((event) => `data: ${JSON.stringify(event)}\n\n`);
+        const chunks = await collectStream(
+            sseStream(events).pipeThrough(__testResponsesAPI.getResponsesTranStream(baseArg())),
+        );
+
+        expect(JSON.parse(chunks[0].__tool_calls)).toHaveProperty("item_1.arguments", '{"q":');
+        expect(JSON.parse(chunks.at(-1)!.__tool_calls)).toEqual({ call_1: call });
+    });
+
     it("does not duplicate text from a completed streaming event", async () => {
         const stream = __testResponsesAPI.getResponsesTranStream(baseArg());
         const chunksPromise = collectStream(stream.readable);

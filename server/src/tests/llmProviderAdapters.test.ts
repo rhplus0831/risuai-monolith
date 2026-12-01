@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LLMFlags, LLMFormat } from "../../../shared/llm.ts";
-import type { RequestArgs, ToolCallRecord, ToolDescriptor } from "../../../shared/llm/request.ts";
+import type { InlaySignature, RequestArgs, ToolCallRecord, ToolDescriptor } from "../../../shared/llm/request.ts";
+import type { MultiModal } from "../../../shared/openai.ts";
 import { reformater } from "../llm/request.ts";
 import { applyAdditionalParameters } from "../llm/shared.ts";
 import {
@@ -115,6 +116,7 @@ const RESPONSES_INPUT = [
 ];
 const RESPONSES_URL = `${PROVIDER}/v1/responses`;
 const GOOGLE_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${SECRETS.google}`;
+const geminiAnswer = () => json({ candidates: [{ content: { parts: [{ text: "OK" }] } }] });
 
 const NANOGPT_KEY = "nanogpt-SENTINEL-8888";
 const NANOGPT_MODEL = "nano/model-1";
@@ -281,6 +283,62 @@ describe("the server provider adapters", () => {
             expect(recorded.calls.map((call) => (call.body as { messages: unknown }).messages)).toEqual([expected]);
             expect(recorded.result).toMatchObject({ type: "success", result: "ok" });
         }
+    });
+
+    it("sends the GPT-5.4 token budget as max_completion_tokens", async () => {
+        const { calls } = await run({
+            settings: { preset: { aiModel: "gpt-5.4" } },
+            arg: { ...prompt(), maxTokens: 123 },
+            upstream: () => chat("OK"),
+        });
+        expect(calls).toHaveLength(1);
+        expect(calls[0].body).toMatchObject({ model: "gpt-5.4", max_completion_tokens: 123 });
+        expect(calls[0].body).not.toHaveProperty("max_tokens");
+    });
+
+    it("omits response_format for GPT-5.4 Pro with a valid schema enabled", async () => {
+        const { calls } = await run({
+            settings: {
+                preset: {
+                    aiModel: "gpt-5.4-pro",
+                    jsonSchemaEnabled: true,
+                    jsonSchema: '{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]}',
+                },
+            },
+            arg: prompt(),
+            upstream: () => chat("OK"),
+        });
+        expect(calls).toHaveLength(1);
+        expect(calls[0].body).toHaveProperty("model", "gpt-5.4-pro");
+        expect(calls[0].body).not.toHaveProperty("response_format");
+    });
+
+    it("refuses multiple GPT generations with an offered tool before making a request", async () => {
+        const { calls, result } = await run({
+            settings: { preset: { aiModel: "gpt-5.4" }, providers: { genTime: 3 } },
+            arg: prompt(),
+            tools: [ROLL_DICE],
+            upstream: () => chat("OK"),
+        });
+        expect(result).toMatchObject({
+            type: "fail",
+            result: expect.stringContaining("cannot be used with tool calls"),
+        });
+        expect(calls).toEqual([]);
+    });
+
+    it("omits the GPT generation count when noMultiGen is set", async () => {
+        const scenario = {
+            settings: { preset: { aiModel: "gpt-5.4" }, providers: { genTime: 3 } },
+            arg: prompt(),
+            upstream: () => chat("OK"),
+        };
+        const batched = await run(scenario);
+        const single = await run({ ...scenario, arg: { ...scenario.arg, noMultiGen: true } });
+        expect(batched.calls).toHaveLength(1);
+        expect(batched.calls[0].body).toHaveProperty("n", 3);
+        expect(single.calls).toHaveLength(1);
+        expect(single.calls[0].body).not.toHaveProperty("n");
     });
 
     it("OpenAI-compatible, buffered: the proxy key, model, parameters, bias strings, additional parameters and headers, and the answer", async () => {
@@ -649,6 +707,32 @@ describe("the server provider adapters", () => {
         });
     });
 
+    it("keeps a buffered custom-model request buffered when its parameters set stream=true", async () => {
+        const { calls } = await run({
+            settings: {
+                preset: { aiModel: "xcustom:::buffered", credentialId: "buffered" },
+                credentials: [{ id: "buffered", name: "Buffered", type: "custom" }],
+                secrets: { credentials: { buffered: { key: "custom-key" } } },
+                customModels: [
+                    {
+                        id: "xcustom:::buffered",
+                        name: "Buffered",
+                        internalId: "buffered-model",
+                        url: "https://custom.test/v1/chat/completions",
+                        format: LLMFormat.OpenAICompatible,
+                        flags: [LLMFlags.hasStreaming, LLMFlags.hasFullSystemPrompt],
+                        tokenizer: 0,
+                        params: "stream=true",
+                    },
+                ],
+            },
+            arg: prompt(),
+            upstream: () => chat("OK"),
+        });
+        expect(calls).toHaveLength(1);
+        expect(calls[0].body).toMatchObject({ model: "buffered-model", stream: false });
+    });
+
     it("a custom model (`xcustom:::`), Mistral, and the legacy instruct format", async () => {
         const custom = await run({
             settings: {
@@ -955,6 +1039,48 @@ describe("the server provider adapters", () => {
         });
     });
 
+    it("preserves an explicit anthropic-beta header with one-hour caching enabled", async () => {
+        const beta = "fixture-beta-2026-01-01";
+        const { calls } = await run({
+            settings: {
+                preset: { aiModel: "claude-sonnet-4-5-20250929" },
+                providers: {
+                    claude1HourCaching: true,
+                    applyAdditionalParamsToAll: true,
+                    additionalParams: [["header::anthropic-beta", beta]],
+                },
+            },
+            arg: prompt(),
+            upstream: () => json({ content: [{ type: "text", text: "OK" }] }),
+        });
+        expect(calls).toHaveLength(1);
+        expect(calls[0].headers["anthropic-beta"]).toBe(beta);
+    });
+
+    it("applies the second Claude user turn's one-hour cache point to the merged text block", async () => {
+        const { calls } = await run({
+            settings: {
+                preset: { aiModel: "claude-sonnet-4-5-20250929" },
+                providers: { claude1HourCaching: true },
+            },
+            arg: {
+                ...prompt(),
+                formated: [
+                    { role: "user", content: "First" },
+                    { role: "user", content: "Second", cachePoint: true },
+                ],
+            },
+            upstream: () => json({ content: [{ type: "text", text: "OK" }] }),
+        });
+        expect(calls).toHaveLength(1);
+        expect(calls[0].body).toHaveProperty("messages", [
+            {
+                role: "user",
+                content: [{ type: "text", text: "First\n\nSecond", cache_control: { type: "ephemeral", ttl: "1h" } }],
+            },
+        ]);
+    });
+
     it("Anthropic, buffered: sends a system-only prompt as one trimmed user turn", async () => {
         const recorded = await run({
             settings: { preset: { aiModel: "claude-sonnet-4-5-20250929" } },
@@ -1243,6 +1369,113 @@ describe("the server provider adapters", () => {
                 { kind: "audio", id: "id-3", name: "gemini-audio", ext: "wav", data: "data:audio/wav;base64,BBBB" },
             ],
         });
+    });
+
+    it("sends a video inlay only to the Gemini model with video input", async () => {
+        const arg: RequestArgs = {
+            ...prompt(),
+            formated: [
+                {
+                    role: "user",
+                    content: "Describe the clip",
+                    multimodals: [{ type: "video", base64: "data:video/mp4;base64,AAAA" }],
+                },
+            ],
+        };
+        const image = await run({
+            settings: { preset: { aiModel: "gemini-2.5-flash-image" } },
+            arg,
+            upstream: geminiAnswer,
+        });
+        const video = await run({ settings: { preset: { aiModel: "gemini-2.5-flash" } }, arg, upstream: geminiAnswer });
+        const text = { text: "Describe the clip" };
+        expect(image.calls).toHaveLength(1);
+        expect(image.calls[0].body).toHaveProperty("contents", [{ role: "user", parts: [text] }]);
+        expect(video.calls).toHaveLength(1);
+        expect(video.calls[0].body).toHaveProperty("contents", [
+            { role: "user", parts: [text, { inlineData: { mimeType: "video/mp4", data: "AAAA" } }] },
+        ]);
+    });
+
+    it("replays only the stored Gemini signature from the requested model", async () => {
+        const model = "gemini-2.5-flash";
+        const signature = (source: string, content: string): MultiModal => ({
+            type: "signature",
+            base64: JSON.stringify({
+                source,
+                sourceFormat: LLMFormat.GoogleCloud,
+                signatures: [{ type: "text", content }],
+            } satisfies InlaySignature),
+        });
+        const { calls } = await run({
+            settings: { preset: { aiModel: model }, providers: { saveSignatures: true } },
+            arg: {
+                ...prompt(),
+                formated: [
+                    { role: "user", content: "Start" },
+                    {
+                        role: "assistant",
+                        content: "Earlier answer",
+                        multimodals: [signature("gemini-2.5-pro", "other-token"), signature(model, "matching-token")],
+                    },
+                    { role: "user", content: "Continue" },
+                ],
+            },
+            upstream: geminiAnswer,
+        });
+        expect(calls).toHaveLength(1);
+        expect(calls[0].body).toHaveProperty("contents", [
+            { role: "user", parts: [{ text: "Start" }] },
+            {
+                role: "model",
+                parts: [{ text: "Earlier answer" }, { thought: true, thoughtSignature: "matching-token" }],
+            },
+            { role: "user", parts: [{ text: "Continue" }] },
+        ]);
+    });
+
+    it("uses generateContent with text and image modalities when Gemini Flash Image is asked to stream", async () => {
+        const { calls } = await run({
+            settings: { preset: { aiModel: "gemini-2.5-flash-image" }, providers: { useStreaming: true } },
+            arg: { ...prompt(), useStreaming: true },
+            upstream: geminiAnswer,
+        });
+        expect(calls).toHaveLength(1);
+        expect(new URL(calls[0].url).pathname).toBe("/v1beta/models/gemini-2.5-flash-image:generateContent");
+        expect(calls[0].body).toMatchObject({ generation_config: { responseModalities: ["TEXT", "IMAGE"] } });
+    });
+
+    it("keeps both images in order when consecutive Gemini user turns merge", async () => {
+        const { calls } = await run({
+            settings: { preset: { aiModel: "gemini-2.5-flash" } },
+            arg: {
+                ...prompt(),
+                formated: [
+                    {
+                        role: "user",
+                        content: "First",
+                        multimodals: [{ type: "image", base64: "data:image/png;base64,AAAA" }],
+                    },
+                    {
+                        role: "user",
+                        content: "Second",
+                        multimodals: [{ type: "image", base64: "data:image/png;base64,BBBB" }],
+                    },
+                ],
+            },
+            upstream: geminiAnswer,
+        });
+        expect(calls).toHaveLength(1);
+        expect(calls[0].body).toHaveProperty("contents", [
+            {
+                role: "user",
+                parts: [
+                    { text: "First\nSecond" },
+                    { inlineData: { mimeType: "image/png", data: "AAAA" } },
+                    { inlineData: { mimeType: "image/png", data: "BBBB" } },
+                ],
+            },
+        ]);
     });
 
     it("Google, streaming: the cumulative chunks, and a preview", async () => {

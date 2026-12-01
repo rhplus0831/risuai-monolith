@@ -261,6 +261,13 @@ describe.each(providers)("$name SSE", ({ modelId, event }) => {
 });
 
 describe("OpenAI deltas and tool metadata", () => {
+    it("accumulates legacy OpenAI choices containing only text", async () => {
+        const { stream } = await start("gpt4o", () =>
+            response([frame({ choices: [{ text: "Hel" }] }), frame({ choices: [{ text: "lo" }] })]),
+        );
+        expect((await drain(stream)).map((chunk) => chunk["0"])).toEqual(["Hel", "Hello"]);
+    });
+
     it("preserves every multi-generation choice as cumulative text through the stream wrapper", async () => {
         const run = await start(
             "gpt4o",
