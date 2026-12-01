@@ -436,6 +436,7 @@ type CaptureRow = {
     messageCount: number;
     userTurns: number;
     preview: string;
+    fields: string;
 };
 
 type StoredCaptureRow = CaptureRow & { pages: string; fields: string; memory: string; memoryRows: number };
@@ -495,7 +496,7 @@ function reasonOf(value: string): ChatHistoryReason {
     return (CHAT_HISTORY_REASONS as readonly string[]).includes(value) ? (value as ChatHistoryReason) : "timed";
 }
 
-function captureSummary(row: CaptureRow): ChatHistoryCaptureSummary {
+function captureSummary(row: CaptureRow, hasMemos: boolean): ChatHistoryCaptureSummary {
     return {
         id: row.id,
         characterId: row.characterId,
@@ -503,6 +504,7 @@ function captureSummary(row: CaptureRow): ChatHistoryCaptureSummary {
         createdAt: row.createdAt,
         reason: reasonOf(row.reason),
         pinned: row.pinned === 1,
+        hasMemos,
         messageCount: row.messageCount,
         userTurns: row.userTurns,
         preview: JSON.parse(row.preview) as CheckpointPreview,
@@ -672,7 +674,7 @@ function prepareSource(db: DatabaseSync) {
 /** Every statement on the history file. */
 function prepareHistory(db: DatabaseSync) {
     const captureColumns =
-        "c.seq, c.id, l.characterId, l.chatId, c.createdAt, c.reason, c.pinned, c.messageCount, c.userTurns, c.preview";
+        "c.seq, c.id, l.characterId, l.chatId, c.createdAt, c.reason, c.pinned, c.messageCount, c.userTurns, c.preview, c.fields";
     const lineageColumns =
         "l.seq, l.characterId, l.chatId, l.chatName, l.characterName, l.orphanedAt, " +
         "(SELECT COUNT(*) FROM historyCaptures c WHERE c.lineageSeq = l.seq) AS captureCount, " +
@@ -747,7 +749,7 @@ function prepareHistory(db: DatabaseSync) {
         ),
         insertRef: db.prepare("INSERT INTO historyPageRefs (captureSeq, hash) VALUES (?, ?)"),
         capture: db.prepare(
-            `SELECT ${captureColumns}, c.pages, c.fields, c.memory, c.memoryRows ` +
+            `SELECT ${captureColumns}, c.pages, c.memory, c.memoryRows ` +
                 "FROM historyCaptures c JOIN historyChats l ON l.seq = c.lineageSeq WHERE c.id = ?",
         ),
         captureSummary: db.prepare(
@@ -1303,6 +1305,7 @@ export function createChatHistoryStore(options: {
                     createdAt,
                     reason,
                     pinned: false,
+                    hasMemos: summary(s, s.capture.get(id) as StoredCaptureRow).hasMemos,
                     messageCount,
                     userTurns,
                     preview,
@@ -1315,6 +1318,19 @@ export function createChatHistoryStore(options: {
             writes += 1;
         }
         return result;
+    }
+
+    function summary(s: HistoryStatements, row: CaptureRow): ChatHistoryCaptureSummary {
+        let hasMemos = false;
+        try {
+            const hash = parseFields(row.fields)?.get("memos");
+            const page = hash ? (s.page.get(hash) as { text: string } | undefined) : undefined;
+            const memos = page && contentPageHash(page.text) === hash ? JSON.parse(page.text) : null;
+            hasMemos = isPlainObject(memos) && Object.keys(memos).length > 0;
+        } catch {
+            // Listing and pinning remain available even when the memo page cannot be recovered.
+        }
+        return captureSummary(row, hasMemos);
     }
 
     /** Composes a capture into a chat file's envelope, every page checked against its hash. */
@@ -1536,7 +1552,7 @@ export function createChatHistoryStore(options: {
                 const cursor = cursorOf(listOptions.cursor, Number.MAX_SAFE_INTEGER);
                 const rows = s.captures.all(lineage.seq, cursor, limit + 1) as CaptureRow[];
                 const next = rows.length > limit ? rows[limit].seq : null;
-                return { outcome: "ok", captures: rows.slice(0, limit).map(captureSummary), next };
+                return { outcome: "ok", captures: rows.slice(0, limit).map((row) => summary(s, row)), next };
             });
         },
 
@@ -1548,7 +1564,7 @@ export function createChatHistoryStore(options: {
                 }
                 try {
                     const envelope = compose(s, row);
-                    return { outcome: "ok", capture: captureSummary(row), envelope, memoryRows: row.memoryRows === 1 };
+                    return { outcome: "ok", capture: summary(s, row), envelope, memoryRows: row.memoryRows === 1 };
                 } catch (error) {
                     // A `SyntaxError` here is the capture row's own preview JSON, which does not parse.
                     if (error instanceof CorruptCapture || error instanceof SyntaxError) {
@@ -1573,7 +1589,7 @@ export function createChatHistoryStore(options: {
                         }
                     }
                     s.setPinned.run(pinned ? 1 : 0, row.seq);
-                    return { outcome: "ok", capture: captureSummary({ ...row, pinned: pinned ? 1 : 0 }) };
+                    return { outcome: "ok", capture: summary(s, { ...row, pinned: pinned ? 1 : 0 }) };
                 });
             });
         },

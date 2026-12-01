@@ -156,7 +156,7 @@
 
     function newChat() {
         act(selected, async (row) => {
-            const result = await newChatFromCapture(target, row.id);
+            const result = await newChatFromCapture(target, row);
             switch (result.outcome) {
                 case "ok":
                     alertNormal(strings.created(result.name));
@@ -175,7 +175,7 @@
 
     function saveFile() {
         act(selected, async (row) => {
-            const result = await saveCaptureFile(target, row.id);
+            const result = await saveCaptureFile(target, row);
             if (result.outcome !== "ok") failed(row, result);
         });
     }

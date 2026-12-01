@@ -8,7 +8,8 @@ import {
     CHAT_HISTORY_EXPORT_PATH,
     CHAT_HISTORY_IMPORT_PATH,
     CHAT_HISTORY_PIN_PATH,
-    CHAT_HISTORY_READ_PATH,
+    CHAT_HISTORY_DOWNLOAD_PATH,
+    CHAT_HISTORY_RESTORE_PATH,
     CHAT_HISTORY_REASONS,
     CHAT_HISTORY_RUN_PATH,
     CHAT_HISTORY_STATUS_PATH,
@@ -24,14 +25,13 @@ import {
     type ChatHistoryLineageSummary,
     type ChatHistoryPassResult,
     type ChatHistoryRanAnswer,
-    type ChatHistoryReadAnswer,
+    type ChatHistoryRestoreAnswer,
     type ChatHistoryStatusAnswer,
 } from "../../../shared/chatHistory.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
-import { confirmExportChatMemos, importChatEnvelope } from "../characters";
+import { confirmExportChatMemos } from "../characters";
 import { streamToFile } from "../drive/streamToFile";
-import { downloadFile } from "../globalApi.svelte";
-import { chatFileMemory, exportChatMemory } from "../process/structuredMemory.svelte";
+import { alertClear, alertError } from "../alert";
 import { isArchivedGroup } from "../storage/archivedGroup";
 import { findCharacter } from "../storage/characterStore.svelte";
 import { readWithDeadline } from "../storage/readDeadline";
@@ -47,22 +47,13 @@ import { selectSingleFileHandle } from "../util";
  * as long as the file: `exportChatHistoryFile` streams the download into a `chat-history-<date>.sqlite`
  * file (`streamToFile`), and `importChatHistoryFile` uploads a picked `File` unread as the raw body, with
  * `replace` only when the person agreed to replace the captures a `replaceRequired` answer counted. The
- * routes carry no resource epoch and are outside the maintenance gate, so no request sends the epoch
- * header or checks the save admission. Every answer is checked before use: a refusal keeps the server's
+ * routes carry no resource epoch; restore checks maintenance on the server. Every answer is checked
+ * before use: a refusal keeps the server's
  * `ChatHistoryErrorCode` (`refused`), told apart from no answer at all and from an answer that is neither
  * the route's nor a coded refusal (`failed`).
  *
- * A capture comes back only as a chat written through the chat module or as a file, never through a
- * server route, and each action reads the capture again, since the import changes the envelope it gets:
- * - `newChatFromCapture` removes from the read chat what a chat file leaves out (`exportChatMemory`: a
- *   sealed `hypaV3Data` always, the messages' and candidates' memory receipts when the chat held memory
- *   rows), then without an await checks the lineage's character (`characterGone` or `groupArchived` writes
- *   nothing), names the chat after the capture's local date and time, drops a `folderId` the character has no
- *   folder for, and imports the envelope with `importChatEnvelope`: a fresh chat id, no pin, its bindings
- *   reviewed, captured memos kept, and its memory restored from the envelope's entry for the captured chat
- *   id. The selection stays.
- * - `saveCaptureFile` downloads the read chat with the same removals as a `risuChat` v2 file named as a
- *   chat export names one. It needs no character and includes memos only on explicit opt-in.
+ * Capture downloads stream directly to disk. Restore creates the chat on the server and publishes it
+ * through the resource feed. Both wait without a deadline and carry only the capture id and options.
  */
 
 /** A capture dialog's lineage, with the names its title and a saved file use after the chat or character is gone. */
@@ -97,7 +88,7 @@ export type ChatHistoryResult<T> = { outcome: "ok"; value: T } | ChatHistoryFail
 
 /** How "New chat from this capture" ended: a created chat, a missing or archived owner, or a failed read. */
 export type ChatHistoryNewChatResult =
-    | { outcome: "ok"; chatId: string; name: string }
+    | ({ outcome: "ok" } & Omit<ChatHistoryRestoreAnswer, "characterId">)
     | { outcome: "characterGone" }
     | { outcome: "groupArchived" }
     | ChatHistoryFailure;
@@ -124,6 +115,8 @@ const ERROR_CODES: Record<ChatHistoryErrorCode, true> = {
     invalidCursor: true,
     invalidLimit: true,
     missing: true,
+    characterGone: true,
+    groupArchived: true,
     corrupt: true,
     pinLimit: true,
     running: true,
@@ -230,6 +223,7 @@ function isCaptureSummary(value: unknown): value is ChatHistoryCaptureSummary {
         isCount(value.createdAt) &&
         (CHAT_HISTORY_REASONS as readonly unknown[]).includes(value.reason) &&
         typeof value.pinned === "boolean" &&
+        typeof value.hasMemos === "boolean" &&
         isCount(value.messageCount) &&
         isCount(value.userTurns) &&
         isPreview(value.preview)
@@ -289,37 +283,6 @@ function isStatusAnswer(value: unknown): value is ChatHistoryStatusAnswer {
         [value.captures, value.lineages, value.countedBytes, value.fileBytes].every(isCount) &&
         (value.lastPass === null || isPassResult(value.lastPass)) &&
         typeof value.overCap === "boolean"
-    );
-}
-
-/** Objects where the memory removals and the import reach into the chat: its messages and their candidates. */
-function isChatShape(value: unknown): boolean {
-    return (
-        isPlainObject(value) &&
-        typeof value.id === "string" &&
-        Array.isArray(value.message) &&
-        value.message.every(
-            (message) =>
-                isPlainObject(message) &&
-                (message.candidates == null ||
-                    (Array.isArray(message.candidates) && message.candidates.every(isPlainObject))),
-        )
-    );
-}
-
-function isReadAnswer(value: unknown): value is ChatHistoryReadAnswer {
-    if (!isPlainObject(value) || !isPlainObject(value.envelope)) {
-        return false;
-    }
-    const { envelope } = value;
-    return (
-        isCaptureSummary(value.capture) &&
-        typeof value.memoryRows === "boolean" &&
-        envelope.type === "risuChat" &&
-        envelope.ver === 2 &&
-        isChatShape(envelope.data) &&
-        Array.isArray(envelope.folders) &&
-        (envelope.structuredMemory === undefined || Array.isArray(envelope.structuredMemory))
     );
 }
 
@@ -417,14 +380,6 @@ export async function runChatHistoryPass(): Promise<ChatHistoryResult<ChatHistor
         answer.body.outcome === "ran" &&
         isPassResult(answer.body.result)
         ? { outcome: "ok", value: { outcome: "ran", result: answer.body.result } }
-        : unanswered(answer);
-}
-
-/** A capture as a chat file (`corrupt` when a page fails its hash, `missing` when it is gone). */
-export async function readChatHistoryCapture(id: string): Promise<ChatHistoryResult<ChatHistoryReadAnswer>> {
-    const answer = await send(CHAT_HISTORY_READ_PATH, { id });
-    return answer.kind === "response" && answer.status === 200 && isReadAnswer(answer.body)
-        ? { outcome: "ok", value: answer.body }
         : unanswered(answer);
 }
 
@@ -538,94 +493,73 @@ export async function importChatHistoryFile(file: File, replace: boolean): Promi
     return unanswered(answer);
 }
 
-/**
- * Applies to the read chat what a chat file leaves out (`exportChatMemory`, as a successful memory read
- * of the captured chat's records), and answers the envelope's memory entry for it when that holds records.
- * A capture without an entry (a chat with runs only) still has `memoryRows`, which decides the receipts.
- */
-function stripForChatFile({ envelope, memoryRows }: ChatHistoryReadAnswer) {
-    const entry = chatFileMemory(envelope.structuredMemory).get(envelope.data.id);
-    return exportChatMemory(envelope.data, {
-        outcome: "ok",
-        value: {
-            rows: memoryRows,
-            pages: Array.isArray(entry?.pages) ? entry.pages : [],
-            events: Array.isArray(entry?.events) ? entry.events : [],
-            threads: Array.isArray(entry?.threads) ? entry.threads : [],
-        },
-    });
-}
-
-/**
- * Creates a chat of the lineage's character from capture `captureId`, read for this call (see the module
- * header). A validation refusal of the chat throws, before any write.
- */
+/** Creates a fresh chat on the server; the resource feed supplies it to open tabs. */
 export async function newChatFromCapture(
     target: ChatHistoryDialogTarget,
-    captureId: string,
+    capture: Pick<ChatHistoryCaptureSummary, "id" | "createdAt">,
 ): Promise<ChatHistoryNewChatResult> {
-    const read = await readChatHistoryCapture(captureId);
-    if (read.outcome !== "ok") {
-        return read;
-    }
-    const { capture, envelope } = read.value;
-    stripForChatFile(read.value);
-    // No await from here to the import: the character found is the one written.
     const character = findCharacter(target.characterId);
-    if (isArchivedGroup(character)) {
-        return { outcome: "groupArchived" };
+    if (isArchivedGroup(character)) return { outcome: "groupArchived" };
+    if (!character) return { outcome: "characterGone" };
+    const answer = await send(
+        CHAT_HISTORY_RESTORE_PATH,
+        {
+            id: capture.id,
+            createdAtLabel: new Date(capture.createdAt).toLocaleString(),
+        },
+        null,
+    );
+    if (answer.kind === "response" && answer.status === 200 && isPlainObject(answer.body)) {
+        const { chatId, characterId, name, memoryOutcome } = answer.body;
+        if (
+            typeof chatId === "string" &&
+            typeof characterId === "string" &&
+            typeof name === "string" &&
+            (memoryOutcome === "none" || memoryOutcome === "restored" || memoryOutcome === "skipped")
+        ) {
+            if (memoryOutcome === "skipped") alertError(language.structuredMemory.memoryFile.restoreFailed(name));
+            return { outcome: "ok", chatId, name, memoryOutcome };
+        }
     }
-    if (!character) {
-        return { outcome: "characterGone" };
-    }
-    const chat = envelope.data;
-    const capturedName = typeof chat.name === "string" ? chat.name : target.chatName;
-    chat.name = `${capturedName} (${new Date(capture.createdAt).toLocaleString()})`;
-    // The envelope carries no folders: a folder of the character's is kept, any other id goes.
-    if (chat.folderId != null && !(character.chatFolders ?? []).some((folder) => folder.id === chat.folderId)) {
-        delete chat.folderId;
-    }
-    const imported = importChatEnvelope(target.characterId, envelope);
-    if (imported.outcome === "characterGone") {
-        return imported;
-    }
-    return { outcome: "ok", chatId: imported.chatIds[0], name: chat.name };
+    const failure = unanswered(answer);
+    return failure.outcome === "refused" && (failure.reason === "characterGone" || failure.reason === "groupArchived")
+        ? { outcome: failure.reason }
+        : failure;
 }
 
-/**
- * Downloads capture `captureId`, read for this call, as a `risuChat` v2 file under a chat export's name
- * for the lineage's character. Its id, pin, name, bindings, and folder stay as captured. Non-empty
- * memos are included only when the user opts in through the same prompt as a JSON chat export.
- */
+/** Prompts for private memos before requesting the streamed capture file. */
 export async function saveCaptureFile(
     target: ChatHistoryDialogTarget,
-    captureId: string,
+    capture: Pick<ChatHistoryCaptureSummary, "id" | "hasMemos">,
 ): Promise<ChatHistorySaveResult> {
-    const read = await readChatHistoryCapture(captureId);
-    if (read.outcome !== "ok") {
-        return read;
+    try {
+        const includeMemos = capture.hasMemos && (await confirmExportChatMemos(language.chatMemos.exportQuestion));
+        await ensureAuth();
+        const response = await authFetch(CHAT_HISTORY_DOWNLOAD_PATH, {
+            method: "POST",
+            cache: "no-store",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ id: capture.id, includeMemos }),
+        });
+        if (response.status !== 200 || !response.body) {
+            const body: unknown = await response.json().catch(() => null);
+            return unanswered({ kind: "response", status: response.status, body });
+        }
+        const fileName = `${target.characterName}_${new Date().toJSON()}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "");
+        return (await streamToFile(
+            response,
+            language.storagePage.chatHistory.panel.exporting,
+            fileName,
+            undefined,
+            "json",
+        ))
+            ? { outcome: "ok" }
+            : { outcome: "failed", reason: "request", error: "The file could not be opened" };
+    } catch (error) {
+        return { outcome: "failed", reason: "request", error: errorText(error) };
+    } finally {
+        alertClear();
     }
-    const { entry } = stripForChatFile(read.value);
-    const chat = read.value.envelope.data;
-    const includeMemos =
-        isPlainObject(chat.memos) &&
-        Object.keys(chat.memos).length > 0 &&
-        (await confirmExportChatMemos(language.chatMemos.exportQuestion));
-    if (!includeMemos) {
-        delete chat.memos;
-    }
-    const file = {
-        type: "risuChat",
-        ver: 2,
-        data: chat,
-        folders: [],
-        ...(entry ? { structuredMemory: [entry] } : {}),
-    };
-    await downloadFile(
-        `${target.characterName}_${new Date().toJSON()}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + ".json",
-        JSON.stringify(file),
-    );
-    return { outcome: "ok" };
 }
 
 /**
@@ -654,6 +588,8 @@ function withDetail(text: string, failure: ChatHistoryFailure): string {
 export function chatHistoryFailureText(failure: ChatHistoryFailure): string {
     const errors = language.storagePage.chatHistory.dialog.errors;
     switch (failure.reason) {
+        case "characterGone":
+        case "groupArchived":
         case "missing":
         case "corrupt":
         case "closed":

@@ -36,7 +36,6 @@ Sources the entries name (drop a line when no entry names it any more):
 
 - [Models and tools](#models-and-tools): 1
 - [Rendering](#rendering): 1
-- [Server](#server): 2
 
 ## Models and tools
 
@@ -77,38 +76,3 @@ stops cards that load web fonts this way; allowing only known font hosts (whose 
 most of those; loading and scoping the imported sheet is a larger change.
 
 **Decision:** owner, 2026-11-15: left as it is; the owner will deal with it separately. Do not fix it in passing.
-
-## Server
-
-### Capturing a large chat for the chat history holds the server for 0.6 to 2.7 s
-
-`examine` in `server/src/data/chatHistoryStore.ts` (`createChatHistoryStore`, line 1291) reads the whole chat, cuts and
-hashes every page, and writes the capture in one synchronous call, also when only the last page changed. Run on
-2026-11-29 at `dee4c62b4` on a real server ([measurement](../reports/measurements/server/chat-history-2026-11-29.md)):
-the turn was 715 to 763 ms for a chat of 20,000 messages (49 MB of rows) and 2,221 to 2,294 ms for a chat with 131.5 MB
-of structured memory records, and a read sent every 50 ms waited up to 878 ms and 2,674 ms during the first pass. A
-second capture after one appended message or one edited thread still took 81 to 82% of a first one. Before a loss the
-turn runs inside the resource store's write transaction (`chatStore.ts` `applyGroup`, `deleteChat`,
-`deleteCharacter`): a two-id `remove` answered in 589 ms and 1,908 ms against 0.3 ms without the capture, and a
-character's delete pays it once per chat (not measured).
-
-**Why it matters:** while one runs the server answers no other request, feed frames and streaming replies included,
-and the write a capture precedes holds the store for that long; every timed pass repeats it for each changed large chat.
-
-**Suggested handling:** reuse the newest capture's pages for the message rows that did not change (compare row texts by
-position against the stored page hashes before re-hashing), and decide whether a pass may read a large chat over
-several turns; today one turn per chat keeps every read one committed state with no read transaction left open.
-
-### Reading one large saved chat-history capture composes the entire payload synchronously without a byte budget
-
-`POST /api/chat-history/read` (`server/src/routes/chatHistory.ts:389`) calls `history.read(body.id)`
-(`server/src/data/chatHistoryStore.ts:1157`), which reads, hashes, and parses all pages of a capture synchronously and
-serializes the full transcript and structured-memory rows in one JSON response. Found 2026-12-01 by the wide review
-(Track 1, P2; source-traced against the 131.5 MB memory measurement fixture, latency/peak RSS not measured).
-
-**Why it matters:** Opening a very large capture can hold the serving thread and allocate multiple copies of the capture
-at once. Rejecting oversized captures with a hard `413` without a paginated read endpoint would lock users out of
-inspecting or recovering their own saved large captures.
-
-**Suggested handling:** Add a paginated or streamed capture-read protocol (or bounded preview + streaming recovery) so
-large captures remain inspectable and recoverable without unbounded single-turn memory use.

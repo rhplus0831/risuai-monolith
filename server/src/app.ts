@@ -1189,11 +1189,14 @@ export function createServerContext(options: {
         maintenance: snapshots.gate,
         chatHeld,
     });
-    // Not behind the maintenance gate and without the epoch: the history is not part of the store's epoch.
+    // History reads carry no epoch; creating a live chat checks the maintenance gate.
     // Its file export and import are tracked like backup operations, so dispose waits for them before
     // the history closes.
     registerChatHistoryRoutes(app, {
         history: chatHistory,
+        store: resources,
+        kinds: resourceKinds,
+        maintenance: snapshots.gate,
         pass: chatHistoryPass,
         auth,
         limiter: authenticatedRouteLimiter.middleware,

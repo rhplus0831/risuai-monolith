@@ -6,10 +6,9 @@
   its own beside the resource store, the store that writes, lists, reads back, pins, and deletes them, the timed pass
   that captures changed chats and runs the cleanup, the capture the resource store asks for before a loss, and the
   `/api/chat-history` routes over them.
-- A capture comes back only as a chat file envelope; nothing on the server writes the resource store, and no route
-  creates or replaces a chat from a capture. The client's capture dialog brings one back as a new chat through the chat
-  file import, or saves it as a chat file. The Storage page's panel shows the history's status and lineages, runs a
-  pass, deletes captures, and exports or imports the history file.
+- The capture dialog streams a capture as a chat file or asks the server to restore it as a fresh chat in the resource
+  store. Restore never replaces the source chat. The Storage page's panel shows the history's status and lineages, runs
+  a pass, deletes captures, and exports or imports the history file.
 - Neighbors: [server resources](server-resources.md) owns the resource store, the chat tables, and the checkpoint pages
   whose cutting rule captures share. [Structured memory](structured-memory/README.md) owns the record tables a capture
   reads. Whole-store snapshots and archives belong to [server backups](server-backups.md); the history is in neither,
@@ -29,13 +28,17 @@
   settles after the worker ended.
 - `server/src/data/contentPages.ts`: `cutRowPages`, `contentPageHash`, `MAX_PAGE_ROWS` and `MAX_PAGE_BYTES`, the
   page-cutting rule `checkpointStore.ts` and the history store both call.
+- `server/src/data/chatHistoryCapture.ts`: a private SQLite read snapshot, page validation, streaming chat JSON, import
+  sanitization against live settings, and atomic chat and memory restoration.
+- `server/src/data/chatHistoryFile/examineRunner.ts` and `examineWorker.ts`: one worker per pass, one outstanding
+  examine request, with only capture results crossing threads and write-fence invalidation after commits or termination.
 - `shared/chatHistory.ts`: the reasons (`CHAT_HISTORY_REASONS`), lineage states, capture and lineage summaries,
   `ChatHistoryEnvelope`, `ChatHistoryPassResult`, `ChatHistoryDeleteScope`, the list, pin and delete limits, and the
   routes' paths (`CHAT_HISTORY_PATH` and one per route), request and answer types, and `ChatHistoryErrorCode`.
 - `server/src/routes/chatHistory.ts`: `registerChatHistoryRoutes`. Its header states each route's answer and status
-  codes, the query and body rules, why no route checks the epoch or the maintenance gate, and the history file's
-  lifetimes. `CHAT_HISTORY_POST_PATHS` are the five POST paths whose 64 KiB cap (`CHAT_HISTORY_BODY_BYTES`) replaces the
-  app's body limit; the import is not one.
+  codes, the query and body rules, why history reads have no epoch, restore's maintenance gate, and transfer lifetimes.
+  `CHAT_HISTORY_POST_PATHS` are the six POST paths whose 64 KiB cap (`CHAT_HISTORY_BODY_BYTES`) replaces the app's body
+  limit; the import is not one.
 - `server/src/data/memoryStore.ts` `MEMORY_RECORD_TABLES`: each memory record kind's live table name, which the history
   store's reader uses on its own connection.
 - `server/src/data/resourceStore.ts` `BUSY_TIMEOUT_MS`: the busy timeout the read connection shares with the main one.
@@ -72,7 +75,7 @@
 - `src/ts/drive/streamToFile.ts` `streamToFile`: the export's download into a file, shared with the backups.
 - `src/lib/SideBars/SideChatList.svelte` `withHistoryNote`: the sentence the chat trash's two delete-forever questions
   end with (`storagePage.chatHistory.copiesMayRemain`).
-- `src/ts/characters.ts` `importChatEnvelope`: the v2 chat file import, which `importChat` and the client share.
+- `src/ts/characters.ts` `importChatEnvelope`: the v2 chat file import whose sanitization rules server restore follows.
 - `shared/database.ts`: `CHAT_HISTORY_MINUTES`, `CHAT_HISTORY_DAYS`, `CHAT_HISTORY_MAX_MB` and their normalizers, which
   `normalizeUi`, the pass, and the Storage page's leaves in `src/ts/setting/storageSettingsData.ts` share.
 
@@ -89,6 +92,8 @@
   as `first`.
 - The read transaction and the history write both run in one synchronous call, so a capture is the chat as last
   committed, also when called from inside an open resource-store write transaction.
+- Incremental capture reuses page hashes when page text is unchanged. Unchanged chat or memory revisions reuse their
+  validated page manifests without rereading the corresponding source rows; damaged reusable pages are rebuilt.
 - `read(captureId)` composes the envelope `{ type: "risuChat", ver: 2, data, folders: [], structuredMemory? }`, with
   each page checked against its hash. Candidates are normalized with `normalizeCandidateFields` as a checkpoint's
   `compose` does. It answers `memoryRows` beside the envelope; removing memory receipts and a sealed `hypaV3Data` is
@@ -117,8 +122,9 @@
   capturing, it asks `ensureFreeSpace` under `save/data/` for twice `liveDatabaseBytes` if a chat has no lineage,
   allowing for the copy and its WAL, or 256 MiB otherwise. A known shortage skips every candidate and sets `shortage`. A
   failed size read is the pass's `error`.
-- Then one candidate per turn: a chat `chatHeld` holds is skipped and stays a candidate, since its key did not move;
-  another goes through `examine(characterId, chatId, "timed")`. Only `captured` counts as a capture.
+- A chat `chatHeld` holds is skipped and stays a candidate, since its key did not move. File-backed passes use
+  `examineRunner.ts` / `examineWorker.ts` for each candidate's `examine`, keeping full-chat work off the serving thread.
+  The worker closes before cleanup or history replacement. Only `captured` counts as a capture.
 - On or off, the run then calls `markOrphans()`, `cleanup()` with the normalized `chatHistoryDays` and
   `chatHistoryMaxMb`, and `incrementalVacuum()`, which stops when the run would.
 
@@ -137,18 +143,33 @@
 
 - The routes (JWT, the authenticated limiter) call the store, the pass, and the file worker: `GET status` answers
   `status()` with the `chatHistoryEnabled` setting, and an unavailable store as a 200 with its reason; `GET chats` is
-  `listLineages` (`characterId`, `notConnected=1`), `GET captures` is `listCaptures`, and `POST read`, `pin` and
-  `delete` are `read`, `pin` and `delete`. A list's `limit` over `MAX_CHAT_HISTORY_LIST_LIMIT` is clamped to it.
-- The client reads a capture again for each action, since an import changes the envelope it gets. Both actions apply
-  `exportChatMemory` to the read chat as a successful memory read whose `rows` is `memoryRows`: a sealed `hypaV3Data`
-  always goes, and the `generationInfo.memory` receipts of messages and candidates go only when the chat held memory
-  rows, so a `notAutomatic` receipt written without a run stays otherwise.
-- "New chat from backup" then, without an await, checks the lineage's character (`characterGone` or `groupArchived`
-  writes nothing), names the chat `<name> (<capture's local date and time>)`, drops an unknown `folderId`, and calls
-  `importChatEnvelope` with a fresh chat ID, no pin, bindings to review, captured memos, and memory restored through
-  `restoreChatMemory`. The dialog hides this action for archived groups and deleted characters.
-- "Save as file" downloads a `risuChat` v2 file under a chat export's name. No character is required. Non-empty memos
-  are included only when the user opts in through the JSON chat export prompt.
+  `listLineages` (`characterId`, `notConnected=1`), `GET captures` is `listCaptures`, and `POST pin` and `delete` call
+  their store methods. A list's `limit` over `MAX_CHAT_HISTORY_LIST_LIMIT` is clamped to it.
+- The former full-envelope read endpoint is removed. `POST /api/chat-history/download` takes `{ id, includeMemos? }`;
+  `POST /api/chat-history/restore` takes `{ id, createdAtLabel? }`. Both validate fields, message pages, and the memory
+  manifest and pages against their hashes before success, yielding with `setImmediate` between pages. Missing captures
+  return 404 `missing`; corrupt pages or manifests return 422 `corrupt` before download headers or live writes.
+- Download holds a private SQLite snapshot through preflight and streaming, so concurrent deletion or history import
+  cannot change its pages. It emits `application/json; charset=utf-8` as a `ReadableStream<Uint8Array>`, reading one
+  page at a time with backpressure. Neither a whole chat envelope nor its full JSON string is assembled. Cancellation
+  and shutdown close the snapshot and release the tracked operation.
+- Both actions follow `exportChatMemory`: sealed `hypaV3Data` goes, candidates are normalized, and message and candidate
+  `generationInfo.memory` receipts go only when `memoryRows` is true. Structured memory appears in files only when at
+  least one page, event, or thread exists.
+- "New chat from backup" keeps the client character precheck, then sends only the capture id and localized date. The
+  server checks maintenance (409), character existence (404 `characterGone`), and archived groups (409 `groupArchived`)
+  before preparation and again inside the transaction. It assigns a UUID, appends a non-empty date label to the captured
+  name (lineage name fallback), removes pin and unknown folder, keeps valid memos, and applies imported binding,
+  translator, toggle, and memory preset/profile checks against live settings.
+- `store.applyChanges` prepends the chat and publishes it to open tabs, leaving the current selection alone.
+- Restore validates memory in page-sized chunks with `parseRestoredRecords`, removing event `rerecord` and source
+  revisions. Valid records restore atomically through `tx.restoreMemory` with fresh event revisions. The answer is
+  `{ chatId, characterId, name, memoryOutcome }`: `none`, `restored`, or `skipped`. Refused memory still creates the
+  chat and the client shows the existing memory-import failure notice. There is no HTTP memory-body limit on this direct
+  server restore, including captures over 32 MiB.
+- "Save as file" prompts first when the selected summary has `hasMemos`, then posts consent and streams the response
+  directly to `streamToFile(..., "json")` under a chat export's name. No character is required. Download and restore
+  requests have no deadline.
 - `POST run` awaits `pass.run()` and answers when the pass ends: 409 for `running` and `maintenance`, 503 for `closed`
   (with `Retry-After: 5`) and `unavailable`. On every route but `status`, an unavailable store is 503 and a failed one
   500; a refusal names a `ChatHistoryErrorCode`.
@@ -196,6 +217,8 @@
 - Derived: the counted bytes in `historyMeta`, the sum of `historyPages.bytes`, kept by every transaction that adds or
   removes pages and recounted at open and by an import. A lineage's state (`active`, `trashed`, `chatGone`,
   `characterGone`) is read from the resource store when a list or a "not connected" delete asks.
+- Capture summary `hasMemos` is derived from the fields map and a non-empty plain-object memo page, with no schema
+  version change. Corrupt memo pages report false in lists and pin answers; download and restore still reject them.
 - Kept in `historyMeta`: the last cleanup's over-cap answer (`overCap`), which `status()` reports, false before any
   cleanup; neither a delete nor an import resets it.
 - Settings, in the `ui` record (normalized by `normalizeUi`, read by the pass at each run, Metatron-only in an upstream
@@ -217,8 +240,9 @@
 - [Structured memory](structured-memory/records.md): a new record kind, or a renamed table, reaches the capture reader
   through `MEMORY_RECORD_TABLES`; a kind a chat file does not carry stays out of captures but counts toward
   `memoryRows`.
-- [Chat store](chat-store.md): the envelope must stay one the chat file import accepts; the client writes the new chat
-  through `importChatEnvelope` ([characters](characters-modules.md)), so every write goes through `chatStore.svelte.ts`.
+- [Chat store](chat-store.md): the downloaded envelope must stay one `importChatEnvelope` accepts
+  ([characters](characters-modules.md)). Server restoration mirrors its import sanitization and publishes the created
+  chat through the resource feed.
 - [Server backups](server-backups.md): the maintenance gate and the resource store's epoch stop a run; a restore gives
   every chat another key, so the next pass examines every chat.
 - [Settings](settings-i18n.md#invariants): the Storage page commits each number through its shared normalizer, so the
@@ -226,8 +250,8 @@
 
 ## Invariants
 
-- A capture never writes the resource store, and no SQLite failure in the history store throws into its caller: each
-  method answers `failed` or `unavailable`, and a failed write rolls back whole.
+- Capturing never writes the resource store; explicit restore creates a fresh chat. No SQLite failure in the history
+  store throws into its caller: each method answers `failed` or `unavailable`, and a failed write rolls back whole.
 - An unsupported file (not a database, another `user_version`, or version 0 with tables) stays byte for byte as it was:
   an existing file is checked on a read-only connection before the read-write open.
 - `PRAGMA auto_vacuum = INCREMENTAL` is set before WAL on a new file; set after it, the file has no auto-vacuum.
@@ -250,9 +274,9 @@
 - A run stops before its next chat, and makes no orphan mark or cleanup, once the pass closes, maintenance is active, or
   `store.epoch()` differs from the run's start: a whole maintenance window can begin and end during one await.
 - A settings read that fails runs nothing: the defaults could delete captures a longer retention keeps.
-- The routes carry no epoch header and are not behind the maintenance gate, since the history is not part of the store's
-  epoch: they answer during a whole-store restore. The admission middleware refuses them during shutdown (the history
-  file closes at dispose) and makes every answer `no-store`, a 429 or 413 included.
+- The routes carry no epoch header, since the history is not part of the store's epoch. History reads answer during
+  whole-store maintenance; restore refuses it because it writes a live chat. The admission middleware refuses them
+  during shutdown (the history file closes at dispose) and makes every answer `no-store`, a 429 or 413 included.
 - A history store failure never fails or alters the write a capture before a loss precedes: it is caught, counted and
   logged once per server run. The `chatHistoryEnabled` read is on the resource store's connection inside that write and
   is not caught: SQLite can roll the transaction back on a read error, and a caught error would let the write's later
@@ -285,15 +309,17 @@
 - The routes: `pnpm --silent test:agent server/src/tests/chatHistoryRoutes.test.ts`, through `createResourceTestClient`
   with the pass's injected disk check and yield; the file routes' replace answers, caps, tracked lifetime, and
   staged-copy cleanup are there too, with the file worker held by a spy.
+- Capture routes cover preflight corruption, page yields, cancellation and shutdown, snapshots through deletion, import
+  sanitization, atomic memory restore, malformed-memory skipping, and captures exceeding 32 MiB of memory.
 - The history file: `pnpm --silent test:agent server/src/tests/chatHistoryFile.test.ts` (an export read back into an
   emptied store, each refused tampering, and the sweep after an import), through `createResourceTestClient`.
 - The settings: their normalizers in `server/src/tests/normalizeSections.test.ts`, the cap field's commit in
   `src/ts/storage/tests/settingWrappers.test.ts`, and the upstream export's omission in
   `server/src/tests/upstreamExport.test.ts`.
-- The client: `pnpm --silent test:agent src/ts/checkpoints/chatHistory.test.ts` (a new chat or a file from a capture, on
-  the real chat store with `authFetch` mocked), `src/lib/Others/ChatHistoryDialog.test.ts` (the dialog over a mocked
-  client), the history row option and the trash questions' sentence in `src/lib/SideBars/SideChatList.test.ts`, and the
-  folder-less v2 import in `src/ts/charactersImportChat.test.ts`.
+- The client: `pnpm --silent test:agent src/ts/checkpoints/chatHistory.test.ts` (restore requests, memo consent before
+  download, streaming handoff, failures and no deadlines), `src/lib/Others/ChatHistoryDialog.test.ts` (the dialog over a
+  mocked client), the history row option and the trash questions' sentence in `src/lib/SideBars/SideChatList.test.ts`,
+  and the folder-less v2 import in `src/ts/charactersImportChat.test.ts`.
 - The Storage panel: `pnpm --silent test:agent src/lib/Setting/Pages/Storage/StorageChatHistory.test.ts`, over the
   client mock `createChatHistoryMock` (`src/ts/checkpoints/tests/chatHistoryMock.ts`), which the dialog's test shares.
 - The page-cutting rule: the checkpoint tests in [server resources](server-resources.md#tests) guard that checkpoint
@@ -313,14 +339,14 @@
   restore's safety snapshot only. A timed run refused during maintenance, or stopped by one, leaves its chats to the
   next run, a whole interval later.
 - A chat brought back from a capture is an imported chat: no pin, bindings to review, and, when the chat held memory
-  rows, no memory receipts. Its memory has no runs, its events lose `createdRevision` and `rerecord`, and memory over
-  `MEMORY_RESTORE_BODY_BYTES` (32 MiB) or records `parseRestoredRecords` refuses (stored rows are checked less strictly
-  than a file's) are not restored: the chat is created and the import's notice says so.
-- Reading a chat for a capture takes one synchronous turn that grows with the chat's size, once per changed chat in a
-  pass. Before a loss that turn is inside the resource store's write transaction, once per chat of a character's delete.
-  [Measured](../reports/measurements/server/chat-history-2026-11-29.md) on 2026-11-29: 0.6 to 0.9 s for a chat of 20,000
-  messages and 1.9 to 2.7 s for one with 131 MB of memory records, during which the server answers nothing else; a
-  capture after a small change costs about 80% of a first, since the whole chat is read and hashed again.
+  rows, no memory receipts. Its memory has no runs, its events lose source `createdRevision` and `rerecord`, and records
+  refused by `parseRestoredRecords` or the memory store are skipped with a notice while the chat is created.
+- Before-loss capture still runs synchronously inside the resource write transaction, once per affected chat. Timed
+  passes use a worker, and incremental reuse avoids rewriting unchanged pages. A first capture still reads all content.
+- Restore assembles the new chat and serialized memory rows page by page, yielding between pages; the final
+  `applyChanges` transaction remains synchronous and its memory and write cost grow with the restored content. Download
+  stays bounded by page size. A single oversized stored row is indivisible, and a long download keeps its WAL snapshot
+  until it ends or is cancelled.
 - The first pass stores every chat's message and metadata text once more, and its memory records encoded again as JSON
   strings. On the measured stores it added 57% (transcript-heavy) and 92% (memory-heavy) of the main database in page
   text. The WAL can grow past 64 MiB during a large write. SQLite applies `journal_size_limit` when it resets the WAL.

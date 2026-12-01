@@ -1,5 +1,7 @@
 // @vitest-environment node
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { contentPageHash } from "../data/contentPages.ts";
 import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +13,8 @@ import type {
     ChatHistoryLineagePage,
     ChatHistoryPinAnswer,
     ChatHistoryRanAnswer,
-    ChatHistoryReadAnswer,
+    ChatHistoryEnvelope,
+    ChatHistoryRestoreAnswer,
     ChatHistoryStatusAnswer,
 } from "../../../shared/chatHistory.ts";
 import { RESOURCE_EPOCH_HEADER, type ResourceBatchResult } from "../../../shared/resources.ts";
@@ -129,7 +132,8 @@ function routeRequests(id: string): [string, RequestInit?][] {
         ["status"],
         ["chats"],
         [`captures?${new URLSearchParams(active)}`],
-        ["read", json({ id })],
+        ["download", json({ id })],
+        ["restore", json({ id })],
         ["pin", json({ id, pinned: true })],
         ["delete", json({ scope: "captures", ids: [id] })],
         ["run", json({})],
@@ -338,20 +342,18 @@ it("reads a dated capture as an importable chat file with its structured memory 
     } = await captures(client);
     await appendReply(client, revision);
 
-    const read = await answer<ChatHistoryReadAnswer>(await client.json(history("read"), { id: capture.id }, {}, null));
+    const read = await answer<ChatHistoryEnvelope>(
+        await client.json(history("download"), { id: capture.id }, {}, null),
+    );
     expect(read).toMatchObject({
-        capture: { id: capture.id, createdAt: now },
-        memoryRows: true,
-        envelope: {
-            type: "risuChat",
-            ver: 2,
-            data: { id: active.chatId, name: "Harbor", message: [firstMessage] },
-            folders: [],
-        },
+        type: "risuChat",
+        ver: 2,
+        data: { id: active.chatId, name: "Harbor", message: [firstMessage] },
+        folders: [],
     });
-    await expect(validateChatInput(read.envelope.data)).resolves.toBeUndefined();
-    expect(read.envelope.structuredMemory).toMatchObject([{ chatId: active.chatId }]);
-    expect(parseRestoredRecords(read.envelope.structuredMemory![0])).toEqual({ pages, events, threads });
+    await expect(validateChatInput(read.data)).resolves.toBeUndefined();
+    expect(read.structuredMemory).toMatchObject([{ chatId: active.chatId }]);
+    expect(parseRestoredRecords(read.structuredMemory![0])).toEqual({ pages, events, threads });
 });
 
 it("sets and clears a capture pin and deletes pinned captures in each of the four scopes", async () => {
@@ -436,7 +438,7 @@ it("keeps history reads and edits reachable during restore maintenance and repor
         for (const [route, init] of routeRequests(capture.id)) {
             const response = await client.request(history(route), init, null);
             expectHistoryHeaders(response, route);
-            if (route === "run") {
+            if (route === "run" || route === "restore") {
                 expect(await answer(response, 409)).toEqual({ error: "maintenance" });
             } else {
                 await answer(response);
@@ -471,17 +473,55 @@ it("rejects a capture delete with 1,001 ids and keeps the named capture readable
     expect(await answer(await client.json(history("delete"), { scope: "captures", ids }, {}, null), 400)).toEqual({
         error: "invalidRequest",
     });
-    expect(await answer(await client.json(history("read"), { id: capture.id }, {}, null))).toMatchObject({ capture });
-});
-
-it("returns an unprocessable response for a corrupt capture", async () => {
-    const client = await start();
-    vi.spyOn(client.context.chatHistory, "read").mockReturnValue({ outcome: "corrupt" });
-
-    expect(await answer(await client.json(history("read"), { id: "capture" }, {}, null), 422)).toEqual({
-        error: "corrupt",
+    expect(await answer(await client.json(history("download"), { id: capture.id }, {}, null))).toMatchObject({
+        type: "risuChat",
+        data: { id: active.chatId },
     });
 });
+
+function editHistory(client: ResourceTestClient, edit: (db: DatabaseSync) => void) {
+    const db = new DatabaseSync(join(client.savePath, "data", "chat-history.sqlite"));
+    try {
+        edit(db);
+    } finally {
+        db.close();
+    }
+}
+
+it.each(["fields", "messages", "manifest", "memory", "missing"])(
+    "rejects a corrupt %s page before download headers or a restore write",
+    async (part) => {
+        const client = await start();
+        await seed(client);
+        const { pages, events, threads } = memoryRecords([firstMessage.chatId]);
+        await answer(await client.json("/api/memory/structured/guide/harbor/restore", { pages, events, threads }));
+        await answer(await run(client));
+        const [capture] = (await captures(client)).captures;
+        editHistory(client, (db) => {
+            const row = db
+                .prepare("SELECT fields, pages, memory FROM historyCaptures WHERE id = ?")
+                .get(capture.id) as { fields: string; pages: string; memory: string };
+            const manifest = JSON.parse(
+                (db.prepare("SELECT text FROM historyPages WHERE hash = ?").get(row.memory) as { text: string }).text,
+            );
+            const hash =
+                part === "fields"
+                    ? Object.values(JSON.parse(row.fields))[0]
+                    : part === "manifest"
+                      ? row.memory
+                      : part === "memory"
+                        ? manifest.threads[0]
+                        : JSON.parse(row.pages)[0];
+            if (part === "missing") db.prepare("DELETE FROM historyPages WHERE hash = ?").run(hash as string);
+            else db.prepare("UPDATE historyPages SET text = '{}' WHERE hash = ?").run(hash as string);
+        });
+        for (const action of ["download", "restore"]) {
+            expect(await answer(await client.json(history(action), { id: capture.id }, {}, null), 422)).toEqual({
+                error: "corrupt",
+            });
+        }
+    },
+);
 
 it("requires replacement with the current capture count before reading an upload, then replaces the whole history", async () => {
     const source = await start();
@@ -835,3 +875,425 @@ it.each([
         expect(stagedFiles(client)).toEqual([]);
     },
 );
+
+/** Replace a captured field without changing the capture's page layout. */
+function capturedFields(client: ResourceTestClient, id: string, values: Record<string, unknown>) {
+    editHistory(client, (db) => {
+        const fields = JSON.parse(
+            (db.prepare("SELECT fields FROM historyCaptures WHERE id = ?").get(id) as { fields: string }).fields,
+        );
+        for (const [key, value] of Object.entries(values)) {
+            const text = JSON.stringify(value);
+            const hash = contentPageHash(text);
+            db.prepare("INSERT OR IGNORE INTO historyPages(hash, bytes, text) VALUES (?, ?, ?)").run(
+                hash,
+                Buffer.byteLength(text),
+                text,
+            );
+            fields[key] = hash;
+        }
+        db.prepare("UPDATE historyCaptures SET fields = ? WHERE id = ?").run(JSON.stringify(fields), id);
+    });
+}
+
+async function restoredChat(client: ResourceTestClient, chatId: string) {
+    const result = await answer<import("../../../shared/resources.ts").ResourceReadRefsResult>(
+        await client.json("/api/resources/read", {
+            refs: [],
+            chatCollections: [active.characterId],
+        }),
+    );
+    const collection = result.chatCollections![0];
+    expect(collection.order!.ids[0]).toBe(chatId);
+    return collection.chats.find((chat) => chat.id === chatId)!.data!;
+}
+
+it.each([true, false])(
+    "restores import sanitization against live settings with existing references=%s",
+    async (keep) => {
+        const client = await start();
+        await seed(client);
+        await answer(await run(client));
+        const [capture] = (await captures(client)).captures;
+        const { createTogglePreset } = await import("../../../shared/togglePresets.ts");
+        const toggles = await answer<{ revision: string }>(await client.get("togglePresets", "main"));
+        await answer(
+            await client.put("togglePresets", "main", {
+                baseRevision: toggles.revision,
+                data: [createTogglePreset("Kept", {}, {}, "kept-toggle")],
+            }),
+        );
+        const fields: Record<string, unknown> = {
+            pinned: true,
+            folderId: "unknown",
+            bindingReview: false,
+            memos: { note: { text: "Private", createdAt: 1, updatedAt: 1 } },
+        };
+        for (const [field, kind] of Object.entries({
+            modelPresetId: "modelPresets",
+            promptPresetId: "presets",
+            bindedPersona: "personas",
+            translatorPresetId: "translatorPresets",
+            togglePresetId: "togglePresets",
+            memoryPresetId: "hypaV3Presets",
+            memoryProfileId: "modelProfiles",
+        })) {
+            const record = await answer<{ data: { id: string }[] | { items: { id: string }[] } }>(
+                await client.get(kind, "main"),
+            );
+            const items = Array.isArray(record.data) ? record.data : record.data.items;
+            fields[field] = keep && items.length ? items[0].id : "missing-preset";
+        }
+        capturedFields(client, capture.id, fields);
+        const result = await answer<ChatHistoryRestoreAnswer>(
+            await client.json(history("restore"), { id: capture.id, createdAtLabel: "Local time" }, {}, null),
+        );
+        expect(result).toMatchObject({
+            characterId: active.characterId,
+            name: "Harbor (Local time)",
+            memoryOutcome: "none",
+        });
+        expect(result.chatId).not.toBe(active.chatId);
+        const chat = await restoredChat(client, result.chatId);
+        expect(chat).toMatchObject({
+            name: result.name,
+            bindingReview: true,
+            memos: fields.memos,
+            message: [firstMessage],
+        });
+        expect(chat).not.toHaveProperty("pinned");
+        expect(chat).not.toHaveProperty("folderId");
+        for (const [field, id] of Object.entries(fields)) {
+            if (!field.endsWith("PresetId") && field !== "memoryProfileId" && field !== "bindedPersona") continue;
+            if (id === "missing-preset") expect(chat).not.toHaveProperty(field);
+            else expect(chat).toHaveProperty(field, id);
+        }
+    },
+);
+
+it("keeps valid folders, drops invalid memos and sealed summaries, and uses the lineage name fallback", async () => {
+    const client = await start();
+    await seed(client);
+    const character = await answer<{ data: object; revision: string }>(
+        await client.get("characters", active.characterId),
+    );
+    await answer(
+        await client.put("characters", active.characterId, {
+            baseRevision: character.revision,
+            data: { ...character.data, chatFolders: [{ id: "kept", name: "Kept" }] },
+        }),
+    );
+    await answer(await run(client));
+    const [capture] = (await captures(client)).captures;
+    const { sealHypaV3Data } = await import("../../../shared/structuredMemory.ts");
+    capturedFields(client, capture.id, {
+        name: null,
+        folderId: "kept",
+        memos: { broken: true },
+        hypaV3Data: sealHypaV3Data({ summaries: [] }),
+    });
+    const result = await answer<ChatHistoryRestoreAnswer>(
+        await client.json(history("restore"), { id: capture.id, createdAtLabel: "" }, {}, null),
+    );
+    expect(result.name).toBe("Harbor");
+    const chat = await restoredChat(client, result.chatId);
+    expect(chat.folderId).toBe("kept");
+    expect(chat).not.toHaveProperty("memos");
+    expect(chat).not.toHaveProperty("hypaV3Data");
+});
+
+it("restores memory atomically with fresh event revisions and skips malformed records without losing the chat", async () => {
+    const client = await start();
+    await seed(client);
+    const records = memoryRecords([firstMessage.chatId]);
+    await answer(await client.json("/api/memory/structured/guide/harbor/restore", records));
+    await answer(await run(client));
+    const [capture] = (await captures(client)).captures;
+    const result = await answer<ChatHistoryRestoreAnswer>(
+        await client.json(history("restore"), { id: capture.id }, {}, null),
+    );
+    expect(result.memoryOutcome).toBe("restored");
+    await restoredChat(client, result.chatId);
+    const db = new DatabaseSync(join(client.savePath, "data/resources.sqlite"), { readOnly: true });
+    try {
+        const event = db
+            .prepare("SELECT e.data FROM memory_events e JOIN chats c ON c.seq = e.chatSeq WHERE c.id = ?")
+            .get(result.chatId) as { data: string };
+        expect(JSON.parse(event.data)).toMatchObject({ ...records.events[0], createdRevision: 1 });
+        expect(JSON.parse(event.data)).not.toHaveProperty("rerecord");
+    } finally {
+        db.close();
+    }
+    editHistory(client, (historyDb) => {
+        const captureRow = historyDb.prepare("SELECT memory FROM historyCaptures WHERE id = ?").get(capture.id) as {
+            memory: string;
+        };
+        const manifest = JSON.parse(
+            (
+                historyDb.prepare("SELECT text FROM historyPages WHERE hash = ?").get(captureRow.memory) as {
+                    text: string;
+                }
+            ).text,
+        );
+        const text = JSON.stringify([JSON.stringify({ id: "bad", title: "Malformed thread" })]);
+        const hash = contentPageHash(text);
+        historyDb
+            .prepare("INSERT INTO historyPages(hash, bytes, text) VALUES (?, ?, ?)")
+            .run(hash, Buffer.byteLength(text), text);
+        manifest.threads = [hash];
+        const manifestText = JSON.stringify(manifest);
+        const manifestHash = contentPageHash(manifestText);
+        historyDb
+            .prepare("INSERT INTO historyPages(hash, bytes, text) VALUES (?, ?, ?)")
+            .run(manifestHash, Buffer.byteLength(manifestText), manifestText);
+        historyDb.prepare("UPDATE historyCaptures SET memory = ? WHERE id = ?").run(manifestHash, capture.id);
+    });
+    const skipped = await answer<ChatHistoryRestoreAnswer>(
+        await client.json(history("restore"), { id: capture.id }, {}, null),
+    );
+    expect(skipped.memoryOutcome).toBe("skipped");
+    expect((await restoredChat(client, skipped.chatId)).message).toEqual([firstMessage]);
+    const check = new DatabaseSync(join(client.savePath, "data/resources.sqlite"), { readOnly: true });
+    try {
+        expect(
+            check
+                .prepare("SELECT COUNT(*) AS n FROM memory_pages p JOIN chats c ON c.seq = p.chatSeq WHERE c.id = ?")
+                .get(skipped.chatId),
+        ).toMatchObject({ n: 0 });
+    } finally {
+        check.close();
+    }
+});
+
+it("downloads memos only on opt-in and keeps a consistent snapshot through capture deletion", async () => {
+    const client = await start();
+    await seed(client);
+    await answer(await run(client));
+    const [capture] = (await captures(client)).captures;
+    const memos = { note: { text: "Private", createdAt: 1, updatedAt: 2 } };
+    capturedFields(client, capture.id, { memos });
+    expect((await captures(client)).captures[0].hasMemos).toBe(true);
+    const without = await answer<ChatHistoryEnvelope>(
+        await client.json(history("download"), { id: capture.id }, {}, null),
+    );
+    expect(without.data).not.toHaveProperty("memos");
+    const response = await client.json(history("download"), { id: capture.id, includeMemos: true }, {}, null);
+    expect(response.headers.get("content-type")).toBe("application/json; charset=utf-8");
+    await answer(await client.json(history("delete"), { scope: "captures", ids: [capture.id] }, {}, null));
+    const file = await answer<ChatHistoryEnvelope>(response);
+    expect(file.data.memos).toEqual(memos);
+    expect(file.data.message).toEqual([firstMessage]);
+});
+
+it.each(["download", "restore"])("validates %s requests and missing captures", async (action) => {
+    const client = await start();
+    expect(await answer(await client.json(history(action), { id: "gone" }, {}, null), 404)).toEqual({
+        error: "missing",
+    });
+    for (const body of [
+        {},
+        { id: "" },
+        { id: "x", extra: true },
+        { id: "x", includeMemos: "yes" },
+        { id: "x", createdAtLabel: 1 },
+    ]) {
+        expect(await answer(await client.json(history(action), body, {}, null), 400)).toEqual({
+            error: "invalidRequest",
+        });
+    }
+    expect(
+        (
+            await client.request(
+                history(action),
+                { method: "POST", body: "x".repeat(65537), headers: { "content-type": "application/json" } },
+                null,
+            )
+        ).status,
+    ).toBe(413);
+});
+
+it.each(["gone", "group"])("refuses restore when the captured character is %s", async (state) => {
+    const client = await start();
+    await seed(client);
+    await answer(await run(client));
+    const [capture] = (await captures(client)).captures;
+    const character = await answer<{ data: object; revision: string }>(
+        await client.get("characters", active.characterId),
+    );
+    if (state === "gone")
+        await answer(await client.remove("characters", active.characterId, `?baseRevision=${character.revision}`));
+    else
+        await answer(
+            await client.put("characters", active.characterId, {
+                baseRevision: character.revision,
+                data: { ...character.data, type: "group", characters: [] },
+            }),
+        );
+    expect(
+        await answer(await client.json(history("restore"), { id: capture.id }, {}, null), state === "gone" ? 404 : 409),
+    ).toEqual({ error: state === "gone" ? "characterGone" : "groupArchived" });
+});
+
+it("restores captured memory larger than the HTTP memory import limit", async () => {
+    const client = await start();
+    await seed(client);
+    // Individual records fit the store; the complete capture exceeds the HTTP restore body cap.
+    const title = "x".repeat(1024 * 1024);
+    const db = new DatabaseSync(join(client.savePath, "data/resources.sqlite"));
+    try {
+        const chat = db.prepare("SELECT seq FROM chats WHERE id = ?").get(active.chatId) as { seq: number };
+        const insert = db.prepare("INSERT INTO memory_threads(chatSeq, id, title, state, data) VALUES (?, ?, ?, ?, ?)");
+        db.exec("BEGIN");
+        for (let i = 0; i < 33; i++)
+            insert.run(
+                chat.seq,
+                `thread-${i}`,
+                title,
+                "open",
+                JSON.stringify({ id: `thread-${i}`, title, who: [], state: "open" }),
+            );
+        db.exec("COMMIT");
+    } finally {
+        db.close();
+    }
+    await answer(await run(client));
+    const [capture] = (await captures(client)).captures;
+    const result = await answer<ChatHistoryRestoreAnswer>(
+        await client.json(history("restore"), { id: capture.id }, {}, null),
+    );
+    expect(result.memoryOutcome).toBe("restored");
+    const check = new DatabaseSync(join(client.savePath, "data/resources.sqlite"), { readOnly: true });
+    try {
+        expect(
+            check
+                .prepare(
+                    "SELECT COUNT(*) AS n, SUM(length(t.data)) AS bytes FROM memory_threads t JOIN chats c ON c.seq = t.chatSeq WHERE c.id = ?",
+                )
+                .get(result.chatId),
+        ).toMatchObject({ n: 33, bytes: expect.any(Number) });
+    } finally {
+        check.close();
+    }
+});
+
+it.each([true, false])(
+    "normalizes file candidates and strips receipts only with memory rows=%s",
+    async (memoryRows) => {
+        const client = await start();
+        await seed(client);
+        await answer(await run(client));
+        const [capture] = (await captures(client)).captures;
+        const { sealHypaV3Data } = await import("../../../shared/structuredMemory.ts");
+        capturedFields(client, capture.id, { hypaV3Data: sealHypaV3Data({ summaries: [] }), pinned: true });
+        const generationInfo = {
+            model: "model",
+            outputTokens: 12,
+            memory: { state: "skipped", reason: "notAutomatic", pages: [], refused: [], unverified: [], warnings: [] },
+        };
+        const message = {
+            ...firstMessage,
+            generationInfo,
+            selected: 0,
+            candidates: [
+                { id: "one", data: "One", generationInfo },
+                { id: "two", data: "Two", generationInfo },
+            ],
+        };
+        editHistory(client, (db) => {
+            const text = JSON.stringify([message, { ...reply, selected: 200, candidates: [{ id: "invalid" }] }]);
+            const hash = contentPageHash(text);
+            db.prepare("INSERT INTO historyPages(hash, bytes, text) VALUES (?, ?, ?)").run(
+                hash,
+                Buffer.byteLength(text),
+                text,
+            );
+            db.prepare("UPDATE historyCaptures SET pages = ?, memoryRows = ? WHERE id = ?").run(
+                JSON.stringify([hash]),
+                memoryRows ? 1 : 0,
+                capture.id,
+            );
+        });
+        const file = await answer<ChatHistoryEnvelope>(
+            await client.json(history("download"), { id: capture.id }, {}, null),
+        );
+        expect(file.data).not.toHaveProperty("hypaV3Data");
+        expect(file.data.pinned).toBe(true);
+        expect(file).not.toHaveProperty("structuredMemory");
+        expect(file.data.message[1]).not.toHaveProperty("candidates");
+        expect(file.data.message[1]).not.toHaveProperty("selected");
+        for (const entry of [file.data.message[0], ...file.data.message[0].candidates!]) {
+            expect(entry.generationInfo).toMatchObject({ model: "model", outputTokens: 12 });
+            if (memoryRows) expect(entry.generationInfo).not.toHaveProperty("memory");
+            else expect(entry.generationInfo!.memory).toEqual(generationInfo.memory);
+        }
+        const restored = await answer<ChatHistoryRestoreAnswer>(
+            await client.json(history("restore"), { id: capture.id }, {}, null),
+        );
+        expect(restored.memoryOutcome).toBe("none");
+        expect((await restoredChat(client, restored.chatId)).message).toEqual(
+            file.data.message.map((message) => (message.candidates ? { ...message, candidatesRevision: 1 } : message)),
+        );
+    },
+);
+
+it.each(["cancel", "abort", "shutdown"])("releases a streaming capture snapshot on %s", async (end) => {
+    const client = await start();
+    await seed(client);
+    await answer(await run(client));
+    const [capture] = (await captures(client)).captures;
+    const abort = new AbortController();
+    const response = await client.request(
+        history("download"),
+        { ...json({ id: capture.id }), signal: abort.signal },
+        null,
+    );
+    const reader = response.body!.getReader();
+    expect((await reader.read()).done).toBe(false);
+    if (end === "cancel") await reader.cancel();
+    else {
+        if (end === "abort") abort.abort(new Error("client gone"));
+        else client.context.beginShutdown();
+        await expect(reader.read()).rejects.toBeDefined();
+    }
+    await client.context.dispose();
+});
+
+it("yields while validating pages and rechecks the character after asynchronous preparation", async () => {
+    const client = await start();
+    await seed(client);
+    await answer(await run(client));
+    const [capture] = (await captures(client)).captures;
+    const service = await import("../data/chatHistoryCapture.ts");
+    const original = service.openCapture;
+    const entered = deferred();
+    const release = deferred();
+    vi.spyOn(service, "openCapture").mockImplementationOnce((...args) => {
+        const reader = original(...args);
+        return {
+            ...reader,
+            async preflight(signal) {
+                let turns = 0;
+                let checking = true;
+                const tick = () => {
+                    if (checking) {
+                        turns++;
+                        setImmediate(tick);
+                    }
+                };
+                setImmediate(tick);
+                const result = await reader.preflight(signal);
+                checking = false;
+                expect(turns).toBeGreaterThan(1);
+                entered.resolve();
+                await release.promise;
+                return result;
+            },
+        };
+    });
+    const pending = client.json(history("restore"), { id: capture.id }, {}, null);
+    await entered.promise;
+    const character = await answer<{ revision: string }>(await client.get("characters", active.characterId));
+    await answer(await client.remove("characters", active.characterId, `?baseRevision=${character.revision}`));
+    release.resolve();
+    expect(await answer(await pending, 404)).toEqual({ error: "characterGone" });
+});

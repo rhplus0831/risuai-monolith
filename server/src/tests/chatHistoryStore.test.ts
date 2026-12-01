@@ -582,3 +582,27 @@ describe("chat history store", () => {
         },
     );
 });
+
+it("derives memo presence without changing the schema and tolerates damaged memo pages in lists and pin answers", () => {
+    const { store, history, file } = fixture();
+    seed(store, chat({ memos: { note: { text: "Private", createdAt: 1, updatedAt: 1 } } }));
+    const saved = capture(history).capture;
+    expect(saved.hasMemos).toBe(true);
+    expect(history.listCaptures("c", "k")).toMatchObject({ captures: [{ hasMemos: true }] });
+    withDatabase(file, false, (db) => {
+        expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 1 });
+        const fields = JSON.parse(
+            (db.prepare("SELECT fields FROM historyCaptures WHERE id = ?").get(saved.id) as { fields: string }).fields,
+        );
+        db.prepare("UPDATE historyPages SET text = 'broken' WHERE hash = ?").run(fields.memos);
+    });
+    expect(history.listCaptures("c", "k")).toMatchObject({ outcome: "ok", captures: [{ hasMemos: false }] });
+    expect(history.pin(saved.id, true)).toMatchObject({ outcome: "ok", capture: { hasMemos: false, pinned: true } });
+    expect(history.read(saved.id)).toEqual({ outcome: "corrupt" });
+});
+
+it.each([undefined, {}])("does not advertise absent or empty memos", (memos) => {
+    const { store, history } = fixture();
+    seed(store, chat({ memos }));
+    expect(capture(history).capture.hasMemos).toBe(false);
+});

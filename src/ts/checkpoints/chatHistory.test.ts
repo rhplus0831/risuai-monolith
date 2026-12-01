@@ -3,25 +3,30 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import {
     CHAT_HISTORY_IMPORT_PATH,
     type ChatHistoryCaptureSummary,
-    type ChatHistoryReadAnswer,
+    type ChatHistoryRestoreAnswer,
 } from "../../../shared/chatHistory.ts";
-import type { Chat } from "../../../shared/database.ts";
-import { sealHypaV3Data, type StructuredMemoryFileRecords } from "../../../shared/structuredMemory.ts";
-import { bootMutations, plain, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
+import { bootMutations, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
 import { deferred } from "./tests/checkpointServer";
 
 const mocks = vi.hoisted(() => ({
     fetch: vi.fn<typeof import("../storage/serverAuth").authFetch>(),
-    download: vi.fn<typeof import("../globalApi.svelte").downloadFile>(),
+    stream: vi.fn<typeof import("../drive/streamToFile").streamToFile>(),
+    error: vi.fn<typeof import("../alert").alertError>(),
+    clear: vi.fn<typeof import("../alert").alertClear>(),
     select: vi.fn<typeof import("../alert").alertSelect>(),
 }));
 vi.mock("../storage/serverAuth", async () =>
     (await import("../storage/tests/serverAuthMock")).createServerAuthMock({ authFetch: mocks.fetch }),
 );
-vi.mock("../alert", async () => (await import("../tests/alertMock")).createAlertMock({ alertSelect: mocks.select }));
-vi.mock("../globalApi.svelte", async () =>
-    (await import("../tests/globalApiMock")).createGlobalApiMock({ downloadFile: mocks.download }),
+vi.mock("../alert", async () =>
+    (await import("../tests/alertMock")).createAlertMock({
+        alertSelect: mocks.select,
+        alertError: mocks.error,
+        alertClear: mocks.clear,
+    }),
 );
+vi.mock("../drive/streamToFile", () => ({ streamToFile: mocks.stream }));
+vi.mock("../globalApi.svelte", async () => (await import("../tests/globalApiMock")).createGlobalApiMock());
 vi.mock("../process/modules", () => ({
     moduleUpdate: vi.fn(),
     getModules: vi.fn(() => []),
@@ -39,64 +44,14 @@ const capture: ChatHistoryCaptureSummary = {
     createdAt: new Date(2025, 2, 4, 17, 26, 38).getTime(),
     reason: "beforeLoss",
     pinned: false,
+    hasMemos: false,
     messageCount: 2,
     userTurns: 0,
     preview: { messages: [{ role: "char", text: "Captured reply" }], summaries: 0, loreEntries: 0, variables: 0 },
 };
-const receipt = {
-    state: "skipped",
-    reason: "notAutomatic",
-    pages: [],
-    refused: [],
-    unverified: [],
-    warnings: [],
-} as const;
-const records: StructuredMemoryFileRecords = {
-    pages: [],
-    events: [],
-    threads: [{ id: "captured-thread", title: "Find the key", who: [], state: "open" }],
-};
-function readAnswer(memoryRows = true, withRecords = memoryRows): ChatHistoryReadAnswer {
-    return {
-        capture,
-        memoryRows,
-        envelope: {
-            type: "risuChat",
-            ver: 2,
-            folders: [],
-            data: {
-                id: "k",
-                name: "Captured title",
-                pinned: true,
-                folderId: "deleted-folder",
-                bindingReview: false,
-                modelPresetId: "deleted-model",
-                bindedPersona: "deleted-persona",
-                note: "Captured note",
-                localLore: [],
-                hypaV3Data: sealHypaV3Data({ summaries: [] }),
-                message: [0, 1].map((i) => ({
-                    chatId: `reply-${i}`,
-                    role: "char",
-                    data: `Captured reply ${i}`,
-                    generationInfo: { model: "story-model", outputTokens: 12 + i, memory: plain(receipt) },
-                    selected: 0,
-                    candidates: [0, 1].map((candidate) => ({
-                        id: `candidate-${i}-${candidate}`,
-                        data: candidate === 0 ? `Captured reply ${i}` : `Alternative ${i}`,
-                        generationInfo: { model: "story-model", outputTokens: 12 + i, memory: plain(receipt) },
-                    })),
-                })),
-            },
-            ...(withRecords ? { structuredMemory: [{ chatId: "k", ...plain(records) }] } : {}),
-        },
-    };
-}
-
 let b: Awaited<ReturnType<typeof bootMutations>>;
 let client: typeof import("./chatHistory.svelte");
-let memoryRequests: { characterId: string; chatId: string; body: unknown }[];
-let answer: ChatHistoryReadAnswer;
+let answer: ChatHistoryRestoreAnswer;
 
 beforeAll(() => warmMutationGraph(() => import("./chatHistory.svelte")), 60_000);
 beforeEach(async () => {
@@ -107,21 +62,13 @@ beforeEach(async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     vi.setSystemTime(new Date("2026-11-29T12:00:00Z"));
     vi.stubGlobal("location", { reload: vi.fn() });
-    memoryRequests = [];
-    answer = readAnswer();
+    mocks.stream.mockResolvedValue(true);
+    answer = { characterId: "c", chatId: "new-chat", name: "Captured title", memoryOutcome: "restored" };
     b = await bootMutations((server) => {
         mocks.fetch.mockImplementation(async (path, init, options) => {
             options?.beforeDispatch?.();
-            if (path === "/api/chat-history/read") return Response.json(answer);
-            const restore = path.match(/^\/api\/memory\/structured\/([^/]+)\/([^/]+)\/restore$/);
-            if (restore) {
-                memoryRequests.push({
-                    characterId: decodeURIComponent(restore[1]),
-                    chatId: decodeURIComponent(restore[2]),
-                    body: JSON.parse(init!.body as string),
-                });
-                return Response.json({ revision: "restored", restored: true });
-            }
+            if (path === "/api/chat-history/restore") return Response.json(answer);
+            if (path === "/api/chat-history/download") return new Response('{"type":"risuChat"}');
             return server.fetch(path, init);
         });
     });
@@ -135,173 +82,116 @@ afterEach(() => {
     b?.fake.close();
 });
 
-/** Check every message and candidate, while retaining the other generation metadata. */
-function expectFileMemory(chat: Chat, memoryRows: boolean) {
-    expect(chat).not.toHaveProperty("hypaV3Data");
-    expect(chat.message).toHaveLength(2);
-    for (const [i, message] of chat.message.entries()) {
-        expect(message.data).toBe(`Captured reply ${i}`);
-        expect(message.candidates).toHaveLength(2);
-        for (const row of [message, ...message.candidates!]) {
-            expect(row.generationInfo).toMatchObject({ model: "story-model", outputTokens: 12 + i });
-            if (memoryRows) expect(row.generationInfo).not.toHaveProperty("memory");
-            else expect(row.generationInfo?.memory).toEqual(receipt);
-        }
-    }
-}
-
 describe("chat history", () => {
-    it("creates a dated, unpinned, reviewed chat in the lineage and restores its captured memory without writing the existing chat", async () => {
-        const other = b.characterStore.addCharacter({ name: "Other", type: "character", chats: [] });
-        b.selectionModule.selectCharacter(other);
-        await b.sync.flushResources();
-        const existing = plain(b.fake.chat("c", "k"));
-        const character = plain(b.fake.record("characters", "c"));
-        const otherChats = plain(b.chat.chatList(other));
-        answer.envelope.data.promptPresetId = b.settings.presets[0].id;
-        const memory = await import("../process/chatMemoryInherit.svelte");
-        const restore = vi.spyOn(memory, "restoreChatMemory");
-        const result = await client.newChatFromCapture(target, capture.id);
-        expect(result).toMatchObject({ outcome: "ok" });
-        if (result.outcome !== "ok") throw new Error("Expected a new chat");
-        const name = `Captured title (${new Date(2025, 2, 4, 17, 26, 38).toLocaleString()})`;
-        expect(result.name).toBe(name);
-        expect(result.chatId).not.toBe("k");
-        const created = b.chat.findChat({ chaId: "c", chatId: result.chatId })!;
-        expect(created).toMatchObject({
-            name,
-            note: "Captured note",
-            bindingReview: true,
-            promptPresetId: answer.envelope.data.promptPresetId,
-        });
-        for (const field of ["pinned", "folderId", "modelPresetId", "bindedPersona"])
-            expect(created).not.toHaveProperty(field);
-        expectFileMemory(plain(created), true);
-        expect(restore).toHaveBeenCalledExactlyOnceWith(
-            "c",
-            [{ chatId: result.chatId, name, records: { chatId: "k", ...records } }],
-            expect.anything(),
-        );
-        await b.sync.flushResources();
-        await vi.advanceTimersByTimeAsync(0);
-        expect(memoryRequests).toEqual([{ characterId: "c", chatId: result.chatId, body: records }]);
-        expect(b.fake.chat("c", result.chatId)?.data).toMatchObject({ name, bindingReview: true });
-        expect(b.fake.chat("c", "k")).toEqual(existing);
-        expect(b.fake.record("characters", "c")).toEqual(character);
-        expect(b.chat.chatList(other)).toEqual(otherChats);
-    });
-
-    it("gives a permanently deleted chat a fresh id and keeps notAutomatic receipts when the capture has no memory rows", async () => {
-        // The captured id is free, as after permanent deletion; another chat of the character remains.
-        answer = readAnswer(false);
-        answer.capture = { ...capture, chatId: "deleted-chat" };
-        answer.envelope.data.id = "deleted-chat";
-        expect(b.chat.findChat({ chaId: "c", chatId: "deleted-chat" })).toBeUndefined();
-        expect(b.fake.chat("c", "deleted-chat")).toBeNull();
-        const result = await client.newChatFromCapture({ ...target, chatId: "deleted-chat" }, capture.id);
-        expect(result.outcome).toBe("ok");
-        if (result.outcome !== "ok") throw new Error("Expected a new chat");
-        expect(result.chatId).not.toBe("deleted-chat");
-        expectFileMemory(plain(b.chat.findChat({ chaId: "c", chatId: result.chatId })), false);
-        await b.sync.flushResources();
-        expect(b.fake.chat("c", "deleted-chat")).toBeNull();
-        expect(b.fake.chat("c", result.chatId)).not.toBeNull();
-        expect(memoryRequests).toEqual([]);
-    });
-
-    it("reports a character deleted during the read and writes nothing after the read completes", async () => {
-        const body = deferred<ChatHistoryReadAnswer>();
-        const reading = deferred<void>();
-        const fetch = mocks.fetch.getMockImplementation()!;
-        mocks.fetch.mockImplementation(async (path, init, options) => {
-            if (path !== "/api/chat-history/read") return fetch(path, init, options);
-            const response = Response.json({});
-            vi.spyOn(response, "json").mockImplementation(() => {
-                reading.resolve();
-                return body.promise;
-            });
-            return response;
-        });
-        const pending = client.newChatFromCapture(target, capture.id);
-        await reading.promise;
-        b.characterStore.removeCharacter("c");
-        await b.sync.flushResources();
+    it("requests server creation without mutating local chats or their selection", async () => {
         const before = b.serverText();
-        b.fake.requests.length = 0;
-        body.resolve(answer);
-        expect(await pending).toEqual({ outcome: "characterGone" });
-        await b.sync.flushResources();
-        expect(b.serverText()).toBe(before);
-        expect(b.fake.requests.filter((request) => request.method === "POST")).toEqual([]);
-        expect(b.chat.chatList("c")).toEqual([]);
-        expect(memoryRequests).toEqual([]);
-    });
-
-    it("refuses to create a chat from a capture owned by an archived group and writes nothing", async () => {
-        const groupId = b.characterStore.addCharacter({
-            name: "Old group",
-            type: "group",
-            characters: [],
-            chats: [],
+        expect(await client.newChatFromCapture(target, capture)).toEqual({
+            outcome: "ok",
+            chatId: answer.chatId,
+            name: answer.name,
+            memoryOutcome: "restored",
         });
-        await b.sync.flushResources();
-        const before = b.serverText();
-        const chatsBefore = b.chat.chatList(groupId).map((chat) => chat.id);
-        b.fake.requests.length = 0;
-        const groupTarget = { characterId: groupId, chatId: "k", characterName: "Old group", chatName: "Story" };
-        expect(await client.newChatFromCapture(groupTarget, capture.id)).toEqual({ outcome: "groupArchived" });
-        await b.sync.flushResources();
         expect(b.serverText()).toBe(before);
-        expect(b.fake.requests.filter((request) => request.method === "POST")).toEqual([]);
-        expect(b.chat.chatList(groupId).map((chat) => chat.id)).toEqual(chatsBefore);
-        expect(memoryRequests).toEqual([]);
+        expect(b.chat.chatList("c").map((chat) => chat.id)).toEqual(["k", "j"]);
+        const [path, init] = mocks.fetch.mock.calls.at(-1)!;
+        expect(path).toBe("/api/chat-history/restore");
+        expect(JSON.parse(init!.body as string)).toEqual({
+            id: capture.id,
+            createdAtLabel: new Date(capture.createdAt).toLocaleString(),
+        });
+        expect(init?.signal).toBeUndefined();
     });
 
-    it.each([
-        { label: "leaves memos out when declined", choice: "0", expectMemos: false },
-        { label: "includes memos only on explicit opt-in", choice: "1", expectMemos: true },
-    ])("saveCaptureFile asks before exporting private memos and $label", async ({ choice, expectMemos }) => {
-        const memos = { "note-1": { text: "Private note", createdAt: 1, updatedAt: 2 } };
-        answer = readAnswer(false, false);
-        answer.envelope.data.memos = memos;
-        mocks.select.mockResolvedValueOnce(choice);
-        expect(await client.saveCaptureFile(target, capture.id)).toEqual({ outcome: "ok" });
-        expect(mocks.select).toHaveBeenCalledTimes(1);
-        const file = JSON.parse(mocks.download.mock.calls[0][1] as string);
-        if (expectMemos) expect(file.data.memos).toEqual(memos);
-        else expect(file.data).not.toHaveProperty("memos");
+    it("reports skipped memory using the existing import notice", async () => {
+        answer.memoryOutcome = "skipped";
+        expect(await client.newChatFromCapture(target, capture)).toMatchObject({
+            outcome: "ok",
+            memoryOutcome: "skipped",
+        });
+        const { language } = await import("src/lang");
+        expect(mocks.error).toHaveBeenCalledWith(language.structuredMemory.memoryFile.restoreFailed(answer.name));
     });
 
-    it.each([
-        { label: "stored memory", memoryRows: true, withRecords: true },
-        { label: "only memory runs", memoryRows: true, withRecords: false },
-        { label: "no memory rows", memoryRows: false, withRecords: false },
-    ])(
-        "saves a v2 chat file with $label after the character is gone, applying the receipt and projection rules",
-        async ({ memoryRows, withRecords }) => {
-            answer = readAnswer(memoryRows, withRecords);
-            b.characterStore.removeCharacter("c");
-            await b.sync.flushResources();
-            const before = b.serverText();
-            expect(await client.saveCaptureFile(target, capture.id)).toEqual({ outcome: "ok" });
-            expect(mocks.download).toHaveBeenCalledTimes(1);
-            const [name, data] = mocks.download.mock.calls[0];
-            expect(name).toMatch(/\.json$/);
-            const file = JSON.parse(data as string);
-            expect(file).toMatchObject({
-                type: "risuChat",
-                ver: 2,
-                folders: [],
-                data: { id: "k", name: "Captured title" },
-            });
-            expectFileMemory(file.data, memoryRows);
-            if (withRecords) expect(file.structuredMemory).toEqual([{ chatId: "k", ...records }]);
-            else expect(file).not.toHaveProperty("structuredMemory");
-            await b.sync.flushResources();
-            expect(b.serverText()).toBe(before);
-            expect(memoryRequests).toEqual([]);
+    it.each(["characterGone", "groupArchived"] as const)(
+        "handles server refusal %s after the local precheck",
+        async (error) => {
+            mocks.fetch.mockResolvedValueOnce(
+                Response.json({ error }, { status: error === "characterGone" ? 404 : 409 }),
+            );
+            expect(await client.newChatFromCapture(target, capture)).toEqual({ outcome: error });
         },
     );
+
+    it("prechecks a missing character or archived group without requesting restore", async () => {
+        expect(await client.newChatFromCapture({ ...target, characterId: "gone" }, capture)).toEqual({
+            outcome: "characterGone",
+        });
+        const groupId = b.characterStore.addCharacter({ name: "Old group", type: "group", characters: [], chats: [] });
+        mocks.fetch.mockClear();
+        expect(await client.newChatFromCapture({ ...target, characterId: groupId }, capture)).toEqual({
+            outcome: "groupArchived",
+        });
+        expect(mocks.fetch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { choice: "0", includeMemos: false },
+        { choice: "1", includeMemos: true },
+    ])(
+        "prompts before fetching and streams the file with includeMemos=$includeMemos",
+        async ({ choice, includeMemos }) => {
+            const prompt = deferred<string>();
+            mocks.select.mockReturnValueOnce(prompt.promise);
+            mocks.fetch.mockClear();
+            const pending = client.saveCaptureFile(target, { ...capture, hasMemos: true });
+            expect(mocks.fetch).not.toHaveBeenCalled();
+            prompt.resolve(choice);
+            expect(await pending).toEqual({ outcome: "ok" });
+            const [path, init] = mocks.fetch.mock.calls[0];
+            expect(path).toBe("/api/chat-history/download");
+            expect(JSON.parse(init!.body as string)).toEqual({ id: capture.id, includeMemos });
+            expect(init?.signal).toBeUndefined();
+            expect(mocks.stream).toHaveBeenCalledWith(
+                expect.any(Response),
+                expect.any(String),
+                expect.stringMatching(/^C_.*_chat$/),
+                undefined,
+                "json",
+            );
+            expect(mocks.stream.mock.calls[0][0].bodyUsed).toBe(false);
+            expect(mocks.clear).toHaveBeenCalledOnce();
+        },
+    );
+
+    it("downloads after the character is gone without a memo prompt", async () => {
+        expect(await client.saveCaptureFile({ ...target, characterId: "gone" }, capture)).toEqual({ outcome: "ok" });
+        expect(mocks.select).not.toHaveBeenCalled();
+        expect(mocks.stream).toHaveBeenCalledOnce();
+    });
+
+    it.each(["download", "restore"])("waits beyond the read deadline for %s", async (action) => {
+        const response = deferred<Response>();
+        mocks.fetch.mockReturnValueOnce(response.promise);
+        const settled = vi.fn();
+        const pending = (
+            action === "download" ? client.saveCaptureFile(target, capture) : client.newChatFromCapture(target, capture)
+        ).then(settled);
+        await vi.advanceTimersByTimeAsync(30_001);
+        expect(settled).not.toHaveBeenCalled();
+        response.resolve(action === "download" ? new Response("{}") : Response.json(answer));
+        await pending;
+        expect(settled).toHaveBeenCalledWith(expect.objectContaining({ outcome: "ok" }));
+    });
+
+    it("returns a clean failure when writing a streamed file fails", async () => {
+        mocks.stream.mockRejectedValueOnce(new Error("disk full"));
+        expect(await client.saveCaptureFile(target, capture)).toEqual({
+            outcome: "failed",
+            reason: "request",
+            error: "disk full",
+        });
+        expect(mocks.clear).toHaveBeenCalledOnce();
+    });
 
     it("requests capture pages, pins and deletion for the specified lineage and capture ids", async () => {
         mocks.fetch.mockReset();
@@ -418,7 +308,7 @@ describe("chat history", () => {
         const before = b.serverText();
         mocks.fetch.mockImplementation(async () => Response.json({ error: "corrupt" }, { status: 422 }));
         for (const action of [client.newChatFromCapture, client.saveCaptureFile]) {
-            const result = await action(target, capture.id);
+            const result = await action(target, capture);
             expect(result).toEqual({ outcome: "refused", reason: "corrupt" });
             if (result.outcome !== "refused") throw new Error("Expected a corrupt capture refusal");
             const { language } = await import("src/lang");
@@ -429,11 +319,15 @@ describe("chat history", () => {
                 .slice(-2)
                 .map(([path, init]) => ({ path, method: init?.method, body: JSON.parse(init!.body as string) })),
         ).toEqual([
-            { path: "/api/chat-history/read", method: "POST", body: { id: capture.id } },
-            { path: "/api/chat-history/read", method: "POST", body: { id: capture.id } },
+            {
+                path: "/api/chat-history/restore",
+                method: "POST",
+                body: { id: capture.id, createdAtLabel: new Date(capture.createdAt).toLocaleString() },
+            },
+            { path: "/api/chat-history/download", method: "POST", body: { id: capture.id, includeMemos: false } },
         ]);
         expect(b.chat.chatList("c").map((chat) => chat.id)).toEqual(["k", "j"]);
-        expect(mocks.download).not.toHaveBeenCalled();
+        expect(mocks.stream).not.toHaveBeenCalled();
         expect(b.serverText()).toBe(before);
     });
 });

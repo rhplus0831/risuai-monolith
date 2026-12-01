@@ -38,6 +38,7 @@ export type ChatHistoryCaptureSummary = {
     createdAt: number;
     reason: ChatHistoryReason;
     pinned: boolean;
+    hasMemos: boolean;
     messageCount: number;
     userTurns: number;
     preview: CheckpointPreview;
@@ -63,7 +64,7 @@ export type ChatHistoryLineageSummary = {
 /**
  * A capture read back: the envelope a chat export writes (`exportChat` in `src/ts/characters.ts`), with
  * no folders and `structuredMemory` only when the capture holds a memory page, event, or thread. It is
- * the capture as stored; what a chat file leaves out of a chat is removed by the client that writes it.
+ * the capture as stored. The streaming download and restore service applies chat-file sanitization.
  */
 export type ChatHistoryEnvelope = {
     type: "risuChat";
@@ -108,7 +109,8 @@ export const CHAT_HISTORY_PATH = "/api/chat-history";
 export const CHAT_HISTORY_STATUS_PATH = `${CHAT_HISTORY_PATH}/status`;
 export const CHAT_HISTORY_CHATS_PATH = `${CHAT_HISTORY_PATH}/chats`;
 export const CHAT_HISTORY_CAPTURES_PATH = `${CHAT_HISTORY_PATH}/captures`;
-export const CHAT_HISTORY_READ_PATH = `${CHAT_HISTORY_PATH}/read`;
+export const CHAT_HISTORY_DOWNLOAD_PATH = `${CHAT_HISTORY_PATH}/download`;
+export const CHAT_HISTORY_RESTORE_PATH = `${CHAT_HISTORY_PATH}/restore`;
 export const CHAT_HISTORY_PIN_PATH = `${CHAT_HISTORY_PATH}/pin`;
 export const CHAT_HISTORY_DELETE_PATH = `${CHAT_HISTORY_PATH}/delete`;
 export const CHAT_HISTORY_RUN_PATH = `${CHAT_HISTORY_PATH}/run`;
@@ -149,17 +151,15 @@ export type ChatHistoryLineagePage = { lineages: ChatHistoryLineageSummary[]; ne
 /** `GET /api/chat-history/captures?characterId&chatId&cursor&limit`: one lineage's captures, newest first. */
 export type ChatHistoryCapturePage = { captures: ChatHistoryCaptureSummary[]; next: number | null };
 
-/** `POST /api/chat-history/read`: one capture by id. */
-export type ChatHistoryReadRequest = { id: string };
-
-/**
- * `POST /api/chat-history/read`: the capture as a chat file. `memoryRows`: the chat held a memory row
- * of any kind, so a chat written from it drops its messages' memory receipts.
- */
-export type ChatHistoryReadAnswer = {
-    capture: ChatHistoryCaptureSummary;
-    envelope: ChatHistoryEnvelope;
-    memoryRows: boolean;
+/** Download a capture as a streamed chat file, optionally including private memos. */
+export type ChatHistoryDownloadRequest = { id: string; includeMemos?: boolean };
+/** Create a fresh chat in the captured character, with an optional localized date label. */
+export type ChatHistoryRestoreRequest = { id: string; createdAtLabel?: string };
+export type ChatHistoryRestoreAnswer = {
+    chatId: string;
+    characterId: string;
+    name: string;
+    memoryOutcome: "none" | "restored" | "skipped";
 };
 
 /** `POST /api/chat-history/pin`: sets (`true`) or clears a capture's pin. */
@@ -188,6 +188,7 @@ export type ChatHistoryImportAnswer = { lineages: number; captures: number; page
  * - `invalidQuery` 400: an unknown or repeated query parameter, or an invalid id or flag in it.
  * - `invalidCursor`, `invalidLimit` 400: not a positive integer.
  * - `missing` 404: no such capture, or no lineage of that chat.
+ * - `characterGone` 404, `groupArchived` 409: restore cannot create a chat in its captured owner.
  * - `corrupt` 422: a page the capture names is missing or does not match its hash.
  * - `pinLimit` 409: `MAX_PINNED_CHAT_HISTORY_CAPTURES` captures are pinned already.
  * - `running` 409, `maintenance` 409: a pass is running, or a whole-store maintenance is active.
@@ -209,6 +210,8 @@ export type ChatHistoryErrorCode =
     | "invalidCursor"
     | "invalidLimit"
     | "missing"
+    | "characterGone"
+    | "groupArchived"
     | "corrupt"
     | "pinLimit"
     | "running"

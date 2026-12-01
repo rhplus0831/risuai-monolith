@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { expect, settle, test, type Locator, type Page } from "./fixtures";
 import { isolateContext, openApp, unexpectedEgress } from "../util/playwright/stack.mjs";
-import { CHAT_HISTORY_CHATS_PATH, CHAT_HISTORY_DELETE_PATH, type ChatHistoryLineagePage } from "../shared/chatHistory";
+import {
+    CHAT_HISTORY_CHATS_PATH,
+    CHAT_HISTORY_DELETE_PATH,
+    CHAT_HISTORY_RESTORE_PATH,
+    type ChatHistoryRestoreAnswer,
+    type ChatHistoryLineagePage,
+} from "../shared/chatHistory";
 import type { ChatGroup } from "../shared/chats";
 import type { Database } from "../shared/database";
 import type { ResourceBatchOp, ResourceReadRefsResult, ResourceRecord } from "../shared/resources";
@@ -180,7 +186,18 @@ test("chat trash restores a transcript and chat history recovers it after perman
                 "Character",
                 TRASH_CHAT.reply,
             ]);
+            const restored = page.waitForResponse(
+                (response) =>
+                    new URL(response.url()).pathname === CHAT_HISTORY_RESTORE_PATH &&
+                    response.request().method() === "POST",
+            );
             await dialog.getByRole("button", { name: "New chat from backup", exact: true }).click();
+            const restoreResponse = await restored;
+            expect(restoreResponse.status()).toBe(200);
+            const restoredChat = (await restoreResponse.json()) as ChatHistoryRestoreAnswer;
+            expect(restoredChat.characterId).toBe(characterId);
+            expect(restoredChat.chatId).not.toBe(trashId);
+            expect(restoredChat.memoryOutcome).toBe("none");
             await expect(page.getByText(`Created chat “${TRASH_CHAT.name} (`, { exact: false })).toBeVisible();
             await page.getByRole("button", { name: "OK", exact: true }).click();
             await settle(page);
@@ -191,7 +208,8 @@ test("chat trash restores a transcript and chat history recovers it after perman
             await keepRow.click();
             await expectTranscript(page, KEEP_CHAT);
             await goBack(page).click();
-            const recovered = chatRows(page).filter({ hasText: `${TRASH_CHAT.name} (` });
+            const recovered = chatRows(page).and(page.locator(`[data-risu-chat-id="${restoredChat.chatId}"]`));
+            await expect(chatRows(page).first()).toHaveAttribute("data-risu-chat-id", restoredChat.chatId);
             await recovered.click();
             await expectTranscript(page, TRASH_CHAT);
         });

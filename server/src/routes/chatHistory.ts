@@ -9,7 +9,8 @@ import {
     CHAT_HISTORY_IMPORT_PATH,
     CHAT_HISTORY_PATH,
     CHAT_HISTORY_PIN_PATH,
-    CHAT_HISTORY_READ_PATH,
+    CHAT_HISTORY_DOWNLOAD_PATH,
+    CHAT_HISTORY_RESTORE_PATH,
     CHAT_HISTORY_RUN_PATH,
     CHAT_HISTORY_STATUS_PATH,
     MAX_CHAT_HISTORY_CAPTURE_ID_LENGTH,
@@ -26,7 +27,6 @@ import type {
     ChatHistoryLineagePage,
     ChatHistoryPinAnswer,
     ChatHistoryRanAnswer,
-    ChatHistoryReadAnswer,
     ChatHistoryStatusAnswer,
 } from "../../../shared/chatHistory.ts";
 import { isValidResourceId } from "../../../shared/resources.ts";
@@ -35,6 +35,16 @@ import { runChatHistoryFileWorker } from "../data/chatHistoryFile/runner.ts";
 import { ChatHistoryFileRefusal } from "../data/chatHistoryFile/validate.ts";
 import type { ChatHistoryPass } from "../data/chatHistoryPass.ts";
 import type { ChatHistoryFailed, ChatHistoryStore, ChatHistoryUnavailable } from "../data/chatHistoryStore.ts";
+import {
+    captureCharacter,
+    captureStream,
+    CaptureRefusal,
+    openCapture,
+    restoreCapture,
+} from "../data/chatHistoryCapture.ts";
+import type { ResourceStore } from "../data/resourceStore.ts";
+import type { ResourceKindRegistry } from "../data/kinds.ts";
+import type { MaintenanceGate } from "../data/snapshots.ts";
 import { MaintenanceError } from "../data/snapshots.ts";
 import { readJsonBody } from "../http/body.ts";
 import { type DiskStatfs, ensureFreeSpace, InsufficientStorageError, liveDatabaseBytes } from "../http/diskSpace.ts";
@@ -53,7 +63,8 @@ export const CHAT_HISTORY_BODY_BYTES = 64 * 1024;
  * import is not one: its raw body is the history file, capped by `maxImportBytes` instead.
  */
 export const CHAT_HISTORY_POST_PATHS: readonly string[] = [
-    CHAT_HISTORY_READ_PATH,
+    CHAT_HISTORY_DOWNLOAD_PATH,
+    CHAT_HISTORY_RESTORE_PATH,
     CHAT_HISTORY_PIN_PATH,
     CHAT_HISTORY_DELETE_PATH,
     CHAT_HISTORY_RUN_PATH,
@@ -109,7 +120,7 @@ function parseDeleteScope(body: Record<string, unknown>): ChatHistoryDeleteScope
 /**
  * The chat history (`server/src/data/chatHistoryStore.ts`) for the Storage page: JWT, the shared
  * limiter. The history is not part of the resource store's epoch, so no route carries or checks the
- * epoch header, and none is behind the maintenance gate: each answers during a whole-store restore.
+ * epoch header. Restore checks the maintenance gate because it creates a live chat.
  * The app's admission middleware refuses these routes during shutdown (the history file closes at
  * dispose) and makes every answer `no-store`, the limiter's 429 and the body limit's 413 included.
  * Every refusal is a `ChatHistoryErrorAnswer` whose `error` is a stable `ChatHistoryErrorCode`.
@@ -121,7 +132,8 @@ function parseDeleteScope(body: Record<string, unknown>): ChatHistoryDeleteScope
  *   creation order with their state, optionally of one character and only those not connected.
  * - `GET /captures?characterId&chatId&cursor&limit`: `ChatHistoryCapturePage`, one lineage's
  *   captures newest first; 404 `missing` when the store has no lineage of that chat.
- * - `POST /read` `{ id }`: `ChatHistoryReadAnswer`; 404 `missing`, 422 `corrupt`.
+ * - `POST /download` `{ id, includeMemos? }`: a streamed chat JSON file after page validation.
+ * - `POST /restore` `{ id, createdAtLabel? }`: a fresh live chat and atomic memory restore.
  * - `POST /pin` `{ id, pinned }`: `ChatHistoryPinAnswer`; 404 `missing`, 409 `pinLimit`.
  * - `POST /delete` with a `ChatHistoryDeleteScope`: `ChatHistoryDeleteAnswer`; pinned captures go
  *   too. Ids the store does not have delete nothing.
@@ -168,6 +180,9 @@ export function registerChatHistoryRoutes(
     app: Hono<AppEnv>,
     {
         history,
+        store,
+        kinds,
+        maintenance,
         pass,
         auth,
         limiter,
@@ -180,6 +195,9 @@ export function registerChatHistoryRoutes(
         shutdown,
     }: {
         history: ChatHistoryStore;
+        store: ResourceStore;
+        kinds: ResourceKindRegistry;
+        maintenance: MaintenanceGate;
         pass: Pick<ChatHistoryPass, "run" | "pause">;
         auth: AuthStore;
         limiter: MiddlewareHandler<AppEnv>;
@@ -389,31 +407,97 @@ export function registerChatHistoryRoutes(
         }
     });
 
-    app.post(CHAT_HISTORY_READ_PATH, limiter, authenticated, limitBody, async (c) => {
-        const read = await readBody(c);
-        if (read.refused) {
-            return read.refused;
-        }
-        const { body } = read;
-        if (!hasExactKeys(body, ["id"]) || !isCaptureId(body.id)) {
-            return refuse(c, 400, "invalidRequest");
-        }
-        const result = history.read(body.id);
-        switch (result.outcome) {
-            case "ok":
-                return c.json({
-                    capture: result.capture,
-                    envelope: result.envelope,
-                    memoryRows: result.memoryRows,
-                } satisfies ChatHistoryReadAnswer);
-            case "missing":
-                return refuse(c, 404, "missing");
-            case "corrupt":
-                return refuse(c, 422, "corrupt");
-            default:
-                return storeRefusal(c, result);
-        }
-    });
+    for (const action of ["download", "restore"] as const) {
+        app.post(
+            action === "download" ? CHAT_HISTORY_DOWNLOAD_PATH : CHAT_HISTORY_RESTORE_PATH,
+            limiter,
+            authenticated,
+            limitBody,
+            async (c) => {
+                const read = await readBody(c);
+                if (read.refused) return read.refused;
+                const { body } = read;
+                const optional = action === "download" ? "includeMemos" : "createdAtLabel";
+                if (
+                    !isCaptureId(body.id) ||
+                    Object.keys(body).some((key) => key !== "id" && key !== optional) ||
+                    (Object.hasOwn(body, optional) &&
+                        typeof body[optional] !== (action === "download" ? "boolean" : "string"))
+                ) {
+                    return refuse(c, 400, "invalidRequest");
+                }
+                if (shutdown.aborted) return closed(c);
+                if (action === "restore" && maintenance.active) return refuse(c, 409, "maintenance");
+                if (!history.available()) return unavailable(c);
+                const signal = AbortSignal.any([c.req.raw.signal, shutdown]);
+                let capture: ReturnType<typeof openCapture> | undefined;
+                let release!: () => void;
+                const lifetime = new Promise<void>((resolve) => {
+                    release = resolve;
+                });
+                const finish = () => {
+                    capture?.close();
+                    release();
+                };
+                try {
+                    let prepare!: Promise<Response>;
+                    // A streamed response keeps the snapshot alive until consumption or cancellation ends.
+                    const tracked = track(() => {
+                        prepare = (async () => {
+                            signal.throwIfAborted();
+                            capture = openCapture(historyFile, body.id as string);
+                            if (action === "restore") captureCharacter(store, capture.characterId, maintenance);
+                            const hasMemory = await capture.preflight(signal);
+                            signal.throwIfAborted();
+                            if (action === "restore") {
+                                const answer = await restoreCapture(
+                                    capture,
+                                    hasMemory,
+                                    body.createdAtLabel as string | undefined,
+                                    store,
+                                    kinds,
+                                    maintenance,
+                                    signal,
+                                );
+                                finish();
+                                return c.json(answer);
+                            }
+                            return c.body(
+                                captureStream(
+                                    capture.json(body.includeMemos === true, hasMemory, signal),
+                                    signal,
+                                    finish,
+                                ),
+                                200,
+                                {
+                                    "Content-Type": "application/json; charset=utf-8",
+                                },
+                            );
+                        })();
+                        return prepare.then(
+                            () => lifetime,
+                            () => lifetime,
+                        );
+                    });
+                    // Also handle a rejected admission before the preparation starts.
+                    if (!prepare) await tracked;
+                    void tracked.catch(() => {});
+                    return await prepare;
+                } catch (error) {
+                    finish();
+                    if (error instanceof CaptureRefusal) {
+                        const code = error.code;
+                        return refuse(
+                            c,
+                            code === "corrupt" ? 422 : code === "missing" || code === "characterGone" ? 404 : 409,
+                            code,
+                        );
+                    }
+                    return transferRefusal(c, error, signal);
+                }
+            },
+        );
+    }
 
     app.post(CHAT_HISTORY_PIN_PATH, limiter, authenticated, limitBody, async (c) => {
         const read = await readBody(c);

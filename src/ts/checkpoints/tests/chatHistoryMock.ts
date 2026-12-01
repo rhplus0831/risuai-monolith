@@ -25,7 +25,6 @@ export function createChatHistoryMock(overrides: Partial<ChatHistoryModule> = {}
         listChatHistoryLineages: vi.fn<ChatHistoryModule["listChatHistoryLineages"]>(),
         runChatHistoryPass: vi.fn<ChatHistoryModule["runChatHistoryPass"]>(),
         listChatHistoryCaptures: vi.fn<ChatHistoryModule["listChatHistoryCaptures"]>(),
-        readChatHistoryCapture: vi.fn<ChatHistoryModule["readChatHistoryCapture"]>(),
         pinChatHistoryCapture: vi.fn<ChatHistoryModule["pinChatHistoryCapture"]>(),
         deleteChatHistory: vi.fn<ChatHistoryModule["deleteChatHistory"]>(),
         newChatFromCapture: vi.fn<ChatHistoryModule["newChatFromCapture"]>(),

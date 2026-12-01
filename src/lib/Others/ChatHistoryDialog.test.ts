@@ -70,6 +70,7 @@ function row(index: number): ChatHistoryCaptureSummary {
         createdAt: new Date(2025, 2, 4 - Math.floor(index / 25), 17, 59 - (index % 25)).getTime(),
         reason: "timed",
         pinned: false,
+        hasMemos: false,
         messageCount: 6,
         userTurns: 3,
         preview: { messages: [{ role: "char", text: `Reply ${index}` }], summaries: 0, loreEntries: 0, variables: 0 },
@@ -209,7 +210,7 @@ describe("chat history dialog", () => {
         select(rows[0]);
         button(labels.newChat).click();
         await settle();
-        expect(mocks.create).toHaveBeenCalledExactlyOnceWith(lineage, rows[0].id);
+        expect(mocks.create).toHaveBeenCalledExactlyOnceWith(lineage, rows[0]);
         installFlatDatabaseWithChats({ characters: [] });
         resolve({ outcome: "characterGone" });
         await settle();
@@ -218,7 +219,7 @@ describe("chat history dialog", () => {
         expect(target.textContent).toContain(labels.characterGone);
         button(labels.saveFile).click();
         await settle();
-        expect(mocks.save).toHaveBeenCalledExactlyOnceWith(lineage, rows[0].id);
+        expect(mocks.save).toHaveBeenCalledExactlyOnceWith(lineage, rows[0]);
         expect(close).not.toHaveBeenCalled();
     });
 
@@ -229,7 +230,7 @@ describe("chat history dialog", () => {
         select(rows[0]);
         button(labels.saveFile).click();
         await settle();
-        expect(mocks.save).toHaveBeenCalledExactlyOnceWith(lineage, rows[0].id);
+        expect(mocks.save).toHaveBeenCalledExactlyOnceWith(lineage, rows[0]);
         expect(mocks.failureText).toHaveBeenCalledExactlyOnceWith({ outcome: "refused", reason: "corrupt" });
         expect(mocks.error).toHaveBeenCalledExactlyOnceWith(labels.errors.corrupt);
         expect(mocks.list).toHaveBeenCalledTimes(2);
@@ -251,6 +252,6 @@ describe("chat history dialog", () => {
         expect(target.textContent).not.toContain(labels.characterGone);
         button(labels.saveFile).click();
         await settle();
-        expect(mocks.save).toHaveBeenCalledExactlyOnceWith(lineage, rows[0].id);
+        expect(mocks.save).toHaveBeenCalledExactlyOnceWith(lineage, rows[0]);
     });
 });
