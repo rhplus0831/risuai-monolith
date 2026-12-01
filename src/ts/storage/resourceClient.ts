@@ -655,11 +655,19 @@ export function exportBackup(partial?: true | string[]): Promise<Response> {
 }
 
 /** Uploads a backup archive; the server restores it and answers with the new epoch. */
-export function importBackup(file: Blob): Promise<{ epoch: string; assetsWritten: number; assetsSkipped: number }> {
-    return sendJson("/api/backups/import", {
+export async function importBackup(
+    file: Blob,
+): Promise<{ epoch: string; assetsWritten: number; assetsSkipped: number }> {
+    const response = await send("/api/backups/import", {
         method: "POST",
         headers: { "content-type": "application/octet-stream" },
         body: file,
         mutation: true,
     });
+    try {
+        return await response.json();
+    } catch (error) {
+        // The restore may have committed even when its successful answer cannot be read.
+        throw new ResourceRequestError(0, error instanceof Error ? error.message : String(error), null, false);
+    }
 }

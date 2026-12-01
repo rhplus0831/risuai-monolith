@@ -4,6 +4,7 @@ import { settings } from "./storage/settingsViews.svelte";
 import { writable } from "svelte/store";
 import { saveImage, type character, type Chat, type ChatFolder, defaultSdDataFunc } from "./storage/database.svelte";
 import { chatMemosError } from "../../shared/chatMemos.ts";
+import { greetingText } from "../../shared/greetings.ts";
 import type { StructuredMemoryFileEntry, StructuredMemoryFileRecords } from "../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../shared/valueKinds.ts";
 import {
@@ -405,11 +406,7 @@ export async function exportChat(target: string | ChatRef) {
                         <div class="container">
                             <div class="chat">
                                 <h2>${escapeHtml(char.name)}</h2>
-                                <div>${await htmlChatParse(
-                                    chat.fmIndex === -1
-                                        ? char.firstMessage
-                                        : char.alternateGreetings?.[chat.fmIndex ?? 0],
-                                )}</div>
+                                <div>${await htmlChatParse(greetingText(char, chat.fmIndex))}</div>
                             </div>
                             ${chatContentHTML}
                         </div>

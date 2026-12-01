@@ -7,8 +7,8 @@ import { bootMutations, plain } from "../storage/tests/mutationStoresHarness";
 // land in the captured character (not selected, so the write reaches the server through its mark)
 // and the selected one is untouched; a record replaced with newer lore while the dialog was open
 // gets the entries appended to its current list; a character deleted meanwhile gets nothing and is
-// not recreated. The local mode (the chat module) is unchanged and not covered here. The imported
-// entries are converted as they enter (`upgradeLorebook`: these entries have no old syntax, so only
+// not recreated. The imported entries are converted as they enter
+// (`upgradeLorebook`: these entries have no old syntax, so only
 // `bookVersion: 2` is added), as are the harness characters' entries when they are created
 // (`addCharacter`); an entry written later through `updateCharacter` is kept as written.
 
@@ -277,6 +277,25 @@ describe("importLoreBook(local) during a job in the chat", () => {
         await runLocal(nativeFile([lore("New", "n")]));
         expect(alerts.error).toHaveBeenCalledTimes(2);
         expect(stored()).toEqual([lore("New", "n")]);
+    });
+
+    it("refuses to write lore when a remote generation starts while the picker is open", async () => {
+        const { runLocal, ref, stored } = await local();
+        const { noteGenerationFrame } = await import("./generationProgress.svelte");
+        await runLocal(nativeFile([lore("New", "n")]), () =>
+            noteGenerationFrame({
+                state: "running",
+                jobId: "remote-send",
+                characterId: ref.chaId,
+                chatId: ref.chatId,
+                kind: "send",
+                clientId: "another-tab",
+                startedAt: 1,
+                at: 2,
+            }),
+        );
+        expect(alerts.error).toHaveBeenCalledExactlyOnceWith("generating");
+        expect(stored()).toEqual([]);
     });
 
     it("is fenced by this tab's own send of the chat only", async () => {

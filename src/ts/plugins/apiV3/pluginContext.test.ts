@@ -1331,6 +1331,8 @@ describe("the host functions that forward the hook's target", () => {
 
 describe("sendChat inside a hook", () => {
     it("appends to the hook's chat and sends that chat with the context; outside a hook the selected chat", async () => {
+        bind(refB1, "q");
+        bind({ chaId: "a", chatId: "a0" }, "p");
         const api = await makeApi();
         const context = capturePluginContext(refB1)!;
         const listener = await listenerOf(api, async () => {
@@ -1408,6 +1410,7 @@ describe("sendChat across consent", () => {
         "uses only its captured destination when consent waits (%s)",
         async (change) => {
             const ref = { chaId: "a", chatId: "a0" };
+            bind(ref, "p");
             const api = await makeApi();
             const originalPin = chatStore.pinChat;
             const releases: ReturnType<typeof vi.fn>[] = [];
@@ -1484,6 +1487,7 @@ describe("sendChat admission", () => {
 
         followedJobs.set(new Map([["job", "b\u0000b1"]]));
         lockFromFeed(refB1);
+        bind(refA0, "p");
         expect(await api.sendChat("ok")).toBe(true);
         expect(texts(refA0)).toEqual(["hello from a0", "ok"]);
         expect(sends).toEqual([{ index: -1, arg: { target: refA0 } }]);
@@ -1521,6 +1525,8 @@ describe("sendChat admission", () => {
         expect(sends).toEqual([]);
 
         // The callback settled: the same calls run.
+        bind(refB1, "q");
+        bind(refA0, "p");
         noteChannelCallbacks(0);
         await invokeHook(
             await listenerOf(api, async () => {
@@ -1561,7 +1567,17 @@ describe("sendChat admission", () => {
         ]);
     });
 
+    it("refuses a chat with an incomplete binding without appending or dispatching", async () => {
+        const api = await makeApi();
+        vi.mocked(alertError).mockClear();
+        expect(await api.sendChat("unbound input")).toBe(false);
+        expect(texts(refA0)).toEqual(["hello from a0"]);
+        expect(sends).toEqual([]);
+        expect(vi.mocked(alertError)).toHaveBeenCalledTimes(1);
+    });
+
     it("answers the send's result: false for a send that did not run", async () => {
+        bind(refA0, "p");
         const api = await makeApi();
         sendResults.push(false);
         expect(await api.sendChat("not sent")).toBe(false);

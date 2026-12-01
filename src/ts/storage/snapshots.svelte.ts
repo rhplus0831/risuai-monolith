@@ -58,11 +58,11 @@ export function archivedGroupIds() {
 }
 
 /** Drop known group ids without repairing the order. Invalid writes still reach the order validator. */
-export function pluginCharacterOrder(order: unknown): unknown {
+export function pluginCharacterOrder(order: unknown, membership?: ReadonlySet<string>): unknown {
     if (!Array.isArray(order)) return order;
     const groups = archivedGroupIds();
-    if (!groups.size) return order;
-    const keep = (id: unknown) => typeof id !== "string" || !groups.has(id);
+    if (!groups.size && !membership) return order;
+    const keep = (id: unknown) => typeof id !== "string" || (!groups.has(id) && (!membership || membership.has(id)));
     return Array.from(order)
         .filter(keep)
         .map((entry) =>
@@ -74,6 +74,8 @@ export function pluginCharacterOrder(order: unknown): unknown {
  * The plugin `getDatabase` subset (`allowedDbKeys`, filtered by the caller): `characters` in the
  * legacy shape with their chats (`withChatsCopy`: the caller pins loaded chats and supplies plain
  * unloaded copies in `detached`, or loads all chats first, then calls this synchronously).
+ * A captured full-read membership keeps newly synced characters out until their chats can be prepared;
+ * surviving ids use current character objects, and order entries follow that same membership.
  * In summaries mode, characters instead have `chatSummaries` from the tab's held metadata, no
  * `chats` or `chatPage`, and the same derived activity fallback, without preparing any chats.
  * `characterOrder` omits archived groups. `selectedPersona` is the selected persona's index.
@@ -85,12 +87,16 @@ export function buildDatabaseSubset(
     scope: PresetScope | null,
     detached?: ReadonlyMap<string, ReadonlyMap<string, Chat>>,
     chats: "full" | "summaries" = "full",
+    characterIds?: readonly string[],
 ): Record<string, unknown> {
     return untrack(() => {
+        const captured = chats === "full" && characterIds !== undefined ? new Set(characterIds) : undefined;
+        const characters = pluginCharacterList().filter((character) => !captured || captured.has(character.chaId));
+        const membership = captured ? new Set(characters.map((character) => character.chaId)) : undefined;
         const subset: Record<string, unknown> = {};
         for (const key of keys) {
             if (key === "characters") {
-                subset[key] = pluginCharacterList().map((character) => {
+                subset[key] = characters.map((character) => {
                     const copy = $state.snapshot(character);
                     if (chats === "summaries") {
                         const lastChatted = characterLastChattedAt(copy.chaId, copy.lastInteraction);
@@ -117,7 +123,7 @@ export function buildDatabaseSubset(
             subset[key] =
                 key === "pluginCustomStorage"
                     ? plainClone(value)
-                    : $state.snapshot(key === "characterOrder" ? pluginCharacterOrder(value) : value);
+                    : $state.snapshot(key === "characterOrder" ? pluginCharacterOrder(value, membership) : value);
         }
         return subset;
     });

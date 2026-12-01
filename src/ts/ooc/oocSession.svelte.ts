@@ -7,16 +7,18 @@ import { alertReloadNotice } from "../alert";
 import { chatBinding } from "../storage/chatBinding.svelte";
 import { characterList } from "../storage/characterStore.svelte";
 import {
-    chatEntry,
     chatOwnerToken,
     ensureChatLoaded,
     findChat,
     heldMessageById,
+    isActiveChat,
     mergeChatMeta,
     pinChat,
     setChatMeta,
     type ChatRef,
 } from "../storage/chatStore.svelte";
+import { waitForResourceFlush } from "../storage/resourceFlushWait";
+import { beginMutationScope, flushResources } from "../storage/resourceSync.svelte";
 import { chatStatusKey, isChatBusy } from "../process/chatStatus.svelte";
 import { beginLocalSend } from "../process/localSends";
 import { refuseOrphanedOverrides } from "../process/loreOverrides";
@@ -46,6 +48,7 @@ export type OocErrorKind =
     | "oocAnchorGone"
     | "oocMemoryAhead"
     | "requestFailed"
+    | "saveFailed"
     | "stopped"
     | "chatGone"
     | "alreadyAnswered"
@@ -116,7 +119,7 @@ function problem(
 }
 
 function sameChat(ref: ChatRef, owner: string): boolean {
-    return chatOwnerToken(ref.chaId) === owner && !!chatEntry(ref);
+    return chatOwnerToken(ref.chaId) === owner && isActiveChat(ref);
 }
 
 function exchangeOf(ref: ChatRef, id: string): DeepReadonly<OocExchange> | undefined {
@@ -132,7 +135,7 @@ function copyExchange(exchange: DeepReadonly<OocExchange>): OocExchange {
 /** Admission before loading, repeated after loading except for this call's own reservation. */
 function guard(ref: ChatRef, ownFlight?: Flight): OocErrorKind | null {
     const char = characterList().find((char) => char.chaId === ref.chaId);
-    if (!chatEntry(ref) || !char) return "chatGone";
+    if (!isActiveChat(ref) || !char) return "chatGone";
     if (char.type === "group") return "group";
     if (isChatBusy(ref)) return "busy";
     const flight = flights.get(chatStatusKey(ref));
@@ -300,7 +303,32 @@ async function answerQuestion(
     }
     const exchange = { ...copyExchange(stored), answer };
     if (oocExchangeError(id, exchange)) return problem(state, "tooLarge", "failed", id);
-    mergeChatMeta(ref, "oocLog", { [id]: exchange }, [], id);
+    const scope = beginMutationScope();
+    try {
+        if (!sameChat(ref, owner)) return problem(state, "saveFailed", "failed", id);
+        mergeChatMeta(ref, "oocLog", { [id]: exchange }, [], id);
+        // Keep the pin and full answer until saving confirms this chat still holds it.
+        const { discarded, refused } = await waitForResourceFlush(flushResources({ scope }), signal);
+        const affected = (key: string) => {
+            const normalized = key.replaceAll("\u0000", "/");
+            return (
+                normalized === `chats/${ref.chaId}/${ref.chatId}` ||
+                normalized === `chats/${ref.chaId}` ||
+                normalized === `characters/${ref.chaId}`
+            );
+        };
+        if (
+            signal.aborted ||
+            discarded.some(affected) ||
+            refused.some(affected) ||
+            !sameChat(ref, owner) ||
+            exchangeOf(ref, id)?.answer !== answer
+        ) {
+            return problem(state, "saveFailed", "failed", id);
+        }
+    } catch {
+        return problem(state, "saveFailed", "failed", id);
+    }
     state.streamingText = "";
     state.streamingExchangeId = null;
     state.error = null;

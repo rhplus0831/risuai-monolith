@@ -1,3 +1,4 @@
+import { greetingText } from "../../../shared/greetings.ts";
 import { findCharacter } from "../storage/characterStore.svelte";
 import { activeChatList, findChat } from "../storage/chatStore.svelte";
 
@@ -88,8 +89,7 @@ export function getChatBranches(chaId: string) {
         if (!chat) {
             continue;
         }
-        const fm = chat.fmIndex === -1 ? character.firstMessage : character.alternateGreetings?.[chat.fmIndex ?? 0];
-        // const chatList = [fm].concat(chat.message.map((v) => v.data))
+        const fm = greetingText(character, chat.fmIndex);
         const hashes: string[] = [simpleHasher(fm)];
         for (const message of chat.message) {
             hashes.push(simpleHasher(message.data));

@@ -73,6 +73,21 @@ function deferred() {
     const promise = new Promise<void>((done) => (resolve = done));
     return { promise, resolve };
 }
+
+function holdNextDetachedRead(fake: StoreBackedServer) {
+    const entered = deferred();
+    const release = deferred();
+    boundary.fetch = async (path, init) => {
+        const response = await fake.fetch(path, init);
+        if (path === readPath) {
+            boundary.fetch = fake.fetch;
+            entered.resolve();
+            await release.promise;
+        }
+        return response;
+    };
+    return { entered, release };
+}
 const resourceReads = (fake: StoreBackedServer) => fake.requests.filter(({ path }) => path === readPath);
 const requestedChats = (fake: StoreBackedServer) => resourceReads(fake).flatMap(({ body }) => body.chats ?? []);
 /** A character as a plugin receives it: its own mutable copy. */
@@ -671,6 +686,28 @@ it("settles queued writes before detached reads and includes loaded edits made w
     expect(b.chat.findChat(other)).toBeUndefined();
 });
 
+it("reads a consistent character list when a character with a cold chat syncs during a full read", async () => {
+    const b = await boot(await fixture({ c: [chatData("held")] }));
+    const { applyRawCharacter } = await import("src/ts/storage/records.svelte");
+    const cold = ref("newcomer", "cold");
+    const newcomer = { chaId: cold.chaId, type: "character", name: "Newcomer" };
+    const { entered, release } = holdNextDetachedRead(b.fake);
+    const reading = b.api.getDatabase(["characters"]);
+    await entered.promise;
+
+    b.fake.set("characters", cold.chaId, newcomer);
+    const create = { characterId: cold.chaId, chatId: cold.chatId, baseRevision: null };
+    b.fake.chatBatch([{ ...create, ops: [{ op: "create", chat: chatData(cold.chatId) }] }]);
+    const collection = b.fake.store.readRefs([], { chatSummaryCollections: [cold.chaId] }).chatSummaryCollections![0];
+    applyRawCharacter(cold.chaId, newcomer);
+    b.chat.applyRemoteCollection(collection);
+    release.resolve();
+
+    expect(await reading).toMatchObject({ characters: [{ chaId: "c", chats: [{ id: "held" }] }] });
+    expect(b.chat.findChat(cold)).toBeUndefined();
+    expect(returnedCharacter(await b.api.getDatabase(["characters"]), cold.chaId).chats[0].id).toBe(cold.chatId);
+});
+
 it("rejects a detached database answer across a restore halt and later database or held chat reads while the notice is open", async () => {
     const b = await boot(await fixture({ c: [chatData("held"), chatData("other")] }));
     await b.chat.ensureChatLoaded(held);
@@ -678,19 +715,8 @@ it("rejects a detached database answer across a restore halt and later database 
     const { alertTerminal } = await import("src/ts/alert");
     const notice = deferred();
     vi.mocked(alertTerminal).mockImplementationOnce(() => notice.promise);
-    const entered = deferred();
-    const release = deferred();
-    let first = true;
-    boundary.fetch = async (path, init) => {
-        // Capture an old-epoch success before the halt, then delay only its delivery.
-        const response = await b.fake.fetch(path, init);
-        if (path === readPath && first) {
-            first = false;
-            entered.resolve();
-            await release.promise;
-        }
-        return response;
-    };
+    // Capture an old-epoch success before the halt, then delay only its delivery.
+    const { entered, release } = holdNextDetachedRead(b.fake);
     const reading = b.api.getDatabase(["characters"]);
     const rejected = expect(reading).rejects.toThrow(/restored/);
     try {

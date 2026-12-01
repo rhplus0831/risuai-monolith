@@ -483,6 +483,21 @@ describe("chat memo exports", () => {
         expect(alerts.select).toHaveBeenCalledTimes(3);
     });
 
+    it("exports the main greeting in the HTML file when the alternate greeting index is out of range", async () => {
+        const { characters, character, chat, downloads } = await bootExport();
+        character("c").firstMessage = "Welcome to the harbor.";
+        character("c").alternateGreetings = ["A different opening."];
+        chat.setChatMeta(ref, { fmIndex: 99 });
+        alerts.select.mockResolvedValueOnce("2").mockResolvedValueOnce("1").mockResolvedValueOnce("0");
+
+        await characters.exportChat(ref);
+
+        expect(alerts.error).not.toHaveBeenCalled();
+        expect(downloads).toHaveLength(1);
+        const html = new DOMParser().parseFromString(downloads[0].data, "text/html");
+        expect(html.querySelector(".chat > div")?.textContent?.trim()).toBe("Welcome to the harbor.");
+    });
+
     it("exports all chats without a memo dialog when no chat has a memo", async () => {
         const { characters, chat, downloads, sync } = await bootExport();
         chat.setChatMeta(other, { memos: {} });

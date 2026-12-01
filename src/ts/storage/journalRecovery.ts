@@ -854,6 +854,8 @@ export function recoveryDraftDetails(entry: DraftEntry): {
             const chat = destination ?? chatEntry(ref);
             name = `${chat?.name || snapshot?.name || language.unnamedCharacter} · ${character?.name || language.unnamedCharacter}`;
             if (!character || isArchivedGroup(character)) reason = language.recoveryDrafts.missingCharacter;
+            else if (!destination && !recoveryApplyAttempts.get(entry.id)?.confirm && chat?.trashedAt != null)
+                reason = language.recoveryDrafts.chatTrashed;
             else if (!destination && chat && isChatGenerating(ref)) reason = language.chatGenerating;
             else if (!chat && !snapshot) reason = language.recoveryDrafts.noSnapshot;
         } else {
@@ -1283,6 +1285,8 @@ async function writeRecoveryDraft(
                 release = pinChat(ref);
                 await loadChatForApply(ref, flush);
                 assertCurrentChatForApply(ref, owner, entry.epoch);
+                // Fresh writes require restoration; an earlier destination's confirmation still only flushes.
+                if (chatEntry(ref)?.trashedAt != null) throw new Error(language.recoveryDrafts.chatTrashed);
                 keys.add(`chats/${ref.chaId}/${ref.chatId}`);
                 ({ skipped, skippedOps, refusedHypaV3Data } = captureRecoveryChatWrites(ref, writes, () =>
                     applyChatOps(ref, ops),

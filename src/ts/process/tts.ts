@@ -438,7 +438,8 @@ export async function sayTTS(character: ClientCharacter, text: string) {
 
                     if (response.status >= 400) {
                         const body = Buffer.from(response.data).toString();
-                        if (response.status === 503 && response.headers["content-type"] === "application/json") {
+                        const mediaType = response.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase();
+                        if (response.status === 503 && mediaType === "application/json") {
                             let estimate: unknown;
                             try {
                                 estimate = JSON.parse(body)?.estimated_time;

@@ -317,6 +317,23 @@ describe("server token counts", () => {
             }),
         ]);
     });
+
+    it("passes the playground abort signal to fetch and rejects with its reason", async () => {
+        const controller = new AbortController();
+        const reason = new Error("Playground input changed");
+        mocks.authFetch.mockImplementationOnce(async (_path, init) => {
+            const signal = init?.signal;
+            if (!signal) return Response.json({ ids: [71] });
+            return new Promise<Response>((_resolve, reject) => {
+                signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            });
+        });
+
+        const encoding = encodeWithTokenizer("playground text", "llama3", controller.signal);
+        expect(mocks.authFetch.mock.calls[0][1]?.signal).toBe(controller.signal);
+        controller.abort(reason);
+        await expect(encoding).rejects.toBe(reason);
+    });
 });
 
 describe("ChatTokenizer", () => {

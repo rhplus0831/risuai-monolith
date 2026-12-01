@@ -210,6 +210,7 @@ export function createChatStoreMock(overrides: ModuleMockOverrides<ChatStoreModu
         chatDiscardSequence: vi.fn(() => 0),
         startChatDriftCheck: vi.fn(() => () => {}),
         noteMirrorReplaced: vi.fn(),
+        onChatTrashed: vi.fn(() => () => {}),
     } satisfies ChatStoreModule;
     return { ...defaults, ...overrides } as ChatStoreModule;
 }

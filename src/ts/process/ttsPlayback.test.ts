@@ -521,6 +521,30 @@ describe("sayTTS and stopTTS", () => {
         }
     });
 
+    it("waits for the Hugging Face estimate and retries when the JSON media type has a charset", async () => {
+        vi.useFakeTimers();
+        const speaker = character("huggingface");
+        speaker.hfTTS = { language: "en", model: "test/speech-model" };
+        const loading = globalJson({ estimated_time: 2 }, 503);
+        loading.headers["content-type"] = "application/json; charset=utf-8";
+        deps.globalFetch.mockResolvedValueOnce(loading).mockResolvedValueOnce(globalResponse());
+        const work = sayTTS(speaker, "Read this");
+        try {
+            await vi.advanceTimersByTimeAsync(1999);
+            expect(deps.globalFetch).toHaveBeenCalledOnce();
+            expect(sources).toHaveLength(0);
+            await vi.advanceTimersByTimeAsync(1);
+            await work;
+            expect(deps.globalFetch).toHaveBeenCalledTimes(2);
+            expect(sources).toHaveLength(1);
+            expect(sources[0].start).toHaveBeenCalledOnce();
+            expect(deps.alert).not.toHaveBeenCalled();
+        } finally {
+            stopTTS();
+            vi.useRealTimers();
+        }
+    });
+
     it("translates Hugging Face speech once and reuses it through estimated_time retries", async () => {
         vi.useFakeTimers();
         const speaker = character("huggingface");

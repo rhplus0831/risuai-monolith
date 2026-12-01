@@ -181,6 +181,9 @@ vi.mock("../storage/serverAuth", () => ({
             if (text.includes("drop-me")) {
                 throw new TypeError("Failed to fetch");
             }
+            if (text.includes("truncated-answer")) {
+                return new Response('{"epoch":', { headers: { "content-type": "application/json" } });
+            }
             return Response.json({ epoch: "epoch-1", assetsWritten: 1, assetsSkipped: 0 });
         }
         if (path === "/api/backups/import-upstream/prepare") {
@@ -846,6 +849,17 @@ describe("LoadLocalBackup", () => {
     it("shows the server's refusal and does not reload", async () => {
         await load(versionTwoFile("refuse-me"));
         expect(alerts.alertError).toHaveBeenCalledWith("The archive is from before this version");
+        expect((location as any).reload).not.toHaveBeenCalled();
+    });
+
+    it("warns that the restore is unconfirmed when its successful response is truncated", async () => {
+        const file = versionTwoFile("truncated-answer");
+
+        await load(file);
+
+        expect(requests).toHaveLength(1);
+        expect(requests[0].path).toBe("/api/backups/import");
+        expect(alerts.alertError).toHaveBeenCalledExactlyOnceWith(language.backupRestoreUnconfirmed);
         expect((location as any).reload).not.toHaveBeenCalled();
     });
 

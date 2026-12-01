@@ -47,6 +47,18 @@ afterEach(() => {
 });
 
 describe("translateHTML render lifetime", () => {
+    it("returns the original HTML on a cache-only LLM miss without calling the provider", async () => {
+        settings.memoryTranslateMedia.translatorType = "llm";
+        const read = vi.spyOn(LLMCacheStorage, "getItem").mockResolvedValue(null);
+        const source = "<p>Uncached reply</p>";
+
+        const result = await translateHTML(source, false, "", -1, false, null, undefined, true);
+
+        expect(result).toBe(source);
+        expect(read).toHaveBeenCalledOnce();
+        expect(requestChatData).not.toHaveBeenCalled();
+    });
+
     it("requests no provider work for an already aborted signal", async () => {
         const controller = new AbortController();
         controller.abort();

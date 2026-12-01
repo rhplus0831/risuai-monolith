@@ -639,13 +639,14 @@ export function isExpTranslator() {
 
 /**
  * Rendered-path entrypoint for `src/lib/ChatScreens/ChatBody.svelte`; captures the transform and
- * LLM context before awaiting, sharing the latter between the active-send cache probe and the run.
+ * LLM context before awaiting, sharing the latter between the cache probe and the run.
  * The non-LLM traversal skips script/style elements and `translate=no` subtrees it visits. With
  * combineTranslation, paragraphs with a blacklisted or `translate=no` descendant at any depth take
  * the per-node path. Other eligible paragraphs are flattened by `getNodetextToSentence` in
  * `src/ts/util.ts`, and their inline markup can be replaced. The LLM path has no DOM skip traversal.
  * During a local send, DeepL/DeepLX return the input unchanged. LLM needs a cache hit to proceed,
  * but `regenerate` still issues a request after a hit; a miss returns the input.
+ * A cache-only render uses an LLM cache hit or returns the input without joining a provider flight.
  * DOM jobs must all be collected before dispatch, so traversal cannot await an unflushed batch.
  * DeepLX keeps nodes intact in sequential `■` batches with a 5,000-character target (one oversized
  * node may exceed it), flushes the final partial batch, and retries jobs individually if the reply's
@@ -681,6 +682,7 @@ export async function translateHTML(
      */
     capturedTransform?: CapturedTransform | null,
     signal?: AbortSignal,
+    cacheOnly?: boolean,
 ): Promise<string> {
     signal?.throwIfAborted();
     if (!html) {
@@ -703,11 +705,10 @@ export async function translateHTML(
             chaId: "simple",
         };
     }
-    // The LLM translator's context, read once: the cached-only check while generating and the
-    // translation read the same cache entry.
+    // Use the same LLM context for the cache lookup and any subsequent translation.
     const llmContext = settings.memoryTranslateMedia.translatorType === "llm" ? llmTranslationContext() : null;
     let cached: string | null = null;
-    if (get(anyLocalSend) && isExpTranslator()) {
+    if (cacheOnly || (get(anyLocalSend) && isExpTranslator())) {
         signal?.throwIfAborted();
         cached = llmContext ? await readLLMCacheEntry(llmCacheKeyPrefix(llmContext) + html) : null;
         signal?.throwIfAborted();
@@ -718,7 +719,9 @@ export async function translateHTML(
     if (llmContext) {
         signal?.throwIfAborted();
         const r =
-            cached !== null && !regenerate ? cached : await translateRenderedLLM(html, llmContext, regenerate, signal);
+            cached !== null && (cacheOnly || !regenerate)
+                ? cached
+                : await translateRenderedLLM(html, llmContext, regenerate, signal);
         signal?.throwIfAborted();
         if (settings.memoryTranslateMedia.playMessageOnTranslateEnd) {
             const audio = new Audio(sendSound);

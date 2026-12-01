@@ -237,11 +237,12 @@ export async function importLoreBook(mode: "global" | "local") {
                 updateCharacter(chaId, { globalLore: [...(character.globalLore ?? []), ...upgradeLorebook(lore)] });
             }
         } else if (chatTarget) {
+            const { loreWriteFenced } = await import("../storage/chatFieldDraft.svelte");
             // Loaded again: the dialog may have outlasted the chat's stay in memory.
             const chat = await ensureChatLoaded(chatTarget);
             if (chat && chatOwnerToken(chatTarget.chaId) === chatOwner) {
                 // Checked at the write: a job may have started in the chat while the dialog was open.
-                if (localLoreWriteFenced(chatTarget)) {
+                if (loreWriteFenced(chatTarget)) {
                     alertError(language.chatGenerating);
                     return;
                 }

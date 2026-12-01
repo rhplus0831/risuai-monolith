@@ -240,8 +240,17 @@ export const tokenizerList = [
 ] as const;
 
 /** Requests playground token ids from `/api/tokens/encode`; failed requests or malformed id arrays reject. */
-export async function encodeWithTokenizer(data: string, tokenizerType: string): Promise<number[]> {
-    const { body, status } = await requestTokenJson("/api/tokens/encode", { tokenizer: tokenizerType, text: data });
+export async function encodeWithTokenizer(
+    data: string,
+    tokenizerType: string,
+    signal?: AbortSignal,
+): Promise<number[]> {
+    signal?.throwIfAborted();
+    const { body, status } = await requestTokenJson(
+        "/api/tokens/encode",
+        { tokenizer: tokenizerType, text: data },
+        signal,
+    );
     if (
         !body ||
         typeof body !== "object" ||

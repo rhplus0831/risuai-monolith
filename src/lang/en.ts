@@ -68,6 +68,7 @@ export const languageEnglish = {
         oocAnchorGone: "The OOC session's anchor message is no longer available. Refresh the session to ask again.",
         oocMemoryAhead: "The chat's memory has moved past this OOC session segment. Refresh the session to ask again.",
         requestFailed: "The OOC session answer request failed. Retry the question.",
+        saveFailed: "The OOC answer's save could not be confirmed. Copy the answer to keep it.",
         stopped: "The OOC session question was stopped. No answer was saved.",
         chatGone: "This chat was removed or replaced. The OOC session action could not be completed.",
         alreadyAnswered: "An answer to this question was already saved elsewhere.",
@@ -1365,10 +1366,31 @@ export const languageEnglish = {
             emotion: "Emotion",
             otherAx: "Other auxiliary requests",
         },
-        deleteConfirm: (name: string, uses: string, translatorUses: string) =>
-            uses || translatorUses
-                ? `Delete connection "${name}"?\n\n${uses ? `Used by these model presets:\n${uses}\n\n` : ""}${translatorUses ? `Used by steps of these translator presets:\n${translatorUses}\n\n` : ""}Their slots and steps will show the connection as missing and requests will be refused until another connection is chosen.`
-                : `Delete connection "${name}"?`,
+        deleteConfirm: (
+            name: string,
+            uses: string,
+            translatorUses: string,
+            memoryChatCount = 0,
+            memoryPresetUses = "",
+        ) => {
+            const paragraphs = [`Delete connection "${name}"?`];
+            if (uses) paragraphs.push(`Used by these model presets:\n${uses}`);
+            if (translatorUses) paragraphs.push(`Used by steps of these translator presets:\n${translatorUses}`);
+            if (memoryChatCount)
+                paragraphs.push(`Used for memory in ${memoryChatCount} ${memoryChatCount === 1 ? "chat" : "chats"}.`);
+            if (memoryPresetUses) paragraphs.push(`Used by stages of these memory presets:\n${memoryPresetUses}`);
+            if (uses || translatorUses) {
+                paragraphs.push(
+                    "Their slots and steps will show the connection as missing and requests will be refused until another connection is chosen.",
+                );
+            }
+            if (memoryChatCount || memoryPresetUses) {
+                paragraphs.push(
+                    "Memory recording and requests using this connection will fail until another connection is chosen.",
+                );
+            }
+            return paragraphs.join("\n\n");
+        },
         missingNamedRequest: "Requests are refused because the connection this request names is missing.",
         missingRequest: (mode: string) => `Requests are refused because the ${mode} slot's connection is missing.`,
         requiredRequest: (model: string) => `Requests are refused because model "${model}" needs a connection.`,
@@ -1924,6 +1946,7 @@ export const languageEnglish = {
         otherEpoch: "Data was restored or imported after this draft was saved. Export or discard it.",
         missingCharacter: "This character no longer exists. Export or discard this draft.",
         trashExpired: "This character passed the trash retention period. Export this draft to keep its changes.",
+        chatTrashed: "Restore this chat from Trash before applying the draft.",
         noSnapshot: "This chat was deleted and has no snapshot to restore. Export or discard this draft.",
         invalid: "This draft cannot be applied. Export or discard it.",
         unavailable: "This chat changed or is no longer available. The draft was kept.",
@@ -2932,6 +2955,7 @@ export const languageEnglish = {
         editFenced: "Summaries are being made in the background. Wait until they arrive before editing.",
         notEnabled: "Background summarization is unavailable on this server.",
         chatGone: "This chat no longer exists.",
+        chatTrashed: "Restore this chat from Trash before starting summaries.",
         queueFull: "Too many chats are waiting for summaries. Try again later.",
         unavailable: "The server is busy (maintenance or shutdown). Try again in a moment.",
         discarded: "A conflict discarded local changes; the summaries were not started.",
@@ -3106,7 +3130,7 @@ export const languageEnglish = {
             recordSkipped: (reason: string) => (reason ? `Recording stopped: ${reason}` : "Recording stopped."),
             recordCost: (calls: number, tokens: number) => `Record now?\n\n${memoryCostText(calls, tokens)}`,
             recordCostUnknown: "Record now?\n\nEstimated cost is unavailable.",
-            busy: "Another job is running in this chat. Try again once it finishes.",
+            busy: "This memory action didn’t run. You can try again now.",
             changes: "Changes",
             newPage: "New page",
             warnings: "Warnings",

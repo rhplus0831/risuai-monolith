@@ -484,6 +484,41 @@ describe("Summarize now and Cancel", () => {
         }
     });
 
+    it("restores the live fence when the server refuses a start because the chat is trashed", async () => {
+        const { tasks, fenced, awaiting, serverRevision } = await boot();
+        tasks.noteMemoryTaskFrame(entry(live("A", "running")));
+        routes.answer = async () => json(409, { error: "chatTrashed" });
+
+        expect(await tasks.startMemoryTask(refK)).toEqual({ outcome: "refused", reason: "chatTrashed" });
+        expect(fenced()).toBe(true);
+        expect(awaiting()).toBe(false);
+        tasks.noteMemoryTaskFrame(entry(terminal("A", "done", serverRevision())));
+        expect(fenced()).toBe(false);
+    });
+
+    it("clears a pending manual start on trash and ignores a late pending reply", async () => {
+        const { tasks, chat, serverRevision } = await boot();
+        routes.answer = async () => json(200, { outcome: "pendingManual" });
+        expect(await tasks.startMemoryTask(refK)).toEqual({ outcome: "pendingManual" });
+        expect(tasks.memoryTaskPendingManual(refK)).toBe(true);
+
+        const entered = deferred<void>();
+        const answer = deferred<Response>();
+        routes.answer = () => {
+            entered.resolve();
+            return answer.promise;
+        };
+        const starting = tasks.startMemoryTask(refK);
+        await entered.promise;
+        chat.installChatTrashState(refK, serverRevision(), Date.now());
+        const pendingAfterTrash = tasks.memoryTaskPendingManual(refK);
+        answer.resolve(json(200, { outcome: "pendingManual" }));
+
+        expect(await starting).toEqual({ outcome: "superseded" });
+        expect(pendingAfterTrash).toBe(false);
+        expect(tasks.memoryTaskPendingManual(refK)).toBe(false);
+    });
+
     it("refuses the start of a chat whose draft an earlier save left refused, or whose character's chat order did, without a request; another chat still starts", async () => {
         const { tasks, chat, sync, fake, fenced } = await boot();
         const refJ = { chaId: "c", chatId: "j" };

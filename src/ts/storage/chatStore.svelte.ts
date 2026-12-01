@@ -1125,6 +1125,13 @@ const trashMarks = $state<Record<string, number | "absent">>({});
 const unknownTrashMarks = new Set<string>();
 // Keep a fence after removing a member so an older collection cannot resurrect its incarnation.
 const deletedRevisions = new Map<string, string>();
+const trashListeners = new Set<(ref: ChatRef) => void>();
+
+/** Observes accepted trash state synchronously, before a late request can revive cancelled work. */
+export function onChatTrashed(listener: (ref: ChatRef) => void): () => void {
+    trashListeners.add(listener);
+    return () => trashListeners.delete(listener);
+}
 
 function retiredChat(key: string, revision: string): boolean {
     if (!deletedRevisions.has(key)) return false;
@@ -1184,6 +1191,15 @@ export function installChatTrashState(ref: ChatRef, revision: string, trashedAt:
     }
     trashRevisions.set(key, revision);
     unknownTrashMarks.delete(key);
+    if (trashedAt !== null) {
+        for (const listener of trashListeners) {
+            try {
+                listener(ref);
+            } catch (error) {
+                console.warn("[Chat trash]", error);
+            }
+        }
+    }
     if (trashMarks[key] === (trashedAt ?? undefined)) return;
     const wasOpen =
         selection.characterId === ref.chaId &&

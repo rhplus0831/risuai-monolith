@@ -65,6 +65,7 @@ export const languageKorean = {
         oocAnchorGone: "OOC 세션의 기준 메시지를 더 이상 사용할 수 없습니다. 세션을 최신화한 뒤 다시 질문해 주세요.",
         oocMemoryAhead: "채팅의 메모리가 이 OOC 세션 구간보다 앞서 있습니다. 세션을 최신화한 뒤 다시 질문해 주세요.",
         requestFailed: "OOC 세션 답변 요청에 실패했습니다. 질문을 재시도해 주세요.",
+        saveFailed: "OOC 답변이 저장되었는지 확인하지 못했습니다. 답변을 복사해 보관해 주세요.",
         stopped: "OOC 세션 질문을 중지했습니다. 답변은 저장하지 않았습니다.",
         chatGone: "이 채팅이 삭제되거나 교체되어 OOC 세션 작업을 완료하지 못했습니다.",
         alreadyAnswered: "이 질문에는 다른 곳에서 이미 답이 저장되었습니다.",
@@ -1350,10 +1351,29 @@ export const languageKorean = {
         createFromBare: "이 모델로 연결 만들기",
         useSubProfile: "보조 모델의 연결 사용",
         auxModes: { memory: "메모리", translate: "번역", emotion: "감정", otherAx: "기타 보조 요청" },
-        deleteConfirm: (name: string, uses: string, translatorUses: string) =>
-            uses || translatorUses
-                ? `"${name}" 연결을 삭제할까요?\n\n${uses ? `이 연결을 사용하는 모델 프리셋:\n${uses}\n\n` : ""}${translatorUses ? `이 연결을 사용하는 단계가 포함된 번역 프리셋:\n${translatorUses}\n\n` : ""}해당 슬롯과 번역 단계는 '연결 없음'으로 표시되며, 다른 연결을 선택할 때까지 요청을 보낼 수 없습니다.`
-                : `"${name}" 연결을 삭제할까요?`,
+        deleteConfirm: (
+            name: string,
+            uses: string,
+            translatorUses: string,
+            memoryChatCount = 0,
+            memoryPresetUses = "",
+        ) => {
+            const paragraphs = [`"${name}" 연결을 삭제할까요?`];
+            if (uses) paragraphs.push(`이 연결을 사용하는 모델 프리셋:\n${uses}`);
+            if (translatorUses) paragraphs.push(`이 연결을 사용하는 단계가 포함된 번역 프리셋:\n${translatorUses}`);
+            if (memoryChatCount) paragraphs.push(`채팅 ${memoryChatCount}개에서 이 연결을 메모리에 사용합니다.`);
+            if (memoryPresetUses)
+                paragraphs.push(`이 연결을 사용하는 단계가 포함된 메모리 프리셋:\n${memoryPresetUses}`);
+            if (uses || translatorUses) {
+                paragraphs.push(
+                    "해당 슬롯과 번역 단계는 '연결 없음'으로 표시되며, 다른 연결을 선택할 때까지 요청을 보낼 수 없습니다.",
+                );
+            }
+            if (memoryChatCount || memoryPresetUses) {
+                paragraphs.push("다른 연결을 선택할 때까지 이 연결을 사용하는 메모리 기록과 요청이 실패합니다.");
+            }
+            return paragraphs.join("\n\n");
+        },
         missingNamedRequest: "요청에 지정된 연결을 찾을 수 없어 요청을 보낼 수 없습니다.",
         missingRequest: (mode: string) => `${mode} 슬롯에 지정된 연결이 없어 요청을 보낼 수 없습니다.`,
         requiredRequest: (model: string) => `"${model}" 모델은 연결 설정이 필요하여 요청을 보낼 수 없습니다.`,
@@ -2399,6 +2419,7 @@ export const languageKorean = {
         otherEpoch: "이 초안 이후에 백업 복원이나 데이터 가져오기가 진행되었습니다. 내보내거나 버려 주세요.",
         missingCharacter: "대상 캐릭터가 더 이상 없습니다. 이 초안을 내보내거나 버려 주세요.",
         trashExpired: "대상 캐릭터의 휴지통 보관 기간이 지났습니다. 변경 사항을 보관하려면 이 초안을 내보내 주세요.",
+        chatTrashed: "초안을 적용하려면 먼저 휴지통에서 이 채팅을 복원해 주세요.",
         noSnapshot: "대상 채팅이 삭제되었으며 복원할 스냅샷이 없습니다. 이 초안을 내보내거나 버려 주세요.",
         invalid: "이 초안은 적용할 수 없습니다. 내보내거나 버려 주세요.",
         unavailable: "대상 채팅이 변경되었거나 더 이상 없습니다. 초안은 그대로 보관했습니다.",
@@ -2889,6 +2910,7 @@ export const languageKorean = {
         editFenced: "백그라운드에서 요약을 생성하고 있습니다. 완료된 뒤에 편집해 주세요.",
         notEnabled: "이 서버에서는 백그라운드 요약을 사용할 수 없습니다.",
         chatGone: "해당 채팅이 더 이상 존재하지 않습니다.",
+        chatTrashed: "요약을 시작하려면 먼저 휴지통에서 이 채팅을 복원해 주세요.",
         queueFull: "요약 대기 중인 채팅이 너무 많습니다. 잠시 후 다시 시도해 주세요.",
         unavailable: "서버가 점검 중이거나 종료 중입니다. 잠시 후 다시 시도해 주세요.",
         discarded: "데이터 충돌로 로컬 변경 사항이 취소되어 요약을 시작하지 않았습니다.",
@@ -3059,7 +3081,7 @@ export const languageKorean = {
             recordSkipped: (reason: string) => (reason ? `기록 중단됨: ${reason}` : "기록이 중단되었습니다."),
             recordCost: (calls: number, tokens: number) => `지금 기록할까요?\n\n${memoryCostText(calls, tokens)}`,
             recordCostUnknown: "지금 기록할까요?\n\n예상 비용을 계산할 수 없습니다.",
-            busy: "이 채팅에서 다른 작업이 진행 중입니다. 끝난 뒤 다시 시도해 주세요.",
+            busy: "이 메모리 작업은 실행되지 않았습니다. 지금 다시 시도할 수 있습니다.",
             changes: "변경 사항",
             newPage: "새 문서",
             warnings: "경고",

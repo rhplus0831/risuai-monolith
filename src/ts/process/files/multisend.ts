@@ -49,6 +49,7 @@ async function sendPofile(arg: sendFileArg, ref: ChatRef | null, owner: string |
     }
     const newline = arg.file.match(/\r?\n/)?.[0] ?? "\n";
     const lines = arg.file.split("\n");
+    const notePrefix = "#. Note =";
     // EOF also finishes an entry, even if the file has no final blank line.
     for (let i = 0; i <= lines.length; i++) {
         const line = lines[i]?.replace(/\r$/, "") ?? "";
@@ -96,8 +97,8 @@ async function sendPofile(arg: sendFileArg, ref: ChatRef | null, owner: string |
             msgId = "";
             continue;
         }
-        if (line.startsWith("#. Note =")) {
-            note = line.replace("#. Notes =", "").trim();
+        if (line.startsWith(notePrefix)) {
+            note = line.slice(notePrefix.length).trim();
             continue;
         }
         if (line.startsWith("#. Speaker =")) {

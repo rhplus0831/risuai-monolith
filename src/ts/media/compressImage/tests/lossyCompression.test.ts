@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { doLossyCompression } from "../lossyCompression";
 
-let image: { width: number; height: number; src: string; onload?: () => void };
+let image: { width: number; height: number; src: string; onload?: () => void; onerror?: () => void };
 const originalImage = Object.getOwnPropertyDescriptor(globalThis, "Image");
 
 beforeEach(() => {
@@ -23,6 +23,29 @@ afterEach(() => {
 });
 
 describe("doLossyCompression", () => {
+    it("rejects when the image cannot be decoded", async () => {
+        const getContext = vi.mocked(HTMLCanvasElement.prototype.getContext);
+        const compressed = doLossyCompression(new Uint8Array([1, 2, 3]));
+
+        expect(image.onerror).toBeTypeOf("function");
+        expect(() => image.onerror!()).not.toThrow();
+
+        await expect(compressed).rejects.toThrow("Unable to decode image");
+        expect(getContext).not.toHaveBeenCalled();
+    });
+
+    it("rejects a drawing error without throwing from the load handler", async () => {
+        const error = new Error("Canvas draw failed");
+        vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue({
+            drawImage: vi.fn(() => {
+                throw error;
+            }),
+        } as unknown as CanvasRenderingContext2D);
+        const compressed = doLossyCompression(new Uint8Array([1, 2, 3]));
+        expect(() => image.onload!()).not.toThrow();
+        await expect(compressed).rejects.toBe(error);
+    });
+
     it("labels decoded bytes with their detected MIME and retains WebP/JPEG quality and aspect-ratio resizing", async () => {
         const formats: [string, number[]][] = [
             ["image/jpeg", [0xff, 0xd8, 0, 0xff, 0xd9]],

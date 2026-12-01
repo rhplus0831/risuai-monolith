@@ -476,6 +476,24 @@ describe("setStandingPermissionGrants", () => {
         });
     });
 
+    it("rejects a standing grant list whose target changes while its write is queued", async () => {
+        const hold = holdNextPermissionWrite();
+        const first = recordPermissionGrants({ grants: ["other_db"] });
+        await hold.entered;
+        let current = true;
+        const keep = () => false;
+        const queued = setStandingPermissionGrants("foo", ["h_db"], keep, keep, 0, () => current);
+        const rejected = expect(queued).rejects.toBeInstanceOf(StalePermissionListError);
+
+        current = false;
+        hold.release();
+        await first;
+        await rejected;
+
+        expect(hold.statuses).toEqual([200]);
+        expect(fake.data("pluginPermissions", "main").grants).toEqual({ other_db: true });
+    });
+
     it("keeps a standing mark through a later consent write and drops it when its grant is revoked", async () => {
         await setStandingPermissionGrants(
             "foo",

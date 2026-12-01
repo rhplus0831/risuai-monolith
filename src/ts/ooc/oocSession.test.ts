@@ -8,12 +8,18 @@ import { plain, warmModules } from "../storage/tests/mutationStoresHarness";
 const io = vi.hoisted(() => ({
     job: vi.fn<typeof import("../process/serverCommands").runServerJob>(),
     request: vi.fn<typeof import("../process/request/request").requestChatData>(),
+    flush: vi.fn<typeof import("../storage/resourceSync.svelte").flushResources>(),
     alertError: vi.fn<typeof import("../alert").alertError>(),
     alertJobError: vi.fn<typeof import("../alert").alertJobError>(),
     alertReloadNotice: vi.fn<typeof import("../alert").alertReloadNotice>(),
 }));
 vi.mock("../process/serverCommands", async () =>
     (await import("../process/tests/serverCommandsMock")).createServerCommandsMock({ runServerJob: io.job }),
+);
+vi.mock("../storage/resourceSync.svelte", async () =>
+    (await import("../tests/bootMocks")).createBootMock("resourceSync", {
+        flushResources: io.flush,
+    }),
 );
 vi.mock("../process/request/request", async () =>
     (await import("../process/request/tests/requestMock")).createRequestMock({ requestChatData: io.request }),
@@ -69,6 +75,7 @@ beforeEach(async () => {
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
     io.job.mockReset().mockImplementation(async () => preview());
     io.request.mockReset().mockResolvedValue({ type: "success", result: "Buffered answer" });
+    io.flush.mockReset().mockResolvedValue({ discarded: [], refused: [] });
     io.alertError.mockClear();
     io.alertJobError.mockClear();
     io.alertReloadNotice.mockClear();
@@ -438,6 +445,19 @@ describe("OOC questions", () => {
         await run;
         expect(log()).toEqual({});
         expect(m.ooc.readOocState(ref).busy).toBe(false);
+    });
+
+    it("keeps the answer visible and reports a save failure when the chat write is refused", async () => {
+        io.flush.mockResolvedValueOnce({ discarded: [], refused: [`chats/${ref.chaId}/${ref.chatId}`] });
+
+        const result = await m.ooc.askOoc(ref, "Question");
+
+        expect(result).toMatchObject({ status: "failed", error: { kind: "saveFailed" } });
+        expect(m.ooc.readOocState(ref)).toMatchObject({
+            busy: false,
+            streamingText: "Buffered answer",
+            error: { kind: "saveFailed" },
+        });
     });
 
     it("does not recreate an exchange removed from the store while its answer is pending", async () => {

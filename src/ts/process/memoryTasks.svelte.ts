@@ -7,7 +7,7 @@ import {
 } from "../../../shared/events.ts";
 import type { MemoryTaskState, MemoryTaskStatus } from "../../../shared/jobs.ts";
 import { compareRevision, RESOURCE_EPOCH_HEADER, type ResourceRevisionListing } from "../../../shared/resources.ts";
-import { chatEntry, findChat, heldChatRevision, type ChatRef } from "../storage/chatStore.svelte";
+import { chatEntry, findChat, heldChatRevision, onChatTrashed, type ChatRef } from "../storage/chatStore.svelte";
 import { readWithDeadline } from "../storage/readDeadline";
 import { waitForResourceFlush } from "../storage/resourceFlushWait";
 import { flushResources, GenerationBlockedError, noteRemoteChanges } from "../storage/resourceSync.svelte";
@@ -57,8 +57,9 @@ const fences = new SvelteMap<string, Fence>();
 const pendingManualChats = new SvelteSet<string>();
 /** The chats with a start or cancel request in flight, with the request's token. */
 const requests = new SvelteMap<string, number>();
-/** Per chat: bumped by every frame or `hello` entry, so a late answer can tell it is older. */
+/** Per chat: bumped by every frame, `hello` entry, or observed trash, so a late answer can tell it is older. */
 const observed = new Map<string, number>();
+let observingTrash = false;
 /** Bumped by a reset (another epoch): requests and listings of the old lifetime change nothing. */
 let lifetime = 0;
 let helloSeq = 0;
@@ -342,7 +343,7 @@ export function summarizingChats(): ReadonlyMap<string, MemoryTaskCount | null> 
 }
 
 /**
- * Why a start or cancel was refused: the server's answer (`notEnabled`, `groupArchived`, `queueFull`, `shuttingDown`,
+ * Why a start or cancel was refused: the server's answer (`notEnabled`, `groupArchived`, `chatTrashed`, `queueFull`, `shuttingDown`,
  * `maintenance`; `chatGone` for a 404; `epoch` for another resource epoch), or, for a start, its save
  * of the tab's pending changes first: `discarded` (a conflict discarded some), `refused` (the server
  * refused this chat's), or `generating` (saving is blocked by a generation).
@@ -351,6 +352,7 @@ export type MemoryTaskRefusal =
     | "notEnabled"
     | "chatGone"
     | "groupArchived"
+    | "chatTrashed"
     | "queueFull"
     | "shuttingDown"
     | "maintenance"
@@ -404,6 +406,9 @@ function refusalOf(response: Response, body: Record<string, unknown>): MemoryTas
     if (response.status === 409 && body.error === "groupArchived") {
         return { outcome: "refused", reason: "groupArchived" };
     }
+    if (response.status === 409 && body.error === "chatTrashed") {
+        return { outcome: "refused", reason: "chatTrashed" };
+    }
     switch (body.reason) {
         case "notEnabled":
         case "queueFull":
@@ -449,6 +454,15 @@ async function exclusive(
  * live retry.
  */
 export function startMemoryTask(ref: ChatRef): Promise<MemoryTaskActionResult> {
+    // Register after module initialization, but before any request can miss a trash observation.
+    if (!observingTrash) {
+        onChatTrashed((ref) => {
+            const key = keyOf(ref.chaId, ref.chatId);
+            pendingManualChats.delete(key);
+            observe(key);
+        });
+        observingTrash = true;
+    }
     const key = keyOf(ref.chaId, ref.chatId);
     return exclusive(key, async (token, current) => {
         const seen = observed.get(key) ?? 0;

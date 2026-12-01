@@ -178,6 +178,7 @@ import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer, type LLMModel } from "s
 import { sendChat as processSendChat } from "src/ts/process/index.svelte";
 import { isChatBusy } from "src/ts/process/chatStatus.svelte";
 import { refuseOrphanedOverrides } from "src/ts/process/loreOverrides";
+import { checkServerJobBinding } from "src/ts/process/serverCommands";
 import { readStructuredMemoryProjection, readStructuredMemoryRevisions } from "src/ts/process/structuredMemory.svelte";
 import { anyLocalSend } from "src/ts/process/localSends";
 import {
@@ -1174,6 +1175,7 @@ export async function reviewPluginPermissions(
             (key) => revokedGrants.has(key),
             (key) => revokedTimes.has(key),
             openedAtResets,
+            stillCurrent,
         );
     } catch (error) {
         if (error instanceof StalePermissionListError) throw new Error(language.pluginPermissionsStale);
@@ -3267,7 +3269,13 @@ export const makeRisuaiAPIV3 = (
                 if (missing !== undefined) {
                     throw new PluginTargetGoneError(missing);
                 }
-                const result = buildDatabaseSubset(keys, context ?? null, detached, options?.chats);
+                const result = buildDatabaseSubset(
+                    keys,
+                    context ?? null,
+                    detached,
+                    options?.chats,
+                    included("characters") && options?.chats !== "summaries" ? characterIds : undefined,
+                );
                 if (
                     !hintedFullDatabase &&
                     settings.ui.enableDevTools &&
@@ -4254,6 +4262,7 @@ export const makeRisuaiAPIV3 = (
                 }
 
                 checkPluginChat(sendTarget, owner!);
+                if (!checkServerJobBinding(sendTarget)) return false;
                 if (message && chat.id) {
                     appendMessage(sendTarget, { role: "user", data: message, time: Date.now() });
                     checkPluginChat(sendTarget, owner!);

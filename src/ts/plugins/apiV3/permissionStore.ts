@@ -301,7 +301,8 @@ export function revokePermissionGrants(
  * standing grants, and counts a reset for `plugin`, so every tab drops its answers for the plugin and
  * reloads it with the new set. `expectedResets` is the plugin's reset count when the list was opened:
  * a different count on the fresh read or a conflict read (a reset, a removal, or another list saved
- * meanwhile) rejects with `StalePermissionListError` and writes nothing. Otherwise it always writes.
+ * meanwhile), or a target that `stillCurrent` says was replaced, rejects with `StalePermissionListError`
+ * and writes nothing. Otherwise it always writes.
  */
 export function setStandingPermissionGrants(
     plugin: string,
@@ -309,9 +310,12 @@ export function setStandingPermissionGrants(
     removedGrants: (key: string) => boolean,
     removedTimes: (key: string) => boolean,
     expectedResets: number,
+    stillCurrent?: () => boolean,
 ): Promise<void> {
     return rewriteGrants((next) => {
-        if (resetCount(next, plugin) !== expectedResets) throw new StalePermissionListError();
+        if (resetCount(next, plugin) !== expectedResets || (stillCurrent && !stillCurrent())) {
+            throw new StalePermissionListError();
+        }
         removeGrants(next, removedGrants, removedTimes);
         const standing = (next.standing ??= Object.create(null) as Record<string, true>);
         for (const key of granted) {

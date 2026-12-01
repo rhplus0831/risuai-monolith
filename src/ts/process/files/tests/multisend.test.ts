@@ -341,6 +341,17 @@ describe("postChatFile with a PO file", () => {
         expect(vi.mocked(downloadFile).mock.calls[0][0]).toBe("translated.po");
     });
 
+    it("sends the singular PO note as plain context for its entry", async () => {
+        const { postChatFile } = await import("../multisend");
+        const catalog = '#. Note =   A greeting\nmsgid "hello"\nmsgstr ""\n';
+        const data = new TextEncoder().encode(catalog);
+
+        await postChatFile({ name: "lines.po", data });
+
+        expect(sendChat).toHaveBeenCalledExactlyOnceWith(-1, { target: ref });
+        expect(texts()).toEqual(["Note: A greeting\nhello"]);
+    });
+
     it.each([
         { boundary: "CRLF blank lines", newline: "\r\n", ending: "\r\n\r\n" },
         { boundary: "the final entry ending at EOF", newline: "\n", ending: "" },
