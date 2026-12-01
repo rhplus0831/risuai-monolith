@@ -1832,7 +1832,7 @@ describe("the server provider adapters", () => {
         });
     });
 
-    it("Google: reconstructs a remembered function call with no role on the response", async () => {
+    it("Google: reconstructs a remembered function call with its parsed result in a user turn", async () => {
         const earlier: ToolCallRecord = {
             call: { id: "earlier", name: "rollDice", arg: { sides: 6 } },
             response: [{ type: "text", text: "4" }],
@@ -1860,7 +1860,8 @@ describe("the server provider adapters", () => {
                 parts: [{ functionCall: { name: "rollDice", args: { sides: 6 } } }],
             },
             {
-                parts: [{ functionResponse: { name: "rollDice", response: { data: ["4"] } } }],
+                role: "user",
+                parts: [{ functionResponse: { name: "rollDice", response: { data: 4 } } }],
             },
         ]);
     });
@@ -1903,9 +1904,8 @@ describe("the server provider adapters", () => {
                     headers: {},
                     body: {
                         ...GOOGLE_BODY,
-                        // The continuation: the model's call as it came, and the tool's answer as
-                        // a function part (the text parsed as JSON: a number) in a content entry
-                        // without a role.
+                        // The continuation keeps the model's call and returns the parsed number
+                        // in a user turn with the provider's call ID.
                         contents: [
                             ...GOOGLE_CONTENTS,
                             {
@@ -1913,7 +1913,8 @@ describe("the server provider adapters", () => {
                                 parts: [{ functionCall: { id: "fc-1", name: "rollDice", args: { sides: 6 } } }],
                             },
                             {
-                                parts: [{ functionResponse: { name: "rollDice", response: { data: 4 } } }],
+                                role: "user",
+                                parts: [{ functionResponse: { id: "fc-1", name: "rollDice", response: { data: 4 } } }],
                             },
                         ],
                         tools,

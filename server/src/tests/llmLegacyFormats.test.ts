@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LLMFormat } from "../../../shared/llm.ts";
 import type { LlmRequestBody, LlmRequestEvent } from "../../../shared/llm/request.ts";
 import { normalizePersonas } from "../../../shared/personas.ts";
 import { normalizeModelPresets, normalizeModelProfiles, normalizePresets } from "../../../shared/presets.ts";
@@ -8,12 +9,14 @@ import { normalizeLlmSecrets } from "../data/normalize/llmSecrets.ts";
 import { normalizeProviders } from "../data/normalize/providers.ts";
 import type { ResourceStore } from "../data/resourceStore.ts";
 import { createLlmRequests, type LlmRequestsOptions, type RequestObserver } from "../llm/requests.ts";
+import { createAdapterRuns, prompt } from "./llmProviderAdaptersHarness.ts";
+import { run as runRequest, terminal } from "./llmRequestsHarness.ts";
 
 // The recorded provider bodies of the formats whose client functions lived in
 // `src/ts/process/request/request.ts` itself (NovelAI, Kobold, Cohere, NovelList, Horde, Echo) and
 // so have no client module left to run beside the port (the former `serverParity.test.ts` covered the others).
-// The expectations are the bodies the client built at `250c0f96`, from the same settings; a change
-// in `server/src/llm/request.ts` or in the settings the port reads shows here.
+// The original expectations came from the client at `250c0f96`. These fixtures also exercise
+// the server's current wire contracts for prompt shaping, output limits, and cancellation.
 
 const SECRETS = {
     novelai: "nai-SENTINEL",
@@ -62,7 +65,7 @@ function harness(
     } as unknown as ResourceStore;
     const calls: Call[] = [];
     const fetchImpl = (async (input: string | URL | Request, init: RequestInit = {}) => {
-        let body: unknown = typeof init.body === "string" ? init.body : undefined;
+        let body: unknown = init.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : init.body;
         try {
             body = JSON.parse(body as string);
         } catch {}
@@ -232,7 +235,9 @@ describe("the legacy formats on the server", () => {
             headers: { authorization: `Bearer ${SECRETS.cohere}` },
         });
         expect(calls[0].body).toMatchObject({
+            model: "command-r",
             message: "More",
+            max_tokens: 250,
             chat_history: [
                 { role: "USER", message: "Hello" },
                 { role: "CHATBOT", message: "Hi" },
@@ -305,7 +310,7 @@ describe("the legacy formats on the server", () => {
             const { registry } = harness({ aiModel: "horde:::auto", maxContext: 2000, top_k: 1, top_p: 0.5 }, {}, () =>
                 json({}),
             );
-            const pending = run(registry, body());
+            const pending = run(registry, body({ maxTokens: 17 }));
             await vi.advanceTimersByTimeAsync(2000);
             await vi.advanceTimersByTimeAsync(2000);
             expect(await pending).toEqual({ type: "result", response: { type: "success", result: "horde says" } });
@@ -314,7 +319,7 @@ describe("the legacy formats on the server", () => {
                 method: "POST",
                 headers: { apikey: SECRETS.horde, "content-type": "application/json" },
                 body: {
-                    params: { n: 1, max_context_length: 2100, max_length: 250, temperature: 0.6, top_k: 1, top_p: 0.5 },
+                    params: { n: 1, max_context_length: 2100, max_length: 17, temperature: 0.6, top_k: 1, top_p: 0.5 },
                     trusted_workers: false,
                 },
             });
@@ -336,6 +341,198 @@ describe("the legacy formats on the server", () => {
         expect(await run(registry, body())).toEqual({ type: "result", response: { type: "success", result: "pong" } });
         expect(calls).toHaveLength(0);
         await registry.dispose();
+    });
+});
+
+describe("Cohere v1 request bodies", () => {
+    const system = { role: "system", content: "Be brief." } as const;
+    const user = { role: "user", content: "More" } as const;
+    const assistant = { role: "assistant", content: "I'll start" } as const;
+    const base = {
+        message: "More",
+        chat_history: [],
+        max_tokens: 17,
+        temperature: 0.6,
+        k: 0,
+        p: 1,
+        presence_penalty: 0.7,
+        frequency_penalty: 0.7,
+    };
+
+    it.each([
+        { modelId: "cohere-command-r", model: "command-r", formated: [user], expected: { safety_mode: "NONE" } },
+        {
+            modelId: "cohere-command-r-plus",
+            model: "command-r-plus",
+            formated: [system, user],
+            expected: { preamble: system.content, safety_mode: "NONE" },
+        },
+        {
+            modelId: "cohere-command-r-03-2024",
+            model: "command-r-03-2024",
+            formated: [system, { ...user, content: "Hello" }, { ...assistant, content: "Hi" }, user, assistant],
+            expected: {
+                preamble: system.content,
+                message: "\nMoreassistant: \nI'll start",
+                chat_history: [
+                    { role: "USER", message: "Hello" },
+                    { role: "CHATBOT", message: "Hi" },
+                ],
+            },
+        },
+    ])("sends $model with the user turn, preamble and history in their own fields", async (testCase) => {
+        const { modelId, model, formated, expected } = testCase;
+        const original = structuredClone(formated);
+        const { registry, calls } = harness({ aiModel: modelId }, {}, () => json({ text: "cohere says" }));
+        try {
+            const result = await run(
+                registry,
+                body({ formated, continue: formated.at(-1)?.role === "assistant", maxTokens: 17 }),
+            );
+            expect(result).toEqual({ type: "result", response: { type: "success", result: "cohere says" } });
+            expect(calls).toHaveLength(1);
+            expect(calls[0].body).toStrictEqual({ ...base, model, ...expected });
+            expect(formated).toStrictEqual(original);
+        } finally {
+            await registry.dispose();
+        }
+    });
+
+    it.each([{ formated: [] }, { formated: [system] }, { formated: [system, assistant] }])(
+        "rejects prompts with no user before I/O ($formated)",
+        async ({ formated }) => {
+            const { registry, calls } = harness({ aiModel: "cohere-command-r" }, { requestRetrys: 2 }, () => json({}));
+            try {
+                expect(await run(registry, body({ formated }))).toEqual({
+                    type: "result",
+                    response: {
+                        type: "fail",
+                        result: "Cohere requires a user message to generate a response",
+                        noRetry: true,
+                    },
+                });
+                expect(calls).toEqual([]);
+            } finally {
+                await registry.dispose();
+            }
+        },
+    );
+});
+
+describe("caller output token limits on legacy and native routes", () => {
+    const ollama = {
+        ollamaURL: "http://ollama.test",
+        ollamaModel: "llama",
+        ollamaCloudModel: "llama",
+        ollamaRequestFormat: LLMFormat.Ollama,
+    };
+    const ooba = { maxContext: 8192, textgenWebUIBlockingURL: "http://ooba.test/api" };
+    const ollamaReply = { message: { content: "ok" }, done: true };
+
+    it.each([
+        {
+            aiModel: "ollama-hosted",
+            preset: ollama,
+            field: "num_predict",
+            parent: "options",
+            reply: ollamaReply,
+            raw: true,
+        },
+        { aiModel: "ollama-cloud", preset: ollama, field: "num_predict", parent: "options", reply: ollamaReply },
+        { aiModel: "cohere-command-r", field: "max_tokens", reply: { text: "ok" } },
+        { aiModel: "horde:::auto", field: "max_length", parent: "params", reply: {}, raw: true },
+        { aiModel: "mancer", preset: ooba, field: "max_new_tokens", reply: { results: [{ text: "ok" }] } },
+    ])(
+        "$aiModel caps $field at the caller's limit and accepts a smaller override",
+        async ({ aiModel, preset, field, parent, reply, raw }) => {
+            const key = parent ? `${parent}.${field}` : field;
+            const horde = aiModel.startsWith("horde:::");
+            for (const [value, expectedCap] of [
+                [undefined, 17],
+                ["999", 17],
+                ["{{none}}", 17],
+                ["-1", 17],
+                ["null", 17],
+                ["10", 10],
+            ] as const) {
+                const deletion = value === "{{none}}" && parent !== undefined;
+                const keepTemperature = parent === "options" && value !== undefined && !deletion;
+                const additionalParams = value === undefined ? [] : [[deletion ? parent : key, value]];
+                if (keepTemperature) additionalParams.push(["options.temperature", "0.25"]);
+                const rawBodies: unknown[] = [];
+                const { registry, calls } = harness(
+                    { aiModel, maxResponse: 250, ...preset },
+                    { applyAdditionalParamsToAll: true, additionalParams },
+                    () => json(reply),
+                );
+                const realFetch = globalThis.fetch;
+                if (raw) {
+                    globalThis.fetch = (async (_input: unknown, init: RequestInit = {}) => {
+                        rawBodies.push(JSON.parse(init.body as string));
+                        // A refused Horde submit records the body without starting the poll loop.
+                        return horde ? new Response("refused", { status: 400 }) : json(reply);
+                    }) as typeof fetch;
+                }
+                try {
+                    expect(await run(registry, body({ maxTokens: 17 }))).toMatchObject({
+                        type: "result",
+                        response: { type: horde ? "fail" : "success" },
+                    });
+                    const bodies = raw ? rawBodies : calls.map((call) => call.body);
+                    expect(bodies).toHaveLength(1);
+                    const wire = bodies[0] as Record<string, unknown>;
+                    expect(parent ? wire[parent] : wire, String(value)).toMatchObject({ [field]: expectedCap });
+                    if (parent === "options") {
+                        expect(wire.options).toEqual({
+                            num_predict: expectedCap,
+                            ...(keepTemperature ? { temperature: 0.25 } : {}),
+                        });
+                    }
+                    if (aiModel === "mancer") expect(wire.truncation_length).toBe(8192);
+                } finally {
+                    globalThis.fetch = realFetch;
+                    await registry.dispose();
+                }
+            }
+        },
+    );
+
+    it("previews the Mancer output cap and context length without opening a connection", async () => {
+        const { registry, calls } = harness({ aiModel: "mancer", ...ooba }, {}, () => json({}));
+        try {
+            const result = await run(registry, body({ maxTokens: 17, previewBody: true }));
+            expect(result).toMatchObject({ type: "result", response: { type: "success" } });
+            expect(JSON.parse((result.response as { result: string }).result)).toMatchObject({
+                url: "http://ooba.test/api/v1/generate",
+                body: { max_new_tokens: 17, truncation_length: 8192 },
+            });
+            expect(calls).toEqual([]);
+        } finally {
+            await registry.dispose();
+        }
+    });
+
+    const { run: runAdapter } = createAdapterRuns({ next: 0 });
+    it.each([
+        { format: LLMFormat.OpenAICompatible, path: "chat/completions", cap: "max_tokens" },
+        { format: LLMFormat.OpenAIResponseAPI, path: "responses", cap: "max_output_tokens" },
+        { format: LLMFormat.Anthropic, path: "messages", cap: "max_tokens" },
+    ])("keeps Ollama cloud's $path delegation and its output token field", async ({ format, path, cap }) => {
+        const { result, calls } = await runAdapter({
+            settings: {
+                preset: { aiModel: "ollama-cloud", ...ollama, ollamaRequestFormat: format, maxResponse: 250 },
+                secrets: { ollamaApiKey: "ollama-key" },
+            },
+            arg: { ...prompt(), maxTokens: 17, previewBody: true },
+            upstream: () => {
+                throw new Error("unexpected upstream call");
+            },
+        });
+        expect(result).toMatchObject({ type: "success" });
+        const preview = JSON.parse((result as { result: string }).result);
+        expect(preview).toMatchObject({ url: `https://ollama.com/v1/${path}`, body: { model: "llama", [cap]: 17 } });
+        expect(preview.body).not.toHaveProperty("options");
+        expect(calls).toEqual([]);
     });
 });
 
@@ -400,10 +597,8 @@ describe("Horde's first byte", () => {
     type Fetched = { url: string; method: string; at: number };
 
     /**
-     * One Horde request whose upstream answers each fetch from `answers` in order (a throw rejects
-     * the fetch; `json({})` once they run out, for the fire-and-forget DELETE), over a clock that
-     * reads one more each time from 1000 (else `options.now`): the terminal event, the fetches with
-     * the clock at each, and what the observer saw (none without one).
+     * One Horde request scripted by `answers`, with raw submit/polls and cleanup on the recording
+     * transport. The clock reads one more each time from 1000 unless `options.now` is supplied.
      */
     async function runHorde(
         answers: () => (() => Response)[],
@@ -424,23 +619,24 @@ describe("Horde's first byte", () => {
         globalThis.fetch = (async (input: string, init: RequestInit = {}) => {
             fetched.push({ url: input, method: init.method ?? "GET", at: now() });
             const next = queue.shift();
-            return next ? next() : json({});
+            if (!next) throw new Error("Unexpected raw Horde fetch");
+            return next();
         }) as typeof fetch;
         try {
-            const { registry } = harness(
+            const { registry, calls } = harness(
                 { aiModel: "horde:::auto" },
                 {},
                 () => json({}),
                 options.observe === false ? { now } : { now, observer },
             );
             let settled = false;
-            const pending = run(registry, body()).finally(() => (settled = true));
+            const pending = runRequest(registry, body()).finally(() => (settled = true));
             for (let i = 0; !settled && i < 8; i++) {
                 await vi.advanceTimersByTimeAsync(2000);
             }
-            const result = await pending;
+            const { events } = await pending;
             await registry.dispose();
-            return { result, fetched, seen, kinds: seen.map((entry) => entry[0]) };
+            return { result: terminal(events)[0], events, fetched, calls, seen, kinds: seen.map((entry) => entry[0]) };
         } finally {
             globalThis.fetch = realFetch;
             vi.useRealTimers();
@@ -453,6 +649,9 @@ describe("Horde's first byte", () => {
         expect(unobserved.result).toEqual(observed.result);
         expect(unobserved.fetched.map(({ url, method }) => [url, method])).toEqual(
             observed.fetched.map(({ url, method }) => [url, method]),
+        );
+        expect(unobserved.calls.map(({ url, method }) => [url, method])).toEqual(
+            observed.calls.map(({ url, method }) => [url, method]),
         );
         expect(unobserved.seen).toEqual([]);
         return observed;
@@ -469,6 +668,7 @@ describe("Horde's first byte", () => {
         ]);
         expect(observed.result).toEqual({ type: "result", response: { type: "success", result: "horde says" } });
         expect(observed.fetched.map((entry) => entry.url)).toEqual([ASYNC, STATUS, STATUS, STATUS]);
+        expect(observed.calls).toEqual([]);
         expect(observed.kinds).toEqual(["begin", "firstByte", "finish"]);
         expect(status(observed.seen)).toBe("success");
         // Kept at the finished poll's first chunk: after that poll's fetch, before the end.
@@ -515,18 +715,43 @@ describe("Horde's first byte", () => {
             expect(observed.kinds, name).toEqual(kinds);
             expect(status(observed.seen), name).toBe("error");
             if (kinds.includes("firstByte")) {
-                // Kept after the fetch of the response that ended the request (not the DELETE after it).
-                const ending = observed.fetched.filter((entry) => entry.method !== "DELETE").at(-1)!;
+                // The first byte is kept after the raw fetch of the response that ended the request.
+                const ending = observed.fetched.at(-1)!;
                 expect(firstByteAt(observed.seen), name).toBeGreaterThan(ending.at);
             }
         }
-        // The impossible generation is withdrawn, as the client does.
+        // Cleanup goes through the transport with its cleanup logging disabled.
         const impossible = await runHorde(() => [accepted, () => json({ is_possible: false })]);
         expect(impossible.fetched.map(({ url, method }) => [url, method])).toEqual([
             [ASYNC, "POST"],
             [STATUS, "GET"],
-            [STATUS, "DELETE"],
         ]);
+        expect(impossible.calls).toEqual([
+            expect.objectContaining({
+                url: STATUS,
+                method: "DELETE",
+                headers: expect.objectContaining({ apikey: SECRETS.horde }),
+            }),
+        ]);
+        expect(impossible.events.filter((event) => event.type === "log")).toEqual([]);
+    });
+
+    it.each([
+        {
+            label: "refused submit",
+            submit: () => new Response("refused", { status: 401 }),
+            expected: { type: "result", response: { type: "fail", result: "refused" } },
+        },
+        {
+            label: "accepted submit with no ID",
+            submit: () => json({}, 202),
+            expected: { type: "error", message: "Horde did not return a request id" },
+        },
+    ])("does not poll or clean up a $label", async ({ submit, expected }) => {
+        const { calls, fetched, result } = await runHorde(() => [submit]);
+        expect(result).toEqual(expected);
+        expect(fetched.map(({ url, method }) => [url, method])).toEqual([[ASYNC, "POST"]]);
+        expect(calls).toEqual([]);
     });
 
     it("reads the layer's clock: a clock at 0 reports 0", async () => {
@@ -539,7 +764,90 @@ describe("Horde's first byte", () => {
         ]);
     });
 
-    it("a poll body still being read when the client left reports nothing: the request is aborted, and the chunk it kept is never reported", async () => {
+    const stopStatus = "https://stablehorde.net/api/v2/generate/text/status/gen%2F1%3Fx";
+    const stopAccepted = () => json({ id: "gen/1?x" }, 202);
+    function expectCleanup(calls: Call[]) {
+        expect(calls).toEqual([
+            expect.objectContaining({
+                method: "DELETE",
+                url: stopStatus,
+                headers: expect.objectContaining({ apikey: SECRETS.horde }),
+            }),
+        ]);
+        expect(calls[0].signal.aborted).toBe(false);
+    }
+
+    it.each(["poll sleep", "poll fetch", "acceptance body"] as const)(
+        "cleans up the accepted job once when stopped during %s",
+        async (stage) => {
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            const controller = new AbortController();
+            let reachedBoundary!: () => void;
+            let release!: () => void;
+            const atBoundary = new Promise<void>((resolve) => (reachedBoundary = resolve));
+            const released = new Promise<void>((resolve) => (release = resolve));
+            const fetched: [string, string][] = [];
+            const realFetch = globalThis.fetch;
+            globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
+                const method = init.method ?? "GET";
+                fetched.push([url, method]);
+                if (method === "POST") {
+                    if (stage !== "acceptance body") return stopAccepted();
+                    return new Response(
+                        new ReadableStream<Uint8Array>(
+                            {
+                                async pull(stream) {
+                                    reachedBoundary();
+                                    await released;
+                                    stream.enqueue(new TextEncoder().encode('{"id":"gen/1?x"}'));
+                                    stream.close();
+                                },
+                            },
+                            { highWaterMark: 0 },
+                        ),
+                        { status: 202 },
+                    );
+                }
+                if (method !== "GET" || stage !== "poll fetch") throw new Error("Unexpected raw Horde fetch");
+                reachedBoundary();
+                await released;
+                return finished();
+            }) as typeof fetch;
+            const { registry, calls } = harness({ aiModel: "horde:::auto" }, {}, () => json({}));
+            try {
+                const pending = runRequest(registry, body(), undefined, controller.signal);
+                if (stage === "poll sleep") {
+                    await vi.advanceTimersByTimeAsync(1999);
+                } else {
+                    await vi.advanceTimersByTimeAsync(stage === "poll fetch" ? 2000 : 0);
+                    await atBoundary;
+                }
+                expect(calls).toEqual([]);
+                controller.abort();
+                expect(terminal((await pending).events)).toEqual([{ type: "error", message: "The client went away" }]);
+                if (stage === "acceptance body") expect(calls).toEqual([]);
+                release();
+                await vi.advanceTimersByTimeAsync(6000);
+                await registry.dispose();
+                expect(fetched).toEqual(
+                    stage === "poll fetch"
+                        ? [
+                              [ASYNC, "POST"],
+                              [stopStatus, "GET"],
+                          ]
+                        : [[ASYNC, "POST"]],
+                );
+                expectCleanup(calls);
+            } finally {
+                controller.abort();
+                release();
+                await registry.dispose();
+                globalThis.fetch = realFetch;
+            }
+        },
+    );
+
+    it("cleans up once when stopped during a poll body read and drops its pending first-byte observation", async () => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const realFetch = globalThis.fetch;
         const seen: Seen[] = [];
@@ -552,11 +860,12 @@ describe("Horde's first byte", () => {
         let pulledAgain!: () => void;
         const chunkTaken = new Promise<void>((resolve) => (pulledAgain = resolve));
         const urls: string[] = [];
-        globalThis.fetch = (async (input: string) => {
+        globalThis.fetch = (async (input: string, init: RequestInit = {}) => {
             urls.push(input);
             if (input.endsWith("/generate/text/async")) {
-                return accepted();
+                return stopAccepted();
             }
+            if (init.method === "DELETE") throw new Error("Unexpected raw Horde DELETE");
             // One chunk, then open until `release`.
             let pulls = 0;
             return new Response(
@@ -580,7 +889,7 @@ describe("Horde's first byte", () => {
             );
         }) as typeof fetch;
         try {
-            const { registry } = harness({ aiModel: "horde:::auto" }, {}, () => json({}), { observer });
+            const { registry, calls } = harness({ aiModel: "horde:::auto" }, {}, () => json({}), { observer });
             const controller = new AbortController();
             const started = registry.start(body(), controller.signal);
             if (!started.ok) {
@@ -589,7 +898,7 @@ describe("Horde's first byte", () => {
             const text = new Response(started.stream).text();
             await vi.advanceTimersByTimeAsync(2000);
             await chunkTaken;
-            expect(urls).toEqual([ASYNC, STATUS]);
+            expect(urls).toEqual([ASYNC, stopStatus]);
             expect(seen.map((entry) => entry[0])).toEqual(["begin"]);
             controller.abort();
             expect(seen.map((entry) => entry[0])).toEqual(["begin", "finish"]);
@@ -597,10 +906,12 @@ describe("Horde's first byte", () => {
             expect(registry.liveIds()).toEqual([]);
             // The body ends after the request did: its interpretation reports nothing.
             release();
-            await vi.advanceTimersByTimeAsync(2000);
+            await vi.advanceTimersByTimeAsync(6000);
             expect(await text).toContain("The client went away");
             expect(seen.map((entry) => entry[0])).toEqual(["begin", "finish"]);
             await registry.dispose();
+            expect(urls).toEqual([ASYNC, stopStatus]);
+            expectCleanup(calls);
         } finally {
             globalThis.fetch = realFetch;
             vi.useRealTimers();

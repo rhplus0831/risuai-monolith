@@ -3,7 +3,7 @@
 // writes are written in the client's tab (`ctx.inlays`).
 import { randomUUID } from "node:crypto";
 import { LLMFlags, LLMFormat, type LLMModel } from "../../../shared/llm.ts";
-import type { InlaySignature } from "../../../shared/llm/request.ts";
+import type { InlaySignature, RPCToolCallContent, ToolCallRecord } from "../../../shared/llm/request.ts";
 import { defaultCredentialKey } from "./credentials.ts";
 import { textifyReadableStream } from "./transport.ts";
 import { simplifySchema, sleep, toolRetryDelay } from "./util.ts";
@@ -11,7 +11,13 @@ import { SseLines } from "./sseLines.ts";
 import { extractJSON, getGeneralJSONSchema } from "./jsonSchema.ts";
 import { messages } from "./messages.ts";
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from "./request.ts";
-import { applyAdditionalParameters, applyParameters, getAdditionalParameters, type LLMParameter } from "./shared.ts";
+import {
+    applyAdditionalParameters,
+    applyParameters,
+    getAdditionalParameters,
+    hasNoRetry,
+    type LLMParameter,
+} from "./shared.ts";
 
 /**
  * Builds Gemini generateContent/streamGenerateContent requests for Google API-key or Vertex bearer authentication:
@@ -40,7 +46,7 @@ type GeminiFunctionCall = {
 type GeminiFunctionResponse = {
     id?: string;
     name: string;
-    response: any;
+    response: { data: unknown } | { error: string };
 };
 
 interface GeminiPart {
@@ -56,8 +62,99 @@ interface GeminiPart {
 }
 
 interface GeminiChat {
-    role?: "user" | "model";
+    role: "user" | "model";
     parts: GeminiPart[];
+}
+
+function buildFunctionResponse(
+    call: Pick<GeminiFunctionCall, "name" | "id">,
+    result: RPCToolCallContent[] | null | undefined,
+    error = "No response from tool.",
+): GeminiPart {
+    const values = (result ?? [])
+        .filter((block) => block.type === "text")
+        .map(({ text }): unknown => {
+            try {
+                return JSON.parse(text);
+            } catch {
+                return text;
+            }
+        });
+    return {
+        functionResponse: {
+            ...(typeof call.id === "string" && call.id !== "" ? { id: call.id } : {}),
+            name: call.name,
+            response: values.length > 0 ? { data: values.length === 1 ? values[0] : values } : { error },
+        },
+    };
+}
+
+async function appendToolTurn(
+    chat: GeminiChat[],
+    modelParts: GeminiPart[],
+    calls: GeminiFunctionCall[],
+    arg: RequestDataArgumentExtended,
+): Promise<string[]> {
+    const { ctx } = arg;
+    // Signatures are tied to their original parts, including parts that carry no display text.
+    const parts = ctx.db.simplifiedToolUse
+        ? modelParts.filter(
+              (part) =>
+                  part.text === undefined || part.thought || part.thoughtSignature !== undefined || part.functionCall,
+          )
+        : modelParts;
+    const previous = chat.at(-1);
+    if (previous?.role === "model") {
+        previous.parts.push(...parts);
+    } else {
+        chat.push({ role: "model", parts });
+    }
+
+    const responses: GeminiPart[] = [];
+    const callCodes: string[] = [];
+    for (const call of calls) {
+        ctx.signal.throwIfAborted();
+        arg.abortSignal?.throwIfAborted();
+        ctx.tools.attempt?.();
+        if (!arg.tools?.some((tool) => tool.name === call.name)) {
+            responses.push(buildFunctionResponse(call, undefined, `Tool ${call.name} not found.`));
+            continue;
+        }
+
+        let result: RPCToolCallContent[];
+        try {
+            // Tool execution gets its own arguments so the upstream part stays intact.
+            result =
+                (await ctx.tools.call(call.name, structuredClone(call.args)))?.filter(
+                    (block) => block.type === "text",
+                ) ?? [];
+        } catch (error) {
+            if (
+                ctx.signal.aborted ||
+                arg.abortSignal?.aborted ||
+                hasNoRetry(error) ||
+                (error as { name?: string })?.name === "AbortError"
+            ) {
+                throw error;
+            }
+            const message = ctx.redactText(error instanceof Error ? error.message : String(error));
+            responses.push(buildFunctionResponse(call, undefined, `Tool call failed: ${message}`));
+            continue;
+        }
+        ctx.signal.throwIfAborted();
+        arg.abortSignal?.throwIfAborted();
+        responses.push(buildFunctionResponse(call, result));
+        if (arg.rememberToolUsage) {
+            callCodes.push(
+                await ctx.tools.encode({
+                    call: { id: call.id ?? "", name: call.name, arg: structuredClone(call.args) },
+                    response: result,
+                }),
+            );
+        }
+    }
+    chat.push({ role: "user", parts: responses });
+    return callCodes;
 }
 
 /**
@@ -177,7 +274,10 @@ export async function requestGoogleCloudVertex(arg: RequestDataArgumentExtended)
                 const toolCallMatches = [...part.text.matchAll(/<tool_call>(.*?)<\/tool_call>/g)];
                 if (toolCallMatches.length > 0) {
                     // Split the text by tool_call and reconstruct in order
-                    const segments: any[] = [];
+                    const segments: (
+                        | { type: "text"; content: string; role: GeminiChat["role"] }
+                        | { type: "functionCall"; call: ToolCallRecord }
+                    )[] = [];
                     let lastIndex = 0;
 
                     for (let k = 0; k < toolCallMatches.length; k++) {
@@ -193,15 +293,8 @@ export async function requestGoogleCloudVertex(arg: RequestDataArgumentExtended)
 
                         // Handle tool_call
                         const call = await arg.ctx.tools.decode(match[1]);
-                        if (call) {
-                            const tool = arg?.tools?.find((t) => t.name === call.call.name);
-                            if (tool) {
-                                segments.push({
-                                    type: "functionCall",
-                                    call: call,
-                                    tool: tool,
-                                });
-                            }
+                        if (call && arg.tools?.some((tool) => tool.name === call.call.name)) {
+                            segments.push({ type: "functionCall", call });
                         }
 
                         lastIndex = match.index! + match[0].length;
@@ -242,51 +335,26 @@ export async function requestGoogleCloudVertex(arg: RequestDataArgumentExtended)
                                 insertIndex++;
                             }
                         } else if (segment.type === "functionCall") {
-                            // Insert functionCall
-                            reformatedChat.splice(insertIndex, 0, {
-                                role: "model",
-                                parts: [
-                                    {
-                                        functionCall: {
-                                            name: segment.call.call.name,
-                                            args: segment.call.call.arg,
-                                        },
-                                    },
-                                ],
-                            });
-                            insertIndex++;
-
-                            // Insert functionResponse
-                            reformatedChat.splice(insertIndex, 0, {
-                                parts: [
-                                    {
-                                        functionResponse: {
-                                            name: segment.call.call.name,
-                                            response: {
-                                                data: (() => {
-                                                    const res: string[] = [];
-                                                    for (const r of segment.call.response) {
-                                                        if (r.type === "text") {
-                                                            res.push(r.text);
-                                                        }
-                                                    }
-                                                    return res;
-                                                })(),
-                                            },
-                                        },
-                                    },
-                                ],
-                            });
-                            insertIndex++;
+                            // A remembered record's id may have been generated locally for its marker.
+                            const functionCall = { name: segment.call.call.name, args: segment.call.call.arg };
+                            reformatedChat.splice(
+                                insertIndex,
+                                0,
+                                { role: "model", parts: [{ functionCall }] },
+                                { role: "user", parts: [buildFunctionResponse(functionCall, segment.call.response)] },
+                            );
+                            insertIndex += 2;
                         }
                     }
                     // Remove the current part if its text is empty
                     if (shouldRemoveCurrentPart) {
-                        reformatedChat.splice(i, 1);
-                        i = insertIndex - 2; // Adjust index after removal
-                    } else {
-                        i = insertIndex - 1; // Start from the correct position in the next loop
+                        chat.parts.splice(j--, 1);
                     }
+                    if (chat.parts.length === 0) {
+                        reformatedChat.splice(i, 1);
+                        insertIndex--;
+                    }
+                    i = insertIndex - 1;
                 }
             }
         }
@@ -297,14 +365,23 @@ export async function requestGoogleCloudVertex(arg: RequestDataArgumentExtended)
         const currentChat = reformatedChat[i];
         const prevChat = reformatedChat[i - 1];
 
-        if (currentChat.role === prevChat.role) {
+        if (
+            currentChat.role === prevChat.role &&
+            !currentChat.parts.some((part) => part.functionResponse) &&
+            !prevChat.parts.some((part) => part.functionResponse)
+        ) {
             // If the same role is consecutive, merge the parts arrays and remove the current chat
 
             // If the last part of the previous chat and the first part of the current chat are both text, join with \n\n
             const prevLastPart = prevChat.parts[prevChat.parts.length - 1];
             const currentFirstPart = currentChat.parts[0];
 
-            if (prevLastPart.text && currentFirstPart.text) {
+            if (
+                prevLastPart.text &&
+                currentFirstPart.text &&
+                !prevLastPart.thoughtSignature &&
+                !currentFirstPart.thoughtSignature
+            ) {
                 prevLastPart.text += "\n\n" + currentFirstPart.text;
                 // Add the rest of the current chat's parts except the first
                 prevChat.parts.push(...currentChat.parts.slice(1));
@@ -639,19 +716,15 @@ async function requestGoogle(
             };
         }
 
-        const transtream = getTranStream({
+        const response = parseGeminiStream(f.body!, {
             ctx: arg.ctx,
             modelInfo: arg.modelInfo,
             saveSignature: arg.saveSignatures ?? false,
         });
 
-        // An aborted or failed body errors the transform\'s readable side, which the reader sees;
-        // unhandled, the rejected pipe would end the server process.
-        f.body!.pipeTo(transtream.writable).catch(() => {});
-
         return {
             type: "streaming",
-            result: wrapToolStream(transtream.readable, body, headers, url, arg),
+            result: wrapToolStream(response, body, headers, url, arg),
         };
     }
 
@@ -780,117 +853,11 @@ async function requestGoogle(
     }
     parts = parts.filter((p) => p);
 
-    const calls: GeminiFunctionCall[] = [];
-    for (const p of parts) {
-        if (p?.functionCall) {
-            calls.push(p.functionCall as GeminiFunctionCall);
-        }
-    }
+    const calls = parts.flatMap((part) => (part.functionCall ? [part.functionCall] : []));
 
     // If there are function calls, handle calls and send next request
     if (calls.length > 0) {
-        const chat = body.contents as GeminiChat[];
-
-        // Add the model response part to the request content (only function calls if simplifiedToolUse is enabled)
-        if (db.simplifiedToolUse) {
-            chat.push({
-                role: "model",
-                parts: calls.map((call) => {
-                    return {
-                        functionCall: {
-                            name: call.name,
-                            args: call.args,
-                        },
-                    } as GeminiPart;
-                }),
-            });
-        }
-        // Add the model response part to the request content (text response and function calls)
-        else {
-            chat.push({
-                role: "model",
-                parts: parts.filter((p) => !p.thought),
-            });
-        }
-        // If the last part is a model response, merge it with the previous model response
-        if (chat[chat.length - 2]?.role === "model") {
-            chat[chat.length - 2].parts = chat[chat.length - 2].parts.concat(chat[chat.length - 1].parts);
-            chat.pop();
-        }
-
-        const functionParts: GeminiPart[] = [];
-        const callCodes: string[] = [];
-        const tools = arg?.tools ?? [];
-
-        // Handle tool calls
-        for (const call of calls) {
-            arg.ctx.tools.attempt?.();
-            const functionName = call.name;
-            const functionArgs = call.args;
-
-            const tool = tools.find((t) => t.name === functionName);
-            if (tool) {
-                const result = (await arg.ctx.tools.call(tool.name, functionArgs)).filter((r) => {
-                    return r.type === "text";
-                });
-                if (result.length === 0) {
-                    functionParts.push({
-                        functionResponse: {
-                            name: call.name,
-                            response: "No response from tool.",
-                        },
-                    });
-                }
-
-                // Store the encoded tool call history for later use
-                if (arg.rememberToolUsage) {
-                    callCodes.push(
-                        await arg.ctx.tools.encode({
-                            call: {
-                                id: call.id as string,
-                                name: call.name,
-                                arg: call.args,
-                            },
-                            response: result,
-                        }),
-                    );
-                }
-
-                for (let i = 0; i < result.length; i++) {
-                    let response: any = result[i].text;
-                    try {
-                        //try json parse
-                        response = {
-                            data: JSON.parse(response),
-                        };
-                    } catch (error) {
-                        response = {
-                            data: response,
-                        };
-                    }
-                    functionParts.push({
-                        functionResponse: {
-                            name: call.name,
-                            response,
-                        },
-                    });
-                }
-            } else {
-                functionParts.push({
-                    functionResponse: {
-                        name: call.name,
-                        response: `Tool ${call.name} not found.`,
-                    },
-                });
-            }
-        }
-
-        // Add the user response part to the request content (function responses)
-        chat.push({
-            parts: functionParts,
-        });
-
-        body.contents = chat;
+        const callCodes = await appendToolTurn(body.contents, parts, calls, arg);
 
         // Send the next request recursively
         let resRec;
@@ -950,24 +917,15 @@ async function requestGoogle(
     };
 }
 
-function initStreamState(state?: { [key: string]: string }): { [key: string]: string } {
-    if (!state) {
-        return {
-            __sign_text: "",
-            __sign_function: "",
-            __last_thought: "",
-            __thoughts: "",
-            __tool_calls: "[]",
-            "0": "",
-        };
-    }
-    state["__sign_text"] = state["__sign_text"] || "";
-    state["__sign_function"] = state["__sign_function"] || "";
-    state["__last_thought"] = state["__last_thought"] || "";
-    state["__thoughts"] = state["__thoughts"] || "";
-    state["__tool_calls"] = state["__tool_calls"] || "[]";
-    state["0"] = state["0"] || "";
-    return state;
+function initStreamState(): StreamResponseChunk {
+    return {
+        __sign_text: "",
+        __sign_function: "",
+        __last_thought: "",
+        __thoughts: "",
+        __tool_calls: "[]",
+        "0": "",
+    };
 }
 
 /**
@@ -979,14 +937,15 @@ function initStreamState(state?: { [key: string]: string }): { [key: string]: st
  * when enabled. Each save is started (not awaited) before its marker is appended to the text; signature-only parts
  * leave the raw text/function signature metadata unchanged.
  */
-function getTranStream(args: {
-    modelInfo: LLMModel;
-    saveSignature: boolean;
-    ctx: RequestDataArgumentExtended["ctx"];
-}): TransformStream<Uint8Array, StreamResponseChunk> {
+function parseGeminiStream(
+    stream: ReadableStream<Uint8Array>,
+    args: { modelInfo: LLMModel; saveSignature: boolean; ctx: RequestDataArgumentExtended["ctx"] },
+) {
     const lines = new SseLines();
     const readed = initStreamState();
+    const modelParts: GeminiPart[] = [];
     const toolCalls: GeminiFunctionCall[] = [];
+    const signatureMarkers: string[] = [];
     let done = false;
     let emitted = false;
     const { modelInfo, saveSignature, ctx } = args;
@@ -1006,6 +965,8 @@ function getTranStream(args: {
                 const jsonData = JSON.parse(data);
                 const parts: GeminiPart[] = jsonData.candidates?.[0]?.content?.parts ?? [];
                 for (const part of parts) {
+                    if (!part) continue;
+                    modelParts.push(part);
                     const signatures: InlaySignature["signatures"] = [];
                     if (part.text) {
                         readed["__thoughts"] += readed["__last_thought"];
@@ -1043,7 +1004,9 @@ function getTranStream(args: {
                                 signatures,
                             })
                             .catch(() => {});
-                        readed["0"] += `{{inlayeddata::${sigId}}}`;
+                        const marker = `{{inlayeddata::${sigId}}}`;
+                        signatureMarkers.push(marker);
+                        readed["0"] += marker;
                     }
                 }
                 if (jsonData.usageMetadata) {
@@ -1066,7 +1029,7 @@ function getTranStream(args: {
         emitted = true;
     };
 
-    return new TransformStream<Uint8Array, StreamResponseChunk>({
+    const transform = new TransformStream<Uint8Array, StreamResponseChunk>({
         transform(chunk, control) {
             if (!done && applyLines(lines.push(chunk))) {
                 emit(control);
@@ -1078,10 +1041,13 @@ function getTranStream(args: {
             }
         },
     });
+    // An aborted or failed body errors the transform's readable side, which the reader sees.
+    stream.pipeTo(transform.writable).catch(() => {});
+    return { readable: transform.readable, modelParts, toolCalls, signatureMarkers };
 }
 
 function wrapToolStream(
-    stream: ReadableStream<StreamResponseChunk>,
+    response: ReturnType<typeof parseGeminiStream>,
     body: any,
     headers: Record<string, string>,
     url: string,
@@ -1090,159 +1056,23 @@ function wrapToolStream(
     return new ReadableStream<StreamResponseChunk>({
         async start(controller) {
             const db = arg.ctx.db;
-            let reader = stream.getReader();
+            let reader = response.readable.getReader();
             let prefix = "";
             let lastValue = initStreamState();
 
             while (true) {
-                let { done, value } = await reader.read();
-
-                value = initStreamState(value);
-
-                if (arg.extractJson && (db.jsonSchemaEnabled || arg.schema)) {
-                    const markers: string[] = [];
-                    const text = value["0"].replace(/\{\{inlayeddata::[^}]+\}\}/g, (marker) => {
-                        markers.push(marker);
-                        return "";
-                    });
-                    value["0"] = (await extractJSON(text, arg.extractJson, arg.ctx)) + markers.join("");
-                }
-
-                let content = value["0"];
-                let thoughts = value["__thoughts"];
-                let lastThought = value["__last_thought"];
-                let signText = value["__sign_text"];
-                let signFunction = value["__sign_function"];
-
+                const { done, value } = await reader.read();
                 if (done) {
-                    value = initStreamState(lastValue);
-
-                    content = value["0"];
-                    thoughts = value["__thoughts"];
-                    lastThought = value["__last_thought"];
-
-                    // thoughtSignatures
-                    signText = value["__sign_text"];
-                    signFunction = value["__sign_function"];
-
-                    const calls = JSON.parse(value["__tool_calls"]) as GeminiFunctionCall[];
-                    if (calls && calls.length > 0) {
-                        const chat = body.contents as GeminiChat[];
-
-                        // Add the model response part to the request content (only function calls if simplifiedToolUse is enabled)
-                        if (db.simplifiedToolUse) {
-                            chat.push({
-                                role: "model",
-                                parts: calls.map((call) => {
-                                    return {
-                                        functionCall: {
-                                            name: call.name,
-                                            args: call.args,
-                                        },
-                                    } as GeminiPart;
-                                }),
-                            });
-                        }
-                        // Add the model response part to the request content (text response and function calls)
-                        else {
-                            chat.push({
-                                role: "model",
-                                parts: [
-                                    {
-                                        text: content.replace(/{{inlayeddata::.*?}}/g, ""),
-                                        ...(signText ? { thoughtSignature: signText } : {}),
-                                    } as GeminiPart,
-                                ].concat(
-                                    calls.map(
-                                        (call, index) =>
-                                            ({
-                                                functionCall: {
-                                                    name: call.name,
-                                                    args: call.args,
-                                                },
-                                                ...(index === 0 && signFunction
-                                                    ? { thoughtSignature: signFunction }
-                                                    : {}),
-                                            }) as GeminiPart,
-                                    ),
-                                ),
-                            });
-                        }
-                        // If the last part is a model response, merge it with the previous model response
-                        if (chat[chat.length - 2]?.role === "model") {
-                            chat[chat.length - 2].parts = chat[chat.length - 2].parts.concat(
-                                chat[chat.length - 1].parts,
-                            );
-                            chat.pop();
-                        }
-                        const parts: GeminiPart[] = [];
-                        const callCodes: string[] = [];
-                        const tools = arg?.tools ?? [];
-                        // Handle tool calls
-                        for (const call of calls) {
-                            arg.ctx.tools.attempt?.();
-                            const functionName = call.name;
-                            const functionArgs = call.args;
-                            const tool = tools.find((t) => t.name === functionName);
-                            if (tool) {
-                                const result = (await arg.ctx.tools.call(tool.name, functionArgs)).filter((r) => {
-                                    return r.type === "text";
-                                });
-                                if (result.length === 0) {
-                                    parts.push({
-                                        functionResponse: {
-                                            name: call.name,
-                                            response: "No response from tool.",
-                                        },
-                                    });
-                                }
-                                // Store the encoded tool call history for later use
-                                if (arg.rememberToolUsage) {
-                                    callCodes.push(
-                                        await arg.ctx.tools.encode({
-                                            call: {
-                                                id: call.id as string,
-                                                name: call.name,
-                                                arg: call.args,
-                                            },
-                                            response: result,
-                                        }),
-                                    );
-                                }
-                                for (let i = 0; i < result.length; i++) {
-                                    let response: any = result[i].text;
-                                    try {
-                                        //try json parse
-                                        response = {
-                                            data: JSON.parse(response),
-                                        };
-                                    } catch (error) {
-                                        response = {
-                                            data: response,
-                                        };
-                                    }
-                                    parts.push({
-                                        functionResponse: {
-                                            name: call.name,
-                                            response,
-                                        },
-                                    });
-                                }
-                            } else {
-                                parts.push({
-                                    functionResponse: {
-                                        name: call.name,
-                                        response: `Tool ${call.name} not found.`,
-                                    },
-                                });
-                            }
-                        }
-                        // Add the user response part to the request content (function responses)
-                        chat.push({
-                            parts: parts,
-                        });
-
-                        body.contents = chat;
+                    if (response.toolCalls.length > 0) {
+                        const callCodes = await appendToolTurn(
+                            body.contents,
+                            response.modelParts,
+                            response.toolCalls,
+                            arg,
+                        );
+                        const content = lastValue["0"];
+                        const thoughts = lastValue["__thoughts"] + lastValue["__last_thought"];
+                        const signatureMarkers = response.signatureMarkers;
 
                         headers["Content-Type"] = "application/json";
 
@@ -1280,24 +1110,19 @@ function wrapToolStream(
                             return controller.close();
                         }
 
-                        const transtream = getTranStream({
+                        response = parseGeminiStream(resRec.body!, {
                             ctx: arg.ctx,
                             modelInfo: arg.modelInfo,
                             saveSignature: arg.saveSignatures ?? false,
                         });
-                        // An aborted or failed body errors the transform\'s readable side, which the reader sees;
-                        // unhandled, the rejected pipe would end the server process.
-                        resRec.body!.pipeTo(transtream.writable).catch(() => {});
-
-                        reader = transtream.readable.getReader();
+                        reader = response.readable.getReader();
+                        lastValue = initStreamState();
 
                         if (db.simplifiedToolUse) {
-                            prefix += callCodes.join("\n\n");
+                            prefix += callCodes.join("\n\n") + signatureMarkers.join("");
                         } else {
                             prefix +=
-                                (thoughts + lastThought
-                                    ? `<Thoughts>\n\n${thoughts + lastThought}\n\n</Thoughts>\n\n`
-                                    : "") +
+                                (thoughts ? `<Thoughts>\n\n${thoughts}\n\n</Thoughts>\n\n` : "") +
                                 (content ? content + "\n\n" : "") +
                                 callCodes.join("\n\n");
                         }
@@ -1308,14 +1133,25 @@ function wrapToolStream(
                     }
 
                     try {
-                        await arg.ctx.intercept(value, "meta_gemini_stream");
+                        await arg.ctx.intercept(lastValue, "meta_gemini_stream");
                     } catch (e) {
                         console.error("[LLM]", arg.ctx.redactText(String(e)));
                     }
                     return controller.close();
                 }
 
+                if (arg.extractJson && (db.jsonSchemaEnabled || arg.schema)) {
+                    const markers: string[] = [];
+                    const text = value["0"].replace(/\{\{inlayeddata::[^}]+\}\}/g, (marker) => {
+                        markers.push(marker);
+                        return "";
+                    });
+                    value["0"] = (await extractJSON(text, arg.extractJson, arg.ctx)) + markers.join("");
+                }
                 lastValue = value;
+                const content = value["0"];
+                const thoughts = value["__thoughts"];
+                const lastThought = value["__last_thought"];
 
                 if (db.streamGeminiThoughts) {
                     controller.enqueue({

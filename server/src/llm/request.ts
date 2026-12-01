@@ -139,6 +139,28 @@ const OobaParams = [
     "grammar_string",
 ];
 
+const invalidOutputTokenCap = {
+    type: "fail",
+    result: "maxTokens must be a positive safe integer",
+    noRetry: true,
+} as const;
+
+function isOutputTokenCap(value: unknown): value is number {
+    return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+/** Additional parameters can lower the resolved cap. Restore it if they remove or invalidate it. */
+function enforceOutputTokenCap(body: Record<string, unknown>, field: string, cap: number, parent?: string): void {
+    let params = body;
+    if (parent) {
+        const value = body[parent];
+        params = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+        body[parent] = params;
+    }
+    const override = params[field];
+    params[field] = isOutputTokenCap(override) ? Math.min(override, cap) : cap;
+}
+
 /** The local stop strings, each parsed in the client's tab in order, as `risuChatParser` maps them. */
 async function parseStopStrings(arg: RequestDataArgumentExtended, stopStrings: string[]): Promise<string[]> {
     const parsed: string[] = [];
@@ -594,6 +616,11 @@ export async function requestChatDataMain(
 
     const format = targ.modelInfo.format;
 
+    // Cohere needs the original roles to find the actual user turn and build its preamble and history.
+    if (format === LLMFormat.Cohere) {
+        return requestCohere(targ);
+    }
+
     const claudeMessages =
         [LLMFormat.Anthropic, LLMFormat.AnthropicLegacy, LLMFormat.AWSBedrockClaude, LLMFormat.NanoGPTMessages].some(
             (claudeFormat) => claudeFormat === format,
@@ -631,8 +658,6 @@ export async function requestChatDataMain(
             return requestNovelList(targ);
         case LLMFormat.Ollama:
             return requestOllama(targ);
-        case LLMFormat.Cohere:
-            return requestCohere(targ);
         case LLMFormat.Anthropic:
         case LLMFormat.AnthropicLegacy:
         case LLMFormat.AWSBedrockClaude:
@@ -927,6 +952,7 @@ async function requestOobaLegacy(arg: RequestDataArgumentExtended): Promise<requ
     const db = arg.ctx.db;
     const aiModel = arg.aiModel;
     const maxTokens = arg.maxTokens;
+    if (!isOutputTokenCap(maxTokens)) return invalidOutputTokenCap;
     const useStreaming = arg.useStreaming;
     const abortSignal = arg.abortSignal;
     let streamUrl = db.textgenWebUIStreamURL.replace(/\/api.*/, "/api/v1/stream");
@@ -939,7 +965,7 @@ async function requestOobaLegacy(arg: RequestDataArgumentExtended): Promise<requ
     }
 
     bodyTemplate = {
-        max_new_tokens: db.maxResponse,
+        max_new_tokens: maxTokens,
         do_sample: db.ooba.do_sample,
         temperature: db.temperature / 100,
         top_p: db.ooba.top_p,
@@ -953,7 +979,7 @@ async function requestOobaLegacy(arg: RequestDataArgumentExtended): Promise<requ
         penalty_alpha: db.ooba.penalty_alpha,
         length_penalty: db.ooba.length_penalty,
         early_stopping: false,
-        truncation_length: maxTokens,
+        truncation_length: db.maxContext,
         ban_eos_token: db.ooba.ban_eos_token,
         stopping_strings: stopStrings,
         seed: -1,
@@ -970,6 +996,7 @@ async function requestOobaLegacy(arg: RequestDataArgumentExtended): Promise<requ
               };
 
     bodyTemplate = applyAdditionalParameters(bodyTemplate, headers, getAdditionalParameters(arg.ctx.db, aiModel));
+    enforceOutputTokenCap(bodyTemplate, "max_new_tokens", maxTokens);
 
     if (arg.previewBody) {
         return {
@@ -1375,6 +1402,9 @@ async function requestOllama(arg: RequestDataArgumentExtended): Promise<requestD
         return requestClaude(arg);
     }
 
+    const maxTokens = arg.maxTokens;
+    if (!isOutputTokenCap(maxTokens)) return invalidOutputTokenCap;
+
     const messages: any[] = [];
     for (const v of formated) {
         if (v.role === "assistant" || v.role === "user" || v.role === "system") {
@@ -1393,6 +1423,7 @@ async function requestOllama(arg: RequestDataArgumentExtended): Promise<requestD
         messages: messages,
         stream: arg.useStreaming,
         think: ollamaThinkMode,
+        options: { num_predict: maxTokens },
     };
 
     requestBody = applyAdditionalParameters(
@@ -1400,6 +1431,7 @@ async function requestOllama(arg: RequestDataArgumentExtended): Promise<requestD
         customHeaders,
         getAdditionalParameters(arg.ctx.db, arg.aiModel),
     );
+    enforceOutputTokenCap(requestBody, "num_predict", maxTokens, "options");
 
     if (arg.previewBody) {
         return {
@@ -1476,43 +1508,40 @@ async function requestOllama(arg: RequestDataArgumentExtended): Promise<requestD
 }
 
 async function requestCohere(arg: RequestDataArgumentExtended): Promise<requestDataResponse> {
-    const formated = arg.formated;
+    const formated = [...arg.formated];
     const db = arg.ctx.db;
     const aiModel = arg.aiModel;
 
-    let lastChatPrompt = "";
-    let preamble = "";
-
-    let lastChat = formated[formated.length - 1];
-    if (lastChat.role === "user") {
-        lastChatPrompt = lastChat.content;
-        formated.pop();
-    } else {
-        while (lastChat.role !== "user") {
-            lastChat = formated.pop()!;
-            if (!lastChat) {
-                return {
-                    type: "fail",
-                    result: "Cohere requires a user message to generate a response",
-                };
-            }
-            lastChatPrompt =
-                (lastChat.role === "user" ? "" : `${lastChat.role}: `) + "\n" + lastChat.content + lastChatPrompt;
-        }
+    const leadingSystemMessages: string[] = [];
+    while (formated[0]?.role === "system") {
+        leadingSystemMessages.push(formated.shift()!.content);
     }
 
-    const firstChat = formated[0];
-    if (firstChat.role === "system") {
-        preamble = firstChat.content;
-        formated.shift();
+    const userIndex = formated.findLastIndex((chat) => chat.role === "user");
+    if (userIndex === -1) {
+        return {
+            type: "fail",
+            result: "Cohere requires a user message to generate a response",
+            noRetry: true,
+        };
     }
+    const maxTokens = arg.maxTokens;
+    if (!isOutputTokenCap(maxTokens)) return invalidOutputTokenCap;
 
-    //reformat chat
+    const preamble = leadingSystemMessages.filter(Boolean).join("\n\n");
+    const message = formated[userIndex].content;
+    const trailing = formated.slice(userIndex + 1);
+    const lastChatPrompt = trailing.length
+        ? "\n" + message + trailing.map((chat) => `${chat.role}: \n${chat.content}`).join("")
+        : message;
 
     let body = applyParameters(
         {
+            model: arg.modelInfo.internalID,
             message: lastChatPrompt,
+            max_tokens: maxTokens,
             chat_history: formated
+                .slice(0, userIndex)
                 .map((v) => {
                     if (v.role === "assistant") {
                         return {
@@ -1555,11 +1584,7 @@ async function requestCohere(arg: RequestDataArgumentExtended): Promise<requestD
     }
 
     if (preamble) {
-        if (body.chat_history.length > 0) {
-            body.preamble = preamble;
-        } else {
-            body.message = `system: ${preamble}`;
-        }
+        body.preamble = preamble;
     }
 
     let headers: Record<string, string> = {
@@ -1568,6 +1593,7 @@ async function requestCohere(arg: RequestDataArgumentExtended): Promise<requestD
     };
 
     body = applyAdditionalParameters(body, headers, getAdditionalParameters(arg.ctx.db, arg.aiModel));
+    enforceOutputTokenCap(body, "max_tokens", maxTokens);
 
     if (arg.previewBody) {
         return {
@@ -1612,7 +1638,10 @@ async function requestHorde(arg: RequestDataArgumentExtended): Promise<requestDa
     const formated = arg.formated;
     const db = arg.ctx.db;
     const aiModel = arg.aiModel;
-    const abortSignal = arg.abortSignal;
+    const signal =
+        arg.abortSignal && arg.abortSignal !== arg.ctx.signal
+            ? AbortSignal.any([arg.abortSignal, arg.ctx.signal])
+            : arg.ctx.signal;
 
     if (arg.previewBody) {
         return {
@@ -1623,6 +1652,9 @@ async function requestHorde(arg: RequestDataArgumentExtended): Promise<requestDa
         };
     }
 
+    const maxTokens = arg.maxTokens;
+    if (!isOutputTokenCap(maxTokens)) return invalidOutputTokenCap;
+
     const prompt = applyChatTemplate(formated, arg.ctx);
 
     const realModel = aiModel.split(":::")[1];
@@ -1632,7 +1664,7 @@ async function requestHorde(arg: RequestDataArgumentExtended): Promise<requestDa
         params: {
             n: 1,
             max_context_length: db.maxContext + 100,
-            max_length: db.maxResponse,
+            max_length: maxTokens,
             singleline: false,
             temperature: db.temperature / 100,
             top_k: db.top_k,
@@ -1660,7 +1692,8 @@ async function requestHorde(arg: RequestDataArgumentExtended): Promise<requestDa
         apikey: apiKey,
     };
 
-    let finalBody = applyAdditionalParameters(argument, headers, getAdditionalParameters(arg.ctx.db, arg.aiModel));
+    const finalBody = applyAdditionalParameters(argument, headers, getAdditionalParameters(arg.ctx.db, arg.aiModel));
+    enforceOutputTokenCap(finalBody, "max_length", maxTokens, "params");
 
     const hook = arg.ctx.firstByte;
     /**
@@ -1676,7 +1709,7 @@ async function requestHorde(arg: RequestDataArgumentExtended): Promise<requestDa
         body: JSON.stringify(finalBody),
         method: "POST",
         headers: headers,
-        signal: abortSignal,
+        signal,
     });
 
     if (submitResponse.status !== 202) {
@@ -1697,12 +1730,11 @@ async function requestHorde(arg: RequestDataArgumentExtended): Promise<requestDa
     let warnMessage = "";
     try {
         json = (await submitted.response.json()) as any;
+        if (typeof json?.id !== "string" || json.id === "") {
+            throw new Error("Horde did not return a request id");
+        }
         if (json.message) {
             warnMessage = "with " + json.message;
-        }
-        // The poll URL is built from it: an id that is not one ends the request here, with its answer.
-        if (typeof json.id !== "string" || json.id === "") {
-            throw new Error("Horde did not return a request id");
         }
     } catch (error) {
         // An accepted submit whose body cannot be read ends the request.
@@ -1710,58 +1742,95 @@ async function requestHorde(arg: RequestDataArgumentExtended): Promise<requestDa
         throw error;
     }
 
-    // The client polls until Horde answers; here a request that ended (the client went away, the
-    // server shuts down) stops polling.
-    while (true) {
-        await sleep(2000, arg.ctx.signal);
-        if (arg.ctx.signal.aborted) {
-            return {
-                type: "fail",
-                result: "Aborted",
-            };
-        }
-        const poll = watchHorde(
-            await fetch("https://stablehorde.net/api/v2/generate/text/status/" + json.id, { signal: arg.ctx.signal }),
-        );
+    const statusUrl = "https://stablehorde.net/api/v2/generate/text/status/" + encodeURIComponent(json.id);
+    const aborted = { type: "fail", result: "Aborted" } as const;
+    let finished = false;
+    let cancellationSent = false;
+    const cancelJob = async () => {
+        if (finished || cancellationSent) return;
+        cancellationSent = true;
         try {
-            const data: any = await poll.response.json();
-            if (!data.is_possible) {
-                poll.answered();
-                // Fire and forget, as the client does; a failure must not become an unhandled rejection here.
-                fetch("https://stablehorde.net/api/v2/generate/text/status/" + json.id, {
-                    method: "DELETE",
-                }).catch(() => {});
-                return {
-                    type: "fail",
-                    result: "Response not possible" + warnMessage,
-                    noRetry: true,
-                };
+            const response = await arg.ctx.transport.fetchStream(statusUrl, {
+                method: "DELETE",
+                headers,
+                cleanup: true,
+            });
+            await response.body?.cancel();
+        } catch {
+            // Best-effort cleanup uses its own signal and leaves the request's outcome intact.
+        }
+    };
+
+    const pollJob = async (): Promise<requestDataResponse> => {
+        while (!signal.aborted) {
+            await sleep(2000, signal);
+            if (signal.aborted) break;
+            let response: Response;
+            try {
+                response = await fetch(statusUrl, { signal });
+            } catch (error) {
+                if (signal.aborted) break;
+                throw error;
             }
-            if (data.done && Array.isArray(data.generations) && data.generations.length > 0) {
-                poll.answered();
-                const generations: { text: string }[] = data.generations;
-                if (generations && generations.length > 0) {
+            if (signal.aborted) {
+                void response.body?.cancel().catch(() => {});
+                break;
+            }
+            const poll = watchHorde(response);
+            try {
+                const data: any = await poll.response.json();
+                if (signal.aborted) break;
+                if (data.done && Array.isArray(data.generations) && data.generations.length > 0) {
+                    finished = true;
+                    poll.answered();
                     return {
                         type: "success",
                         result: unstringlizeChat(
-                            generations[0].text ?? "",
+                            data.generations[0].text ?? "",
                             formated,
                             arg.ctx,
                             arg.ctx.selectedCharacterName ?? "",
                         ),
                     };
                 }
-                return {
-                    type: "fail",
-                    result: "No Generations when done",
-                    noRetry: true,
-                };
+                if (!data.is_possible) {
+                    poll.answered();
+                    void cancelJob();
+                    return {
+                        type: "fail",
+                        result: "Response not possible" + warnMessage,
+                        noRetry: true,
+                    };
+                }
+            } catch (error) {
+                if (signal.aborted) break;
+                // A poll whose body cannot be read or interpreted ends the request.
+                poll.answered();
+                throw error;
             }
-        } catch (error) {
-            // A poll whose body cannot be read or interpreted ends the request.
-            poll.answered();
-            throw error;
         }
+        return aborted;
+    };
+
+    if (signal.aborted) {
+        void cancelJob();
+        return aborted;
+    }
+
+    let onAbort!: () => void;
+    const stopped = new Promise<typeof aborted>((resolve) => {
+        onAbort = () => {
+            if (finished) return;
+            void cancelJob();
+            resolve(aborted);
+        };
+    });
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+        // Stop waiting even if the status fetch or body has yet to settle.
+        return await Promise.race([stopped, pollJob()]);
+    } finally {
+        signal.removeEventListener("abort", onAbort);
     }
 }
 

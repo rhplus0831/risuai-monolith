@@ -810,45 +810,59 @@ describe("the lifecycle", () => {
 
     it("aborts a local Ollama request with the request (buffered), with no late success and no live entry", async () => {
         const records = makeRecords({
-            preset: { aiModel: "ollama-hosted", ollamaURL: "http://ollama.test", ollamaModel: "llama" },
+            preset: {
+                aiModel: "ollama-hosted",
+                ollamaURL: "http://ollama.test",
+                ollamaModel: "llama",
+                maxResponse: 250,
+            },
+        });
+        records.providers = normalizeProviders({
+            applyAdditionalParamsToAll: true,
+            additionalParams: [
+                ["options.num_predict", "999"],
+                ["options.temperature", "0.25"],
+            ],
         });
         const realFetch = globalThis.fetch;
-        let upstreamSignal: AbortSignal | undefined;
-        let release!: (response: Response) => void;
+        let fetched!: (init: RequestInit) => void;
+        let release!: (value: Response) => void;
+        const upstream = new Promise<RequestInit>((resolve) => (fetched = resolve));
+        const late = new Promise<Response>((resolve) => (release = resolve));
         globalThis.fetch = (async (_input: unknown, init: RequestInit = {}) => {
-            upstreamSignal = init.signal as AbortSignal;
-            return await new Promise<Response>((resolve, reject) => {
-                release = resolve;
-                upstreamSignal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
-            });
+            fetched(init);
+            return late;
         }) as typeof fetch;
+        const { registry } = harness(records, () => chat("x"));
+        const controller = new AbortController();
         try {
-            const { registry } = harness(records, () => chat("x"));
-            const controller = new AbortController();
-            const started = registry.start(body(), controller.signal);
-            expect(started.ok).toBe(true);
-            await waitFor(() => upstreamSignal !== undefined);
+            const started = registry.start(body({ maxTokens: 17 }), controller.signal);
+            if (!started.ok) throw new Error(started.error);
+            const init = await upstream;
+            expect(JSON.parse(init.body as string)).toMatchObject({
+                options: { num_predict: 17, temperature: 0.25 },
+            });
             controller.abort();
-            const events = await readAll((started as { stream: ReadableStream<Uint8Array> }).stream);
+            const events = await readAll(started.stream);
             expect(terminal(events)).toEqual([{ type: "error", message: "The client went away" }]);
-            expect(upstreamSignal?.aborted).toBe(true);
-            await waitFor(() => registry.liveIds().length === 0);
-            release(json({ message: { content: "late answer" }, done: true }));
-            await sleep(10);
+            expect(init.signal?.aborted).toBe(true);
             expect(registry.liveIds()).toEqual([]);
-            await registry.dispose();
         } finally {
+            controller.abort();
+            release(json({ message: { content: "late answer" }, done: true }));
+            await registry.dispose();
             globalThis.fetch = realFetch;
         }
+        expect(registry.liveIds()).toEqual([]);
     });
 });
 
 describe("OobaLegacy over a real Node WebSocket", () => {
-    async function socketServer(onMessage: (socket: import("ws").WebSocket) => void) {
+    async function socketServer(onMessage: (socket: import("ws").WebSocket, body: string) => void) {
         const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
         await new Promise<void>((resolve) => server.once("listening", resolve));
         allowListenerOrigin(server);
-        server.on("connection", (socket) => socket.on("message", () => onMessage(socket)));
+        server.on("connection", (socket) => socket.on("message", (body) => onMessage(socket, body.toString())));
         const { port } = server.address() as { port: number };
         return { url: `ws://127.0.0.1:${port}/api/v1/stream`, close: () => server.close() };
     }
@@ -857,6 +871,8 @@ describe("OobaLegacy over a real Node WebSocket", () => {
         const records = makeRecords({
             preset: {
                 aiModel: "mancer",
+                maxContext: 8192,
+                maxResponse: 250,
                 textgenWebUIStreamURL: streamUrl,
                 textgenWebUIBlockingURL: "http://ooba.test/api",
             },
@@ -866,14 +882,17 @@ describe("OobaLegacy over a real Node WebSocket", () => {
     }
 
     it("streams the cumulative text as strings (`chunkText`, recorded) and ends at `stream_end`", async () => {
-        const server = await socketServer((socket) => {
+        const sent: unknown[] = [];
+        const server = await socketServer((socket, body) => {
+            sent.push(JSON.parse(body));
             socket.send(JSON.stringify({ event: "text_stream", text: "Hel" }));
             socket.send(JSON.stringify({ event: "text_stream", text: "lo" }));
             socket.send(JSON.stringify({ event: "stream_end" }));
         });
         try {
             const { registry } = harness(oobaRecords(server.url), () => chat("x"));
-            const { events } = await run(registry, body({ useStreaming: true }));
+            const { events } = await run(registry, body({ useStreaming: true, maxTokens: 17 }));
+            expect(sent).toEqual([expect.objectContaining({ max_new_tokens: 17, truncation_length: 8192 })]);
             expect(types(events)).toEqual(["accepted", "streaming", "chunkText", "chunkText", "end"]);
             expect(events.filter((event) => event.type === "chunkText")).toEqual([
                 { type: "chunkText", value: "Hel" },

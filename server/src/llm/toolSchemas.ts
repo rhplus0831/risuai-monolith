@@ -32,9 +32,9 @@ export function serializeToolSchemas(
     }
     // simplifySchema normalizes array-valued types in place; never change the prepared descriptors.
     const parameters = (tool: ToolDescriptor) => simplifySchema(structuredClone(tool.inputSchema));
+    // The dedicated Mistral branch in openAI/requests.ts returns before attaching tools.
     switch (format) {
         case LLMFormat.OpenAICompatible:
-        case LLMFormat.Mistral:
         case LLMFormat.NanoGPT:
             // Mirrors openAI/requests.ts requestOpenAI's body.tools assignment.
             return JSON.stringify(
