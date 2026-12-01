@@ -30,13 +30,14 @@ Words the entries use:
 Sources the entries name (drop a line when no entry names it any more):
 
 - Wide review of 2026-11-14: [report](../reports/audits/codebase/wide-review-2026-11-14.md).
+- Wide review of 2026-12-01: [report](../reports/audits/codebase/wide-review-2026-12-01.md).
 
 ## Contents
 
 - [Backups](#backups): 2
-- [Models and tools](#models-and-tools): 2
+- [Models and tools](#models-and-tools): 3
 - [Rendering](#rendering): 2
-- [Server](#server): 1
+- [Server](#server): 2
 - [Structured Memory](#structured-memory): 3
 - [Tests and tooling](#tests-and-tooling): 2
 - [UI](#ui): 1
@@ -100,6 +101,22 @@ unknown-tool result from chat B instead of executing the advertised tool.
 **Suggested handling:** Capture the fallback MCP target before discovery and pass it to callback dispatch separately
 from the optional request chat.
 
+### Single-character "Format Group in Single" still relies on hidden group role and template fields
+
+`PromptSettings.svelte` (line 327) keeps the `promptSettings.sendName` ("Format Group in Single") checkbox after the
+group-chat retirement removed `groupTemplate` and `groupOtherBotRole` from the preset editor. In
+`server/src/prompt/assemble.ts` (lines 1889–1905), enabling `sendName` with a prompt template enters the group branch,
+wrapping history messages with `groupTemplate` and reassigning every assistant message role to `groupOtherBotRole`
+(whose preset default is `"user"` in `shared/presets.ts:183`). Found 2026-12-01 by the wide review (Track 4, P2).
+
+**Why it matters:** A person enabling the visible checkbox in a single-character chat gets assistant history rewritten
+to `user` without any UI control to inspect or change the role or template; meanwhile existing imported RisuAI presets
+can deliberately rely on `sendName` + `groupTemplate`/`groupOtherBotRole` formatting.
+
+**Suggested handling:** Owner decision — decide whether to retire/hide `sendName` for single-character presets, keep it
+for imported presets only, or expose dedicated single-character speaker-prefix controls without changing existing
+imported presets' emitted roles.
+
 ## Rendering
 
 ### An `@import` in card or message CSS is installed without scoping
@@ -157,6 +174,20 @@ and the write a capture precedes holds the store for that long; every timed pass
 **Suggested handling:** reuse the newest capture's pages for the message rows that did not change (compare row texts by
 position against the stored page hashes before re-hashing), and decide whether a pass may read a large chat over
 several turns; today one turn per chat keeps every read one committed state with no read transaction left open.
+
+### Reading one large saved chat-history capture composes the entire payload synchronously without a byte budget
+
+`POST /api/chat-history/read` (`server/src/routes/chatHistory.ts:389`) calls `history.read(body.id)`
+(`server/src/data/chatHistoryStore.ts:1157`), which reads, hashes, and parses all pages of a capture synchronously and
+serializes the full transcript and structured-memory rows in one JSON response. Found 2026-12-01 by the wide review
+(Track 1, P2; source-traced against the 131.5 MB memory measurement fixture, latency/peak RSS not measured).
+
+**Why it matters:** Opening a very large capture can hold the serving thread and allocate multiple copies of the capture
+at once. Rejecting oversized captures with a hard `413` without a paginated read endpoint would lock users out of
+inspecting or recovering their own saved large captures.
+
+**Suggested handling:** Add a paginated or streamed capture-read protocol (or bounded preview + streaming recovery) so
+large captures remain inspectable and recoverable without unbounded single-turn memory use.
 
 ## Structured Memory
 
