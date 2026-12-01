@@ -703,7 +703,7 @@ describe("OOC segments and attachments", () => {
             { id: "current", anchorMessageId: "newest", current: false, exchanges: [recent] },
             { ...segment, current: true, exchanges: [fresh] },
         ]);
-        expect(await m.ooc.clearOocLog(ref)).toEqual({ status: "done" });
+        expect(await m.ooc.clearOocLog(m.ooc.captureOocRemoval(ref))).toEqual({ status: "done" });
         expect(log()).toEqual({ [fresh.id]: fresh });
     });
 
@@ -747,9 +747,32 @@ describe("OOC segments and attachments", () => {
         expect(log()).not.toHaveProperty("old-2");
         expect(m.ooc.readOocState(ref).picks).toEqual([]);
         m.ooc.toggleOocAttachment(ref, "old-0");
-        await m.ooc.clearOocLog(ref);
+        await m.ooc.clearOocLog(m.ooc.captureOocRemoval(ref));
         expect(log()).toEqual({ [fresh.id]: fresh });
         expect(m.ooc.readOocState(ref).picks).toEqual([]);
+    });
+
+    it("removes only the captured earlier exchanges when a refresh demotes the current segment during confirmation", async () => {
+        const old = { ...exchange("old", "earlier", 1), anchorMessageId: "first", answer: "Old answer" };
+        const recent = { ...exchange("recent", "current", 2), answer: "Recent answer" };
+        seed({ oocSegment: { id: "current", anchorMessageId: "newest" }, oocLog: { old, recent } });
+
+        const plan = m.ooc.captureOocRemoval(ref);
+        expect(plan.ids).toEqual(["old"]);
+
+        // While confirmation waits, OOC refreshes into a new segment so `recent` becomes an "earlier" segment.
+        expect(await m.ooc.refreshOoc(ref)).toEqual({ status: "done" });
+        m.ooc.toggleOocAttachment(ref, "old");
+        m.ooc.toggleOocAttachment(ref, "recent");
+        expect(m.ooc.readOocState(ref).picks).toEqual(["old", "recent"]);
+
+        expect(await m.ooc.clearOocLog(plan)).toEqual({ status: "done" });
+        expect(log()).toEqual({ recent });
+        expect(m.ooc.readOocState(ref).picks).toEqual(["recent"]);
+        expect(await m.ooc.clearOocLog({ ...plan, owner: "stale-owner" })).toMatchObject({
+            status: "refused",
+            error: { kind: "chatGone" },
+        });
     });
 
     it("prunes a stored log above 200 for a new question and refuses it when no entries are removable", async () => {

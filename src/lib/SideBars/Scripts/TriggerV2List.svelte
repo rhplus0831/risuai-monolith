@@ -22,6 +22,7 @@
     import { RISU_EFFECT_DRAG_TYPE, RISU_TRIGGER_DRAG_TYPE } from "src/ts/dragTypes";
     import { effectDisplayText, formatEffectDisplay as formatDisplay } from "./triggerEffectDisplay";
     import { recordValueIdentity } from "src/ts/storage/records.svelte";
+    import { draftSnapshot, sameDraft, useEditorDraft } from "src/ts/gui/editorDrafts.svelte";
 
     /**
      * The v2 trigger editor's palette is `effectCategories`; `makeDefaultEditType` supplies the
@@ -171,6 +172,180 @@
     let effectDragOverIndex = $state(-1);
     let editTrigger: triggerEffectV2 = $state(null as triggerEffectV2);
     let addElse = $state(false);
+    type EffectEditTarget = {
+        owner: unknown;
+        trigger: symbol;
+        effect?: symbol;
+        mode: "append" | "insert" | "replace";
+        base: unknown;
+    };
+    let effectEditTarget = $state.raw<EffectEditTarget | null>(null);
+    let effectDraftBase = $state.raw<{ effect: triggerEffectV2 | null; addElse: boolean } | null>(null);
+    let initialEffectForm = $state.raw<{ effect: triggerEffectV2; addElse: boolean } | null>(null);
+    let effectDraftLabel = $state("");
+    const effectDraft = useEditorDraft(() =>
+        effectEditTarget && editTrigger && effectDraftBase
+            ? {
+                  identity: { owner: "trigger-effect", lifetime: effectEditTarget, field: "effect" },
+                  label: effectDraftLabel,
+                  base: effectDraftBase,
+                  value: { effect: editTrigger, addElse },
+              }
+            : null,
+    );
+
+    function effectOwner() {
+        // The header stays with this owner even when a local reorder replaces the list container.
+        return popupEditorContext ?? (value?.[0] ? recordValueIdentity(value[0]) : undefined);
+    }
+
+    function leaveEffectForm(nextMode: number) {
+        if (menuMode === 2 && initialEffectForm && sameDraft({ effect: editTrigger, addElse }, initialEffectForm)) {
+            effectDraft.discard();
+        } else {
+            effectDraft.preserve();
+        }
+        effectEditTarget = null;
+        effectDraftBase = null;
+        initialEffectForm = null;
+        menuMode = nextMode;
+    }
+    const opensBlock = (type: string) => ["v2If", "v2IfAdvanced", "v2Loop", "v2LoopNTimes", "v2Else"].includes(type);
+    const isIf = (type: string) => type === "v2If" || type === "v2IfAdvanced";
+
+    /** Inclusive end of the affected block, including an if's paired else. Malformed pairs refuse edits. */
+    function affectedBlockEnd(effects: triggerEffect[], start: number): number | null {
+        const effect = effects[start] as triggerEffectV2;
+        if (!effect) return null;
+        if (!opensBlock(effect.type)) return start;
+        const end = effects.findIndex(
+            (entry, index) => index > start && entry.type === "v2EndIndent" && entry.indent === effect.indent + 1,
+        );
+        if (end === -1) return null;
+        const next = effects[end + 1] as triggerEffectV2;
+        if (isIf(effect.type) && next?.type === "v2Else" && next.indent === effect.indent) {
+            return affectedBlockEnd(effects, end + 1);
+        }
+        return end;
+    }
+
+    function captureEffectTarget(mode: EffectEditTarget["mode"]): boolean {
+        effectDraft.preserve();
+        const trigger = value[selectedIndex];
+        if (selectedIndex <= 0 || !trigger) return false;
+        const effect = mode === "append" ? undefined : trigger.effect[selectedEffectIndex];
+        if (mode !== "append" && (!effect || effect.type === "v2Header")) return false;
+        if (mode === "replace" && effect?.type === "v2EndIndent") return false;
+        const end = mode === "append" ? -1 : affectedBlockEnd(trigger.effect, selectedEffectIndex);
+        if (end === null) return false;
+        effectEditTarget = {
+            owner: effectOwner(),
+            trigger: recordValueIdentity(trigger),
+            ...(effect ? { effect: recordValueIdentity(effect) } : {}),
+            mode,
+            base: draftSnapshot(
+                mode === "append" ? trigger.effect : trigger.effect.slice(selectedEffectIndex, end + 1),
+            ),
+        };
+        effectDraftLabel = `${language.edit}: ${trigger.comment}`;
+        return true;
+    }
+
+    function startEffectEdit() {
+        if (!captureEffectTarget("replace")) return;
+        const effects = value[selectedIndex].effect;
+        // Capture row identities and the live baseline before detaching the form.
+        editTrigger = draftSnapshot(effects[selectedEffectIndex]) as triggerEffectV2;
+        const end = effects.findIndex(
+            (entry, index) =>
+                index > selectedEffectIndex && entry.type === "v2EndIndent" && entry.indent === editTrigger.indent + 1,
+        );
+        const next = effects[end + 1] as triggerEffectV2;
+        addElse = isIf(editTrigger.type) && end !== -1 && next?.type === "v2Else" && next.indent === editTrigger.indent;
+        effectDraftBase = draftSnapshot({ effect: editTrigger, addElse });
+        initialEffectForm = null;
+        selectedTriggerIndex = selectedIndex;
+        selectedEffectIndexSaved = selectedEffectIndex;
+        menuMode = 3;
+        contextMenu = false;
+    }
+
+    function resolveEffectTarget() {
+        const target = effectEditTarget;
+        if (!target || destroyed || !Object.is(effectOwner(), target.owner)) return null;
+        const triggerIndex = value.findIndex((entry) => recordValueIdentity(entry) === target.trigger);
+        if (triggerIndex <= 0) return null;
+        const trigger = value[triggerIndex];
+        const index =
+            target.mode === "append"
+                ? trigger.effect.length
+                : trigger.effect.findIndex((entry) => recordValueIdentity(entry) === target.effect);
+        if (index < 0) return null;
+        const end = target.mode === "append" ? index - 1 : affectedBlockEnd(trigger.effect, index);
+        if (end === null) return null;
+        const block = target.mode === "append" ? trigger.effect : trigger.effect.slice(index, end + 1);
+        if (!sameDraft(block, target.base) || !checkSupported(editTrigger.type, trigger)) return null;
+        if (trigger.effect[index]?.type === "v2Header") return null;
+        return { target, trigger, triggerIndex, index, end };
+    }
+
+    function saveEffectEdit() {
+        const resolved = resolveEffectTarget();
+        if (!resolved) {
+            effectDraft.preserve(true);
+            return;
+        }
+        const { target, trigger, triggerIndex, index, end } = resolved;
+        const edited = draftSnapshot(editTrigger);
+        let replacement: triggerEffect[];
+        if (target.mode === "replace") {
+            const original = trigger.effect[index] as triggerEffectV2;
+            if (edited.type !== original.type || original.type === "v2EndIndent") {
+                effectDraft.preserve(true);
+                return;
+            }
+            edited.indent = original.indent;
+            replacement = draftSnapshot(trigger.effect.slice(index, end + 1));
+            replacement[0] = edited;
+            if (isIf(edited.type)) {
+                const close = replacement.findIndex(
+                    (entry, at) => at > 0 && entry.type === "v2EndIndent" && entry.indent === edited.indent + 1,
+                );
+                if (!addElse) replacement = replacement.slice(0, close + 1);
+                else if (close === replacement.length - 1)
+                    replacement.push(
+                        { type: "v2Else", indent: edited.indent },
+                        { type: "v2EndIndent", indent: edited.indent + 1 },
+                    );
+            }
+        } else {
+            edited.indent = target.mode === "insert" ? (trigger.effect[index] as triggerEffectV2).indent : 0;
+            replacement = [edited];
+            if (opensBlock(edited.type))
+                replacement.push({
+                    type: "v2EndIndent",
+                    indent: edited.indent + 1,
+                    endOfLoop: edited.type === "v2Loop" || edited.type === "v2LoopNTimes",
+                });
+            if (addElse && isIf(edited.type))
+                replacement.push(
+                    { type: "v2Else", indent: edited.indent },
+                    { type: "v2EndIndent", indent: edited.indent + 1 },
+                );
+        }
+        const submitted = effectDraft.submit();
+        // One live mutation after all identity, baseline, access and block checks.
+        trigger.effect.splice(index, target.mode === "replace" ? end - index + 1 : 0, ...replacement);
+        effectDraft.saved(submitted);
+        effectEditTarget = null;
+        effectDraftBase = null;
+        initialEffectForm = null;
+        selectedIndex = selectedTriggerIndex = triggerIndex;
+        selectedEffectIndex = selectedEffectIndexSaved = index;
+        menuMode = 0;
+        updateGuideLines();
+    }
+
     let selectMode = $state(0); //0 = trigger 1 = effect
     let contextMenu = $state(false);
     let contextMenuLoc = $state({ x: 0, y: 0, style: "" });
@@ -364,7 +539,7 @@
     let clipboard: VirtualClipboard = $state(null);
 
     $effect(() => {
-        if (!value || value.length === 0) {
+        if ((!value || value.length === 0) && !effectEditTarget) {
             value = [
                 {
                     comment: "",
@@ -495,7 +670,7 @@
             : Object.fromEntries(Object.entries(effectCategories).filter(([key]) => key !== "Deprecated"));
 
         const categoryTriggers = allCategories[selectedCategory] || [];
-        return categoryTriggers.filter(checkSupported);
+        return categoryTriggers.filter((type) => checkSupported(type));
     };
 
     const getAvailableCategories = () => {
@@ -505,7 +680,7 @@
 
         return Object.keys(allCategories).filter((category) => {
             const categoryTriggers = allCategories[category] || [];
-            return categoryTriggers.some(checkSupported);
+            return categoryTriggers.some((type) => checkSupported(type));
         });
     };
 
@@ -605,30 +780,12 @@
         selectMode = 0;
     };
 
-    const checkSupported = (e: string) => {
-        if (
-            !value ||
-            value.length === 0 ||
-            selectedIndex < 0 ||
-            selectedIndex >= value.length ||
-            !value[selectedIndex]
-        ) {
-            return false;
-        }
-        if (value[selectedIndex].type === "display") {
-            return displayAllowList.includes(e);
-        }
-        if (value[selectedIndex].type === "request") {
-            return requestAllowList.includes(e);
-        }
-        if (effectCategories["Special"].includes(e)) {
-            return false;
-        }
-
-        if (lowLevelAble) {
-            return true;
-        }
-        return !effectCategories["Low Level"].includes(e);
+    const checkSupported = (e: string, trigger = value?.[selectedIndex]) => {
+        if (!trigger) return false;
+        if (trigger.type === "display") return displayAllowList.includes(e);
+        if (trigger.type === "request") return requestAllowList.includes(e);
+        if (effectCategories["Special"].includes(e)) return false;
+        return lowLevelAble || !effectCategories["Low Level"].includes(e);
     };
     const makeDefaultEditType = (type: string) => {
         switch (type) {
@@ -2131,7 +2288,7 @@
                     selectedTriggerIndex = selectedIndex;
                     selectedEffectIndexSaved = selectedEffectIndex;
                 }
-                menuMode = 0;
+                leaveEffectForm(0);
             }
         }
         if (selectedIndex > 0 && selectedEffectIndex !== -1 && menuMode === 0 && selectMode === 1) {
@@ -2266,10 +2423,6 @@
 
         if (mode === 1) {
             selectedEffectIndex = effectIndex;
-
-            if (effect) {
-                editTrigger = effect as triggerEffectV2;
-            }
         } else if (mode === 0) {
             if (!isTriggerSelected(effectIndex)) {
                 selectedTriggerIndices = [effectIndex];
@@ -2388,39 +2541,7 @@
                                 class="text-textcolor2 hover:text-textcolor"
                                 onclick={(e) => {
                                     e.stopPropagation();
-                                    const currentEffect = value[selectedIndex].effect[
-                                        selectedEffectIndex
-                                    ] as triggerEffectV2;
-                                    if (currentEffect.type === "v2If" || currentEffect.type === "v2IfAdvanced") {
-                                        let hasExistingElse = false;
-                                        let pointer = selectedEffectIndex + 1;
-                                        let indent = currentEffect.indent;
-
-                                        while (pointer < value[selectedIndex].effect.length) {
-                                            const effect = value[selectedIndex].effect[pointer] as triggerEffectV2;
-                                            if (effect.type === "v2EndIndent" && effect.indent === indent + 1) {
-                                                if (pointer + 1 < value[selectedIndex].effect.length) {
-                                                    const nextEffect = value[selectedIndex].effect[
-                                                        pointer + 1
-                                                    ] as triggerEffectV2;
-                                                    if (nextEffect.type === "v2Else" && nextEffect.indent === indent) {
-                                                        hasExistingElse = true;
-                                                    }
-                                                }
-                                                break;
-                                            }
-                                            pointer++;
-                                        }
-
-                                        addElse = hasExistingElse;
-                                    }
-
-                                    if (selectedIndex > 0) {
-                                        selectedTriggerIndex = selectedIndex;
-                                        selectedEffectIndexSaved = selectedEffectIndex;
-                                    }
-                                    menuMode = 3;
-                                    contextMenu = false;
+                                    startEffectEdit();
                                 }}
                             >
                                 {language.edit}
@@ -3119,7 +3240,12 @@
                                         class:opacity-60={effectCategories.Deprecated.includes(type)}
                                         onclick={(e) => {
                                             e.stopPropagation();
+                                            if (!captureEffectTarget(selectedEffectIndex === -1 ? "append" : "insert"))
+                                                return;
                                             makeDefaultEditType(type);
+                                            addElse = false;
+                                            effectDraftBase = { effect: null, addElse: false };
+                                            initialEffectForm = draftSnapshot({ effect: editTrigger, addElse });
                                             if (selectedIndex > 0) {
                                                 selectedTriggerIndex = selectedIndex;
                                                 selectedEffectIndexSaved = selectedEffectIndex;
@@ -3157,7 +3283,7 @@
                                         selectedTriggerIndex = selectedIndex;
                                         selectedEffectIndexSaved = selectedEffectIndex;
                                     }
-                                    menuMode = menuMode === 2 ? 1 : 0;
+                                    leaveEffectForm(menuMode === 2 ? 1 : 0);
                                 }}
                             >
                                 <ArrowLeftIcon />
@@ -4196,157 +4322,24 @@
                             <span>{language.noConfig}</span>
                         {/if}
 
-                        <Button
-                            className="mt-4"
-                            onclick={() => {
-                                if (
-                                    !value ||
-                                    !value[selectedIndex] ||
-                                    selectedIndex < 0 ||
-                                    selectedIndex >= value.length
-                                )
-                                    return;
-                                if (selectedEffectIndex === -1) {
-                                    value[selectedIndex].effect.push(editTrigger);
-
-                                    if (
-                                        editTrigger.type === "v2If" ||
-                                        editTrigger.type === "v2IfAdvanced" ||
-                                        editTrigger.type === "v2Loop" ||
-                                        editTrigger.type === "v2Else" ||
-                                        editTrigger.type === "v2LoopNTimes"
-                                    ) {
-                                        value[selectedIndex].effect.push({
-                                            type: "v2EndIndent",
-                                            indent: editTrigger.indent + 1,
-                                            endOfLoop:
-                                                editTrigger.type === "v2Loop" || editTrigger.type === "v2LoopNTimes",
-                                        });
-
-                                        if (addElse) {
-                                            value[selectedIndex].effect.push({
-                                                type: "v2Else",
-                                                indent: editTrigger.indent,
-                                            });
-                                            value[selectedIndex].effect.push({
-                                                type: "v2EndIndent",
-                                                indent: editTrigger.indent + 1,
-                                            });
-                                        }
-                                    }
-                                } else if (menuMode === 2) {
-                                    editTrigger.indent = (
-                                        value[selectedIndex].effect[selectedEffectIndex] as triggerEffectV2
-                                    ).indent;
-                                    if (
-                                        editTrigger.type === "v2If" ||
-                                        editTrigger.type === "v2IfAdvanced" ||
-                                        editTrigger.type === "v2Loop" ||
-                                        editTrigger.type === "v2LoopNTimes" ||
-                                        editTrigger.type === "v2Else"
-                                    ) {
-                                        value[selectedIndex].effect.splice(selectedEffectIndex, 0, {
-                                            type: "v2EndIndent",
-                                            indent: editTrigger.indent + 1,
-                                            endOfLoop:
-                                                editTrigger.type === "v2Loop" || editTrigger.type === "v2LoopNTimes",
-                                        });
-
-                                        if (addElse) {
-                                            value[selectedIndex].effect.splice(selectedEffectIndex, 0, {
-                                                type: "v2Else",
-                                                indent: editTrigger.indent,
-                                            });
-                                            value[selectedIndex].effect.splice(selectedEffectIndex, 0, {
-                                                type: "v2EndIndent",
-                                                indent: editTrigger.indent + 1,
-                                            });
-                                        }
-                                    }
-                                    value[selectedIndex].effect.splice(selectedEffectIndex, 0, editTrigger);
-                                } else if (menuMode === 3) {
-                                    const originalEffect = value[selectedIndex].effect[
-                                        selectedEffectIndex
-                                    ] as triggerEffectV2;
-                                    const isIfType = editTrigger.type === "v2If" || editTrigger.type === "v2IfAdvanced";
-
-                                    if (isIfType) {
-                                        let hasExistingElse = false;
-                                        let elseIndex = -1;
-                                        let endIndentIndex = -1;
-
-                                        let pointer = selectedEffectIndex + 1;
-                                        let indent = originalEffect.indent;
-                                        while (pointer < value[selectedIndex].effect.length) {
-                                            const effect = value[selectedIndex].effect[pointer] as triggerEffectV2;
-                                            if (effect.type === "v2EndIndent" && effect.indent === indent + 1) {
-                                                endIndentIndex = pointer;
-                                                break;
-                                            }
-                                            pointer++;
-                                        }
-
-                                        if (
-                                            endIndentIndex !== -1 &&
-                                            endIndentIndex + 1 < value[selectedIndex].effect.length
-                                        ) {
-                                            const nextEffect = value[selectedIndex].effect[
-                                                endIndentIndex + 1
-                                            ] as triggerEffectV2;
-                                            if (nextEffect.type === "v2Else" && nextEffect.indent === indent) {
-                                                hasExistingElse = true;
-                                                elseIndex = endIndentIndex + 1;
-                                            }
-                                        }
-
-                                        if (addElse && !hasExistingElse) {
-                                            value[selectedIndex].effect.splice(endIndentIndex + 1, 0, {
-                                                type: "v2Else",
-                                                indent: indent,
-                                            });
-                                            value[selectedIndex].effect.splice(endIndentIndex + 2, 0, {
-                                                type: "v2EndIndent",
-                                                indent: indent + 1,
-                                            });
-                                        } else if (!addElse && hasExistingElse) {
-                                            let elseEndIndex = -1;
-                                            pointer = elseIndex + 1;
-                                            while (pointer < value[selectedIndex].effect.length) {
-                                                const effect = value[selectedIndex].effect[pointer] as triggerEffectV2;
-                                                if (effect.type === "v2EndIndent" && effect.indent === indent + 1) {
-                                                    elseEndIndex = pointer;
-                                                    break;
-                                                }
-                                                pointer++;
-                                            }
-
-                                            if (elseEndIndex !== -1) {
-                                                value[selectedIndex].effect.splice(
-                                                    elseIndex,
-                                                    elseEndIndex - elseIndex + 1,
-                                                );
-                                            }
-                                        }
-                                    }
-
-                                    value[selectedIndex].effect[selectedEffectIndex] = editTrigger;
-                                } else {
-                                    value[selectedIndex].effect[selectedEffectIndex] = editTrigger;
-                                }
-                                if (selectedIndex > 0) {
-                                    selectedTriggerIndex = selectedIndex;
-                                    selectedEffectIndexSaved = selectedEffectIndex;
-                                }
-                                menuMode = 0;
-                                updateGuideLines();
-                            }}>Save</Button
-                        >
+                        <Button className="mt-4" onclick={saveEffectEdit}>Save</Button>
 
                         {#if menuMode === 3}
                             <Button
                                 className="mt-2"
                                 onclick={() => {
+                                    const resolved = resolveEffectTarget();
+                                    if (!resolved) {
+                                        effectDraft.preserve(true);
+                                        return;
+                                    }
+                                    selectedIndex = resolved.triggerIndex;
+                                    selectedEffectIndex = resolved.index;
                                     deleteEffect();
+                                    effectDraft.discard();
+                                    effectEditTarget = null;
+                                    effectDraftBase = null;
+                                    initialEffectForm = null;
                                     selectedEffectIndex = -1;
                                     if (selectedIndex > 0) {
                                         selectedTriggerIndex = selectedIndex;

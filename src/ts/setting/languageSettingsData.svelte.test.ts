@@ -1,0 +1,170 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SettingContext } from "./types";
+
+const mocks = vi.hoisted(() => ({
+    alertNormal: vi.fn(),
+    alertSelect: vi.fn<() => Promise<string>>(),
+    downloadFile: vi.fn(),
+    changeLanguage: vi.fn(),
+    language: { marker: "current" } as Record<string, unknown>,
+}));
+
+vi.mock("../alert", async () =>
+    (await import("src/ts/tests/alertMock")).createAlertMock({
+        alertNormal: mocks.alertNormal,
+        alertSelect: mocks.alertSelect,
+    }),
+);
+vi.mock("../globalApi.svelte", async () =>
+    (await import("src/ts/tests/globalApiMock")).createGlobalApiMock({
+        downloadFile: mocks.downloadFile,
+    }),
+);
+vi.mock("src/lang", () => ({
+    changeLanguage: mocks.changeLanguage,
+    get language() {
+        return mocks.language;
+    },
+}));
+
+import { languageEnglish } from "src/lang/en";
+import { langState, languageSettingsItems } from "./languageSettingsData.svelte";
+import { getSettingValue, setSettingValue } from "./utils";
+
+const uiLanguageItem = languageSettingsItems.find((item) => item.id === "lang.uiLanguage")!;
+
+function makeContext(initialLanguage = "ko"): SettingContext {
+    return {
+        settings: { ui: { language: initialLanguage } },
+    } as unknown as SettingContext;
+}
+
+function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+        resolve = res;
+    });
+    return { promise, resolve };
+}
+
+beforeEach(() => {
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+    langState.changed = false;
+    mocks.changeLanguage.mockImplementation((lang: string) => {
+        mocks.language = { locale: lang };
+    });
+});
+
+afterEach(() => {
+    vi.useRealTimers();
+});
+
+describe("languageSettingsData translang selector", () => {
+    it.each(["", "2", "-1", "0junk", "1junk"] as const)(
+        "cancels first translang prompt on %j with zero writes, downloads, or locale changes",
+        async (answer) => {
+            const ctx = makeContext("ko");
+            const first = deferred<string>();
+            mocks.alertSelect.mockReturnValueOnce(first.promise);
+
+            setSettingValue(uiLanguageItem, "translang", ctx);
+            expect(ctx.settings.ui.language).toBe("ko");
+            expect(getSettingValue(uiLanguageItem, ctx)).toBe("translang");
+
+            first.resolve(answer);
+            await vi.runAllTimersAsync();
+
+            expect(ctx.settings.ui.language).toBe("ko");
+            expect(getSettingValue(uiLanguageItem, ctx)).toBe("ko");
+            expect(mocks.downloadFile).not.toHaveBeenCalled();
+            expect(mocks.changeLanguage).not.toHaveBeenCalled();
+            expect(mocks.alertNormal).not.toHaveBeenCalled();
+            expect(langState.changed).toBe(false);
+        },
+    );
+
+    it.each(["", "5", "-1", "0junk", "1junk"] as const)(
+        "cancels second translang prompt on %j with zero writes, downloads, or locale changes",
+        async (answer) => {
+            const ctx = makeContext("de");
+            mocks.alertSelect.mockResolvedValueOnce("0").mockResolvedValueOnce(answer);
+
+            setSettingValue(uiLanguageItem, "translang", ctx);
+            expect(ctx.settings.ui.language).toBe("de");
+            await vi.runAllTimersAsync();
+
+            expect(ctx.settings.ui.language).toBe("de");
+            expect(getSettingValue(uiLanguageItem, ctx)).toBe("de");
+            expect(mocks.downloadFile).not.toHaveBeenCalled();
+            expect(mocks.changeLanguage).not.toHaveBeenCalled();
+            expect(mocks.alertNormal).not.toHaveBeenCalled();
+            expect(langState.changed).toBe(false);
+        },
+    );
+
+    it("exports an existing locale or English on exact choices without ever storing translang", async () => {
+        const ctx = makeContext("es");
+        const first = deferred<string>();
+        const second = deferred<string>();
+        mocks.alertSelect.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+        setSettingValue(uiLanguageItem, "translang", ctx);
+        expect(ctx.settings.ui.language).toBe("es");
+
+        first.resolve("0");
+        await Promise.resolve();
+        expect(ctx.settings.ui.language).toBe("es");
+
+        second.resolve("1"); // "ko"
+        await vi.runAllTimersAsync();
+
+        expect(ctx.settings.ui.language).toBe("en");
+        expect(getSettingValue(uiLanguageItem, ctx)).toBe("en");
+        expect(mocks.changeLanguage.mock.calls).toEqual([["ko"], ["en"]]);
+        expect(mocks.downloadFile).toHaveBeenCalledOnce();
+        const [filename, bytes] = mocks.downloadFile.mock.calls[0] as [string, Uint8Array];
+        expect(filename).toBe("lang.json");
+        expect(JSON.parse(new TextDecoder().decode(bytes))).toEqual({ locale: "ko" });
+        expect(mocks.alertNormal).toHaveBeenCalledOnce();
+        expect(langState.changed).toBe(true);
+
+        vi.clearAllMocks();
+        langState.changed = false;
+        mocks.alertSelect.mockResolvedValueOnce("1");
+        setSettingValue(uiLanguageItem, "translang", ctx);
+        await vi.runAllTimersAsync();
+
+        expect(ctx.settings.ui.language).toBe("en");
+        expect(mocks.changeLanguage.mock.calls).toEqual([["en"]]);
+        expect(mocks.downloadFile).toHaveBeenCalledOnce();
+        const [, englishBytes] = mocks.downloadFile.mock.calls[0] as [string, Uint8Array];
+        expect(JSON.parse(new TextDecoder().decode(englishBytes))).toEqual(JSON.parse(JSON.stringify(languageEnglish)));
+        expect(mocks.alertNormal).toHaveBeenCalledOnce();
+        expect(langState.changed).toBe(true);
+    });
+
+    it("fences a delayed translang completion against a newer language selection", async () => {
+        const ctx = makeContext("ko");
+        const pending = deferred<string>();
+        mocks.alertSelect.mockReturnValueOnce(pending.promise);
+
+        setSettingValue(uiLanguageItem, "translang", ctx);
+        expect(ctx.settings.ui.language).toBe("ko");
+
+        setSettingValue(uiLanguageItem, "es", ctx);
+        expect(ctx.settings.ui.language).toBe("es");
+        await vi.runAllTimersAsync();
+        expect(mocks.changeLanguage).toHaveBeenCalledExactlyOnceWith("es");
+        expect(langState.changed).toBe(true);
+
+        vi.clearAllMocks();
+        pending.resolve("1");
+        await vi.runAllTimersAsync();
+
+        expect(ctx.settings.ui.language).toBe("es");
+        expect(mocks.downloadFile).not.toHaveBeenCalled();
+        expect(mocks.changeLanguage).not.toHaveBeenCalled();
+        expect(mocks.alertNormal).not.toHaveBeenCalled();
+    });
+});

@@ -1019,6 +1019,9 @@ export const languageEnglish = {
     homeShowAllPinnedChats: (count: number) => `Show all ${count} pinned chats`,
     homeShowFewerPinnedChats: "Show fewer pinned chats",
     removeChat: "Remove this message?",
+    removeMessageChoice: "Which messages should be removed?",
+    removeMessageOnly: "Remove only this message",
+    removeMessageSuffix: "Remove this message and all following messages",
     loreBook: "Lorebook",
     character: "Character",
     Chat: "Chat",
@@ -1112,6 +1115,13 @@ export const languageEnglish = {
     pluginChatInstances: "Run a separate instance of this plugin for each chat",
     pluginChatInstancesNeedKey:
         "Chat instances stay off until a key is listed below; the main instance keeps serving every job.",
+    pluginAllowLegacyUnsafeWrites: "Allow legacy unsafe writes",
+    pluginAllowLegacyUnsafeWritesHelp:
+        "For this plugin only, allow writes that can delete omitted characters or overwrite data without a baseline. This can cause data loss.",
+    pluginAllowLegacyUnsafeWritesConfirm:
+        'Allow legacy unsafe writes for plugin "{name}"? This lets this plugin delete characters omitted from its writes and overwrite data without a baseline. These writes can cause permanent data loss. Enable only if you accept this risk for this plugin.',
+    pluginUnsafeWriteBlocked:
+        'Plugin "{name}" had an unsafe write blocked. You can allow legacy unsafe writes in Plugin Settings if you accept the risk of data loss.',
     pluginInstanceLocalKeys: "Instance-local storage keys (one per line)",
     pluginInstanceLocalKeysHelp:
         "Kept separately in memory for each loaded instance. List the plugin's startup-guard key (or any unused key if it has none).",

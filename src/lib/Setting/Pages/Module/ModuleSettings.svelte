@@ -223,15 +223,17 @@
                                     onclick={async (e) => {
                                         e.stopPropagation();
                                         const moduleId = rmodule.id;
-                                        const sel = parseInt(
-                                            await alertSelect([`CharX (${language.recommended})`, `RisuM (Legacy)`]),
-                                        );
+                                        const sel = await alertSelect([
+                                            `CharX (${language.recommended})`,
+                                            `RisuM (Legacy)`,
+                                        ]);
+                                        if (sel !== "0" && sel !== "1") return;
                                         const module = settings.modules.find((entry) => entry.id === moduleId);
                                         if (!module) return;
                                         let exportStatus: alertData | null = null;
                                         const onInstall = (status: alertData) => (exportStatus = status);
                                         try {
-                                            if (sel === 0) {
+                                            if (sel === "0") {
                                                 await exportModule($state.snapshot(module), { onInstall });
                                             } else {
                                                 await exportModuleLegacy($state.snapshot(module), { onInstall });

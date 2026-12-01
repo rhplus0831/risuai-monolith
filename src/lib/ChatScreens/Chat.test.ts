@@ -16,7 +16,7 @@ import { translationSourceHash } from "../../../shared/translation/hash.ts";
 // it on a mounted row starts or stops the translation.
 
 const hoisted = vi.hoisted(() => ({
-    alerts: { error: vi.fn(), confirm: vi.fn(), normal: vi.fn() },
+    alerts: { error: vi.fn(), confirm: vi.fn(), normal: vi.fn(), select: vi.fn() },
     auth: { fetch: null as null | ((path: string, init: RequestInit) => Promise<Response>) },
     translateHTML: vi.fn(async (html: string) => `[T]${html}`),
     edittrans: vi.fn((text: string) => text),
@@ -27,6 +27,7 @@ vi.mock("src/ts/alert", async () =>
         alertError: hoisted.alerts.error,
         alertConfirm: hoisted.alerts.confirm,
         alertNormal: hoisted.alerts.normal,
+        alertSelect: hoisted.alerts.select,
     }),
 );
 vi.mock("src/ts/process/modules", () => ({
@@ -99,6 +100,7 @@ import { runServerJob } from "src/ts/process/serverCommands";
 import { characterList, selectedCharacter } from "src/ts/storage/characterStore.svelte";
 import {
     ackChatWork,
+    appendMessage,
     assembleChats,
     chatList,
     createChat,
@@ -1522,3 +1524,70 @@ it.each([
         expect(writeLLMCacheEntry).not.toHaveBeenCalled();
     },
 );
+
+describe("message removal 3-way choice (VDL-23)", () => {
+    it.each([
+        { label: "Escape / empty dismissal", answer: "", remaining: ["a", "b", "c"] },
+        { label: "explicit Cancel", answer: "0", remaining: ["a", "b", "c"] },
+        { label: "malformed selection", answer: "1junk", remaining: ["a", "b", "c"] },
+        { label: "remove only this message", answer: "1", remaining: ["b", "c"] },
+        { label: "remove captured suffix only", answer: "2", remaining: ["c"] },
+    ])("$label ($answer) removes the exact intended messages", async ({ answer, remaining }) => {
+        const { ref } = boot(`remove-${answer || "empty"}`);
+        settings.ui.askRemoval = true;
+        settings.ui.instantRemove = true;
+        const row = render();
+        await row.instance.whenRendered();
+
+        hoisted.alerts.confirm.mockResolvedValueOnce(true);
+        const selectGate = deferred<string>();
+        hoisted.alerts.select.mockReturnValueOnce(selectGate.promise);
+
+        row.click(row.target.querySelector(".button-icon-remove"));
+        await vi.waitFor(() => expect(hoisted.alerts.select).toHaveBeenCalledOnce());
+
+        // Append a new message while the choice dialog waits; even suffix removal must only delete pre-captured IDs.
+        appendMessage(ref, { role: "char", data: "C", chatId: "c" });
+
+        selectGate.resolve(answer);
+        await tick();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(findChat(ref)!.message.map((entry) => entry.chatId)).toEqual(remaining);
+    });
+
+    it("refuses deletion with a generating error when the message locks while awaiting confirmation, and keeps immediate Shift-delete", async () => {
+        const { ref } = boot("remove-lock-and-shift");
+        settings.ui.askRemoval = true;
+        settings.ui.instantRemove = true;
+        const row = render();
+        await row.instance.whenRendered();
+
+        hoisted.alerts.confirm.mockResolvedValueOnce(true);
+        const selectGate = deferred<string>();
+        hoisted.alerts.select.mockReturnValueOnce(selectGate.promise);
+
+        row.click(row.target.querySelector(".button-icon-remove"));
+        await vi.waitFor(() => expect(hoisted.alerts.select).toHaveBeenCalledOnce());
+        setReplyLock(ref, "a");
+        try {
+            selectGate.resolve("1");
+            await tick();
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(hoisted.alerts.error).toHaveBeenCalledWith(language.chatGenerating);
+            expect(findChat(ref)!.message.map((entry) => entry.chatId)).toEqual(["a", "b"]);
+        } finally {
+            setReplyLock(ref);
+        }
+
+        // Shift-delete remains immediate with zero dialogs.
+        vi.clearAllMocks();
+        row.target
+            .querySelector<HTMLButtonElement>(".button-icon-remove")!
+            .dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+        flushSync();
+        expect(hoisted.alerts.confirm).not.toHaveBeenCalled();
+        expect(hoisted.alerts.select).not.toHaveBeenCalled();
+        expect(findChat(ref)!.message.map((entry) => entry.chatId)).toEqual([]);
+    });
+});

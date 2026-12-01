@@ -7,6 +7,7 @@ vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globa
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
 import { language } from "src/lang";
+import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import type { triggerscript } from "../../../../shared/triggers.ts";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import TriggerV2List from "./TriggerV2List.svelte";
@@ -16,6 +17,7 @@ let target: HTMLDivElement;
 afterEach(async () => {
     await unmount(instance);
     target.remove();
+    for (const draft of [...editorDrafts.records]) discardEditorDraft(draft.id);
     vi.useRealTimers();
 });
 const button = (text: string) =>
@@ -85,3 +87,128 @@ it.each([
         ]);
     },
 );
+
+it("refuses Save and preserves the edited draft when remote replacement swaps the trigger list, while resolving local reorders by identity", () => {
+    vi.useFakeTimers();
+    installFlatDatabase({ characters: [] });
+    const header: triggerscript = {
+        comment: "",
+        type: "manual",
+        conditions: [],
+        effect: [{ type: "v2Header", code: "", indent: 0 }],
+    };
+    const t1: triggerscript = {
+        comment: "Trigger One",
+        type: "input",
+        conditions: [],
+        effect: [{ type: "v2SetVar", operator: "=", var: "a", valueType: "value", value: "one", indent: 0 }],
+    };
+    const t2: triggerscript = {
+        comment: "Trigger Two",
+        type: "input",
+        conditions: [],
+        effect: [{ type: "v2SetVar", operator: "=", var: "b", valueType: "value", value: "two", indent: 0 }],
+    };
+    const props = reactiveProps({ value: [header, t1, t2], lowLevelAble: true });
+    target = document.createElement("div");
+    document.body.append(target);
+    instance = mount(TriggerV2List, { target, props });
+    flushSync();
+    click(button(language.edit)!);
+
+    // Open T1's edit form and edit its value.
+    const openEffectEdit = () => {
+        const effectBtn = document.querySelector<HTMLButtonElement>("button.text-purple-500")!;
+        effectBtn.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+        flushSync();
+        const edit = [...document.querySelectorAll("button")]
+            .filter((node) => node.textContent?.trim() === language.edit)
+            .at(-1)!;
+        click(edit);
+    };
+    openEffectEdit();
+    const setField = (expected: string, next: string) => {
+        const input = [...document.querySelectorAll<HTMLInputElement>("input")].find((el) => el.value === expected)!;
+        input.value = next;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        flushSync();
+    };
+    setField("a", "a-edited");
+
+    // Local reorder preserving object identity: T2 moves to index 1, T1 moves to index 2.
+    props.value = [props.value[0], props.value[2], props.value[1]];
+    flushSync();
+    click(button("Save")!);
+
+    expect(props.value[1].effect[0]).toMatchObject({ var: "b", value: "two" });
+    expect(props.value[2].effect[0]).toMatchObject({ var: "a-edited", value: "one" });
+    expect(editorDrafts.records).toHaveLength(0);
+
+    // Now open T2's edit form (at index 1), edit, then remotely replace with cloned objects (new identities).
+    click(button("Trigger Two")!);
+    openEffectEdit();
+    setField("b", "b-stale");
+
+    props.value = [structuredClone(header), structuredClone(t1), structuredClone(t2)];
+    flushSync();
+    click(button("Save")!);
+
+    // Neither remote trigger is mutated, and the stale draft is preserved in editorDrafts.
+    expect(props.value[1].effect[0]).toMatchObject({ var: "a", value: "one" });
+    expect(props.value[2].effect[0]).toMatchObject({ var: "b", value: "two" });
+    expect(
+        editorDrafts.records.some(
+            (record) =>
+                record.state === "conflicted" &&
+                (record.value as { effect?: { var?: string } })?.effect?.var === "b-stale",
+        ),
+    ).toBe(true);
+});
+
+it("refuses add/insert Save after remote replacement, preserves the pending effect, and discards untouched palette previews on Back", () => {
+    vi.useFakeTimers();
+    installFlatDatabase({ characters: [] });
+    const header: triggerscript = {
+        comment: "",
+        type: "manual",
+        conditions: [],
+        effect: [{ type: "v2Header", code: "", indent: 0 }],
+    };
+    const t1: triggerscript = {
+        comment: "Trigger One",
+        type: "input",
+        conditions: [],
+        effect: [{ type: "v2SetVar", operator: "=", var: "a", valueType: "value", value: "one", indent: 0 }],
+    };
+    const props = reactiveProps({ value: [header, t1], lowLevelAble: true });
+    target = document.createElement("div");
+    document.body.append(target);
+    instance = mount(TriggerV2List, { target, props });
+    flushSync();
+    click(button(language.edit)!);
+
+    // Double-click "..." to open append palette, peek at an effect, and go Back without editing: no leftover draft.
+    const add = button("...")!;
+    click(add);
+    click(add);
+    click(button(language.triggerCategories.Control)!);
+    click(button(language.triggerDesc.v2SetVar)!);
+    click(document.querySelector<HTMLButtonElement>("button:has(.lucide-arrow-left)")!);
+    expect(editorDrafts.records).toHaveLength(0);
+
+    // Open append form again, remotely replace the list, and click Save: refused and preserved.
+    click(button(language.triggerDesc.v2SetVar)!);
+    props.value = [structuredClone(header), structuredClone(t1)];
+    flushSync();
+    click(button("Save")!);
+
+    expect(props.value[1].effect).toHaveLength(1);
+    expect(
+        editorDrafts.records.some(
+            (record) =>
+                record.state === "conflicted" &&
+                (record.value as { effect?: { type?: string } })?.effect?.type === "v2SetVar",
+        ),
+    ).toBe(true);
+});

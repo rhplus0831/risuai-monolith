@@ -31,7 +31,11 @@ const mocks = vi.hoisted(() => ({
     retryOoc: vi.fn<typeof import("src/ts/ooc/oocSession.svelte").retryOoc>(),
     refreshOoc: vi.fn<typeof import("src/ts/ooc/oocSession.svelte").refreshOoc>(),
     toggleOocAttachment: vi.fn<typeof import("src/ts/ooc/oocSession.svelte").toggleOocAttachment>(),
+    captureOocRemoval: vi.fn<typeof import("src/ts/ooc/oocSession.svelte").captureOocRemoval>(),
+    clearOocLog: vi.fn<typeof import("src/ts/ooc/oocSession.svelte").clearOocLog>(),
+    pinChat: vi.fn<typeof import("src/ts/storage/chatStore.svelte").pinChat>(),
     setChatMeta: vi.fn<typeof import("src/ts/storage/chatStore.svelte").setChatMeta>(),
+    alertConfirm: vi.fn<typeof import("src/ts/alert").alertConfirm>(),
 }));
 
 vi.mock(
@@ -44,7 +48,8 @@ vi.mock(
             toggleOocAttachment: mocks.toggleOocAttachment,
             stopOoc: vi.fn(),
             deleteOocExchange: vi.fn(),
-            clearOocLog: vi.fn(),
+            captureOocRemoval: mocks.captureOocRemoval,
+            clearOocLog: mocks.clearOocLog,
             readOocState: () => mocks.fixture!.session,
             readOocSegments: () => mocks.fixture!.segments,
             oocAnchorExists: () => mocks.fixture!.anchorExists,
@@ -56,6 +61,7 @@ vi.mock("src/ts/storage/chatStore.svelte", async () =>
         currentChatRef: () => ({ chaId: "character", chatId: "chat" }),
         findChat: () => mocks.fixture!.chat,
         chatEntry: () => ({ id: "chat", promptPresetId: mocks.fixture!.chat.promptPresetId }),
+        pinChat: mocks.pinChat,
         setChatMeta: mocks.setChatMeta,
     }),
 );
@@ -70,7 +76,9 @@ vi.mock("src/ts/process/chatStatus.svelte", () => ({
     chatStatusKey: (ref: { chaId: string; chatId: string }) => `${ref.chaId}\u0000${ref.chatId}`,
     generatingChatKeys: () => new Set(mocks.fixture!.generatingKeys),
 }));
-vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
+vi.mock("src/ts/alert", async () =>
+    (await import("src/ts/tests/alertMock")).createAlertMock({ alertConfirm: mocks.alertConfirm }),
+);
 vi.mock("src/ts/stores.svelte", async () => (await import("src/ts/tests/storesMock")).createStoresMock());
 vi.mock("src/ts/gui/colorscheme", async () => ({
     ColorSchemeTypeStore: (await import("svelte/store")).writable("dark"),
@@ -106,6 +114,14 @@ beforeEach(() => {
     mocks.retryOoc.mockResolvedValue({ status: "done" });
     mocks.refreshOoc.mockResolvedValue({ status: "done" });
     mocks.toggleOocAttachment.mockReturnValue({ status: "done" });
+    mocks.clearOocLog.mockResolvedValue({ status: "done" });
+    mocks.captureOocRemoval.mockImplementation((target) => ({
+        ref: { ...target },
+        owner: "owner-1",
+        ids: ["earlier-answered", "earlier-unanswered"],
+    }));
+    mocks.pinChat.mockReturnValue(() => {});
+    mocks.alertConfirm.mockResolvedValue(false);
     const exchanges: OocExchange[] = [
         {
             id: "earlier-answered",
@@ -537,3 +553,43 @@ it.each(["Force it on", "Not now"] as const)(
         expect(fresh.oocToggleOfferHandled("other-preset")).toBe(false);
     },
 );
+
+it("pins the chat and captures the earlier removal plan before confirmation, releasing afterward", async () => {
+    const release = vi.fn();
+    mocks.pinChat.mockReturnValue(release);
+    const plan = { ref, owner: "owner-1", ids: ["earlier-answered"] };
+    mocks.captureOocRemoval.mockReturnValue(plan);
+    let resolveConfirm!: (value: boolean) => void;
+    mocks.alertConfirm.mockImplementationOnce(
+        () =>
+            new Promise<boolean>((resolve) => {
+                resolveConfirm = resolve;
+            }),
+    );
+
+    render();
+    const clearButton = [...document.querySelectorAll("button")].find(
+        (node) => node.textContent?.trim() === language.oocPanel.clearEarlier,
+    )!;
+    clearButton.click();
+
+    expect(mocks.pinChat).toHaveBeenCalledExactlyOnceWith(ref);
+    expect(mocks.captureOocRemoval).toHaveBeenCalledExactlyOnceWith(ref);
+    expect(mocks.alertConfirm).toHaveBeenCalledExactlyOnceWith(language.oocPanel.clearConfirm);
+    expect(release).not.toHaveBeenCalled();
+    expect(mocks.clearOocLog).not.toHaveBeenCalled();
+
+    resolveConfirm(true);
+    await vi.waitFor(() => expect(mocks.clearOocLog).toHaveBeenCalledExactlyOnceWith(plan));
+    expect(release).toHaveBeenCalledOnce();
+
+    // Empty captured plan skips confirmation and releases immediately.
+    vi.clearAllMocks();
+    mocks.pinChat.mockReturnValue(release);
+    mocks.captureOocRemoval.mockReturnValue({ ref, owner: "owner-1", ids: [] });
+    clearButton.click();
+    await tick();
+    expect(mocks.alertConfirm).not.toHaveBeenCalled();
+    expect(mocks.clearOocLog).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
+});

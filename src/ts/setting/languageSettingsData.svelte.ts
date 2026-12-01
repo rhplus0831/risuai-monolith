@@ -14,6 +14,9 @@ import { downloadFile } from "../globalApi.svelte";
 
 /** Whether a local language change has completed; controls the close-settings warning. */
 export const langState = $state({ changed: false });
+let languageChoiceGeneration = 0;
+// Keep the pending picker selection local so choosing the stored locale still cancels an older workflow.
+let requestedLanguage = $state<string | undefined>(undefined);
 
 /** Bundled UI languages (including Spanish) and the warning; `translang` exports a translation file. */
 export const languageSettingsItems: SettingItem[] = [
@@ -30,6 +33,7 @@ export const languageSettingsItems: SettingItem[] = [
         type: "select",
         labelKey: "UiLanguage",
         bindKey: "language",
+        getValue: (ctx) => requestedLanguage ?? ctx.settings.ui.language,
         options: {
             selectOptions: [
                 { value: "de", label: "Deutsch" },
@@ -42,35 +46,51 @@ export const languageSettingsItems: SettingItem[] = [
                 { value: "translang", label: "[Translate in your own language]" },
             ],
         },
-        /**
-         * When `translang` is selected, export the locale and restore English; then apply the stored
-         * UI language and set `langState.changed`.
-         */
-        onChange: async (val, ctx) => {
-            if (val === "translang") {
-                const j = await alertSelect(["Continue Translating Existing Language", "Make a new language"]);
-
-                if (parseInt(j) === 0) {
-                    const langs = ["de", "ko", "cn", "vi", "zh-Hant"];
-                    const lang = parseInt(await alertSelect(langs));
-                    changeLanguage(langs[lang]);
-                    downloadFile("lang.json", new TextEncoder().encode(JSON.stringify(language, null, 4)));
-                    alertNormal(
-                        "Downloaded JSON, translate it, and send it to the dev by discord DM and email. I will add it to the next version.",
-                    );
-                } else {
-                    downloadFile("lang.json", new TextEncoder().encode(JSON.stringify(languageEnglish, null, 4)));
-                    alertNormal(
-                        "Downloaded JSON, translate it, and send it to the dev by discord DM and email. I will add it to the next version.",
-                    );
-                }
-
-                ctx.settings.ui.language = "en";
+        // Own the write: the export action must never become the stored UI locale.
+        setValue: async (val, ctx) => {
+            const generation = ++languageChoiceGeneration;
+            const current = () => generation === languageChoiceGeneration;
+            if (val !== "translang") {
+                ctx.settings.ui.language = val;
+                requestedLanguage = undefined;
+                await sleep(10);
+                if (!current()) return;
+                changeLanguage(val);
+                langState.changed = true;
+                return;
             }
 
-            await sleep(10);
-            changeLanguage(ctx.settings.ui.language);
-            langState.changed = true;
+            requestedLanguage = "translang";
+            try {
+                let exportLanguage: string | undefined;
+                const choice = await alertSelect(["Continue Translating Existing Language", "Make a new language"]);
+                if (!current() || (choice !== "0" && choice !== "1")) return;
+                if (choice === "0") {
+                    const langs = ["de", "ko", "cn", "vi", "zh-Hant"];
+                    const answer = await alertSelect(langs);
+                    const index = langs.findIndex((_, index) => String(index) === answer);
+                    if (!current() || index === -1) return;
+                    exportLanguage = langs[index];
+                }
+
+                await sleep(10);
+                if (!current()) return;
+                ctx.settings.ui.language = "en";
+                if (exportLanguage !== undefined) changeLanguage(exportLanguage);
+                downloadFile(
+                    "lang.json",
+                    new TextEncoder().encode(
+                        JSON.stringify(exportLanguage === undefined ? languageEnglish : language, null, 4),
+                    ),
+                );
+                alertNormal(
+                    "Downloaded JSON, translate it, and send it to the dev by discord DM and email. I will add it to the next version.",
+                );
+                changeLanguage("en");
+                langState.changed = true;
+            } finally {
+                if (current()) requestedLanguage = undefined;
+            }
         },
     },
 

@@ -34,9 +34,12 @@
         KNOWN_INSTANCE_LOCAL_KEYS,
         PLUGIN_COMPLETION_QUIET_SECONDS,
         pluginCompletionQuietMs,
+        pluginAllowsLegacyUnsafeWrites,
         pluginInstanceLocalKeys,
     } from "../../../../shared/plugins.ts";
-    import { SvelteMap } from "svelte/reactivity";
+    import { SvelteMap, SvelteSet } from "svelte/reactivity";
+    import { onDestroy, untrack } from "svelte";
+    import { useEditorDraftScope } from "src/ts/gui/editorDrafts.svelte";
 
     /**
      * Edits the persisted plugin list and arguments. Legacy entries stay visible with the
@@ -45,7 +48,7 @@
      * sandbox. Custom links accept only HTTP/HTTPS and open without access to the opener.
      */
 
-    let showParams = $state([]);
+    let showParams = $state<number[]>([]);
     let showPluginData = $state(false);
     let changingPermissions = $state(false);
     const selfId = generationClientId();
@@ -56,37 +59,118 @@
         void reloadPluginsWhenIdle().catch(() => {});
     }
 
-    /** The key field's text by plugin name while it is being edited; written to the record when the field loses focus. */
-    const instanceKeyDrafts = new SvelteMap<string, string>();
+    type PluginRowTarget = { name: string; row: symbol };
+    type PluginFieldContext = PluginRowTarget & { field: string; id: string };
+    function resolvePlugin(target: PluginRowTarget) {
+        return settings.plugins?.find(
+            (entry) => entry.name === target.name && recordValueIdentity(entry) === target.row,
+        );
+    }
+    function updatePluginRow(target: PluginRowTarget, edit: (plugin: RisuPlugin) => void) {
+        const plugin = resolvePlugin(target);
+        if (plugin) edit(plugin);
+    }
+    function writeArgument(target: PluginRowTarget, arg: string, value: string | number) {
+        updatePluginRow(target, (plugin) => (plugin.realArg[arg] = value));
+    }
+
+    const popupEditorContexts = new Map<symbol, Map<string, PluginFieldContext>>();
+    let nextFieldId = 0;
+    function pluginFieldContext(plugin: PluginRowTarget, field: string): PluginFieldContext {
+        const row = plugin.row;
+        let fields = popupEditorContexts.get(row);
+        if (!fields) popupEditorContexts.set(row, (fields = new Map()));
+        let context = fields.get(field);
+        if (!context || context.name !== plugin.name) {
+            context = { name: plugin.name, row, field, id: `plugin-instance-local-keys-${++nextFieldId}` };
+            fields.set(field, context);
+        }
+        return context;
+    }
+
+    const draftScope = useEditorDraftScope();
+    const instanceKeyDrafts = new SvelteMap<symbol, string>();
+    const keyDraftSlots = new Map<
+        symbol,
+        {
+            target: PluginRowTarget;
+            slot: ReturnType<typeof draftScope.register<string>>;
+        }
+    >();
+    function editInstanceKeys(target: PluginRowTarget, text: string) {
+        if (!keyDraftSlots.has(target.row)) {
+            const plugin = resolvePlugin(target);
+            if (!plugin) return;
+            const base = pluginInstanceLocalKeys(plugin).join("\n");
+            const slot = draftScope.register(() => ({
+                identity: { owner: "plugin", lifetime: target, field: "instanceLocalKeys" },
+                label: `${target.name}: ${language.pluginInstanceLocalKeys}`,
+                base,
+                value: instanceKeyDrafts.get(target.row) ?? base,
+            }));
+            keyDraftSlots.set(target.row, { target, slot });
+        }
+        instanceKeyDrafts.set(target.row, text);
+        keyDraftSlots.get(target.row)!.slot.sync();
+    }
+    function finishInstanceKeys(target: PluginRowTarget, text: string) {
+        editInstanceKeys(target, text);
+        const draft = keyDraftSlots.get(target.row);
+        if (!writeInstanceLocalKeys(target, parseInstanceLocalKeys(text))) {
+            draft?.slot.preserve(true);
+            return;
+        }
+        draft?.slot.discard();
+        draft?.slot.dispose();
+        keyDraftSlots.delete(target.row);
+        instanceKeyDrafts.delete(target.row);
+    }
+    $effect.pre(() => {
+        const rows = settings.plugins.map((plugin) => ({ name: plugin.name, row: recordValueIdentity(plugin) }));
+        untrack(() => {
+            for (const { target, slot } of keyDraftSlots.values()) {
+                if (!rows.some((row) => row.name === target.name && row.row === target.row)) slot.preserve(true);
+            }
+        });
+    });
+    onDestroy(() => {
+        for (const { slot } of keyDraftSlots.values()) slot.dispose();
+    });
 
     function parseInstanceLocalKeys(text: string): string[] {
         return pluginInstanceLocalKeys({ instanceLocalKeys: text.split(/\r?\n/) });
     }
 
-    /**
-     * Stores the normalized key list of the plugin at `index`. A reload is forced even with an unchanged
-     * signature, so it is requested only when the normalized list changed.
-     */
-    function writeInstanceLocalKeys(index: number, keys: string[]) {
-        const plugin = settings.plugins[index];
+    /** Resolve at commit; missing rows neither mutate a successor nor restart plugins. */
+    function writeInstanceLocalKeys(target: PluginRowTarget, keys: string[]): boolean {
+        const plugin = resolvePlugin(target);
+        if (!plugin) return false;
         const next = pluginInstanceLocalKeys({ instanceLocalKeys: keys });
         const previous = pluginInstanceLocalKeys(plugin);
-        if (next.length === previous.length && next.every((key, at) => key === previous[at])) return;
+        if (next.length === previous.length && next.every((key, at) => key === previous[at])) return true;
         plugin.instanceLocalKeys = next;
         requestPluginReload();
+        return true;
     }
 
-    const popupEditorContexts = new Map<string, { row: symbol }>();
-    function pluginArgumentContext(plugin: RisuPlugin, index: number, arg: string) {
-        const key = `${index}\u0000${plugin.name}\u0000${arg}`;
-        const row = recordValueIdentity(plugin);
-        let context = popupEditorContexts.get(key);
-        // Record wrappers retain their path when an outside update replaces the plugin at that index.
-        if (context?.row !== row) {
-            context = { row };
-            popupEditorContexts.set(key, context);
+    const confirmingUnsafeWrites = new SvelteSet<symbol>();
+    async function setLegacyUnsafeWrites(target: PluginRowTarget, enabled: boolean) {
+        const plugin = resolvePlugin(target);
+        if (!plugin) return;
+        if (!enabled) {
+            plugin.allowLegacyUnsafeWrites = false;
+            return;
         }
-        return context;
+        if (pluginAllowsLegacyUnsafeWrites(plugin) || confirmingUnsafeWrites.has(target.row)) return;
+        confirmingUnsafeWrites.add(target.row);
+        try {
+            if (!(await alertConfirm(language.pluginAllowLegacyUnsafeWritesConfirm.replace("{name}", target.name))))
+                return;
+            const current = resolvePlugin(target);
+            if (current?.version === "3.0") current.allowLegacyUnsafeWrites = true;
+        } finally {
+            confirmingUnsafeWrites.delete(target.row);
+        }
     }
 </script>
 
@@ -143,7 +227,11 @@
         {#if !settings.plugins || settings.plugins?.length === 0}
             <span class="text-textcolor2">{language.noPlugins}</span>
         {/if}
-        {#each settings.plugins as plugin, i}
+        {#each settings.plugins as plugin, i (recordValueIdentity(plugin))}
+            <!-- Capture once for this keyed lifetime; teardown must never reread a detached record wrapper. -->
+            {@const target = untrack(() =>
+                pluginFieldContext({ name: plugin.name, row: recordValueIdentity(plugin) }, "instanceLocalKeys"),
+            )}
             {#if i !== 0}
                 <div class="border-darkborderc mt-2 mb-2 w-full border-solid border-b-1 seperator"></div>
             {/if}
@@ -199,10 +287,9 @@
                             <button
                                 class="text-green-400 hover:gray-200 cursor-pointer"
                                 onclick={async () => {
-                                    const name = plugin.name;
                                     const v = await alertConfirm(language.pluginUpdateFoundInstallIt);
                                     if (v) {
-                                        const current = settings.plugins?.find((entry) => entry.name === name);
+                                        const current = resolvePlugin(target);
                                         if (current) updatePlugin($state.snapshot(current));
                                     }
                                 }}
@@ -216,9 +303,11 @@
                 <button
                     class="textcolor2 hover:gray-200 cursor-pointer"
                     onclick={async (e) => {
-                        plugin.enabled = !plugin.enabled;
-                        settings.plugins[i] = plugin;
-                        loadPlugins();
+                        const current = resolvePlugin(target);
+                        if (current) {
+                            current.enabled = !current.enabled;
+                            loadPlugins();
+                        }
                         e.preventDefault();
                     }}
                 >
@@ -237,15 +326,15 @@
                         const { name, displayName, script } = plugin;
                         changingPermissions = true;
                         try {
-                            const current = settings.plugins?.find((entry) => entry.name === name);
+                            const current = resolvePlugin(target);
+                            if (!current) return;
                             let saved = false;
                             try {
                                 const reviewed = current?.script ?? script;
                                 saved = await reviewPluginPermissions(
                                     { name, displayName, script: reviewed },
                                     {
-                                        stillCurrent: () =>
-                                            settings.plugins?.find((entry) => entry.name === name)?.script === reviewed,
+                                        stillCurrent: () => resolvePlugin(target)?.script === reviewed,
                                     },
                                 );
                             } catch (error) {
@@ -268,7 +357,7 @@
                     disabled={changingPermissions}
                     onclick={async (event) => {
                         event.stopPropagation();
-                        const { name, script } = plugin;
+                        const { name } = plugin;
                         changingPermissions = true;
                         try {
                             if (
@@ -279,8 +368,9 @@
                                     ),
                                 )
                             ) {
-                                const current = settings.plugins?.find((entry) => entry.name === name);
-                                const failure = await resetPluginPermissions(name, current?.script ?? script).then(
+                                const current = resolvePlugin(target);
+                                if (!current) return;
+                                const failure = await resetPluginPermissions(name, current.script).then(
                                     () => null,
                                     (error: unknown) => ({ error }),
                                 );
@@ -312,7 +402,9 @@
                             );
                             if (!removal.confirmed) return;
                             const plugins = settings.plugins ?? [];
-                            const index = plugins.findIndex((entry) => entry.name === name);
+                            const index = plugins.findIndex(
+                                (entry) => entry.name === target.name && recordValueIdentity(entry) === target.row,
+                            );
                             if (index === -1) return;
                             const script = plugins[index].script;
                             if (activeMainProfile.currentPluginProvider === name) {
@@ -344,13 +436,24 @@
             {#if plugin.version === "3.0"}
                 <div class="mt-2 flex flex-col gap-2 text-textcolor">
                     <CheckInput
-                        name={language.pluginCompletionWait}
+                        name={language.pluginAllowLegacyUnsafeWrites}
+                        disabled={confirmingUnsafeWrites.has(target.row)}
                         bind:check={
-                            () => pluginCompletionQuietMs(settings.plugins[i]) !== null,
-                            (value) => (settings.plugins[i].completionWait = value)
+                            () => pluginAllowsLegacyUnsafeWrites(resolvePlugin(target)),
+                            (value) => {
+                                void setLegacyUnsafeWrites(target, value);
+                            }
                         }
                     />
-                    {#if pluginCompletionQuietMs(settings.plugins[i]) !== null}
+                    <p class="text-xs text-textcolor2">{language.pluginAllowLegacyUnsafeWritesHelp}</p>
+                    <CheckInput
+                        name={language.pluginCompletionWait}
+                        bind:check={
+                            () => pluginCompletionQuietMs(resolvePlugin(target)) !== null,
+                            (value) => updatePluginRow(target, (current) => (current.completionWait = value))
+                        }
+                    />
+                    {#if pluginCompletionQuietMs(resolvePlugin(target)) !== null}
                         <label for={`plugin-completion-quiet-${i}`}>{language.pluginCompletionQuietSeconds}</label>
                         <NumberInput
                             id={`plugin-completion-quiet-${i}`}
@@ -358,14 +461,18 @@
                             max={PLUGIN_COMPLETION_QUIET_SECONDS.max}
                             bind:value={
                                 () => {
-                                    const quietMs = pluginCompletionQuietMs(settings.plugins[i]);
+                                    const quietMs = pluginCompletionQuietMs(resolvePlugin(target));
                                     return quietMs === null ? PLUGIN_COMPLETION_QUIET_SECONDS.default : quietMs / 1000;
                                 },
                                 (value) => {
                                     if (Number.isFinite(value)) {
-                                        settings.plugins[i].completionQuietSeconds = Math.min(
-                                            PLUGIN_COMPLETION_QUIET_SECONDS.max,
-                                            Math.max(PLUGIN_COMPLETION_QUIET_SECONDS.min, Math.floor(value)),
+                                        updatePluginRow(
+                                            target,
+                                            (current) =>
+                                                (current.completionQuietSeconds = Math.min(
+                                                    PLUGIN_COMPLETION_QUIET_SECONDS.max,
+                                                    Math.max(PLUGIN_COMPLETION_QUIET_SECONDS.min, Math.floor(value)),
+                                                )),
                                         );
                                     }
                                 }
@@ -383,45 +490,50 @@
                     <CheckInput
                         name={language.pluginChatInstances}
                         bind:check={
-                            () => settings.plugins[i].chatInstances === true,
-                            (value) => (settings.plugins[i].chatInstances = value)
+                            () => resolvePlugin(target)?.chatInstances === true,
+                            (value) =>
+                                updatePluginRow(target, (current) => {
+                                    if ((current.chatInstances === true) === value) return;
+                                    current.chatInstances = value;
+                                    requestPluginReload();
+                                })
                         }
-                        onChange={requestPluginReload}
                     />
-                    {#if settings.plugins[i].chatInstances === true && pluginInstanceLocalKeys(settings.plugins[i]).length === 0}
+                    {#if resolvePlugin(target)?.chatInstances === true && pluginInstanceLocalKeys(resolvePlugin(target)).length === 0}
                         <p class="text-xs text-textcolor2">{language.pluginChatInstancesNeedKey}</p>
                     {/if}
-                    <label for={`plugin-instance-local-keys-${i}`}>{language.pluginInstanceLocalKeys}</label>
+                    <label for={target.id}>{language.pluginInstanceLocalKeys}</label>
                     <TextAreaInput
-                        id={`plugin-instance-local-keys-${i}`}
+                        id={target.id}
+                        popupEditorContext={target}
+                        ariaLabel={`${target.name}: ${language.pluginInstanceLocalKeys}`}
+                        optimaizedInput={false}
                         bind:value={
                             () =>
-                                instanceKeyDrafts.get(plugin.name) ??
-                                pluginInstanceLocalKeys(settings.plugins[i]).join("\n"),
-                            (value) => instanceKeyDrafts.set(plugin.name, value)
+                                instanceKeyDrafts.get(target.row) ??
+                                pluginInstanceLocalKeys(resolvePlugin(target)).join("\n"),
+                            (value) => editInstanceKeys(target, value)
                         }
                         onchange={(event) => {
                             const text =
                                 "value" in event.currentTarget
                                     ? event.currentTarget.value
                                     : (event.currentTarget.textContent ?? "");
-                            instanceKeyDrafts.delete(plugin.name);
-                            writeInstanceLocalKeys(i, parseInstanceLocalKeys(text));
+                            finishInstanceKeys(target, text);
                         }}
                     />
                     <p class="text-xs text-textcolor2">{language.pluginInstanceLocalKeysHelp}</p>
-                    {#each (KNOWN_INSTANCE_LOCAL_KEYS[plugin.name] ?? []).filter((key) => !pluginInstanceLocalKeys(settings.plugins[i]).includes(key)) as key (key)}
+                    {#each (KNOWN_INSTANCE_LOCAL_KEYS[plugin.name] ?? []).filter((key) => !pluginInstanceLocalKeys(resolvePlugin(target)).includes(key)) as key (key)}
                         <button
                             type="button"
                             class="self-start rounded-md border border-darkborderc px-2 py-1 text-sm hover:bg-darkbutton"
                             onclick={() => {
-                                const draft = instanceKeyDrafts.get(plugin.name);
-                                instanceKeyDrafts.delete(plugin.name);
+                                const draft = instanceKeyDrafts.get(target.row);
                                 const listed =
                                     draft === undefined
-                                        ? pluginInstanceLocalKeys(settings.plugins[i])
+                                        ? pluginInstanceLocalKeys(resolvePlugin(target))
                                         : parseInstanceLocalKeys(draft);
-                                writeInstanceLocalKeys(i, [...listed, key]);
+                                finishInstanceKeys(target, [...listed, key].join("\n"));
                             }}
                         >
                             {language.pluginInstanceLocalKeysSuggestion.replace("{key}", key)}
@@ -456,7 +568,10 @@
                             {#if Array.isArray(plugin.arguments[arg])}
                                 <SelectInput
                                     className="mt-2 mb-4"
-                                    bind:value={settings.plugins[i].realArg[arg] as string}
+                                    bind:value={
+                                        () => resolvePlugin(target)?.realArg[arg] as string,
+                                        (value) => writeArgument(target, arg, value)
+                                    }
                                 >
                                     {#each plugin.arguments[arg] as a}
                                         <OptionInput value={a}>a</OptionInput>
@@ -465,17 +580,22 @@
                             {:else if plugin.arguments[arg] === "string"}
                                 {#if plugin?.argMeta?.[arg]?.textarea}
                                     <TextAreaInput
-                                        bind:value={settings.plugins[i].realArg[arg] as string}
-                                        popupEditorContext={pluginArgumentContext(plugin, i, arg)}
+                                        bind:value={
+                                            () => resolvePlugin(target)?.realArg[arg] as string,
+                                            (value) => writeArgument(target, arg, value)
+                                        }
+                                        popupEditorContext={pluginFieldContext(target, `argument:${arg}`)}
+                                        ariaLabel={`${target.name}: ${arg}`}
                                         placeholder={plugin?.argMeta?.[arg]?.placeholder}
                                     />
                                 {:else if plugin?.argMeta?.[arg]?.radio}
                                     {#each plugin?.argMeta?.[arg]?.radio?.split(",") as radioOption}
                                         <CheckInput
-                                            check={settings.plugins[i].realArg[arg] === radioOption.split("|").at(-1)}
+                                            check={resolvePlugin(target)?.realArg[arg] ===
+                                                radioOption.split("|").at(-1)}
                                             onChange={(e) => {
                                                 if (e) {
-                                                    settings.plugins[i].realArg[arg] = radioOption.split("|").at(-1);
+                                                    writeArgument(target, arg, radioOption.split("|").at(-1));
                                                 }
                                             }}
                                             margin={false}
@@ -484,16 +604,19 @@
                                     {/each}
                                 {:else}
                                     <TextInput
-                                        bind:value={settings.plugins[i].realArg[arg] as string}
+                                        bind:value={
+                                            () => resolvePlugin(target)?.realArg[arg] as string,
+                                            (value) => writeArgument(target, arg, value)
+                                        }
                                         placeholder={plugin?.argMeta?.[arg]?.placeholder}
                                     />
                                 {/if}
                             {:else if plugin.arguments[arg] === "int"}
                                 {#if plugin?.argMeta?.[arg]?.checkbox}
                                     <CheckInput
-                                        check={settings.plugins[i].realArg[arg] === "1"}
+                                        check={resolvePlugin(target)?.realArg[arg] === "1"}
                                         onChange={(e) => {
-                                            settings.plugins[i].realArg[arg] = e ? "1" : "0";
+                                            writeArgument(target, arg, e ? "1" : "0");
                                         }}
                                         margin={false}
                                         name={plugin?.argMeta?.[arg]?.checkbox === "1"
@@ -505,10 +628,10 @@
                                         {@const parsedValue = parseInt(radioOption.split("|").at(-1))}
                                         {@const radioValue = Number.isFinite(parsedValue) ? parsedValue : 0}
                                         <CheckInput
-                                            check={settings.plugins[i].realArg[arg] === radioValue}
+                                            check={resolvePlugin(target)?.realArg[arg] === radioValue}
                                             onChange={(e) => {
                                                 if (e) {
-                                                    settings.plugins[i].realArg[arg] = radioValue;
+                                                    writeArgument(target, arg, radioValue);
                                                 }
                                             }}
                                             margin={false}
@@ -518,9 +641,9 @@
                                 {:else}
                                     <NumberInput
                                         bind:value={
-                                            () => settings.plugins[i].realArg[arg] as number,
+                                            () => resolvePlugin(target)?.realArg[arg] as number,
                                             (value) => {
-                                                if (Number.isFinite(value)) settings.plugins[i].realArg[arg] = value;
+                                                if (Number.isFinite(value)) writeArgument(target, arg, value);
                                             }
                                         }
                                         placeholder={plugin?.argMeta?.[arg]?.placeholder}

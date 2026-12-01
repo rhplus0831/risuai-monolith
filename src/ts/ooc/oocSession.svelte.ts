@@ -427,14 +427,33 @@ export function deleteOocExchange(ref: ChatRef, id: string): Promise<OocActionRe
     });
 }
 
-/** Removes every exchange outside the current segment, including picked or attached exchanges. */
-export function clearOocLog(ref: ChatRef): Promise<OocActionResult> {
-    ref = { ...ref };
+export type OocRemovalPlan = {
+    ref: ChatRef;
+    owner: string;
+    ids: readonly string[];
+};
+
+/** Capture exactly the earlier exchanges the confirmation describes. The caller pins across the dialog. */
+export function captureOocRemoval(ref: ChatRef): OocRemovalPlan {
+    const chat = findChat(ref);
+    return {
+        ref: { ...ref },
+        owner: chatOwnerToken(ref.chaId),
+        ids: Object.values(chat?.oocLog ?? {})
+            .filter((exchange) => exchange.segment !== chat?.oocSegment?.id)
+            .map((exchange) => exchange.id),
+    };
+}
+
+/** Removes only the confirmed exchanges, even if the current segment changed while waiting. */
+export function clearOocLog(plan: OocRemovalPlan): Promise<OocActionResult> {
+    const ref = { ...plan.ref };
+    const owner = plan.owner;
+    const removals = [...plan.ids];
+    if (!sameChat(ref, owner)) return Promise.resolve(problem(stateOf(ref), "chatGone"));
     return editSession(ref, (state) => {
-        const chat = findChat(ref)!;
-        const removals = Object.values(chat.oocLog ?? {})
-            .filter((exchange) => exchange.segment !== chat.oocSegment?.id)
-            .map((exchange) => exchange.id);
+        if (!sameChat(ref, owner)) return problem(state, "chatGone");
+        if (removals.length === 0) return { status: "done" };
         const activeId = flights.get(chatStatusKey(ref))?.exchangeId;
         if (activeId && removals.includes(activeId)) stopOoc(ref);
         mergeChatMeta(ref, "oocLog", {}, removals);

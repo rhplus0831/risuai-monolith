@@ -166,4 +166,18 @@ describe("module share button", () => {
         store.alertStore.answer("");
         expect(alert()).toEqual({ type: "none", msg: "" });
     });
+
+    it.each(["", "2", "-1", "0junk", "1junk", "NaN"] as const)(
+        "ignores non-exact selection %j without calling either exporter",
+        async (answer) => {
+            alerts.select.mockResolvedValue(answer);
+            share().click();
+            await vi.waitFor(() => expect(alerts.select).toHaveBeenCalledOnce());
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(exporters.exportModule).not.toHaveBeenCalled();
+            expect(exporters.exportModuleLegacy).not.toHaveBeenCalled();
+            expect(alerts.error).not.toHaveBeenCalled();
+            expect(alert()).toEqual({ type: "none", msg: "" });
+        },
+    );
 });

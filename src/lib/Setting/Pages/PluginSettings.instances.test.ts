@@ -1,9 +1,13 @@
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
+import { alertConfirm } from "src/ts/alert";
+import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import { reloadPluginsWhenIdle, type RisuPlugin } from "src/ts/plugins/plugins.svelte";
+import { applyRaw } from "src/ts/storage/records.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
+import { closePopupEditorSession, popUpEditorStore } from "src/ts/stores.svelte";
 import PluginSettings from "./PluginSettings.svelte";
 
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
@@ -23,9 +27,13 @@ function keyFields() {
         .map((label) => label.control as HTMLTextAreaElement);
 }
 
+const initialPopup = { ...popUpEditorStore };
+
 beforeEach(() => {
     vi.useFakeTimers();
     vi.mocked(reloadPluginsWhenIdle).mockClear();
+    vi.mocked(alertConfirm).mockReset().mockResolvedValue(false);
+    for (const draft of [...editorDrafts.records]) discardEditorDraft(draft.id);
     const plugins: RisuPlugin[] = ["Asset Maid", "Another Plugin"].map((name) => ({
         name,
         script: "",
@@ -46,6 +54,8 @@ beforeEach(() => {
 afterEach(async () => {
     await unmount(instance);
     target.remove();
+    Object.assign(popUpEditorStore, initialPopup);
+    for (const draft of [...editorDrafts.records]) discardEditorDraft(draft.id);
     vi.useRealTimers();
 });
 
@@ -113,4 +123,111 @@ it("requests an idle reload on blur only when the effective key list changes", (
     leaveField();
     expect(settings.plugins[0].instanceLocalKeys).toEqual(["beta", "alpha"]);
     expect(reloadPluginsWhenIdle).not.toHaveBeenCalled();
+});
+
+it("preserves A's popup instance-key draft without touching shifted B or reloading when A is removed", async () => {
+    const [fieldA] = keyFields();
+    fieldA
+        .parentElement!.querySelector<HTMLButtonElement>(`button[aria-label="${language.hotkeyDesc.popupEditor}"]`)!
+        .click();
+    flushSync();
+    expect(popUpEditorStore).toMatchObject({ open: true, value: "" });
+    popUpEditorStore.value = "key-for-a";
+
+    const remaining = [JSON.parse(JSON.stringify(settings.plugins[1]))];
+    applyRaw("plugins", remaining);
+    flushSync();
+    await tick();
+    closePopupEditorSession(popUpEditorStore.sessionId);
+    await tick();
+    flushSync();
+
+    expect(settings.plugins).toHaveLength(1);
+    expect(settings.plugins[0].name).toBe("Another Plugin");
+    expect(settings.plugins[0].instanceLocalKeys).toBeUndefined();
+    expect(keyFields().map((field) => field.value)).toEqual([""]);
+    expect(reloadPluginsWhenIdle).not.toHaveBeenCalled();
+    expect(editorDrafts.records.some((record) => record.value === "key-for-a")).toBe(true);
+});
+
+it("preserves A's inline instance-key draft without mutating shifted B when A is remotely removed", () => {
+    const [fieldA] = keyFields();
+    fieldA.focus();
+    fieldA.value = "inline-key-a";
+    fieldA.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+
+    const remaining = [JSON.parse(JSON.stringify(settings.plugins[1]))];
+    applyRaw("plugins", remaining);
+    flushSync();
+
+    expect(settings.plugins).toHaveLength(1);
+    expect(settings.plugins[0].name).toBe("Another Plugin");
+    expect(settings.plugins[0].instanceLocalKeys).toBeUndefined();
+    expect(keyFields().map((field) => field.value)).toEqual([""]);
+    expect(reloadPluginsWhenIdle).not.toHaveBeenCalled();
+    expect(
+        editorDrafts.records.some((record) => record.state === "conflicted" && record.value === "inline-key-a"),
+    ).toBe(true);
+});
+
+it("gates allowLegacyUnsafeWrites behind confirmation, isolates per plugin, turns off immediately, and refuses shifted rows", async () => {
+    const unsafeToggles = () =>
+        target.querySelectorAll<HTMLInputElement>(
+            `input[type="checkbox"][alt="${language.pluginAllowLegacyUnsafeWrites}"]`,
+        );
+    expect(unsafeToggles()).toHaveLength(2);
+    expect([...unsafeToggles()].map((node) => node.checked)).toEqual([false, false]);
+
+    // Cancelling confirmation leaves opt-in false.
+    vi.mocked(alertConfirm).mockResolvedValueOnce(false);
+    unsafeToggles()[0].click();
+    await tick();
+    flushSync();
+    expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(
+        language.pluginAllowLegacyUnsafeWritesConfirm.replace("{name}", "Asset Maid"),
+    );
+    expect(settings.plugins[0].allowLegacyUnsafeWrites).not.toBe(true);
+    expect(unsafeToggles()[0].checked).toBe(false);
+
+    // Confirming enables opt-in for that plugin only.
+    vi.mocked(alertConfirm).mockClear();
+    vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+    unsafeToggles()[0].click();
+    await tick();
+    flushSync();
+    expect(settings.plugins[0].allowLegacyUnsafeWrites).toBe(true);
+    expect(settings.plugins[1].allowLegacyUnsafeWrites).not.toBe(true);
+    expect([...unsafeToggles()].map((node) => node.checked)).toEqual([true, false]);
+
+    // Turning off requires no confirmation.
+    vi.mocked(alertConfirm).mockClear();
+    unsafeToggles()[0].click();
+    await tick();
+    flushSync();
+    expect(alertConfirm).not.toHaveBeenCalled();
+    expect(settings.plugins[0].allowLegacyUnsafeWrites).toBe(false);
+    expect(unsafeToggles()[0].checked).toBe(false);
+
+    // Row removal/replacement while confirmation is pending must never grant opt-in to the shifted or replacement row.
+    let resolveConfirm!: (value: boolean) => void;
+    vi.mocked(alertConfirm).mockImplementationOnce(
+        () =>
+            new Promise<boolean>((resolve) => {
+                resolveConfirm = resolve;
+            }),
+    );
+    unsafeToggles()[0].click();
+    flushSync();
+    const replaced: RisuPlugin[] = [
+        { ...JSON.parse(JSON.stringify(settings.plugins[1])) },
+        { ...JSON.parse(JSON.stringify(settings.plugins[0])), script: "// replaced" },
+    ];
+    applyRaw("plugins", replaced);
+    flushSync();
+    resolveConfirm(true);
+    await tick();
+    flushSync();
+    expect(settings.plugins[0].allowLegacyUnsafeWrites).not.toBe(true);
+    expect(settings.plugins[1].allowLegacyUnsafeWrites).not.toBe(true);
 });

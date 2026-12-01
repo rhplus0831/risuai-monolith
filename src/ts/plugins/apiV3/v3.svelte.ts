@@ -3088,9 +3088,7 @@ export const makeRisuaiAPIV3 = (
         unsafeWriteNotices.add(identity.name);
         // Some embedded hosts mock the alert module without the optional toast helper.
         try {
-            pluginAlerts.alertToast?.(
-                `Plugin "${identity.name}" had an unsafe write blocked. You can allow legacy unsafe writes in Plugin Settings if you accept the risk of data loss.`,
-            );
+            pluginAlerts.alertToast?.(language.pluginUnsafeWriteBlocked.replace("{name}", identity.name));
         } catch {
             /* A missing notification host must never turn a refusal into a write. */
         }

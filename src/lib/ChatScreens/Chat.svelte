@@ -94,8 +94,10 @@
     import { type Unsubscriber } from "svelte/store";
     import { v4 as uuidv4, v4 } from "uuid";
     import { language } from "../../lang";
+    import { isChatBusy } from "src/ts/process/chatStatus.svelte";
     import {
         alertConfirm,
+        alertSelect,
         alertError,
         alertInput,
         alertNormal,
@@ -598,7 +600,7 @@
     /** The chat this message belongs to, captured before any await (a later chat switch cannot redirect a write). */
     function messageTarget(id = messageId): { ref: ChatRef; id: string } | null {
         const ref = displayedChat;
-        return ref && id ? { ref, id } : null;
+        return ref && id ? { ref: { ...ref }, id } : null;
     }
 
     function isCurrentMessageTarget(target: { ref: ChatRef; id: string }): boolean {
@@ -860,6 +862,8 @@
         }
     }
 
+    type MessageRemovalChoice = "cancel" | "one" | "suffix";
+
     async function rm(e: MouseEvent, rec?: boolean) {
         const target = messageTarget();
         if (!target || locked) {
@@ -870,18 +874,40 @@
             return;
         }
 
-        const rm = settings.ui.askRemoval ? await alertConfirm(language.removeChat) : true;
-        if (rm) {
-            if (settings.ui.instantRemove || rec) {
-                const r = await alertConfirm(language.instantRemoveConfirm);
-                if (!r) {
-                    removeFromMessage(target);
-                } else if (!refuseLocked(target.ref, [target.id])) {
-                    removeMessages(target.ref, [target.id]);
-                }
-            } else if (!refuseLocked(target.ref, [target.id])) {
-                removeMessages(target.ref, [target.id]);
+        const owner = chatOwnerToken(target.ref.chaId);
+        const messages = findChat(target.ref)?.message ?? [];
+        const index = messages.findIndex((entry) => entry.chatId === target.id);
+        if (index === -1) return;
+        const suffixIds = messages.slice(index).map((entry) => entry.chatId);
+        const chooseSuffix = settings.ui.instantRemove || rec;
+        const release = pinChat(target.ref);
+        try {
+            if (settings.ui.askRemoval && !(await alertConfirm(language.removeChat))) return;
+            let choice: MessageRemovalChoice = "one";
+            if (chooseSuffix) {
+                const answer = await alertSelect(
+                    [language.cancel, language.removeMessageOnly, language.removeMessageSuffix],
+                    language.removeMessageChoice,
+                );
+                choice = answer === "1" ? "one" : answer === "2" ? "suffix" : "cancel";
             }
+            if (
+                choice === "cancel" ||
+                popupEditorsDestroyed ||
+                chatOwnerToken(target.ref.chaId) !== owner ||
+                !isCurrentMessageTarget(target) ||
+                !findChat(target.ref)?.message.some((entry) => entry.chatId === target.id)
+            )
+                return;
+            const ids = choice === "suffix" ? suffixIds : [target.id];
+            if (refuseLocked(target.ref, ids)) return;
+            if (locked || isChatBusy(target.ref)) {
+                alertError(language.chatGenerating);
+                return;
+            }
+            removeMessages(target.ref, ids);
+        } finally {
+            release();
         }
     }
 

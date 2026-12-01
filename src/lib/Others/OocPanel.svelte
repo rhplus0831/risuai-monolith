@@ -18,6 +18,7 @@
     import {
         askOoc,
         clearOocLog,
+        captureOocRemoval,
         deleteOocExchange,
         oocAnchorExists,
         oocMessagesAfterAnchor,
@@ -31,7 +32,7 @@
     import { chatStatusKey, generatingChatKeys } from "src/ts/process/chatStatus.svelte";
     import { isLocalSend, localSends } from "src/ts/process/localSends";
     import { characterList } from "src/ts/storage/characterStore.svelte";
-    import { currentChatRef, findChat, setChatMeta, type ChatRef } from "src/ts/storage/chatStore.svelte";
+    import { currentChatRef, findChat, pinChat, setChatMeta, type ChatRef } from "src/ts/storage/chatStore.svelte";
     import { chatToggleDefinitions } from "src/ts/toggles/chatToggles.svelte";
     import { bookmarkListOpen, createSimpleCharacter } from "src/ts/stores.svelte";
     import { isPlainObject } from "../../../shared/valueKinds.ts";
@@ -133,7 +134,14 @@
     }
 
     async function clearEarlier(target: ChatRef) {
-        if (await alertConfirm(language.oocPanel.clearConfirm)) await clearOocLog(target);
+        const release = pinChat(target);
+        try {
+            const plan = captureOocRemoval(target);
+            if (plan.ids.length === 0) return;
+            if (await alertConfirm(language.oocPanel.clearConfirm)) await clearOocLog(plan);
+        } finally {
+            release();
+        }
     }
 
     function toggleSettings() {
