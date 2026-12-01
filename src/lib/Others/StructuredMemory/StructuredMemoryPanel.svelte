@@ -3,7 +3,7 @@
     import { chatHypaV3Preset, chatMemoryEnabled } from "../../../../shared/chatMemory.ts";
     import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
     import { RefreshCcwIcon, XIcon } from "@lucide/svelte";
-    import { untrack, type Component } from "svelte";
+    import { onDestroy, untrack, type Component } from "svelte";
     import { language } from "src/lang";
     import { alertConfirm, alertError, alertToast } from "src/ts/alert";
     import { requestMessageJump } from "src/ts/messageSearch.svelte";
@@ -91,7 +91,7 @@
      * The line below counts events with waiting page updates and offers a flush. It is off during a
      * press, read-only state, a live memory task, or any job the chat's feed lists.
      * Evidence missing shares Pages under a filter. It stays visible at zero only while selected, and
-     * Pages and Threads share contents through `onContents` to keep the evidence and unresolved counts current.
+     * Tabs share contents to keep the evidence, unresolved, and held counts current.
      * Adoption, reset, rebuild, and recorded language come from server/src/routes/structuredMemory.ts's
      * contents answer, never the tab's HypaV3 mirror. Adoption and decline precede the writer line; reset
      * follows it, and decline and reset ask first. The server rechecks every choice.
@@ -107,7 +107,8 @@
     const receiptText = language.structuredMemory.receipt;
     const adoptText = language.structuredMemory.adopt;
     const rebuildText = language.structuredMemory.rebuild;
-    const TABS: { value: string; label: string; component: Component<MemoryPanelTabProps> }[] = [
+    type TabProps = MemoryPanelTabProps & { beginContentsRead?: typeof beginContentsRead };
+    const TABS: { value: string; label: string; component: Component<TabProps> }[] = [
         { value: "pages", label: text.pages, component: PagesTab },
         { value: "held", label: text.held, component: HeldTab },
         { value: "timeline", label: text.timeline, component: TimelineTab },
@@ -176,6 +177,8 @@
     } | null>(null);
     let contentsFailure = $state.raw<Exclude<StructuredMemoryResult<never>, { outcome: "ok" }> | null>(null);
     let contentsRead = 0;
+    let acceptedContentsRead = 0;
+    onDestroy(() => (acceptedContentsRead = ++contentsRead));
     const heldFacts = $derived(contentsFacts?.chatIdentity === chatIdentity ? contentsFacts : null);
     const unsupportedSections = $derived(heldFacts?.unsupportedSections ?? 0);
     const unresolvedThreads = $derived(heldFacts?.unresolvedThreads ?? 0);
@@ -234,13 +237,17 @@
         seen = now;
     });
 
-    /** Accepted tab facts supersede any older in-flight panel read. */
-    function keepContents(value: StructuredMemoryContentsAnswer, ref: ChatRef) {
-        const key = chatStatusKey(ref);
-        if (key !== chatKey) {
+    /** The panel and Pages number their reads at launch, so an older answer cannot replace newer facts. */
+    function keepContents(
+        value: StructuredMemoryContentsAnswer,
+        ref: ChatRef,
+        number = ++contentsRead,
+        identity = chatIdentity,
+    ) {
+        if (chatStatusKey(ref) !== chatKey || identity !== chatIdentity || number <= acceptedContentsRead) {
             return;
         }
-        contentsRead += 1;
+        acceptedContentsRead = number;
         contentsFailure = null;
         contentsFacts = {
             chatIdentity,
@@ -262,18 +269,24 @@
         };
     }
 
+    function beginContentsRead(ref: ChatRef) {
+        const number = ++contentsRead;
+        const identity = chatIdentity;
+        return (value: StructuredMemoryContentsAnswer) => keepContents(value, ref, number, identity);
+    }
+
     async function readContents() {
         const ref = chatRef;
+        if (!ref) return;
         const identity = chatIdentity;
         const number = ++contentsRead;
-        const result = ref ? await readStructuredMemoryContents(ref) : null;
-        if (number === contentsRead && identity === chatIdentity) {
-            if (result?.outcome === "ok") {
-                keepContents(result.value, ref!);
-            } else {
-                // A failed refresh cannot establish that a durable rebuild has ended.
-                contentsFailure = result;
-            }
+        const result = await readStructuredMemoryContents(ref);
+        if (result.outcome === "ok") {
+            keepContents(result.value, ref, number, identity);
+        } else if (number > acceptedContentsRead && identity === chatIdentity) {
+            // A failed refresh cannot establish that a durable rebuild has ended.
+            acceptedContentsRead = number;
+            contentsFailure = result;
         }
     }
 
@@ -800,6 +813,7 @@
                             {jump}
                             rebuild={() => pressRebuild("rebuild")}
                             onContents={keepContents}
+                            {beginContentsRead}
                         />
                     {/key}
                 {/if}

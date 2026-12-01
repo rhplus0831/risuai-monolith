@@ -17,7 +17,7 @@ vi.mock("src/ts/translator/translator", async (importOriginal) => ({
 }));
 
 import { language } from "src/lang";
-import { alertConfirm, alertToast, doingAlert } from "src/ts/alert";
+import { alertConfirm, alertInput, alertToast, doingAlert } from "src/ts/alert";
 import { chatFoldedStateMessageIndex, foldChatToMessage } from "src/ts/globalApi.svelte";
 import { displaySettingsItems } from "src/ts/setting/displaySettingsData.svelte";
 import { captureTransform, rerenderMessage, serverProcessScript } from "src/ts/parser/transformClient";
@@ -33,6 +33,7 @@ import {
     findChat,
     noteRemoteStreaming,
     patchMessage,
+    removeMessages,
     selectChat,
     seedChats,
     setChatMeta,
@@ -1016,6 +1017,37 @@ describe("display transform recovery", () => {
 });
 
 describe("bookmark list interactions", () => {
+    it.each([
+        { action: "another bookmark is added", removed: false },
+        { action: "the target message is removed", removed: true },
+    ])("keeps live bookmarks if $action while naming a bookmark", async ({ removed }) => {
+        settings.ui.enableBookmark = true;
+        appendMessage(ref, { role: "char", chatId: "another", data: "Another message" });
+        let answer!: (name: string) => void;
+        vi.mocked(alertInput).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+        const { element } = renderChat();
+        click(element, ".button-icon-menu");
+        await settle();
+        const menu = target();
+        mounted.push(mount(PopupList, { target: menu }));
+        await settle();
+        click(menu, ".button-icon-bookmark");
+        await settle(1);
+        expect(alertInput).toHaveBeenCalledWith(language.bookmarkAskNameOrDefault, [], "");
+
+        setChatMeta(ref, { bookmarks: ["another"], bookmarkNames: { another: "Added elsewhere" } });
+        if (removed) removeMessages(ref, ["message"]);
+        answer("My bookmark");
+        await settle();
+
+        expect(findChat(ref)).toMatchObject({
+            bookmarks: removed ? ["another"] : ["another", "message"],
+            bookmarkNames: removed
+                ? { another: "Added elsewhere" }
+                : { another: "Added elsewhere", message: "My bookmark" },
+        });
+    });
+
     it("recovers an expanded draft when the bookmark preview reopens", async () => {
         settings.ui.disableAutoPopupMessageEditor = true;
         vi.spyOn(popupEditorMode, "readPopupEditorMonaco").mockReturnValue(false);

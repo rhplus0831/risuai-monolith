@@ -134,6 +134,13 @@ beforeEach(() => {
                     api_schema: { api_schemas: [{ request_schema: { properties: { loras: {} } } }] },
                 },
                 { model_id: "without-loras", name: "Plain model", type: "text-to-image", base_price: 1 },
+                { model_id: "reference", name: "Reference model", type: "image-to-image", base_price: 1 },
+                {
+                    model_id: "another-reference",
+                    name: "Another reference model",
+                    type: "image-to-image",
+                    base_price: 1,
+                },
             ],
         },
     });
@@ -389,6 +396,136 @@ it("offers only finite uploaded vibe strengths and refuses an injected invalid s
     choose("Infinity");
     expect(config.InfoExtracted).toBe(0.5);
     expect(JSON.parse(JSON.stringify(config)).InfoExtracted).toBe(0.5);
+});
+
+describe("reference image uploads", () => {
+    const preview = (target: HTMLElement) => target.querySelector<HTMLImageElement>('img[alt="Base Preview"]');
+    const upload = (target: HTMLElement) =>
+        preview(target)?.closest("button") ??
+        [...target.querySelectorAll("button")].find((button) => button.textContent?.trim() === "UploadImage")!;
+    const chooseImages = (...values: number[]) => {
+        const pick = vi.spyOn(util, "selectSingleFile");
+        for (const value of values) pick.mockResolvedValueOnce({ name: "reference.png", data: Uint8Array.of(value) });
+    };
+    function heldSave() {
+        let finish!: (asset: string) => void;
+        const answer = new Promise<string>((resolve) => (finish = resolve));
+        return { answer, finish };
+    }
+    async function waveSpeed() {
+        Object.assign(settings.secrets.wavespeedImage, {
+            model: "reference",
+            reference_mode: "image",
+            reference_image: "assets/current.png",
+            reference_base64image: "AA==",
+        });
+        const page = await render();
+        await tick();
+        return page;
+    }
+
+    beforeEach(() => {
+        vi.spyOn(globalApi, "getFileSrc").mockImplementation(async (path) => "/" + path);
+    });
+
+    it("keeps WaveSpeed preview and bytes from the latest upload when an older save finishes last", async () => {
+        vi.useFakeTimers();
+        const { target } = await waveSpeed();
+        const older = heldSave();
+        const newer = heldSave();
+        chooseImages(1, 2);
+        const save = vi
+            .spyOn(globalApi, "saveAsset")
+            .mockReturnValueOnce(older.answer)
+            .mockReturnValueOnce(newer.answer);
+        upload(target).click();
+        await tick();
+        upload(target).click();
+        await tick();
+        expect(save.mock.calls.map(([bytes]) => bytes)).toEqual([Uint8Array.of(1), Uint8Array.of(2)]);
+
+        newer.finish("assets/newer.png");
+        await tick();
+        older.finish("assets/older.png");
+        await vi.advanceTimersByTimeAsync(0);
+        flushSync();
+        expect(settings.secrets.wavespeedImage).toMatchObject({
+            reference_image: "assets/newer.png",
+            reference_base64image: "Ag==",
+        });
+        expect(preview(target)?.getAttribute("src")).toBe("/assets/newer.png");
+    });
+
+    it.each(["Delete", "model reset"] as const)(
+        "keeps a WaveSpeed reference clear after %s during a save",
+        async (action) => {
+            const { target, button, selectModel } = await waveSpeed();
+            const savingImage = heldSave();
+            chooseImages(1);
+            const save = vi.spyOn(globalApi, "saveAsset").mockReturnValueOnce(savingImage.answer);
+            upload(target).click();
+            await tick();
+            expect(save).toHaveBeenCalledOnce();
+
+            if (action === "Delete") button("Delete").click();
+            else selectModel("another-reference");
+            savingImage.finish("assets/stale.png");
+            await tick();
+            expect(settings.secrets.wavespeedImage.reference_image).toBeUndefined();
+            expect(settings.secrets.wavespeedImage.reference_base64image).toBeUndefined();
+            expect(preview(target)).toBeNull();
+        },
+    );
+
+    it("keeps the saved reference when an upload finishes after Image Generation Settings closes", async () => {
+        const { target } = await waveSpeed();
+        const savingImage = heldSave();
+        chooseImages(1);
+        const save = vi.spyOn(globalApi, "saveAsset").mockReturnValueOnce(savingImage.answer);
+        upload(target).click();
+        await tick();
+        expect(save).toHaveBeenCalledOnce();
+
+        await unmount(mounted.pop()!);
+        savingImage.finish("assets/stale.png");
+        await tick();
+        expect(settings.secrets.wavespeedImage).toMatchObject({
+            reference_image: "assets/current.png",
+            reference_base64image: "AA==",
+        });
+    });
+
+    it.each([
+        { slot: "character reference", image: "character_image", bytes: "character_base64image" },
+        { slot: "image to image", image: "image", bytes: "base64image" },
+    ] as const)("keeps a deleted NovelAI $slot clear when its save finishes", async ({ image, bytes }) => {
+        installFlatDatabase({
+            characters: [],
+            sdProvider: "novelai",
+            NAIImgModel: "nai-diffusion-4-5-full",
+            NAII2I: image === "image",
+            NAIImgConfig: {
+                reference_mode: image === "image" ? "" : "character",
+                [image]: "assets/current.png",
+                [bytes]: "AA==",
+            },
+        });
+        const target = mountPage();
+        await tick();
+        const savingImage = heldSave();
+        chooseImages(1);
+        const save = vi.spyOn(globalApi, "saveAsset").mockReturnValueOnce(savingImage.answer);
+        upload(target).click();
+        await tick();
+        expect(save).toHaveBeenCalledOnce();
+
+        [...target.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Delete")!.click();
+        savingImage.finish("assets/stale.png");
+        await tick();
+        expect(settings.memoryTranslateMedia.NAIImgConfig[image]).toBeUndefined();
+        expect(settings.memoryTranslateMedia.NAIImgConfig[bytes]).toBeUndefined();
+        expect(preview(target)).toBeNull();
+    });
 });
 
 describe("WaveSpeed LoRA editing", () => {

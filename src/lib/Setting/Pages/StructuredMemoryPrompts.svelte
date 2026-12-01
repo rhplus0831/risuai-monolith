@@ -34,10 +34,10 @@
     interface Props {
         /** The preset's writer settings as read, every field filled. */
         structured: StructuredMemorySettings;
-        /** The preset's id, which the popup editor keys its drafts by. */
-        presetId: string | undefined;
-        /** Changes the preset's writer settings, as the parent stores them. */
-        setStructured: (change: (structured: StructuredMemorySettings) => void) => void;
+        /** The preset's id for writes and popup drafts. */
+        presetId: string;
+        /** Changes the writer settings of the named preset if it still exists. */
+        setStructured: (change: (structured: StructuredMemorySettings) => void, targetPresetId: string) => void;
     }
 
     let { structured, presetId, setStructured }: Props = $props();
@@ -73,8 +73,9 @@
 
     /** Turns fine-tuning on after the warning, seeding blank prompts from the defaults, or off, keeping the texts. */
     async function tick(on: boolean) {
+        const targetPresetId = presetId;
         if (!on) {
-            setStructured((next) => (next.fineTuning = false));
+            setStructured((next) => (next.fineTuning = false), targetPresetId);
             return;
         }
         if (ticking) {
@@ -97,7 +98,7 @@
                 if (next.patchPrompt.trim() === "") {
                     next.patchPrompt = loaded.patch.frame;
                 }
-            });
+            }, targetPresetId);
         } finally {
             ticking = false;
         }
@@ -194,7 +195,8 @@
                 size="sm"
                 popupEditorContext={presetId}
                 bind:value={
-                    () => structured.analysisPrompt, (value) => setStructured((next) => (next.analysisPrompt = value))
+                    () => structured.analysisPrompt,
+                    (value) => setStructured((next) => (next.analysisPrompt = value), presetId)
                 }
             />
         </div>
@@ -204,7 +206,8 @@
                 size="sm"
                 popupEditorContext={presetId}
                 bind:value={
-                    () => structured.patchPrompt, (value) => setStructured((next) => (next.patchPrompt = value))
+                    () => structured.patchPrompt,
+                    (value) => setStructured((next) => (next.patchPrompt = value), presetId)
                 }
             />
         </div>

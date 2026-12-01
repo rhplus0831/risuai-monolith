@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { flushSync, mount, tick, unmount } from "svelte";
+import { fromStore, writable } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The modal's half of the generation fence (`docs/structure/memory.md`, UI and Invariants): over the real
@@ -85,7 +86,11 @@ import {
 } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
+import { translateHTML } from "src/ts/translator/translator";
 import HypaV3Modal from "./HypaV3Modal.svelte";
+import SummaryItem from "./HypaV3Modal/modal-summary-item.svelte";
+import type { ExpandedMessageState } from "./HypaV3Modal/types";
+import * as summaryActions from "./HypaV3Modal/utils";
 
 const withData: ChatRef = { chaId: "c", chatId: "k" };
 const withoutData: ChatRef = { chaId: "c", chatId: "n" };
@@ -200,6 +205,75 @@ beforeEach(() => {
     setChatWorkListener(chatWork);
     follow(null);
 });
+
+it.each(["switching", "collapsing"] as const)(
+    "settles an expanded message translation safely after %s the message",
+    async (action) => {
+        selectCharacter(withData.chaId);
+        selectChat(withData.chaId, withData.chatId);
+        const target = document.createElement("div");
+        document.body.append(target);
+        const actions = vi.spyOn(summaryActions, "handleDualAction");
+        const expanded = fromStore(writable<ExpandedMessageState | null>(null));
+        let finishTranslation!: (text: string) => void;
+        let startTranslation!: () => void;
+        const started = new Promise<void>((resolve) => (startTranslation = resolve));
+        vi.mocked(translateHTML).mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    finishTranslation = resolve;
+                    startTranslation();
+                }),
+        );
+        mounted.push(
+            mount(SummaryItem, {
+                target,
+                props: {
+                    readOnly: false,
+                    summaryIndex: 0,
+                    hypaV3Data: { summaries: [{ ...summaries()[0], chatMemos: ["m0", "m1"] }], categories: [] },
+                    summaryItemStateMap: new WeakMap(),
+                    get expandedMessageState() {
+                        return expanded.current;
+                    },
+                    set expandedMessageState(value) {
+                        expanded.current = value;
+                    },
+                    searchState: null,
+                    filterSelected: false,
+                    categories: [],
+                    onDeleteSummaries: () => {},
+                },
+            }),
+        );
+        flushSync();
+        const expand = (id: string) => {
+            [...target.querySelectorAll("button")].find((button) => button.textContent?.trim() === id)!.click();
+            flushSync();
+        };
+        expand("m0");
+        const reading = expanded.current!;
+        const connected = [...target.querySelectorAll("button")].find(
+            (button) =>
+                button.textContent?.trim() === language.hypaV3Modal.connectedMessageCountLabel.replace("{0}", "2"),
+        )!;
+        const translateButton = buttonWithIcon(connected.parentElement!, "languages");
+        const [, callbacks] = actions.mock.calls.find(([element]) => element === translateButton)!;
+        const finished = callbacks!.onMainAction!();
+        await started;
+        expect(translateHTML).toHaveBeenLastCalledWith("first", false, "", -1, false);
+        expect(reading.isTranslating).toBe(true);
+
+        expand(action === "switching" ? "m1" : "m0");
+        finishTranslation("First message translation");
+        await expect(finished).resolves.toBeUndefined();
+        if (action === "switching")
+            expect.soft(expanded.current).toMatchObject({ selectedChatMemo: "m1", translation: null });
+        else expect(expanded.current).toBeNull();
+        expect(reading.isTranslating).toBe(false);
+        actions.mockRestore();
+    },
+);
 
 it.each([1, 2])("cancels reset after a chat switch during confirmation %i", async (confirmation) => {
     setChatMeta(withoutData, {

@@ -774,7 +774,8 @@
         if (!ref) {
             return;
         }
-        const draft = composer.at(chatKeyOf(ref));
+        const key = chatKeyOf(ref);
+        const draft = composer.at(key);
         // Only this chat's own work refuses the send (a send of this tab, a followed job, or a lock),
         // before the text, translation draft, attachments, or reroll history are consumed; other chats
         // send at the same time.
@@ -796,7 +797,7 @@
                 if (commandProcessed !== false) {
                     if (draft.input === submitted) {
                         draft.input = "";
-                        inputTranslation.invalidate();
+                        if (chatKey === key) inputTranslation.invalidate();
                     }
                     return;
                 }

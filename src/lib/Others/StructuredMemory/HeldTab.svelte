@@ -17,7 +17,16 @@
     import MemoryLinkButton from "./MemoryLinkButton.svelte";
     import { memoryReadFailureText } from "./memoryText";
 
-    let { chatRef, readOnly, refresh, open, onContents }: MemoryPanelTabProps = $props();
+    let {
+        chatRef,
+        readOnly,
+        refresh,
+        open,
+        onContents,
+        beginContentsRead,
+    }: MemoryPanelTabProps & {
+        beginContentsRead?: (ref: MemoryPanelTabProps["chatRef"]) => (value: StructuredMemoryContentsAnswer) => void;
+    } = $props();
     const text = language.structuredMemory.held;
     const panelText = language.structuredMemory.panel;
     const types = language.structuredMemory.pages.types;
@@ -41,12 +50,14 @@
     async function readContents() {
         const ref = chatRef;
         const number = ++readNumber;
+        const publish = beginContentsRead?.(ref);
         const result = await readStructuredMemoryContents(ref);
         if (!mounted || number !== readNumber || !sameChat(ref)) return;
         if (result.outcome === "ok") {
             contents = result.value;
             failure = null;
-            onContents?.(result.value, ref);
+            if (publish) publish(result.value);
+            else onContents?.(result.value, ref);
         } else {
             failure = memoryReadFailureText(result);
         }

@@ -9,6 +9,10 @@ vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).cre
 vi.mock("src/ts/storage/serverAuth", async () =>
     (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock(),
 );
+vi.mock("src/ts/translator/translator", async (original) => ({
+    ...(await original<typeof import("src/ts/translator/translator")>()),
+    translate: vi.fn<typeof import("src/ts/translator/translator").translate>(),
+}));
 vi.mock("src/ts/network/generationJobs", async () =>
     (await import("src/ts/network/tests/generationJobsMock")).createGenerationJobsMock({
         generationClientId: () => "this-tab",
@@ -39,11 +43,14 @@ import { resetChatStatusForTests } from "src/ts/process/chatStatus.svelte";
 import { noteGenerationFrame, resetGenerationProgress } from "src/ts/process/generationProgress.svelte";
 import { dropJobStage, resetJobStagesForTests, setJobStage } from "src/ts/process/jobStages";
 import { followedJobs } from "src/ts/process/serverCommands";
+import { isLocalSend } from "src/ts/process/localSends";
 import { selectChat } from "src/ts/storage/chatStore.svelte";
 import { pageDraftJournal } from "src/ts/storage/draftJournal";
 import { seedResources } from "src/ts/storage/resourceSync.svelte";
 import { selectCharacter, selection } from "src/ts/storage/selection.svelte";
+import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
+import { translate } from "src/ts/translator/translator";
 
 const entry: GenerationProgressEntry = {
     jobId: "foreign-job",
@@ -96,10 +103,25 @@ beforeEach(async () => {
                         message: [{ role: "char", data: "Hello", chatId: "reply" }],
                         note: "",
                         localLore: [],
+                        promptPresetId: "preset",
+                        modelPresetId: "preset",
+                        bindedPersona: "persona",
+                    },
+                    {
+                        id: "other",
+                        name: "Other",
+                        message: [],
+                        note: "",
+                        localLore: [],
+                        promptPresetId: "preset",
+                        modelPresetId: "preset",
+                        bindedPersona: "persona",
                     },
                 ],
             },
         ],
+        botPresets: [{ id: "preset", name: "Preset" }],
+        personas: [{ id: "persona", name: "User", icon: "" }],
         modules: [],
         plugins: [],
         theme: "classic",
@@ -116,6 +138,43 @@ beforeEach(async () => {
     flushSync();
     await vi.advanceTimersByTimeAsync(0);
     flushSync();
+});
+
+it("keeps the new chat's composer translation pending when an earlier /speak finishes", async () => {
+    const tts = await import("src/ts/process/tts");
+    let finishSpeech!: () => void;
+    let finishTranslation!: (text: string) => void;
+    const speak = vi.spyOn(tts, "sayTTS").mockReturnValueOnce(new Promise((resolve) => (finishSpeech = resolve)));
+    vi.mocked(translate).mockReturnValueOnce(new Promise((resolve) => (finishTranslation = resolve)));
+    const source = () => target.querySelector<HTMLTextAreaElement>("textarea.text-input-area")!;
+    const enter = (value: string) => {
+        source().value = value;
+        source().dispatchEvent(new Event("input", { bubbles: true }));
+        flushSync();
+    };
+    const ref = { chaId: "c", chatId: "k" };
+    settings.memoryTranslateMedia.useAutoTranslateInput = false;
+    settings.ui.sendWithEnter = true;
+    enter("/speak hello");
+    source().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(speak).toHaveBeenCalledOnce();
+    expect(isLocalSend(ref)).toBe(true);
+
+    selectChat("c", "other");
+    settings.memoryTranslateMedia.useAutoTranslateInput = true;
+    flushSync();
+    await vi.advanceTimersByTimeAsync(0);
+    enter("New draft");
+    expect(translate).toHaveBeenCalledExactlyOnceWith("New draft", false);
+    finishSpeech();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(isLocalSend(ref)).toBe(false);
+    finishTranslation("Translated draft");
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+
+    expect(target.querySelector<HTMLTextAreaElement>("#messageInputTranslate")!.value).toBe("Translated draft");
 });
 
 afterEach(async () => {

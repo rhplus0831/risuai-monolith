@@ -15,7 +15,8 @@
     import SliderInput from "src/lib/UI/GUI/SliderInput.svelte";
     import { getCharImage } from "src/ts/characters";
     import { alertError, alertNormal } from "src/ts/alert";
-    import { onMount, untrack } from "svelte";
+    import { onDestroy, onMount, untrack } from "svelte";
+    import { batchRecordWrites } from "src/ts/storage/records.svelte";
     import { heldRecordRevision, saving } from "src/ts/storage/resourceSync.svelte";
     import { SECTION_KIND } from "../../../../shared/sections.ts";
     import { SINGLETON_RESOURCE_ID } from "../../../../shared/resources.ts";
@@ -36,6 +37,27 @@
     onMount(() => {
         if (revealNovelAIKey) void scrollToCredential("NAIApiKey");
     });
+
+    const uploadTokens = { novelAiCharacter: 0, novelAiI2I: 0, wavespeedReference: 0 };
+    let mounted = true;
+    onDestroy(() => (mounted = false));
+
+    async function uploadImage(slot: keyof typeof uploadTokens, apply: (assetId: string, base64: string) => void) {
+        const token = ++uploadTokens[slot];
+        const img = await selectSingleFile(["jpg", "jpeg", "png", "webp"]);
+        if (!img || !mounted || token !== uploadTokens[slot]) return;
+
+        const assetId = await saveAsset(img.data);
+        if (!mounted || token !== uploadTokens[slot]) return;
+
+        batchRecordWrites(() => apply(assetId, Buffer.from(img.data).toString("base64")));
+    }
+
+    function clearWavespeedReferenceImage() {
+        uploadTokens.wavespeedReference += 1;
+        settings.secrets.wavespeedImage.reference_image = undefined;
+        settings.secrets.wavespeedImage.reference_base64image = undefined;
+    }
 
     // Loads a ComfyUI API workflow file into the workflow field as written, after checking that it parses as JSON.
     async function importComfyWorkflow() {
@@ -201,8 +223,7 @@
         // Reset reference_mode for text-to-image models
         if (selectedModel?.supportsImageInput) {
             settings.secrets.wavespeedImage.reference_mode = "";
-            settings.secrets.wavespeedImage.reference_image = undefined;
-            settings.secrets.wavespeedImage.reference_base64image = undefined;
+            clearWavespeedReferenceImage();
         }
 
         // Reset loras if model doesn't support them
@@ -612,20 +633,12 @@
         <div class="relative">
             <button
                 class="mb-2"
-                onclick={async () => {
-                    const img = await selectSingleFile(["jpg", "jpeg", "png", "webp"]);
-                    if (!img) {
-                        return null;
-                    }
-
-                    const imageData = img.data;
-
-                    settings.memoryTranslateMedia.NAIImgConfig.character_base64image =
-                        Buffer.from(imageData).toString("base64");
-                    const saveId = await saveAsset(imageData);
-                    settings.memoryTranslateMedia.NAIImgConfig.character_image = saveId;
-                    console.log("Character image set:", settings.memoryTranslateMedia.NAIImgConfig.character_image);
-                }}
+                onclick={() =>
+                    uploadImage("novelAiCharacter", (assetId, base64) => {
+                        const config = settings.memoryTranslateMedia.NAIImgConfig;
+                        config.character_image = assetId;
+                        config.character_base64image = base64;
+                    })}
             >
                 {#if !settings.memoryTranslateMedia.NAIImgConfig.character_image || settings.memoryTranslateMedia.NAIImgConfig.character_image === ""}
                     <div
@@ -654,6 +667,7 @@
             {#if settings.memoryTranslateMedia.NAIImgConfig.character_image && settings.memoryTranslateMedia.NAIImgConfig.character_image !== ""}
                 <button
                     onclick={() => {
+                        uploadTokens.novelAiCharacter += 1;
                         settings.memoryTranslateMedia.NAIImgConfig.character_image = undefined;
                         settings.memoryTranslateMedia.NAIImgConfig.character_base64image = undefined;
                     }}
@@ -699,15 +713,12 @@
         <div class="relative">
             <button
                 class="mb-2"
-                onclick={async () => {
-                    const img = await selectSingleFile(["jpg", "jpeg", "png", "webp"]);
-                    if (!img) {
-                        return null;
-                    }
-                    settings.memoryTranslateMedia.NAIImgConfig.base64image = Buffer.from(img.data).toString("base64");
-                    const saveId = await saveAsset(img.data);
-                    settings.memoryTranslateMedia.NAIImgConfig.image = saveId;
-                }}
+                onclick={() =>
+                    uploadImage("novelAiI2I", (assetId, base64) => {
+                        const config = settings.memoryTranslateMedia.NAIImgConfig;
+                        config.image = assetId;
+                        config.base64image = base64;
+                    })}
             >
                 {#if !settings.memoryTranslateMedia.NAIImgConfig.image || settings.memoryTranslateMedia.NAIImgConfig.image === ""}
                     <div
@@ -736,6 +747,7 @@
             {#if settings.memoryTranslateMedia.NAIImgConfig.image && settings.memoryTranslateMedia.NAIImgConfig.image !== ""}
                 <button
                     onclick={() => {
+                        uploadTokens.novelAiI2I += 1;
                         settings.memoryTranslateMedia.NAIImgConfig.image = undefined;
                         settings.memoryTranslateMedia.NAIImgConfig.base64image = undefined;
                     }}
@@ -1096,20 +1108,12 @@
             <div class="relative">
                 <button
                     class="mb-2"
-                    onclick={async () => {
-                        const img = await selectSingleFile(["jpg", "jpeg", "png", "webp"]);
-                        if (!img) {
-                            return null;
-                        }
-
-                        const imageData = img.data;
-
-                        settings.secrets.wavespeedImage.reference_base64image =
-                            Buffer.from(imageData).toString("base64");
-                        const saveId = await saveAsset(imageData);
-                        settings.secrets.wavespeedImage.reference_image = saveId;
-                        console.log("Character image set:", settings.secrets.wavespeedImage.reference_image);
-                    }}
+                    onclick={() =>
+                        uploadImage("wavespeedReference", (assetId, base64) => {
+                            const config = settings.secrets.wavespeedImage;
+                            config.reference_image = assetId;
+                            config.reference_base64image = base64;
+                        })}
                 >
                     {#if !settings.secrets.wavespeedImage.reference_image || settings.secrets.wavespeedImage.reference_image === ""}
                         <div
@@ -1137,10 +1141,7 @@
 
                 {#if settings.secrets.wavespeedImage.reference_image && settings.secrets.wavespeedImage.reference_image !== ""}
                     <button
-                        onclick={() => {
-                            settings.secrets.wavespeedImage.reference_image = undefined;
-                            settings.secrets.wavespeedImage.reference_base64image = undefined;
-                        }}
+                        onclick={clearWavespeedReferenceImage}
                         class="absolute top-2 right-2 bg-red-500 hover:bg-red-700 text-white font-bold py-1 px-2 rounded-sm"
                     >
                         Delete

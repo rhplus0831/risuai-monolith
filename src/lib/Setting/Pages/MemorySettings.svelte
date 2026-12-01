@@ -279,6 +279,11 @@
         target.structured = structured;
     }
 
+    function setStructuredForPreset(change: (structured: StructuredMemorySettings) => void, presetId: string) {
+        const target = settings.hypaV3Presets.items.find((entry) => entry.id === presetId)?.settings;
+        if (target) setStructured(target, change);
+    }
+
     type AdvancedWriterField =
         "writerTemperature" | "createConfidence" | "pageCandidates" | "heldAutoPromote" | "patchBatchEvents";
 
@@ -1163,11 +1168,7 @@
         />
     </div>
     <span class="mb-4 text-xs text-textcolor2" data-structured-memory-screening-help>{text.screeningHelp}</span>
-    <StructuredMemoryPrompts
-        {structured}
-        presetId={currentHypaV3?.id}
-        setStructured={(change) => setStructured(preset, change)}
-    />
+    <StructuredMemoryPrompts {structured} presetId={currentHypaV3.id} setStructured={setStructuredForPreset} />
     {@render sectionTitle("display", text.sections.display)}
     <div class="mb-2 flex items-center" data-structured-memory-volatile-before-last-user>
         <Check

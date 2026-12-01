@@ -289,36 +289,37 @@
     }
 
     async function toggleTranslateExpandedMessage(regenerate: boolean): Promise<void> {
-        if (!expandedMessageState || expandedMessageState.isTranslating) return;
+        const expanded = expandedMessageState;
+        if (!expanded || expanded.isTranslating) return;
 
-        if (expandedMessageState.translation) {
-            expandedMessageState.translation = null;
+        if (expanded.translation) {
+            expanded.translation = null;
             return;
         }
 
-        const message = await getMessageFromChatMemo(expandedMessageState.selectedChatMemo);
+        expanded.isTranslating = true;
+        try {
+            const message = await getMessageFromChatMemo(expanded.selectedChatMemo);
+            if (expandedMessageState !== expanded || !message) return;
 
-        if (!message) return;
+            expanded.translation = "Loading...";
+            // Focus the translation once it has rendered.
+            await tick();
+            if (expandedMessageState !== expanded) return;
 
-        expandedMessageState.isTranslating = true;
-        expandedMessageState.translation = "Loading...";
+            if (expanded.translationRef) {
+                expanded.translationRef.focus();
+                expanded.translationRef.scrollIntoView({
+                    behavior: "smooth",
+                    block: "nearest",
+                });
+            }
 
-        // Focus on translation element after it's rendered
-        await tick();
-
-        if (expandedMessageState.translationRef) {
-            expandedMessageState.translationRef.focus();
-            expandedMessageState.translationRef.scrollIntoView({
-                behavior: "smooth",
-                block: "nearest",
-            });
+            const result = await translate(message.data, regenerate);
+            if (expandedMessageState === expanded) expanded.translation = result;
+        } finally {
+            expanded.isTranslating = false;
         }
-
-        // Translate
-        const result = await translate(message.data, regenerate);
-
-        expandedMessageState.translation = result;
-        expandedMessageState.isTranslating = false;
     }
 
     function isMessageExpanded(chatMemo: string | null): boolean {

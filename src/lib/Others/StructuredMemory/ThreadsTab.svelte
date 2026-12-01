@@ -59,7 +59,17 @@
      * thread opens under Unresolved once a contents reread lists it, and edits wait for that reread.
      */
 
-    let { chatRef, readOnly, refresh, focus, open, onContents }: MemoryPanelTabProps = $props();
+    let {
+        chatRef,
+        readOnly,
+        refresh,
+        focus,
+        open,
+        onContents,
+        beginContentsRead,
+    }: MemoryPanelTabProps & {
+        beginContentsRead?: (ref: MemoryPanelTabProps["chatRef"]) => (value: StructuredMemoryContentsAnswer) => void;
+    } = $props();
 
     /** The rows a list renders at once; a long chat stays cheap behind "show more". */
     const ROWS_AT_ONCE = 200;
@@ -203,6 +213,7 @@
     async function readContents() {
         const ref = chatRef;
         const number = ++readNumber;
+        const publish = beginContentsRead?.(ref);
         const result = await readStructuredMemoryContents(ref);
         if (!mounted || number !== readNumber || !sameChat(ref)) {
             return;
@@ -212,7 +223,8 @@
             for (const id of proposals.keys()) {
                 if (!unresolved.has(id)) proposals.delete(id);
             }
-            onContents?.(result.value, ref);
+            if (publish) publish(result.value);
+            else onContents?.(result.value, ref);
             failure = null;
         } else {
             failure = memoryReadFailureText(result);

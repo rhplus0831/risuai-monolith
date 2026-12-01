@@ -7,7 +7,7 @@
         LockIcon,
         PlusIcon,
     } from "@lucide/svelte";
-    import { untrack } from "svelte";
+    import { onDestroy, untrack } from "svelte";
     import { language } from "src/lang";
     import { alertConfirm, alertError, alertToast } from "src/ts/alert";
     import {
@@ -135,9 +135,12 @@
         open,
         jump,
         rebuild,
-        onContents,
+        beginContentsRead,
         only,
-    }: MemoryPanelTabProps & { only?: "unsupported" } = $props();
+    }: MemoryPanelTabProps & {
+        beginContentsRead?: (ref: MemoryPanelTabProps["chatRef"]) => (value: StructuredMemoryContentsAnswer) => void;
+        only?: "unsupported";
+    } = $props();
 
     /** The rows a list renders at once; a long chat stays cheap behind "show more". */
     const ROWS_AT_ONCE = 200;
@@ -166,6 +169,8 @@
     let contents = $state.raw<StructuredMemoryContentsAnswer | null>(null);
     let failure = $state<string | null>(null);
     let contentsNumber = 0;
+    let mounted = true;
+    onDestroy(() => (mounted = false));
     let coverage = $state.raw<StructuredMemoryCoverage | null>(null);
     let coverageFailure = $state<string | null>(null);
     let coverageNumber = 0;
@@ -480,15 +485,17 @@
 
     /** Reads the contents. An answer for another chat, or one a newer read replaced, changes nothing. */
     async function readContents() {
+        if (!mounted) return;
         const ref = chatRef;
         const number = ++contentsNumber;
+        const publish = beginContentsRead?.(ref);
         const result = await readStructuredMemoryContents(ref);
-        if (number !== contentsNumber || !sameChat(ref)) {
+        if (!mounted || number !== contentsNumber || !sameChat(ref)) {
             return;
         }
         if (result.outcome === "ok") {
             contents = result.value;
-            onContents?.(result.value, ref);
+            publish?.(result.value);
             failure = null;
         } else {
             failure = memoryReadFailureText(result);

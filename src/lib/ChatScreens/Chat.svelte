@@ -122,7 +122,9 @@
         isMessageLocked,
         isMessageStreamed,
         isStreamingMessage,
+        mergeChatMeta,
         patchMessage,
+        pinChat,
         removeMessages,
         setChatMeta,
         setMessageText,
@@ -1401,24 +1403,33 @@
         if (!target || !chat || !current) return;
 
         const bookmarkedId = target.id;
-        const messageContent = current.data;
-        const bookmarks = [...(chat.bookmarks ?? [])];
-        const bookmarkNames = { ...(chat.bookmarkNames ?? {}) };
-
-        const bookmarkIndex = bookmarks.indexOf(bookmarkedId);
-
-        if (bookmarkIndex > -1) {
+        const currentBookmarks = chat.bookmarks ?? [];
+        const bookmarkIndex = currentBookmarks.indexOf(bookmarkedId);
+        if (bookmarkIndex >= 0) {
+            const bookmarks = [...currentBookmarks];
+            const bookmarkNames = { ...(chat.bookmarkNames ?? {}) };
             bookmarks.splice(bookmarkIndex, 1);
             delete bookmarkNames[bookmarkedId];
-        } else {
-            bookmarks.push(bookmarkedId);
+            setChatMeta(target.ref, { bookmarks, bookmarkNames });
+            return;
+        }
 
-            const msgSender = current.role === "user" ? getUserName() : name;
-            const newName = await alertInput(language.bookmarkAskNameOrDefault, [], bookmarkNames[bookmarkedId] || "");
+        const messageContent = current.data;
+        const msgSender = current.role === "user" ? getUserName() : name;
+        const ownerToken = chatOwnerToken(target.ref.chaId);
+        const release = pinChat(target.ref);
+        try {
+            const newName = await alertInput(
+                language.bookmarkAskNameOrDefault,
+                [],
+                chat.bookmarkNames?.[bookmarkedId] || "",
+            );
+            if (chatOwnerToken(target.ref.chaId) !== ownerToken) return;
+            const live = findChat(target.ref);
+            if (!live?.message.some((entry) => entry.chatId === bookmarkedId)) return;
 
-            if (newName && newName.trim() !== "") {
-                bookmarkNames[bookmarkedId] = newName;
-            } else {
+            let bookmarkName = newName;
+            if (!bookmarkName?.trim()) {
                 let defaultName;
 
                 const blacklist = [
@@ -1463,11 +1474,15 @@
                 if (!defaultName) {
                     defaultName = messageContent.slice(0, 50) + "...";
                 }
-                bookmarkNames[bookmarkedId] = msgSender + "| " + defaultName;
+                bookmarkName = msgSender + "| " + defaultName;
             }
+            if (!live.bookmarks?.includes(bookmarkedId)) {
+                setChatMeta(target.ref, { bookmarks: [...(live.bookmarks ?? []), bookmarkedId] });
+            }
+            mergeChatMeta(target.ref, "bookmarkNames", { [bookmarkedId]: bookmarkName });
+        } finally {
+            release();
         }
-
-        setChatMeta(target.ref, { bookmarks, bookmarkNames });
     }
 </script>
 

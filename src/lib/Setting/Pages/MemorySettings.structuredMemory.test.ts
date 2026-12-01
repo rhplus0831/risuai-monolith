@@ -4,8 +4,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createHypaV3Preset } from "../../../../shared/hypaV3Presets.ts";
 import { normalizeModelProfile } from "../../../../shared/presets.ts";
 import { language } from "src/lang";
+import { alertConfirm } from "src/ts/alert";
 import { chatEntry, findChat, selectChat, setChatMeta } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
+import { authFetch } from "src/ts/storage/serverAuth";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import MemorySettings from "./MemorySettings.svelte";
@@ -287,6 +289,46 @@ it.each([
         flushSync();
         expect(settings.hypaV3Presets.items.find(({ id }) => id === "second")!.settings.structured[key]).toBe(expected);
         expect(settings.hypaV3Presets.items.find(({ id }) => id === "first")!.settings.structured[key]).toBe(false);
+    }
+});
+
+it("seeds fine-tuning only on the preset that requested defaults before a preset switch", async () => {
+    settings.ui.memoryAlgorithmType = "structuredMemory";
+    let answer!: (response: Response) => void;
+    let startRead!: () => void;
+    const pending = new Promise<Response>((resolve) => (answer = resolve));
+    const started = new Promise<void>((resolve) => (startRead = resolve));
+    const fetch = vi.mocked(authFetch);
+    const original = fetch.getMockImplementation()!;
+    fetch.mockImplementation(async (url, init, options) => {
+        if (url !== "/api/memory/structured/default-prompts") return original(url, init, options);
+        startRead();
+        return pending;
+    });
+    vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+    const defaults = {
+        analysis: { frame: "Analysis frame", format: "", rules: "" },
+        patch: { frame: "Patch frame", format: "", rules: "" },
+    };
+    try {
+        open();
+        target.querySelector<HTMLInputElement>("[data-structured-memory-prompts] input[type=checkbox]")!.click();
+        await started;
+        change(selectWith("first"), "second");
+        expect(settings.hypaV3Presets.selectedId).toBe("second");
+        answer(Response.json(defaults));
+        await vi.advanceTimersByTimeAsync(0);
+        const prompts = (id: string) =>
+            settings.hypaV3Presets.items.find((entry) => entry.id === id)!.settings.structured;
+        expect(prompts("second")).toMatchObject({ fineTuning: false, analysisPrompt: "", patchPrompt: "" });
+        expect(prompts("first")).toMatchObject({
+            fineTuning: true,
+            analysisPrompt: defaults.analysis.frame,
+            patchPrompt: defaults.patch.frame,
+        });
+    } finally {
+        answer(Response.json(defaults));
+        fetch.mockImplementation(original);
     }
 });
 

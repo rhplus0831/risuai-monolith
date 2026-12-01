@@ -21,6 +21,7 @@ import { beginLocalSend } from "src/ts/process/localSends";
 import { noteGenerationFrame } from "src/ts/process/generationProgress.svelte";
 import { followedJobs } from "src/ts/process/serverCommands";
 import { noteMemoryTaskFrame, resetMemoryTasks } from "src/ts/process/memoryTasks.svelte";
+import { abandonStructuredMemoryRebuild } from "src/ts/process/structuredMemory.svelte";
 import { alertConfirm, alertError, alertToast } from "src/ts/alert";
 import {
     ADOPTED_WRITER_RUN,
@@ -51,6 +52,7 @@ import {
     settle,
     setupStructuredMemoryPanel,
     target,
+    typePageField,
 } from "./tests/panelHarness";
 
 const io = vi.hoisted(() => ({
@@ -575,6 +577,122 @@ it("offers a language rebuild without starting it and confirms rebuild, start ov
     await settle();
     expect(query("[data-memory-rebuild-offer]")).toBeNull();
 });
+
+it("keeps a rebuild abandoned when an unmounted Pages tab finishes its older read", async () => {
+    const state = serveRebuildContents();
+    state.rebuild = { mode: "rebuild", done: 1, total: 5, resumable: true, reason: "cancelled" };
+    await open();
+    const stale = structuredClone(state);
+    const pending = deferred<void>();
+    const fetch = io.authFetch.getMockImplementation()!;
+    let heldReads = 0;
+    let hold = true;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (hold && url === "/api/memory/structured/c/k") {
+            heldReads += 1;
+            await pending.promise;
+            return Response.json(stale);
+        }
+        return fetch(url, init, options);
+    });
+    try {
+        click("[data-memory-panel-refresh]");
+        await settle();
+        expect(heldReads).toBe(1);
+        hold = false;
+        await chooseTab("settings");
+        vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+        press("[data-memory-rebuild-abandon]");
+        await settle();
+        expect(query("[data-memory-rebuild]")).toBeNull();
+        expect(query("[data-memory-panel-read-only]")).toBeNull();
+    } finally {
+        pending.resolve();
+        await settle();
+    }
+
+    expect(query("[data-memory-rebuild]")).toBeNull();
+    expect(query("[data-memory-panel-read-only]")).toBeNull();
+});
+
+it.each(["held", "threads"] as const)(
+    "keeps the panel writable when an older %s contents read finishes after refresh",
+    async (tab) => {
+        const state = serveRebuildContents();
+        state.heldCandidates = [
+            {
+                id: "shrine",
+                type: "location",
+                title: "A shrine",
+                aliases: [],
+                reason: "Seen by the river",
+                firstAt: 1,
+                lastAt: 2,
+                mentions: 1,
+                bestConfidence: 0.6,
+                lastConfidence: 0.6,
+            },
+        ];
+        const stale = deferred<Response>();
+        const fetch = io.authFetch.getMockImplementation()!;
+        let holdNext = false;
+        let held = false;
+        let refreshed = false;
+        io.authFetch.mockImplementation(async (url, init, options) => {
+            if (url === "/api/memory/structured/c/k") {
+                if (holdNext) {
+                    holdNext = false;
+                    held = true;
+                    return stale.promise;
+                }
+                if (held) refreshed = true;
+            }
+            if (url.endsWith("/held")) {
+                holdNext = true;
+                state.heldCandidates = [];
+                return Response.json({ revision: "r2", heldCandidates: [] });
+            }
+            if (url.endsWith("/edits")) {
+                holdNext = true;
+                return Response.json({
+                    revision: "r2",
+                    kind: "threads",
+                    data: { id: "t", title: "Find the key", who: [], state: "open" },
+                });
+            }
+            return fetch(url, init, options);
+        });
+        await open();
+        await chooseTab(tab);
+        if (tab === "held") {
+            [...target.querySelectorAll<HTMLButtonElement>("[data-memory-held] button")]
+                .find((button) => button.textContent?.trim() === language.structuredMemory.held.dismiss)!
+                .click();
+        } else {
+            press("[data-memory-thread-add]");
+            typePageField("[data-memory-thread-add-title] input", "Find the key");
+            press("[data-memory-thread-add-save]");
+        }
+        await settle();
+        expect(held).toBe(true);
+        // The settled abandon makes the refresh start a new request while the tab still awaits the old one.
+        expect(await abandonStructuredMemoryRebuild(ref)).toMatchObject({ outcome: "ok" });
+        click("[data-memory-panel-refresh]");
+        await settle();
+        expect(refreshed).toBe(true);
+        expect(query("[data-memory-panel-read-only]")).toBeNull();
+
+        stale.resolve(
+            Response.json({
+                ...state,
+                rebuild: { mode: "rebuild", done: 1, total: 5, resumable: true, reason: "cancelled" },
+            }),
+        );
+        await settle();
+        expect(query("[data-memory-rebuild]")).toBeNull();
+        expect(query("[data-memory-panel-read-only]")).toBeNull();
+    },
+);
 
 it("retains stopped rebuild controls and the write fence until a refresh confirms the rebuild ended", async () => {
     const state = serveRebuildContents();
