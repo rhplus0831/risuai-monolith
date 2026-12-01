@@ -322,7 +322,7 @@ it("shows run metrics and extracted items beside their verified or unverified qu
     await chooseTab("log");
     const row = query('[data-memory-run="failed"]')!;
     expect(row.textContent).toContain(language.structuredMemory.log.range(2, 5, 2));
-    expect(row.textContent).toContain(language.structuredMemory.receipt.tokens(23, 17));
+    expect(row.textContent).toContain(language.structuredMemory.receipt.tokensWithRatio(23, 17, 57, 43));
     expect(row.textContent).toContain(language.structuredMemory.log.seconds(1250));
     expect(row.textContent).toContain("provider failure");
     expect(row.textContent).toContain(literal);
@@ -403,6 +403,68 @@ it("shows only the reported stage models in each Log row header", async () => {
     );
     expectModels("failed", "Partial run model", ["analysis", "early-analysis-model"]);
     expectModels("skipped", "Legacy run model");
+});
+
+it("opens an applied page and reveals the exact ended thread beyond the first group of rows from Log links", async () => {
+    const state = serveMemory();
+    const contentsPath = "/api/memory/structured/c/k";
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (url === contentsPath) {
+            const contents = await (await fetch(url, init, options)).json();
+            return Response.json({
+                ...contents,
+                threads: [
+                    ...contents.threads,
+                    ...Array.from({ length: 201 }, (_, index) => ({
+                        id: `other-${index}`,
+                        title: `Ended thread ${index}`,
+                        state: "done",
+                        bytes: 1,
+                    })),
+                    { id: "open-thread", title: "Unresolved thread", state: "open", bytes: 1 },
+                ],
+            });
+        }
+        if (url.startsWith(`${contentsPath}/runs`)) {
+            return Response.json({
+                revision: state.revision,
+                next: null,
+                total: 1,
+                runs: [
+                    {
+                        id: "linked",
+                        result: "recorded",
+                        receipt: { pages: [{ pageId: state.page.id, title: state.page.title }] },
+                        analysis: { event: { openThreads: { close: [state.thread.id] } } },
+                    },
+                ],
+            });
+        }
+        return fetch(url, init, options);
+    });
+    await open();
+    const pressLink = async (label: string) => {
+        await chooseTab("log");
+        click("[data-memory-run] button[aria-expanded]");
+        const link = [...query("[data-memory-run]")!.querySelectorAll("button")].find(
+            (button) => button.textContent?.trim() === label,
+        );
+        expect(link).toBeDefined();
+        link!.click();
+        await settle();
+    };
+
+    await pressLink(state.page.title);
+    expect(query('[data-memory-panel="pages"] [data-memory-page-read]')?.textContent).toContain("Original memory");
+
+    await pressLink(state.thread.title);
+    expect(query('[data-memory-panel="threads"] [data-memory-thread-filter="ended"]')).not.toBeNull();
+    const expanded = [...target.querySelectorAll('[data-memory-thread] button[aria-expanded="true"]')];
+    expect(expanded).toHaveLength(1);
+    expect(expanded[0].textContent).toContain(state.thread.title);
+    expect(query('[data-memory-thread="open"]')).toBeNull();
+    expect(reads("records/threads/t")).toHaveLength(1);
 });
 
 it("restarts Log pagination on a changed revision without keeping older rows", async () => {

@@ -159,21 +159,40 @@
 
     let appliedFocus: MemoryPanelTabProps["focus"] = null;
     $effect(() => {
-        if (contents && focus !== appliedFocus) {
-            appliedFocus = focus;
-            if (focus?.tab === "threads" && focus.view === "quiet" && quiet.size) filter = "quiet";
-            if (focus?.tab === "threads" && focus.review && !reviewedTargets.has(focus)) {
-                reviewedTargets.add(focus);
-                untrack(() => void review(reviewIds(quiet.keys())));
+        const target = focus;
+        if (contents && target !== appliedFocus) {
+            appliedFocus = target;
+            if (target?.tab === "threads") {
+                const thread = contents.threads.find(({ id }) => id === target.id);
+                if (thread) {
+                    untrack(() => {
+                        const group = memoryThreadGroup(thread.state);
+                        setFilter(group);
+                        setQuery("");
+                        shown = Math.max(shown, groups[group].findIndex(({ id }) => id === thread.id) + 1);
+                        if (openId !== thread.id) toggle(thread.id);
+                    });
+                } else if (target.view === "quiet" && quiet.size) {
+                    untrack(() => setFilter("quiet"));
+                }
+                if (target.review && !reviewedTargets.has(target)) {
+                    reviewedTargets.add(target);
+                    untrack(() => void review(reviewIds(quiet.keys())));
+                }
             }
         }
-        if (filter === "quiet" && !quiet.size) filter = "unresolved";
+        if (filter === "quiet" && !quiet.size) setFilter("unresolved");
     });
-    $effect(() => {
-        filter;
-        query;
-        shown = ROWS_AT_ONCE;
-    });
+
+    function setFilter(value: Filter) {
+        if (filter !== value) shown = ROWS_AT_ONCE;
+        filter = value;
+    }
+
+    function setQuery(value: string) {
+        if (query !== value) shown = ROWS_AT_ONCE;
+        query = value;
+    }
 
     const titles = (rows: readonly { id: string; title: string }[] = []) =>
         new Map<string, string>(rows.map(({ id, title }) => [id, title]));
@@ -320,8 +339,8 @@
         const { revision, data } = result.value;
         contents = { ...before, revision };
         addOpen = false;
-        filter = "unresolved";
-        query = "";
+        setFilter("unresolved");
+        setQuery("");
         openNumber += 1;
         openId = data.id;
         openThread = data;
@@ -419,13 +438,19 @@
         <p class="text-textcolor2">{panelText.loading}</p>
     {:else}
         <div class="max-w-full overflow-x-auto shrink-0" data-memory-thread-filter={filter}>
-            <SegmentedControl bind:value={filter} options={filters} size="sm" margin={false} label={text.filterGroup} />
+            <SegmentedControl
+                bind:value={() => filter, (value) => setFilter(value as Filter)}
+                options={filters}
+                size="sm"
+                margin={false}
+                label={text.filterGroup}
+            />
         </div>
         <label data-memory-thread-title-filter>
             <span class="sr-only">{text.filterTitle}</span>
             <TextInput
                 id="memory-thread-title-filter"
-                bind:value={query}
+                bind:value={() => query, setQuery}
                 placeholder={text.filterTitle}
                 size="sm"
                 fullwidth

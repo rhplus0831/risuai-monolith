@@ -1,53 +1,77 @@
 <script lang="ts">
     import { ChevronDownIcon, ChevronRightIcon, DownloadIcon } from "@lucide/svelte";
-    import { untrack } from "svelte";
+    import { onDestroy, untrack } from "svelte";
     import { language } from "src/lang";
+    import Button from "src/lib/UI/GUI/Button.svelte";
     import { alertError } from "src/ts/alert";
     import { downloadFile } from "src/ts/globalApi.svelte";
     import {
         buildStructuredMemoryLog,
         memoryItemsUsed,
+        memoryRunSummaryView,
         memoryRunView,
+        readStructuredMemoryContents,
         readStructuredMemoryRuns,
+        type MemoryPanelTabProps,
         type MemoryRunView,
     } from "src/ts/process/structuredMemory.svelte";
     import { findChat, type ChatRef } from "src/ts/storage/chatStore.svelte";
-    import Button from "src/lib/UI/GUI/Button.svelte";
-    import type { StructuredMemoryLogRun } from "../../../../shared/structuredMemory.ts";
+    import {
+        MEMORY_RUN_KINDS,
+        MEMORY_USAGE_STAGES,
+        type StructuredMemoryContentsAnswer,
+        type StructuredMemoryLogRun,
+        type StructuredMemoryRunsSummary,
+    } from "../../../../shared/structuredMemory.ts";
     import MemoryEventFacts from "./MemoryEventFacts.svelte";
-    import { codeText, memoryReadFailureText, memoryReasonText, storyTimeText } from "./memoryText";
+    import MemoryLinkButton from "./MemoryLinkButton.svelte";
+    import RunTokenBreakdown from "./RunTokenBreakdown.svelte";
+    import {
+        codeText,
+        memoryEntityResolver,
+        memoryModelLabel,
+        memoryReadFailureText,
+        memoryReasonText,
+        memoryTimestampText,
+        storyTimeText,
+        type MemoryEntityLabel,
+        type MemoryEntityResolver,
+    } from "./memoryText";
 
-    /**
-     * Run rows preserve what the model extracted, even where admitted records differ. `memoryRunView`
-     * in src/ts/process/structuredMemory.svelte.ts reads stored runs as data of any shape; model text,
-     * quotes, and an unreadable answer are plain text. Unverified quotes match by kind and text, so equal
-     * quotes are both marked. Last-send badges follow committed event ids, not run ids.
-     *
-     * Rounds are tied to the first revision; a later `changed` refusal restarts the list. JSON export
-     * uses `buildStructuredMemoryLog` in src/ts/process/structuredMemory.svelte.ts to read all rounds at
-     * one revision, restarting on change; its envelope is `{ logVersion, revision, runs }`.
-     */
-
-    interface Props {
-        chatRef: ChatRef;
-        readOnly: boolean;
-        refresh: number;
-    }
-
-    let { chatRef, readOnly, refresh }: Props = $props();
+    let { chatRef, readOnly, refresh, open }: MemoryPanelTabProps = $props();
 
     const text = language.structuredMemory.log;
-    const receiptText = language.structuredMemory.receipt;
-    const warningKinds = language.structuredMemory.warningKinds;
-    const refusalKinds = language.structuredMemory.refusalKinds;
-    const unverifiedReasons = language.structuredMemory.unverifiedReasons;
-    const panelText = language.structuredMemory.panel;
-    const modelStages = ["analysis", "patch", "compact"] as const;
+    const {
+        receipt: receiptText,
+        warningKinds,
+        refusalKinds,
+        unverifiedReasons,
+        panel: panelText,
+        pages,
+    } = language.structuredMemory;
+    const legacyStages = ["analysis", "patch", "compact"] as const;
+    const stageColors = {
+        analysis: "bg-primary-500",
+        patch: "bg-secondary-500",
+        compact: "bg-neutral-400",
+        chapter: "bg-meter-memory",
+        threadReview: "bg-meter-character",
+    };
+    const kindColors = {
+        record: "bg-primary-500",
+        flush: "bg-secondary-500",
+        chapter: "bg-meter-memory",
+        threadReview: "bg-meter-character",
+    };
+    const filters = ["all", "record", "flush", "review", "issues"] as const;
+    let filter = $state<(typeof filters)[number]>("all");
 
     let runs = $state.raw<StructuredMemoryLogRun[]>([]);
+    let contents = $state.raw<StructuredMemoryContentsAnswer | null>(null);
+    let summary = $state.raw<StructuredMemoryRunsSummary | "unavailable" | undefined>(undefined);
     let total = $state(0);
     let next = $state<number | null>(null);
-    /** The revision of the list's first round, which every later round names. */
+    /** All pagination rounds name the revision of the first. */
     let revision: string | undefined;
     let loaded = $state(false);
     let reading = $state(false);
@@ -55,22 +79,75 @@
     let exporting = $state(false);
     let expanded = $state.raw(new Set<string>());
     let readNumber = 0;
+    let contentsReadNumber = 0;
+    let mounted = true;
+    onDestroy(() => {
+        mounted = false;
+    });
 
     const views = $derived(runs.map((run) => memoryRunView(run)));
+    const wholeChat = $derived(summary !== undefined && summary !== "unavailable" ? summary : null);
+    const totals = $derived(wholeChat ?? memoryRunSummaryView(views));
+    const kindShares = $derived(
+        MEMORY_RUN_KINDS.map((kind) => ({
+            label: text.kinds[kind],
+            color: kindColors[kind],
+            tokens: (totals.byKind[kind]?.inputTokens ?? 0) + (totals.byKind[kind]?.outputTokens ?? 0),
+        })).filter(({ tokens }) => tokens > 0),
+    );
+    const stageShares = $derived(
+        MEMORY_USAGE_STAGES.map((stage) => ({
+            label: text.stageModels[stage],
+            color: stageColors[stage],
+            tokens: (totals.byStage[stage]?.inputTokens ?? 0) + (totals.byStage[stage]?.outputTokens ?? 0),
+        })).filter(({ tokens }) => tokens > 0),
+    );
     const usedEvents = $derived(memoryItemsUsed(findChat(chatRef)?.message ?? [], "event"));
+    const pendingEvents = $derived(
+        new Set(
+            (contents?.events ?? []).flatMap((event) =>
+                event?.status === "active" && event.pendingPatch === true ? [event.id] : [],
+            ),
+        ),
+    );
+    const visible = $derived(
+        views.filter((view) => {
+            switch (filter) {
+                case "all":
+                    return true;
+                case "review":
+                    return view.kind === "chapter" || view.kind === "threadReview";
+                case "issues":
+                    return (
+                        view.result === "failed" ||
+                        view.warnings.length > 0 ||
+                        view.usage?.stages.some(({ status }) => status === "failed")
+                    );
+                default:
+                    return view.kind === filter;
+            }
+        }),
+    );
 
-    /**
-     * Reads the round at `cursor`, after the runs in `held`. An answer for another chat, or one a newer
-     * read replaced, changes nothing. A round that finds the memory moved on restarts the list.
-     */
+    const sameChat = (ref: ChatRef) => ref.chaId === chatRef.chaId && ref.chatId === chatRef.chatId;
+
+    async function readContents(ref: ChatRef) {
+        const number = ++contentsReadNumber;
+        contents = null;
+        const result = await readStructuredMemoryContents(ref);
+        if (mounted && number === contentsReadNumber && sameChat(ref) && result.outcome === "ok") {
+            contents = result.value;
+        }
+    }
+
+    /** A changed revision restarts pagination from the newest run. */
     async function readRound(cursor: number, held: readonly StructuredMemoryLogRun[], tiedTo: string | undefined) {
         const ref = chatRef;
         const number = ++readNumber;
         reading = true;
+        if (cursor === 0) void readContents(ref);
         const result = await readStructuredMemoryRuns(ref, cursor, tiedTo);
-        if (number !== readNumber || ref.chaId !== chatRef.chaId || ref.chatId !== chatRef.chatId) {
-            return;
-        }
+        if (!mounted || number !== readNumber || !sameChat(ref)) return;
         if (result.outcome === "refused" && result.reason === "changed" && tiedTo !== undefined) {
             void readRound(0, [], undefined);
             return;
@@ -82,6 +159,7 @@
             total = result.value.total;
             next = result.value.next;
             revision = result.value.revision;
+            if (cursor === 0) summary = result.value.summary;
             failure = null;
         } else {
             failure = memoryReadFailureText(result);
@@ -94,11 +172,9 @@
     });
 
     function toggle(id: string) {
-        const open = new Set(expanded);
-        if (!open.delete(id)) {
-            open.add(id);
-        }
-        expanded = open;
+        const nextExpanded = new Set(expanded);
+        if (!nextExpanded.delete(id)) nextExpanded.add(id);
+        expanded = nextExpanded;
     }
 
     async function exportLog() {
@@ -117,15 +193,125 @@
         }
     }
 
-    function rangeText({ range }: MemoryRunView): string {
-        return range ? text.range(range.first, range.last, range.count) : text.noMessages;
+    function subjectText({ subject, range, kind }: MemoryRunView): string {
+        switch (subject?.kind) {
+            case "flush":
+                return text.flushSubject(subject.events);
+            case "chapter":
+                return subject.title || text.chapterSubject(subject.events);
+            case "threadReview":
+                return text.threadReviewSubject(subject.threads);
+            default:
+                return range
+                    ? text.range(range.first, range.last, range.count)
+                    : kind === "record"
+                      ? text.noMessages
+                      : "";
+        }
+    }
+
+    function openPage(id: string, historyId?: string) {
+        open({ tab: "pages", id, ...(historyId === undefined ? {} : { historyId }) });
+    }
+
+    function openThread(id: string) {
+        open({ tab: "threads", id });
+    }
+
+    function hasDetails(view: MemoryRunView): boolean {
+        const { subject, event, answer, candidates, refused, unverified, warnings } = view;
+        return (
+            view.kind === "record" ||
+            event !== null ||
+            answer !== undefined ||
+            candidates.length + refused.length + unverified.length + warnings.length > 0 ||
+            subject?.kind === "flush" ||
+            (subject?.kind === "chapter" && Boolean(subject.title || subject.remake)) ||
+            (subject?.kind === "threadReview" && subject.verdicts !== undefined)
+        );
+    }
+
+    function stageChip(stage: NonNullable<MemoryRunView["usage"]>["stages"][number]): string {
+        const label = text.stageModels[stage.stage];
+        if (stage.status && stage.status !== "ok") return `${label} · ${text.stageStatuses[stage.status]}`;
+        if (stage.calls > 1) return `${label} ×${stage.calls}`;
+        return `${label} ${stage.inputTokens.toLocaleString()}→${stage.outputTokens.toLocaleString()}`;
     }
 </script>
+
+{#snippet summaryBreakdown(label: string, segments: { label: string; color: string; tokens: number }[])}
+    {@const sum = segments.reduce((total, segment) => total + segment.tokens, 0)}
+    {#if sum > 0}
+        <div class="min-w-0 space-y-1 text-xs">
+            <div class="font-medium">{label}</div>
+            <div class="flex h-1.5 overflow-hidden rounded-full" aria-hidden="true">
+                {#each segments as segment}
+                    <span class={segment.color} style:width={`${(segment.tokens / sum) * 100}%`}></span>
+                {/each}
+            </div>
+            <ul class="flex flex-wrap gap-x-3 gap-y-1 text-textcolor2">
+                {#each segments as segment}
+                    <li class="flex items-center gap-1">
+                        <span class="size-2 shrink-0 rounded-sm {segment.color}" aria-hidden="true"></span>
+                        {segment.label} · {segment.tokens.toLocaleString()}
+                    </li>
+                {/each}
+            </ul>
+        </div>
+    {/if}
+{/snippet}
+
+{#snippet entity({ label, id, linkable, title }: MemoryEntityLabel, navigate: (id: string) => void)}
+    {#if linkable && id !== undefined}
+        <MemoryLinkButton {label} quiet onclick={() => navigate(id)} />
+    {:else}
+        <span {title}>{label}</span>
+    {/if}
+{/snippet}
+
+{#snippet appliedChanges(view: MemoryRunView, resolvePage: MemoryEntityResolver)}
+    {#if view.changes.length}
+        <section class="space-y-2">
+            <h3 class="font-semibold">{text.appliedChanges}</h3>
+            <ul class="grid gap-2">
+                {#each view.changes as change}
+                    {@const page = resolvePage(change.pageId)}
+                    <li class="min-w-0 rounded-md border border-darkborderc p-2">
+                        <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <MemoryLinkButton
+                                label={page.label}
+                                title={page.title}
+                                onclick={() => openPage(change.pageId, change.historyId)}
+                            />
+                            <span class="text-xs text-textcolor2"
+                                >{change.created ? text.newPage : text.updatedPage}</span
+                            >
+                        </div>
+                        {#if change.sections.length}
+                            <ul class="mt-1 flex flex-wrap gap-x-2 gap-y-1 text-xs text-textcolor2">
+                                {#each change.sections as section}
+                                    {@const heading = codeText(pages.headings, section.heading)}
+                                    <li class="min-w-0">
+                                        <MemoryLinkButton
+                                            label={heading}
+                                            quiet
+                                            onclick={() => openPage(change.pageId, section.historyId)}
+                                        />
+                                    </li>
+                                {/each}
+                            </ul>
+                        {/if}
+                    </li>
+                {/each}
+            </ul>
+        </section>
+    {/if}
+{/snippet}
 
 {#snippet quote(quoted: string, unverified: boolean)}
     {#if quoted !== ""}
         <blockquote
-            class="pl-2 border-l-2 whitespace-pre-wrap break-words border-darkborderc text-textcolor2"
+            class="border-l-2 border-darkborderc pl-2 whitespace-pre-wrap text-textcolor2"
             data-memory-quote={unverified ? "unverified" : undefined}
         >
             {quoted}
@@ -136,140 +322,267 @@
     {/if}
 {/snippet}
 
-{#snippet extraction(view: MemoryRunView)}
+{#snippet extraction(view: MemoryRunView, resolvePage: MemoryEntityResolver, resolveThread: MemoryEntityResolver)}
     {#if view.event}
         {@const event = view.event}
+        {@const storyTime = storyTimeText(event.storyTime)}
         <p class="font-semibold">{event.title}</p>
         <p class="whitespace-pre-wrap">{event.summary}</p>
-        {#if storyTimeText(event.storyTime) !== ""}
+        {#if storyTime}
+            <p>{text.storyTime}: {storyTime}</p>
+        {/if}
+        {#if event.participants.length}
             <p>
-                {text.storyTime}: {storyTimeText(event.storyTime)}
+                {text.participants}:
+                {#each event.participants as id, index}
+                    {index > 0 ? ", " : ""}{@render entity(resolvePage(id), openPage)}
+                {/each}
             </p>
         {/if}
-        {#if event.participants.length > 0}
-            <p>{text.participants}: {event.participants.join(", ")}</p>
-        {/if}
-        {#if event.keyLines.length > 0}
-            <h3 class="font-semibold">{text.keyLines}</h3>
+        {#if event.keyLines.length}
+            <h4 class="font-semibold">{text.keyLines}</h4>
             {#each event.keyLines as line}
-                {#if line.speaker !== ""}
-                    <p>{line.speaker}</p>
+                {#if line.speaker}
+                    <p>{@render entity(resolvePage(line.speaker), openPage)}</p>
                 {/if}
                 {@render quote(line.text, line.unverified)}
             {/each}
         {/if}
-        <MemoryEventFacts {event} />
-    {:else}
+        <MemoryEventFacts {event} {resolvePage} {resolveThread} onOpenPage={openPage} onOpenThread={openThread} />
+    {:else if view.kind === "record" && view.answer === undefined}
         <p class="text-textcolor2">{text.noExtraction}</p>
     {/if}
-    {#if view.answer !== undefined}
-        <h3 class="font-semibold">{text.answer}</h3>
-        <pre
-            class="p-2 overflow-auto font-mono text-xs whitespace-pre-wrap break-words rounded-md max-h-80 bg-darkbg"
-            data-memory-run-answer>{view.answer}</pre>
+
+    {#if view.subject?.kind === "flush"}
+        <p>{text.flushPages(view.subject.pages)}</p>
+        {#if view.subject.eventTitles?.length}
+            <ul class="list-inside list-disc">
+                {#each view.subject.eventTitles as title}<li>{title}</li>{/each}
+            </ul>
+        {/if}
+    {:else if view.subject?.kind === "chapter"}
+        {#if view.subject.title}
+            <p>{text.chapterSubject(view.subject.events)}</p>
+        {/if}
+        {#if view.subject.remake}
+            <p>{text.chapterRemade}</p>
+        {/if}
+    {:else if view.subject?.kind === "threadReview" && view.subject.verdicts}
+        {@const { done, cancelled, keep } = view.subject.verdicts}
+        <p>{text.reviewVerdicts(done, cancelled, keep)}</p>
     {/if}
-    {#if view.candidates.length > 0}
-        <h3 class="font-semibold">{text.candidates}</h3>
+
+    {#if view.candidates.length}
+        <h4 class="font-semibold">{text.candidates}</h4>
         {#each view.candidates as candidate}
             <p>
-                {candidate.created ? `${text.newPage}: ` : ""}{candidate.title}{candidate.pageType
-                    ? ` (${candidate.pageType})`
-                    : ""}{candidate.confidence === undefined ? "" : `, ${text.confidence}: ${candidate.confidence}`}
+                <span class="rounded-sm bg-darkbutton px-1.5 text-xs">
+                    {candidate.created ? text.newPage : text.updateCandidate}
+                </span>
+                {@render entity(resolvePage(candidate.targetId ?? candidate.title), openPage)}
+                {candidate.pageType ? ` (${codeText(pages.types, candidate.pageType)})` : ""}
+                {candidate.confidence === undefined ? "" : ` · ${text.confidence} ${candidate.confidence}`}
             </p>
-            {#if candidate.reason !== ""}
+            {#if candidate.reason}
                 <p class="text-textcolor2">{candidate.reason}</p>
             {/if}
         {/each}
     {/if}
-    {#if view.refused.length > 0}
-        <h3 class="font-semibold">{receiptText.refused}</h3>
+    {#if view.refused.length}
+        <h4 class="font-semibold">{receiptText.refused}</h4>
         {#each view.refused as item}
-            <p>{item.candidate}{item.refusal ? `: ${codeText(refusalKinds, item.refusal)}` : ""}</p>
-        {/each}
-    {/if}
-    {#if view.unverified.length > 0}
-        <h3 class="font-semibold">{receiptText.unverified}</h3>
-        {#each view.unverified as item}
             <p>
-                {item.text}{item.reason ? ` (${codeText(unverifiedReasons, item.reason)})` : ""}
+                {@render entity(resolvePage(item.targetId ?? item.candidate), openPage)}
+                {item.refusal ? ` · ${codeText(refusalKinds, item.refusal)}` : ""}
             </p>
         {/each}
     {/if}
-    {#if view.warnings.length > 0}
-        <h3 class="font-semibold">{receiptText.warnings}</h3>
-        {#each view.warnings as warning}
-            <p>{codeText(warningKinds, warning.kind)}{warning.detail ? `: ${warning.detail}` : ""}</p>
+    {#if view.unverified.length}
+        <h4 class="font-semibold">{receiptText.unverified}</h4>
+        {#each view.unverified as item}
+            <p>{item.text}{item.reason ? ` (${codeText(unverifiedReasons, item.reason)})` : ""}</p>
         {/each}
+    {/if}
+    {#if view.warnings.length}
+        <h4 class="font-semibold">{receiptText.warnings}</h4>
+        {#each view.warnings as warning}
+            <p>
+                {codeText(warningKinds, warning.kind)}
+                {#if warning.pageId}
+                    {" · "}{@render entity(resolvePage(warning.pageId), openPage)}
+                {/if}
+                {#if warning.heading}
+                    {" · "}{codeText(pages.headings, warning.heading)}
+                {/if}
+                {#if warning.detail}
+                    {" · "}
+                    {#if warning.kind === "unknownThread" || warning.kind === "endedThread"}
+                        {@render entity(resolveThread(warning.detail), openThread)}
+                    {:else}
+                        {warning.detail}
+                    {/if}
+                {/if}
+            </p>
+        {/each}
+    {/if}
+    {#if view.answer !== undefined}
+        <h4 class="font-semibold">{text.answer}</h4>
+        <pre
+            class="max-h-80 min-w-0 overflow-y-auto rounded-md bg-darkbg p-2 font-mono text-xs whitespace-pre-wrap"
+            data-memory-run-answer>{view.answer}</pre>
     {/if}
 {/snippet}
 
-<div class="flex flex-col min-w-0 gap-2 text-sm" data-memory-log data-read-only={readOnly}>
+<div class="flex min-w-0 flex-col gap-3 text-sm wrap-anywhere" data-memory-log data-read-only={readOnly}>
     {#if failure !== null}
         <p role="alert" class="text-draculared" data-memory-panel-failure>{failure}</p>
     {:else if !loaded}
         <p class="text-textcolor2">{panelText.loading}</p>
-    {:else if views.length === 0}
+    {:else if views.length === 0 && next === null}
         <p class="text-textcolor2">{text.empty}</p>
     {:else}
-        <div class="flex items-center justify-between gap-2">
-            <span class="text-textcolor2">{text.total(views.length, total)}</span>
-            <Button size="sm" styled="outlined" disabled={exporting} onclick={exportLog}>
-                <span class="flex items-center gap-1">
-                    <DownloadIcon size={16} />
-                    {text.export}
-                </span>
-            </Button>
+        <section
+            class="flex min-w-0 flex-col gap-2 rounded-md border border-darkborderc bg-darkbg p-3"
+            data-memory-log-summary
+        >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="flex flex-wrap items-center gap-x-2 font-semibold">
+                    {text.summary}
+                    <span class="rounded-sm bg-darkbutton px-1.5 text-xs font-normal text-textcolor2">
+                        {wholeChat ? text.wholeChat : text.loadedRuns}
+                    </span>
+                </h2>
+                <Button size="sm" styled="outlined" disabled={exporting} onclick={exportLog}>
+                    <span class="flex items-center gap-1"><DownloadIcon size={16} />{text.export}</span>
+                </Button>
+            </div>
+            <RunTokenBreakdown input={totals.inputTokens} output={totals.outputTokens} />
+            <div class="flex flex-wrap gap-x-3 gap-y-1 text-xs text-textcolor2">
+                <span
+                    >{text.averageTokens(
+                        totals.totalRuns
+                            ? Math.round((totals.inputTokens + totals.outputTokens) / totals.totalRuns)
+                            : 0,
+                    )}</span
+                >
+                <span>{text.failedRuns(totals.failedRuns)}</span>
+                <span>{text.deferredRuns(totals.deferredRuns)}</span>
+            </div>
+            {#if totals.detailedRuns > 0}
+                {@render summaryBreakdown(text.byKind, kindShares)}
+                {@render summaryBreakdown(text.byStage, stageShares)}
+                {#if stageShares.length && totals.detailedRuns < totals.totalRuns}
+                    <p class="text-xs text-textcolor2">{text.detailedRuns(totals.detailedRuns, totals.totalRuns)}</p>
+                {/if}
+            {/if}
+        </section>
+
+        <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label={text.filter}>
+            {#each filters as value (value)}
+                <button
+                    type="button"
+                    class={[
+                        "rounded-md border px-2 py-1 text-xs hover:bg-selected",
+                        filter === value
+                            ? "border-primary-500 bg-primary-500/15"
+                            : "border-darkborderc text-textcolor2",
+                    ]}
+                    aria-pressed={filter === value}
+                    onclick={() => (filter = value)}>{text.filters[value]}</button
+                >
+            {/each}
         </div>
-        <ul class="flex flex-col min-w-0 gap-2">
-            {#each views as view (view.id)}
-                {@const open = expanded.has(view.id)}
+        <p class="text-xs text-textcolor2">{text.total(views.length, total)}</p>
+
+        {#if visible.length === 0}
+            <p class="text-textcolor2">{text.noMatches}</p>
+        {/if}
+        <ul class="flex min-w-0 flex-col gap-2">
+            {#each visible as view (view.id)}
+                {@const isExpanded = expanded.has(view.id)}
+                {@const timestamp = memoryTimestampText(view.startedAt)}
+                {@const model = memoryModelLabel(view.model, view.modelName)}
+                {@const subject = subjectText(view)}
                 <li
-                    class="flex flex-col min-w-0 border rounded-md border-darkborderc break-words"
+                    class="min-w-0 rounded-md border border-darkborderc"
                     data-memory-run={view.result}
+                    data-memory-run-kind={view.kind}
                 >
                     <button
                         type="button"
-                        class="flex items-start min-w-0 gap-2 p-2 text-left transition-colors hover:bg-selected"
-                        aria-expanded={open}
+                        class="flex w-full min-w-0 items-start gap-2 p-2 text-left transition-colors hover:bg-selected"
+                        aria-expanded={isExpanded}
                         onclick={() => toggle(view.id)}
                     >
-                        {#if open}
-                            <ChevronDownIcon size={16} class="shrink-0 mt-0.5" />
+                        {#if isExpanded}
+                            <ChevronDownIcon size={16} class="mt-0.5 shrink-0" />
                         {:else}
-                            <ChevronRightIcon size={16} class="shrink-0 mt-0.5" />
+                            <ChevronRightIcon size={16} class="mt-0.5 shrink-0" />
                         {/if}
-                        <span class="flex flex-col flex-1 min-w-0">
-                            <span class="flex flex-wrap gap-x-2">
-                                <span class={view.result === "failed" ? "text-draculared" : ""}>
-                                    {codeText(text.results, view.result)}
+                        <span class="flex min-w-0 flex-1 flex-col gap-1.5">
+                            <span class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                                <span
+                                    class="rounded-sm bg-darkbutton px-1.5 text-xs"
+                                    class:text-draculared={view.result === "failed"}
+                                >
+                                    {text.kinds[view.kind]} · {codeText(text.results, view.result)}
                                 </span>
-                                <span>{rangeText(view)}</span>
+                                {#if view.trigger}
+                                    <span class="text-xs text-textcolor2">{text.triggers[view.trigger]}</span>
+                                {/if}
+                                {#if subject}
+                                    <span class="min-w-0 font-medium">{subject}</span>
+                                {/if}
+                                {#if timestamp && view.startedAt !== undefined}
+                                    <time
+                                        class="text-xs text-textcolor2"
+                                        datetime={new Date(view.startedAt).toISOString()}>{timestamp}</time
+                                    >
+                                {/if}
                                 {#if view.eventId !== undefined && usedEvents.has(view.eventId)}
-                                    <span class="px-1.5 rounded-sm bg-darkbutton text-secondary-500" data-memory-used
-                                        >{panelText.usedInLastSend}</span
+                                    <span
+                                        class="rounded-sm bg-darkbutton px-1.5 text-xs text-secondary-500"
+                                        data-memory-used>{panelText.usedInLastSend}</span
+                                    >
+                                {/if}
+                                {#if view.eventId !== undefined && pendingEvents.has(view.eventId)}
+                                    <span class="rounded-sm bg-warning-500/15 px-1.5 text-xs">{text.pendingPatch}</span>
+                                {:else if view.patchDeferred}
+                                    <span class="rounded-sm bg-darkbutton px-1.5 text-xs text-textcolor2"
+                                        >{text.deferredPatch}</span
                                     >
                                 {/if}
                             </span>
-                            <span class="flex flex-wrap gap-x-2 text-textcolor2">
-                                <span>{view.model ?? text.noModel}</span>
-                                <span>{receiptText.tokens(view.inputTokens ?? 0, view.outputTokens ?? 0)}</span>
+                            <span class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-textcolor2">
+                                <span class="min-w-0" title={view.model}>{model || text.noModel}</span>
                                 {#if view.durationMs !== undefined}
                                     <span>{text.seconds(view.durationMs)}</span>
                                 {/if}
+                                <RunTokenBreakdown input={view.inputTokens} output={view.outputTokens} />
                                 {#if view.customPrompt}
                                     <span data-memory-run-custom-prompt>{receiptText.customPrompt}</span>
                                 {/if}
                             </span>
-                            {#if view.stageModels}
-                                <span class="flex flex-wrap gap-x-2 text-textcolor2">
-                                    {#each modelStages as stage (stage)}
-                                        {@const model = view.stageModels[stage]}
-                                        {#if model !== undefined}
-                                            <span class="wrap-anywhere" data-memory-run-stage-model={stage}
-                                                >{text.stageModels[stage]}: {model}</span
-                                            >
-                                        {/if}
-                                    {/each}
+                            {#if view.usage?.stages.length || view.stageModels}
+                                <span class="flex flex-wrap gap-1 text-xs text-textcolor2">
+                                    {#if view.usage?.stages.length}
+                                        {#each view.usage.stages as stage}
+                                            <span class="rounded-sm bg-darkbutton px-1.5">{stageChip(stage)}</span>
+                                        {/each}
+                                    {:else}
+                                        {#each legacyStages as stage (stage)}
+                                            {@const id = view.stageModels?.[stage]}
+                                            {#if id}
+                                                <span
+                                                    class="rounded-sm bg-darkbutton px-1.5"
+                                                    title={id}
+                                                    data-memory-run-stage-model={stage}
+                                                >
+                                                    {text.stageModels[stage]} · {memoryModelLabel(id)}
+                                                </span>
+                                            {/if}
+                                        {/each}
+                                    {/if}
                                 </span>
                             {/if}
                             {#if view.reason !== undefined}
@@ -280,17 +593,41 @@
                             {/if}
                         </span>
                     </button>
-                    {#if open}
-                        <div class="flex flex-col gap-1 p-2 border-t border-darkborderc">
-                            {@render extraction(view)}
+                    {#if isExpanded}
+                        {@const sources = { contents, receipt: { pages: view.changes }, run: view }}
+                        {@const resolvePage = memoryEntityResolver("page", sources)}
+                        {@const resolveThread = memoryEntityResolver("thread", sources)}
+                        <div class="flex min-w-0 flex-col gap-3 border-t border-darkborderc p-2">
+                            <section class="space-y-2">
+                                <h3 class="font-semibold">{text.tokenBreakdown}</h3>
+                                <RunTokenBreakdown
+                                    input={view.inputTokens}
+                                    output={view.outputTokens}
+                                    usage={view.usage}
+                                    showStages
+                                />
+                            </section>
+                            {@render appliedChanges(view, resolvePage)}
+                            {#if hasDetails(view)}
+                                <section class="flex min-w-0 flex-col gap-1 border-t border-darkborderc pt-2">
+                                    <h3 class="font-semibold">{text.details}</h3>
+                                    {@render extraction(view, resolvePage, resolveThread)}
+                                </section>
+                            {/if}
                         </div>
                     {/if}
                 </li>
             {/each}
         </ul>
         {#if next !== null}
+            {@const cursor = next}
             <div class="self-start">
-                <Button size="sm" styled="outlined" disabled={reading} onclick={() => readRound(next, runs, revision)}>
+                <Button
+                    size="sm"
+                    styled="outlined"
+                    disabled={reading}
+                    onclick={() => readRound(cursor, runs, revision)}
+                >
                     {text.loadMore}
                 </Button>
             </div>

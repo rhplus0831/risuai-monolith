@@ -2191,7 +2191,8 @@ export function buildStructuredMemoryLog(
  * A destination in the panel: an event, a page (optionally its history diff), or the Threads view.
  */
 export type MemoryPanelTarget =
-    { tab: "timeline" | "pages"; id: string; historyId?: string } | { tab: "threads"; view?: "quiet"; review?: true };
+    | { tab: "timeline" | "pages"; id: string; historyId?: string }
+    | { tab: "threads"; id?: string; view?: "quiet"; review?: true };
 
 /** What a press asked of a panel that was not mounted yet, for the chat it was pressed in. */
 let pendingPanelTarget: { ref: ChatRef; target: MemoryPanelTarget } | null = null;
