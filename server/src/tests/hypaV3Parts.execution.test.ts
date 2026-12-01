@@ -579,8 +579,11 @@ describe("execution with hooks: experimental concurrency, aborts, and hook excep
 
         const execution = await executeHypaV3Plan(host, prepared, plan, { checkpoint });
 
-        expect(execution).toMatchObject({ endReason: "providerFailed", cursor: prepared.startIdx });
-        expect(execution.error).toContain("Empty summary after removing thoughts content");
+        expect(execution).toMatchObject({
+            endReason: "providerFailed",
+            cursor: prepared.startIdx,
+            error: expect.stringContaining("Empty summary after removing thoughts content"),
+        });
         expect(store.checkpoints).toHaveLength(0);
     });
 

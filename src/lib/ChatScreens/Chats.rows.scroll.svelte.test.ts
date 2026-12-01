@@ -489,7 +489,7 @@ describe("latest message scroll anchor", () => {
             expect(latest(`m${index}`)).not.toBe(before);
             return latest(`m${index}`);
         };
-        const rendered = async (row: Row) => {
+        const rendered = async (row: ReturnType<typeof latest>) => {
             row.settle();
             await vi.advanceTimersByTimeAsync(0);
         };

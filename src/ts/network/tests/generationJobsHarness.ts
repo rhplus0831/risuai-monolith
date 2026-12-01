@@ -5,7 +5,7 @@ import type { GenerationJobsTransportStubs } from "./generationJobsTransportMock
 export const EPOCH = "11111111-2222-4333-8444-555555555555";
 
 export type Transport = typeof import("../generationJobs");
-type Client = typeof import("../../storage/resourceClient");
+export type Client = typeof import("../../storage/resourceClient");
 
 /** A WebSocket double: the test opens it, feeds it messages, and sees what was sent and closed. */
 export class FakeSocket {

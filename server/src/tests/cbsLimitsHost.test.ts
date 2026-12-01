@@ -158,7 +158,11 @@ describe("the server host", () => {
     it("writes the default value once for an empty chat variable", () => {
         const { scope } = plainScope({ scriptstate: { $v: "" } });
         const setChatVar = vi.fn(() => true);
-        const host = createJobCbsHost(scope, { rootDir: REPO_ROOT, setChatVar });
+        const host = createJobCbsHost(scope, {
+            rootDir: REPO_ROOT,
+            limits: serverCbsLimits({ usedMs: 0 }),
+            setChatVar,
+        });
 
         expect(createCbsEvaluator(host).risuChatParser("{{setdefaultvar::v::fallback}}", { runVar: true })).toBe("");
         expect(setChatVar.mock.calls).toEqual([["v", "fallback"]]);
@@ -166,9 +170,13 @@ describe("the server host", () => {
 
     it("forwards writes only for the job's chat", () => {
         const { scope, char, chat } = plainScope({});
-        char.chats.push({ ...chat, id: "sibling" });
+        (char.chats as Chat[]).push({ ...chat, id: "sibling" });
         const setChatVar = vi.fn(() => true);
-        const host = createJobCbsHost(scope, { rootDir: REPO_ROOT, setChatVar });
+        const host = createJobCbsHost(scope, {
+            rootDir: REPO_ROOT,
+            limits: serverCbsLimits({ usedMs: 0 }),
+            setChatVar,
+        });
 
         host.setChatVar("v", "sibling value", { chaId: char.chaId, chatId: "sibling" });
         host.setChatVar("v", "job value", { chaId: char.chaId, chatId: chat.id! });

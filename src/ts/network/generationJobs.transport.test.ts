@@ -13,6 +13,7 @@ import {
     setupGenerationJobsTests,
     startFollow,
     transport,
+    type Client,
     type Transport,
 } from "./tests/generationJobsHarness";
 
