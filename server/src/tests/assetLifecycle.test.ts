@@ -8,8 +8,10 @@ import { matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import zlib from "node:zlib";
 import { afterEach, expect, it, vi } from "vitest";
 import { ASSET_LIST_CAP } from "../../../shared/assetLifecycle.ts";
+import { COMPRESS_MIN_BYTES } from "../http/compressedJson.ts";
 import { createAssetLifecycle, recognize, walkJson, type AssetLifecycleOptions } from "../data/assetLifecycle.ts";
 import { createChatHistoryStore, type ChatHistoryStore } from "../data/chatHistoryStore.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
@@ -1364,4 +1366,102 @@ it("fails closed when a post-mark live row cannot be decoded", async () => {
         { key: "assets/keep-on-error", reason: expect.stringContaining("re-mark failed") },
     ]);
     expect(readFileSync(file, "utf8")).toBe("A");
+});
+
+it("negotiates compression on large asset report, scan (202), and sweep (200) responses while preserving no-store and errors", async () => {
+    const clock = sweepClock();
+    const s = await createResourceTestClient({ assetLifecycle: clock.options });
+    cleanups.push(() => s.close());
+
+    // Build >32 KiB report/sweep payloads via mocked lifecycle responses so the route test stays fast.
+    const bigCandidates = Array.from({ length: 200 }, (_, i) => ({
+        key: `assets/${String(i).padStart(4, "0")}-${"k".repeat(180)}.png`,
+        bytes: 128,
+        since: NOW,
+    }));
+    const baseReport = s.context.assetLifecycle.report();
+    const largeReport = {
+        ...baseReport,
+        unreferenced: {
+            ...baseReport.unreferenced,
+            count: bigCandidates.length,
+            bytes: bigCandidates.length * 128,
+            candidates: bigCandidates,
+            total: bigCandidates.length,
+        },
+    };
+    const largeSweep = {
+        deleted: bigCandidates.map((c) => c.key),
+        freedBytes: bigCandidates.length * 128,
+        removedInlays: [],
+        skipped: [],
+        skippedInlays: [],
+    };
+    expect(Buffer.byteLength(JSON.stringify(largeReport))).toBeGreaterThan(COMPRESS_MIN_BYTES);
+    expect(Buffer.byteLength(JSON.stringify(largeSweep))).toBeGreaterThan(COMPRESS_MIN_BYTES);
+
+    vi.spyOn(s.context.assetLifecycle, "report").mockReturnValue(largeReport);
+    vi.spyOn(s.context.assetLifecycle, "scan").mockResolvedValue(largeReport);
+    vi.spyOn(s.context.assetLifecycle, "sweep").mockResolvedValue(largeSweep);
+
+    const decode = (encoding: string | null, raw: Buffer) =>
+        JSON.parse(
+            (encoding === "zstd"
+                ? zlib.zstdDecompressSync(raw)
+                : encoding === "gzip"
+                  ? zlib.gunzipSync(raw)
+                  : raw
+            ).toString("utf8"),
+        );
+
+    for (const [accept, encoding] of [
+        ["gzip, zstd", "zstd"],
+        ["gzip", "gzip"],
+        ["identity", null],
+    ] as const) {
+        const reportRes = await s.request("/api/assets/report", { headers: { "accept-encoding": accept } });
+        expect(reportRes.status, `report ${accept}`).toBe(200);
+        expect(reportRes.headers.get("content-encoding"), `report ${accept}`).toBe(encoding);
+        expect(reportRes.headers.get("cache-control"), `report ${accept}`).toBe("no-store");
+        expect(reportRes.headers.get("vary"), `report ${accept}`).toContain("Accept-Encoding");
+        expect(decode(encoding, Buffer.from(await reportRes.arrayBuffer()))).toEqual(largeReport);
+
+        const scanRes = await s.request("/api/assets/scan", {
+            method: "POST",
+            headers: { "accept-encoding": accept },
+        });
+        expect(scanRes.status, `scan ${accept}`).toBe(202);
+        expect(scanRes.headers.get("content-encoding"), `scan ${accept}`).toBe(encoding);
+        expect(scanRes.headers.get("cache-control"), `scan ${accept}`).toBe("no-store");
+        expect(scanRes.headers.get("vary"), `scan ${accept}`).toContain("Accept-Encoding");
+        expect(decode(encoding, Buffer.from(await scanRes.arrayBuffer()))).toEqual(largeReport);
+
+        const sweepRes = await s.json(
+            "/api/assets/sweep",
+            { dryRun: true },
+            { headers: { "accept-encoding": accept } },
+        );
+        expect(sweepRes.status, `sweep ${accept}`).toBe(200);
+        expect(sweepRes.headers.get("content-encoding"), `sweep ${accept}`).toBe(encoding);
+        expect(sweepRes.headers.get("cache-control"), `sweep ${accept}`).toBe("no-store");
+        expect(sweepRes.headers.get("vary"), `sweep ${accept}`).toContain("Accept-Encoding");
+        expect(decode(encoding, Buffer.from(await sweepRes.arrayBuffer()))).toEqual(largeSweep);
+    }
+
+    // Status polling and error responses remain uncompressed and unchanged.
+    const statusRes = await s.request("/api/assets/status", { headers: { "accept-encoding": "zstd, gzip" } });
+    expect(statusRes.status).toBe(200);
+    expect(statusRes.headers.get("content-encoding")).toBeNull();
+    expect(statusRes.headers.get("vary")).toBeNull();
+    expect(statusRes.headers.get("cache-control")).toBe("no-store");
+
+    const badSweep = await s.json(
+        "/api/assets/sweep",
+        { dryRun: "nope" },
+        { headers: { "accept-encoding": "zstd, gzip" } },
+    );
+    expect(badSweep.status).toBe(400);
+    expect(badSweep.headers.get("content-encoding")).toBeNull();
+    expect(badSweep.headers.get("vary")).toBeNull();
+    expect(badSweep.headers.get("cache-control")).toBe("no-store");
 });

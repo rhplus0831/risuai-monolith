@@ -3,7 +3,9 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import zlib from "node:zlib";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { COMPRESS_MIN_BYTES } from "../http/compressedJson.ts";
 import type { LlmRequestEvent } from "../../../shared/llm/request.ts";
 import {
     REQUEST_HISTORY_DEFAULT_LIMIT,
@@ -588,5 +590,50 @@ describe("the settings", () => {
         begin(s, ["r18", "r19"]);
         expect(history.stats().rows).toBe(14);
         expect(warn).not.toHaveBeenCalled();
+    });
+});
+
+describe("GET /api/request-history/:id compression", () => {
+    it("negotiates zstd, gzip, and identity for large detail responses while preserving no-store and 404s", async () => {
+        const s = await server();
+        const largePrompt = "p".repeat(COMPRESS_MIN_BYTES + 1024);
+        s.context.requestHistory.begin(row("large-detail", { prompt: largePrompt }));
+        s.context.requestHistory.finish("large-detail", { status: "success", httpStatus: 200 });
+
+        const plain = await s.request(`${REQUEST_HISTORY_PATH}/large-detail`, {
+            headers: { "accept-encoding": "identity" },
+        });
+        expect(plain.status).toBe(200);
+        expect(plain.headers.get("content-encoding")).toBeNull();
+        expect(plain.headers.get("cache-control")).toBe("no-store");
+        expect(plain.headers.get("vary")).toContain("Accept-Encoding");
+        const expected = (await plain.json()) as RequestHistoryRecord;
+        expect(expected.prompt).toContain(largePrompt);
+
+        for (const [accept, encoding] of [
+            ["gzip, zstd", "zstd"],
+            ["gzip", "gzip"],
+        ] as const) {
+            const res = await s.request(`${REQUEST_HISTORY_PATH}/large-detail`, {
+                headers: { "accept-encoding": accept },
+            });
+            expect(res.status, accept).toBe(200);
+            expect(res.headers.get("content-encoding"), accept).toBe(encoding);
+            expect(res.headers.get("cache-control"), accept).toBe("no-store");
+            expect(res.headers.get("vary"), accept).toContain("Accept-Encoding");
+            const raw = Buffer.from(await res.arrayBuffer());
+            const decoded = JSON.parse(
+                (encoding === "zstd" ? zlib.zstdDecompressSync(raw) : zlib.gunzipSync(raw)).toString("utf8"),
+            ) as RequestHistoryRecord;
+            expect(decoded, accept).toEqual(expected);
+        }
+
+        const missing = await s.request(`${REQUEST_HISTORY_PATH}/no-such-id`, {
+            headers: { "accept-encoding": "zstd, gzip" },
+        });
+        expect(missing.status).toBe(404);
+        expect(missing.headers.get("content-encoding")).toBeNull();
+        expect(missing.headers.get("vary")).toBeNull();
+        expect(missing.headers.get("cache-control")).toBe("no-store");
     });
 });

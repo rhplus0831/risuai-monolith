@@ -61,8 +61,9 @@ import { limitedBody, RequestBodyError } from "./limitedBody.ts";
  * server/src/http/assetVerification.ts get strong SHA-256 validators and private year-long immutable
  * caching; others use weak stat validators and private no-cache, queuing unknown content hashes.
  * Matching If-None-Match precedes Range; one byte range can answer 206/416, malformed/multiple ranges
- * are ignored, and HEAD, empty files, or any If-Range use full responses. Thumbnail queries have
- * size/version-specific validators; deterministic originals and transient failures redirect 307 to
+ * are ignored. HEAD and empty files use full responses. When sent, If-Range must match the current
+ * strong ETag to allow a range. Thumbnail queries have size/version-specific validators;
+ * deterministic originals and transient failures redirect 307 to
  * the query-free URL with x-risu-thumbnail: original, unavailable, busy, or error. Failures use
  * no-store and never produce a thumbnail 5xx.
  */
@@ -418,6 +419,9 @@ function matchesAssetEtag(header: string | undefined, etag: string): boolean {
     );
 }
 
+/** A quoted opaque tag with the entity-tag grammar's allowed bytes. */
+const STRONG_ETAG = /^"[\x21\x23-\x7E\x80-\xFF]*"$/;
+
 type AssetRepresentation = {
     etag: string;
     weakEtag?: string;
@@ -439,8 +443,9 @@ function matchedAssetEtag(header: string | undefined, representation: AssetRepre
  * Owns the handle until a byte stream takes it, including conditional, HEAD, and range answers. A
  * matching `If-None-Match` answers 304 before Range is looked at. One satisfiable `bytes=` range is a
  * 206 with `Content-Range` and its own length, an unsatisfiable one a 416 whose `Content-Range` names
- * only the size, and a malformed or multiple range is ignored; HEAD, an empty file, and any request
- * with `If-Range` ignore Range (HEAD answers the full length, an empty file an empty 200).
+ * only the size. Malformed or multiple ranges, HEAD, and empty files ignore Range (HEAD answers the
+ * full length, an empty file an empty 200). Range is allowed only when `If-Range` is absent or its
+ * trimmed value exactly matches the current strong, quoted ETag.
  */
 async function serveAssetFile(
     c: Context<AppEnv>,
@@ -452,12 +457,13 @@ async function serveAssetFile(
         const matchedEtag = matchedAssetEtag(c.req.header("If-None-Match"), representation);
         const unchanged = matchedEtag !== null;
         const rangeHeader = c.req.header("Range");
+        const ifRange = c.req.header("If-Range");
         const range =
             !unchanged &&
             c.req.method !== "HEAD" &&
             stat.size > 0n &&
-            c.req.header("If-Range") === undefined &&
-            rangeHeader !== undefined
+            rangeHeader !== undefined &&
+            (ifRange === undefined || (ifRange.trim() === representation.etag && STRONG_ETAG.test(representation.etag)))
                 ? assetByteRange(rangeHeader, stat.size)
                 : null;
         if (range === "unsatisfiable") {

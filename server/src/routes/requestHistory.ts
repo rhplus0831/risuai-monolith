@@ -12,6 +12,7 @@ import {
 import { isValidResourceId } from "../../../shared/resources.ts";
 import type { RequestHistory, RequestHistoryJobListQuery, RequestHistoryShareQuery } from "../data/requestHistory.ts";
 import type { RequestShares } from "../diagnostics/share.ts";
+import { compressedJson } from "../http/compressedJson.ts";
 import type { AppEnv } from "../types.ts";
 import type { AuthStore } from "./auth.ts";
 import { limitedBody } from "./limitedBody.ts";
@@ -240,7 +241,7 @@ export function registerRequestHistoryRoutes(
             return unavailable(c);
         }
         const record = history.get(c.req.param("id"));
-        return record ? c.json(record) : c.json({ error: "No such request" }, 404);
+        return record ? compressedJson(c, record) : c.json({ error: "No such request" }, 404);
     });
 
     app.delete(REQUEST_HISTORY_PATH, limiter, authenticated, (c) => {

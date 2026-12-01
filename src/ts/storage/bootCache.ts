@@ -217,26 +217,25 @@ export type BootRequestContext = {
     chatCollections: Map<string, CachedRecord>;
 };
 
-const utf8Length = (text: string) => new TextEncoder().encode(text).length;
-
 /**
- * The boot request for `contents`: every kind with chat summaries (as the plain read), claiming each
- * complete record (an item record only when every item text is there), valid chat collection and
- * every item hash whose text is there. Over `MAX_BOOT_CLAIMS` or `MAX_BOOT_BODY_BYTES` it claims nothing.
+ * Requests every kind with chat summaries, as the plain read does. Within the claim count and UTF-8
+ * body limits, admits complete records first, then valid chat collections, then available item hashes.
+ * An item-backed record is complete when every item text is present. A claim that exceeds the remaining
+ * byte budget is skipped so later claims can still fit.
  */
 export function prepareBootRequest(contents: BootCacheContents): BootRequestContext {
-    const claims = new Map<string, CachedRecord>();
-    const hashes = new Map<string, Set<string>>();
-    const chatCollections = new Map<string, CachedRecord>();
+    const recordCandidates = new Map<string, CachedRecord>();
+    const hashCandidates = new Map<string, Set<string>>();
+    const collectionCandidates = new Map<string, CachedRecord>();
     for (const value of contents.records) {
         const record = checkCachedRecord(value);
         if (!record) continue;
         if (record.kind === CHAT_COLLECTION_KIND) {
-            chatCollections.set(record.id, record);
+            collectionCandidates.set(record.id, record);
             continue;
         }
         if (record.hashes !== undefined) {
-            const set = hashes.get(record.kind) ?? new Set<string>();
+            const set = hashCandidates.get(record.kind) ?? new Set<string>();
             let complete = true;
             for (const hash of record.hashes) {
                 if (contents.items.has(itemKey(record.kind, hash))) {
@@ -245,38 +244,78 @@ export function prepareBootRequest(contents: BootCacheContents): BootRequestCont
                     complete = false;
                 }
             }
-            hashes.set(record.kind, set);
+            hashCandidates.set(record.kind, set);
             if (!complete) {
                 continue;
             }
         }
-        claims.set(recordKey(record.kind, record.id), record);
+        recordCandidates.set(recordKey(record.kind, record.id), record);
     }
-    const base: ResourceBootRequest = { kinds: Object.values(RESOURCE_KIND), chatSummaries: true };
-    const claimCount =
-        claims.size + chatCollections.size + [...hashes.values()].reduce((sum, set) => sum + set.size, 0);
-    if (claimCount === 0) {
-        return { request: base, contents, claims: new Map(), hashes: new Map(), chatCollections: new Map() };
-    }
-    const request: ResourceBootRequest = {
-        ...base,
-        known: {
-            records: [...claims.values()].map(({ kind, id, revision }) => ({ kind, id, revision })),
-            items: [...hashes].filter(([, set]) => set.size > 0).map(([kind, set]) => ({ kind, hashes: [...set] })),
-            ...(chatCollections.size > 0
-                ? {
-                      chatCollections: [...chatCollections.values()].map(({ id, revision }) => ({
-                          characterId: id,
-                          claim: revision,
-                      })),
-                  }
-                : {}),
-        },
+
+    const claims = new Map<string, CachedRecord>();
+    const hashes = new Map<string, Set<string>>();
+    const chatCollections = new Map<string, CachedRecord>();
+    const {
+        records,
+        items,
+        chatCollections: collections,
+    }: Required<NonNullable<ResourceBootRequest["known"]>> = {
+        records: [],
+        items: [],
+        chatCollections: [],
     };
-    if (claimCount > MAX_BOOT_CLAIMS || utf8Length(JSON.stringify(request)) > MAX_BOOT_BODY_BYTES) {
-        return { request: base, contents, claims: new Map(), hashes: new Map(), chatCollections: new Map() };
+    const base: ResourceBootRequest = { kinds: Object.values(RESOURCE_KIND), chatSummaries: true };
+    const known: NonNullable<ResourceBootRequest["known"]> = { records, items };
+    const request: ResourceBootRequest = { ...base, known };
+    const encoder = new TextEncoder();
+    // Start with the empty arrays and wrappers. Charge each entry and its added punctuation once.
+    let remainingBytes = MAX_BOOT_BODY_BYTES - encoder.encode(JSON.stringify(request)).byteLength;
+    let remainingClaims = MAX_BOOT_CLAIMS;
+    function admit(json: string, overhead: number): boolean {
+        const bytes = encoder.encode(json).byteLength + overhead;
+        if (bytes > remainingBytes) return false;
+        remainingBytes -= bytes;
+        remainingClaims--;
+        return true;
     }
-    return { request, contents, claims, hashes, chatCollections };
+
+    for (const [key, record] of recordCandidates) {
+        if (remainingClaims === 0) break;
+        const { kind, id, revision } = record;
+        const entry = { kind, id, revision };
+        if (admit(JSON.stringify(entry), records.length > 0 ? 1 : 0)) {
+            records.push(entry);
+            claims.set(key, record);
+        }
+    }
+    for (const [id, record] of collectionCandidates) {
+        if (remainingClaims === 0) break;
+        const entry = { characterId: id, claim: record.revision };
+        const overhead = collections.length > 0 ? 1 : ',"chatCollections":[]'.length;
+        if (admit(JSON.stringify(entry), overhead)) {
+            collections.push(entry);
+            chatCollections.set(id, record);
+        }
+    }
+    if (collections.length > 0) {
+        known.chatCollections = collections;
+    }
+    for (const [kind, candidates] of hashCandidates) {
+        const group: string[] = [];
+        for (const hash of candidates) {
+            if (remainingClaims === 0) break;
+            const fits =
+                group.length === 0
+                    ? admit(JSON.stringify({ kind, hashes: [hash] }), items.length > 0 ? 1 : 0)
+                    : admit(JSON.stringify(hash), 1);
+            if (fits) group.push(hash);
+        }
+        if (group.length > 0) {
+            items.push({ kind, hashes: group });
+            hashes.set(kind, new Set(group));
+        }
+    }
+    return { request: remainingClaims === MAX_BOOT_CLAIMS ? base : request, contents, claims, hashes, chatCollections };
 }
 
 /** What a boot answer gave: the plain read result, and the cache write that records it. */

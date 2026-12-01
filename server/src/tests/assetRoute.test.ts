@@ -328,6 +328,69 @@ describe("authenticated asset URLs", () => {
         }
     });
 
+    it("honors Range with If-Range only for an exact strong ETag match, preserving If-None-Match and HEAD", async () => {
+        const bytes = "0123456789";
+        const digest = sha256(bytes);
+        const strongKey = `assets/${digest}.mp4`;
+        await write(strongKey, bytes);
+        const strongEtag = `"sha256-${digest}"`;
+
+        // Exact strong match (including surrounding OWS) answers 206; unsatisfiable range still answers 416.
+        for (const ifRange of [strongEtag, `  ${strongEtag}  `]) {
+            const partial = await read(strongKey, { headers: { Range: "bytes=2-5", "If-Range": ifRange } });
+            expect(partial.status, ifRange).toBe(206);
+            expect(partial.headers.get("content-range"), ifRange).toBe("bytes 2-5/10");
+            expect(await partial.text()).toBe("2345");
+        }
+        const unsatisfiable = await read(strongKey, { headers: { Range: "bytes=10-", "If-Range": strongEtag } });
+        expect(unsatisfiable.status).toBe(416);
+        expect(unsatisfiable.headers.get("content-range")).toBe("bytes */10");
+        await unsatisfiable.arrayBuffer();
+
+        // Weak validator, mismatch, list, wildcard, and HTTP-date fall back to full 200 without Content-Range.
+        for (const ifRange of [
+            `W/${strongEtag}`,
+            `"sha256-${"0".repeat(64)}"`,
+            `${strongEtag}, "other"`,
+            "*",
+            "Thu, 15 Jan 2026 12:00:00 GMT",
+            "",
+        ]) {
+            const full = await read(strongKey, { headers: { Range: "bytes=2-5", "If-Range": ifRange } });
+            expect(full.status, ifRange).toBe(200);
+            expect(full.headers.get("content-range"), ifRange).toBeNull();
+            expect(await full.text()).toBe(bytes);
+        }
+
+        // Weak current ETag (non-content-addressed file) never satisfies If-Range even with an identical header.
+        const weakKey = "assets/weak-range.mp4";
+        await write(weakKey, bytes);
+        const weakInitial = await read(weakKey);
+        const weakCurrentEtag = weakInitial.headers.get("etag")!;
+        await weakInitial.arrayBuffer();
+        expect(weakCurrentEtag).toMatch(/^W\//);
+        const weakRes = await read(weakKey, { headers: { Range: "bytes=2-5", "If-Range": weakCurrentEtag } });
+        expect(weakRes.status).toBe(200);
+        expect(weakRes.headers.get("content-range")).toBeNull();
+        expect(await weakRes.text()).toBe(bytes);
+
+        // If-None-Match takes precedence over Range + If-Range (304), and HEAD still answers full length.
+        const notModified = await read(strongKey, {
+            headers: { "If-None-Match": strongEtag, Range: "bytes=2-5", "If-Range": strongEtag },
+        });
+        expect(notModified.status).toBe(304);
+        expect((await notModified.arrayBuffer()).byteLength).toBe(0);
+
+        const head = await read(strongKey, {
+            method: "HEAD",
+            headers: { Range: "bytes=2-5", "If-Range": strongEtag },
+        });
+        expect(head.status).toBe(200);
+        expect(head.headers.get("content-range")).toBeNull();
+        expect(head.headers.get("content-length")).toBe(String(bytes.length));
+        expect((await head.arrayBuffer()).byteLength).toBe(0);
+    });
+
     it("uses a weak ETag for conditional requests and private revalidation caching", async () => {
         const key = "assets/validator.png";
         await write(key, "image bytes");

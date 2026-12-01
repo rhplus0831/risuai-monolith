@@ -1,6 +1,6 @@
 <script lang="ts">
     import { ChevronDownIcon, ChevronUpIcon, XIcon } from "@lucide/svelte";
-    import { untrack } from "svelte";
+    import { onDestroy, untrack } from "svelte";
     import { language } from "src/lang";
     import { alertConfirm, alertError, alertRequestLogs } from "src/ts/alert";
     import {
@@ -45,6 +45,10 @@
 
     type Detail =
         { state: "loading" } | { state: "ok"; record: RequestHistoryRecord | null } | { state: "error"; error: string };
+    type CachedDetail = { record: RequestHistoryRecord; fingerprint: string; bytes: number; expiresAt: number };
+    const DETAIL_CACHE_MAX_ENTRIES = 8;
+    const DETAIL_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+    const DETAIL_CACHE_TTL_MS = 60_000;
 
     const openChat = untrack(() => currentChatRef());
 
@@ -61,17 +65,16 @@
     let { jobId = $bindable(null), closePopup = () => {} }: { jobId?: string | null; closePopup?: () => void } =
         $props();
     let expanded: Set<string> = $state(new Set());
-    /**
-     * The detail of each expanded row only: a row's detail is read again each time it is expanded
-     * (a pending request may have ended since) and dropped when it is collapsed, so the content held
-     * here is what is open.
-     */
+    /** Details for expanded rows. Collapsing a row drops its displayed detail. */
     let details: Record<string, Detail> = $state({});
+    /** Terminal details eligible for reuse on expansion, ordered from least to most recently used. */
+    const detailCache = new Map<string, CachedDetail>();
+    let detailCacheBytes = 0;
     /** Drops the answer of a load a newer one replaced. */
     let loadToken = 0;
     /** The latest detail read of each row; an older or abandoned read's answer is dropped. */
     let detailToken = 0;
-    const detailReads = new Map<string, number>();
+    const detailReads = new Map<string, { token: number; cacheable: boolean }>();
 
     const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -92,6 +95,44 @@
         item.jobId !== null ? `job:${item.jobId}` : `request:${item.id}`;
     const sharedAt = (item: RequestHistorySummary) =>
         Object.hasOwn(sharedRows, item.id) ? sharedRows[item.id] : item.sharedAt;
+
+    function summaryFingerprint(item: RequestHistorySummary): string {
+        const summary = { ...item, sharedAt: sharedAt(item) };
+        return JSON.stringify(summary, Object.keys(summary).sort());
+    }
+
+    function evictDetail(id: string) {
+        const entry = detailCache.get(id);
+        if (entry) {
+            detailCache.delete(id);
+            detailCacheBytes -= entry.bytes;
+        }
+    }
+
+    function cacheDetail(id: string, record: RequestHistoryRecord, fingerprint: string) {
+        const bytes = new TextEncoder().encode(JSON.stringify(record)).byteLength;
+        if (bytes > DETAIL_CACHE_MAX_BYTES) return;
+        const now = Date.now();
+        for (const [key, entry] of detailCache) {
+            if (entry.expiresAt <= now) evictDetail(key);
+        }
+        evictDetail(id);
+        detailCache.set(id, { record, fingerprint, bytes, expiresAt: now + DETAIL_CACHE_TTL_MS });
+        detailCacheBytes += bytes;
+        for (const key of detailCache.keys()) {
+            if (detailCache.size <= DETAIL_CACHE_MAX_ENTRIES && detailCacheBytes <= DETAIL_CACHE_MAX_BYTES) break;
+            evictDetail(key);
+        }
+    }
+
+    function clearDetailCache() {
+        // Abandoned reads must not refill the cache or the expanded rows after a reset.
+        detailReads.clear();
+        detailCache.clear();
+        detailCacheBytes = 0;
+    }
+
+    onDestroy(clearDetailCache);
 
     let sharesToken = 0;
     async function loadShares() {
@@ -119,6 +160,9 @@
             const next = { ...sharedRows };
             for (const id of result.ids) {
                 next[id] = result.sharedAt;
+                evictDetail(id);
+                const read = detailReads.get(id);
+                if (read) read.cacheable = false;
             }
             sharedRows = next;
         } catch (error) {
@@ -163,7 +207,7 @@
             next = null;
             expanded = new Set();
             details = {};
-            detailReads.clear();
+            clearDetailCache();
             sharedRows = {};
             void loadShares();
         }
@@ -222,9 +266,23 @@
         };
     });
 
-    async function loadDetail(id: string) {
-        const token = ++detailToken;
-        detailReads.set(id, token);
+    async function loadDetail(item: RequestHistorySummary) {
+        const { id } = item;
+        const fingerprint = summaryFingerprint(item);
+        const cached = detailCache.get(id);
+        if (cached) {
+            if (cached.expiresAt > Date.now() && cached.fingerprint === fingerprint) {
+                detailCache.delete(id);
+                detailCache.set(id, cached);
+                detailReads.delete(id);
+                details[id] = { state: "ok", record: cached.record };
+                return;
+            }
+            evictDetail(id);
+        }
+
+        const read = { token: ++detailToken, cacheable: true };
+        detailReads.set(id, read);
         details[id] = { state: "loading" };
         let detail: Detail;
         try {
@@ -232,13 +290,23 @@
         } catch (error) {
             detail = { state: "error", error: errorText(error) };
         }
-        if (detailReads.get(id) === token) {
+        if (detailReads.get(id)?.token === read.token) {
             detailReads.delete(id);
             details[id] = detail;
+            if (
+                read.cacheable &&
+                detail.state === "ok" &&
+                detail.record !== null &&
+                detail.record.status !== "pending" &&
+                summaryFingerprint(item) === fingerprint
+            ) {
+                cacheDetail(id, detail.record, fingerprint);
+            }
         }
     }
 
-    function toggle(id: string) {
+    function toggle(item: RequestHistorySummary) {
+        const { id } = item;
         const nextSet = new Set(expanded);
         if (nextSet.has(id)) {
             nextSet.delete(id);
@@ -246,7 +314,7 @@
             delete details[id];
         } else {
             nextSet.add(id);
-            void loadDetail(id);
+            void loadDetail(item);
         }
         expanded = nextSet;
     }
@@ -258,6 +326,7 @@
         if (await alertConfirm(language.requestHistoryDeleteConfirm)) {
             try {
                 await deleteRequestHistory();
+                clearDetailCache();
             } catch (error) {
                 alertError(errorText(error));
                 return;
@@ -394,7 +463,7 @@
             <div class="border border-darkborderc rounded-lg overflow-hidden">
                 <button
                     class="w-full flex items-center justify-between p-3 hover:bg-bgcolor/50 transition-colors text-left"
-                    onclick={() => toggle(item.id)}
+                    onclick={() => toggle(item)}
                 >
                     <div class="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0 flex-1">
                         <span class="px-2 py-1 rounded text-xs font-bold text-neutral-50 {STATUS_CLASS[item.status]}">

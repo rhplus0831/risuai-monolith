@@ -178,6 +178,7 @@ describe("resource read compression", () => {
 describe("compressedJson threshold", () => {
     const app = new Hono();
     app.get("/:units", (c) => compressedJson(c, { text: "한".repeat(Number(c.req.param("units"))) }));
+    app.post("/accepted/:units", (c) => compressedJson(c, { text: "x".repeat(Number(c.req.param("units"))) }, 202));
 
     it("counts UTF-8 bytes, not UTF-16 code units", async () => {
         // `{"text":"…"}` adds 11 bytes; each 한 is 3 UTF-8 bytes and 1 code unit.
@@ -191,5 +192,33 @@ describe("compressedJson threshold", () => {
         const large = await app.request(`/${over}`, { headers: { "accept-encoding": "gzip" } });
         expect(large.headers.get("content-encoding")).toBe("gzip");
         expect(decode("gzip", Buffer.from(await large.arrayBuffer()))).toEqual({ text: "한".repeat(over) });
+    });
+
+    it("preserves HTTP 202 for both uncompressed and compressed JSON bodies", async () => {
+        const small = await app.request("/accepted/10", {
+            method: "POST",
+            headers: { "accept-encoding": "zstd, gzip" },
+        });
+        expect(small.status).toBe(202);
+        expect(small.headers.get("content-encoding")).toBeNull();
+        expect(small.headers.get("vary")).toContain("Accept-Encoding");
+        expect(await small.json()).toEqual({ text: "x".repeat(10) });
+
+        for (const [accept, encoding] of [
+            ["zstd, gzip", "zstd"],
+            ["gzip", "gzip"],
+            ["identity", null],
+        ] as const) {
+            const res = await app.request(`/accepted/${COMPRESS_MIN_BYTES}`, {
+                method: "POST",
+                headers: { "accept-encoding": accept },
+            });
+            expect(res.status, accept).toBe(202);
+            expect(res.headers.get("content-encoding"), accept).toBe(encoding);
+            expect(res.headers.get("vary"), accept).toContain("Accept-Encoding");
+            expect(decode(encoding, Buffer.from(await res.arrayBuffer())), accept).toEqual({
+                text: "x".repeat(COMPRESS_MIN_BYTES),
+            });
+        }
     });
 });

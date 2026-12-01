@@ -7,6 +7,7 @@ import type { DiagnosticEventInput } from "../../../../shared/diagnostics.ts";
 import {
     BOOT_RESOURCE_FORMAT,
     chatCollectionClaim,
+    MAX_BOOT_BODY_BYTES,
     RESOURCE_KIND,
     type ResourceBootRequest,
     type ResourceReadKindsResult,
@@ -385,30 +386,22 @@ describe("the boot request", () => {
         });
         expect([...context.claims.keys()]).toEqual([recordKey("characters", "c1"), recordKey("presets", "main")]);
         expect(context.hashes.get("modules")).toEqual(new Set([h1]));
-        expect(context.hashes.get("presets")).toEqual(new Set());
+        expect(context.hashes.has("presets")).toBe(false);
     });
 
-    it("counts collections with records and hashes and claims nothing past 5,000 claims or a 2 MiB body", () => {
+    it("bounds mixed claims to 5,000 in priority order (records -> chat collections -> item hashes) and matches full read", () => {
         const many = Array.from({ length: MAX_BOOT_CLAIMS + 1 }, (_, index) => ({
             kind: "characters",
             id: `c${index}`,
             revision: "r",
-            text: "{}",
+            text: JSON.stringify({ chaId: `c${index}`, name: `Char ${index}` }),
         }));
         const over = prepareBootRequest(contents(many));
-        expect(over.request).toEqual({ kinds: ALL_KINDS, chatSummaries: true });
-        expect(over.claims.size).toBe(0);
-        const exact = prepareBootRequest(contents(many.slice(0, MAX_BOOT_CLAIMS)));
-        expect(exact.claims.size).toBe(MAX_BOOT_CLAIMS);
-        const big = Array.from({ length: 4500 }, (_, index) => ({
-            kind: "characters",
-            id: `${index}`.padStart(512, "x"),
-            revision: "r",
-            text: "{}",
-        }));
-        const bytes = prepareBootRequest(contents(big));
-        expect(bytes.request).not.toHaveProperty("known");
-        expect(bytes.claims.size).toBe(0);
+        expect(over.request.known?.records).toHaveLength(MAX_BOOT_CLAIMS);
+        expect(over.claims.size).toBe(MAX_BOOT_CLAIMS);
+        expect(over.claims.has(recordKey("characters", "c0"))).toBe(true);
+        expect(over.claims.has(recordKey("characters", `c${MAX_BOOT_CLAIMS}`))).toBe(false);
+
         const collection = (id: string): CachedRecord => {
             const order = { characterId: id, revision: "00000000-0000-0000-0000-000000000001:1:1", ids: [] };
             return {
@@ -418,28 +411,110 @@ describe("the boot request", () => {
                 text: JSON.stringify({ format: CHAT_SUMMARY_FORMAT, summaries: [], order }),
             };
         };
-        const hash = hashOf(module("m"));
-        const item: CachedRecord = { kind: "modules", id: "main", revision: "r", hashes: [hash] };
-        const items: [string, string][] = [[itemKey("modules", hash), JSON.stringify(module("m"))]];
+        const h1 = hashOf(module("m1"));
+        const h2 = hashOf(module("m2"));
+        // Duplicate h1 is deduplicated and counts once.
+        const item: CachedRecord = { kind: "modules", id: "main", revision: "r", hashes: [h1, h1, h2] };
+        const items: [string, string][] = [
+            [itemKey("modules", h1), JSON.stringify(module("m1"))],
+            [itemKey("modules", h2), JSON.stringify(module("m2"))],
+        ];
+        // 4,996 records + 1 complete item record (4,997) + 1 collection (4,998) + 2 distinct hashes = 5,000.
+        const atLimit = prepareBootRequest(contents([...many.slice(0, 4996), item, collection("one")], items));
+        expect(atLimit.request.known?.records).toHaveLength(4997);
+        expect(atLimit.request.known?.chatCollections).toHaveLength(1);
+        expect(atLimit.request.known?.items).toEqual([{ kind: "modules", hashes: [h1, h2] }]);
+        expect(atLimit.hashes.get("modules")).toEqual(new Set([h1, h2]));
+
+        // At 5,001 total candidates, records and chat collections win; only the first distinct hash fits.
         const mixed = [...many.slice(0, 4997), item, collection("one")];
-        const atLimit = prepareBootRequest(contents(mixed, items));
-        expect(atLimit.request.known?.records).toHaveLength(4998);
-        expect(atLimit.request.known?.items).toEqual([{ kind: "modules", hashes: [hash] }]);
-        expect(atLimit.request.known?.chatCollections).toEqual([{ characterId: "one", claim: mixed.at(-1)!.revision }]);
-        const overCount = prepareBootRequest(contents([...mixed, collection("two")], items));
-        expect(Object.hasOwn(overCount.request, "known")).toBe(false);
-        const longCollections = Array.from({ length: 2000 }, (_, index) => collection(`${index}`.padStart(512, "x")));
-        // Each half fits; their combined body exceeds 2 MiB with fewer than 5,000 claims.
-        expect(prepareBootRequest(contents(big.slice(0, 2000))).request).toHaveProperty("known");
-        expect(prepareBootRequest(contents(longCollections)).request.known?.chatCollections).toHaveLength(2000);
-        const overBytes = prepareBootRequest(contents([...big.slice(0, 2000), ...longCollections]));
-        for (const context of [overCount, overBytes]) {
-            expect(Object.hasOwn(context.request, "known")).toBe(false);
-            expect(context.request).toEqual({ kinds: ALL_KINDS, chatSummaries: true });
-            expect(context.claims.size).toBe(0);
-            expect(context.hashes.size).toBe(0);
-            expect(context.chatCollections.size).toBe(0);
+        const overMixed = prepareBootRequest(contents(mixed, items));
+        expect(overMixed.request.known?.records).toHaveLength(4998);
+        expect(overMixed.request.known?.chatCollections).toHaveLength(1);
+        expect(overMixed.request.known?.items).toEqual([{ kind: "modules", hashes: [h1] }]);
+        expect(overMixed.hashes.get("modules")).toEqual(new Set([h1]));
+        expect(overMixed.chatCollections.size).toBe(1);
+
+        // At 5,002 with a second collection, both collections fit and no hashes fit, while the complete
+        // item-backed record remains claimed and expands identically to a full plain read.
+        const twoCollections = prepareBootRequest(contents([...mixed, collection("two")], items));
+        expect(twoCollections.request.known?.records).toHaveLength(4998);
+        expect(twoCollections.request.known?.chatCollections?.map((c) => c.characterId)).toEqual(["one", "two"]);
+        expect(twoCollections.request.known?.items).toEqual([]);
+        expect(twoCollections.hashes.size).toBe(0);
+        const server = fakeServer({
+            kinds: {
+                characters: many
+                    .slice(0, 10)
+                    .map((r) => ({ id: r.id, revision: r.revision, data: JSON.parse(r.text) })),
+                modules: [{ id: "main", revision: "r", data: [module("m1"), module("m1"), module("m2")] }],
+            },
+            chatSummaries: [],
+            chatOrders: [],
+        });
+        const expanded = expandBootAnswer(server.answer(twoCollections.request), twoCollections);
+        expect(expanded.snapshot).toEqual(server.full());
+    });
+
+    it("enforces the exact UTF-8 byte boundary, counts multibyte IDs accurately, and skips oversized candidates", () => {
+        const fillers = Array.from({ length: 3750 }, (_, index) => ({
+            kind: "characters",
+            id: `${index}`.padStart(512, "x"),
+            revision: "r",
+            text: "{}",
+        }));
+        const filled = prepareBootRequest(contents(fillers));
+        const usedBytes = Buffer.byteLength(JSON.stringify(filled.request), "utf8");
+        expect(usedBytes).toBeLessThan(MAX_BOOT_BODY_BYTES);
+
+        const candidates: CachedRecord[] = [...fillers];
+        let remaining = MAX_BOOT_BODY_BYTES - usedBytes;
+        let padIndex = 0;
+        while (remaining > 600) {
+            const id = `p${padIndex++}`.padStart(512, "y");
+            const delta = Buffer.byteLength(JSON.stringify({ kind: "characters", id, revision: "r" }), "utf8") + 1;
+            if (delta > remaining - 200) break;
+            candidates.push({ kind: "characters", id, revision: "r", text: "{}" });
+            remaining -= delta;
         }
+        // Multibyte ID: 10 Hangul chars = 30 UTF-8 bytes vs 10 UTF-16 code units.
+        const multiId = "한".repeat(10);
+        const multiEntryBytes =
+            Buffer.byteLength(JSON.stringify({ kind: "characters", id: multiId, revision: "r" }), "utf8") + 1;
+        const padEntryBase =
+            Buffer.byteLength(JSON.stringify({ kind: "characters", id: "", revision: "r" }), "utf8") + 1;
+        if (remaining - multiEntryBytes - padEntryBase > 512) {
+            const bridgeId = "b".repeat(300);
+            const bridgeDelta =
+                Buffer.byteLength(JSON.stringify({ kind: "characters", id: bridgeId, revision: "r" }), "utf8") + 1;
+            candidates.push({ kind: "characters", id: bridgeId, revision: "r", text: "{}" });
+            remaining -= bridgeDelta;
+        }
+        const padLen = remaining - multiEntryBytes - padEntryBase;
+        expect(padLen).toBeGreaterThan(0);
+        expect(padLen).toBeLessThanOrEqual(512);
+        candidates.push({ kind: "characters", id: "z".repeat(padLen), revision: "r", text: "{}" });
+
+        // Oversized candidate followed by exact-fit multibyte candidate, then one more 1-byte-over candidate.
+        const oversizedId = "o".repeat(Math.min(512, multiEntryBytes + 20));
+        candidates.push({ kind: "characters", id: oversizedId, revision: "r", text: "{}" });
+        candidates.push({ kind: "characters", id: multiId, revision: "r", text: "{}" });
+        candidates.push({ kind: "characters", id: "a", revision: "r", text: "{}" });
+
+        const exact = prepareBootRequest(contents(candidates));
+        expect(Buffer.byteLength(JSON.stringify(exact.request), "utf8")).toBe(MAX_BOOT_BODY_BYTES);
+        expect(exact.claims.has(recordKey("characters", oversizedId))).toBe(false);
+        expect(exact.claims.has(recordKey("characters", multiId))).toBe(true);
+        expect(exact.claims.has(recordKey("characters", "a"))).toBe(false);
+
+        // One UTF-8 byte wider than exact boundary must not fit.
+        const oneByteTooBig = [
+            ...candidates.slice(0, -2),
+            { kind: "characters", id: `${multiId}1`, revision: "r", text: "{}" },
+        ];
+        const rejected = prepareBootRequest(contents(oneByteTooBig));
+        expect(rejected.claims.has(recordKey("characters", `${multiId}1`))).toBe(false);
+        expect(Buffer.byteLength(JSON.stringify(rejected.request), "utf8")).toBeLessThan(MAX_BOOT_BODY_BYTES);
     });
 });
 

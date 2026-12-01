@@ -25,8 +25,8 @@ import { missingAssets, readAsset, writeAsset } from "../../storage/assetClient"
  * `{{inlayeddata::id}}`) live on the server: metadata in the `inlays` resource (id = inlay id), media
  * bytes in the `assets` namespace under a content-hash name, so writing the same bytes twice (Lua
  * `getCharacterImageMain` on every call) stores one file. Blobs are deleted by the server sweep only
- * once unreferenced past the grace period, never here. A write whose bytes are already in the blob
- * cache still asks the server (`missingAssets`) before skipping the upload.
+ * once unreferenced past the grace period, never here. Every media write checks server presence
+ * (`missingAssets`) before deciding whether to upload.
  * Every media write also rewrites metadata, even if unchanged, so reuse advances the revision checked by sweep.
  */
 
@@ -324,17 +324,17 @@ async function storeMedia(
 ): Promise<string> {
     const key = await mediaKey(bytes, ext);
     check?.();
-    let upload = !blobCache.has(key);
-    if (!upload) {
-        try {
-            upload = (await missingAssets([key])).has(key);
-        } catch {
-            upload = true;
-        }
-        check?.();
+    let upload = true;
+    try {
+        upload = (await missingAssets([key])).has(key);
+    } catch {
+        // A failed presence check falls back to uploading.
     }
+    check?.();
     if (upload) {
         await writeAsset(key, bytes);
+    }
+    if (upload || !blobCache.has(key)) {
         cacheBlob(key, new Blob([asBuffer(bytes)], { type: mimeOf({ ...meta, asset: key }) }));
     }
     return key;

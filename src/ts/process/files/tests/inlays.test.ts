@@ -577,14 +577,20 @@ describe("writeInlayImage", () => {
         );
         expect(setItem.mock.calls).toHaveLength(0);
         expect(fake.data("inlays", "c1")).toBeNull();
-        // The media key is hashed before the upload starts; a cancel there uploads nothing.
+        // The media key is hashed before the presence check; a cancel there uploads nothing.
         await expect(I.writeInlayImage(makeImage(4, 2, true), { id: "c2", check: stopAt(4) })).rejects.toThrow(
             "cancelled",
         );
         expect(setItem.mock.calls).toHaveLength(0);
         expect(fake.data("inlays", "c2")).toBeNull();
+        // A cancel during/after the presence check still uploads nothing and writes no metadata.
+        await expect(I.writeInlayImage(makeImage(4, 2, true), { id: "c2b", check: stopAt(5) })).rejects.toThrow(
+            "cancelled",
+        );
+        expect(setItem.mock.calls).toHaveLength(0);
+        expect(fake.data("inlays", "c2b")).toBeNull();
         // A cancel after the upload writes no metadata (the bytes are content-addressed and inert).
-        await expect(I.writeInlayImage(makeImage(4, 2, true), { id: "c3", check: stopAt(5) })).rejects.toThrow(
+        await expect(I.writeInlayImage(makeImage(4, 2, true), { id: "c3", check: stopAt(6) })).rejects.toThrow(
             "cancelled",
         );
         expect(setItem.mock.calls).toHaveLength(1);
@@ -592,6 +598,60 @@ describe("writeInlayImage", () => {
         // Without a cancel the same image lands, and the id's queue moved on.
         expect(await I.writeInlayImage(makeImage(4, 2, true), { id: "c3", check: () => {} })).toBe("c3");
         expect(fake.data<InlayResource>("inlays", "c3")).toMatchObject({ type: "image", width: 4, height: 2 });
+    });
+
+    test("checks server presence on a cold blobCache miss, skips upload when present, and falls back to upload on miss or check error", async () => {
+        const { missingAssets, writeAsset } = await import("../../../storage/assetClient");
+        const missingMock = vi.mocked(missingAssets);
+        const writeMock = vi.mocked(writeAsset);
+        missingMock.mockImplementation(async (names) => new Set(names.filter((name) => !assets.has(name))));
+
+        const bytes = new TextEncoder().encode("already-on-server-cold");
+        const key = `assets/inlay_${await sha256(bytes)}.wav`;
+        // Present on the server, never cached in this tab's blobCache.
+        assets.set(key, bytes);
+        missingMock.mockClear();
+        writeMock.mockClear();
+
+        await I.setInlayAsset("cold-present", {
+            data: blobOf("already-on-server-cold"),
+            ext: "wav",
+            type: "audio",
+            name: "a",
+        });
+        expect(missingMock).toHaveBeenCalledWith([key]);
+        expect(writeMock).not.toHaveBeenCalled();
+        expect(fake.data<InlayResource>("inlays", "cold-present")).toMatchObject({ asset: key, type: "audio" });
+
+        // Missing on server -> uploads once.
+        const missingBytes = new TextEncoder().encode("missing-from-server-cold");
+        const missingKey = `assets/inlay_${await sha256(missingBytes)}.wav`;
+        missingMock.mockClear();
+        writeMock.mockClear();
+        await I.setInlayAsset("cold-missing", {
+            data: blobOf("missing-from-server-cold"),
+            ext: "wav",
+            type: "audio",
+            name: "b",
+        });
+        expect(missingMock).toHaveBeenCalledWith([missingKey]);
+        expect(writeMock).toHaveBeenCalledTimes(1);
+        expect(assets.has(missingKey)).toBe(true);
+
+        // Presence check failure -> falls back to uploading.
+        const errBytes = new TextEncoder().encode("presence-error-fallback");
+        const errKey = `assets/inlay_${await sha256(errBytes)}.wav`;
+        assets.set(errKey, errBytes);
+        missingMock.mockRejectedValueOnce(new Error("offline"));
+        writeMock.mockClear();
+        await I.setInlayAsset("cold-error", {
+            data: blobOf("presence-error-fallback"),
+            ext: "wav",
+            type: "audio",
+            name: "c",
+        });
+        expect(writeMock).toHaveBeenCalledTimes(1);
+        expect(fake.data<InlayResource>("inlays", "cold-error")).toMatchObject({ asset: errKey, type: "audio" });
     });
 
     test("output pixels never exceed 1024 * 1024 and the aspect ratio survives downscaling", async () => {

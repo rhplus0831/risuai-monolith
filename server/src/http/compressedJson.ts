@@ -3,7 +3,7 @@ import zlib from "node:zlib";
 import type { Context } from "hono";
 
 /**
- * JSON answers compressed for the client: the resource reads, whose boot read reaches tens of MB
+ * JSON answers compressed for the client, including resource reads whose boot read reaches tens of MB
  * on asset-heavy modules. zstd level 1 when the request accepts it, else gzip level 1, both on
  * the zlib thread pool so a large body does not block the event loop. Streams, the event socket
  * and the proxies never go through here.
@@ -58,23 +58,23 @@ export function pickEncoding(header: string | undefined): ResponseEncoding | nul
 }
 
 /**
- * `c.json(value)` (status 200, `application/json`), compressed per the request's `Accept-Encoding`
+ * `c.json(value, status)` (status 200 by default, or 202), compressed per the request's `Accept-Encoding`
  * when the text reaches `COMPRESS_MIN_BYTES`. Always adds `Vary: Accept-Encoding`; headers other
  * middleware sets after the handler (`Cache-Control`, rate limits, `Connection`) are kept.
  */
-export async function compressedJson(c: Context, value: unknown): Promise<Response> {
+export async function compressedJson(c: Context, value: unknown, status: 200 | 202 = 200): Promise<Response> {
     c.header("Vary", "Accept-Encoding", { append: true });
     const text = JSON.stringify(value);
     // UTF-8 never takes fewer bytes than UTF-16 code units, so only a short text needs counting.
     const large = text.length >= COMPRESS_MIN_BYTES || Buffer.byteLength(text) >= COMPRESS_MIN_BYTES;
     const encoding = large ? pickEncoding(c.req.header("accept-encoding")) : null;
     if (encoding === null) {
-        return c.body(text, 200, { "Content-Type": "application/json" });
+        return c.body(text, status, { "Content-Type": "application/json" });
     }
     const input = Buffer.from(text);
     const output =
         encoding === "zstd" ? await zstdCompress(input, zstdOptions) : await gzipCompress(input, gzipOptions);
-    return c.body(new Uint8Array(output.buffer, output.byteOffset, output.byteLength), 200, {
+    return c.body(new Uint8Array(output.buffer, output.byteOffset, output.byteLength), status, {
         "Content-Type": "application/json",
         "Content-Encoding": encoding,
         "Content-Length": String(output.byteLength),

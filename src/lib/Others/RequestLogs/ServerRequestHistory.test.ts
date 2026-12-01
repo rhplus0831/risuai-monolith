@@ -27,6 +27,8 @@ const deps = vi.hoisted(() => ({
     shareRequestHistory: vi.fn<(body: RequestHistoryShareBody) => Promise<RequestHistoryShareResult>>(),
     listRequestHistoryShares: vi.fn<() => Promise<RequestHistoryShareList>>(),
     readRequestHistoryJob: vi.fn<(id: string) => Promise<RequestHistoryJob | null>>(),
+    deleteRequestHistory: vi.fn<() => Promise<void>>(),
+    alertConfirm: vi.fn<() => Promise<boolean>>(),
     alertError: vi.fn<(text: string) => void>(),
 }));
 vi.mock("src/ts/network/requestHistory", () => ({
@@ -43,13 +45,13 @@ vi.mock("src/ts/network/requestHistory", () => ({
     listRequestHistory: () => deps.listRequestHistory(),
     readRequestHistory: (id: string) => deps.readRequestHistory(id),
     readRequestHistoryJob: (id: string) => deps.readRequestHistoryJob(id),
-    deleteRequestHistory: async () => {},
+    deleteRequestHistory: () => deps.deleteRequestHistory(),
     shareRequestHistory: (body: RequestHistoryShareBody) => deps.shareRequestHistory(body),
     listRequestHistoryShares: () => deps.listRequestHistoryShares(),
 }));
 vi.mock("src/ts/alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
-        alertConfirm: async () => false,
+        alertConfirm: () => deps.alertConfirm(),
         alertError: (text: string) => deps.alertError(text),
         alertRequestLogs: () => {},
     }),
@@ -138,6 +140,8 @@ beforeEach(() => {
     });
     deps.listRequestHistoryShares.mockResolvedValue({ items: [] });
     deps.readRequestHistoryJob.mockResolvedValue(null);
+    deps.deleteRequestHistory.mockResolvedValue(undefined);
+    deps.alertConfirm.mockResolvedValue(false);
     target = document.createElement("div");
     document.body.appendChild(target);
 });
@@ -417,5 +421,170 @@ describe("ServerRequestHistory: the filtered job's timeline", () => {
         deps.readRequestHistoryJob.mockRejectedValue(new Error("offline"));
         await open(JOB);
         expect(target.querySelector("table")).toBeNull();
+    });
+});
+
+describe("ServerRequestHistory: terminal detail LRU cache", () => {
+    function openCustom(rows: RequestHistorySummary[]) {
+        deps.listRequestHistory.mockResolvedValue({ items: rows, next: null });
+        const toggleById = async (id: string) => {
+            const boxes = [...target.querySelectorAll(":scope > div.flex.flex-col > div")];
+            const box = boxes[rows.findIndex((r) => r.id === id)];
+            (box.querySelector("button") as HTMLButtonElement).click();
+            await settle();
+        };
+        return open().then((view) => ({ ...view, toggleById }));
+    }
+
+    it("reuses completed details across collapse/reopen within TTL, expires after 60s, and never caches pending, error, or missing rows", async () => {
+        const rows = [
+            summary(REQ(1), null, { status: "success" }),
+            summary(REQ(2), null, { status: "pending", completedAt: null, httpStatus: null }),
+            summary(REQ(3), null, { status: "success" }),
+            summary(REQ(4), null, { status: "success" }),
+        ];
+        deps.readRequestHistory.mockImplementation(async (id) => {
+            if (id === REQ(3)) throw new Error("boom");
+            if (id === REQ(4)) return null;
+            return record(rows.find((r) => r.id === id)!);
+        });
+
+        const view = await openCustom(rows);
+        // Terminal row: fetched once, dropped from DOM on collapse, reused on reopen without a second GET.
+        await view.toggleById(REQ(1));
+        expect(deps.readRequestHistory).toHaveBeenCalledTimes(1);
+        expect(view.text()).toContain(REQ(1));
+        await view.toggleById(REQ(1));
+        expect(view.text()).not.toContain(REQ(1));
+        await view.toggleById(REQ(1));
+        expect(deps.readRequestHistory).toHaveBeenCalledTimes(1);
+        expect(view.text()).toContain(REQ(1));
+
+        // After 60s TTL, reopening refetches.
+        await view.toggleById(REQ(1));
+        vi.advanceTimersByTime(60_000);
+        await view.toggleById(REQ(1));
+        expect(deps.readRequestHistory).toHaveBeenCalledTimes(2);
+
+        // Pending, error, and missing rows always refetch on reopen.
+        for (const id of [REQ(2), REQ(3), REQ(4)]) {
+            deps.readRequestHistory.mockClear();
+            await view.toggleById(id);
+            await view.toggleById(id);
+            await view.toggleById(id);
+            expect(deps.readRequestHistory, id).toHaveBeenCalledTimes(2);
+        }
+    });
+
+    it("enforces the 8-entry LRU cap, 4 MiB byte cap, and skips >4 MiB entries without evicting existing ones", async () => {
+        const rows = Array.from({ length: 10 }, (_, i) => summary(REQ(i + 1), null));
+        deps.readRequestHistory.mockImplementation(async (id) => record(rows.find((r) => r.id === id)!));
+        const view = await openCustom(rows);
+
+        // Load 1..8 (fill 8-entry cache), touch 1 to make 2 the LRU, then load 9 -> 2 evicted, 1 kept.
+        for (let i = 1; i <= 8; i++) {
+            await view.toggleById(REQ(i));
+            await view.toggleById(REQ(i));
+        }
+        deps.readRequestHistory.mockClear();
+        await view.toggleById(REQ(1));
+        await view.toggleById(REQ(1));
+        expect(deps.readRequestHistory).not.toHaveBeenCalled();
+
+        await view.toggleById(REQ(9));
+        await view.toggleById(REQ(9));
+        expect(deps.readRequestHistory).toHaveBeenCalledTimes(1);
+
+        deps.readRequestHistory.mockClear();
+        await view.toggleById(REQ(1));
+        await view.toggleById(REQ(1));
+        expect(deps.readRequestHistory).not.toHaveBeenCalled();
+
+        await view.toggleById(REQ(2));
+        await view.toggleById(REQ(2));
+        expect(deps.readRequestHistory).toHaveBeenCalledTimes(1);
+
+        // Byte cap (4 MiB): two ~2.2 MiB records evict older entries; one >4 MiB record is skipped leaving earlier cached entry intact.
+        const bigBody = "a".repeat(2_200_000);
+        const hugeBody = "b".repeat(4_300_000);
+        deps.readRequestHistory.mockImplementation(async (id) => {
+            const base = record(rows.find((r) => r.id === id)!);
+            if (id === REQ(3) || id === REQ(4)) return { ...base, prompt: bigBody };
+            if (id === REQ(10)) return { ...base, prompt: hugeBody };
+            return base;
+        });
+        await view.toggleById(REQ(3));
+        await view.toggleById(REQ(3));
+        await view.toggleById(REQ(4));
+        await view.toggleById(REQ(4));
+        // REQ(4) (~2.2 MiB) evicted REQ(3) (~2.2 MiB) to stay <= 4 MiB.
+        deps.readRequestHistory.mockClear();
+        await view.toggleById(REQ(4));
+        await view.toggleById(REQ(4));
+        expect(deps.readRequestHistory).not.toHaveBeenCalled();
+
+        // Loading oversized REQ(10) (>4 MiB) must NOT evict REQ(4), and REQ(10) itself is not cached.
+        await view.toggleById(REQ(10));
+        await view.toggleById(REQ(10));
+        expect(deps.readRequestHistory).toHaveBeenCalledTimes(1);
+
+        deps.readRequestHistory.mockClear();
+        await view.toggleById(REQ(4));
+        await view.toggleById(REQ(4));
+        expect(deps.readRequestHistory).not.toHaveBeenCalled();
+
+        await view.toggleById(REQ(10));
+        expect(deps.readRequestHistory).toHaveBeenCalledTimes(1);
+    });
+
+    it("evicts affected IDs on share change and clears cache on filter reset, deleteAll, and unmount", async () => {
+        deps.shareRequestHistory.mockResolvedValue({
+            jobId: JOB,
+            requestId: null,
+            shared: true,
+            sharedAt: AT + 5000,
+            ids: [REQ(1), REQ(2)],
+        });
+        const view = await open();
+
+        // Populate cache for REQ(1) and REQ(3).
+        await view.expand(REQ(1));
+        await view.expand(REQ(3));
+        await view.expand(REQ(3));
+        deps.readRequestHistory.mockClear();
+
+        // Share REQ(1) (job JOB -> affects REQ(1) & REQ(2)); REQ(1) evicted, REQ(3) stays cached.
+        view.button(language.requestHistoryShare, view.rowBox(REQ(1)))!.click();
+        await settle();
+        await view.expand(REQ(1)); // collapse
+        await view.expand(REQ(1)); // reopen -> must refetch
+        expect(deps.readRequestHistory.mock.calls).toEqual([[REQ(1)]]);
+        await view.expand(REQ(3)); // unaffected -> cached hit
+        expect(deps.readRequestHistory.mock.calls).toEqual([[REQ(1)]]);
+
+        // Filter change resets and clears cache.
+        view.button(language.requestHistoryShowJob, view.rowBox(REQ(1)))!.click();
+        await settle();
+        deps.readRequestHistory.mockClear();
+        await view.expand(REQ(1));
+        expect(deps.readRequestHistory).toHaveBeenCalledTimes(1);
+
+        // Successful deleteAll clears cache.
+        await view.expand(REQ(1)); // collapse
+        deps.alertConfirm.mockResolvedValueOnce(true);
+        view.button(language.requestHistoryDeleteAll)!.click();
+        await settle();
+        expect(deps.deleteRequestHistory).toHaveBeenCalledTimes(1);
+        deps.readRequestHistory.mockClear();
+        await view.expand(REQ(1));
+        expect(deps.readRequestHistory).toHaveBeenCalledTimes(1);
+
+        // Unmount invalidates in-flight detail read so late settlement does not throw or refill state.
+        const late = deferred<RequestHistoryRecord | null>();
+        deps.readRequestHistory.mockReturnValueOnce(late.promise);
+        await view.expand(REQ(2));
+        await unmount(mounted.pop()!);
+        late.resolve(record(ROWS[1]));
+        await settle();
     });
 });

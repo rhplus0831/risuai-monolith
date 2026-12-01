@@ -13,6 +13,7 @@ import { AssetSweepConflict, type AssetLifecycle } from "../data/assetLifecycle.
 import { withAssetLocks } from "../http/assetLeases.ts";
 import { ThumbnailBusy, ThumbnailsUnavailable, type ThumbnailService } from "../http/assetThumbnails.ts";
 import { readJsonBody } from "../http/body.ts";
+import { compressedJson } from "../http/compressedJson.ts";
 import { isMissingFileError, STORAGE_READ_FLAGS } from "../http/recordStream.ts";
 import type { AppEnv } from "../types.ts";
 import type { AuthStore } from "./auth.ts";
@@ -138,7 +139,7 @@ export function registerAssetLifecycleRoutes(
         if (arg.lifecycle.closed) {
             return c.json({ error: "The server is shutting down" }, 503);
         }
-        return c.json(arg.lifecycle.report());
+        return compressedJson(c, arg.lifecycle.report());
     });
     app.get(ASSET_STATUS_PATH, noStore, arg.limiter, async (c) => {
         const denied = await arg.auth.checkAuth(c);
@@ -162,7 +163,7 @@ export function registerAssetLifecycleRoutes(
             return c.json({ error: "A scan or sweep is already running" }, 409);
         }
         void arg.lifecycle.scan().catch((error: unknown) => console.error("[Server] Asset scan failed:", error));
-        return c.json(arg.lifecycle.report(), 202);
+        return compressedJson(c, arg.lifecycle.report(), 202);
     });
     app.post(ASSET_SWEEP_PATH, noStore, arg.limiter, async (c) => {
         const denied = await arg.auth.checkAuth(c);
@@ -179,7 +180,7 @@ export function registerAssetLifecycleRoutes(
             return c.json({ error: "Expected dryRun and optional keys/inlays string arrays" }, 400);
         }
         try {
-            return c.json(await arg.lifecycle.sweep({ dryRun, keys, inlays, signal: c.req.raw.signal }));
+            return compressedJson(c, await arg.lifecycle.sweep({ dryRun, keys, inlays, signal: c.req.raw.signal }));
         } catch (error) {
             if (error instanceof AssetSweepConflict) return c.json({ error: error.message }, 409);
             throw error;
