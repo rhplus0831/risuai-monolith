@@ -27,6 +27,7 @@ export const TOKEN_ENCODE_PATH = "/api/tokens/encode";
 export const MAX_TOKEN_BODY_BYTES = 2 * 1024 * 1024;
 /** Bounds a count batch, including repeated texts; exceeding it is 413. */
 export const MAX_TOKEN_TEXTS = 512;
+const MAX_TOKEN_REQUESTS_IN_FLIGHT = 8;
 
 async function readTokenBody(c: Context<AppEnv>): Promise<JsonBodyResult> {
     const read = await readJsonBody(c);
@@ -41,7 +42,8 @@ async function readTokenBody(c: Context<AppEnv>): Promise<JsonBodyResult> {
  * and tokenizers. Rate-limited, authenticated before reading, capped at 2 MiB of actual bytes,
  * every answer `no-store`. No epoch header: neither route writes. 400 for malformed bodies/scopes
  * or a refused encode text; 413 over the body cap or 512 count texts; 429 from the authenticated
- * limiter; 503 with `Retry-After: 5` during maintenance or shutdown. Counts run sequentially and a
+ * limiter or when both routes together have eight requests in flight; 503 with `Retry-After: 5`
+ * during maintenance or shutdown. Counts run sequentially and a
  * tokenizer's text refusal yields only that entry's `null`; other failures reach the app's 500.
  * A disconnect ends the caller's batch or playground encode with 400. It removes queued local work, stops a
  * running long worker, or drops a running ordinary worker's answer. A shared Google count (including its local
@@ -82,8 +84,20 @@ export function registerTokenRoutes(
         await next();
     };
     const limitBody = limitedBody(MAX_TOKEN_BODY_BYTES);
+    let inFlight = 0;
+    const admit: MiddlewareHandler<AppEnv> = async (c, next) => {
+        if (inFlight >= MAX_TOKEN_REQUESTS_IN_FLIGHT) {
+            return c.json({ error: "Too many token requests in flight" }, 429);
+        }
+        inFlight++;
+        try {
+            await next();
+        } finally {
+            inFlight--;
+        }
+    };
 
-    app.post(TOKEN_COUNT_PATH, noStore, limiter, authenticated, limitBody, async (c) => {
+    app.post(TOKEN_COUNT_PATH, noStore, limiter, authenticated, admit, limitBody, async (c) => {
         const read = await readTokenBody(c);
         if (!read.ok) {
             return read.response;
@@ -129,7 +143,7 @@ export function registerTokenRoutes(
         }
     });
 
-    app.post(TOKEN_ENCODE_PATH, noStore, limiter, authenticated, limitBody, async (c) => {
+    app.post(TOKEN_ENCODE_PATH, noStore, limiter, authenticated, admit, limitBody, async (c) => {
         const read = await readTokenBody(c);
         if (!read.ok) {
             return read.response;

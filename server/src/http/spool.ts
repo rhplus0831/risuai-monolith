@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 
+const SPACE_CHECK_BYTES = 4 * 1024 * 1024;
+
 /**
  * Upload bodies spooled to disk and streamed answers, for the routes that take a whole file as the
  * raw body (the backup import, the module import): the body goes to a staging folder under
@@ -18,14 +20,21 @@ export async function makeStaging(tmpPath: string, prefix: string): Promise<stri
 /**
  * Writes the request body to `file`, counting bytes; false past `limit` (the body is cancelled, and
  * the partial file is left for the caller, which removes its staging folder). An aborted `signal`
- * cancels the body and throws its reason.
+ * cancels the body and throws its reason. When supplied, `checkSpace` checks the next write allowance
+ * before opening the file and after each 4 MiB written, even within a single body chunk.
  */
 export async function spool(
     body: ReadableStream<Uint8Array>,
     file: string,
     limit: number,
     signal?: AbortSignal,
+    checkSpace?: (bytes: number) => Promise<void>,
 ): Promise<boolean> {
+    let writeAllowance = Infinity;
+    if (checkSpace) {
+        writeAllowance = Math.min(limit, SPACE_CHECK_BYTES);
+        await checkSpace(writeAllowance);
+    }
     const out = await fs.open(file, "wx");
     const reader = body.getReader();
     const onAbort = () => void reader.cancel().catch(() => {});
@@ -42,18 +51,27 @@ export async function spool(
             if (done) {
                 return true;
             }
-            total += value.byteLength;
-            if (total > limit) {
+            if (total + value.byteLength > limit) {
                 await reader.cancel().catch(() => {});
                 return false;
             }
             let written = 0;
             while (written < value.byteLength) {
-                written += (await out.write(value, written, value.byteLength - written)).bytesWritten;
+                if (checkSpace && writeAllowance === 0) {
+                    writeAllowance = Math.min(limit - total, SPACE_CHECK_BYTES);
+                    await checkSpace(writeAllowance);
+                }
+                signal?.throwIfAborted();
+                const length = Math.min(value.byteLength - written, writeAllowance);
+                const { bytesWritten } = await out.write(value, written, length);
+                written += bytesWritten;
+                total += bytesWritten;
+                writeAllowance -= bytesWritten;
             }
         }
     } finally {
         signal?.removeEventListener("abort", onAbort);
+        reader.releaseLock();
         await out.close();
     }
 }

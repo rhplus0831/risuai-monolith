@@ -20,6 +20,7 @@ import * as fileWorker from "../data/chatHistoryFile/runner.ts";
 import { parseRestoredRecords } from "../prompt/memory/structured/restore.ts";
 import { memoryRecords } from "./memoryFixtures.ts";
 import { TEST_INDEX_HTML, createResourceTestClient, json, type ResourceTestClient } from "./testSupport.ts";
+import { diskWithFree } from "./assetSweepFixtures.ts";
 
 // The chat import's validator lives in the client's chat store, which the server's type check cannot
 // compile (runes and Svelte modules), so it is loaded by a specifier the type check does not follow.
@@ -582,6 +583,70 @@ it("refuses export before starting a copy when the disk preflight finds insuffic
     expect(response.status).toBe(507);
     expect(await answer(response, 507)).toEqual({ error: "insufficientStorage" });
     expect(copy).not.toHaveBeenCalled();
+    expect(stagedFiles(client)).toEqual([]);
+});
+
+it.each(["completion", "cancellation"] as const)("admits another export only after stream %s", async (ending) => {
+    const client = await start();
+    const track = vi.spyOn(client.context.snapshots, "track");
+    vi.spyOn(fileWorker, "runChatHistoryFileWorker").mockImplementation(async (task) => {
+        if (task.task !== "copy") throw new Error("Expected a copy task");
+        writeFileSync(task.output, "copy");
+        return { size: 4 };
+    });
+    const first = await client.json(history("export"), {});
+    expect(first.status).toBe(200);
+    const lifetime = track.mock.results[0].value as Promise<void>;
+    let overlapping: Response;
+    try {
+        overlapping = await client.json(history("export"), {});
+    } finally {
+        if (ending === "completion") expect(await first.text()).toBe("copy");
+        else await first.body!.cancel();
+        await lifetime;
+    }
+    const refusal = overlapping.ok ? await overlapping.body!.cancel() : await overlapping.json();
+    const next = await client.json(history("export"), {});
+    expect(next.status).toBe(200);
+    expect(await next.text()).toBe("copy");
+    expect(overlapping.status).toBe(409);
+    expect(refusal).toEqual({ error: "running" });
+});
+
+it("returns insufficient storage when writing a history upload hits ENOSPC", async () => {
+    const client = await start({ assetLifecycle: { statfs: async () => diskWithFree(Number.MAX_SAFE_INTEGER) } });
+    const open = fs.open;
+    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+        const handle = await open(...args);
+        if (args[1] === "wx" && String(args[0]).endsWith("chat-history.sqlite")) {
+            vi.spyOn(handle, "write").mockRejectedValueOnce(Object.assign(new Error("Disk full"), { code: "ENOSPC" }));
+        }
+        return handle;
+    });
+    const response = await importFile(client, Uint8Array.of(1));
+    expect(stagedFiles(client)).toEqual([]);
+    expect(await answer(response, 507)).toEqual({ error: "insufficientStorage" });
+});
+
+it("rechecks history install space after upload validation", async () => {
+    let free = Number.MAX_SAFE_INTEGER;
+    const client = await start({ assetLifecycle: { statfs: async () => diskWithFree(free) } });
+    vi.spyOn(fileWorker, "runChatHistoryFileWorker").mockImplementationOnce(async (task) => {
+        if (task.task !== "validate") throw new Error("Expected a validation task");
+        const { size, mtimeMs, ino } = statSync(task.file);
+        free = 0;
+        return { size, mtimeMs, ino, lineages: 0, captures: 0, pages: 0, refs: 0, countedBytes: 0 };
+    });
+    const install = vi.spyOn(client.context.chatHistory, "install").mockReturnValue({
+        outcome: "installed",
+        lineages: 0,
+        captures: 0,
+        pages: 0,
+        countedBytes: 0,
+    });
+    const response = await importFile(client, Uint8Array.of(1));
+    expect(await answer(response, 507)).toEqual({ error: "insufficientStorage" });
+    expect(install).not.toHaveBeenCalled();
     expect(stagedFiles(client)).toEqual([]);
 });
 

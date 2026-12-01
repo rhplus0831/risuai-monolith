@@ -317,6 +317,35 @@ describe("remote commands over HTTP", () => {
         }
     });
 
+    it("refuses HEAD pickup without advancing the command attempt", async () => {
+        const body = post();
+        expect((await client.json(path, body)).status).toBe(200);
+        const pickup = `${path}/${body.commandId}?clientId=desk`;
+        const head = await client.request(pickup, { method: "HEAD" });
+        const queued = await client.request(`${path}/${body.commandId}/status?clientId=phone`);
+        const read = await client.request(pickup);
+        expect(head.status).toBe(405);
+        expect(head.headers.get("allow")).toBe("GET");
+        expect(await queued.json()).toMatchObject({ state: "queued", attempt: 0 });
+        expect(read.status).toBe(200);
+        expect(await read.json()).toMatchObject({ state: "delivered", attempt: 1, command: body.command });
+    });
+
+    it.each(["", "bogus", "02", "9007199254740992"])(
+        "rejects explicit contract version %j without changing the queued command",
+        async (contractVersion) => {
+            const body = post();
+            body.command.continue = true;
+            expect((await client.json(path, body)).status).toBe(200);
+            const pickup = `${path}/${body.commandId}?clientId=desk`;
+            const invalid = await client.request(`${pickup}&contractVersion=${contractVersion}`);
+            const queued = await client.request(`${path}/${body.commandId}/status?clientId=phone`);
+            await answer(invalid, 400, { error: "Invalid contractVersion" });
+            expect(await queued.json()).toMatchObject({ state: "queued", attempt: 0 });
+            await answer(await client.request(pickup), 410, { error: "unsupported", state: "refused" });
+        },
+    );
+
     it("keeps an already attempted action uncertain when an older host reads it", async () => {
         const body = post();
         body.command = { ...body.command, ...noInput, rerollMessageId: "reply" };

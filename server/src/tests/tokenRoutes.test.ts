@@ -141,6 +141,77 @@ async function listenForTokenRequests(app: Hono<AppEnv>, routeCounter: typeof co
 }
 
 describe("token routes", () => {
+    it("shares eight in-flight slots across count and encode, and releases a failed request's slot", async () => {
+        const allEntered = deferred<void>();
+        const failOne = deferred<void>();
+        const finishRest = deferred<void>();
+        let entered = 0;
+        async function tokenize(text: string) {
+            if (text === "fast") return;
+            if (++entered === 8) allEntered.resolve();
+            if (text === "fail") {
+                await failOne.promise;
+                throw new Error("Tokenizer failure");
+            }
+            await finishRest.promise;
+        }
+        const app = new Hono<AppEnv>();
+        app.onError((_error, c) => c.text("Tokenizer failure", 500));
+        registerTokenRoutes(app, {
+            counter: {
+                ...counter,
+                count: async (text) => {
+                    await tokenize(text);
+                    return 1;
+                },
+            },
+            tokenizers: {
+                ...tokenizers,
+                encode: async (_family, text) => {
+                    await tokenize(text);
+                    return [1];
+                },
+            },
+            googleAccessToken: () => undefined,
+            auth: createAuthStore(savePath),
+            limiter: async (_c, next) => next(),
+            maintenance: context.snapshots.gate,
+            shuttingDown: () => false,
+        });
+        const pending = Array.from({ length: 4 }, (_, index) => [
+            app.request(TOKEN_COUNT_PATH, json({ scope: tabScope, texts: [index === 0 ? "fail" : "held"] }, headers)),
+            app.request(TOKEN_ENCODE_PATH, json({ tokenizer: "tik", text: "held" }, headers)),
+        ]).flat();
+
+        try {
+            expect(await Promise.race([allEntered.promise, ...pending])).toBeUndefined();
+            for (const { route, name } of routes) {
+                const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) => {
+                    controller.enqueue(Buffer.from("{}"));
+                    controller.close();
+                });
+                const response = await app.request(route, {
+                    method: "POST",
+                    headers: { ...headers, "content-type": "application/json" },
+                    body: new ReadableStream({ pull }, { highWaterMark: 0 }),
+                    duplex: "half",
+                } as RequestInit);
+                expect(response.status, name).toBe(429);
+                expect(pull, name).not.toHaveBeenCalled();
+            }
+            failOne.resolve();
+            expect((await pending[0]).status).toBe(500);
+            const encode = await app.request(TOKEN_ENCODE_PATH, json({ tokenizer: "tik", text: "fast" }, headers));
+            expect(encode.status).toBe(200);
+            const count = await app.request(TOKEN_COUNT_PATH, json({ scope: tabScope, texts: ["fast"] }, headers));
+            expect(count.status).toBe(200);
+        } finally {
+            failOne.resolve();
+            finishRest.resolve();
+            await Promise.all(pending);
+        }
+    });
+
     it.each(routes)("$name authenticates before reading the body or tokenizing", async ({ route, body }) => {
         const count = vi.fn(counter.count);
         const encode = vi.fn(tokenizers.encode);

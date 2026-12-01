@@ -203,7 +203,9 @@ async function savedSceneBudget(
     chatId: string,
     scene: MemoryPage,
     pluginModel: string | undefined,
+    signal: AbortSignal,
 ): Promise<StructuredMemoryRecordAnswer["sceneBudget"]> {
+    signal.throwIfAborted();
     const scope = boundMemoryScope(store, kinds, characterId, chatId, false);
     const chat = scope && scopeChat(scope);
     const preset = scope && selectedHypaV3Preset(scope.db);
@@ -252,7 +254,10 @@ async function savedSceneBudget(
         targets: readBudget(preset.settings, scope.db.maxContext, scope.db.maxResponse).targets,
         window: { start: 0, dropped: new Set() },
     });
-    const counter = jobChatTokenCounter({ tokens }, scope);
+    const counter = jobChatTokenCounter(
+        { tokens: { ...tokens, count: (text, tokenScope) => tokens.count(text, tokenScope, signal) } },
+        scope,
+    );
     const charges = await Promise.all(required.items.map(({ line }) => cardTextTokens(counter, line)));
     return {
         tokens: charges[required.items.findIndex(({ id }) => id === scene.id)] ?? 0,
@@ -976,6 +981,7 @@ export function registerStructuredMemoryRoutes(
                     chatId,
                     record.data,
                     c.req.query("pluginModel"),
+                    c.req.raw.signal,
                 ).catch(() => undefined);
                 if (sceneBudget)
                     return compressedJson(c, { ...record, sceneBudget } satisfies StructuredMemoryRecordAnswer);

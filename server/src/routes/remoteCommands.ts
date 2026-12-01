@@ -165,13 +165,19 @@ export function registerRemoteCommandRoutes(
     });
 
     app.get(`${REMOTE_COMMANDS_PATH}/:id`, noStore, limiter, authenticated, (c) => {
+        if (c.req.method !== "GET") return c.body(null, 405, { Allow: "GET" });
         const mismatch = epochMismatch(c);
         if (mismatch) return mismatch;
         const id = c.req.param("id");
         const clientId = c.req.query("clientId");
         if (!commandId(id) || !isValidResourceId(clientId))
             return c.json({ error: "Invalid command or client id" }, 400);
-        const result = commands.read(id, clientId, Number(c.req.query("contractVersion") ?? 1));
+        const declaredVersion = c.req.query("contractVersion");
+        const version = Number(declaredVersion ?? 1);
+        if (declaredVersion !== undefined && (!/^[1-9]\d*$/.test(declaredVersion) || !Number.isSafeInteger(version))) {
+            return c.json({ error: "Invalid contractVersion" }, 400);
+        }
+        const result = commands.read(id, clientId, version);
         return result.ok ? c.json(result.body) : c.json(result.body, result.status);
     });
 

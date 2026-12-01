@@ -279,6 +279,15 @@ describe("GET /api/request-history", () => {
         expect(await ids(s, `?chaId=A&limit=2&cursor=${page.next}`)).toEqual(["a1"]);
     });
 
+    it("rejects malformed request-history ID filters and treats empty filters as omitted", async () => {
+        const s = await server();
+        begin(s, ["r1"], { chaId: "character", chatId: "chat", jobId: "job" });
+        expect(await ids(s, "?chaId=&chatId=&jobId=")).toEqual(["r1"]);
+        for (const field of ["chaId", "chatId", "jobId"]) {
+            expect.soft((await list(s, `?${field}=%00`)).res.status, field).toBe(400);
+        }
+    });
+
     it("answers 400 for a malformed cursor, page size, or status, and clamps a well-formed page size", async () => {
         const s = await server();
         begin(s, ["r1", "r2", "r3"]);

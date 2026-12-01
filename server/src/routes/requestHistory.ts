@@ -9,7 +9,8 @@ import {
     SHARE_JOB_ID,
     SHARE_REQUEST_ID,
 } from "../../../shared/requestHistory.ts";
-import type { RequestHistory, RequestHistoryShareQuery } from "../data/requestHistory.ts";
+import { isValidResourceId } from "../../../shared/resources.ts";
+import type { RequestHistory, RequestHistoryJobListQuery, RequestHistoryShareQuery } from "../data/requestHistory.ts";
 import type { RequestShares } from "../diagnostics/share.ts";
 import type { AppEnv } from "../types.ts";
 import type { AuthStore } from "./auth.ts";
@@ -62,12 +63,12 @@ const PAGE_SIZE = /^[0-9]{1,4}$/;
  *
  * - `GET /api/request-history?cursor&limit&chaId&chatId&jobId&status`: `{ items, next }`, summaries
  *   newest first; `next` is the cursor of the next page, null on the last. An empty parameter is
- *   absent; a malformed cursor, page size, or status is a 400.
+ *   absent; a malformed cursor, page size, status, or ID filter is a 400.
  * - `GET /api/request-history/:id`: the row with its content (prompt, exchanges, error,
  *   truncation); 404 when there is none.
  * - `GET /api/request-history/jobs?cursor&limit&chaId&chatId`: `{ items, next }`, the timed
  *   generation jobs newest first (`RequestHistoryJob`), paged like the summaries.
- * - `GET /api/request-history/jobs/:id`: one job; 404 when there is none.
+ * - `GET /api/request-history/jobs/:id`: one job; 400 for a malformed id, 404 when there is none.
  * - `DELETE /api/request-history`: removes every shared copy before deleting rows; 204 on success.
  *   A partial file-removal failure answers 500 and leaves every row, but some files may be gone.
  *   A database failure after removal leaves the rows with every support file already removed
@@ -118,10 +119,10 @@ export function registerRequestHistoryRoutes(
     /** A query parameter, with an empty value as absent. */
     const param = (c: Context<AppEnv>, name: string): string | undefined => c.req.query(name) || undefined;
 
-    /** A list's page parameters, or the 400 for a malformed one. */
-    const page = (
+    /** Paging and chat filters shared by both lists. */
+    const listQuery = (
         c: Context<AppEnv>,
-    ): { refused: Response } | { refused: null; cursor: string | undefined; limit: number | undefined } => {
+    ): { refused: Response } | { refused: null; query: RequestHistoryJobListQuery } => {
         const cursor = param(c, "cursor");
         if (cursor !== undefined && (!CURSOR.test(cursor) || !Number.isSafeInteger(Number(cursor)))) {
             return { refused: c.json({ error: "Invalid cursor" }, 400) };
@@ -130,13 +131,28 @@ export function registerRequestHistoryRoutes(
         if (limit !== undefined && !PAGE_SIZE.test(limit)) {
             return { refused: c.json({ error: "Invalid limit" }, 400) };
         }
-        return { refused: null, cursor, limit: limit === undefined ? undefined : Number(limit) };
+        const chaId = param(c, "chaId");
+        const chatId = param(c, "chatId");
+        if (
+            (chaId !== undefined && !isValidResourceId(chaId)) ||
+            (chatId !== undefined && !isValidResourceId(chatId))
+        ) {
+            return { refused: c.json({ error: "Invalid chaId or chatId" }, 400) };
+        }
+        return {
+            refused: null,
+            query: { cursor, limit: limit === undefined ? undefined : Number(limit), chaId, chatId },
+        };
     };
 
     app.get(REQUEST_HISTORY_PATH, limiter, authenticated, (c) => {
-        const { refused, ...paging } = page(c);
-        if (refused) {
-            return refused;
+        const filters = listQuery(c);
+        if (filters.refused) {
+            return filters.refused;
+        }
+        const jobId = param(c, "jobId");
+        if (jobId !== undefined && !isValidResourceId(jobId)) {
+            return c.json({ error: "Invalid jobId" }, 400);
         }
         const status = param(c, "status");
         if (status !== undefined && !(REQUEST_HISTORY_STATUSES as readonly string[]).includes(status)) {
@@ -147,10 +163,8 @@ export function registerRequestHistoryRoutes(
         }
         return c.json(
             history.list({
-                ...paging,
-                chaId: param(c, "chaId"),
-                chatId: param(c, "chatId"),
-                jobId: param(c, "jobId"),
+                ...filters.query,
+                jobId,
                 status: status as RequestHistoryStatus | undefined,
             }),
         );
@@ -158,21 +172,25 @@ export function registerRequestHistoryRoutes(
 
     // Before `/:id`, which would take `jobs` as an id.
     app.get(REQUEST_HISTORY_JOBS_PATH, limiter, authenticated, (c) => {
-        const { refused, ...paging } = page(c);
-        if (refused) {
-            return refused;
+        const filters = listQuery(c);
+        if (filters.refused) {
+            return filters.refused;
         }
         if (!history.available()) {
             return unavailable(c);
         }
-        return c.json(history.listJobs({ ...paging, chaId: param(c, "chaId"), chatId: param(c, "chatId") }));
+        return c.json(history.listJobs(filters.query));
     });
 
     app.get(`${REQUEST_HISTORY_JOBS_PATH}/:id`, limiter, authenticated, (c) => {
+        const id = c.req.param("id");
+        if (!isValidResourceId(id)) {
+            return c.json({ error: "Invalid jobId" }, 400);
+        }
         if (!history.available()) {
             return unavailable(c);
         }
-        const job = history.getJob(c.req.param("id"));
+        const job = history.getJob(id);
         return job ? c.json(job) : c.json({ error: "No such job" }, 404);
     });
 

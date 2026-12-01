@@ -18,6 +18,7 @@ import type { ChatOp } from "../../../shared/chats.ts";
 import type { MemoryPage, MemoryRun, MemoryThread } from "../../../shared/structuredMemory.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { messageSourceHash } from "../data/memoryStore.ts";
+import * as tokenCounters from "../prompt/tokens.ts";
 import { projectionHistory, writeMemory } from "./memoryFixtures.ts";
 import {
     cleanups,
@@ -34,6 +35,7 @@ import {
     run,
     observeMemoryRows,
     bindChat,
+    deferred,
     stageRun,
     setupStructuredMemoryRoutes,
 } from "./structuredMemoryRoutesHarness.ts";
@@ -882,6 +884,38 @@ it("returns the saved scene without a token budget when another listed page disa
     } finally {
         missing.mockRestore();
     }
+});
+
+it("aborts scene-budget token counting with the request signal", async () => {
+    const entered = deferred<AbortSignal | undefined>();
+    const count: tokenCounters.TokenCounter["count"] = async (_text, _scope, signal) => {
+        entered.resolve(signal);
+        if (!signal) return 1;
+        signal.throwIfAborted();
+        return new Promise((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+    };
+    const create = tokenCounters.createTokenCounter;
+    const created = vi.spyOn(tokenCounters, "createTokenCounter").mockImplementationOnce((options) => ({
+        ...create(options),
+        count,
+    }));
+    const s = await server().finally(() => created.mockRestore());
+    bindChat(s);
+    const scene = { ...page("scene", "Stone bridge"), type: "scene" as const, contextMode: "always" as const };
+    s.write({ pages: [scene] });
+    const controller = new AbortController();
+    const request = new Request(`http://localhost${base}/records/pages/scene?sceneBudget=1`, {
+        headers: await s.headers(),
+        signal: controller.signal,
+    });
+    const pending = s.app.request(request);
+    const signal = await Promise.race([entered.promise, pending]);
+    controller.abort();
+    const response = await pending;
+    expect(signal).toBe(request.signal);
+    expect(await answer(response)).toEqual({ revision: expect.any(String), data: scene });
 });
 
 it("reads whole threads in revision-bound byte rounds and refuses a stale continuation", async () => {

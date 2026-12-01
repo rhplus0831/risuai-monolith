@@ -336,6 +336,17 @@ async function server(options: Parameters<typeof createResourceTestClient>[0] = 
 }
 
 describe("the job routes", () => {
+    it("rejects malformed job-history chat filters and job IDs while omitting empty filters", async () => {
+        const s = await server();
+        s.context.requestHistory.beginJob(job("saved"));
+        const empty = await s.request(`${REQUEST_HISTORY_JOBS_PATH}?chaId=&chatId=`);
+        expect(empty.status).toBe(200);
+        expect(await empty.json()).toMatchObject({ items: [{ id: "saved" }], next: null });
+        for (const suffix of ["?chaId=%00", "?chatId=%00", "/%00"]) {
+            expect.soft((await s.request(`${REQUEST_HISTORY_JOBS_PATH}${suffix}`)).status, suffix).toBe(400);
+        }
+    });
+
     it("pages the jobs newest first behind the JWT, refuses a malformed page, and reads one by id", async () => {
         const s = await server();
         const history = s.context.requestHistory;
