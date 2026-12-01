@@ -1913,11 +1913,14 @@ describe("Structured Memory export", () => {
     });
 
     it("exports stored chats and reports unreadable memory after malformed events or a failed memory walk, but refuses other corrupt tables", async () => {
-        const malformed = await memorySnapshot("structuredMemory", (db) => {
-            db.prepare(
-                "UPDATE memory_events SET data = json_set(data, '$.sources', 42) WHERE chatSeq = (SELECT seq FROM chats WHERE id = 'projected') AND id = 'early'",
-            ).run();
-        });
+        const base = await memorySnapshot("structuredMemory");
+        const projectedSeq = base.chats.find((chat) => chat.id === "projected")!.seq;
+        const malformed = {
+            ...base,
+            memoryEvents: base.memoryEvents!.map((row) =>
+                row.chatSeq === projectedSeq ? { ...row, data: "{bad json" } : row,
+            ),
+        };
         const exported = exportOf(malformed);
         expect(chatsOf(exported.db, "Memory").find((chat) => chat.name === "projected")).not.toHaveProperty(
             "hypaV3Data",

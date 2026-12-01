@@ -320,6 +320,26 @@ it("keeps a thread reminder when branching rewinds a later closure", () => {
     expect(result.threads).toStrictEqual([{ ...open, reminder }]);
 });
 
+it("leaves a thread open when a branch keeps a retracted closer and rewinds the active closure", () => {
+    const sourceMessages = [message("first", "A promise"), message("old", "Mistaken closure"), message("last", "Done")];
+    const opening = event("opening", [anchor(sourceMessages[0], 0)]);
+    const retracted = { ...event("retracted", [anchor(sourceMessages[1], 1)]), status: "retracted" as const };
+    const closing = event("closing", [anchor(sourceMessages[2], 2)]);
+    const open: MemoryThread = { id: "promise", title: "A promise", who: [], state: "open", openedBy: opening.id };
+    retracted.openThreads.close = closing.openThreads.close = [open.id];
+
+    const result = inheritedRecords({
+        pages: [],
+        events: [opening, retracted, closing],
+        threads: [{ ...open, state: "done", closedBy: closing.id }],
+        sourceMessages,
+        messages: sourceMessages.slice(0, 2),
+        hashOf,
+    });
+    expect(result.events?.map(({ id }) => id)).toEqual([opening.id, retracted.id]);
+    expect(result.threads).toStrictEqual([open]);
+});
+
 it("keeps a reshaped page's text and later creation across a branch while ordinary pages rewind", () => {
     const sourceMessages = [message("early", "Before branch"), message("late", "After branch")];
     const early = event("early", [anchor(sourceMessages[0], 0)]);

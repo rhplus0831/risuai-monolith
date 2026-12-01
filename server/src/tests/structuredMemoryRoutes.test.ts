@@ -306,6 +306,7 @@ it.each(["runs", "threads"] as const)(
                     revision,
                     [kind]: expected,
                     ...(kind === "runs" ? { total: ordered.length } : {}),
+                    ...(kind === "threads" ? { rebuild: null } : {}),
                     next,
                 });
                 expect(observed.metadata).toEqual({
@@ -892,9 +893,14 @@ it("reads whole threads in revision-bound byte rounds and refuses a stale contin
     const s = await server({ routeLimits: { memoryPackageRoundBytes: bytes(threads[0]) + bytes(threads[1]) } });
     const revision = s.write({ threads });
     const first = await answer(await s.request(`${base}/threads`));
-    expect(first).toEqual({ revision, threads: threads.slice(0, 2), next: expect.any(Number) });
+    expect(first).toEqual({ revision, threads: threads.slice(0, 2), rebuild: null, next: expect.any(Number) });
     const continuation = `${base}/threads?cursor=${first.next}&revision=${encodeURIComponent(revision)}`;
-    expect(await answer(await s.request(continuation))).toEqual({ revision, threads: [threads[2]], next: null });
+    expect(await answer(await s.request(continuation))).toEqual({
+        revision,
+        threads: [threads[2]],
+        rebuild: null,
+        next: null,
+    });
     s.write({ threads: [{ ...threads[2], state: "cancelled" }] });
     await answer(await s.request(continuation), 409);
 });

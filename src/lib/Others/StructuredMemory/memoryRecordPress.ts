@@ -187,7 +187,7 @@ export async function pressMemoryThreadReview(owner: AnyClientCharacter, chatRef
             context: { mode: "manual" },
         });
         if (outcome === "followed") {
-            alertToast(text.reviewBusy);
+            alertToast(language.structuredMemory.receipt.busy);
         } else if (terminal === "lost" || terminal?.type === "done") {
             const result = terminal === "lost" ? null : memoryThreadReviewView(terminal.result);
             if (result) return result.reviews;

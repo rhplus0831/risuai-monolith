@@ -813,6 +813,29 @@ it("adds condition to a character page written before the slot and refuses a hea
     expect(changes.has(other.id)).toBe(false);
 });
 
+it("strips the whole multiline history record echoed by a chained upsert", () => {
+    const first = page();
+    first.sections[0] = section("Gate", "The gate is iron.\nIt has a lock.\nA guard holds the key.");
+    const update = (before: MemoryPage, body: string, was: string) => {
+        const changes: PageChanges = new Map();
+        applyPatches({
+            pages: new Map([[before.id, before]]),
+            changes,
+            patches: [patch("Gate", { body, was })],
+            seen: shown([before]),
+            stamp: stamp(),
+        });
+        return changes.get(before.id)!.page;
+    };
+    const middle = update(first, "The gate is wooden.", first.sections[0].body);
+    const previous = middle.sections[0].body;
+    expect(previous).toContain("(was: The gate is iron.\nIt has a lock.\nA guard holds the key.)");
+    const echoedHistory = previous.slice(previous.indexOf("(was:"));
+    const last = update(middle, `The gate is open.\n${echoedHistory}\nThe path is clear.`, previous);
+
+    expect(last.sections[0].body).toBe("The gate is open.\nThe path is clear.\n(was: The gate is wooden.)");
+});
+
 it("keeps one (was: ...) line across replacements, refuses a body of was lines, and shows and keeps the disputed mark", () => {
     let chained = page();
     chained.sections[0] = section("Gate", "B\n(was: A)");

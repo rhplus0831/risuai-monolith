@@ -1631,7 +1631,7 @@ describe("standing quiet threads", () => {
             .mockResolvedValueOnce(threadRound(second));
         expect(await status.readMemoryQuietThreads(a)).toEqual({
             outcome: "ok",
-            value: { revision: "threads-r1", threads: [...first, ...second] },
+            value: { revision: "threads-r1", threads: [...first, ...second], rebuild: null },
         });
         const remaining = [
             { id: "before", turns: 13 },

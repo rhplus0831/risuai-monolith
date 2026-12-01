@@ -355,17 +355,18 @@ it("shows Reset only on the server's offer, confirms it and rereads held summari
         [false, false],
     ]) {
         holdHypaV3Data(heldSummaries());
-        // Settle the fixture's previous edits as a completed server save before testing an idle refresh.
+        // Seed revisions first so takeChatWork can drain any queued edits left by an earlier test.
+        seedChats(
+            [{ characterId: "c", id: "k", revision: revision(1) }],
+            [{ characterId: "c", revision: revision(1), ids: ["k", "other"] }],
+        );
         const pending = takeChatWork(new Set());
         ackChatWork(
             pending,
             pending.groups.map(({ characterId, chatId }) => ({ characterId, id: chatId, revision: revision(1) })),
             [],
         );
-        seedChats(
-            [{ characterId: "c", id: "k", revision: revision(1) }],
-            [{ characterId: "c", revision: revision(1), ids: ["k", "other"] }],
-        );
+        expect(hasChatWork()).toBe(false);
         const original = JSON.parse(JSON.stringify(findChat(ref))) as Chat;
         const contents = serveAdoptionContents();
         contents.adoption = { adoptable: 0, declined: false, resettable: false };
@@ -573,6 +574,32 @@ it("offers a language rebuild without starting it and confirms rebuild, start ov
     click("[data-memory-panel-refresh]");
     await settle();
     expect(query("[data-memory-rebuild-offer]")).toBeNull();
+});
+
+it("retains stopped rebuild controls and the write fence until a refresh confirms the rebuild ended", async () => {
+    const state = serveRebuildContents();
+    state.rebuild = { mode: "rebuild", done: 1, total: 5, resumable: true, reason: "cancelled" };
+    await open();
+
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) =>
+        url === "/api/memory/structured/c/k" ? new Response(null, { status: 503 }) : fetch(url, init, options),
+    );
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(query("[data-memory-rebuild-stop]")).not.toBeNull();
+    expect(query("[data-memory-rebuild-resume]")).not.toBeNull();
+    expect(query("[data-memory-rebuild-abandon]")).not.toBeNull();
+    const readOnly = () => query("[data-memory-panel-read-only]");
+    expect(readOnly()?.textContent).toContain(language.structuredMemory.rebuild.readOnly.rebuild);
+    expect(query("[data-memory-panel-read-failure]")).not.toBeNull();
+
+    io.authFetch.mockImplementation(fetch);
+    state.rebuild = null;
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(query("[data-memory-rebuild]")).toBeNull();
+    expect(readOnly()).toBeNull();
 });
 
 it("shows run progress and pause or resumable controls and always permits abandon while read-only", async () => {

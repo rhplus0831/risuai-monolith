@@ -34,6 +34,7 @@ import {
     greetingCited,
     type MemoryGreetingSource,
     storedMemoryGreeting,
+    storedMemorySources,
     memorySourceHashFields,
     memorySourceHashOf,
     memorySourceHashVersion,
@@ -839,9 +840,17 @@ function parseFindRound(body: AnswerBody, cursor: number): StructuredMemoryFindR
 }
 
 function parseThreadsRound(body: AnswerBody, cursor: number): StructuredMemoryThreadsRound | null {
-    const { revision, threads, next } = body;
-    return typeof revision === "string" && Array.isArray(threads) && isForward(next, cursor)
-        ? (body as StructuredMemoryThreadsRound)
+    const { revision, threads, next, rebuild = null } = body;
+    return typeof revision === "string" &&
+        Array.isArray(threads) &&
+        isForward(next, cursor) &&
+        (rebuild === null || isRebuild(rebuild))
+        ? {
+              revision,
+              threads: threads as MemoryThread[],
+              next: next as number | null,
+              rebuild: rebuild as StructuredMemoryRebuild | null,
+          }
         : null;
 }
 
@@ -1520,23 +1529,25 @@ export function memoryThreadGroup(state: MemoryThread["state"]): "unresolved" | 
     return memoryThreadEnded(state) ? "ended" : "unresolved";
 }
 
-/** Every thread and its read revision, bound by the first round unless the caller names a revision. */
+/** Every thread at one revision, with the rebuild status from the last round (staging can change independently). */
 export async function readThreads(
     ref: ChatRef,
     options?: RoundsOptions,
-): Promise<StructuredMemoryResult<{ revision: string; threads: MemoryThread[] }>> {
+): Promise<StructuredMemoryResult<Omit<StructuredMemoryThreadsRound, "next">>> {
     const threads: MemoryThread[] = [];
+    let rebuild: StructuredMemoryRebuild | null = null;
     const read = await readRounds(
         `${chatPath(ref)}/threads`,
         parseThreadsRound,
         (round) => {
+            rebuild = round.rebuild;
             for (const thread of round.threads) {
                 threads.push(thread);
             }
         },
         options,
     );
-    return read.outcome === "ok" ? { outcome: "ok", value: { revision: read.value, threads } } : read;
+    return read.outcome === "ok" ? { outcome: "ok", value: { revision: read.value, threads, rebuild } } : read;
 }
 
 /**
@@ -1929,9 +1940,7 @@ function packageHeader(revision: string): string[] {
 function firstSourceIndex(event: MemoryEvent): number {
     if (storedMemoryGreeting(event.greeting)) return -1;
     let first = Infinity;
-    for (const source of event.sources) {
-        if (!isPlainObject(source)) continue;
-        const { index } = source;
+    for (const { index } of storedMemorySources(event.sources)) {
         if (index !== null && index < first) {
             first = index;
         }
@@ -1953,10 +1962,11 @@ export function renderMemoryTimeline(events: readonly MemoryEvent[], revision: s
         .sort((a, b) => (a.first === b.first ? 0 : a.first - b.first));
     const lines = [...packageHeader(revision)];
     for (const { event } of ordered) {
-        const { storyTime, keyLines, participants } = event;
-        // Snapshot rows can lack these fields. Apply defaults to the package copy only.
+        const { storyTime, keyLines, participants, summary } = event;
+        // Snapshot rows can lack readable fields. Apply defaults to the package copy only.
         const record = {
             ...event,
+            summary: typeof summary === "string" ? summary : "",
             storyTime:
                 isPlainObject(storyTime) &&
                 typeof storyTime.text === "string" &&
@@ -1981,10 +1991,10 @@ export function renderMemoryTimeline(events: readonly MemoryEvent[], revision: s
             "",
             "```yaml",
             ...metadataLines(record, ["summary"]),
-            `summaryLines: ${lineCount(event.summary)}`,
+            `summaryLines: ${lineCount(record.summary)}`,
             "```",
             "",
-            event.summary,
+            record.summary,
             "",
         );
         for (const { speaker, text } of record.keyLines) {

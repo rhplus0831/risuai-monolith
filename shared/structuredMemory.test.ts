@@ -9,6 +9,7 @@ import {
     memoryChapterMark,
     memoryChapterUnits,
     memoryEventGroups,
+    memoryEventHasReadableFields,
     memoryGrade,
     memorySceneFieldLimit,
     memorySectionBudget,
@@ -71,6 +72,17 @@ function item(
 }
 
 describe("projectHypaV3Data", () => {
+    it("reserves null memos for greeting citations when stored source anchors are sparse", () => {
+        const valid = { messageId: "message-2", hash: "hash-2", index: 2 };
+        const partial = event("partial", { sources: [{}, valid] as MemoryEvent["sources"] });
+        const missing: Partial<MemoryEvent> = event("missing");
+        delete missing.sources;
+
+        // A null memo cites the greeting, so an unreadable anchor must disappear.
+        expect(projectHypaV3Data([partial]).summaries[0].chatMemos).toStrictEqual(["message-2"]);
+        expect(projectHypaV3Data([missing as MemoryEvent]).summaries[0].chatMemos).toStrictEqual([]);
+    });
+
     it("projects message memos from object sources and preserves the event", () => {
         const source = { messageId: "message-2", hash: "hash-2", index: 2 };
         const sources = [null, "legacy", [], source];
@@ -202,6 +214,18 @@ describe("projectHypaV3Data", () => {
         expect(metrics?.lastRecentSummaries).toHaveLength(2);
         expect(metrics?.lastSimilarSummaries).toHaveLength(2);
     });
+});
+
+it("rejects null knowledge and key line entries before an event can be read", () => {
+    const fact = "The key is hidden.";
+    const readable = event("recorded", {
+        knowledge: [{ pageId: "ada", fact, stance: "knows", quote: fact }],
+        keyLines: [{ text: fact, speaker: "Ada" }],
+    });
+
+    expect(memoryEventHasReadableFields(readable)).toBe(true);
+    expect(memoryEventHasReadableFields({ ...readable, knowledge: [null] })).toBe(false);
+    expect(memoryEventHasReadableFields({ ...readable, keyLines: [null] })).toBe(false);
 });
 
 it("drops only an actively covered greeting outside the raw window, even after the greeting changes", () => {

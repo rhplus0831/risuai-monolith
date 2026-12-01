@@ -199,7 +199,7 @@ function rewoundPage(page: MemoryPage, behind: ReadonlySet<string>): MemoryPage 
 }
 
 /**
- * The state the crossing events give each thread they name, as `admitAnalysis` commits them: `close`, then
+ * The state the standing crossing events give each thread they name, as `admitAnalysis` commits them: `close`, then
  * `transitions`, the last naming winning. An ended state names the event that ended it.
  */
 function replayedThreads(crossing: readonly MemoryEventWrite[]) {
@@ -225,7 +225,8 @@ export function inheritedRecords<M extends Pick<Message, "chatId">>(arg: MemoryI
     const map = sourceMap(arg);
     const { crossing, behind } = sortEvents(events, map);
     const crossingIds = new Set(crossing.map(({ id }) => id));
-    const standing = new Set(crossing.filter(({ status }) => status !== "retracted").map(({ id }) => id));
+    const standingEvents = crossing.filter(({ status }) => status !== "retracted");
+    const standing = new Set(standingEvents.map(({ id }) => id));
 
     const rewound = pages.flatMap((page) => rewoundPage(page, behind) ?? []);
     const kept = new Set(rewound.map(({ id }) => id));
@@ -251,13 +252,13 @@ export function inheritedRecords<M extends Pick<Message, "chatId">>(arg: MemoryI
 
     const movedThreads = new Set(
         events
-            .filter(({ id }) => behind.has(id))
+            .filter(({ id, status }) => status !== "retracted" && behind.has(id))
             .flatMap(({ openThreads: { close, transitions } }) => [
                 ...close,
                 ...transitions.map(({ threadId }) => threadId),
             ]),
     );
-    const replayed = replayedThreads(crossing);
+    const replayed = replayedThreads(standingEvents);
 
     return {
         pages: rewound.map((page) => ({

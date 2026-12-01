@@ -719,6 +719,24 @@ it("merges an event loaded without participants and leaves it without them", () 
     expect(result.changes.events).toStrictEqual([{ ...loaded, speakerId: "target" }]);
 });
 
+it("merges page references in sibling events when an unrelated event lacks state changes", () => {
+    const sparse: Partial<MemoryEvent> = memoryRecords(["sparse"]).events[0];
+    delete sparse.stateChanges;
+    const sibling: MemoryEvent = {
+        ...memoryRecords(["sibling"]).events[0],
+        createdRevision: 1,
+        speakerId: "source",
+        participants: ["source"],
+    };
+
+    const result = applyPageTool(
+        toolRecords([page("source"), page("target")], [sparse as MemoryEvent, sibling]),
+        { kind: "merge", sourceId: "source", targetId: "target" },
+        { now: 200, newId: () => "merge-history" },
+    );
+    expect(result.changes.events).toStrictEqual([{ ...sibling, speakerId: "target", participants: ["target"] }]);
+});
+
 it("splits selected sections and aliases into a reshaped page while leaving event references on the original", () => {
     const source = page("source", { aliases: ["Port", "Quay"], contextMode: "always", grade: 4, gradeByUser: true });
     const moved = { ...source.sections[0], heading: "Harbor", body: "At the waterfront", locked: true };

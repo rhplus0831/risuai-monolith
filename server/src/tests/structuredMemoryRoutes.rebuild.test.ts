@@ -34,6 +34,29 @@ import {
 
 setupStructuredMemoryRoutes();
 
+it("includes fresh mode in the cost error for an invalid turn count", async () => {
+    const s = await server();
+    const query = new URLSearchParams({ mode: "rebuild", turns: "3" });
+    const response = await s.request(`${base}/cost?${query}`);
+    const { error } = await answer(response, 400);
+
+    expect(error).toMatch(/\brebuild\b/);
+    expect(error).toMatch(/\bfresh\b/);
+    expect(error).toMatch(/turns.*1 or 2/);
+});
+
+it("reports durable rebuild progress alongside live threads", async () => {
+    const s = await server();
+    const thread = { id: "live", title: "The missing key", who: [], state: "open" as const };
+    s.write({ threads: [thread] });
+    stageRun(s);
+
+    expect(await answer(await s.request(`${base}/threads`))).toMatchObject({
+        threads: [thread],
+        rebuild: { mode: "rebuild", done: 1, total: 1, resumable: true },
+    });
+});
+
 it("admits both chapter command shapes and rejects malformed commands before dispatch", async () => {
     const admitted: RunningJob["command"][] = [];
     const s = await server({

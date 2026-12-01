@@ -53,9 +53,9 @@ import type { WriterWindow } from "./window.ts";
  *
  * The analysis prompt's size is a cost on every recorded turn: its fixed parts stay short and everything
  * it lists is bounded. Only `messages` is not, because a quote must be found in a read message's whole text.
- * The default patch prompt holds no message and everything in it is bounded, so it needs no size check
- * of its own; a custom one is checked by the writer, since its frame can be any length. Compaction prompts
- * hold a chunk of sections bounded by body length, or one larger section, and stay out of stored runs.
+ * The default single-event patch frame fits in the reserved margin. The writer checks the run's byte size
+ * for custom patch frames and batches with pending events. Compaction prompts hold a chunk of sections
+ * bounded by body length, or one larger section, and stay out of stored runs.
  */
 
 /** The analysis prompt's slot names, in the default frame's order. */
@@ -334,14 +334,20 @@ const COMPACT_GENERAL_RULES = `- Keep every fact that is still true and each cur
 - Drop repetition and superseded "(was: ...)" lines first.`;
 const COMPACT_DATE_RULE = `- Keep the dates the section names and ${RELATIVE_DAY_WORDING}`;
 
-/** Compaction aims below the section's budget, with specific rules for knowledge and relationships. */
-function compactRules(heading: string, budget: number): string {
+function compactRuleKind(type: MemoryPage["type"], heading: string): "knowledge" | "relationships" | "general" {
+    return type === "character" && (heading === "knowledge" || heading === "relationships") ? heading : "general";
+}
+
+/** Compaction aims below the section's budget, with specific rules for two character slots. */
+function compactRules(type: MemoryPage["type"], heading: string): string {
+    const kind = compactRuleKind(type, heading);
     const rules =
-        heading === "knowledge"
+        kind === "knowledge"
             ? COMPACT_KNOWLEDGE_RULES
-            : heading === "relationships"
+            : kind === "relationships"
               ? COMPACT_RELATIONSHIPS_RULES
               : COMPACT_GENERAL_RULES;
+    const budget = memorySectionBudget(type, heading);
     return `Rules:\n${rules}\n${COMPACT_DATE_RULE}\n- Aim for at most ${sectionTargetChars(budget)} characters.`;
 }
 
@@ -582,26 +588,26 @@ export function compactSlots({ language, ownerInstructions, target }: CompactInp
     const { type, title } = page;
     return {
         format: COMPACT_FORMAT,
-        rules: withOwnerInstructions(compactRules(heading, memorySectionBudget(type, heading)), ownerInstructions),
+        rules: withOwnerInstructions(compactRules(type, heading), ownerInstructions),
         language: clampText(language, LIMITS.labelChars),
         page: JSON.stringify({ type, title, heading }),
         section: body,
     };
 }
 
-/** Each rule set names the headings it governs and appears only when the chunk needs it. */
+/** Each rule set names the sections it governs and appears only when the chunk needs it. */
 export function batchCompactSlots({ language, ownerInstructions, targets }: BatchCompactInput): BatchCompactSlots {
-    const headings = new Set(targets.map(({ heading }) => heading));
+    const kinds = new Set(targets.map(({ page: { type }, heading }) => compactRuleKind(type, heading)));
     const rules = ["Rules for every section:", COMPACT_DATE_RULE];
-    if (headings.has("knowledge")) {
-        rules.push(`For sections with heading "knowledge":\n${COMPACT_KNOWLEDGE_RULES}`);
+    if (kinds.has("knowledge")) {
+        rules.push(`For character pages' "knowledge" sections:\n${COMPACT_KNOWLEDGE_RULES}`);
     }
-    if (headings.has("relationships")) {
-        rules.push(`For sections with heading "relationships":\n${COMPACT_RELATIONSHIPS_RULES}`);
+    if (kinds.has("relationships")) {
+        rules.push(`For character pages' "relationships" sections:\n${COMPACT_RELATIONSHIPS_RULES}`);
     }
-    if ([...headings].some((heading) => heading !== "knowledge" && heading !== "relationships")) {
+    if (kinds.has("general")) {
         rules.push(
-            `For every section with a heading other than "knowledge" or "relationships":\n${COMPACT_GENERAL_RULES}`,
+            `For all sections on non-character pages and all other headings on character pages:\n${COMPACT_GENERAL_RULES}`,
         );
     }
     rules.push("- For every section, aim for at most its targetChars characters.");

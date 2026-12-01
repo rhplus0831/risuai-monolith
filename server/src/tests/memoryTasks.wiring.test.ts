@@ -45,8 +45,8 @@ import {
 // The service's wiring in a server context (`createServerContext`) on a listening
 // server with loopback chat and embedding providers: the `memoryTask` frames and `hello` snapshot of
 // the live-update socket, the maintenance listener's and shutdown's order, the invalidation notice,
-// the epoch reset at a restore, and the start and cancel routes (open through `memoryTaskOptions`,
-// closed in production).
+// the epoch reset at a restore, and the start and cancel routes (open when the runner uses the
+// context's own service, closed when disabled or substituted).
 
 type MemoryTaskFrame = Extract<EventFeedFrame, { type: "memoryTask" }>;
 type ChangeFrame = Extract<EventFeedFrame, { type: "change" }>;

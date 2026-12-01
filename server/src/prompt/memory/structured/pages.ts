@@ -1106,14 +1106,28 @@ function livePage(records: PageToolRecords, id: string, what: string): MemoryPag
     return page;
 }
 
-/** `list` with `from` read as `to`, each id once, or null when `from` is not in it. */
+/** `list` with `from` read as `to`, each id once, or null when `from` is not in it. Malformed members stay. */
 function remappedIds(list: readonly string[], from: string, to: string): string[] | null {
-    return list.includes(from) ? [...new Set(list.map((id) => (id === from ? to : id)))] : null;
+    if (!list.includes(from)) return null;
+    const seen = new Set<string>();
+    return list
+        .map((id) => (id === from ? to : id))
+        .filter((id) => {
+            if (typeof id !== "string") return true;
+            if (seen.has(id)) return false;
+            seen.add(id);
+            return true;
+        });
+}
+
+/** Page merges visit object members and carry other stored values through unchanged. */
+function remapMembers<T>(items: readonly T[], remap: (item: T) => T): T[] {
+    return items.map((item) => (isPlainObject(item) ? remap(item) : item));
 }
 
 /**
- * `event` with every page reference to `from` on `to`, or null when it holds none. An event without
- * `participants`, as a row loaded from a snapshot may be, stays without them.
+ * `event` with every page reference to `from` on `to`, or null when it holds none. Snapshot rows can
+ * have missing or malformed fields, which stay as stored.
  * Pending targets remap too, keeping the first target and its reason when the merge repeats `to`.
  * Unreadable pending values and targets, extra properties, and unrelated repeats stay as stored.
  */
@@ -1132,26 +1146,37 @@ function remappedEvent(event: MemoryEvent, from: string, to: string): MemoryEven
         }
         return value === from ? to : value;
     };
-    const mapped: MemoryEvent = {
-        ...event,
-        ...(event.participants ? { participants: list(event.participants) } : {}),
-        stateChanges: event.stateChanges.map((change) => ({ ...change, pageId: one(change.pageId) })),
-        knowledge: event.knowledge.map((item) => ({
+    const { participants, stateChanges, knowledge, relationshipShifts, openThreads } = event;
+    const mapped = { ...event };
+    if (Array.isArray(participants)) mapped.participants = list(participants);
+    if (Array.isArray(stateChanges)) {
+        mapped.stateChanges = remapMembers(stateChanges, (change) =>
+            change.pageId === from ? { ...change, pageId: one(change.pageId) } : change,
+        );
+    }
+    if (Array.isArray(knowledge)) {
+        mapped.knowledge = remapMembers(knowledge, (item) => ({
             ...item,
-            pageId: one(item.pageId),
-            ...(item.knowers ? { knowers: list(item.knowers) } : {}),
-        })),
-        relationshipShifts: event.relationshipShifts.map((shift) => ({
+            ...(item.pageId === from ? { pageId: one(item.pageId) } : {}),
+            ...(Array.isArray(item.knowers) ? { knowers: list(item.knowers) } : {}),
+        }));
+    }
+    if (Array.isArray(relationshipShifts)) {
+        mapped.relationshipShifts = remapMembers(relationshipShifts, (shift) => ({
             ...shift,
-            from: one(shift.from),
-            to: one(shift.to),
-        })),
-        openThreads: {
-            ...event.openThreads,
-            add: event.openThreads.add.map((thread) => ({ ...thread, who: list(thread.who) })),
-        },
-        ...(event.speakerId !== undefined ? { speakerId: one(event.speakerId) } : {}),
-    };
+            ...(shift.from === from ? { from: one(shift.from) } : {}),
+            ...(shift.to === from ? { to: one(shift.to) } : {}),
+        }));
+    }
+    if (isPlainObject(openThreads) && Array.isArray(openThreads.add)) {
+        mapped.openThreads = {
+            ...openThreads,
+            add: remapMembers(openThreads.add, (thread) =>
+                Array.isArray(thread.who) ? { ...thread, who: list(thread.who) } : thread,
+            ),
+        };
+    }
+    if (event.speakerId !== undefined) mapped.speakerId = one(event.speakerId);
     const pending = event.pendingPatch;
     if (
         isPlainObject(pending) &&

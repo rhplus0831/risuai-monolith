@@ -20,7 +20,7 @@ import type { Chat, Message } from "../../../shared/database.ts";
 import type { MemoryEvent, MemoryPage, MemoryThread } from "../../../shared/structuredMemory.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { messageSourceHash } from "../data/memoryStore.ts";
-import { changeSection, type PageChanges } from "../prompt/memory/structured/pages.ts";
+import { changeSection, newScenePage, type PageChanges } from "../prompt/memory/structured/pages.ts";
 import { memoryKinds, writeMemory } from "./memoryFixtures.ts";
 import { allowListenerOrigin } from "./testSupport.ts";
 import {
@@ -928,6 +928,31 @@ it("clears every record of a chat with no turn to record and refuses one a start
         reason: "changed",
     });
     expect(memorySnapshot(s, chatId)).toEqual(held);
+});
+
+it("clears a saved scene and chapters atomically while preserving the Log", async () => {
+    const s = await server();
+    const recorded = event("recorded");
+    s.write({ pages: [newScenePage("scene")], events: [recorded], runs: [run("log")] });
+    s.store.memory.chapters.add(characterId, chatId, s.epoch, chapter(recorded));
+    const before = memorySnapshot(s, chatId);
+    const clear = () => s.json(`${base}/clear`, { revision: before.contents.revision });
+    const db = new DatabaseSync(path.join(s.savePath, "data", "resources.sqlite"));
+    cleanups.push(() => db.close());
+    db.exec("CREATE TRIGGER refuse_clear BEFORE DELETE ON memory_chapters BEGIN SELECT RAISE(ABORT, 'stop'); END");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    cleanups.push(() => log.mockRestore());
+
+    expect((await clear()).status).toBe(500);
+    expect(memorySnapshot(s, chatId)).toEqual(before);
+    db.exec("DROP TRIGGER refuse_clear");
+
+    const { revision, cleared } = await answer(await clear());
+    const after = memorySnapshot(s, chatId);
+    expect(cleared).toBe(true);
+    expect(after.contents).toMatchObject({ revision, pages: [], events: [] });
+    expect(after.records.runs).toEqual(before.records.runs);
+    expect(await answer(await s.request(`${base}/chapters`))).toEqual({ revision, chapters: [] });
 });
 
 it("fences chapter removal and clearing from a panel opened before the chat was trashed", async () => {

@@ -1008,6 +1008,30 @@ it("compacts knowledge and relationships by their slot rules while keeping other
     expect(goals).not.toContain("one line per other character");
 });
 
+it("applies character compaction rules only to character pages with the same headings", () => {
+    const language = "English";
+    const target = (type: "character" | "location", heading: string): CompactionTarget => ({
+        page: { id: type, type, title: type },
+        heading,
+        body: "The ferry leaves from the old pier.",
+    });
+    const headings = ["knowledge", "relationships"];
+    const place = headings.map((heading) => target("location", heading));
+    const character = headings.map((heading) => target("character", heading));
+    const general = "Keep every fact that is still true";
+    for (const section of place) {
+        const { rules } = compactSlots({ language, target: section });
+        expect(rules).toContain(general);
+        expect(rules).not.toMatch(/Keep secrets|one line per other character/);
+    }
+    const { rules } = batchCompactSlots({ language, targets: [...place, ...character] });
+    expect(rules).toContain(
+        `For all sections on non-character pages and all other headings on character pages:\n- ${general}`,
+    );
+    expect(rules).toContain('For character pages\' "knowledge" sections:\n- Keep secrets');
+    expect(rules).toContain('For character pages\' "relationships" sections:\n- Keep one line per other character');
+});
+
 it("lists open threads about who is on stage before older ones and states how many are left out", () => {
     const thread = (id: string, who: string[], state: MemoryThreadState = "open"): MemoryThread => ({
         id,

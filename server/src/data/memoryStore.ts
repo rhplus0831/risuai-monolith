@@ -529,10 +529,15 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
      * same id or among `removed`, since removals run first; rewriting it to another type in the same set
      * is refused too, so the order of the upserts can never reach `memory_pages_scene`. Losing it is
      * refused as well: `removed` naming it with no scene row in the set, or a row retyping it. Replacing
-     * it in one set is fine. A chat with no scene page yet has none to lose: the writer makes it. `rows`
-     * are as `prepareKind` builds them: `id`, `title`, `type`.
+     * it in one set is fine. A whole-memory clear can remove it with no page upserts. A chat with no
+     * scene page yet has none to lose: the writer makes it. `rows` start with `id`, `title`, `type`.
      */
-    function assertOneScene(seq: number, rows: readonly (string | number)[][], removed: ReadonlySet<string>) {
+    function assertOneScene(
+        seq: number,
+        rows: readonly (string | number)[][],
+        removed: ReadonlySet<string>,
+        allowSceneRemoval: boolean,
+    ) {
         if (rows.length === 0 && removed.size === 0) {
             return;
         }
@@ -542,7 +547,7 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
             throw refusal("pages", second ?? scene, "a chat holds one scene page");
         }
         if (scene === undefined && kept) {
-            if (removed.has(kept.id)) {
+            if (removed.has(kept.id) && !(allowSceneRemoval && rows.length === 0)) {
                 throw refusal("pages", kept.id, "the scene page can only be replaced in one write");
             }
             if (rows.some(([id]) => id === kept.id)) {
@@ -565,6 +570,7 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
         revision: number,
         records: readonly unknown[],
         removed: readonly string[],
+        allowSceneRemoval: boolean,
     ): (string | number)[][] {
         const { stamped } = descriptions[kind];
         const writtenIds = new Set<string>();
@@ -605,7 +611,7 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
             removedIds.add(id);
         }
         if (kind === "pages") {
-            assertOneScene(seq, rows, removedIds);
+            assertOneScene(seq, rows, removedIds, allowSceneRemoval);
         }
         return rows;
     }
@@ -696,12 +702,17 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
          * the rows as they now stand, as the revision after `current`, which it answers for the caller
          * to store. Every refusal comes before the first statement that writes.
          */
-        write(seq: number, current: number, kinds: readonly ChangedKind[], prunePrompts = false): number {
+        write(
+            seq: number,
+            current: number,
+            kinds: readonly ChangedKind[],
+            options: { pruneRunPrompts?: boolean; allowSceneRemoval?: boolean } = {},
+        ): number {
             const revision = nextRevision(current, 1);
             const prepared = kinds.map(({ kind, records, removed }) => ({
                 kind,
                 removed,
-                rows: prepareKind(kind, seq, revision, records, removed),
+                rows: prepareKind(kind, seq, revision, records, removed, options.allowSceneRemoval === true),
             }));
             for (const { kind, removed } of prepared) {
                 for (const id of removed) {
@@ -713,7 +724,7 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
                     tables[kind].upsert.run(seq, ...row);
                 }
             }
-            if (prunePrompts) {
+            if (options.pruneRunPrompts === true) {
                 pruneRunPrompts(seq);
             }
             return revision;
@@ -1047,16 +1058,15 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
      * keep loses `input` and `patchInput`, the runs just written included. The writer's change set
      * is never changed: the prune works on the rows, so a dry run's captured changes keep the fields.
      *
-     * `dropChapters` is passed by a write that removes every record of the chat without a rebuild's
-     * run: a real write then deletes the chat's chapters in the same transaction, as a fresh rebuild's
-     * swap does, since no event is left for one to list.
+     * A whole-memory clear passes `allowSceneRemoval` and `dropChapters`. It removes the scene and
+     * deletes the chat's chapters in the same transaction, since no event is left for one to list.
      */
     function write(
         characterId: string,
         chatId: string,
         baseRevision: string,
         changes: MemoryChanges,
-        options: { pruneRunPrompts?: boolean; dropChapters?: boolean } = {},
+        options: { pruneRunPrompts?: boolean; dropChapters?: boolean; allowSceneRemoval?: boolean } = {},
     ): MemoryWriteResult {
         const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
         if (!chat) {
@@ -1070,7 +1080,7 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
         if (!declines && held === heldCandidates && namesNothing(kinds)) {
             return { revision: currentToken, wrote: false };
         }
-        const revision = live.write(chat.seq, current, kinds, options.pruneRunPrompts === true);
+        const revision = live.write(chat.seq, current, kinds, options);
         upsertRevision.run(chat.seq, revision);
         if (declines) {
             setDeclined.run(chat.seq);
@@ -1418,7 +1428,9 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
                 if (held === null && namesNothing(kinds)) {
                     return { revision: currentToken, wrote: false };
                 }
-                const revision = staged.write(found.seq, found.run.revision, kinds, options.pruneRunPrompts === true);
+                const revision = staged.write(found.seq, found.run.revision, kinds, {
+                    pruneRunPrompts: options.pruneRunPrompts,
+                });
                 moveRun.run(revision, options.advance ? 1 : 0, held, found.seq);
                 return { revision: tokens.token(found.seq, revision), wrote: true };
             },

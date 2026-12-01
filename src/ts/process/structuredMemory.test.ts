@@ -438,6 +438,20 @@ it("reads with encoded ids and the epoch header and zips every round into Markdo
     });
 });
 
+it("exports a timeline event whose stored row has no sources or summary", async () => {
+    const revision = "epoch:1:1";
+    const { sources, summary, ...sparse } = event("arrival");
+    authFetch
+        .mockResolvedValueOnce(Response.json({ revision, pages: [], events: [sparse], next: null }))
+        .mockResolvedValueOnce(noThreads(revision));
+
+    const files = await packageFiles();
+
+    expect(files["timeline.md"]).toContain("## Event arrival");
+    expect(files["timeline.md"]).toContain('id: "arrival"');
+    expect(files["timeline.md"]).toContain("summaryLines: 1\n```\n\n\n");
+});
+
 it("round trips stored thread reminder answers through a downloaded Markdown package", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {

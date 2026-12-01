@@ -302,8 +302,10 @@ function isRecordKind(kind: string): kind is StructuredMemoryRecordKind {
     return (MEMORY_RECORD_KINDS as readonly string[]).includes(kind);
 }
 
+const COST_MODES = [...STRUCTURED_MEMORY_REBUILD_MODES, "record"] as const;
+
 function isCostMode(mode: string | undefined): mode is StructuredMemoryCostMode {
-    return mode === "record" || (STRUCTURED_MEMORY_REBUILD_MODES as readonly (string | undefined)[]).includes(mode);
+    return COST_MODES.some((entry) => entry === mode);
 }
 
 /** The chats a revisions or health request names, or null for a body of another shape, a bad id, or a list past `max`. */
@@ -1234,6 +1236,7 @@ export function registerStructuredMemoryRoutes(
                 revision,
                 threads: rows.map(({ id }) => read("threads", id)),
                 next,
+                rebuild: store.memory.rebuild.status(characterId, chatId),
             } satisfies StructuredMemoryThreadsRound;
         }),
     );
@@ -2168,7 +2171,7 @@ export function registerStructuredMemoryRoutes(
         const turns = c.req.query("turns");
         const through = c.req.query("through");
         if (!isCostMode(mode) || (turns !== "1" && turns !== "2")) {
-            return c.json({ error: "mode must be rebuild, backfill, or record, and turns 1 or 2" }, 400);
+            return c.json({ error: `mode must be one of ${COST_MODES.join(", ")} and turns must be 1 or 2` }, 400);
         }
         if (through !== undefined && !isValidResourceId(through)) {
             return c.json({ error: "through must be an id" }, 400);
@@ -2249,7 +2252,7 @@ export function registerStructuredMemoryRoutes(
                 revision: store.memory.write(
                     characterId,
                     chatId,
-                    { epoch, baseRevision: revision, dropChapters: true },
+                    { epoch, baseRevision: revision, dropChapters: true, allowSceneRemoval: true },
                     cleared
                         ? { remove, heldCandidates: [], ...(declines ? { adoptionDeclined: true as const } : {}) }
                         : {},

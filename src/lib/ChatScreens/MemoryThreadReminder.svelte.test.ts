@@ -247,6 +247,31 @@ it("disables Ask for suggestions and row actions during a local send", async () 
     }
 });
 
+it("disables reminder writes for a stopped rebuild and can still open the memory panel", async () => {
+    render();
+    fetch.mockResolvedValueOnce(
+        Response.json({
+            revision: "read-r1",
+            threads: [key],
+            next: null,
+            rebuild: { mode: "rebuild", done: 1, total: 5, resumable: true, reason: "cancelled" },
+        }),
+    );
+    await open();
+
+    expect(paths()).toEqual([threadsPath]);
+    expect(rowIds()).toEqual([key.id]);
+    expect(button(labels.done, rows()[0]).disabled).toBe(true);
+    expect([...rows()[0].querySelectorAll("button")].every((action) => action.disabled)).toBe(true);
+    expect(button("Ask for suggestions").disabled).toBe(true);
+    expect(dialog()?.textContent).toContain(language.structuredMemory.rebuild.readOnly.rebuild);
+    const panel = button("Open memory panel");
+    expect(panel.disabled).toBe(false);
+    panel.click();
+    expect(get(hypaV3ModalOpen)).toBe(true);
+    expect(takeMemoryPanelTarget(ref)).toEqual({ tab: "threads", view: "quiet" });
+});
+
 it("keeps the popover open when Ask for suggestions is clicked during a local send", async () => {
     render();
     fetch.mockResolvedValueOnce(threadRead([key]));

@@ -54,8 +54,8 @@ import {
  *   The call shows the mark, and its rules say a body with one value settles it; a body that keeps the
  *   join keeps the mark (`changeSection`). Nothing is cut to fit: a body past `sectionBodyChars`, as
  *   answered or once joined, is refused.
- * - A body loses every "(was: ...)" line before it is read (`withoutWasLines`): code writes that line
- *   from `was`, once, so a model that repeats the old body's line cannot stack one line per change.
+ * - A body loses whole "(was: ...)" records before it is read (`withoutWasLines`): code writes the
+ *   record from `was` once, so echoed history cannot accumulate or become current text.
  * - A delta changes lines of an existing, undisputed character list section, then follows the upsert
  *   path. Matches select distinct original lines; stored "(was: ...)" records are left out whole.
  *   A malformed delta is left out whole, and its kept texts may total at most `sectionBodyChars`.
@@ -388,13 +388,9 @@ function replacedValue(was: string | undefined): string {
     return (cuts.length === 0 ? text : text.slice(0, Math.min(...cuts))).trim();
 }
 
-/** `body` without its "(was: ...)" lines, trimmed: code writes that line, so a body never carries one. */
+/** `body` without its "(was: ...)" records, trimmed, so only code adds history. */
 function withoutWasLines(body: string): string {
-    return body
-        .split("\n")
-        .filter((line) => !/^\s*\(was:/.test(line))
-        .join("\n")
-        .trim();
+    return currentSectionLines(body).join("\n").trim();
 }
 
 /** Current lines, blanks included, without whole "(was: ...)" records that may span several lines. */

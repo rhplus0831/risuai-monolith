@@ -14,13 +14,17 @@
         readMemoryQuietThreads,
     } from "src/ts/process/chatStatus.svelte";
     import { isLocalSend, localSends } from "src/ts/process/localSends";
-    import { memoryTaskAwaitingSync, memoryTaskFenced } from "src/ts/process/memoryTasks.svelte";
+    import { memoryTaskAwaitingSync, memoryTaskFenced, memoryTaskStatus } from "src/ts/process/memoryTasks.svelte";
     import { editStructuredMemory, requestMemoryPanelTarget } from "src/ts/process/structuredMemory.svelte";
     import { currentChatRef, findChat, type ChatRef } from "src/ts/storage/chatStore.svelte";
     import { hypaV3ModalOpen } from "src/ts/stores.svelte";
     import { eligibleHistory } from "../../../shared/eligibleHistory.ts";
     import { isValidResourceId } from "../../../shared/resources.ts";
-    import type { MemoryThread, StructuredMemoryEdit } from "../../../shared/structuredMemory.ts";
+    import type {
+        MemoryThread,
+        StructuredMemoryEdit,
+        StructuredMemoryRebuild,
+    } from "../../../shared/structuredMemory.ts";
     import { memoryReadFailureText } from "../Others/StructuredMemory/memoryText";
     import Button from "../UI/GUI/Button.svelte";
     import Portal from "../UI/GUI/Portal.svelte";
@@ -59,6 +63,9 @@
     // list cannot restart the read indefinitely. A new id needs a fresh record and revision.
     let checked = $state.raw<ReadonlyMap<string, MemoryThread | undefined> | null>(null);
     let revision = "";
+    let rebuild = $state.raw<StructuredMemoryRebuild | null>(null);
+    let refresh = $state(0);
+    let checkedRefresh = $state(0);
     type ReadFailure = Exclude<Awaited<ReturnType<typeof readMemoryQuietThreads>>, { outcome: "ok" }>;
     let failure = $state.raw<ReadFailure | null>(null);
     const failureText = $derived.by(() => {
@@ -66,7 +73,9 @@
         if (failure.outcome === "superseded") return quiet.length ? text.reminder.readFailed : null;
         return memoryReadFailureText(failure);
     });
-    const needsRead = $derived(checked === null || quiet.some(({ id }) => !checked.has(id)));
+    const needsRead = $derived(
+        checked === null || checkedRefresh !== refresh || quiet.some(({ id }) => !checked.has(id)),
+    );
     const loading = $derived(needsRead || busy === "read");
     const rows = $derived(
         quiet.flatMap(({ id, turns }) => {
@@ -84,15 +93,36 @@
             return () => clearTimeout(timer);
         }
     });
-    const controlsOff = $derived.by(() => {
+    const taskFenced = $derived.by(() => {
         syncCheck;
+        return memoryTaskFenced(chatRef);
+    });
+    // Rebuild staging and stop state can change without a new live memory revision.
+    let seenTask: { key: string; taskId?: string; state?: string; fenced: boolean } | null = null;
+    $effect(() => {
+        const status = memoryTaskStatus(chatRef);
+        const now = { key: chatStatusKey(chatRef), taskId: status?.taskId, state: status?.state, fenced: taskFenced };
+        if (
+            open &&
+            seenTask?.key === now.key &&
+            ((seenTask.fenced && !now.fenced) ||
+                ((seenTask.taskId !== now.taskId || seenTask.state !== now.state) &&
+                    now.state !== "queued" &&
+                    now.state !== "running"))
+        ) {
+            untrack(() => refresh++);
+        }
+        seenTask = now;
+    });
+    const controlsOff = $derived.by(() => {
         return (
             loading ||
             busy === "edit" ||
             failure !== null ||
+            rebuild !== null ||
             isLocalSend(chatRef, $localSends) ||
             generatingChatKeys().has(chatStatusKey(chatRef)) ||
-            memoryTaskFenced(chatRef)
+            taskFenced
         );
     });
     const suggestionsOff = $derived(controlsOff || !rows.length);
@@ -105,14 +135,16 @@
     async function read() {
         const session = opening;
         const ref = chatRef;
+        const readingRefresh = refresh;
         busy = "read";
         failure = null;
         let records: Map<string, MemoryThread> | undefined;
         try {
             for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
                 const result = await readMemoryQuietThreads(ref);
-                if (session !== opening) return;
+                if (session !== opening || !isCurrent(ref) || chatStatusKey(ref) !== chatStatusKey(chatRef)) return;
                 if (result.outcome === "ok") {
+                    rebuild = result.value.rebuild;
                     const byId = new Map(result.value.threads.map((thread) => [thread.id, thread]));
                     if (quiet.every(({ id }) => byId.has(id))) {
                         revision = result.value.revision;
@@ -127,7 +159,10 @@
             }
             failure = { outcome: "superseded" };
         } finally {
-            if (session === opening) checked = new Map(quiet.map(({ id }) => [id, records?.get(id)]));
+            if (session === opening) {
+                checked = new Map(quiet.map(({ id }) => [id, records?.get(id)]));
+                checkedRefresh = readingRefresh;
+            }
             busy = null;
         }
     }
@@ -211,8 +246,19 @@
         opening++;
         checked = null;
         failure = null;
+        rebuild = null;
         if (restoreFocus) trigger?.focus();
     }
+
+    let seenChatKey: string | null = null;
+    $effect(() => {
+        const key = chatStatusKey(chatRef);
+        const current = currentChatRef();
+        if ((seenChatKey !== null && seenChatKey !== key) || !current || chatStatusKey(current) !== key) {
+            untrack(() => close(false));
+        }
+        seenChatKey = key;
+    });
 
     $effect(() => {
         void height;
@@ -325,6 +371,11 @@
             onfocusout={onFocusOut}
         >
             <h2 id="{panelId}-title" class="text-base font-semibold">{text.reminder.title}</h2>
+            {#if rebuild}
+                <p role="status" class="text-xs text-textcolor2">
+                    {language.structuredMemory.rebuild.readOnly[rebuild.mode]}
+                </p>
+            {/if}
             {#if loading}
                 <p role="status">{language.structuredMemory.panel.loading}</p>
             {:else if failureText !== null}

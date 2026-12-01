@@ -984,10 +984,9 @@ export interface MemoryRun {
     reason?: string;
     error?: string;
     /**
-     * The exact input, replayed when sources, expanded greeting and settings still match; absent when
-     * no model call was made. Kept only
-     * while a retry can use it: a commit that settles a run strips it from every run but the newest
-     * failed or skipped one and any pending one, so a recorded run and a superseded failure hold none.
+     * The exact analysis prompt, stored before sending or reused with stored analysis on a retry when
+     * sources, expanded greeting, and settings still match. A commit that settles a run keeps it
+     * only on the newest failed or skipped run and any pending run, where a retry can still use it.
      */
     input?: string;
     /** `input`'s settings (`memorySettingsFingerprint`): a retry under other settings builds a new input. */
@@ -1625,6 +1624,7 @@ export type StructuredMemoryThreadsRound = {
     revision: string;
     threads: MemoryThread[];
     next: number | null;
+    rebuild: StructuredMemoryRebuild | null;
 };
 
 /** What a chat file holds of a chat's memory. Never a run: a run holds a whole prompt, and a file can be passed on. */
@@ -1781,7 +1781,7 @@ export function projectHypaV3Data(
             text: event.summary,
             chatMemos: [
                 ...(storedMemoryGreeting(event.greeting) ? [null] : []),
-                ...event.sources.flatMap((source) => (isPlainObject(source) ? [source.messageId] : [])),
+                ...storedMemorySources(event.sources).map(({ messageId }) => messageId),
             ],
             isImportant:
                 event.pinned === true ||
@@ -1979,14 +1979,30 @@ export function memoryEventCovers({ status, suppressed }: Pick<MemoryEvent, "sta
     return status === "active" && !suppressed;
 }
 
-/** The event fields prompt selection needs; older records may omit key lines and participants. */
+/**
+ * The event fields prompt selection needs. Older records may omit key lines and participants.
+ * Reject damaged knowers lists so a private fact cannot be read as common knowledge.
+ */
 export function memoryEventHasReadableFields(event: unknown): boolean {
     return (
         isPlainObject(event) &&
         typeof event.summary === "string" &&
         Array.isArray(event.knowledge) &&
+        event.knowledge.every(
+            (item) =>
+                isPlainObject(item) &&
+                typeof item.pageId === "string" &&
+                typeof item.fact === "string" &&
+                MEMORY_KNOWLEDGE_STANCES.some((stance) => stance === item.stance) &&
+                (item.knowers === undefined ||
+                    (Array.isArray(item.knowers) && item.knowers.every((id) => typeof id === "string"))),
+        ) &&
         Array.isArray(event.sources) &&
-        (event.keyLines === undefined || Array.isArray(event.keyLines)) &&
+        (event.keyLines === undefined ||
+            (Array.isArray(event.keyLines) &&
+                event.keyLines.every(
+                    (line) => isPlainObject(line) && typeof line.text === "string" && typeof line.speaker === "string",
+                ))) &&
         (event.participants === undefined || Array.isArray(event.participants))
     );
 }
