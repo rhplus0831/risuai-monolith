@@ -18,13 +18,10 @@ Sources the entries name (drop a line when no entry names it any more):
 
 - [Send preparation, 2026-11-26](../reports/measurements/server/send-preparation-2026-11-26.md): `util/sendProbe.mjs`
   on one long real chat.
-- Reproduction round of 2026-11-27: no report in the repository; the probes, named by repository path, and the agents'
-  reports are kept with the review material outside the repository.
 
 ## Contents
 
 - [server-generation](#server-generation) (1)
-- [server-resources](#server-resources) (1)
 
 ## server-generation
 
@@ -39,18 +36,3 @@ Guide: [Server generation: jobs, channels, transforms, LLM and token routes](../
   384-message, 7.0 MB chat, warm median of four runs).
   [History loop](../../server/src/prompt/assemble.ts#L1816) ·
   [Measurement](../reports/measurements/server/send-preparation-2026-11-26.md#real-chat)
-
-## server-resources
-
-Guide: [Server resources](../structure/server-resources.md#known-hazards).
-
-- A chat whose stored metadata holds a malformed `memos` refuses a candidate switch and a reroll rollback with
-  `chat.memos must be a plain object`: both writes put the chat's variables through `normalizeChatMeta` with the memo
-  check on. A metadata op that does not name `memos` (rename, bookmark, folder) and a whole-chat write that carries the
-  stored value back leave it as stored and succeed, and an unset, a valid map, or adding a memo in the memo panel
-  repairs it. The restore's validation refuses a snapshot that holds such a row (`walkChatSnapshot`). No current path
-  stores such a value (chat import drops invalid memos, restores and the upstream import check or reset it, plugins
-  keep the stored value), so it takes old or hand-edited data. The two remaining writers were read on 2026-11-27, not
-  run; the reproduction round's probe covered the metadata and whole-chat writes with a stored `memos: []`.
-  [Validator](../../server/src/data/chats.ts#L75) · [Candidate switch](../../server/src/data/chatStore.ts#L2897) ·
-  [Reroll rollback](../../server/src/data/chatStore.ts#L2981)

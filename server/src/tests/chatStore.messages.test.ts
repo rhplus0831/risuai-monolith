@@ -675,6 +675,21 @@ describe("persisted reply candidates", () => {
         expect: { candidatesRevision },
     });
 
+    function storeWithLegacyMemos(guard?: ReturnType<typeof createGenerationLock>) {
+        const file = path.join(tempDir(), "live.sqlite");
+        const store = createResourceStore({ file, kinds, guard });
+        stores.push(store);
+        init(store);
+        write(store, [{ op: "meta", set: { scriptstate: checkpoint.after } }]);
+        const db = new DatabaseSync(file);
+        try {
+            db.exec("UPDATE chats SET meta = json_set(meta, '$.memos', json('[]')) WHERE id = 'k'");
+        } finally {
+            db.close();
+        }
+        return store;
+    }
+
     /** Observe real SQLite reads, including how far a lazy iterator is consumed. */
     function watchCandidateReads() {
         const carrier = { calls: 0, ids: [] as string[] };
@@ -1010,6 +1025,16 @@ describe("persisted reply candidates", () => {
             scriptstateCheckpoint: { before, after: leaving },
         });
         expect(chat(store, "k")!.data.scriptstate).toEqual({ $x: "1", $foreign: "9", $added: "1" });
+    });
+
+    it("switches candidate variables while preserving malformed stored memos", () => {
+        const store = storeWithLegacyMemos();
+        const result = write(store, [select("first", row(store).candidatesRevision!)]);
+
+        expect(result.chats[0].selections).toEqual(["applied"]);
+        expect(row(store)).toMatchObject({ data: "First", selected: 0 });
+        const { scriptstate, memos } = chat(store, "k")!.data;
+        expect({ scriptstate, memos }).toEqual({ scriptstate: candidates[0].scriptstateAfter, memos: [] });
     });
 
     it.each(["two become three", "full ring rotates"])(
@@ -1501,5 +1526,31 @@ describe("persisted reply candidates", () => {
         expect(result.chats[0].checkpoints).toEqual(["applied"]);
         expect(chat(store, "k")!.data.scriptstate).toEqual({ $x: "9", $removed: "9", $own: "1", $later: "outside" });
         expect(row(store).data).toBe("Second");
+    });
+
+    it("rolls back reroll variables while preserving malformed stored memos", () => {
+        const lock = createGenerationLock();
+        const store = storeWithLegacyMemos(lock);
+        const token = "attempt-token";
+        const control = { characterId: "c", chatId: "k", messageId: "r", generationId: "g" };
+        lock.addToken(token);
+        lock.acquire(control, { token, jobId: "J", generationId: control.generationId });
+        const attempt = (action: "begin" | "rollback", ops: ChatOp[]) =>
+            store.applyChanges(
+                { chats: [group("k", store.chatRevision("c", "k"), ops)] },
+                { jobToken: token, rerollAttempt: { ...control, action } },
+            );
+        attempt("begin", [
+            { op: "meta", merge: { scriptstate: checkpoint.before } },
+            { op: "begin", id: "r", generationId: "g" },
+        ]);
+        expect(chat(store, "k")!.data.scriptstate).toEqual(checkpoint.before);
+
+        const result = attempt("rollback", [
+            { op: "setMessage", message: reply(), generation: { id: "g", seq: 1, final: true } },
+        ]);
+        expect(result.chats[0].checkpoints).toEqual(["applied"]);
+        const { scriptstate, memos } = chat(store, "k")!.data;
+        expect({ scriptstate, memos }).toEqual({ scriptstate: checkpoint.after, memos: [] });
     });
 });

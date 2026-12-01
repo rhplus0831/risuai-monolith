@@ -2919,7 +2919,9 @@ export function createChatTables(
                         // As with a meta merge, removals alone do not create an absent map.
                         if (isPlainObject(current.scriptstate) || Object.keys(change.merge).length)
                             current.scriptstate = { ...map };
-                        const { text: meta, stored: copy } = serialize(normalizeChatMeta(current, chatId));
+                        const { text: meta, stored: copy } = serialize(
+                            normalizeChatMeta(current, chatId, { checkMemos: false }),
+                        );
                         summaryAfter = summaryText(copy as Record<string, unknown>);
                         writeChatMeta({ kind: "update", seq: chatSeq, revision: row!.revision, meta }, summaryAfter);
                         row = { ...row!, meta };
@@ -3003,7 +3005,7 @@ export function createChatTables(
                         });
                 }
                 if (attempt.entries.size > 0) current.scriptstate = variables;
-                const meta = serialize(normalizeChatMeta(current, chatId)).text;
+                const meta = serialize(normalizeChatMeta(current, chatId, { checkMemos: false })).text;
                 if (meta !== row.meta) {
                     summaryAfter = summaryText(current);
                     writeChatMeta({ kind: "update", seq: row.seq, revision: row.revision, meta }, summaryAfter);
