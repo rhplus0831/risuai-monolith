@@ -12,7 +12,7 @@
 
 <script lang="ts">
     import { PencilIcon, PinIcon, PinOffIcon, PlusIcon, TrashIcon, XIcon } from "@lucide/svelte";
-    import { onDestroy } from "svelte";
+    import { onDestroy, onMount } from "svelte";
     import { get } from "svelte/store";
     import { MAX_CHAT_MEMO_TEXT } from "../../../shared/chatMemos.ts";
     import { language } from "src/lang";
@@ -45,6 +45,7 @@
     const currentCharacter = $derived(selectedCharacter());
     const memos = $derived(ref ? listChatMemos(ref) : []);
     const canAdd = $derived(ref !== null && canAddChatMemo(ref));
+    let dialogEl: HTMLDivElement | undefined = $state();
     let destroyed = false;
 
     type MemoDraft = {
@@ -83,6 +84,20 @@
             return;
         }
         startEdit(undefined, request);
+    });
+
+    onMount(() => {
+        const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        const dialog = dialogEl;
+        if (!dialog?.contains(document.activeElement)) {
+            dialog?.focus();
+        }
+        return () => {
+            const active = document.activeElement;
+            if (previousFocus?.isConnected && (!active || active === document.body || dialog?.contains(active))) {
+                previousFocus.focus();
+            }
+        };
     });
 
     onDestroy(() => {
@@ -257,6 +272,7 @@
     }}
 >
     <div
+        bind:this={dialogEl}
         role="dialog"
         aria-modal="true"
         aria-label={language.chatMemos.title}

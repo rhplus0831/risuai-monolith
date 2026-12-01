@@ -2227,8 +2227,9 @@
                                 <span class="ml-2">{language.screenshot}</span>
                             </div>
 
-                            <div
-                                class="flex items-center cursor-pointer hover:text-green-500 transition-colors"
+                            <button
+                                type="button"
+                                class="flex items-center cursor-pointer hover:text-green-500 transition-colors bg-transparent border-0 p-0 text-left"
                                 onclick={() => {
                                     $memoPanelOpen = true;
                                     openMenu = false;
@@ -2236,7 +2237,7 @@
                             >
                                 <StickyNoteIcon />
                                 <span class="ml-2">{language.chatMemos.title}</span>
-                            </div>
+                            </button>
 
                             <div
                                 class="flex items-center cursor-pointer hover:text-green-500 transition-colors"

@@ -447,3 +447,31 @@ it("App waits for the selected chat to load and keeps the panel closed after swi
     expect(dialog()).toBeNull();
     expect(get(memoPanelOpen)).toBe(false);
 });
+
+it("moves focus into the dialog on open and restores the opener on close without stealing moved focus", () => {
+    const opener = document.createElement("button");
+    opener.textContent = "Open Memos";
+    const other = document.createElement("button");
+    other.textContent = "Other";
+    document.body.append(opener, other);
+    try {
+        opener.focus();
+        open(true);
+        expect(document.activeElement).toBe(dialog());
+
+        escape();
+        expect(dialog()).toBeNull();
+        expect(document.activeElement).toBe(opener);
+
+        // If focus already moved elsewhere before teardown, closing leaves that focus alone.
+        opener.focus();
+        open(true);
+        other.focus();
+        memoPanelOpen.set(false);
+        flushSync();
+        expect(document.activeElement).toBe(other);
+    } finally {
+        opener.remove();
+        other.remove();
+    }
+});

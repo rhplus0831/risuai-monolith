@@ -221,6 +221,8 @@ it("opens the memo panel from the menu item beside Screenshot", () => {
         (node) => node.textContent === language.chatMemos.title,
     )?.parentElement;
     expect(item).toBeDefined();
+    expect(item?.tagName).toBe("BUTTON");
+    expect((item as HTMLButtonElement).type).toBe("button");
     expect(item?.previousElementSibling?.textContent?.trim()).toBe(language.screenshot);
     expect(get(memoPanelOpen)).toBe(false);
     click(item);
