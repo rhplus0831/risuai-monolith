@@ -7,6 +7,7 @@ import { LLMFlags, LLMFormat } from "../../../shared/llm.ts";
 import { resolveClaudeThinkingType } from "../../../shared/llm/thinkingResolver.ts";
 import { NANOGPT_MESSAGES_ENDPOINT } from "../../../shared/llm/providers/nanogpt.ts";
 import { defaultCredentialKey } from "./credentials.ts";
+import { getClaudeCacheControls } from "./claudeObserver.ts";
 import type { MultiModal } from "../../../shared/openai.ts";
 import { deferFirstByte, textifyReadableStream } from "./transport.ts";
 import { replaceAsync, simplifySchema, sleep } from "./util.ts";
@@ -88,12 +89,20 @@ interface Claude3ExtendedChat {
     content: Claude3ContentBlock[] | string;
 }
 
+function normalizeThinkingSampling(body: any) {
+    if (body.thinking?.type === "enabled" || body.thinking?.type === "adaptive") {
+        delete body.temperature;
+        delete body.top_p;
+        delete body.top_k;
+    }
+}
+
 /**
  * Builds, previews, or sends a Claude Messages/Bedrock request, optionally returning a live HTTP or batch stream
  * (never for a request offering tools, which is sent buffered, as are its tool follow-ups).
  * Empty input returns `No input`; system-only input becomes a user turn containing the trimmed system text. A
  * signed Bedrock request without all three `accessKeyId:secretAccessKey:region` key parts throws before preview/send.
- * Reverse-proxy messages join non-empty text blocks with blank lines and omit messages without text.
+ * Reverse proxies receive the same structured content blocks, including image-only turns and cache boundaries.
  */
 export async function requestClaude(arg: RequestDataArgumentExtended): Promise<requestDataResponse> {
     const formated = arg.formated;
@@ -123,277 +132,151 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
         }
     }
 
-    let claudeChat: Claude3Chat[] = [];
-    let systemPrompt: string = "";
+    const claudeChat: Claude3Chat[] = [];
+    let systemPrompt: Claude3TextBlock[] = [];
+    const cacheControl: Claude3TextBlock["cache_control"] = db.claude1HourCaching
+        ? { type: "ephemeral", ttl: "1h" }
+        : { type: "ephemeral" };
 
-    const addClaudeChat = (
-        chat: {
-            role: "user" | "assistant";
-            content: string;
-            cache: boolean;
-        },
-        multimodals?: MultiModal[],
-    ) => {
-        if (claudeChat.length > 0 && claudeChat[claudeChat.length - 1].role === chat.role) {
-            let content = claudeChat[claudeChat.length - 1].content;
-            if (multimodals && multimodals.length > 0 && !Array.isArray(content)) {
-                content = [
-                    {
-                        type: "text",
-                        text: content,
-                    },
-                ];
+    const appendBlocks = (target: Claude3ContentBlock[], blocks: Claude3ContentBlock[]) => {
+        for (const block of blocks) {
+            const previous = target.at(-1);
+            // Later text must start a new block after a marked prefix, or the cached prefix would grow.
+            if (previous?.type === "text" && !previous.cache_control && block.type === "text") {
+                previous.text += "\n\n" + block.text;
+                if (block.cache_control) previous.cache_control = block.cache_control;
+            } else {
+                target.push(block);
             }
-
-            if (Array.isArray(content)) {
-                let lastContent = content[content.length - 1];
-                if (lastContent?.type === "text") {
-                    lastContent.text += "\n\n" + chat.content;
-                    content[content.length - 1] = lastContent;
-                } else {
-                    content.push({
-                        type: "text",
-                        text: chat.content,
-                    });
-                }
-
-                if (multimodals && multimodals.length > 0) {
-                    for (const modal of multimodals) {
-                        if (modal.type === "image") {
-                            const dataurl = modal.base64;
-                            const base64 = dataurl.split(",")[1];
-                            const mediaType = dataurl.split(";")[0].split(":")[1];
-
-                            content.unshift({
-                                type: "image",
-                                source: {
-                                    type: "base64",
-                                    media_type: mediaType,
-                                    data: base64,
-                                },
-                            });
-                        }
-                    }
-                }
-            }
-            if (chat.cache) {
-                if (db.claude1HourCaching) {
-                    content[content.length - 1].cache_control = {
-                        type: "ephemeral",
-                        ttl: "1h",
-                    };
-                } else {
-                    content[content.length - 1].cache_control = {
-                        type: "ephemeral",
-                    };
-                }
-            }
-            claudeChat[claudeChat.length - 1].content = content;
-        } else {
-            let formatedChat: Claude3Chat = {
-                role: chat.role,
-                content: [
-                    {
-                        type: "text",
-                        text: chat.content,
-                    },
-                ],
-            };
-            if (multimodals && multimodals.length > 0) {
-                formatedChat.content = [
-                    {
-                        type: "text",
-                        text: chat.content,
-                    },
-                ];
-                for (const modal of multimodals) {
-                    if (modal.type === "image") {
-                        const dataurl = modal.base64;
-                        const base64 = dataurl.split(",")[1];
-                        const mediaType = dataurl.split(";")[0].split(":")[1];
-
-                        formatedChat.content.unshift({
-                            type: "image",
-                            source: {
-                                type: "base64",
-                                media_type: mediaType,
-                                data: base64,
-                            },
-                        });
-                    }
-                }
-            }
-            if (chat.cache) {
-                if (db.claude1HourCaching) {
-                    formatedChat.content[0].cache_control = {
-                        type: "ephemeral",
-                        ttl: "1h",
-                    };
-                } else {
-                    formatedChat.content[0].cache_control = {
-                        type: "ephemeral",
-                    };
-                }
-            }
-            claudeChat.push(formatedChat);
         }
     };
-    for (const chat of formated) {
-        switch (chat.role) {
-            case "user": {
-                addClaudeChat(
-                    {
-                        role: "user",
-                        content: chat.content,
-                        cache: chat.cachePoint!,
+    const appendChat = (chat: Claude3Chat) => {
+        const previous = claudeChat.at(-1);
+        if (previous?.role === chat.role) {
+            appendBlocks(previous.content, chat.content);
+        } else {
+            claudeChat.push(chat);
+        }
+    };
+    const addClaudeChat = async (
+        chat: { role: "user" | "assistant"; content: string; cache: boolean },
+        multimodals?: MultiModal[],
+    ) => {
+        const content: Claude3ContentBlock[] = [];
+        for (const modal of multimodals ?? []) {
+            if (modal.type === "image") {
+                content.unshift({
+                    type: "image",
+                    source: {
+                        type: "base64",
+                        media_type: modal.base64.split(";")[0].split(":")[1],
+                        data: modal.base64.split(",")[1],
                     },
-                    chat.multimodals,
-                );
-                break;
-            }
-            case "assistant": {
-                addClaudeChat(
-                    {
-                        role: "assistant",
-                        content: chat.content,
-                        cache: chat.cachePoint!,
-                    },
-                    chat.multimodals,
-                );
-                break;
-            }
-            case "system": {
-                if (claudeChat.length === 0) {
-                    systemPrompt += "\n\n" + chat.content;
-                } else {
-                    addClaudeChat({
-                        role: "user",
-                        content: "System: " + chat.content,
-                        cache: chat.cachePoint!,
-                    });
-                }
-                break;
-            }
-            case "function": {
-                //ignore function for now
-                break;
+                });
             }
         }
-    }
-    if (claudeChat.length === 0 && systemPrompt === "") {
-        return {
-            type: "fail",
-            result: "No input",
-        };
-    }
-    if (claudeChat.length === 0 && systemPrompt !== "") {
-        claudeChat.push({
-            role: "user",
-            content: [
-                {
-                    type: "text",
-                    text: systemPrompt.trim(),
-                },
-            ],
-        });
-        systemPrompt = "";
-    }
-    if (claudeChat[0].role !== "user") {
-        claudeChat.unshift({
-            role: "user",
-            content: [
-                {
-                    type: "text",
-                    text: "Start",
-                },
-            ],
-        });
-    }
 
-    //check for tool calls
-    for (let j = 0; j < claudeChat.length; j++) {
-        let chat = claudeChat[j];
-        for (let i = 0; i < chat.content.length; i++) {
-            let content = chat.content[i];
-            if (content.type === "text") {
-                content.text = await replaceAsync(
-                    content.text,
-                    /<tool_call>(.*?)<\/tool_call>/g,
-                    async (match: string, p1: string) => {
-                        try {
-                            const parsed = await arg.ctx.tools.decode(p1);
-                            if (parsed?.call && parsed?.response) {
-                                const toolUse: Claude3ToolUseBlock = {
+        // Replay remembered tool exchanges before the remaining prose, then mark the completed turn's last block.
+        const turns: Claude3Chat[] = [];
+        const text = await replaceAsync(chat.content, /<tool_call>(.*?)<\/tool_call>/g, async (_match, encoded) => {
+            try {
+                const parsed = await arg.ctx.tools.decode(encoded);
+                if (parsed?.call && parsed?.response) {
+                    turns.push(
+                        {
+                            role: "assistant",
+                            content: [
+                                {
                                     type: "tool_use",
                                     id: parsed.call.id,
                                     name: parsed.call.name,
                                     input: parsed.call.arg,
-                                };
-                                const toolResponse: Claude3ToolResponseBlock = {
+                                },
+                            ],
+                        },
+                        {
+                            role: "user",
+                            content: [
+                                {
                                     type: "tool_result",
                                     tool_use_id: parsed.call.id,
-                                    content: parsed.response.map((v: any) => {
-                                        if (v.type === "text") {
-                                            return {
-                                                type: "text",
-                                                text: v.text,
-                                            };
-                                        }
-                                        if (v.type === "image") {
+                                    content: parsed.response.map((block): Claude3ContentBlock => {
+                                        if (block.type === "text") return { type: "text", text: block.text };
+                                        if (block.type === "image") {
                                             return {
                                                 type: "image",
                                                 source: {
                                                     type: "base64",
-                                                    media_type: v.mimeType,
-                                                    data: v.data,
+                                                    media_type: block.mimeType,
+                                                    data: block.data,
                                                 },
                                             };
                                         }
-                                        return {
-                                            type: "text",
-                                            text: `Unsupported tool response type: ${v.type}`,
-                                        };
+                                        return { type: "text", text: `Unsupported tool response type: ${block.type}` };
                                     }),
-                                };
-                                claudeChat.splice(j, 0, {
-                                    role: "assistant",
-                                    content: [toolUse],
-                                });
+                                },
+                            ],
+                        },
+                    );
+                }
+            } catch {}
+            return "";
+        });
+        if (text !== "" || (content.length === 0 && turns.length === 0)) {
+            content.push({ type: "text", text });
+        }
+        if (content.length > 0) turns.push({ role: chat.role, content });
+        const lastBlock = turns.at(-1)?.content.at(-1);
+        if (chat.cache && lastBlock) lastBlock.cache_control = { ...cacheControl };
+        for (const turn of turns) appendChat(turn);
+    };
 
-                                claudeChat.splice(j + 1, 0, {
-                                    role: "user",
-                                    content: [toolResponse],
-                                });
-                                j += 2;
-                                chat = claudeChat[j];
-                                return "";
-                            }
-                        } catch (error) {}
-
-                        return "";
-                    },
+    for (const chat of formated) {
+        switch (chat.role) {
+            case "user":
+            case "assistant":
+                await addClaudeChat(
+                    { role: chat.role, content: chat.content, cache: !!chat.cachePoint },
+                    chat.multimodals,
                 );
+                break;
+            case "system": {
+                if (claudeChat.length === 0) {
+                    const text = chat.content.trim();
+                    if (text) {
+                        appendBlocks(systemPrompt, [
+                            { type: "text", text, ...(chat.cachePoint ? { cache_control: { ...cacheControl } } : {}) },
+                        ]);
+                    } else if (chat.cachePoint && systemPrompt.length > 0) {
+                        systemPrompt[systemPrompt.length - 1].cache_control = { ...cacheControl };
+                    }
+                } else {
+                    await addClaudeChat({ role: "user", content: "System: " + chat.content, cache: !!chat.cachePoint });
+                }
+                break;
             }
+            case "function":
+                break;
         }
     }
-
-    let finalChat: Claude3ExtendedChat[] = claudeChat;
-
-    if (aiModel === "reverse_proxy") {
-        finalChat = claudeChat.flatMap((chat) => {
-            const content = chat.content
-                .filter((block): block is Claude3TextBlock => block.type === "text" && block.text !== "")
-                .map((block) => block.text)
-                .join("\n\n");
-            return content ? [{ role: chat.role, content }] : [];
-        });
+    if (claudeChat.length === 0 && systemPrompt.length === 0) {
+        return { type: "fail", result: "No input" };
+    }
+    if (claudeChat.length === 0) {
+        for (const block of systemPrompt) {
+            await addClaudeChat({ role: "user", content: block.text, cache: !!block.cache_control });
+        }
+        systemPrompt = [];
+    }
+    if (claudeChat[0].role !== "user") {
+        claudeChat.unshift({ role: "user", content: [{ type: "text", text: "Start" }] });
     }
 
     let body = applyParameters(
         {
             model: nanogpt ? db.nanogptRequestModel || arg.modelInfo.internalID : arg.modelInfo.internalID,
-            messages: finalChat,
-            system: systemPrompt.trim(),
+            messages: claudeChat,
+            ...(systemPrompt.length > 0 ? { system: systemPrompt } : {}),
             max_tokens: maxTokens,
             stream: useStreaming ?? false,
         },
@@ -433,10 +316,7 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
         delete body.thinking;
     }
 
-    // `body.system` is the trimmed prompt: a whitespace-only one would be sent as `""`, which the API refuses.
-    if (systemPrompt.trim() === "") {
-        delete body.system;
-    }
+    normalizeThinkingSampling(body);
 
     const bedrock = arg.modelInfo.format === LLMFormat.AWSBedrockClaude;
     const additionalParams = getAdditionalParameters(arg.ctx.db, aiModel);
@@ -482,11 +362,6 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
         params.anthropic_version = "bedrock-2023-05-31";
         delete params.model;
         delete params.stream;
-        if (params.thinking?.type === "enabled" || params.thinking?.type === "adaptive") {
-            params.temperature = 1.0;
-            delete params.top_k;
-            delete params.top_p;
-        }
 
         let bedrockHeaders: Record<string, string> = {
             ["Host"]: host,
@@ -497,6 +372,7 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
         if (additionalParams.length > 0) {
             params = applyAdditionalParameters(params, bedrockHeaders, additionalParams);
         }
+        normalizeThinkingSampling(params);
 
         const rq = new HttpRequest({
             method: "POST",
@@ -588,7 +464,7 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
         if (arg.extractJson && db.jsonSchemaEnabled) {
             return {
                 type: "success",
-                result: await extractJSON(resText, db.jsonSchema, arg.ctx),
+                result: await extractJSON(resText, arg.extractJson, arg.ctx),
             };
         }
         return {
@@ -632,6 +508,8 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
     if (additionalParams.length > 0) {
         body = applyAdditionalParameters(body, headers, additionalParams);
     }
+    // Custom proxies can explicitly override generated defaults; direct providers require compatible sampling.
+    if (aiModel !== "reverse_proxy" && !aiModel.startsWith("xcustom:::")) normalizeThinkingSampling(body);
 
     let betas: string[] = [];
 
@@ -769,217 +647,244 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
         const cancelUrl = replacerURL + `/batches/${r.id}/cancel`;
         const abortSignal = arg.abortSignal;
 
-        // Streaming is used in batch API to apply successful response even after abortSignal is fired
-        // In order to do otherwise, `request.ts` and `index.svelte.ts` should be edited to bypass abort signal check
+        let cancelPolling = () => {};
         const stream = new ReadableStream<StreamResponseChunk>({
             async start(controller) {
                 const batchStartTime = Date.now();
                 const BATCH_TIMEOUT = 24 * 60 * 60 * 1000 + 600 * 1000; // 24 hours + 10 minutes
-                let cancelRequested = false;
+                let stopped = false;
+                let finished = false;
+                const stop = (close: boolean) => {
+                    if (stopped || finished) return;
+                    stopped = true;
+                    abortSignal?.removeEventListener("abort", onAbort);
+                    if (close) controller.close();
+                    // Cleanup has its own deadline and signal, so Stop cannot abort the cancellation POST.
+                    void arg.ctx.transport
+                        .fetchStream(cancelUrl, {
+                            body: "{}",
+                            method: "POST",
+                            headers,
+                            cleanup: true,
+                        })
+                        .then((response) => response.body?.cancel())
+                        .catch(() => {});
+                };
+                const onAbort = () => stop(true);
+                cancelPolling = () => stop(false);
+                abortSignal?.addEventListener("abort", onAbort, { once: true });
+                if (abortSignal?.aborted) onAbort();
 
-                while (true) {
-                    try {
-                        await sleep(3000);
-                        if (abortSignal?.aborted && !cancelRequested) {
-                            cancelRequested = true;
-                            try {
-                                await arg.ctx.transport.fetchStream(cancelUrl, {
-                                    body: "{}",
-                                    method: "POST",
-                                    headers: headers,
-                                    interceptor: "anthropic_batching_cancel",
-                                    logFetch: false,
-                                    firstByte: false,
-                                });
-                            } catch (e) {
-                                // ignore cancel request errors
+                try {
+                    while (!stopped) {
+                        try {
+                            await sleep(3000, abortSignal);
+                            if (stopped) return;
+                            if (Date.now() - batchStartTime > BATCH_TIMEOUT) {
+                                controller.error(new Error("Claude batch request timed out after 24 hours"));
+                                return;
                             }
-                        }
-                        if (Date.now() - batchStartTime > BATCH_TIMEOUT) {
-                            controller.error(new Error("Claude batch request timed out after 24 hours"));
-                            return;
-                        }
 
-                        const statusRes = await arg.ctx.transport.fetchStream(statusUrl, {
-                            method: "GET",
-                            headers: headers,
-                            signal: cancelRequested ? undefined : abortSignal,
-                            interceptor: "anthropic_batching_status",
-                            logFetch: false,
-                            firstByte: false,
-                        });
+                            const statusRes = await arg.ctx.transport.fetchStream(statusUrl, {
+                                method: "GET",
+                                headers: headers,
+                                signal: abortSignal,
+                                interceptor: "anthropic_batching_status",
+                                logFetch: false,
+                                firstByte: false,
+                            });
 
-                        if (statusRes.status !== 200) {
-                            // A refused poll ends the request: its first byte is the answer's.
-                            const refused = deferFirstByte(statusRes, arg.ctx.firstByte);
-                            const statusResponseText = await textifyReadableStream(refused.response.body!);
-                            refused.answered();
+                            if (stopped) {
+                                await statusRes.body?.cancel().catch(() => {});
+                                return;
+                            }
+                            if (statusRes.status !== 200) {
+                                // A refused poll ends the request: its first byte is the answer's.
+                                const refused = deferFirstByte(statusRes, arg.ctx.firstByte);
+                                const statusResponseText = await textifyReadableStream(refused.response.body!);
+                                if (stopped) return;
+                                refused.answered();
+                                arg.ctx.transport.addLog({
+                                    body: "",
+                                    headers: headers,
+                                    response: statusResponseText,
+                                    success: false,
+                                    url: statusUrl,
+                                    chatId: arg.chatId,
+                                    status: statusRes.status,
+                                });
+                                controller.error(new Error(statusResponseText));
+                                return;
+                            }
+
+                            const statusData: any = await statusRes.json();
+                            if (stopped) return;
+
+                            if (statusData.processing_status !== "ended") {
+                                continue;
+                            }
+                            // Only the poll that saw the end is logged (a batch can poll for a day).
                             arg.ctx.transport.addLog({
                                 body: "",
                                 headers: headers,
-                                response: statusResponseText,
-                                success: false,
+                                response: statusData,
+                                success: true,
                                 url: statusUrl,
                                 chatId: arg.chatId,
                                 status: statusRes.status,
                             });
-                            controller.error(new Error(statusResponseText));
-                            return;
-                        }
 
-                        const statusData: any = await statusRes.json();
-
-                        if (statusData.processing_status !== "ended") {
-                            continue;
-                        }
-                        // Only the poll that saw the end is logged (a batch can poll for a day).
-                        arg.ctx.transport.addLog({
-                            body: "",
-                            headers: headers,
-                            response: statusData,
-                            success: true,
-                            url: statusUrl,
-                            chatId: arg.chatId,
-                            status: statusRes.status,
-                        });
-
-                        const batchRes = await arg.ctx.transport.fetchStream(resultsUrl, {
-                            method: "GET",
-                            headers: headers,
-                            signal: cancelRequested ? undefined : abortSignal,
-                            interceptor: "anthropic_batching_results",
-                            logFetch: false,
-                        });
-
-                        if (batchRes.status !== 200) {
-                            const resultResponseText = await textifyReadableStream(batchRes.body!);
-                            arg.ctx.transport.addLog({
-                                body: "",
+                            const batchRes = await arg.ctx.transport.fetchStream(resultsUrl, {
+                                method: "GET",
                                 headers: headers,
-                                response: resultResponseText,
-                                success: false,
-                                url: resultsUrl,
-                                chatId: arg.chatId,
-                                status: batchRes.status,
+                                signal: abortSignal,
+                                interceptor: "anthropic_batching_results",
+                                logFetch: false,
                             });
-                            controller.error(new Error(resultResponseText));
-                            return;
+
+                            if (stopped) {
+                                await batchRes.body?.cancel().catch(() => {});
+                                return;
+                            }
+                            if (batchRes.status !== 200) {
+                                const resultResponseText = await textifyReadableStream(batchRes.body!);
+                                if (stopped) return;
+                                arg.ctx.transport.addLog({
+                                    body: "",
+                                    headers: headers,
+                                    response: resultResponseText,
+                                    success: false,
+                                    url: resultsUrl,
+                                    chatId: arg.chatId,
+                                    status: batchRes.status,
+                                });
+                                controller.error(new Error(resultResponseText));
+                                return;
+                            }
+
+                            //since jsonl
+                            const batchResultRawText = await batchRes.text();
+                            if (stopped) return;
+                            const batchTextData = batchResultRawText
+                                .split("\n")
+                                .filter((v) => v.trim() !== "")
+                                .map((v) => {
+                                    try {
+                                        return JSON.parse(v);
+                                    } catch (error) {
+                                        return null;
+                                    }
+                                })
+                                .filter((v) => v !== null);
+
+                            for (const batchData of batchTextData) {
+                                const type = batchData?.result?.type;
+                                if (batchData?.result?.type === "succeeded") {
+                                    const contents = batchData.result.message.content ?? [];
+                                    let resText = "";
+                                    let thinking = false;
+                                    for (const content of contents) {
+                                        if (content.type === "text") {
+                                            if (thinking) {
+                                                resText += "</Thoughts>\n\n";
+                                                thinking = false;
+                                            }
+                                            resText += content.text;
+                                        }
+                                        if (content.type === "thinking") {
+                                            if (!thinking) {
+                                                resText += "<Thoughts>\n";
+                                                thinking = true;
+                                            }
+                                            resText += content.thinking ?? "";
+                                        }
+                                        if (content.type === "redacted_thinking") {
+                                            if (!thinking) {
+                                                resText += "<Thoughts>\n";
+                                                thinking = true;
+                                            }
+                                            resText += "\n{{redacted_thinking}}\n";
+                                        }
+                                    }
+
+                                    if (thinking) {
+                                        resText += "</Thoughts>\n\n";
+                                        thinking = false;
+                                    }
+
+                                    controller.enqueue({ "0": resText });
+                                    arg.ctx.transport.addLog({
+                                        body: "",
+                                        headers: headers,
+                                        response: batchData,
+                                        success: true,
+                                        url: resultsUrl,
+                                        chatId: arg.chatId,
+                                        status: batchRes.status,
+                                    });
+                                    controller.close();
+                                    return;
+                                }
+                                if (batchData?.result?.type === "errored") {
+                                    const batchError = batchData.result.error;
+
+                                    const message = arg.ctx.redactText(
+                                        batchError?.error?.message
+                                            ? `${batchError.error.type}: ${batchError.error.message}`
+                                            : JSON.stringify(batchError),
+                                    );
+
+                                    arg.ctx.transport.addLog({
+                                        body: "",
+                                        headers: headers,
+                                        response: batchData,
+                                        success: false,
+                                        url: resultsUrl,
+                                        chatId: arg.chatId,
+                                        status: batchRes.status,
+                                    });
+                                    controller.error(new Error(message));
+                                    return;
+                                }
+                                if (batchData?.result?.type === "canceled") {
+                                    arg.ctx.transport.addLog({
+                                        body: "",
+                                        headers: headers,
+                                        response: batchData,
+                                        success: false,
+                                        url: resultsUrl,
+                                        chatId: arg.chatId,
+                                        status: batchRes.status,
+                                    });
+                                    controller.close();
+                                    return;
+                                }
+                                if (batchData?.result?.type === "expired") {
+                                    arg.ctx.transport.addLog({
+                                        body: "",
+                                        headers: headers,
+                                        response: batchData,
+                                        success: false,
+                                        url: resultsUrl,
+                                        chatId: arg.chatId,
+                                        status: batchRes.status,
+                                    });
+                                    controller.error(new Error("Claude batch request expired"));
+                                    return;
+                                }
+                            }
+                        } catch (error) {
+                            if (stopped) return;
+                            console.error("[LLM] Claude batch results:", arg.ctx.redactText(String(error)));
                         }
-
-                        //since jsonl
-                        const batchResultRawText = await batchRes.text();
-                        const batchTextData = batchResultRawText
-                            .split("\n")
-                            .filter((v) => v.trim() !== "")
-                            .map((v) => {
-                                try {
-                                    return JSON.parse(v);
-                                } catch (error) {
-                                    return null;
-                                }
-                            })
-                            .filter((v) => v !== null);
-
-                        for (const batchData of batchTextData) {
-                            const type = batchData?.result?.type;
-                            if (batchData?.result?.type === "succeeded") {
-                                const contents = batchData.result.message.content ?? [];
-                                let resText = "";
-                                let thinking = false;
-                                for (const content of contents) {
-                                    if (content.type === "text") {
-                                        if (thinking) {
-                                            resText += "</Thoughts>\n\n";
-                                            thinking = false;
-                                        }
-                                        resText += content.text;
-                                    }
-                                    if (content.type === "thinking") {
-                                        if (!thinking) {
-                                            resText += "<Thoughts>\n";
-                                            thinking = true;
-                                        }
-                                        resText += content.thinking ?? "";
-                                    }
-                                    if (content.type === "redacted_thinking") {
-                                        if (!thinking) {
-                                            resText += "<Thoughts>\n";
-                                            thinking = true;
-                                        }
-                                        resText += "\n{{redacted_thinking}}\n";
-                                    }
-                                }
-
-                                if (thinking) {
-                                    resText += "</Thoughts>\n\n";
-                                    thinking = false;
-                                }
-
-                                controller.enqueue({ "0": resText });
-                                arg.ctx.transport.addLog({
-                                    body: "",
-                                    headers: headers,
-                                    response: batchData,
-                                    success: true,
-                                    url: resultsUrl,
-                                    chatId: arg.chatId,
-                                    status: batchRes.status,
-                                });
-                                controller.close();
-                                return;
-                            }
-                            if (batchData?.result?.type === "errored") {
-                                const batchError = batchData.result.error;
-
-                                const message = arg.ctx.redactText(
-                                    batchError?.error?.message
-                                        ? `${batchError.error.type}: ${batchError.error.message}`
-                                        : JSON.stringify(batchError),
-                                );
-
-                                arg.ctx.transport.addLog({
-                                    body: "",
-                                    headers: headers,
-                                    response: batchData,
-                                    success: false,
-                                    url: resultsUrl,
-                                    chatId: arg.chatId,
-                                    status: batchRes.status,
-                                });
-                                controller.error(new Error(message));
-                                return;
-                            }
-                            if (batchData?.result?.type === "canceled") {
-                                arg.ctx.transport.addLog({
-                                    body: "",
-                                    headers: headers,
-                                    response: batchData,
-                                    success: false,
-                                    url: resultsUrl,
-                                    chatId: arg.chatId,
-                                    status: batchRes.status,
-                                });
-                                controller.close();
-                                return;
-                            }
-                            if (batchData?.result?.type === "expired") {
-                                arg.ctx.transport.addLog({
-                                    body: "",
-                                    headers: headers,
-                                    response: batchData,
-                                    success: false,
-                                    url: resultsUrl,
-                                    chatId: arg.chatId,
-                                    status: batchRes.status,
-                                });
-                                controller.error(new Error("Claude batch request expired"));
-                                return;
-                            }
-                        }
-                    } catch (error) {
-                        console.error("[LLM] Claude batch results:", arg.ctx.redactText(String(error)));
                     }
+                } finally {
+                    finished = true;
+                    abortSignal?.removeEventListener("abort", onAbort);
                 }
+            },
+            cancel() {
+                cancelPolling();
             },
         });
 
@@ -987,14 +892,6 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
             type: "streaming",
             result: stream,
         };
-    }
-
-    if (db.claudeRetrivalCaching) {
-        arg.ctx.registerClaudeObserver({
-            url: replacerURL,
-            body: body,
-            headers: headers,
-        });
     }
 
     return requestClaudeHTTP(replacerURL, headers, body, httpArg);
@@ -1006,6 +903,21 @@ async function requestClaudeHTTP(
     body: any,
     arg: RequestDataArgumentExtended,
 ): Promise<requestDataResponse> {
+    const registerCache = (usage: any) => {
+        const cached = [usage?.cache_creation_input_tokens, usage?.cache_read_input_tokens].some(
+            (tokens) => typeof tokens === "number" && tokens > 0,
+        );
+        if (
+            arg.ctx.db.claudeRetrivalCaching &&
+            !arg.abortSignal?.aborted &&
+            body.thinking?.type !== "enabled" &&
+            body.thinking?.type !== "adaptive" &&
+            cached &&
+            getClaudeCacheControls(body).length > 0
+        ) {
+            arg.ctx.registerClaudeObserver({ url: replacerURL, body, headers });
+        }
+    };
     if (arg.useStreaming) {
         const res = await arg.ctx.transport.fetchStream(replacerURL, {
             body: JSON.stringify(body),
@@ -1031,6 +943,9 @@ async function requestClaudeHTTP(
         const lines = new SseLines();
         let text = "";
         let thinking = false;
+        let usage: Record<string, unknown> = {};
+        let completed = false;
+        let failed = false;
 
         const applyLines = (completeLines: string[]) => {
             let applied = false;
@@ -1038,6 +953,13 @@ async function requestClaudeHTTP(
                 if (!line.startsWith("data:")) continue;
                 try {
                     const parsedData = JSON.parse(line.slice(5).trim());
+                    if (parsedData?.type === "message_start") {
+                        usage = { ...usage, ...parsedData.message?.usage };
+                    }
+                    if (parsedData?.type === "message_delta") {
+                        usage = { ...usage, ...parsedData.usage };
+                    }
+                    if (parsedData?.type === "message_stop") completed = true;
                     if (parsedData?.type === "content_block_delta") {
                         if (parsedData.delta?.type === "text" || parsedData.delta?.type === "text_delta") {
                             if (thinking) {
@@ -1062,6 +984,7 @@ async function requestClaudeHTTP(
                         }
                     }
                     if (parsedData?.type === "error") {
+                        failed = true;
                         // Provider errors, including overloads, are redacted answer text.
                         // Retry policy belongs to requestChatDataOuter.
                         text += "Error:" + arg.ctx.redactText(`${parsedData?.error?.message}`);
@@ -1069,6 +992,7 @@ async function requestClaudeHTTP(
                     applied = true;
                 } catch {
                     // A malformed data line must not hide the following events.
+                    failed = true;
                 }
             }
             return applied;
@@ -1090,6 +1014,8 @@ async function requestClaudeHTTP(
                 if (changed) {
                     controller.enqueue({ "0": text });
                 }
+                // Flush follows clean EOF, so registration happens before the consumer ends the request.
+                if (completed && !failed) registerCache(usage);
             },
         });
         // Body errors reach the readable side; cancellation reaches the upstream body.
@@ -1249,14 +1175,11 @@ async function requestClaudeHTTP(
     }
 
     arg.additionalOutput ??= "";
-    if (arg.extractJson && db.jsonSchemaEnabled) {
-        return {
-            type: "success",
-            result: arg.additionalOutput + (await extractJSON(resText, db.jsonSchema, arg.ctx)),
-        };
-    }
+    const result =
+        arg.extractJson && db.jsonSchemaEnabled ? await extractJSON(resText, arg.extractJson, arg.ctx) : resText;
+    registerCache(res.data.usage);
     return {
         type: "success",
-        result: arg.additionalOutput + resText,
+        result: arg.additionalOutput + result,
     };
 }

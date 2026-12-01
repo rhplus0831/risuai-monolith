@@ -803,6 +803,130 @@ describe("Anthropic stream lifecycle", () => {
         expect(await drain(run.stream)).toEqual([{ "0": "Error:overload for [REDACTED]" }]);
         expect(run.requests).toHaveLength(1);
     });
+
+    it("cancels an accepted Claude batch once with a live independent signal on Stop and halts polling", async () => {
+        const controller = new AbortController();
+        const seen: { url: string; method: string; body: string; aborted: boolean }[] = [];
+        const intercept = vi.fn<RequestContext["intercept"]>(async (body) => body);
+        const onFirstByte = vi.fn();
+        const transport = createTransport({
+            signal: controller.signal,
+            log: () => {},
+            intercept,
+            onFirstByte,
+            fetchImpl: async (input, init) => {
+                const url = String(input);
+                const method = init?.method ?? "GET";
+                const raw = init?.body;
+                const body =
+                    typeof raw === "string" ? raw : raw instanceof Uint8Array ? new TextDecoder().decode(raw) : "";
+                const aborted = init?.signal?.aborted ?? false;
+                seen.push({ url, method, body, aborted });
+                if (aborted) throw new DOMException("aborted", "AbortError");
+                if (url.endsWith("/batches")) {
+                    return new Response(JSON.stringify({ id: "batch-42" }), { status: 200 });
+                }
+                if (url.endsWith("/batches/batch-42/cancel")) {
+                    return new Response(JSON.stringify({ id: "batch-42", processing_status: "canceling" }), {
+                        status: 200,
+                    });
+                }
+                throw new Error(`Unexpected poll after Stop: ${method} ${url}`);
+            },
+        });
+
+        const records: Record<string, unknown> = {
+            providers: normalizeProviders({ claudeBatching: true, requestRetrys: 0 }),
+            llmSecrets: normalizeLlmSecrets({ claudeAPIKey: "fake-claude" }),
+            ui: { autoSuggestPrefix: "" },
+            customModels: [],
+            credentials: [],
+            presets: normalizePresets([{ id: "p", name: "Prompt", maxResponse: 500 }]),
+            modelProfiles: normalizeModelProfiles([{ id: "main", name: "Connection", modelId }]),
+            modelPresets: normalizeModelPresets([{ id: "m", name: "Model", mainSlot: { profileId: "main" } }]),
+            personas: normalizePersonas([{ id: "u", name: "User" }]),
+        };
+        const { db } = loadRequestDb(
+            {
+                readRefs: (refs: { kind: { name: string }; id: string }[]) => ({
+                    items: refs.map((ref) => ({
+                        kind: ref.kind.name,
+                        id: ref.id,
+                        revision: null,
+                        data: records[ref.kind.name] ?? null,
+                    })),
+                }),
+            } as never,
+            { get: (name: string) => ({ name }) } as never,
+            {
+                presetId: "p",
+                modelPresetId: "m",
+                personaId: "u",
+                selectedPersonaId: "u",
+                selectedCharacterId: null,
+                speakerId: null,
+            },
+        );
+
+        const result = await requestChatDataMain(
+            { formated: [{ role: "user", content: "Hello" }], bias: {}, useStreaming: false },
+            "model",
+            {
+                db,
+                selectedCharacterName: null,
+                speakerName: null,
+                userName: "User",
+                signal: controller.signal,
+                transport,
+                alertError: () => {},
+                redactText: (text) => text,
+                tokenizeNum: async () => [7],
+                strongBan: async (_text, bias) => bias,
+                parseCbs: async (text) => text,
+                tools: { call: async () => [], encode: async () => "", decode: async () => undefined },
+                inlays: {
+                    saveSignature: async (id) => id,
+                    writeImage: async (image) => image.id,
+                    setAsset: async () => {},
+                },
+                intercept,
+                supportsInlayImage: () => false,
+                getModelInfo: (id, profile = db) =>
+                    resolveModelInfo(id, {
+                        enableCustomFlags: profile.enableCustomFlags,
+                        customFlags: profile.customFlags,
+                        customModels: db.customModels,
+                    }),
+                vertexAccessToken: async () => "fake-vertex",
+                registerClaudeObserver: () => {},
+            },
+        );
+        expect(result.type).toBe("streaming");
+        const stream = result.result as ReadableStream<StreamResponseChunk>;
+
+        // Stop right after batch acceptance: cancellation must survive request abort without polling.
+        controller.abort();
+        expect(await drain(stream)).toEqual([]);
+        await setImmediate();
+
+        expect(seen).toEqual([
+            {
+                url: "https://api.anthropic.com/v1/messages/batches",
+                method: "POST",
+                body: expect.any(String),
+                aborted: false,
+            },
+            {
+                url: "https://api.anthropic.com/v1/messages/batches/batch-42/cancel",
+                method: "POST",
+                body: "{}",
+                aborted: false,
+            },
+        ]);
+        // Cleanup mode skips request interception and first-byte generation hooks.
+        expect(intercept).toHaveBeenCalledTimes(1);
+        expect(onFirstByte).not.toHaveBeenCalled();
+    });
 });
 
 it.each(providers.slice(0, 2))(

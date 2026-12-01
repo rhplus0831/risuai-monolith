@@ -292,18 +292,31 @@ describe("the Vertex token cache", () => {
 });
 
 describe("the Claude cache warmer", () => {
-    function warmer(statuses: number[] = [], options: { hold?: boolean } = {}) {
+    type WarmAnswer = { status?: number; body?: string; throwError?: Error };
+    function warmer(answers: WarmAnswer[] = [], options: { hold?: boolean } = {}) {
         const calls: {
             url: string;
             body: unknown;
             headers: Record<string, string>;
             signal: AbortSignal;
-            release: (status: number) => void;
+            release: (answer?: WarmAnswer) => void;
         }[] = [];
         let now = 0;
         const fetchImpl = (async (url: string, init: RequestInit = {}) =>
-            await new Promise<Response>((resolve) => {
-                const release = (status: number) => resolve(new Response("{}", { status }));
+            await new Promise<Response>((resolve, reject) => {
+                const release = (answer: WarmAnswer = {}) => {
+                    if (answer.throwError) {
+                        reject(answer.throwError);
+                        return;
+                    }
+                    const status = answer.status ?? 200;
+                    const body =
+                        answer.body ??
+                        (status >= 200 && status < 300
+                            ? JSON.stringify({ usage: { cache_read_input_tokens: 120 } })
+                            : "{}");
+                    resolve(new Response(body, { status }));
+                };
                 calls.push({
                     url,
                     body: JSON.parse(init.body as string),
@@ -312,7 +325,7 @@ describe("the Claude cache warmer", () => {
                     release,
                 });
                 if (!options.hold) {
-                    release(statuses.shift() ?? 200);
+                    release(answers.shift() ?? {});
                 }
             })) as never;
         const observer = createClaudeObserver({ fetchImpl, now: () => now });
@@ -326,17 +339,48 @@ describe("the Claude cache warmer", () => {
         };
         return { observer, calls, advance };
     }
+    const cachedBody = (ttl?: "1h", extra: Record<string, unknown> = {}) => ({
+        model: "claude",
+        max_tokens: 800,
+        stream: true,
+        system: [
+            {
+                type: "text",
+                text: "Stable",
+                cache_control: ttl ? { type: "ephemeral", ttl } : { type: "ephemeral" },
+            },
+        ],
+        messages: [],
+        ...extra,
+    });
     const target = {
         url: "https://api.anthropic.com/v1/messages",
-        body: { model: "claude", max_tokens: 800, messages: [] },
+        body: cachedBody(),
         headers: { "x-api-key": "k" },
     };
 
-    it("re-sends the registered body with `max_tokens` 10 after 4.5 minutes, at most five times, and nothing before a registration", async () => {
+    it("warms cached bodies with max_tokens 10 and stream false on TTL-aware intervals, skipping uncached or thinking requests", async () => {
         vi.useFakeTimers();
         const { observer, calls, advance } = warmer();
         await advance(10 * 60_000);
         expect(calls).toHaveLength(0);
+
+        // Cacheless and thinking-enabled/adaptive bodies are ignored.
+        observer.register({ url: target.url, body: { model: "claude", max_tokens: 800, messages: [] }, headers: {} });
+        observer.register({
+            url: target.url,
+            body: cachedBody(undefined, { thinking: { type: "enabled", budget_tokens: 1024 } }),
+            headers: {},
+        });
+        observer.register({
+            url: target.url,
+            body: cachedBody(undefined, { thinking: { type: "adaptive" } }),
+            headers: {},
+        });
+        await advance(10 * 60_000);
+        expect(calls).toHaveLength(0);
+
+        // Standard 5-minute TTL warms after 4.5 minutes, at most five times.
         observer.register(target);
         await advance(4 * 60_000);
         expect(calls).toHaveLength(0);
@@ -344,45 +388,84 @@ describe("the Claude cache warmer", () => {
         expect(calls).toHaveLength(1);
         expect(calls[0]).toMatchObject({
             url: target.url,
-            body: { model: "claude", max_tokens: 10, messages: [] },
+            body: { ...target.body, max_tokens: 10, stream: false },
             headers: { "Content-Type": "application/json", "x-api-key": "k" },
         });
-        // The registered body is a copy: the caller's object keeps its `max_tokens`.
+        // The registered body is a copy: the caller's object keeps its max_tokens and stream flag.
         expect(target.body.max_tokens).toBe(800);
+        expect(target.body.stream).toBe(true);
         await advance(60 * 60_000);
         expect(calls).toHaveLength(5);
+
+        // Exclusively 1-hour entries warm every 55 minutes; mixed 1h + 5m entries keep the 4.5-minute cadence.
+        const oneHour = warmer();
+        oneHour.observer.register({ ...target, body: cachedBody("1h") });
+        await oneHour.advance(54 * 60_000);
+        expect(oneHour.calls).toHaveLength(0);
+        await oneHour.advance(2 * 60_000);
+        expect(oneHour.calls).toHaveLength(1);
+        oneHour.observer.register({
+            ...target,
+            body: {
+                ...cachedBody("1h"),
+                messages: [
+                    {
+                        role: "user",
+                        content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral" } }],
+                    },
+                ],
+            },
+        });
+        await oneHour.advance(5 * 60_000);
+        expect(oneHour.calls).toHaveLength(2);
+
         observer.dispose();
+        oneHour.observer.dispose();
     });
 
-    it("retries a failed warming at most three times, and a disposed or reset warmer never retries or warms again", async () => {
+    it("stops without retries on HTTP error, malformed usage, or zero cache reads, and bounds concurrency and replacement", async () => {
         vi.useFakeTimers();
-        const failing = warmer([500, 500, 500, 500, 500]);
-        failing.observer.register(target);
-        await failing.advance(5 * 60_000);
-        await vi.advanceTimersByTimeAsync(1);
-        expect(failing.calls).toHaveLength(4);
-        failing.observer.dispose();
+        for (const bad of [
+            { status: 500 },
+            { status: 200, body: "not-json" },
+            { status: 200, body: JSON.stringify({ usage: { cache_read_input_tokens: 0 } }) },
+            { throwError: new Error("socket closed") },
+        ]) {
+            const run = warmer([bad]);
+            run.observer.register(target);
+            await run.advance(5 * 60_000);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(run.calls).toHaveLength(1);
+            await run.advance(20 * 60_000);
+            expect(run.calls).toHaveLength(1);
+            run.observer.dispose();
+        }
 
-        // A warming in flight when the warmer is disposed is aborted and, failing, not retried.
-        const disposed = warmer([], { hold: true });
-        disposed.observer.register(target);
-        await disposed.advance(5 * 60_000);
-        expect(disposed.calls).toHaveLength(1);
-        disposed.observer.dispose();
-        expect(disposed.calls[0].signal.aborted).toBe(true);
-        disposed.calls[0].release(500);
+        // Keep at most one warming call in flight; a replacement registration aborts the prior call.
+        const overlap = warmer([], { hold: true });
+        overlap.observer.register(target);
+        await overlap.advance(5 * 60_000);
+        expect(overlap.calls).toHaveLength(1);
+        await overlap.advance(10 * 60_000);
+        expect(overlap.calls).toHaveLength(1);
+        overlap.observer.register({ ...target, headers: { "x-api-key": "k2" } });
+        expect(overlap.calls[0].signal.aborted).toBe(true);
+        overlap.calls[0].release({ status: 500 });
         await vi.advanceTimersByTimeAsync(1);
-        expect(disposed.calls).toHaveLength(1);
-        disposed.observer.register(target);
-        await disposed.advance(10 * 60_000);
-        expect(disposed.calls).toHaveLength(1);
+        await overlap.advance(5 * 60_000);
+        expect(overlap.calls).toHaveLength(2);
+        expect(overlap.calls[1].headers["x-api-key"]).toBe("k2");
+        overlap.observer.dispose();
+        expect(overlap.calls[1].signal.aborted).toBe(true);
+        overlap.observer.register(target);
+        await overlap.advance(10 * 60_000);
+        expect(overlap.calls).toHaveLength(2);
 
         const reset = warmer();
         reset.observer.register(target);
         reset.observer.reset();
         await reset.advance(10 * 60_000);
         expect(reset.calls).toHaveLength(0);
-        // A registration after the reset warms again.
         reset.observer.register(target);
         await reset.advance(5 * 60_000);
         expect(reset.calls).toHaveLength(1);

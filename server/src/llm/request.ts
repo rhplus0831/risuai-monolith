@@ -274,23 +274,27 @@ export function reformater(
     formated: OpenAIChat[],
     modelInfo: LLMModel | LLMFlags[],
     db: Pick<RequestContext["db"], "systemContentReplacement" | "systemRoleReplacement">,
+    options: { preserveLeadingSystemMessages?: boolean } = {},
 ) {
     const flags = Array.isArray(modelInfo) ? modelInfo : modelInfo.flags;
 
-    let systemPrompt: OpenAIChat | null = null;
+    const systemPrompts: OpenAIChat[] = [];
+
+    if (
+        options.preserveLeadingSystemMessages ||
+        (!flags.includes(LLMFlags.hasFullSystemPrompt) && flags.includes(LLMFlags.hasFirstSystemPrompt))
+    ) {
+        while (formated.length > 0 && formated[0].role === "system") {
+            if (systemPrompts.length > 0 && !options.preserveLeadingSystemMessages) {
+                systemPrompts[0].content += "\n\n" + formated[0].content;
+            } else {
+                systemPrompts.push(formated[0]);
+            }
+            formated = formated.slice(1);
+        }
+    }
 
     if (!flags.includes(LLMFlags.hasFullSystemPrompt)) {
-        if (flags.includes(LLMFlags.hasFirstSystemPrompt)) {
-            while (formated.length > 0 && formated[0].role === "system") {
-                if (systemPrompt) {
-                    systemPrompt.content += "\n\n" + formated[0].content;
-                } else {
-                    systemPrompt = formated[0];
-                }
-                formated = formated.slice(1);
-            }
-        }
-
         for (let i = 0; i < formated.length; i++) {
             if (formated[i].role === "system") {
                 formated[i].content = db.systemContentReplacement
@@ -301,7 +305,8 @@ export function reformater(
         }
     }
 
-    if (flags.includes(LLMFlags.requiresAlternateRole)) {
+    // Claude merges serialized blocks itself, so text and images cannot cross an earlier cache boundary here.
+    if (flags.includes(LLMFlags.requiresAlternateRole) && !options.preserveLeadingSystemMessages) {
         let newFormated: OpenAIChat[] = [];
         for (let i = 0; i < formated.length; i++) {
             const m = formated[i];
@@ -350,9 +355,7 @@ export function reformater(
         }
     }
 
-    if (systemPrompt) {
-        formated.unshift(systemPrompt);
-    }
+    formated.unshift(...systemPrompts);
 
     return formated;
 }
@@ -591,7 +594,14 @@ export async function requestChatDataMain(
 
     const format = targ.modelInfo.format;
 
-    targ.formated = reformater(targ.formated, targ.modelInfo, db);
+    const claudeMessages =
+        [LLMFormat.Anthropic, LLMFormat.AnthropicLegacy, LLMFormat.AWSBedrockClaude, LLMFormat.NanoGPTMessages].some(
+            (claudeFormat) => claudeFormat === format,
+        ) ||
+        (format === LLMFormat.Ollama &&
+            targ.aiModel === "ollama-cloud" &&
+            db.ollamaRequestFormat === LLMFormat.Anthropic);
+    targ.formated = reformater(targ.formated, targ.modelInfo, db, { preserveLeadingSystemMessages: claudeMessages });
 
     switch (format) {
         case LLMFormat.OpenAICompatible:

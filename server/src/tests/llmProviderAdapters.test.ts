@@ -980,7 +980,7 @@ describe("the server provider adapters", () => {
         });
     });
 
-    it("Anthropic, buffered: caching, prefill, the system prompt, and the warmer registration", async () => {
+    it("Anthropic, buffered: caching, prefill, system blocks, and usage-gated warmer registration", async () => {
         const recorded = await run({
             settings: {
                 preset: { aiModel: "claude-sonnet-4-5-20250929", top_k: 5, top_p: 0.8 },
@@ -996,7 +996,7 @@ describe("the server provider adapters", () => {
         const body = {
             model: "claude-sonnet-4-5-20250929",
             messages: [...ANTHROPIC_MESSAGES, { role: "assistant", content: [{ type: "text", text: "Prefill:" }] }],
-            system: "Be brief.",
+            system: [{ type: "text", text: "Be brief." }],
             max_tokens: 222,
             stream: false,
             temperature: 0.7,
@@ -1013,7 +1013,7 @@ describe("the server provider adapters", () => {
                         "x-api-key": SECRETS.claudeAPIKey,
                         "anthropic-version": "2023-06-01",
                         accept: "application/json",
-                        // The one-hour cache beta; the messages of this prompt carry no `cache_control`.
+                        // The one-hour cache beta; without cache markers or usage evidence the warmer stays idle.
                         "anthropic-beta": "extended-cache-ttl-2025-04-11",
                     },
                     body,
@@ -1021,22 +1021,130 @@ describe("the server provider adapters", () => {
             ],
             result: { type: "success", result: "claude says" },
             logs: ["https://api.anthropic.com/v1/messages"],
-            // The warmer (`claudeRetrivalCaching`) is registered with the request as sent: the
-            // same body and the raw headers.
-            observer: [
-                {
-                    url: "https://api.anthropic.com/v1/messages",
-                    body,
-                    headers: {
-                        "Content-Type": "application/json",
-                        "x-api-key": SECRETS.claudeAPIKey,
-                        "anthropic-version": "2023-06-01",
-                        accept: "application/json",
-                        "anthropic-beta": "extended-cache-ttl-2025-04-11",
-                    },
-                },
-            ],
+            observer: [],
         });
+    });
+
+    it.each([
+        {
+            name: "buffered cache creation registers the warmer",
+            streaming: false,
+            cachePoint: true,
+            thinkingType: "off",
+            upstream: () =>
+                json({
+                    content: [{ type: "text", text: "ok" }],
+                    usage: { cache_creation_input_tokens: 1024, cache_read_input_tokens: 0 },
+                }),
+            registers: true,
+        },
+        {
+            name: "buffered cacheless request does not register even with usage",
+            streaming: false,
+            cachePoint: false,
+            thinkingType: "off",
+            upstream: () =>
+                json({
+                    content: [{ type: "text", text: "ok" }],
+                    usage: { cache_read_input_tokens: 512 },
+                }),
+            registers: false,
+        },
+        {
+            name: "buffered zero cache usage does not register",
+            streaming: false,
+            cachePoint: true,
+            thinkingType: "off",
+            upstream: () =>
+                json({
+                    content: [{ type: "text", text: "ok" }],
+                    usage: { cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+                }),
+            registers: false,
+        },
+        {
+            name: "buffered HTTP failure does not register",
+            streaming: false,
+            cachePoint: true,
+            thinkingType: "off",
+            upstream: () => json({ error: { message: "bad" } }, 500),
+            registers: false,
+        },
+        {
+            name: "buffered thinking-enabled request does not register",
+            streaming: false,
+            cachePoint: true,
+            thinkingType: "budget",
+            upstream: () =>
+                json({
+                    content: [{ type: "text", text: "ok" }],
+                    usage: { cache_read_input_tokens: 512 },
+                }),
+            registers: false,
+        },
+        {
+            name: "completed SSE stream with cache usage registers on completion",
+            streaming: true,
+            cachePoint: true,
+            thinkingType: "off",
+            upstream: () =>
+                sse([
+                    {
+                        type: "message_start",
+                        message: { usage: { cache_read_input_tokens: 256 } },
+                    },
+                    { type: "content_block_delta", delta: { type: "text_delta", text: "ok" } },
+                    { type: "message_delta", usage: { output_tokens: 4 } },
+                    { type: "message_stop" },
+                ]),
+            registers: true,
+        },
+        {
+            name: "SSE stream without message_stop does not register",
+            streaming: true,
+            cachePoint: true,
+            thinkingType: "off",
+            upstream: () =>
+                sse([
+                    { type: "message_start", message: { usage: { cache_read_input_tokens: 256 } } },
+                    { type: "content_block_delta", delta: { type: "text_delta", text: "partial" } },
+                ]),
+            registers: false,
+        },
+        {
+            name: "SSE stream with an error event does not register",
+            streaming: true,
+            cachePoint: true,
+            thinkingType: "off",
+            upstream: () =>
+                sse([
+                    { type: "message_start", message: { usage: { cache_read_input_tokens: 256 } } },
+                    { type: "error", error: { message: "overloaded" } },
+                    { type: "message_stop" },
+                ]),
+            registers: false,
+        },
+    ])("Anthropic warmer gating: $name", async ({ streaming, cachePoint, thinkingType, upstream, registers }) => {
+        const recorded = await run({
+            settings: {
+                preset: {
+                    aiModel: "claude-opus-4-6",
+                    thinkingType,
+                    thinkingTokens: 2048,
+                },
+                providers: { claudeRetrivalCaching: true, useStreaming: streaming },
+            },
+            arg: {
+                ...prompt(),
+                useStreaming: streaming,
+                formated: [
+                    { role: "system", content: "Stable", ...(cachePoint ? { cachePoint: true } : {}) },
+                    { role: "user", content: "Hi" },
+                ],
+            },
+            upstream,
+        });
+        expect(recorded.observer).toHaveLength(registers ? 1 : 0);
     });
 
     it("preserves an explicit anthropic-beta header with one-hour caching enabled", async () => {
@@ -1081,13 +1189,53 @@ describe("the server provider adapters", () => {
         ]);
     });
 
-    it("Anthropic, buffered: sends a system-only prompt as one trimmed user turn", async () => {
-        const recorded = await run({
-            settings: { preset: { aiModel: "claude-sonnet-4-5-20250929" } },
+    it("preserves Claude system and message cache boundaries after multimodal assembly", async () => {
+        const image = { type: "image" as const, base64: "data:image/png;base64,aW1hZ2U=" };
+        const { calls } = await run({
+            settings: {
+                preset: { aiModel: "claude-sonnet-4-5-20250929" },
+                providers: { claude1HourCaching: false },
+            },
             arg: {
                 ...prompt(),
                 formated: [
-                    { role: "system", content: " \nBe brief." },
+                    { role: "system", content: "Stable instructions", cachePoint: true },
+                    { role: "system", content: "Changing instructions" },
+                    { role: "user", content: "Describe this", multimodals: [image], cachePoint: true },
+                    { role: "user", content: "Extra note" },
+                ],
+            },
+            upstream: () => json({ content: [{ type: "text", text: "OK" }] }),
+        });
+        expect(calls).toHaveLength(1);
+        expect(calls[0].body).toMatchObject({
+            system: [
+                { type: "text", text: "Stable instructions", cache_control: { type: "ephemeral" } },
+                { type: "text", text: "Changing instructions" },
+            ],
+            messages: [
+                {
+                    role: "user",
+                    content: [
+                        { type: "image", source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" } },
+                        { type: "text", text: "Describe this", cache_control: { type: "ephemeral" } },
+                        { type: "text", text: "Extra note" },
+                    ],
+                },
+            ],
+        });
+    });
+
+    it("Anthropic, buffered: sends a system-only prompt as one trimmed user turn preserving cache boundaries", async () => {
+        const recorded = await run({
+            settings: {
+                preset: { aiModel: "claude-sonnet-4-5-20250929" },
+                providers: { claude1HourCaching: true },
+            },
+            arg: {
+                ...prompt(),
+                formated: [
+                    { role: "system", content: " \nBe brief.", cachePoint: true },
                     { role: "system", content: "Answer in plain English.\t \n" },
                 ],
             },
@@ -1096,12 +1244,18 @@ describe("the server provider adapters", () => {
         expect(recorded.calls).toHaveLength(1);
         const body = recorded.calls[0].body as Record<string, unknown>;
         expect(body.messages).toEqual([
-            { role: "user", content: [{ type: "text", text: "Be brief.\n\nAnswer in plain English." }] },
+            {
+                role: "user",
+                content: [
+                    { type: "text", text: "Be brief.", cache_control: { type: "ephemeral", ttl: "1h" } },
+                    { type: "text", text: "Answer in plain English." },
+                ],
+            },
         ]);
         expect(body).not.toHaveProperty("system");
     });
 
-    it("Anthropic, reverse proxy: preserves multimodal text and omits messages without text", async () => {
+    it("Anthropic, reverse proxy: retains images, image-only turns, cache markers, and remembered tool blocks", async () => {
         const recorded = await run({
             settings: {
                 preset: {
@@ -1110,20 +1264,29 @@ describe("the server provider adapters", () => {
                     forceReplaceUrl: "https://mock.test/v1/messages",
                 },
             },
+            known: {
+                call1: {
+                    call: { id: "tool-1", name: "rollDice", arg: { sides: 6 } },
+                    response: [{ type: "text", text: "4" }],
+                },
+            },
             arg: {
                 ...prompt(),
                 formated: [
+                    { role: "system", content: "Rules", cachePoint: true },
                     {
                         role: "user",
                         content: "Describe this image.",
                         multimodals: [{ type: "image", base64: "data:image/png;base64,aW1hZ2U=" }],
+                        cachePoint: true,
                     },
                     { role: "user", content: "Mention the colors." },
-                    { role: "assistant", content: "I see blue shapes." },
+                    { role: "assistant", content: "<tool_call>call1</tool_call>I see blue shapes." },
                     {
                         role: "user",
                         content: "",
                         multimodals: [{ type: "image", base64: "data:image/png;base64,aW1hZ2U=" }],
+                        cachePoint: true,
                     },
                 ],
             },
@@ -1131,42 +1294,72 @@ describe("the server provider adapters", () => {
         });
         expect(recorded.calls).toHaveLength(1);
         const body = recorded.calls[0].body as Record<string, unknown>;
+        expect(body.system).toEqual([{ type: "text", text: "Rules", cache_control: { type: "ephemeral" } }]);
         expect(body.messages).toEqual([
-            { role: "user", content: "Describe this image.\n\nMention the colors." },
-            { role: "assistant", content: "I see blue shapes." },
+            {
+                role: "user",
+                content: [
+                    { type: "image", source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" } },
+                    { type: "text", text: "Describe this image.", cache_control: { type: "ephemeral" } },
+                    { type: "text", text: "Mention the colors." },
+                ],
+            },
+            {
+                role: "assistant",
+                content: [{ type: "tool_use", id: "tool-1", name: "rollDice", input: { sides: 6 } }],
+            },
+            {
+                role: "user",
+                content: [{ type: "tool_result", tool_use_id: "tool-1", content: [{ type: "text", text: "4" }] }],
+            },
+            { role: "assistant", content: [{ type: "text", text: "I see blue shapes." }] },
+            {
+                role: "user",
+                content: [
+                    {
+                        type: "image",
+                        source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" },
+                        cache_control: { type: "ephemeral" },
+                    },
+                ],
+            },
         ]);
     });
 
     it.each([
         {
-            behavior: "explicitly disables thinking when off on Claude 5 Opus",
+            behavior: "explicitly disables thinking when off on Claude 5 Opus and keeps sampling",
             model: "claude-opus-5",
             thinkingType: "off",
             thinking: { type: "disabled" },
             outputConfig: undefined,
+            keepsSampling: true,
         },
         {
-            behavior: "uses adaptive thinking and the stored effort for budget on an adaptive-only model",
+            behavior: "uses adaptive thinking and omits sampling on an adaptive-only model",
             model: "claude-opus-4-8",
             thinkingType: "budget",
             thinking: { type: "adaptive", display: "summarized" },
             outputConfig: { effort: "medium" },
+            keepsSampling: false,
         },
         {
-            behavior: "preserves the token budget on a model supporting both budget and adaptive thinking",
+            behavior: "preserves the token budget and omits sampling on a model supporting both modes",
             model: "claude-opus-4-6",
             thinkingType: "budget",
             thinking: { type: "enabled", budget_tokens: 4096, display: "summarized" },
             outputConfig: undefined,
+            keepsSampling: false,
         },
         {
-            behavior: "omits thinking when off on a model without thinking enabled by default",
+            behavior: "omits thinking when off on a model without default thinking and keeps sampling",
             model: "claude-opus-4-6",
             thinkingType: "off",
             thinking: undefined,
             outputConfig: undefined,
+            keepsSampling: true,
         },
-    ])("Anthropic thinking: $behavior", async ({ model, thinkingType, thinking, outputConfig }) => {
+    ])("Anthropic thinking: $behavior", async ({ model, thinkingType, thinking, outputConfig, keepsSampling }) => {
         const recorded = await run({
             settings: {
                 preset: {
@@ -1174,6 +1367,16 @@ describe("the server provider adapters", () => {
                     thinkingType,
                     thinkingTokens: 4096,
                     adaptiveThinkingEffort: "medium",
+                    top_k: 7,
+                    top_p: 0.9,
+                },
+                providers: {
+                    applyAdditionalParamsToAll: true,
+                    additionalParams: [
+                        ["temperature", "0.4"],
+                        ["top_p", "0.5"],
+                        ["top_k", "9"],
+                    ],
                 },
             },
             arg: prompt(),
@@ -1183,6 +1386,7 @@ describe("the server provider adapters", () => {
         expect(recorded.calls).toHaveLength(1);
         const body = recorded.calls[0].body as Record<string, unknown>;
         expect(body.model).toBe(model);
+        expect(body.max_tokens).toBe(300);
         if (thinking === undefined) {
             expect(body).not.toHaveProperty("thinking");
         } else {
@@ -1193,6 +1397,61 @@ describe("the server provider adapters", () => {
         } else {
             expect(body.output_config).toEqual(outputConfig);
         }
+        if (keepsSampling) {
+            expect(body.temperature).toBe(0.4);
+            expect(body.top_p).toBe(0.5);
+            expect(body.top_k).toBe(9);
+        } else {
+            expect(body).not.toHaveProperty("temperature");
+            expect(body).not.toHaveProperty("top_p");
+            expect(body).not.toHaveProperty("top_k");
+        }
+    });
+
+    it("omits thinking sampling defaults on Bedrock while allowing explicit reverse-proxy overrides", async () => {
+        const bedrock = await run({
+            settings: {
+                preset: { aiModel: "anthropic.claude-opus-4-6-v1", thinkingType: "budget", thinkingTokens: 2048 },
+                providers: {
+                    applyAdditionalParamsToAll: true,
+                    additionalParams: [["temperature", "0.5"]],
+                },
+                secrets: { claudeAPIKey: SECRETS.bedrock },
+            },
+            arg: { ...prompt(), useStreaming: false },
+            upstream: () => json({ content: [{ type: "text", text: "bedrock" }] }),
+        });
+        const bedrockBody = bedrock.calls[0].body as Record<string, unknown>;
+        expect(bedrockBody.thinking).toEqual({ type: "enabled", budget_tokens: 2048, display: "summarized" });
+        expect(bedrockBody).not.toHaveProperty("temperature");
+        expect(bedrockBody).not.toHaveProperty("top_p");
+        expect(bedrockBody).not.toHaveProperty("top_k");
+
+        const proxy = await run({
+            settings: {
+                preset: {
+                    aiModel: "reverse_proxy",
+                    customAPIFormat: LLMFormat.Anthropic,
+                    forceReplaceUrl: "https://mock.test/v1/messages",
+                    thinkingType: "budget",
+                    thinkingTokens: 2048,
+                },
+                providers: {
+                    additionalParams: [
+                        ["thinking.type", "enabled"],
+                        ["thinking.budget_tokens", "2048"],
+                        ["temperature", "0.5"],
+                    ],
+                },
+            },
+            arg: prompt(),
+            upstream: () => json({ content: [{ type: "text", text: "proxy" }] }),
+        });
+        const proxyBody = proxy.calls[0].body as Record<string, unknown>;
+        expect(proxyBody.thinking).toEqual({ type: "enabled", budget_tokens: 2048, display: "summarized" });
+        expect(proxyBody.temperature).toBe(0.5);
+        expect(proxyBody).not.toHaveProperty("top_p");
+        expect(proxyBody).not.toHaveProperty("top_k");
     });
 
     it("Anthropic, streaming: the cumulative chunks, and a provider error that stays answer text", async () => {
@@ -1222,7 +1481,7 @@ describe("the server provider adapters", () => {
                     body: {
                         model: "claude-sonnet-4-5-20250929",
                         messages: ANTHROPIC_MESSAGES,
-                        system: "Be brief.",
+                        system: [{ type: "text", text: "Be brief." }],
                         max_tokens: 300,
                         stream: true,
                         temperature: 0.7,
@@ -1308,14 +1567,14 @@ describe("the server provider adapters", () => {
                         host: "bedrock-runtime.us-east-1.amazonaws.com",
                         accept: "application/json",
                         "x-amz-date": "20261001T120000Z",
-                        "x-amz-content-sha256": "d4451d61810670410622f94c4ee47c6978ab8db110244fced77ef64f6a67d8fb",
+                        "x-amz-content-sha256": "3a379420008631e455aa387458a296fbae98a7bfef297e76add75eeb061b100f",
                         authorization:
-                            "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261001/us-east-1/bedrock/aws4_request, SignedHeaders=accept;content-type;host;x-amz-content-sha256;x-amz-date, Signature=ca7cbce297238d45df439a669f4c6d488dc433e82778df1884bd8cd13cd54467",
+                            "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261001/us-east-1/bedrock/aws4_request, SignedHeaders=accept;content-type;host;x-amz-content-sha256;x-amz-date, Signature=1402f271f6d1466d983ac11a6b30a74bba2d08006a315823b0a8a07ae03de3f7",
                     },
                     // No `model` and no `stream` in the body; the Bedrock API version instead.
                     body: {
                         messages: ANTHROPIC_MESSAGES,
-                        system: "Be brief.",
+                        system: [{ type: "text", text: "Be brief." }],
                         max_tokens: 300,
                         temperature: 0.7,
                         top_k: 0,
@@ -1327,6 +1586,25 @@ describe("the server provider adapters", () => {
             result: { type: "success", result: "from bedrock" },
             logs: [url],
         });
+    });
+
+    it.each([
+        { name: "direct Claude Messages", aiModel: "claude-sonnet-4-5-20250929", secrets: undefined },
+        { name: "Bedrock", aiModel: "anthropic.claude-opus-4-6-v1", secrets: { claudeAPIKey: SECRETS.bedrock } },
+    ])("extracts JSON using arg.extractJson rather than db.jsonSchema on $name", async ({ aiModel, secrets }) => {
+        const recorded = await run({
+            settings: {
+                preset: {
+                    aiModel,
+                    jsonSchemaEnabled: true,
+                    jsonSchema: '{"type":"object","properties":{"other":{"type":"string"}}}',
+                },
+                ...(secrets ? { secrets } : {}),
+            },
+            arg: { ...prompt(), useStreaming: false, extractJson: "answer" },
+            upstream: () => json({ content: [{ type: "text", text: '{"answer":"ok"}' }] }),
+        });
+        expect(recorded.result).toEqual({ type: "success", result: "ok" });
     });
 
     it("Google, buffered: the key in the query, a thought signature, an inline image, audio, and the answer", async () => {

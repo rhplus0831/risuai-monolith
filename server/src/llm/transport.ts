@@ -65,6 +65,8 @@ export type StreamFetchArgs = {
     chatId?: string;
     interceptor?: string;
     logFetch?: boolean;
+    /** Best-effort provider cleanup survives request cancellation and bypasses generation hooks and default logging. */
+    cleanup?: boolean;
     requestTimeoutMs?: number;
     networkRoute?: "auto" | "local_network";
     /**
@@ -111,7 +113,7 @@ export type Transport = {
 };
 
 export type TransportOptions = {
-    /** The request's own signal: every fetch is aborted with it. */
+    /** The request's own signal: every generation fetch is aborted with it. */
     signal: AbortSignal;
     log: (entry: FetchLogEntry) => void;
     /** `bodyIntercepter` (a job callback), or none: the body is sent as it is. */
@@ -520,7 +522,7 @@ export function createTransport(options: TransportOptions): Transport {
             realBody = undefined;
         } else if (typeof arg.body === "string") {
             let body: string = arg.body;
-            if (arg.interceptor && options.intercept) {
+            if (!arg.cleanup && arg.interceptor && options.intercept) {
                 try {
                     body = ((await options.intercept(body, arg.interceptor)) as string) || body;
                 } catch (error) {
@@ -539,8 +541,10 @@ export function createTransport(options: TransportOptions): Transport {
             throw new Error("Invalid body type");
         }
 
-        const timeout = timeoutSignal([arg.signal, options.signal], arg.requestTimeoutMs);
-        const logged = arg.logFetch ?? true;
+        const timeout = arg.cleanup
+            ? timeoutSignal([], arg.requestTimeoutMs ?? 10_000)
+            : timeoutSignal([arg.signal, options.signal], arg.requestTimeoutMs);
+        const logged = arg.logFetch ?? !arg.cleanup;
         // The tab's entry, before the fetch; the history records the exchange once it is known.
         const pending = logged
             ? logEntry({
@@ -601,7 +605,7 @@ export function createTransport(options: TransportOptions): Transport {
                 options.captures,
             );
         }
-        if (options.onFirstByte && arg.firstByte !== false) {
+        if (!arg.cleanup && options.onFirstByte && arg.firstByte !== false) {
             out = watchFirstByte(out, options.onFirstByte);
         }
         return out;

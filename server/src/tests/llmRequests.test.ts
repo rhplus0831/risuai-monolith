@@ -780,17 +780,26 @@ describe("the lifecycle", () => {
         (records.providers as Record<string, unknown>).claudeRetrivalCaching = true;
         const registrations: string[] = [];
         let paused = false;
-        const { registry } = harness(records, () => json({ content: [{ type: "text", text: "claude" }] }), {
-            claudeObserver: {
-                register: () => registrations.push(paused ? "after pause" : "live"),
-                reset: () => (paused = true),
-                dispose() {},
-            } as never,
-        });
-        const live = await run(registry, body());
+        const { registry } = harness(
+            records,
+            () =>
+                json({
+                    content: [{ type: "text", text: "claude" }],
+                    usage: { cache_creation_input_tokens: 64 },
+                }),
+            {
+                claudeObserver: {
+                    register: () => registrations.push(paused ? "after pause" : "live"),
+                    reset: () => (paused = true),
+                    dispose() {},
+                } as never,
+            },
+        );
+        const cachedBody = () => body({ formated: [{ role: "user", content: "hi", cachePoint: true }] });
+        const live = await run(registry, cachedBody());
         expect(terminal(live.events)[0]).toEqual({ type: "result", response: { type: "success", result: "claude" } });
         expect(registrations).toEqual(["live"]);
-        const started = registry.start(body(), new AbortController().signal);
+        const started = registry.start(cachedBody(), new AbortController().signal);
         registry.pause("maintenance");
         expect(started.ok).toBe(true);
         await readAll((started as { stream: ReadableStream<Uint8Array> }).stream);
