@@ -1016,7 +1016,7 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
     );
     // The health facts, with no record parsed in JavaScript and no body leaving SQLite: the runs' results
     // in order, counts over the events' status column, their `rerecord` field, and `pendingPatch` objects
-    // as SQLite reads them (unparseable JSON adds no pending patch), and one pass over the
+    // as SQLite reads them (unparseable JSON counts toward neither pending total), and one pass over the
     // sections of the pages out of the trash for their `unsupported` flags and the bodies past their
     // type and slot's budget (`memorySectionBudget`). SQLite's `length` counts code points where
     // `memorySectionOverBudget` counts UTF-16 units, so only a body with astral characters near its budget
@@ -1031,7 +1031,8 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
     );
     const countPendingRepairs = db.prepare(
         `SELECT COUNT(*) AS count FROM ${MEMORY_TABLES.events.table} ` +
-            "WHERE chatSeq = ? AND status != 'retracted' AND json_extract(data, '$.rerecord') = 1",
+            "WHERE chatSeq = ? AND status != 'retracted' " +
+            "AND CASE WHEN json_valid(data) THEN json_extract(data, '$.rerecord') = 1 END",
     );
     const countPendingPatches = db.prepare(
         `SELECT COUNT(*) AS count FROM ${MEMORY_TABLES.events.table} ` +

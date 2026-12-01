@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Chat, character, groupChat, Message } from "../../../../shared/database.ts";
+import { replaceInlayTokens } from "../../../../shared/inlayTokens.ts";
 import { type HypaV3Budget, resolveHypaV3Budget, selectedHypaV3Preset } from "../../../../shared/hypaV3Presets.ts";
 import {
     type HypaV3Data,
@@ -75,8 +76,6 @@ export interface HypaV3Result {
 }
 
 const logPrefix = "[HypaV3]";
-/** `inlayTokenRegex` of `src/ts/util/inlayTokens.ts`. */
-const inlayTokenRegex = /{{(inlay|inlayed|inlayeddata)::(.+?)}}/g;
 /** The error of a local (WebLLM) summarization model, which the server cannot run. */
 export const LOCAL_SUMMARIZATION_UNSUPPORTED = "Local summarization models are unsupported on the server";
 const memoryPromptTag = "Past Events Summary";
@@ -2540,7 +2539,7 @@ function wrapWithXml(tag: string, content: string): string {
 }
 
 function sanitizeSummaryContent(content: string): string {
-    return content.replace(inlayTokenRegex, "[Image]");
+    return replaceInlayTokens(content, "[Image]");
 }
 
 /**

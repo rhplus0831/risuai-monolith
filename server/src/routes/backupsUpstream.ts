@@ -7,6 +7,7 @@ import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import {
     MAX_UPSTREAM_STAGED,
     UPSTREAM_CHANGED_SINCE_REVIEW,
+    UPSTREAM_IMPORT_CANCELLED_HEADER,
     UPSTREAM_IMPORT_CANCEL_PATH,
     UPSTREAM_IMPORT_COMMIT_PATH,
     UPSTREAM_IMPORT_EXPIRED,
@@ -92,9 +93,9 @@ export function createUpstreamImportStaging(options: { ttlMs?: number } = {}) {
     };
     const cancel = async (token: string) => {
         const staged = detach(token);
-        if (staged) {
-            await remove(staged);
-        }
+        if (!staged) return false;
+        await remove(staged);
+        return true;
     };
     /** Waits `ttlMs` for `staged`'s commit or cancel. */
     const hold = (token: string, staged: StagedUpstreamImport) => {
@@ -147,7 +148,7 @@ export function createUpstreamImportStaging(options: { ttlMs?: number } = {}) {
             hold(token, staged);
             return true;
         },
-        /** Removes the import `token` names, if it still waits. */
+        /** Removes the import `token` names and reports whether it was waiting. */
         cancel,
         /**
          * Aborts a running prepare, removes every waiting import, refuses new ones, and waits for the
@@ -198,8 +199,8 @@ export function createUpstreamImportStaging(options: { ttlMs?: number } = {}) {
  * `{ epoch, assetsWritten, assetsSkipped, selection }`; the folder is removed whatever happened, unless
  * the import was handed back. Shutdown (`staging.signal`) stops a commit before its install with a 503.
  *
- * `POST /api/backups/import-upstream/cancel` `{ token }`: removes the waiting import; 204 either way,
- * 400 for a malformed body or token.
+ * `POST /api/backups/import-upstream/cancel` `{ token }`: removes the waiting import and returns 204.
+ * The cancellation header confirms a removal. A malformed body or token returns 400.
  */
 export function registerUpstreamImportRoutes(
     app: Hono<AppEnv>,
@@ -532,7 +533,9 @@ export function registerUpstreamImportRoutes(
         if (typeof token !== "string" || !UPSTREAM_TOKEN_PATTERN.test(token)) {
             return c.json({ error: "Invalid import token" }, 400);
         }
-        await staging.cancel(token);
+        if (await staging.cancel(token)) {
+            c.header(UPSTREAM_IMPORT_CANCELLED_HEADER, "true");
+        }
         return c.body(null, 204);
     });
 }

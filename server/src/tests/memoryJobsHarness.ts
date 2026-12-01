@@ -44,6 +44,7 @@ export const state = {
     /** The main replies' texts, in order (`Main reply.` once they run out). */
     mainTexts: null as null | string[],
     embedMode: "ok" as "ok" | "leak",
+    holdEmbedding: null as null | (() => Promise<void>),
 };
 const provider = http.createServer(async (req, res) => {
     const parts: Buffer[] = [];
@@ -114,6 +115,7 @@ const embedder = http.createServer(async (req, res) => {
     const body = JSON.parse(Buffer.concat(parts).toString() || "{}");
     const input: string[] = Array.isArray(body.input) ? body.input : [body.input];
     embedCalls.push({ input, auth: req.headers.authorization, model: body.model });
+    await state.holdEmbedding?.();
     if (state.embedMode === "leak") {
         res.writeHead(401, { "content-type": "application/json" });
         res.end(
@@ -632,6 +634,7 @@ export function registerMemoryJobsHooks() {
         state.onMain = null;
         state.mainTexts = null;
         state.embedMode = "ok";
+        state.holdEmbedding = null;
         await patchSettings(defaultMemorySettings);
     });
 }

@@ -246,8 +246,8 @@ export async function readFirstRecordName(file: Blob): Promise<string | null> {
  * within the size limit (the rest are listed as missing), inlays included
  * (`server/src/routes/backups.ts`). The tab's missing-asset inventory is captured before the flush
  * in `downloadArchive` and compared with the returned manifest, rather than rebuilt from the archived
- * resource snapshot. Inventoried references absent from the manifest's assets are reported with
- * discarded/refused keys returned by the successful flush.
+ * resource snapshot. The report includes the manifest's missing keys and inventoried references
+ * absent from its assets, along with discarded/refused keys returned by the successful flush.
  */
 export async function SaveLocalBackup() {
     try {
@@ -257,9 +257,12 @@ export async function SaveLocalBackup() {
             return;
         }
         const stored = new Set(result.manifest.assets);
-        const missing = [...assetMap.keys()].filter((key) => key.startsWith("assets/") && !stored.has(key));
+        const missing = new Set(result.manifest.missing);
+        for (const key of assetMap.keys()) {
+            if (key.startsWith("assets/") && !stored.has(key)) missing.add(key);
+        }
         reportMissing(
-            missing,
+            [...missing],
             assetMap,
             "Backup Successful, but the following assets were missing and skipped:\n\n",
             result.discarded,

@@ -243,6 +243,11 @@ const baseArg = () => ({ formated: [{ role: "user" as const, content: "hi" }], b
 const flushTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 const settledOrPending = async <T>(promise: Promise<T>) =>
     Promise.race([promise.then(() => "settled" as const), flushTick().then(() => "pending" as const)]);
+function deferred<T = void>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => (resolve = done));
+    return { promise, resolve };
+}
 
 /** The SSE text of `events`, as the server writes it. */
 const frames = (events: LlmRequestEvent[]) => events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
@@ -1186,6 +1191,57 @@ describe("the callbacks", () => {
             {},
             { presetId: "preset-1", modelPresetId: "preset-1", personaId: "persona-1" },
         ]);
+    });
+
+    it("calls a discovered MCP tool on its original chat after a selection change during discovery", async () => {
+        const first = { chaId: "char-1", chatId: "chat-1" };
+        const second = { chaId: "char-2", chatId: "chat-2" };
+        const tool = {
+            name: "chat-tool",
+            description: "A tool from the first chat",
+            inputSchema: { type: "object" as const },
+        };
+        const listing = deferred();
+        const resume = deferred();
+        stubs.getTools.mockImplementationOnce(async () => {
+            listing.resolve();
+            await resume.promise;
+            return [{ ...tool, mcpURL: "plugin:first" }];
+        });
+        stubs.callTool.mockImplementationOnce(async (_name, _args, ref, context) => [
+            {
+                type: "text",
+                text:
+                    ref?.chatId === first.chatId && context?.chatRef.chatId === first.chatId
+                        ? "from first chat"
+                        : "tool not found",
+            },
+        ]);
+
+        const stream = controlledResponse();
+        const answered = deferred<unknown>();
+        stubs.fetch.mockImplementation(async (path, init) => {
+            if (path.endsWith("/answer")) {
+                const answer = JSON.parse(init!.body as string);
+                if (answer.callbackId === "tool") answered.resolve(answer);
+                return Response.json({ accepted: true });
+            }
+            return stream.response;
+        });
+        const request = requestChatData(baseArg(), "model");
+        await listing.promise;
+        selectCharacter(second.chaId);
+        resume.resolve();
+        stream.event(accepted);
+        stream.event({ type: "callback", id: "tool", name: "mcpTool", payload: { name: tool.name, args: {} } });
+        const answer = await answered.promise;
+        stream.event(success);
+        stream.close();
+        expect(await request).toEqual(success.response);
+        expect(answer).toMatchObject({ outcome: "answered", value: [{ type: "text", text: "from first chat" }] });
+        expect(stubs.getTools).toHaveBeenCalledWith(first, expect.objectContaining({ chatRef: first }), null);
+        expect(postedBody()).toMatchObject({ tools: [tool], context: { selectedCharacterId: second.chaId } });
+        expect(postedBody().arg).not.toHaveProperty("chatRef");
     });
 
     it("keeps the stream flowing while a tool runs, and starts no queued tool after the consumer cancelled", async () => {

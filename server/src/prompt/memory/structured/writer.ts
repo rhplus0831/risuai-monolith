@@ -1689,7 +1689,7 @@ export async function flushPendingPatches(
         await warmRecords(host, undefined, sectionTexts);
     } catch (error) {
         if (signal.aborted) throw signal.reason ?? error;
-        if (!(error instanceof MemoryHostFailure)) throw error;
+        if (!host.signal.aborted && !(error instanceof MemoryHostFailure)) throw error;
     }
     if (signal.aborted) throw signal.reason;
     return { outcome: "flushed", result };

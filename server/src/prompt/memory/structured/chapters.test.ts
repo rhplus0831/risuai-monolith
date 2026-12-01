@@ -184,6 +184,7 @@ function timeline(count: number, chapterProfile = "") {
         request,
         contents,
         runs,
+        emit,
         tokenize,
         tokenizer,
         tokenPolicy,
@@ -474,6 +475,47 @@ it("stops before writing an answer received after cancellation", async () => {
     await expect(t.make(2)).rejects.toThrow("Cancelled in request");
     expect(t.request).toHaveBeenCalledTimes(1);
     expect(t.chapters()).toEqual([]);
+});
+
+it.each([1, 2])("reports the saved chapter when the chat changes after a commit (limit %s)", async (limit) => {
+    const t = timeline(30);
+    const add = t.store.memory.chapters.add.bind(t.store.memory.chapters);
+    vi.spyOn(t.store.memory.chapters, "add").mockImplementationOnce((...args) => {
+        add(...args);
+        t.changeChat({
+            op: "replace",
+            chat: { ...t.store.readChatSource("c", "k").data!, note: "Replaced after add" },
+        });
+    });
+    await t.command({ type: "memoryChapters", limit });
+    expect(t.request).toHaveBeenCalledTimes(1);
+    expect(t.chapters()).toEqual([{ ...text, id: expect.any(String), events: members(t.events.slice(0, 10)) }]);
+    expect(t.emit).toHaveBeenLastCalledWith({
+        type: "done",
+        revision: t.store.chatRevision("c", "k"),
+        result: { kind: "memoryChapters", made: 1, failed: 0, left: 1 },
+    });
+});
+
+it("reports the replacement when the chat changes after a remake commits", async () => {
+    const t = timeline(20);
+    const old = t.add("old", t.events[0]);
+    const replace = t.store.memory.chapters.replace.bind(t.store.memory.chapters);
+    vi.spyOn(t.store.memory.chapters, "replace").mockImplementationOnce((...args) => {
+        replace(...args);
+        t.changeChat({
+            op: "replace",
+            chat: { ...t.store.readChatSource("c", "k").data!, note: "Replaced after remake" },
+        });
+    });
+    await t.command({ type: "memoryChapters", remake: old.id });
+    expect(t.chapters()).toEqual([{ ...text, id: expect.any(String), events: old.events }]);
+    expect(t.chapters()[0].id).not.toBe(old.id);
+    expect(t.emit).toHaveBeenLastCalledWith({
+        type: "done",
+        revision: t.store.chatRevision("c", "k"),
+        result: { kind: "memoryChapters", remade: "replaced" },
+    });
 });
 
 it("stops before the next request when cancelled after a chapter commits", async () => {

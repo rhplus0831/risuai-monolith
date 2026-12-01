@@ -3,6 +3,7 @@
 //   - a test file under `src`, `server`, `shared`, `util`, `e2e`, or the root is collected by neither
 //     runner (`vitest.config.ts` include/exclude, `playwright.config.ts` testDir/testMatch/testIgnore),
 //     by both, or only by the other one (Playwright owns `e2e/**/*.spec.ts`, Vitest the rest);
+//   - Vitest collects a file outside the test inventory;
 //   - a `slow` tag (`/** @module-tag slow */`, or `tags: ["slow"]` on a test or suite) is missing from
 //     the slow-test table in `docs/structure/test-harness.md` `Tests`, a table row names a
 //     test that carries no `slow` tag, or a test's `tags` is not a literal string or an array of literal strings;
@@ -217,6 +218,12 @@ export function checkRunners(root, files = findTestFiles(root)) {
     const playwright = readPlaywrightConfig(readFileSync(path.join(root, "playwright.config.ts"), "utf8"));
     const byVitestSet = vitestFiles(root, vitest);
     const problems = [];
+    const uninventoried = byVitestSet.difference(new Set(files));
+    for (const rel of [...uninventoried].sort()) {
+        problems.push(
+            `${rel}: collected by Vitest but outside the test inventory (root-level test files and ${TEST_ROOTS.join(", ")})`,
+        );
+    }
     for (const rel of files) {
         const byVitest = byVitestSet.has(rel);
         const byPlaywright = collectedByPlaywright(root, rel, playwright);

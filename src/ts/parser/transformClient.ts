@@ -820,6 +820,7 @@ async function sendChunk(batch: Batch, entries: Operation[], deadline = Infinity
                     bindingRefusals.has(error) &&
                     (await ownChangeSaved(batch.captured.chatRef, chunk));
                 if (!resend) throw error;
+                chunk.snapshotExpires = Date.now() + TRANSFORM_SNAPSHOT_TTL_MS;
                 return post("/api/transform", request, chunk);
             });
             controller.signal.throwIfAborted();

@@ -62,6 +62,21 @@ describe("responseRejection", () => {
         );
     });
 
+    it("ignores invalid script entries while enforcing valid bans and the minimum", () => {
+        const checks = {
+            ...settings,
+            banCharacterset: ["NotAScript", "", "Latin}|.|\\p{Script=Latin", "Cyrl", "Han"],
+        };
+        expect(responseRejection("Valid reply", checks, { mode: "model" })).toBeNull();
+        expect(responseRejection("漢字", checks, { mode: "model" })).toBe(
+            "The model answered in a banned script (Han)",
+        );
+        expect(responseRejection("!", checks, { mode: "model" })).toBe(
+            "The model's answer was shorter than the minimum (1 < 2)",
+        );
+        expect(responseRejection("!", checks, { mode: "model", continue: true })).toBeNull();
+    });
+
     it("reports the banned script before the minimum when both checks reject the answer", () => {
         expect(responseRejection("<Thoughts>漢</Thoughts>", settings, { mode: "model" })).toBe(
             "The model answered in a banned script (Han)",

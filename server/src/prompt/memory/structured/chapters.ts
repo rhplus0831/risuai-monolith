@@ -36,8 +36,8 @@ import { writerHostDeps, writerLanguage, writerSettings } from "./writer.ts";
  * The caller's guard checks cancellation, maintenance, epoch and chat source generation before
  * requests and writes. One process owns the database and its store calls are synchronous, so no
  * writer lease is needed: nothing can write between checking the current ids and marks and saving
- * the chapter. A refused guard or a thrown host failure ends the call. Earlier chapters and the
- * initial removal of orphaned chapters stay committed.
+ * the chapter. A chat conflict stops a batch and reports its progress if it already wrote changes.
+ * Earlier chapters and the initial removal of orphaned chapters stay committed if a host failure ends the call.
  */
 
 type ChapterStore = Pick<ResourceStore, "memory" | "readChatSource">;
@@ -191,14 +191,14 @@ export async function makeChapters(arg: ChapterCall & { limit: number }) {
                 return event && event.status !== "retracted";
             }),
     );
-    if (orphans.length) {
-        store.memory.chapters.remove(
-            chaId,
-            chatId,
-            epoch,
-            orphans.map(({ id }) => id),
-        );
-    }
+    const removed = orphans.length
+        ? store.memory.chapters.remove(
+              chaId,
+              chatId,
+              epoch,
+              orphans.map(({ id }) => id),
+          )
+        : 0;
 
     const attempted = new Set<string>();
     let made = 0;
@@ -209,13 +209,20 @@ export async function makeChapters(arg: ChapterCall & { limit: number }) {
         const unit = attempted.size < limit && units.find((events) => !attempted.has(unitKey(events)));
         if (!unit) return { made, failed, left: units.length };
         attempted.add(unitKey(unit));
-        const saved = await attemptChapter(arg, unit, (answer) => {
-            if (!chapterUnits(store, chatRef)?.some((events) => sameMembers(events, unit))) return false;
-            store.memory.chapters.add(chaId, chatId, epoch, newChapter(answer, unit));
-            return true;
-        });
-        if (saved) made++;
-        else failed++;
+        try {
+            const saved = await attemptChapter(arg, unit, (answer) => {
+                if (!chapterUnits(store, chatRef)?.some((events) => sameMembers(events, unit))) return false;
+                store.memory.chapters.add(chaId, chatId, epoch, newChapter(answer, unit));
+                return true;
+            });
+            if (saved) made++;
+            else failed++;
+        } catch (error) {
+            if ((made > 0 || (removed ?? 0) > 0) && error instanceof GenerationRunnerError && error.status === 409) {
+                return { made, failed, left: units.length };
+            }
+            throw error;
+        }
     }
 }
 
@@ -323,7 +330,6 @@ export async function runMemoryChapters(job: RunningJob, deps: GenerationRunnerD
             "limit" in command
                 ? { kind: "memoryChapters", ...(await makeChapters({ ...arg, limit: command.limit })) }
                 : { kind: "memoryChapters", remade: await remakeChapter({ ...arg, chapterId: command.remake }) };
-        guard();
         job.emit({ type: "done", revision: store.chatRevision(characterId, chatId), result });
     } catch (error) {
         if (error instanceof MemoryHostFailure) {

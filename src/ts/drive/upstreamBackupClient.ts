@@ -3,6 +3,7 @@ import { language } from "src/lang";
 import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import {
     UPSTREAM_CHANGED_SINCE_REVIEW,
+    UPSTREAM_IMPORT_CANCELLED_HEADER,
     UPSTREAM_IMPORT_CANCEL_PATH,
     UPSTREAM_IMPORT_COMMIT_PATH,
     UPSTREAM_IMPORT_PHASES,
@@ -123,18 +124,23 @@ export type UpstreamCommitOutcome = { committed: UpstreamImportCommitted } | { c
  * since the prepare. Throws `ResourceEpochMismatchError` for a 412 (after the restore listener ran),
  * `ServerImportRequestError` for any other refusal, `ServerImportAnswerError` for a malformed answer,
  * and `TypeError` when a successful answer's body cannot be read.
+ * `beforeDispatch` runs after signing, just before sending the commit.
  * `beforeEpochMismatch` unregisters this import's selection hook before another restore is reported.
  */
 export async function commitUpstreamImport(
     token: string,
     acceptWrites?: number,
-    hooks: { beforeEpochMismatch?(): void } = {},
+    hooks: { beforeDispatch?(): void; beforeEpochMismatch?(): void } = {},
 ): Promise<UpstreamCommitOutcome> {
-    const res = await authFetch(UPSTREAM_IMPORT_COMMIT_PATH, {
-        method: "POST",
-        headers: { "content-type": "application/json", [RESOURCE_EPOCH_HEADER]: getResourceEpoch() },
-        body: JSON.stringify(acceptWrites === undefined ? { token } : { token, acceptWrites }),
-    });
+    const res = await authFetch(
+        UPSTREAM_IMPORT_COMMIT_PATH,
+        {
+            method: "POST",
+            headers: { "content-type": "application/json", [RESOURCE_EPOCH_HEADER]: getResourceEpoch() },
+            body: JSON.stringify(acceptWrites === undefined ? { token } : { token, acceptWrites }),
+        },
+        { beforeDispatch: hooks.beforeDispatch },
+    );
     let body: unknown = null;
     try {
         body = await res.json();
@@ -167,16 +173,17 @@ export async function commitUpstreamImport(
     return { committed: answer as UpstreamImportCommitted };
 }
 
-/** Removes a prepared import on the server; failures are ignored (it expires anyway). */
-export async function cancelUpstreamImport(token: string): Promise<void> {
+/** Returns true when the server confirms it removed the waiting import. */
+export async function cancelUpstreamImport(token: string): Promise<boolean> {
     try {
-        await authFetch(UPSTREAM_IMPORT_CANCEL_PATH, {
+        const res = await authFetch(UPSTREAM_IMPORT_CANCEL_PATH, {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ token }),
         });
+        return res.status === 204 && res.headers.get(UPSTREAM_IMPORT_CANCELLED_HEADER) === "true";
     } catch {
-        // The server removes it when it expires.
+        return false;
     }
 }
 
@@ -223,12 +230,12 @@ function failureText(error: unknown): string {
  * import), then the commit with a wait state, asking again with the count while the server answers
  * that changes were saved since the preview (Restore resends with that count, Cancel cancels).
  * Only `alertUpstreamImportReport`'s own Restore callback authorizes each commit.
- * Before every commit, `src/ts/storage/resourceSync.svelte.ts` `beforeRestoreReload` installs a
+ * At dispatch, `src/ts/storage/resourceSync.svelte.ts` `beforeRestoreReload` installs a
  * synchronous hook to persist the prepared selection (`src/ts/storage/selection.svelte.ts`, storage
  * only) before the terminal restore notice, without waiting for the HTTP answer. A successful answer
  * persists its own selection and reloads. Changed-write answers and definite refusals unregister
- * the hook (before epoch handling on 412); a lost connection retains it and warns that the commit
- * may have happened. Every unconsumed prepare is cancelled best effort; a 412 reloads.
+ * the hook (before epoch handling on 412). A lost connection warns that the commit may have happened
+ * and keeps the hook until cancellation is confirmed. Every unconsumed prepare is cancelled best effort.
  */
 export async function restoreUpstreamBackup(file: Blob): Promise<void> {
     let prepared: UpstreamImportPrepared;
@@ -251,8 +258,11 @@ export async function restoreUpstreamBackup(file: Blob): Promise<void> {
         return;
     }
     let consumed = false;
-    let commitDispatched = false;
     let unregister: (() => void) | undefined;
+    const clearHook = () => {
+        unregister?.();
+        unregister = undefined;
+    };
     try {
         if (!(await alertUpstreamImportReport(prepared.report))) {
             return;
@@ -260,17 +270,19 @@ export async function restoreUpstreamBackup(file: Blob): Promise<void> {
         let acceptWrites: number | undefined;
         while (true) {
             alertWait(language.upstreamImport.restoring);
-            unregister = beforeRestoreReload(() => {
-                persistSelection({
-                    presetId: prepared.selection.promptPresetId,
-                    modelPresetId: prepared.selection.modelPresetId,
-                    personaId: prepared.selection.personaId,
-                });
-            });
-            commitDispatched = true;
             const outcome = await commitUpstreamImport(prepared.token, acceptWrites, {
-                beforeEpochMismatch: unregister,
+                beforeDispatch: () => {
+                    unregister = beforeRestoreReload(() => {
+                        persistSelection({
+                            presetId: prepared.selection.promptPresetId,
+                            modelPresetId: prepared.selection.modelPresetId,
+                            personaId: prepared.selection.personaId,
+                        });
+                    });
+                },
+                beforeEpochMismatch: clearHook,
             });
+            clearHook();
             if ("committed" in outcome) {
                 consumed = true;
                 const { selection } = outcome.committed;
@@ -279,21 +291,19 @@ export async function restoreUpstreamBackup(file: Blob): Promise<void> {
                     modelPresetId: selection.modelPresetId,
                     personaId: selection.personaId,
                 });
-                unregister();
                 alertStore.set({ type: "wait", msg: language.upstreamImport.success });
                 location.reload();
                 return;
             }
-            unregister();
             if (!(await alertUpstreamImportReport(prepared.report, { changedWrites: outcome.changedWrites }))) {
                 return;
             }
             acceptWrites = outcome.changedWrites;
         }
     } catch (error) {
-        const uncertain = commitDispatched && commitAnswerLost(error);
+        const uncertain = unregister !== undefined && commitAnswerLost(error);
         if (!uncertain && (error instanceof ServerImportRequestError || error instanceof ServerImportAnswerError)) {
-            unregister?.();
+            clearHook();
         }
         if (error instanceof ResourceEpochMismatchError) {
             location.reload();
@@ -303,7 +313,9 @@ export async function restoreUpstreamBackup(file: Blob): Promise<void> {
         alertError(uncertain ? language.upstreamImport.commitInterrupted : failureText(error));
     } finally {
         if (!consumed) {
-            void cancelUpstreamImport(prepared.token);
+            void cancelUpstreamImport(prepared.token).then((cancelled) => {
+                if (cancelled) clearHook();
+            });
         }
     }
 }

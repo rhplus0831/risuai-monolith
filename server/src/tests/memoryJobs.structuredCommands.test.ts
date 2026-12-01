@@ -130,6 +130,61 @@ describe("structured memory job hand-offs", () => {
             expect(fake.leases).toEqual([{ chatRef: { chaId, chatId: "k" }, ownerId: currentJobId, released: true }]);
         });
 
+        it("returns the committed flush result when the chat changes during warming", async () => {
+            const { chaId, store, page, event } = await pendingFlush();
+            let resolveArrived!: () => void;
+            let resolveRelease!: () => void;
+            const arrived = new Promise<void>((resolve) => {
+                resolveArrived = resolve;
+            });
+            const release = new Promise<void>((resolve) => {
+                resolveRelease = resolve;
+            });
+            onTestFinished(resolveRelease);
+            state.holdEmbedding = () => {
+                resolveArrived();
+                return release;
+            };
+            state.summaries = [
+                JSON.stringify({
+                    patches: [{ pageId: page.id, heading: "Gate", op: "upsert", body: "The gate has been repaired." }],
+                }),
+            ];
+            const finished = flushJob(chaId);
+            await Promise.race([
+                arrived,
+                finished.then(() => {
+                    throw new Error("Flush ended before warming");
+                }),
+            ]);
+            expect(store.memory.readRecord(chaId, "k", "events", event.id)?.data.pendingPatch).toBeUndefined();
+            expect(store.memory.readRecord(chaId, "k", "pages", page.id)?.data.sections).toMatchObject([
+                { body: "The gate has been repaired." },
+            ]);
+            const chat = await readChat(chaId);
+            const replaced = await batch({
+                chats: [
+                    {
+                        characterId: chaId,
+                        chatId: "k",
+                        baseRevision: chat.revision,
+                        ops: [{ op: "replace", chat: { ...chat.data, note: "Replaced during warming" } }],
+                    },
+                ],
+            });
+            expect(replaced.status).toBe(200);
+            resolveRelease();
+            const { terminal } = await finished;
+            expect(terminal).toMatchObject({
+                type: "done",
+                result: {
+                    kind: "memoryFlush",
+                    events: [event.id],
+                    pages: [{ pageId: page.id, sections: [expect.objectContaining({ heading: "Gate" })] }],
+                },
+            });
+        });
+
         it.each(["patch", "compact"] as const)(
             "refuses a flush with a Plugin %s stage before making a call",
             async (stage) => {

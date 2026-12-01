@@ -62,8 +62,8 @@
 - `src/ts/iris.ts`'s `getIrisSystemPrompt` builds the Iris prompt. `src/lib/Others/IrisModal.svelte` sends via `otherAx`
   with RisuAccess tools and uses `src/etc/Airisu.webp` for the portrait.
 - `src/ts/sourcemap.ts`'s `translateStackTrace` resolves original stack positions. `src/ts/licenses.ts`'s
-  `CCLicenseData` maps Creative Commons licenses. `src/ts/util/inlayTokens.ts`'s `inlayTokenRegex` identifies chat
-  inlays.
+  `CCLicenseData` maps Creative Commons licenses. `src/ts/util/inlayTokens.ts` re-exports `replaceInlayTokens` from
+  `shared/inlayTokens.ts` to scan chat inlays linearly.
 - `shared/textHash.ts`: `textHash` specifies the hash and encodings. Preserve its output for the completion notification
   tag in `shared/notifications.ts` and `historyDigest` in `shared/contextReport.ts`.
 

@@ -503,6 +503,20 @@ it("answers whether the newest finished run failed, which a skipped run leaves a
     }
 });
 
+it("counts only readable pending re-records when SQLite rejects an event's JSON", () => {
+    const { store, file } = fileStore();
+    seed(store);
+    const events = records(["repair", "over-depth"]).events.map((event) => ({ ...event, rerecord: true }));
+    write(store, contents(store).revision, { events });
+    const nested = `${"[".repeat(1_001)}null${"]".repeat(1_001)}`;
+    editFile(
+        file,
+        `UPDATE memory_events SET data = '{"summary":${nested},' || substr(data, 2) WHERE id = 'over-depth'`,
+    );
+    expect(store.memory.readRecord("c", "k", "events", "over-depth")?.data.rerecord).toBe(true);
+    expect(store.memory.readHealth([{ characterId: "c", chatId: "k" }])).toMatchObject([{ pendingRepairs: 1 }]);
+});
+
 it("counts a 1520-character scene field within its health budget and flags one beyond 4000", () => {
     const { store } = fileStore();
     seed(store);

@@ -20,7 +20,14 @@ import { risuEscape, risuUnescape } from "../../parser/parser.svelte";
 import { capturePluginContext, invokeHook, type PluginCallContext } from "../../plugins/apiV3/pluginContext";
 import { pluginHooks } from "../../plugins/pluginHooks";
 import { type character, type ModelProfile } from "../../storage/database.svelte";
-import { type ChatRef, chatEntry, chatOwnerToken, ensureChatLoaded, pinChat } from "../../storage/chatStore.svelte";
+import {
+    type ChatRef,
+    chatEntry,
+    chatOwnerToken,
+    currentChatRef,
+    ensureChatLoaded,
+    pinChat,
+} from "../../storage/chatStore.svelte";
 import {
     chatBinding,
     chatBindingProblems,
@@ -102,6 +109,8 @@ interface requestDataArgument {
     requestIds?: ChatContextIds;
     escape?: boolean;
     tools?: MCPTool[];
+    /** The selection captured for MCP discovery when a request names no chat. */
+    toolChatRef?: ChatRef | null;
     allowConfiguredTools?: boolean;
     rememberToolUsage?: boolean;
     blockPlugins?: boolean;
@@ -384,8 +393,13 @@ async function requestPinnedChatData(
     const target = arg.chatRef ?? pluginContext?.chatRef;
     const held = () => requestChatHeld(target, arg.chatOwner);
     let tools = arg.tools;
+    const toolChatRef = !target && tools == null ? currentChatRef() : undefined;
     try {
-        tools ??= await getTools(target, pluginContext, abortSignal);
+        tools ??= await getTools(
+            target ?? toolChatRef,
+            pluginContext ?? capturePluginContext(toolChatRef),
+            abortSignal,
+        );
     } catch (error) {
         if (abortSignal?.aborted) {
             return { type: "fail", result: "Aborted" };
@@ -444,6 +458,7 @@ async function requestPinnedChatData(
             {
                 ...arg,
                 tools: tools,
+                ...(toolChatRef !== undefined && tools.length > 0 ? { toolChatRef } : {}),
                 ...(arg.tools === undefined && tools.length === 0 ? { allowConfiguredTools: true } : {}),
             },
             model,

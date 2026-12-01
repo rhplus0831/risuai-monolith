@@ -331,6 +331,17 @@ describe("test file budgets", () => {
 });
 
 describe("runner collection", () => {
+    it("reports a Vitest file in a directory outside the test inventory", () => {
+        const root = tree({
+            ...CLEAN,
+            "fixtures/extra.test.ts": `it("extra", () => {});\n`,
+            ".claude/excluded.test.ts": `it("excluded", () => {});\n`,
+        });
+        expect(checkInventory(root)).toEqual([
+            expect.stringMatching(/^fixtures\/extra\.test\.ts: collected by Vitest.*outside the test inventory/),
+        ]);
+    });
+
     it("keeps a file a negated exclude names (Vitest's glob drops a negated ignore)", () => {
         const config = VITEST_CONFIG.replace(`".claude/**"`, `".claude/**", "!src/ts/feature.test.ts"`);
         expect(checkInventory(tree({ ...CLEAN, "vitest.config.ts": config }))).toEqual([]);

@@ -2167,8 +2167,7 @@ async function runSpeaker(arg: {
                         continue: arg.continueSend,
                     });
                 } catch (error) {
-                    // A check that cannot run (a banned-script entry that names no script) fails the send, with
-                    // the read's text stored first.
+                    // Preserve the read's text before propagating an unexpected response-check failure.
                     failed = true;
                     openDeferredRow(read.text);
                     finalize(read.text, read.seq);

@@ -1,4 +1,5 @@
 import type { Message } from "../../../../../shared/database.ts";
+import { replaceInlayTokens } from "../../../../../shared/inlayTokens.ts";
 import {
     memorySourceText,
     memoryWriterReads,
@@ -13,15 +14,12 @@ const MIN_QUOTE_CHARS = 4;
 const MIN_SENTENCE_CHARS = 6;
 const QUOTE_CLOSE: Readonly<Record<string, string>> = { '"': '"', "“": "”", "「": "」", "『": "』" };
 
-/** `inlayTokenRegex` of `src/ts/util/inlayTokens.ts`. */
-const INLAY_TOKEN_REGEX = /{{(inlay|inlayed|inlayeddata)::(.+?)}}/g;
-
 /**
  * A message's text as the prompt shows it: `memorySourceText`, the text a v3 source hash reads and
  * quotes are checked against, with inlays as `[Image]`.
  */
 export const shownText = (message: Pick<Message, "data">): string =>
-    memorySourceText(message.data).replace(INLAY_TOKEN_REGEX, "[Image]");
+    replaceInlayTokens(memorySourceText(message.data), "[Image]");
 
 /** Tagged shown text in window order; an unread message has no entry. Values contain source text only. */
 export type QuoteTags = {
@@ -40,7 +38,7 @@ export function quoteTags(window: WriterWindow, settings: { omitUserMessages?: b
     const counts = { q: 0, s: 0 };
     const tagText = (data: string): string => {
         const source = memorySourceText(data);
-        const shown = source.replace(INLAY_TOKEN_REGEX, "[Image]");
+        const shown = replaceInlayTokens(source, "[Image]");
         const parts: string[] = [];
         let copied = 0;
         let sourceCursor = 0;

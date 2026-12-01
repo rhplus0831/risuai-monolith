@@ -30,7 +30,8 @@ const { alerts, flush, refused, writer, requests, exportResponse, upstream, upst
             prepare: null as (() => Response | Promise<Response>) | null,
             commit: null as
                 ((body: Record<string, unknown>, epoch: string | null) => Response | Promise<Response>) | null,
-            cancel: vi.fn(() => new Response(null, { status: 204 })),
+            cancel: vi.fn<() => Response | Promise<Response>>(() => new Response(null, { status: 204 })),
+            beforeCommitDispatch: vi.fn(),
         },
         /** The upstream export routes' answers (`upstreamBackupClient.ts`), set per test. */
         upstreamExport: {
@@ -150,6 +151,9 @@ vi.mock("../globalApi.svelte", async () =>
 );
 vi.mock("../storage/serverAuth", () => ({
     authFetch: async (path: string, init: RequestInit = {}, options: { beforeDispatch?: () => void } = {}) => {
+        if (path === "/api/backups/import-upstream/commit") {
+            upstream.beforeCommitDispatch();
+        }
         options.beforeDispatch?.();
         requests.push({ path, init });
         if (path === "/api/backups/export") {
@@ -332,6 +336,8 @@ beforeEach(() => {
     writer.failWriteAt = -1;
     upstream.prepare = null;
     upstream.commit = null;
+    upstream.cancel.mockReset().mockImplementation(() => new Response(null, { status: 204 }));
+    upstream.beforeCommitDispatch.mockReset();
     upstreamExport.prepare = null;
     upstreamExport.download = null;
     hooks.current = null;
@@ -442,6 +448,21 @@ describe("SaveLocalBackup", () => {
         expect(report).toContain("assets/happy.png");
         expect(report).toContain("**Main Image** (from *Group*)");
         expect(report).not.toContain("alice.png");
+    });
+
+    it("warns about a missing asset reported only in the full archive's manifest", async () => {
+        const bytes = archive({
+            assets: ["assets/alice.png", "assets/happy.png", "assets/group.png", "assets/icon.png"],
+            missing: ["assets/module.png"],
+        });
+        exportResponse.current = streamed(bytes, 1024).response;
+
+        await SaveLocalBackup();
+
+        expect(alerts.alertNormal).not.toHaveBeenCalled();
+        expect(alerts.alertMd).toHaveBeenCalledWith(
+            expect.stringContaining("**Unknown Asset**  \n  *File: assets/module.png*"),
+        );
     });
 
     it("says so in the success alert when the pre-backup flush discarded a change (its `discarded` list)", async () => {
@@ -1082,6 +1103,40 @@ describe("LoadLocalBackup with a RisuAI backup (the upstream import)", () => {
         expect(alerts.alertError).toHaveBeenCalledWith("connection lost while restoring; it may have been restored");
         expect(hooks.current).not.toBeNull();
         expect((location as any).reload).not.toHaveBeenCalled();
+    });
+
+    it("clears the selection hook when the commit fails before dispatch, even if cancellation is unconfirmed", async () => {
+        upstream.prepare = () => ndjson([prepared]);
+        upstream.beforeCommitDispatch.mockImplementationOnce(() => {
+            throw new TypeError("Could not sign request");
+        });
+        setEpochMismatchListener(() => hooks.current?.());
+
+        await load(upstreamFile());
+
+        expect(commitBodies()).toEqual([]);
+        epochMismatch("another-restore");
+        expect(persisted).not.toHaveBeenCalled();
+    });
+
+    it("clears the selection hook once the server confirms cancellation after a lost commit answer", async () => {
+        vi.useFakeTimers();
+        let respondToCancel!: (response: Response) => void;
+        const cancel = new Promise<Response>((resolve) => (respondToCancel = resolve));
+        upstream.prepare = () => ndjson([prepared]);
+        upstream.commit = () => {
+            throw new TypeError("Failed to fetch");
+        };
+        upstream.cancel.mockReturnValueOnce(cancel);
+        setEpochMismatchListener(() => hooks.current?.());
+
+        await load(upstreamFile());
+        expect(hooks.current).not.toBeNull();
+        respondToCancel(new Response(null, { status: 204, headers: { "x-upstream-import-cancelled": "true" } }));
+        await vi.advanceTimersByTimeAsync(0);
+
+        epochMismatch("another-restore");
+        expect(persisted).not.toHaveBeenCalled();
     });
 
     it("says the restore may have happened on a proxy's 5xx during the commit, keeping the hook", async () => {

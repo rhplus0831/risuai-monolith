@@ -14,6 +14,20 @@ beforeEach(() => {
     attempt.mockReset().mockRejectedValue(new Error("Unexpected extra request"));
 });
 
+it("ignores invalid script settings and still retries a valid banned buffered answer", async () => {
+    installFlatDatabase({
+        aiModel: "echo_model",
+        banCharacterset: ["NotAScript", "Cyrl"],
+        minResponseLengthTranslate: 4,
+        requestRetrys: 1,
+    });
+    attempt.mockResolvedValueOnce({ type: "success", result: "Привет" });
+    attempt.mockResolvedValueOnce({ type: "success", result: "Valid reply" });
+
+    expect(await translate()).toEqual({ type: "success", result: "Valid reply" });
+    expect(attempt).toHaveBeenCalledTimes(2);
+});
+
 it("retries a short translation after replacement and returns the complete second answer", async () => {
     const removePrefix = (text: string) => text.replace("Translation: ", "");
     pluginHooks.replacerafterRequest.add(removePrefix);

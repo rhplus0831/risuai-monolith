@@ -1,5 +1,10 @@
+<script module lang="ts">
+    // Keep one request across modal mounts so reopening cannot start a second turn.
+    let pendingReply = $state.raw<Promise<boolean> | null>(null);
+</script>
+
 <script lang="ts">
-    import { resolveModelSlot, settings, activePreset } from "src/ts/storage/settingsViews.svelte";
+    import { resolveModelSlot, settings } from "src/ts/storage/settingsViews.svelte";
     import { fade, fly } from "svelte/transition";
     import { onMount } from "svelte";
     import IrisImage from "../../etc/Airisu.webp";
@@ -104,12 +109,15 @@
     });
 
     let typingTimeout: ReturnType<typeof setTimeout> | null = null;
+    let mounted = false;
 
     const atEnd = $derived(!isTyping && currentIndex >= dialogue.length - 1);
-    const waitingForReply = $derived(atEnd && dialogue[dialogue.length - 1]?.speaker === "You");
+    const waitingForReply = $derived(pendingReply !== null);
     const seenDialogue = $derived(dialogue.slice(0, currentIndex + 1));
 
     function startTyping(text: string) {
+        if (!mounted) return;
+        if (typingTimeout !== null) clearTimeout(typingTimeout);
         displayedText = "";
         isTyping = true;
         let i = 0;
@@ -120,11 +128,19 @@
                 i++;
                 typingTimeout = setTimeout(typeNext, 30);
             } else {
+                typingTimeout = null;
                 isTyping = false;
             }
         }
 
         typeNext();
+    }
+
+    function finishTyping() {
+        if (typingTimeout !== null) clearTimeout(typingTimeout);
+        typingTimeout = null;
+        displayedText = dialogue[currentIndex].text;
+        isTyping = false;
     }
 
     function hide() {
@@ -135,9 +151,7 @@
         if (showBacklog || atEnd) return;
 
         if (isTyping) {
-            if (typingTimeout) clearTimeout(typingTimeout);
-            displayedText = dialogue[currentIndex].text;
-            isTyping = false;
+            finishTyping();
             return;
         }
 
@@ -164,7 +178,7 @@
 
     /** Push a new line and immediately advance to it.
      *  Iris lines are split into individual sentences. */
-    export function pushDialogue(line: DialogueLine) {
+    function pushDialogue(line: DialogueLine) {
         line.text = trimDialogueMeta(line.text);
         const sentences = line.speaker !== "You" ? splitSentences(line.text) : [line.text];
 
@@ -174,12 +188,10 @@
             dialogue.push({ speaker: line.speaker, text });
         }
 
-        if (wasAtEnd) {
+        if (wasAtEnd && sentences.length > 0) {
             currentIndex++;
             startTyping(dialogue[currentIndex].text);
         }
-
-        saveDialogue();
     }
 
     function saveDialogue() {
@@ -187,24 +199,36 @@
         settings.ui.irisDialogue = safeStructuredClone($state.snapshot(dialogue));
     }
 
-    async function submitUserInput() {
+    function submitUserInput() {
         const trimmed = userInput.trim();
-        if (!trimmed) return;
-        if (isUnsupportedModel) return;
+        if (!trimmed || !atEnd || isUnsupportedModel || pendingReply) return;
         pushDialogue({ speaker: "You", text: trimmed });
         userInput = "";
 
-        const history: OpenAIChat[] = [
-            { role: "system", content: await getIrisSystemPrompt() },
-            ...dialogue
-                .filter((l) => l.speaker === "You" || l.speaker === "Iris")
-                .map((l) => ({
-                    role: (l.speaker === "You" ? "user" : "assistant") as "user" | "assistant",
-                    content: l.text,
-                })),
-        ];
-
-        await requestLLM(history);
+        // Persist both lines together once the provider has replied.
+        const reply: Promise<boolean> = requestLLM()
+            .then(
+                (text) => {
+                    if (pendingReply !== reply) return false;
+                    pushDialogue({ speaker: "Iris", text });
+                    saveDialogue();
+                    return true;
+                },
+                (error: unknown) => {
+                    if (pendingReply !== reply) return false;
+                    dialogue.pop();
+                    currentIndex = dialogue.length - 1;
+                    finishTyping();
+                    alertError(
+                        "Failed to get response from LLM: " + (error instanceof Error ? error.message : String(error)),
+                    );
+                    return false;
+                },
+            )
+            .finally(() => {
+                if (pendingReply === reply) pendingReply = null;
+            });
+        pendingReply = reply;
     }
 
     function handleKey(e: KeyboardEvent) {
@@ -248,38 +272,46 @@
         );
     }
 
-    async function requestLLM(chat: OpenAIChat[]) {
+    async function requestLLM() {
+        const history = dialogue
+            .filter((line) => line.speaker === "You" || line.speaker === "Iris")
+            .map<OpenAIChat>((line) => ({ role: line.speaker === "You" ? "user" : "assistant", content: line.text }));
         const res = await requestChatData(
             {
-                formated: chat,
+                formated: [{ role: "system", content: await getIrisSystemPrompt() }, ...history],
                 bias: {},
                 tools: await new RisuAccessClient().getToolList(),
             },
             "otherAx",
         );
-        if (res.type === "success") {
-            pushDialogue({ speaker: "Iris", text: res.result });
-        } else {
-            alertError("Failed to get response from LLM: " + res.result);
-            dialogue.pop();
-        }
+        if (res.type !== "success") throw new Error(String(res.result));
+        return res.result;
+    }
+
+    function loadDialogue() {
+        const saved = settings.ui.irisDialogue;
+        dialogue = saved?.length
+            ? safeStructuredClone($state.snapshot(saved))
+            : (introDialogue[settings.ui.language] ?? introDialogue.en);
+        currentIndex = dialogue.length - 1;
+        startTyping(dialogue[currentIndex].text);
     }
 
     onMount(() => {
-        //get the saved dialogue if one exists
-        const saved = settings.ui.irisDialogue;
-        if (saved && saved.length > 0) {
-            dialogue = safeStructuredClone($state.snapshot(saved));
-            currentIndex = dialogue.length - 1;
-        } else {
-            dialogue = introDialogue[settings.ui.language] ?? introDialogue.en;
-            currentIndex = 0;
-        }
-        startTyping(dialogue[currentIndex].text);
+        mounted = true;
+        loadDialogue();
+        const openedDialogue = dialogue;
+        void pendingReply?.then((saved) => {
+            if (saved && mounted && dialogue === openedDialogue && !pendingReply) loadDialogue();
+        });
+        return () => {
+            mounted = false;
+            if (typingTimeout !== null) clearTimeout(typingTimeout);
+        };
     });
 
     $effect(() => {
-        if (atEnd && userInputEl) userInputEl.focus();
+        if (atEnd && !waitingForReply && userInputEl) userInputEl.focus();
     });
 
     $effect(() => {
@@ -297,6 +329,7 @@
     });
 
     function resetDialogue() {
+        pendingReply = null;
         dialogue = introDialogue[settings.ui.language] ?? introDialogue.en;
         currentIndex = 0;
         saveDialogue();
@@ -453,7 +486,7 @@
             </div>
 
             <!-- Waiting-for-reply loading dots -->
-            {#if waitingForReply}
+            {#if atEnd && waitingForReply}
                 <div class="mt-1 flex items-center gap-2" transition:fade={{ duration: 150 }}>
                     <span class="text-xs text-white/40">Iris is typing</span>
                     <span class="flex gap-1">

@@ -250,6 +250,8 @@ export function addUpstreamReportEntry<Code extends string>(
 export const UPSTREAM_IMPORT_PREPARE_PATH = "/api/backups/import-upstream/prepare";
 export const UPSTREAM_IMPORT_COMMIT_PATH = "/api/backups/import-upstream/commit";
 export const UPSTREAM_IMPORT_CANCEL_PATH = "/api/backups/import-upstream/cancel";
+/** Set to `true` on a cancellation response that removed a waiting import. */
+export const UPSTREAM_IMPORT_CANCELLED_HEADER = "x-upstream-import-cancelled";
 
 /** How long a prepared import waits for its commit or cancel (from the prepare's answer). */
 export const UPSTREAM_STAGED_TTL_MS = 10 * 60 * 1000;

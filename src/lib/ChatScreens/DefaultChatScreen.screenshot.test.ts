@@ -107,6 +107,8 @@ async function settle<T>(promise: Promise<T>): Promise<T> {
 }
 
 async function until(check: () => boolean) {
+    // The first capture loads the image module through Vitest's runner, outside the fake clock.
+    await vi.dynamicImportSettled();
     for (let step = 0; !check() && step < 2000; step++) {
         await vi.advanceTimersByTimeAsync(1);
         flushSync();
@@ -208,7 +210,7 @@ const bar = () => target.querySelector("[data-screenshot-selection-bar]");
 const barButton = (label: string) =>
     [...(bar()?.querySelectorAll("button") ?? [])].find((button) => button.textContent?.trim() === label);
 const row = (index: number) => target.querySelector(`.risu-chat[data-chat-index="${index}"] .row-control`);
-const scroller = () => target.querySelector(".default-chat-screen");
+const scroller = () => target.querySelector<HTMLElement>(".default-chat-screen");
 function openSelection() {
     click(target.querySelector("svg.lucide-menu")?.closest("button"));
     const item = [...target.querySelectorAll("span")].find((node) => node.textContent === language.screenshot);
@@ -272,8 +274,12 @@ it("selects the rows between the last plain click and a Shift click, or a tap in
 });
 
 it("captures only the selected rows in a bounded capture window, then restores the window", async () => {
-    let finish!: () => void;
-    io.compose.mockImplementation(() => new Promise<void>((resolve) => (finish = resolve)));
+    const composing = deferred();
+    const finish = deferred();
+    io.compose.mockImplementation(() => {
+        composing.resolve();
+        return finish.promise;
+    });
     const before = io.readProps!().loadPages;
     openSelection();
     click(row(0));
@@ -282,15 +288,20 @@ it("captures only the selected rows in a bounded capture window, then restores t
     click(barButton(language.screenshotCaptureSelected));
     expect(bar()).toBeNull();
     expect(scroller()?.classList.contains("screenshot-selecting")).toBe(false);
-    await until(() => io.compose.mock.calls.length === 1);
+    await composing.promise;
+    expect(io.compose).toHaveBeenCalledOnce();
     // Newest first, in DOM order.
     expect(io.plan).toHaveBeenCalledWith(["k-2", "k-0"]);
     expect(io.readProps!().capture).toBe(true);
-    expect(Number.isFinite(io.readProps!().loadPages)).toBe(true);
+    expect(io.readProps!().loadPages).toBe(4);
 
-    finish();
-    await until(() => io.alertNormal.mock.calls.length === 1);
-    expect(io.alertNormal).toHaveBeenCalledWith(language.screenshotSaved);
+    // Scroll restoration follows the window update in the capture's cleanup.
+    const restored = deferred();
+    vi.spyOn(scroller()!, "scrollTop", "set").mockImplementation(() => restored.resolve());
+    finish.resolve();
+    await restored.promise;
+    flushSync();
+    expect(io.alertNormal).toHaveBeenCalledExactlyOnceWith(language.screenshotSaved);
     expect(io.readProps!().capture).toBe(false);
     expect(io.readProps!().loadPages).toBe(before);
 });

@@ -303,13 +303,13 @@ describe("Half Streaming", () => {
         const question = { role: "user", chatId: "u", data: "Question." };
         const shortError = "The model's answer was shorter than the minimum (3 < 6)";
 
-        it("stores a completed reply and ends the job when a banned script setting is invalid", async () => {
+        it("stores a completed reply and succeeds when a banned script setting is invalid", async () => {
             await patchProviders({ banCharacterset: ["NotAScript"] });
             const chaId = await seedCharacter({ name: "Ann" });
             const upstream = scriptReplies(stream("Saved reply."));
             const { terminal } = await job("send", chaId);
             expect(texts(await readChat(chaId))).toEqual(["char:Saved reply."]);
-            expect(terminal).toMatchObject({ type: "error", message: expect.stringContaining("NotAScript") });
+            expect(terminal).toMatchObject({ type: "done" });
             expect(upstream).toHaveBeenCalledTimes(1);
         });
 

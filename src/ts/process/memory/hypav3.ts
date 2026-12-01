@@ -10,7 +10,7 @@ import { requestChatData } from "../request/request";
 import { chatCompletion, unloadEngine } from "../webllm";
 import { hypaV3ProgressStore } from "src/ts/stores.svelte";
 import { type ChatTokenizer } from "src/ts/tokenizer";
-import { inlayTokenRegex } from "src/ts/util/inlayTokens";
+import { replaceInlayTokens } from "src/ts/util/inlayTokens";
 import type {
     HypaV3Preset,
     HypaV3Settings,
@@ -1517,7 +1517,7 @@ function wrapWithXml(tag: string, content: string): string {
 }
 
 function sanitizeSummaryContent(content: string): string {
-    return content.replace(inlayTokenRegex, "[Image]");
+    return replaceInlayTokens(content, "[Image]");
 }
 
 /**

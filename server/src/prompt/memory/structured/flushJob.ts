@@ -125,7 +125,6 @@ export async function runMemoryFlush(job: RunningJob, deps: GenerationRunnerDeps
                 { stage: "persist" },
             );
         }
-        guard();
         job.emit({ type: "done", revision: store.chatRevision(characterId, chatId), result: answer.result });
     } catch (error) {
         if (error instanceof MemoryHostFailure) {

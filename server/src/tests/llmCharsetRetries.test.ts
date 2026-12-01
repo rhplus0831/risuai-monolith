@@ -75,6 +75,14 @@ describe("requestChatDataOuter", () => {
         return { result, attempts };
     }
 
+    it("ignores invalid script settings and still retries a valid banned buffered answer", async () => {
+        expect(await run([clean], { banCharacterset: ["NotAScript"] })).toEqual({ result: clean, attempts: 1 });
+        expect(await run([latin, clean], { banCharacterset: ["NotAScript", "Latn"], requestRetrys: 1 })).toEqual({
+            result: clean,
+            attempts: 2,
+        });
+    });
+
     it("discards a success returned by an attempt that aborted the request", async () => {
         const controller = new AbortController();
         const afterRequest = vi.fn(async (text: string) => text);

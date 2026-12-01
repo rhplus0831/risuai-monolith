@@ -215,6 +215,8 @@ function mutationTolerant(section: SectionKind, kept: Record<string, unknown>): 
         out.blockedRealmCreators = [];
     }
     if (section === "providers") {
+        // A marker object is not a Unicode Script name.
+        out.banCharacterset = [];
         // An entry without an id or prompt text is not a request interception rule.
         out.requestInterceptions = [];
     }
@@ -222,6 +224,29 @@ function mutationTolerant(section: SectionKind, kept: Record<string, unknown>): 
 }
 
 describe("providers", () => {
+    it("drops invalid script names without changing valid bans or other provider settings", () => {
+        const input = deepFreeze({
+            banCharacterset: [
+                "Han",
+                "NotAScript",
+                null,
+                7,
+                {},
+                "",
+                "latin",
+                "Latin}|.|\\p{Script=Latin",
+                "Cyrl",
+                "Old_Italic",
+            ],
+            requestRetrys: 3,
+        });
+        const normalized = normalizeProviders(input);
+        expect(normalized).toMatchObject({ banCharacterset: ["Han", "Cyrl", "Old_Italic"], requestRetrys: 3 });
+        expectIdempotent(normalizeProviders, normalized);
+        expect(normalizeProviders({ banCharacterset: ["NotAScript"] }).banCharacterset).toEqual([]);
+        expect(normalizeProviders({ banCharacterset: "Han" }).banCharacterset).toEqual([]);
+    });
+
     it("defaults every response minimum to zero and repairs invalid, fractional, and oversized values", () => {
         const off = {
             minResponseLengthModel: 0,

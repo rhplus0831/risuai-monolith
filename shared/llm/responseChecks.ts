@@ -36,6 +36,21 @@ export function normalizeMinResponseLength(value: unknown): number {
     return Math.min(Math.trunc(value), MAX_MIN_RESPONSE_LENGTH);
 }
 
+/** Compile only a Unicode Script name or alias supported by this runtime, never arbitrary regexp syntax. */
+function scriptPattern(value: unknown): RegExp | null {
+    if (typeof value !== "string" || !/^[A-Za-z_]+$/.test(value)) return null;
+    try {
+        return new RegExp(`\\p{Script=${value}}`, "u");
+    } catch {
+        return null;
+    }
+}
+
+/** Invalid imported entries are dropped independently, preserving the valid bans and their order. */
+export function normalizeBannedScripts(value: unknown): string[] {
+    return Array.isArray(value) ? value.filter((entry): entry is string => scriptPattern(entry) !== null) : [];
+}
+
 /** The settings `responseRejection` reads. */
 export type ResponseCheckSettings = Pick<Database, "banCharacterset" | MinResponseLengthField>;
 
@@ -127,8 +142,8 @@ export function measureResponseLength(text: string): number {
  * Why a completed answer is rejected, or `null` when it passes.
  *
  * - Banned scripts, for every request: the first entry of `banCharacterset` with a character of that Unicode script
- *   anywhere in `text` as given (thoughts and markers included). An entry that is not a script name throws, as the
- *   regular expression does.
+ *   anywhere in `text` as given (thoughts and markers included). Invalid entries are ignored, including in legacy
+ *   or directly supplied settings that have not passed through provider normalization.
  * - The minimum of the request's kind (`MIN_RESPONSE_LENGTH_FIELDS`, read through `normalizeMinResponseLength`),
  *   against `measureResponseLength`. A continue request is not measured: its answer is only the added text, which
  *   may rightly be a few characters.
@@ -141,8 +156,8 @@ export function responseRejection(
     settings: ResponseCheckSettings,
     request: { mode: ModelModeExtended; continue?: boolean },
 ): string | null {
-    for (const set of settings.banCharacterset ?? []) {
-        if (new RegExp(`\\p{Script=${set}}`, "gu").test(text)) {
+    for (const set of Array.isArray(settings.banCharacterset) ? settings.banCharacterset : []) {
+        if (scriptPattern(set)?.test(text)) {
             return `The model answered in a banned script (${set})`;
         }
     }

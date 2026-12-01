@@ -1,9 +1,62 @@
 // @vitest-environment node
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { Message } from "../../../../../shared/database.ts";
 import { memorySourceText } from "../../../../../shared/structuredMemory.ts";
-import { quoteTags } from "./quoteTags.ts";
+import { replaceInlayTokens } from "../../../../../src/ts/util/inlayTokens.ts";
+import { quoteTags, shownText } from "./quoteTags.ts";
 import type { WriterWindow } from "./window.ts";
+
+it.each([
+    ["{{inlay::image}}{{inlayed::signature}}{{inlayeddata::data}}", "[Image][Image][Image]"],
+    ["before {{inlay::image}} after", "before [Image] after"],
+    ["{{inlay::}}", "{{inlay::}}"],
+    ["{{inlay::}}}", "[Image]"],
+    ["{{inlay::a}b}}tail", "[Image]tail"],
+    ["{{inlay::outer{{inlay::inner}}tail", "[Image]tail"],
+    ["{{inlay::}}{{inlay::image}}", "[Image]"],
+    ["{{unknown::image}} {{inlay::unclosed", "{{unknown::image}} {{inlay::unclosed"],
+    ...["\n", "\r", "\r\n", "\u2028", "\u2029"].map((newline) => [
+        `{{inlay::open${newline}payload}} {{inlay::good}}`,
+        `{{inlay::open${newline}payload}} [Image]`,
+    ]),
+])("preserves inlay token boundaries in client summaries and shown text: %j", (input, expected) => {
+    expect(replaceInlayTokens(input, "[Image]")).toBe(expected);
+    expect(shownText({ data: input })).toBe(expected);
+});
+
+it("bounds closing-delimiter searches on repeated unclosed inlays and resumes on the next line", () => {
+    const unclosed = "{{inlay::".repeat(512);
+    const data = `${unclosed}\n{{inlayed::signature}}\n${unclosed}`;
+    const expected = `${unclosed}\n[Image]\n${unclosed}`;
+    const original = String.prototype.indexOf;
+    for (const render of [
+        (text: string) => replaceInlayTokens(text, "[Image]"),
+        (text: string) => shownText({ data: text }),
+        (text: string) => quoteTags({ messages: [{ role: "char", data: text }], sources: [] }).messages[0],
+        (text: string) =>
+            quoteTags({ greeting: { source: { fmIndex: -1, hash: "greeting" }, text }, messages: [], sources: [] })
+                .greeting,
+    ]) {
+        let searchedCharacters = 0;
+        const search = vi.spyOn(String.prototype, "indexOf").mockImplementation(function (
+            this: string,
+            needle: string,
+            position = 0,
+        ) {
+            // Count the maximum work of delimiter searches, independent of elapsed time or CPU speed.
+            if (needle === "}}") searchedCharacters += Math.max(0, this.length - position);
+            return original.call(this, needle, position);
+        });
+        let result: string | undefined;
+        try {
+            result = render(data);
+        } finally {
+            search.mockRestore();
+        }
+        expect(result).toBe(expected);
+        expect(searchedCharacters).toBeLessThanOrEqual(data.length);
+    }
+});
 
 it("carves disjoint speech and sentences in prompt order without changing shown text", () => {
     const greeting = 'Welcome home.\r\n  "Stay here."';

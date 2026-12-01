@@ -34,72 +34,11 @@ Sources the entries name (drop a line when no entry names it any more):
 
 ## Contents
 
-- [Backups](#backups): 2
-- [Models and tools](#models-and-tools): 3
-- [Rendering](#rendering): 2
+- [Models and tools](#models-and-tools): 1
+- [Rendering](#rendering): 1
 - [Server](#server): 2
-- [Structured Memory](#structured-memory): 3
-- [Tests and tooling](#tests-and-tooling): 2
-- [UI](#ui): 1
-
-## Backups
-
-### A cancelled uncertain import applies its stale selection on a later restore
-
-`restoreUpstreamBackup` (`src/ts/drive/upstreamBackupClient.ts`) keeps its `beforeRestoreReload` hook after a commit
-`TypeError`, then attempts to cancel the prepared stage. If the commit never reaches the server and cancellation removes
-the stage, a later epoch change from another tab's native restore still runs the hook through `haltForRestore`
-(`src/ts/storage/resourceSync.svelte.ts`), and `persistSelection` writes the abandoned import's preset and persona IDs.
-Read on 2026-11-27 by two readers, not run.
-
-**Why it matters:** The initiating tab and new tabs can start with selections from data that was never installed.
-
-**Suggested handling:** Unregister the hook when the client establishes that no commit was sent or the server confirms
-the stage was cancelled; retain it while the commit outcome remains unresolved.
-
-### Full native backup reports success when the manifest marks an unlabelled asset missing
-
-On full export, `registerBackupRoutes` (`server/src/routes/backups.ts`) puts unarchivable keys in `manifest.missing`,
-while `SaveLocalBackup` (`src/ts/drive/backuplocal.ts`) compares only its `referencedAssets(buildBackupInventory())`
-keys with `manifest.assets`. That inventory omits module and plugin references, and `reportMissing` shows plain success
-when its local comparison is empty, even when the server manifest lists missing keys. Read on 2026-11-27 by two readers,
-not run.
-
-**Why it matters:** The user can rely on a full backup that cannot restore an asset it silently omitted.
-
-**Suggested handling:** Include server-reported manifest misses in the warning list and use the existing fallback label
-for keys outside the tab inventory.
 
 ## Models and tools
-
-### An invalid banned-script name throws while checking a buffered answer
-
-`normalizeProviders` accepts `banCharacterset` as any array and `normalizeSection` clones its entries without validating
-Unicode script names. `responseRejection` constructs a Unicode script `RegExp` from each entry, so an entry such as
-`"NotAScript"` throws on a buffered success in `requestChatData` or `requestChatDataOuter` instead of becoming an
-ordinary failed attempt. `previewBody`, tab-returned streams, and multiline answers bypass that check; the server job's
-streaming check catches the exception after storing text and fails the send. Read on 2026-11-27 by two readers, not run.
-
-**Why it matters:** A stale or imported malformed provider setting can prevent buffered answers from completing across
-affected request paths, and the normal retry handling does not get a rejection result.
-
-**Suggested handling:** Validate script entries at provider normalization and guard the shared checker for legacy or
-directly supplied values.
-
-### A chatless MCP request can offer a tool from one selection and invoke it against another
-
-`requestChatData` awaits `getTools` with an undefined target when the caller supplies neither `chatRef` nor `tools`.
-`getModuleMcps` resolves that target from the selected chat, so discovery can list chat A's module tools. After
-discovery, `requestServer` captures the then-selected chat as `parseChatRef`; for a callback, `readEvents` passes
-`options.toolChatRef ?? options.parseChatRef` to `callTool`. A selection change therefore sends A's offered schema to
-the server but resolves its call against B, whose registry can return `Tool <name> not found on any MCP`. Read on
-2026-11-27 by two readers, not run.
-
-**Why it matters:** A standalone request such as translation can offer a tool from chat A and then receive an
-unknown-tool result from chat B instead of executing the advertised tool.
-
-**Suggested handling:** Capture the fallback MCP target before discovery and pass it to callback dispatch separately
-from the optional request chat.
 
 ### Single-character "Format Group in Single" still relies on hidden group role and template fields
 
@@ -139,21 +78,6 @@ most of those; loading and scoping the imported sheet is a larger change.
 
 **Decision:** owner, 2026-11-15: left as it is; the owner will deal with it separately. Do not fix it in passing.
 
-### A binding retry can release its tab permit before the resent server snapshot expires
-
-`sendChunk` in `src/ts/parser/transformClient.ts` sets `chunk.snapshotExpires` before the first `/api/transform` request
-and reuses that chunk for a binding retry after `ownChangeSaved`. If the resent call receives HTTP 200 but
-`response.json()` fails in `postOnce`, `snapshotGone` remains false and no snapshot ID is recorded;
-`releaseChunkSnapshot` then waits only for the original expiry estimate plus its one-second margin. The server starts
-the resent snapshot's 30-second lifetime at its own admission, so the tab can release its permit while that snapshot
-remains retained and eligible for per-client eviction. Read on 2026-11-27 by two readers, not run.
-
-**Why it matters:** A later render can start while the old snapshot still occupies one of the client's server slots,
-allowing the server to evict a live hook continuation under load.
-
-**Suggested handling:** Re-anchor the snapshot cleanup estimate when retrying the first call while preserving the
-chunk's original transform deadline.
-
 ## Server
 
 ### Capturing a large chat for the chat history holds the server for 0.6 to 2.7 s
@@ -188,81 +112,3 @@ inspecting or recovering their own saved large captures.
 
 **Suggested handling:** Add a paginated or streamed capture-read protocol (or bounded preview + streaming recovery) so
 large captures remain inspectable and recoverable without unbounded single-turn memory use.
-
-## Structured Memory
-
-### The health count of pending re-records throws on event text SQLite's JSON rejects
-
-`countPendingRepairs` in `server/src/data/memoryStore.ts` calls `json_extract(data, '$.rerecord')` without the
-`json_valid` guard the pending-patch mark uses. A native snapshot or checkpoint keeps the original text, and one with a
-duplicate key whose first value nests past SQLite's 1,000 levels passes admission, so the contents and health routes fail
-for that chat. Reproduced by a probe on 2026-11-30.
-
-**Why it matters:** one crafted row takes down its chat's memory panel and badge. Only a hand-crafted file reaches it.
-
-**Suggested handling:** use the same `CASE WHEN json_valid` guard.
-
-### The quote tags' inlay regex is quadratic on repeated unclosed inlay openers
-
-`INLAY_TOKEN_REGEX` in `server/src/prompt/memory/structured/quoteTags.ts`, a copy of `inlayTokenRegex` in
-`src/ts/util/inlayTokens.ts`, uses `(.+?)}}`. A one-line message of N repeated `{{inlay::` with no `}}` costs O(N²):
-measured on 2026-11-30 at 47, 189 and 757 ms for 4,000, 8,000 and 16,000 repetitions, on the server's thread for each
-window and context message.
-
-**Why it matters:** an imported chat can hold such text, though it is unlikely and under a second at 160 KB.
-
-**Suggested handling:** stop once an opener finds no `}}` in its line.
-
-### A page-update flush or a chapter command can end with 409 after its write
-
-`runMemoryFlush` in `server/src/prompt/memory/structured/flushJob.ts` runs `guard()` after `flushPendingPatches`, whose
-committed write is followed by warming; `runMemoryChapters` in `chapters.ts` has the same last `guard()`. A change of the
-chat between the commit and that check ends the job with 409 `The chat changed while ...`, though the pages were written.
-Read on 2026-11-30, not run.
-
-**Why it matters:** the person is told the action failed and loses its result. The records are correct, and a repeated
-press applies to nothing that is left.
-
-**Suggested handling:** answer `done` with the result once the write has committed, and refuse only before it.
-
-## Tests and tooling
-
-### The default chat screen's screenshot test failed once in a whole-suite run
-
-`DefaultChatScreen.screenshot.test.ts` failed in one `pnpm --silent test:agent --all` run on 2026-11-29 (at
-`2663e8f8e`, the chat history's export and import work, which does not touch the chat screen) and passed when run
-alone. It failed again in a `--whole` run on 2026-11-30 (at `fa88ae5e7`; "captures only the selected rows in a bounded
-capture window", `expected false to be true`) and passed when run alone. It was not reproduced.
-
-**Why it matters:** a whole-suite run that fails on an unrelated test sends a session looking for a cause in its own
-change.
-
-**Suggested handling:** run the file repeatedly under whole-suite load to see whether it times out or races, then widen
-its wait or isolate it.
-
-### `check:tests` does not see a test file outside its root directories
-
-`findTestFiles` in `util/testInventory.mjs` walks `TEST_ROOTS` (`src`, `server`, `shared`, `util`, `e2e`) and the
-repository root's own files, while Vitest collects by pattern in any directory its config does not exclude. A test file
-in a new top-level directory would run in the gate but get no runner, slow-tag, or line-budget check. Read on
-2026-11-30; no such file exists today.
-
-**Why it matters:** A new test directory would be outside the size budget without any sign.
-
-**Suggested handling:** Compare the files Vitest collects with `findTestFiles` and fail on the difference.
-
-## UI
-
-### A failed Iris request leaves a saved turn that blocks input when reopened
-
-`submitUserInput` in `src/lib/Others/IrisModal.svelte` calls `pushDialogue` before `requestLLM`, and `pushDialogue`
-saves the whole dialogue in `settings.ui.irisDialogue`. On a non-success reply, `requestLLM` alerts and pops only the
-mounted `dialogue` copy without saving the rollback. Closing and reopening remounts `IrisModal`; `onMount` reloads the
-saved user line and types it, after which `waitingForReply` disables input and Send because the final speaker is `You`.
-Read on 2026-11-27 by two readers, not run.
-
-**Why it matters:** A provider refusal can leave the user unable to send in reopened Iris, while the unfinished prompt
-remains in the saved UI record.
-
-**Suggested handling:** Track the in-flight request separately from the last saved speaker, and persist or otherwise
-reconcile the failed-turn rollback.

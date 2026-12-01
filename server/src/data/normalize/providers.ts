@@ -1,5 +1,9 @@
 import { normalizeRequestInterceptions } from "../../../../shared/llm/interception.ts";
-import { MIN_RESPONSE_LENGTH_FIELDS, normalizeMinResponseLength } from "../../../../shared/llm/responseChecks.ts";
+import {
+    MIN_RESPONSE_LENGTH_FIELDS,
+    normalizeBannedScripts,
+    normalizeMinResponseLength,
+} from "../../../../shared/llm/responseChecks.ts";
 import type { SectionResource } from "../../../../shared/resources.ts";
 import { REQUEST_HISTORY_DEFAULT_LIMIT } from "../requestHistory.ts";
 import { normalizeSection, type SectionSpec } from "./shared.ts";
@@ -65,6 +69,7 @@ const spec: SectionSpec<"providers"> = {
 export function normalizeProviders(input: unknown): SectionResource<"providers"> {
     const record = normalizeSection("providers", spec, input);
     record.requestInterceptions = normalizeRequestInterceptions(record.requestInterceptions);
+    record.banCharacterset = normalizeBannedScripts(record.banCharacterset);
     // A stored minimum is the whole number the response check enforces.
     for (const field of Object.values(MIN_RESPONSE_LENGTH_FIELDS)) {
         record[field] = normalizeMinResponseLength(record[field]);

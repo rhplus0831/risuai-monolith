@@ -69,6 +69,8 @@ export type TransportArgument = RequestArgs & {
     /** A chatless request's captured ids (`requestDataArgument.requestIds`). */
     requestIds?: { presetId: string; modelPresetId: string; personaId: string };
     tools?: MCPTool[];
+    /** The selection that supplied discovered tools for a chatless request. */
+    toolChatRef?: ChatRef | null;
     /** The request chat's owner when the request began (`requestChatData`); captured here otherwise. */
     chatOwner?: string;
 };
@@ -150,7 +152,8 @@ export async function requestServer(
     const chatRef = arg.chatRef ?? arg.pluginContext?.chatRef ?? null;
     // A parse the server asks for without a chat runs on the chat that was selected now.
     const parseChatRef = chatRef ?? selectedChatRef();
-    const pluginContext = arg.pluginContext ?? capturePluginContext(parseChatRef);
+    const toolChatRef = chatRef ?? (arg.toolChatRef === undefined ? parseChatRef : arg.toolChatRef);
+    const pluginContext = arg.pluginContext ?? capturePluginContext(toolChatRef);
     // The ids: a chat's request names its captured context's (the chat's binding when it was
     // captured, or a job callback's targets), else the chat's complete binding; a request without a
     // chat names the ids its caller captured (`requestIds`), else the settings views' (the selected
@@ -249,9 +252,8 @@ export async function requestServer(
         return fail("Aborted");
     }
     abortSignal?.addEventListener("abort", onAbort, { once: true });
-    // The request's chat and its parse chat stay loaded until its events end: its tool records are
-    // read and stored there, and the server's CBS callbacks parse there (`detach` releases them).
-    const targets = [chatRef, parseChatRef].filter(
+    // Keep the chats for tool records, CBS parses and MCP callbacks loaded until the events end.
+    const targets = [chatRef, parseChatRef, toolChatRef].filter(
         (ref, index, all): ref is ChatRef =>
             ref !== null &&
             all.findIndex((other) => other?.chaId === ref.chaId && other.chatId === ref.chatId) === index,
@@ -360,8 +362,9 @@ export async function requestServer(
         controller,
         detach,
         clientId: body.clientId,
+        chatRef,
         parseChatRef,
-        toolChatRef: chatRef,
+        toolChatRef,
         pluginContext,
         scope,
         targetsHeld,
@@ -398,9 +401,11 @@ type ReadOptions = {
     detach: () => void;
     clientId: string;
     /** The request's chat: a remembered tool call is stored with it (none: this browser's own store). */
-    toolChatRef: { chaId: string; chatId: string } | null;
+    chatRef: ChatRef | null;
     /** The chat a parse without its own target runs on (the request's, else the one selected at its start). */
-    parseChatRef: { chaId: string; chatId: string } | null;
+    parseChatRef: ChatRef | null;
+    /** The chat whose MCP registry is used for callbacks. */
+    toolChatRef: ChatRef | null;
     scope: { presetId: string; modelPresetId: string; personaId: string };
     /** Whether the request's chats are still the ones it began with (a callback or record for a replaced chat is refused). */
     targetsHeld: () => boolean;
@@ -470,11 +475,11 @@ async function readEvents(body: ReadableStream<Uint8Array>, options: ReadOptions
             }
             let value: unknown;
             if (event.name === "mcpTool") {
-                // The request's chat chooses the module MCP servers. Its controller also stops MCP network work.
+                // Dispatch against the chat that supplied the tool list.
                 value = await callTool(
                     event.payload.name,
                     event.payload.args,
-                    options.toolChatRef ?? options.parseChatRef,
+                    options.toolChatRef,
                     options.pluginContext,
                     options.controller.signal,
                 );
@@ -565,7 +570,7 @@ async function readEvents(body: ReadableStream<Uint8Array>, options: ReadOptions
                 if (!options.targetsHeld()) {
                     throw new Error("The chat this request is for no longer exists");
                 }
-                await encodeToolCall(event.record, options.toolChatRef);
+                await encodeToolCall(event.record, options.chatRef);
                 return;
             case "callback":
                 // Not awaited: the server waits for the answer, and later events keep coming.

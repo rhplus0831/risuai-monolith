@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // 28 s / 23 s.
 
 type Reply = { status?: number; body: unknown };
-type Handler = (path: string, body: any, signal?: AbortSignal) => Reply | Promise<Reply>;
+type Handler = (path: string, body: any, signal?: AbortSignal) => Reply | Response | Promise<Reply | Response>;
 
 const state = vi.hoisted(() => ({
     current: null as { chaId: string; chatId: string } | null,
@@ -111,6 +111,7 @@ vi.mock("../../storage/serverAuth", async () =>
             const signal = init!.signal!;
             state.calls.push({ path, body, headers: init!.headers as Record<string, string>, signal });
             const reply = await state.handler(path, body, signal);
+            if (reply instanceof Response) return reply;
             return Response.json(reply.body, { status: reply.status ?? 200 });
         },
     }),
@@ -911,6 +912,47 @@ describe("batching and splitting", () => {
         expect(state.toasts).toEqual([]);
         expect(event).not.toHaveBeenCalledWith(expect.objectContaining({ notice: "transformFailed" }));
         expect(failed).not.toHaveBeenCalled();
+    });
+
+    it("keeps permits through the resent snapshot's expiry while retaining the original render deadline", async () => {
+        const refs = [newChat(), newChat(), newChat()];
+        for (const ref of refs) state.unacked.add(key(ref));
+        state.hooks.editdisplay.add((text) => text);
+        state.handler = (path, body, signal) => {
+            if (path !== "/api/transform" || body.targets[0].source !== "retry") return defaultHandler(path, body);
+            if (state.unacked.size > 0) return { status: 409, body: { error: "chatBindingMismatch" } };
+            const response = new Response(null, { status: 200 });
+            vi.spyOn(response, "json").mockImplementation(
+                () =>
+                    new Promise((_resolve, reject) => {
+                        signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+                    }),
+            );
+            return response;
+        };
+        const render = (ref: { chaId: string }, text: string) =>
+            serverProcessScript(char(ref.chaId), text, "editdisplay", -1, {}, captureTransform(-1)!, "message");
+        const start = Date.now();
+        const advanceTo = (ms: number) => vi.advanceTimersByTimeAsync(start + ms - Date.now());
+        const renders = refs.map((ref) => {
+            state.current = ref;
+            return settledFlag(render(ref, "retry"));
+        });
+        await advanceTo(1_000);
+        expect(transformPosts()).toHaveLength(3);
+        state.unacked.clear();
+        await advanceTo(27_900);
+        expect(transformPosts()).toHaveLength(6);
+        expect(renders.every((render) => !render.done)).toBe(true);
+        await advanceTo(28_100);
+        expect(renders.map((render) => render.value?.data)).toEqual(["retry", "retry", "retry"]);
+
+        const queued = settledFlag(render(newChat(), "next"));
+        // The original 30 s TTL plus the transit margin has passed, while the retry's is still running.
+        await advanceTo(31_100);
+        expect(transformPosts()).toHaveLength(6);
+        await advanceTo(32_100);
+        expect(queued.value?.data).toBe("post(pre(next))");
     });
 
     it("reports the binding refusal when the resent render is refused again, without a third request", async () => {
