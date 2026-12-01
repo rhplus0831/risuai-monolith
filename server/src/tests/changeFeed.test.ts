@@ -1677,6 +1677,35 @@ describe("the publication patch budget", () => {
         ]);
     });
 
+    it("publishes only the final ref for a key patched in two independent nested commits", () => {
+        const { store, events } = budgetSetup();
+        const repeated = field(store, "repeated");
+        const distinct = ["a", "b", "c", "d"].map((id) => field(store, id));
+        events.length = 0;
+
+        store.applyChanges({
+            get ops() {
+                const first = store.applyChanges({ ops: [{ ...repeated.op, patch: { set: { blob: "first" } } }] });
+                store.applyChanges({
+                    ops: [{ ...repeated.op, baseRevision: first.results[0].revision }, ...distinct.map(({ op }) => op)],
+                });
+                return [];
+            },
+        });
+
+        expect(events).toEqual([
+            {
+                type: "change",
+                epoch: store.epoch(),
+                cursor: store.cursor(),
+                changes: {
+                    ...empty,
+                    resources: [repeated.ref(), ...distinct.map((entry) => ({ ...entry.ref(), patch: entry.patch }))],
+                },
+            },
+        ]);
+    });
+
     it("budgets committed nested writes together after the outer write rolls back", () => {
         const { store, events } = budgetSetup();
         const large = ["a", "b", "c", "d", "overflow"].map((id) => field(store, id));

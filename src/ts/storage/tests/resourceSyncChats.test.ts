@@ -427,6 +427,73 @@ describe("the flush barrier", () => {
 });
 
 describe("request caps", () => {
+    async function measureOversizedUnit(matches: (part: Record<string, unknown>) => boolean) {
+        const sizing = await import("../utf8ByteLength");
+        const measure = sizing.utf8ByteLength;
+        const oversizedBytes = 100 * 1024 * 1024 - 64 * 1024 - 38 + 1;
+        vi.spyOn(sizing, "utf8ByteLength").mockImplementation((text) => {
+            if (!text.startsWith("{")) return measure(text);
+            let part: Record<string, unknown>;
+            try {
+                part = JSON.parse(text);
+            } catch {
+                return measure(text);
+            }
+            return matches(part) ? oversizedBytes : measure(text);
+        });
+    }
+
+    it("refuses a character one byte over the framed cap and holds its first chat while settings save", async () => {
+        const { fake, sync, settings } = await boot();
+        const { addCharacter } = await import("../characterStore.svelte");
+        await measureOversizedUnit(
+            ({ kind, id, baseRevision }) => kind === "characters" && id === "d" && baseRevision === null,
+        );
+        addCharacter({
+            chaId: "d",
+            name: "D",
+            type: "character",
+            chats: [{ id: "d1", name: "First chat", message: [] }],
+        });
+        settings.ui.theme = "independent theme";
+
+        await expect(sync.flushResources()).rejects.toMatchObject({ status: 413 });
+        expect(sync.refusedItems()).toEqual([
+            expect.objectContaining({ kind: "record", resourceKind: "characters", id: "d" }),
+        ]);
+        for (const body of fake.batchBodies()) {
+            expect(body.ops).not.toContainEqual(expect.objectContaining({ kind: "characters", id: "d" }));
+            expect(body.chats).toEqual([]);
+        }
+        expect(fake.record("characters", "d")).toBeNull();
+        expect(fake.chat("d", "d1")).toBeNull();
+        expect(fake.record("ui", "main")!.data.theme).toBe("independent theme");
+    });
+
+    it("quarantines a single append one byte over the framed cap while another chat saves", async () => {
+        const { fake, sync, chat } = await boot();
+        await measureOversizedUnit(
+            ({ characterId, chatId, ops }) =>
+                characterId === "c" &&
+                chatId === "k" &&
+                Array.isArray(ops) &&
+                ops.length === 1 &&
+                ops[0].op === "append",
+        );
+        chat.appendMessage(refK, m("d", "oversized append"));
+        chat.setChatMeta(refJ, { note: "independent edit" });
+
+        expect(await sync.flushResources()).toEqual({ discarded: ["chats/c/k"], refused: ["chats/c/k"] });
+        expect(sync.refusedItems()).toEqual([
+            expect.objectContaining({ kind: "chat", chatId: "k", reason: "The chat k is too large to save" }),
+        ]);
+        expect(
+            fake.batchBodies().flatMap((body) => body.chats.map((group: { chatId: string }) => group.chatId)),
+        ).toEqual(["j"]);
+        expect(fake.texts("c", "k")).toEqual(["A", "B", "C"]);
+        expect(fake.chat("c", "j")!.data.note).toBe("independent edit");
+    });
+
     it("repeats pre-dispatch oversized notices after an edit and Retry without automatic attempts or blocking unrelated saves", async () => {
         const { fake, sync, chat, settings } = await boot();
         const collect = chat.takeChatWork;

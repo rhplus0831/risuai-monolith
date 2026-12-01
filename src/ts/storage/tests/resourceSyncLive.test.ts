@@ -1316,6 +1316,36 @@ describe("the reconcile after a `hello`", () => {
 });
 
 describe("halting for a restore", () => {
+    it("leaves record and chat saves unacknowledged when a successful batch answers after the restore halt", async () => {
+        const { fake, sync, client, settings, chat, intercept, live } = await boot();
+        alerts.terminal.mockReturnValueOnce(new Promise(() => {}));
+        live.paused = true;
+        intercept.hold = (path) => path === "/api/resources/batch";
+        settings.ui.iconsize = 44;
+        chat.setMessageText(refK, "a", "sent before restore");
+        const flushing = expect(sync.flushResources()).rejects.toThrow("Saving stopped: the server data was restored");
+        await vi.advanceTimersByTimeAsync(0);
+        expect(intercept.release).not.toBeNull();
+        expect(fake.batchCount()).toBe(1);
+        expect(fake.record("ui", "main")!.data.iconsize).toBe(44);
+        expect(fake.texts("c", "k")[0]).toBe("sent before restore");
+
+        client.epochMismatch("restored-epoch");
+        expect(alerts.terminal).toHaveBeenCalledExactlyOnceWith("restored");
+        const recordAtHalt = sync.heldRecordRevision("ui", "main");
+        const chatAtHalt = chat.heldChatRevision(refK);
+        expect(recordAtHalt).not.toBe(fake.record("ui", "main")!.revision);
+        expect(chatAtHalt).not.toBe(fake.chat("c", "k")!.revision);
+        expect(chat.chatHasUnackedWork(refK)).toBe(true);
+
+        intercept.release!();
+        await flushing;
+        expect(location.reload).not.toHaveBeenCalled();
+        expect(sync.heldRecordRevision("ui", "main")).toBe(recordAtHalt);
+        expect(chat.heldChatRevision(refK)).toBe(chatAtHalt);
+        expect(chat.chatHasUnackedWork(refK)).toBe(true);
+    });
+
     it("applies nothing and sends nothing more once an epoch change lands during a live read", async () => {
         const { fake, client, settings, character, intercept } = await boot();
         intercept.hold = (path) => path === "/api/resources/read";

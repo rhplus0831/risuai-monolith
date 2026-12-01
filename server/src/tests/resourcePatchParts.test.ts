@@ -763,6 +763,54 @@ describe("general record patch writes", () => {
         expect(other.store.get(transformed, "main")!.data).toEqual(JSON.parse('{"version":2,"__proto__":2}'));
     });
 
+    it("keeps the newest of five small patch bases and reparses the oldest", () => {
+        const { store, characters: kind, text } = side(FAST);
+        const write = (id: string, desc: string) =>
+            store.applyBatch([{ kind, id, baseRevision: store.revisionOf(kind, id), patch: { set: { desc } } }]);
+        for (const id of ["a", "b", "c", "d", "e"]) {
+            store.put(kind, id, { chaId: id }, null);
+            write(id, "warm");
+        }
+        const newest = text(kind, "e");
+        const oldest = text(kind, "a");
+        const parse = vi.spyOn(JSON, "parse");
+        try {
+            write("e", "next");
+            expect(parse).not.toHaveBeenCalledWith(newest);
+            write("a", "next");
+            expect(parse).toHaveBeenCalledWith(oldest);
+        } finally {
+            parse.mockRestore();
+        }
+    });
+
+    it("charges retained dictionary entry text against the patch base budget", () => {
+        const kind = FAST.get("pluginStorage")!;
+        // The record text costs about 16 Ki units. Retained dictionary text adds another 4 Ki units.
+        const { store, text } = side(FAST, { patchBaseMaxUnits: 18 * 1024 });
+        const large = "x".repeat(4 * 1024);
+        store.put(kind, "main", { _ownedPluginStorage: { large, small: 0 } }, null);
+        const write = (small: number) =>
+            store.applyBatch([
+                {
+                    kind,
+                    id: "main",
+                    baseRevision: store.revisionOf(kind, "main"),
+                    patch: { nested: { _ownedPluginStorage: { set: { small } } } },
+                },
+            ]);
+        write(1);
+        const base = text(kind, "main");
+        const parse = vi.spyOn(JSON, "parse");
+        try {
+            write(2);
+            expect(parse).toHaveBeenCalledWith(base);
+        } finally {
+            parse.mockRestore();
+        }
+        expect(store.get(kind, "main")!.data).toEqual({ _ownedPluginStorage: { large, small: 2 } });
+    });
+
     /**
      * The cache at a budget of 64 units per `unit` characters: three texts of 6 `unit`s (24 units each
      * at four per character) leave room for two, and one of 17 `unit`s (68) is never kept.

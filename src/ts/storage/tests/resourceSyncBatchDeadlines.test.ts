@@ -53,6 +53,13 @@ function baseAllowance(init: RequestInit) {
     return 45_000 + (1000 * Buffer.byteLength(String(init.body))) / (32 * 1024);
 }
 
+async function expectBaseDeadline(init: RequestInit) {
+    await vi.advanceTimersByTimeAsync(Math.floor(baseAllowance(init)) - 1);
+    expect(init.signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(init.signal?.aborted).toBe(true);
+}
+
 // Only a completed transfer can pass its JSON to the store. The production deadline drives the abort.
 async function transfer(ms: number, signal?: AbortSignal | null) {
     let timer: ReturnType<typeof setTimeout>;
@@ -304,4 +311,48 @@ it("extends a batch carrying a retried reorder and resets its allowance on an an
     expect(batch.mock.calls.map(([init]) => init.signal?.aborted)).toEqual([true, false, true, false]);
     expect(fake.order("c")!.ids).toEqual(["j", "k"]);
     expect(fake.record("ui", "main")!.data.theme).toBe("saved with reorder");
+});
+
+it("returns to the base save allowance after a timed-out batch receives a 429 on retry", async () => {
+    const { batch, settings } = await boot();
+    batch
+        .mockImplementationOnce((init) => unanswered(init.signal))
+        .mockResolvedValueOnce(Response.json({ error: "Too many requests" }, { status: 429 }))
+        .mockImplementationOnce((init) => unanswered(init.signal));
+    settings.ui.theme = "retry this edit";
+
+    await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+    expect(batch).toHaveBeenCalledTimes(1);
+    const [first] = batch.mock.calls[0];
+    await expectBaseDeadline(first);
+    await advanceUntil(() => batch.mock.calls.length === 3);
+    expect(batch).toHaveBeenCalledTimes(3);
+    const [third] = batch.mock.calls[2];
+    expect(third.body).toBe(first.body);
+    await expectBaseDeadline(third);
+});
+
+it("uses the base allowance for a reorder queued while an earlier reorder of that character times out", async () => {
+    const { batch, chat } = await boot();
+    batch
+        .mockImplementationOnce((init) => unanswered(init.signal))
+        .mockImplementationOnce((init) => unanswered(init.signal));
+    chat.reorderChats("c", ["j", "k"]);
+    await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+    expect(batch).toHaveBeenCalledTimes(1);
+    const [first] = batch.mock.calls[0];
+    expect(JSON.parse(String(first.body)).chatOrders).toEqual([
+        expect.objectContaining({ characterId: "c", ids: ["j", "k"] }),
+    ]);
+
+    chat.reorderChats("c", ["k", "j"]);
+    await expectBaseDeadline(first);
+    expect(batch).toHaveBeenCalledTimes(1);
+    await advanceUntil(() => batch.mock.calls.length === 2);
+    expect(batch).toHaveBeenCalledTimes(2);
+    const [second] = batch.mock.calls[1];
+    expect(JSON.parse(String(second.body)).chatOrders).toEqual([
+        expect.objectContaining({ characterId: "c", ids: ["k", "j"] }),
+    ]);
+    await expectBaseDeadline(second);
 });

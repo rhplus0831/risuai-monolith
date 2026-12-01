@@ -15,7 +15,12 @@ import { StoreBackedServer } from "./storeBackedServer";
 
 const { server, alerts } = vi.hoisted(() => ({
     server: { current: null as any },
-    alerts: { error: vi.fn(), normal: vi.fn(), normalWait: vi.fn(async () => undefined) },
+    alerts: {
+        error: vi.fn(),
+        normal: vi.fn(),
+        normalWait: vi.fn(async () => undefined),
+        terminal: vi.fn(async () => undefined),
+    },
 }));
 
 vi.mock("../serverAuth", () => ({
@@ -28,6 +33,7 @@ vi.mock("../../alert", async () =>
         alertNormal: alerts.normal,
         alertReloadNotice: alerts.normal,
         alertNormalWait: alerts.normalWait,
+        alertTerminal: alerts.terminal,
     }),
 );
 vi.mock("src/lang", () => ({
@@ -84,7 +90,7 @@ async function boot() {
 beforeAll(() => warmMutationGraph(), 60_000);
 
 beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     vi.stubGlobal("location", { reload: vi.fn() });
 });
 
@@ -162,7 +168,7 @@ describe("a late unload answer after the chat's character or work is gone", () =
         server.current = fake;
         const keepalive: Promise<unknown>[] = [];
         const keepaliveFails = { current: false };
-        vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+        const rawFetch = vi.fn((path: string, init: RequestInit) => {
             const answer = fake.fetch(path, init);
             if (new Headers(init.headers).get(RESOURCE_EPOCH_HEADER) !== fake.store.epoch()) {
                 return answer;
@@ -175,6 +181,7 @@ describe("a late unload answer after the chat's character or work is gone", () =
             keepalive.push(seen);
             return seen;
         });
+        vi.stubGlobal("fetch", rawFetch);
 
         const client: Client = await import("../resourceClient");
         const sync: Sync = await import("../resourceSync.svelte");
@@ -195,7 +202,7 @@ describe("a late unload answer after the chat's character or work is gone", () =
         fake.requests.length = 0;
         const characters = () => characterStore.characterList() as any[];
         const mirrorIds = () => chat.chatList("c").map((entry) => entry.id);
-        return { fake, sync, chat, characterStore, keepalive, keepaliveFails, characters, mirrorIds };
+        return { fake, client, sync, chat, characterStore, rawFetch, keepalive, keepaliveFails, characters, mirrorIds };
     }
     type Booted = Awaited<ReturnType<typeof bootStore>>;
 
@@ -205,7 +212,8 @@ describe("a late unload answer after the chat's character or work is gone", () =
         h.fake.holdNextBatchResponse = true;
         window.dispatchEvent(new Event("pagehide"));
         expect(h.keepalive).toHaveLength(1);
-        await vi.waitFor(() => expect(h.fake.releaseBatchResponse).not.toBeNull());
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.fake.releaseBatchResponse).not.toBeNull();
         expect(h.fake.texts("c", "k")).toEqual(["unload write"]);
         expect(h.chat.hasUnsavedChatWork()).toBe(true);
     }
@@ -214,10 +222,47 @@ describe("a late unload answer after the chat's character or work is gone", () =
     async function releaseUnloadAnswer(h: Booted) {
         h.fake.releaseBatchResponse!();
         await h.keepalive[0].catch(() => undefined);
-        for (let i = 0; i < 10; i++) {
-            await vi.advanceTimersByTimeAsync(1);
-        }
+        await vi.advanceTimersByTimeAsync(0);
     }
+
+    it("sends no keepalive for an eligible chat edit on pagehide while the restore notice is open", async ({
+        onTestFinished,
+    }) => {
+        const { fake, sync, client, chat, rawFetch } = await bootStore();
+        onTestFinished(sync.stopResourceSync);
+        alerts.terminal.mockReturnValueOnce(new Promise(() => {}));
+        client.prepareUnloadAuth();
+        await vi.advanceTimersByTimeAsync(0);
+        chat.setMessageText(refK, "k-message", "queued before restore");
+        expect(chat.unloadPendingChatWork(client.UNLOAD_BODY_LIMIT)).toHaveLength(1);
+
+        client.epochMismatch("restored-epoch");
+        expect(alerts.terminal).toHaveBeenCalledExactlyOnceWith("restored");
+        rawFetch.mockClear();
+        window.dispatchEvent(new Event("pagehide"));
+        expect(rawFetch).not.toHaveBeenCalled();
+        expect(fake.texts("c", "k")).toEqual(["K"]);
+        expect(location.reload).not.toHaveBeenCalled();
+    });
+
+    it("leaves a keepalive group unacknowledged when its success reaches the page after the restore halt", async ({
+        onTestFinished,
+    }) => {
+        const h = await bootStore();
+        onTestFinished(h.sync.stopResourceSync);
+        alerts.terminal.mockReturnValueOnce(new Promise(() => {}));
+        await holdUnloadAnswer(h);
+        h.client.epochMismatch("restored-epoch");
+        expect(alerts.terminal).toHaveBeenCalledExactlyOnceWith("restored");
+        const atHalt = h.chat.heldChatRevision(refK);
+        expect(atHalt).not.toBe(h.fake.chat("c", "k")!.revision);
+        expect(h.chat.chatHasUnackedWork(refK)).toBe(true);
+
+        await releaseUnloadAnswer(h);
+        expect(location.reload).not.toHaveBeenCalled();
+        expect(h.chat.heldChatRevision(refK)).toBe(atHalt);
+        expect(h.chat.chatHasUnackedWork(refK)).toBe(true);
+    });
 
     /** The late answer changed nothing: no revision of `k`, no work, nothing more sent, no warning. */
     async function expectNothingLeft(h: Booted, batches: number) {

@@ -1411,6 +1411,39 @@ describe("bounded reconnect replay", () => {
         }
     });
 
+    it("aborts the fallback listing at the replay's original deadline and reconnects after backoff", async () => {
+        const ws = await reconnect(await seed(10));
+        ws.silent = true;
+        vi.mocked(Math.random).mockReturnValue(0);
+        let expire!: (value: { epoch: string; cursor: number; expired: true }) => void;
+        mocks.listChanges.mockReturnValueOnce(new Promise((resolve) => (expire = resolve)));
+        mocks.listRevisions.mockReturnValueOnce(new Promise(() => {}));
+        hello(ws, away, 20);
+
+        await vi.advanceTimersByTimeAsync(feed.RECONCILE_DEADLINE_MS - 1);
+        expect(mocks.listRevisions).not.toHaveBeenCalled();
+        expire({ epoch: "E1", cursor: 20, expired: true });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.listRevisions).toHaveBeenCalledTimes(1);
+        const { signal } = mocks.listRevisions.mock.calls[0][0] as { signal: AbortSignal };
+        expect(signal.aborted).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(signal.aborted).toBe(true);
+        expect(ws.closed).toBe(true);
+        expect(mocks.reconcileRemote).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(999);
+        expect(FakeSocket.instances.at(-1)).toBe(ws);
+        await vi.advanceTimersByTimeAsync(1);
+        const next = FakeSocket.instances.at(-1)!;
+        expect(next).not.toBe(ws);
+        next.open();
+        mocks.listRevisions.mockResolvedValueOnce(away);
+        hello(next, away);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.reconcileRemote).toHaveBeenCalledExactlyOnceWith(away);
+    });
+
     it("reads the listing on first connection and when either the held cursor or an older server's hello cursor is absent", async () => {
         let ws = await seed();
         ws = await reconnect(ws);

@@ -20,7 +20,7 @@ import { deleteChatThroughTrash } from "./chatDeletion.ts";
 import { INJECTED_COPY_FAILURE, installSnapshot, stageSnapshot, withFailingInstallCopy } from "./stagedRestore.ts";
 import { verifyStagedFile } from "../data/restore/stageValidatedSnapshot.ts";
 import type { ChatOp } from "../../../shared/chats.ts";
-import type { ChangeSet } from "../../../shared/resources.ts";
+import { parseRevisionToken, type ChangeSet } from "../../../shared/resources.ts";
 
 const root: ResourceKind = { name: "root", schemaVersion: 1, normalize: (input) => input };
 const presets: ResourceKind = { name: "presets", schemaVersion: 2, normalize: (input) => input };
@@ -77,6 +77,38 @@ describe("bounded revision replay", () => {
             changes,
         });
     }
+
+    it("refuses a batched delete from an earlier character incarnation without changing its chats or sibling writes", () => {
+        const store = open();
+        const old = store.put(characters, "c", { chaId: "c", name: "old" }, null).revision;
+        store.delete(characters, "c", old);
+        const current = store.put(characters, "c", { chaId: "c", name: "new" }, null);
+        expect(current.revision).not.toBe(old);
+        expect(parseRevisionToken(current.revision)?.revision).toBe(parseRevisionToken(old)?.revision);
+        store.applyChanges({ chats: [createChat("c", "k")] });
+        const before = store.readKinds([characters], { chats: true });
+        const chat = store.readChatSource("c", "k");
+        const sibling = store.put(root, "sibling", { value: 1 }, null);
+
+        let error: unknown;
+        try {
+            store.applyChanges({
+                ops: [
+                    { kind: root, id: "sibling", baseRevision: sibling.revision, data: { value: 2 } },
+                    { kind: characters, id: "c", baseRevision: old, delete: true },
+                ],
+            });
+        } catch (thrown) {
+            error = thrown;
+        }
+        expect(error).toBeInstanceOf(ResourceBatchConflictError);
+        expect((error as ResourceBatchConflictError).conflicts).toEqual([
+            { kind: "characters", id: "c", revision: current.revision },
+        ]);
+        expect(store.readKinds([characters], { chats: true })).toEqual(before);
+        expect(store.readChatSource("c", "k")).toEqual(chat);
+        expect(store.get(root, "sibling")).toEqual(sibling);
+    });
 
     it("logs each committed ref once across puts, batches, transactions and character cascades, and nothing from rollbacks", () => {
         const store = open();
