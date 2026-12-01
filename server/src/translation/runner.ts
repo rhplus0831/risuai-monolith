@@ -92,6 +92,8 @@ class TranslationEnd extends Error {
     }
 }
 
+class TranslationSuperseded extends Error {}
+
 const failure = (status: TranslateFailureStatus, error: string): TranslateMessageResult => ({
     ok: false,
     status,
@@ -117,7 +119,7 @@ type RunLife = { controller: AbortController; deadlineAt: number };
 
 type Run = {
     controller: AbortController;
-    /** The hash of the text the run translates (a caller for a newer text waits and translates again). */
+    /** The hash of the committed text this run translates. */
     sourceHash: string;
     /** What every caller of the run gets: the work's result, or the end the controller was aborted with. */
     result: Promise<TranslateMessageResult>;
@@ -131,11 +133,10 @@ export type TranslationRunner = ReturnType<typeof createTranslationRunner>;
  * (`shared/translation/pipeline.ts`) and stores the result with a `setTranslation` chat op, whose
  * commit reaches the tabs as their `chats` resource event.
  *
- * - One run per message: a request for a message in flight joins its run (after its own ids pass the
- *   chat's display binding) and gets the same result, whatever its `force`, when the run translates the
- *   current source text; for a changed text it waits for the run, then enters admission again, Trash
- *   check included. A request that finds a fresh stored translation and is not forced returns it
- *   without a run.
+ * - One joinable run per message: a request joins after its ids pass the chat's display binding
+ *   and the current text matches the run's source. A newer source ends the old run as ignored.
+ *   Once that result settles, the new request enters admission again, including the trash and
+ *   capacity checks. A request for a fresh stored translation returns it without a run unless forced.
  * - A run is not tied to the HTTP request: it runs to its end when the tab goes away, bounded by
  *   `TRANSLATION_DEADLINE_MS`. Maintenance (`pause`) and shutdown (`beginShutdown`) end every run at
  *   once (503) and refuse new ones. An ended run settles its callers at once and never writes: the
@@ -210,6 +211,16 @@ export function createTranslationRunner(deps: {
         }
     };
 
+    /** Reads only the target row at the chat revision observed in the same turn. */
+    const sourceHashAt = (request: TranslateMessageRequest, revision: string): string | null => {
+        const { characterId, chatId, messageId } = request;
+        const read = store.readRefs([], {
+            chatRows: [{ characterId, id: chatId, revision, messageIds: [messageId], meta: [] }],
+        }).chatRows?.[0];
+        const data = read && "rows" in read ? read.rows[0]?.message.data : undefined;
+        return typeof data === "string" ? translationSourceHash(data) : null;
+    };
+
     /** The pipeline run, then the write. Throws only what `settle` maps. */
     async function work(
         request: TranslateMessageRequest,
@@ -228,6 +239,27 @@ export function createTranslationRunner(deps: {
         const from = scope.db.translatorInputLanguage ?? "";
         const sourceHash = translationSourceHash(message.data);
         const expectTranslation = structuredClone(message.translation ?? null);
+        let checkedRevision = scope.chatRevision;
+        const assertCurrentSource = () => {
+            assertLive(life);
+            if (closed) throw new TranslationEnd(503, "The server is shutting down");
+            gate.assertOpen();
+            if (store.epoch() !== epoch) throw new TranslationEnd(503, "The server data is being replaced");
+
+            const state = store.chatTrashState(request.characterId, request.chatId);
+            if (!state) throw new TranslationEnd(404, "The chat no longer exists");
+            if (state.trashedAt !== null) throw new TranslationEnd(409, "chatTrashed");
+            if (state.revision === checkedRevision) return;
+
+            const current = sourceHashAt(request, state.revision);
+            if (current === null) throw new TranslationEnd(404, "The message no longer exists");
+            if (current !== sourceHash) {
+                const end = new TranslationSuperseded();
+                controller.abort(end);
+                throw end;
+            }
+            checkedRevision = state.revision;
+        };
         // One CBS budget for the whole run (every step and retry); a chat variable is never written.
         const evaluator = createCbsEvaluator(
             createJobCbsHost(scope, {
@@ -290,12 +322,9 @@ export function createTranslationRunner(deps: {
         const tokenScope = tokenScopeFor(db);
         let history: Promise<TranslatorHistory> | undefined;
         const historyOf = (): Promise<TranslatorHistory> | undefined => {
-            if (historyCounts.length === 0) {
-                return undefined;
-            }
-            history ??= (async () => {
+            if (!history && historyCounts.length > 0) {
                 const messages = scopeChat(scope)?.message ?? [];
-                const built = await buildTranslatorHistory({
+                history = buildTranslatorHistory({
                     messages,
                     messageIndex: messages.indexOf(message),
                     counts: historyCounts,
@@ -303,31 +332,34 @@ export function createTranslationRunner(deps: {
                     ...(excludeThoughts ? { transformText: stripTranslatorReasoning } : {}),
                     countTokens: async (text) => {
                         await new Promise<void>((resolve) => setImmediate(resolve));
-                        assertLive(life);
-                        const count = await deps.tokens.count(text, tokenScope);
-                        assertLive(life);
-                        return count;
+                        assertCurrentSource();
+                        try {
+                            return await deps.tokens.count(text, tokenScope);
+                        } finally {
+                            assertCurrentSource();
+                        }
                     },
                 });
-                assertLive(life);
-                return built;
-            })();
+            }
             return history;
         };
         // One pipeline run over `sourceText`. Every run of this message shares the controller, the
         // deadline, the job id, the CBS budget, the history, and the single write below.
-        const translateText = async (sourceText: string) =>
-            runTranslatorPipeline(
+        const translateText = async (sourceText: string) => {
+            assertCurrentSource();
+            const history = await historyOf();
+            assertCurrentSource();
+            return runTranslatorPipeline(
                 {
                     steps: preset.steps,
                     sourceText,
                     to,
                     from,
                     translatorNote,
-                    history: await historyOf(),
+                    history,
                 },
                 async ({ messages, maxResponse, model }) => {
-                    assertLive(life);
+                    assertCurrentSource();
                     // A step on a profile runs on that profile (a missing one fails the run), an
                     // inheriting step on the `translate` slot of the run's model preset.
                     const response: requestDataResponse = await requestChatDataOuter(
@@ -346,16 +378,24 @@ export function createTranslationRunner(deps: {
                             attempt: async (arg) => {
                                 // The outer loop yields a turn before each attempt; check the run
                                 // after that turn.
-                                assertLive(life);
-                                return llm.runInJob(spec(arg));
+                                assertCurrentSource();
+                                let answer: requestDataResponse | undefined;
+                                try {
+                                    answer = await llm.runInJob(spec(arg));
+                                    return answer;
+                                } finally {
+                                    try {
+                                        assertCurrentSource();
+                                    } finally {
+                                        if (answer?.type === "streaming") {
+                                            await answer.result.cancel().catch(() => {});
+                                        }
+                                    }
+                                }
                             },
                         },
                     );
-                    if (response.type === "streaming") {
-                        await response.result.cancel().catch(() => {});
-                    }
-                    // An ended run reports its own end, not the request layer's failure it caused.
-                    assertLive(life);
+                    assertCurrentSource();
                     if (response.type === "fail") {
                         throw new TranslationEnd(
                             response.localModelRefusal?.status ?? 502,
@@ -368,6 +408,7 @@ export function createTranslationRunner(deps: {
                     return response.result;
                 },
             );
+        };
         // Send Text As-Is: the whole source in one run, the reply stored as it is; else
         // the source chunk by chunk around its asset and blank lines, one after another. A source the
         // reasoning strip left blank is an empty translation, without a request.
@@ -385,13 +426,8 @@ export function createTranslationRunner(deps: {
             targetLanguage: to,
             translatedAt: now(),
         };
-        // The write fence, in the same synchronous call as the write: the run still live, the server
-        // not shutting down, no maintenance, and the data the run read (its epoch).
-        assertLive(life);
-        if (closed) {
-            throw new TranslationEnd(503, "The server is shutting down");
-        }
-        gate.assertOpen();
+        // Check the committed source in the same synchronous turn as the guarded write.
+        assertCurrentSource();
         const applied = store.applyChanges(
             {
                 chats: [
@@ -415,6 +451,9 @@ export function createTranslationRunner(deps: {
 
     /** What a run that threw ends with. */
     function settle(request: TranslateMessageRequest, error: unknown): TranslateMessageResult {
+        if (error instanceof TranslationSuperseded) {
+            return { ok: true, outcome: "ignored", translation: null };
+        }
         if (error instanceof EmptyTranslationError) {
             return failure(502, "The translation model answered in an unexpected form");
         }
@@ -445,20 +484,11 @@ export function createTranslationRunner(deps: {
         return failure(500, "The translation failed");
     }
 
-    /** The hash of the message's current text, or null when it (or its chat) is gone. */
-    const currentSourceHash = (request: TranslateMessageRequest): string | null => {
-        const chat = store.readRefs([], { chats: [{ characterId: request.characterId, id: request.chatId }] }).chats[0]
-            ?.data;
-        const message = chat?.message.find((entry) => entry.chatId === request.messageId);
-        return message ? translationSourceHash(message.data) : null;
-    };
-
     /**
      * Translates the message: joins its run in flight, returns a fresh stored translation when not
      * forced, or starts a run. Settles when the run ends; the caller's own abort does not end it.
-     * A caller whose message text is not the one the run in flight translates (a continue extended it
-     * meanwhile) waits for that run and then translates the current text: the run's write would be
-     * ignored.
+     * A caller with a newer source ends the old run and enters admission again as soon as its
+     * public result settles. Any outstanding provider work stays counted against capacity.
      */
     function translate(request: TranslateMessageRequest): Promise<TranslateMessageResult> {
         const refused = admission(request);
@@ -490,11 +520,15 @@ export function createTranslationRunner(deps: {
             ) {
                 return Promise.resolve(failure(404, "The request's preset, model preset, or persona no longer exists"));
             }
-            const current = currentSourceHash(request);
-            if (current !== null && current !== inFlight.sourceHash) {
-                // The run translates an older text: its write will be ignored. Translate the current
-                // text once it settles (the run is gone from the map by then; a caller still finds it
-                // through this chain).
+            const revision = store.chatRevision(request.characterId, request.chatId);
+            const current = revision === null ? null : sourceHashAt(request, revision);
+            if (current === null) {
+                const end = new TranslationEnd(404, "The message no longer exists");
+                inFlight.controller.abort(end);
+                return Promise.resolve(settle(request, end));
+            }
+            if (current !== inFlight.sourceHash) {
+                inFlight.controller.abort(new TranslationSuperseded());
                 return inFlight.result.then(() => translate(request));
             }
             return inFlight.result;
@@ -556,18 +590,18 @@ export function createTranslationRunner(deps: {
             TRANSLATION_DEADLINE_MS,
         );
         deadline.unref?.();
+        // The public result can settle while a provider still has outstanding work.
+        const ended = new Promise<TranslateMessageResult>((resolve) => {
+            controller.signal.addEventListener("abort", () => resolve(settle(request, controller.signal.reason)), {
+                once: true,
+            });
+        });
         const done = work(request, scope, message, life, epoch).then(
             (result) => result,
             (error) => settle(request, controller.signal.aborted ? controller.signal.reason : error),
         );
         working.add(done);
         void done.finally(() => working.delete(done));
-        // An end settles every caller at once, whether or not the work has stopped (it writes nothing after).
-        const ended = new Promise<TranslateMessageResult>((resolve) => {
-            controller.signal.addEventListener("abort", () => resolve(settle(request, controller.signal.reason)), {
-                once: true,
-            });
-        });
         const run: Run = {
             controller,
             sourceHash: translationSourceHash(message.data),

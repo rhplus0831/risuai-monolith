@@ -91,6 +91,41 @@ describe("translateHTML render lifetime", () => {
         expect(requestChatData).toHaveBeenCalledTimes(0);
     });
 
+    it("keeps a shared provider alive until both renders abort and fetches fresh after a late reply", async () => {
+        vi.useFakeTimers();
+        let answer!: (response: Response) => void;
+        provider.mockReturnValueOnce(new Promise<Response>((resolve) => (answer = resolve)));
+        const source = "<p>Shared cancelable paragraph</p>";
+        const first = new AbortController();
+        const last = new AbortController();
+        const render = (signal?: AbortSignal) => translateHTML(source, false, "", -1, false, null, signal);
+        const firstResult = render(first.signal).catch((error: unknown) => error);
+        const lastResult = render(last.signal).catch((error: unknown) => error);
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(provider).toHaveBeenCalledOnce();
+            const producer = provider.mock.calls[0][1]?.signal;
+
+            first.abort();
+            expect(await firstResult).toBe(first.signal.reason);
+            expect(producer?.aborted).toBe(false);
+
+            last.abort();
+            expect(await lastResult).toBe(last.signal.reason);
+            expect(producer?.aborted).toBe(true);
+            answer(Response.json([[["Stale translation"]]]));
+            await vi.advanceTimersByTimeAsync(0);
+            expect(await render()).toBe("<p>Translation</p>");
+            expect(provider).toHaveBeenCalledTimes(2);
+        } finally {
+            first.abort();
+            last.abort();
+            answer(Response.json([[["Late translation"]]]));
+            await Promise.all([firstResult, lastResult]);
+            vi.useRealTimers();
+        }
+    });
+
     it("marks a rejected direct Google fetch as transient", async () => {
         provider.mockRejectedValueOnce(new TypeError("Failed to fetch"));
         await expect(translateHTML("<p>Google failure</p>", false, "", -1, false, null)).rejects.toSatisfy(isTransient);

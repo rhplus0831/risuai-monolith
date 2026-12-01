@@ -4,7 +4,7 @@ import { language } from "../../lang";
 import { capturePluginContext } from "../plugins/apiV3/pluginContext";
 import { chatOwnerToken, findChat, pinChat, type ChatRef } from "../storage/chatStore.svelte";
 import { settings } from "../storage/settingsViews.svelte";
-import { countTokensInScope, tabTokenScope } from "../tokenizer";
+import { countTokensBatchInScope, tabTokenScope } from "../tokenizer";
 import { requestChatData } from "./request/request";
 
 /**
@@ -43,10 +43,11 @@ export async function runInputHook(
                 messageIndex: messages.length,
                 counts,
                 maxTokens: settings.memoryTranslateMedia.translatorHistoryMaxTokens,
-                countTokens: (text) => countTokensInScope(text, captured, signal),
+                countTokensBatch: (texts) => countTokensBatchInScope(texts, captured, signal),
             });
         }
 
+        signal.throwIfAborted();
         const response = await requestChatData(
             {
                 formated: inputHookMessages(hook, { content, draft }, history),

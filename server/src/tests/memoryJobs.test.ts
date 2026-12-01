@@ -1151,7 +1151,10 @@ describe("credentials and the other consumers", () => {
             state.embedMode = "leak";
             logged.length = 0;
             const chaId = await seedCharacter();
-            const { events, terminal } = await job("send", chaId, { input: "Hello", userMessageId: "u1" });
+            const { events, terminal } = await job("send", chaId, {
+                input: "Uncached query for embedding leak check",
+                userMessageId: "u1",
+            });
             expect(terminal?.type).toBe("error");
             const forms = [EMBED_KEY, JSON.stringify(EMBED_KEY).slice(1, -1), encodeURIComponent(EMBED_KEY)];
             const everything = JSON.stringify(events) + JSON.stringify(await readChat(chaId)) + logged.join("\n");

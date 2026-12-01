@@ -7,7 +7,7 @@ import type { requestDataResponse, StreamResponseChunk } from "./request/request
 
 const io = vi.hoisted(() => ({
     request: vi.fn<typeof import("./request/request").requestChatData>(),
-    count: vi.fn<typeof import("../tokenizer").countTokensInScope>(),
+    count: vi.fn<typeof import("../tokenizer").countTokensBatchInScope>(),
 }));
 vi.mock("./request/request", async () =>
     (await import("./request/tests/requestMock")).createRequestMock({ requestChatData: io.request }),
@@ -58,20 +58,20 @@ beforeAll(() => warmModules(load));
 beforeEach(async () => {
     vi.resetModules();
     io.request.mockReset().mockResolvedValue({ type: "success", result: "Rewritten text" });
-    io.count.mockReset().mockResolvedValue(1);
+    io.count.mockReset().mockImplementation(async (texts) => texts.map(() => 1));
     m = await load();
-    vi.spyOn(m.tokenizer, "countTokensInScope").mockImplementation(io.count);
+    vi.spyOn(m.tokenizer, "countTokensBatchInScope").mockImplementation(io.count);
     seed();
 });
 afterEach(() => vi.restoreAllMocks());
 
-function seed() {
+function seed(history = messages) {
     const chats = [ref.chatId, other.chatId].map((id) => ({
         id,
         name: id,
         note: "",
         localLore: [],
-        message: id === ref.chatId ? structuredClone(messages) : [],
+        message: id === ref.chatId ? structuredClone(history) : [],
         promptPresetId: id === ref.chatId ? "chat-preset" : "selected-preset",
         modelPresetId: id === ref.chatId ? "chat-preset" : "selected-preset",
         bindedPersona: "persona",
@@ -173,9 +173,8 @@ describe("runInputHook", () => {
     });
 
     it("builds budgeted history through the last message with the chat's captured owner and token scope", async () => {
-        const firstCount = deferred<number>();
+        const firstCount = deferred<number[]>();
         io.count.mockReturnValueOnce(firstCount.promise);
-        const history = vi.spyOn(m.history, "buildTranslatorHistory");
         const scope = vi.spyOn(m.tokenizer, "tabTokenScope");
         const { pin, release } = observePin();
         const values = input();
@@ -192,27 +191,23 @@ describe("runInputHook", () => {
         expect(release).not.toHaveBeenCalled();
         expect(io.request).not.toHaveBeenCalled();
         expect(scope).toHaveBeenCalledExactlyOnceWith({ presetId: "chat-preset", modelPresetId: "chat-preset" });
-        expect(history).toHaveBeenCalledExactlyOnceWith({
-            messages,
-            messageIndex: 2,
-            counts: expect.toSatisfy((counts: number[]) => [...counts].sort().join() === "1,2"),
-            maxTokens: 4,
-            countTokens: expect.any(Function),
-        });
-
-        // A new installation changes the owner while history awaits its token count.
-        seed();
-        expect(m.chat.chatOwnerToken(ref.chaId)).not.toBe(owner);
-        firstCount.resolve(1);
-        expect(await run).toBe("Rewritten text");
-        expect(io.count.mock.calls).toEqual(
+        expect(io.count).toHaveBeenCalledExactlyOnceWith(
             [
                 "user: The door opens.\n\n---\n\n",
                 "user: \n\n---\n\n",
                 "char: Someone enters.\n\n---\n\n",
                 "char: Quelqu'un entre.\n\n---\n\n",
-            ].map((text) => [text, expect.objectContaining({ aiModel: "gpt-4o" }), values.signal]),
+            ],
+            expect.objectContaining({ aiModel: "gpt-4o" }),
+            values.signal,
         );
+
+        // A new installation changes the owner while history awaits its token count.
+        seed();
+        expect(m.chat.chatOwnerToken(ref.chaId)).not.toBe(owner);
+        firstCount.resolve([1, 1, 1, 1]);
+        expect(await run).toBe("Rewritten text");
+        expect(io.count).toHaveBeenCalledTimes(1);
         expect(io.request).toHaveBeenCalledExactlyOnceWith(
             expect.objectContaining({
                 formated: [
@@ -231,6 +226,48 @@ describe("runInputHook", () => {
         );
         expect(release).toHaveBeenCalledTimes(1);
     });
+
+    it.each(["draft", "btw"] as const)(
+        "batches %s history once and stops before requesting a model if counting is aborted",
+        async (type) => {
+            seed([{ chatId: "old", role: "char", data: "An earlier scene." }, ...messages]);
+            const withHistory = {
+                ...hook,
+                type,
+                prompt: "{{slot::history::3}}Translations\n{{slot::historytrans::3}}",
+            } as const;
+            const values = input();
+            await expect(m.runner.runInputHook(withHistory, values)).resolves.toBe("Rewritten text");
+            const blocks = [
+                "char: An earlier scene.\n\n---\n\n",
+                "char: \n\n---\n\n",
+                "user: The door opens.\n\n---\n\n",
+                "user: \n\n---\n\n",
+                "char: Someone enters.\n\n---\n\n",
+                "char: Quelqu'un entre.\n\n---\n\n",
+            ];
+            const captured = m.tokenizer.tabTokenScope({ presetId: "chat-preset", modelPresetId: "chat-preset" });
+            expect(io.count).toHaveBeenCalledExactlyOnceWith(blocks, captured, values.signal);
+            expect(io.request.mock.calls[0][0].formated).toEqual([
+                { role: "user", content: blocks[2] + blocks[4] + "Translations\n" + blocks[3] + blocks[5] },
+            ]);
+
+            io.count.mockClear();
+            io.request.mockClear();
+            const pending = deferred<number[]>();
+            io.count.mockReturnValueOnce(pending.promise);
+            const controller = new AbortController();
+            const run = m.runner.runInputHook(withHistory, { ...values, signal: controller.signal });
+            expect(io.count).toHaveBeenCalledExactlyOnceWith(blocks, captured, controller.signal);
+            const reason = new Error("composer canceled");
+            const rejected = expect(run).rejects.toBe(reason);
+            controller.abort(reason);
+            pending.resolve(blocks.map(() => 1));
+            await rejected;
+            expect(io.count).toHaveBeenCalledTimes(1);
+            expect(io.request).not.toHaveBeenCalled();
+        },
+    );
 
     it("rejects a history request when the chat is not loaded", async () => {
         // Install only a list entry, as a chat whose messages have not been loaded.

@@ -13,6 +13,7 @@ describe("createTranslationRunner over a fake request layer", () => {
         calls,
         chatBatch,
         counts,
+        deleteChat,
         enableAutoTranslation,
         fake,
         kindOf,
@@ -25,6 +26,76 @@ describe("createTranslationRunner over a fake request layer", () => {
         target,
         until,
     } = createTranslationRunnerHarness();
+
+    function useTwoSteps() {
+        const preset = createTranslatorPreset("Translate and polish", {
+            steps: [{ prompt: "Translate {{slot::content}}" }, { prompt: "Polish {{slot::prev}}" }],
+        });
+        patch("translatorPresets", { items: [preset], selectedId: preset.id });
+    }
+
+    it("replaces a held first step after a source edit and runs only the replacement's second step", async () => {
+        const { runner } = build();
+        useTwoSteps();
+        const pending = pendingAnswers();
+        const old = runner.translate(req("m0"));
+        await until(() => pending.length === 1);
+        chatBatch([{ op: "setText", id: "m0", text: "edited source" }]);
+        const replacement = runner.translate(req("m0"));
+        expect(calls[0].signal.aborted).toBe(true);
+        expect(await old).toEqual({ ok: true, outcome: "ignored", translation: null });
+        await until(() => pending.length === 2);
+        expect(contents()).toEqual(["Translate text 0", "Translate edited source"]);
+        pending[1].resolve({ type: "success", result: "edited draft" });
+        await until(() => pending.length === 3);
+        expect(contents()[2]).toBe("Polish edited draft");
+        pending[2].resolve({ type: "success", result: "polished edit" });
+        const applied = await replacement;
+        expect(applied).toMatchObject({
+            ok: true,
+            outcome: "applied",
+            translation: { text: "polished edit", sourceHash: translationSourceHash("edited source") },
+        });
+
+        pending[0].resolve({ type: "success", result: "stale draft" });
+        await until(() => runner.workingCount() === 0);
+        expect(calls[1].jobId).not.toBe(calls[0].jobId);
+        expect(calls.map(({ jobId }) => jobId)).toEqual([calls[0].jobId, calls[1].jobId, calls[1].jobId]);
+        expect(message("m0").translation).toEqual(applied.ok && applied.translation);
+    });
+
+    it.each([
+        { interruption: "chat deletion", status: 404, error: "The chat no longer exists" },
+        { interruption: "chat trash", status: 409, error: "chatTrashed" },
+        { interruption: "maintenance pause", status: 503, error: "The server data is being replaced" },
+    ])("stops before the next pipeline step on $interruption", async ({ interruption, status, error }) => {
+        const { runner, store } = build();
+        useTwoSteps();
+        const pending = pendingAnswers();
+        const run = runner.translate(req("m0"));
+        await until(() => pending.length === 1);
+        if (interruption === "chat deletion") {
+            deleteChat();
+        } else if (interruption === "chat trash") {
+            store.applyChanges({ chats: [group("spare", null, [{ op: "create", chat: {} as never }])] });
+            const revision = store.chatRevision("c", "k")!;
+            expect(
+                store.changeChatTrash("trash", { characterId: "c", chatId: "k", revision }, store.epoch(), () => false),
+            ).toMatchObject({ revision: expect.any(String) });
+        } else {
+            runner.pause(error);
+            expect(await run).toEqual({ ok: false, status, error });
+        }
+        pending[0].resolve({ type: "success", result: "discarded draft" });
+        expect(await run).toEqual({ ok: false, status, error });
+        await until(() => runner.workingCount() === 0);
+        expect(contents()).toEqual(["Translate text 0"]);
+        if (interruption === "chat deletion") {
+            expect(readChat().data).toBeNull();
+        } else {
+            expect(message("m0").translation).toBeUndefined();
+        }
+    });
 
     it("runs the preset's steps as detached translate requests over the chat and stores the last output", async () => {
         const { runner } = build({ now: () => 1234 });
@@ -640,7 +711,7 @@ describe("createTranslationRunner over a fake request layer", () => {
         expect(runner.workingCount()).toBe(0);
     });
 
-    it("builds from the run's chat copy: history rows edited during a held count do not change the run, and the target's own edit makes the write ignored", async () => {
+    it("renders captured history even when history rows change during its token count", async () => {
         const { runner } = build();
         appendHistoryRows();
         useHistoryPreset([{ prompt: "A[{{slot::history::10}}] {{slot::content}}" }], true);
@@ -657,21 +728,27 @@ describe("createTranslationRunner over a fake request layer", () => {
         expect(contents()).toEqual([`A[${HISTORY}] target\n\nsecond`]);
         expect(message("h0").data).toBe("changed");
         expect(message("t").translation?.text).toBe("번역");
+    });
 
-        // The target itself edited during the held count: the run finishes on the captured text and
-        // its write is ignored.
-        calls.length = 0;
-        counts.length = 0;
-        const again = holdFirstCount();
-        const second = runner.translate(req("t", { force: true }));
+    it("stops counting and skips all model stages when the target source changes during a count", async () => {
+        const { runner } = build();
+        appendHistoryRows();
+        useHistoryPreset(
+            [{ prompt: "A[{{slot::history::10}}] {{slot::content}}" }, { prompt: "Polish {{slot::prev}}" }],
+            true,
+        );
+        const previous = tr("saved translation", "target\n\nsecond");
+        chatBatch([{ op: "setTranslation", id: "t", translation: previous }]);
+        const held = holdFirstCount();
+        const run = runner.translate(req("t", { force: true }));
         await until(() => counts.length === 1);
         chatBatch([{ op: "setText", id: "t", text: "target edited" }]);
-        again.resolve(1);
-        expect(await second).toEqual({ ok: true, outcome: "ignored", translation: null });
-        expect(contents()).toEqual(["A[user: changed\n\n---\n\nchar: changed too\n\n---\n\n] target\n\nsecond"]);
-        expect(message("t").translation?.text).toBe("번역");
-        expect(message("t").translation?.sourceHash).toBe(translationSourceHash("target\n\nsecond"));
-        expect(runner.workingCount()).toBe(0);
+        held.resolve(1);
+        expect(await run).toEqual({ ok: true, outcome: "ignored", translation: null });
+        await until(() => runner.workingCount() === 0);
+        expect(counts).toHaveLength(1);
+        expect(calls).toHaveLength(0);
+        expect(message("t").translation).toEqual(previous);
     });
 
     it("a count held past the deadline: the callers settle 504 at once, the work stays counted, and the late count brings no further count, request, or write", async () => {

@@ -485,15 +485,10 @@ export async function hypaMemoryV2(
         });
 
         // Split the summary into chunks
-        const splitted = summaryData.data
-            .split("\n\n")
-            .map((e) => e.trim())
-            .filter((e) => e.length > 0);
-
         data.chunks.push(
-            ...splitted.map((e) => ({
+            ...summaryParagraphs(summaryData.data).map((text) => ({
                 mainChunkID: newMainChunkId,
-                text: e,
+                text,
             })),
         );
 
@@ -503,6 +498,7 @@ export async function hypaMemoryV2(
     // Construct the mainPrompt from mainChunks
     mainPrompt = "";
     let mainPromptTokens = 0;
+    const renderedParagraphs = new Set<string>();
     for (const chunk of data.mainChunks) {
         const chunkTokens = await tokenizer.tokenizeChat({
             role: "system",
@@ -511,30 +507,32 @@ export async function hypaMemoryV2(
         if (mainPromptTokens + chunkTokens > allocatedTokens / 2) break;
         mainPrompt += `\n\n${chunk.text}`;
         mainPromptTokens += chunkTokens;
+        for (const paragraph of summaryParagraphs(chunk.text)) {
+            renderedParagraphs.add(paragraph);
+        }
     }
 
     // Fetch additional memory from chunks
-    const processor = new HypaProcesser(host.embeddings, db.hypaModel);
-
     const searchDocumentPrefix = "search_document: ";
     const prefixLength = searchDocumentPrefix.length;
+    const detailTexts = data.chunks.map((chunk) => chunk.text.trim());
+    const candidates = detailTexts.filter((text) => text.length > 0 && !renderedParagraphs.has(text));
 
-    // Add chunks to processor for similarity search
-    await processor.addText(
-        data.chunks.filter((v) => v.text.trim().length > 0).map((v) => searchDocumentPrefix + v.text.trim()), // sometimes this should not be used at all. Risuai does not support embedding model that this is meaningful, isn't it?
-    );
     host.fence();
-
-    let scoredResults: { [key: string]: number } = {};
-    for (let i = 0; i < 3; i++) {
-        // Should parameterize this, fixed length 3 is a magic number without explanation
-        const pop = chats[chats.length - i - 1];
-        if (!pop) break;
-        const searched = await processor.similaritySearchScored(`search_query: ${pop.content}`);
+    const scoredResults: { [key: string]: number } = {};
+    if (candidates.length > 0) {
+        const processor = new HypaProcesser(host.embeddings, db.hypaModel);
+        await processor.addText(candidates.map((text) => searchDocumentPrefix + text));
         host.fence();
-        for (const result of searched) {
-            const score = result[1] / (i + 1);
-            scoredResults[result[0]] = (scoredResults[result[0]] || 0) + score;
+        for (let i = 0; i < 3; i++) {
+            const pop = chats[chats.length - i - 1];
+            if (!pop) break;
+            const searched = await processor.similaritySearchScored(`search_query: ${pop.content}`);
+            host.fence();
+            for (const result of searched) {
+                const score = result[1] / (i + 1);
+                scoredResults[result[0]] = (scoredResults[result[0]] || 0) + score;
+            }
         }
     }
 
@@ -584,4 +582,11 @@ export async function hypaMemoryV2(
         chats: unsummarizedChats,
         memory: toSerializableHypaV2Data(data),
     };
+}
+
+function summaryParagraphs(text: string): string[] {
+    return text
+        .split("\n\n")
+        .map((paragraph) => paragraph.trim())
+        .filter((paragraph) => paragraph.length > 0);
 }

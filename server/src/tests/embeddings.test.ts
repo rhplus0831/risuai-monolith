@@ -139,6 +139,24 @@ afterEach(() => {
 });
 
 describe("HypaProcesser over the providers", () => {
+    it("returns empty rankings without embedding queries and still honors cancellation", async () => {
+        const calls: Call[] = [];
+        const controller = new AbortController();
+        const e = env({ fetch: fakeFetch({ calls }), signal: controller.signal });
+        const first = new HypaProcesser(e);
+        const second = new HypaProcessorV2(e);
+        expect(await first.similaritySearch("q")).toEqual([]);
+        expect(await first.similaritySearchScored("q")).toEqual([]);
+        expect(await second.similaritySearchScoredBatch(["q", "other", "q"])).toEqual([[], [], []]);
+
+        const reason = new Error("search canceled");
+        controller.abort(reason);
+        await expect(first.similaritySearch("q")).rejects.toBe(reason);
+        await expect(first.similaritySearchScored("q")).rejects.toBe(reason);
+        await expect(second.similaritySearchScoredBatch(["q"])).rejects.toBe(reason);
+        expect(calls).toEqual([]);
+    });
+
     it("bounds direct arrays at 50 texts while preserving scalar queries, input type and vector order", async () => {
         const calls: Call[] = [];
         const processor = new HypaProcesser(env({ fetch: fakeFetch({ calls }), db: { hypaModel: "voyage4" } }));
@@ -198,9 +216,8 @@ describe("HypaProcesser over the providers", () => {
         expect(calls).toHaveLength(1);
         expect(calls[0].url).toBe("http://embed.test/v1/embeddings");
         expect(calls[0].headers).toEqual({ "Content-Type": "application/json", Authorization: `Bearer ${CUSTOM_KEY}` });
-        // The duplicate is sent as the client sends it (both copies), and both land in `vectors`.
-        expect(calls[0].body).toEqual({ input: ["near", "far", "near"], model: "emb-model" });
-        expect(first.vectors.map((v) => v.content)).toEqual(["near", "far", "near"]);
+        expect(calls[0].body).toEqual({ input: ["near", "far"], model: "emb-model" });
+        expect(first.vectors.map((v) => v.content)).toEqual(["near", "far"]);
         // The key carries the custom model and the requested endpoint, never the API key.
         expect(shared.get("near|custom-emb-model|endpoint-v1:http://embed.test/v1/embeddings")).toEqual(vector("near"));
         expect(shared.get("near|custom")).toBeNull();
@@ -211,10 +228,11 @@ describe("HypaProcesser over the providers", () => {
         const q = vector("q");
         const dot = (t: string) => vector(t).reduce((sum, x, i) => sum + x * q[i], 0);
         expect(ranked.slice(0, 1)).toEqual([dot("near") >= dot("far") ? "near" : "far"]);
-        expect(ranked).toHaveLength(3);
-        // Warm: another processor of the same job finds every text, and sends nothing.
+        expect(ranked).toHaveLength(2);
+        // Another processor reuses both the documents and the query.
         const second = new HypaProcesser(e);
         await second.addText(["far", "near"]);
+        expect(await second.similaritySearch("q")).toEqual(ranked);
         expect(calls).toHaveLength(2);
         expect(second.vectors.map((v) => [v.content, v.alreadySaved])).toEqual([
             ["far", true],
@@ -223,6 +241,56 @@ describe("HypaProcesser over the providers", () => {
         // Partly warm: only the new text is sent.
         await second.addText(["far", "new"]);
         expect(calls[2].body.input).toEqual(["new"]);
+    });
+
+    it("embeds the query again when the custom model or endpoint changes", async () => {
+        const calls: Call[] = [];
+        const shared = cache();
+        const endpoint = "http://embed.test/v1/embeddings";
+        const other = "http://other-embed.test/v1/embeddings";
+        for (const [url, model] of [
+            [endpoint, "first-model"],
+            [endpoint, "second-model"],
+            [other, "second-model"],
+        ]) {
+            const processor = new HypaProcesser(
+                env({
+                    cache: shared,
+                    fetch: fakeFetch({ calls }),
+                    db: { hypaCustomSettings: { url, model, key: "" } },
+                }),
+            );
+            await processor.addText(["document"]);
+            expect(await processor.similaritySearch("question")).toEqual(["document"]);
+        }
+        expect(calls.filter(({ body }) => body.input === "question").map(({ url, body }) => [url, body.model])).toEqual(
+            [
+                [endpoint, "first-model"],
+                [endpoint, "second-model"],
+                [other, "second-model"],
+            ],
+        );
+    });
+
+    it("reuses a Voyage query across processors without using the document vector for the same text", async () => {
+        const calls: Call[] = [];
+        const e = env({
+            db: { hypaModel: "voyage4" },
+            fetch: fakeFetch({
+                calls,
+                answer: ({ body }) => ({
+                    body: { data: [{ embedding: body.input_type === "document" ? [1, 0] : [0, 1] }] },
+                }),
+            }),
+        });
+        for (const processor of [new HypaProcesser(e), new HypaProcesser(e)]) {
+            await processor.addText(["same text"]);
+            expect(await processor.similaritySearchScored("same text")).toEqual([["same text", 0]]);
+        }
+        expect(calls.map(({ body }) => [body.input, body.input_type])).toEqual([
+            [["same text"], "document"],
+            ["same text", "query"],
+        ]);
     });
 
     it("keeps a custom URL that already ends with /embeddings, and refuses an empty one", async () => {
@@ -562,15 +630,15 @@ describe("custom embedding spaces and cache admission", () => {
         }
     });
 
-    it("loads 2,000 warm texts with linear work and no repeated admission while preserving cold duplicates", async () => {
+    it("loads 2,000 warm texts with linear work and admits each cold or warm text once", async () => {
         const calls: Call[] = [];
         const shared = cache();
         const e = env({ cache: shared, fetch: fakeFetch({ calls }) });
         const texts = Array.from({ length: 2_000 }, (_, i) => `t${i}`);
         const cold = new HypaProcesser(e);
         await cold.addText([texts[0], ...texts]);
-        expect(calls.flatMap(({ body }) => body.input)).toEqual([texts[0], ...texts]);
-        expect(cold.vectors.map(({ content }) => content)).toEqual([texts[0], ...texts]);
+        expect(calls.flatMap(({ body }) => body.input)).toEqual(texts);
+        expect(cold.vectors.map(({ content }) => content)).toEqual(texts);
 
         calls.length = 0;
         const lookups = vi.spyOn(shared, "get");
@@ -662,8 +730,10 @@ describe("what a provider answers", () => {
         await expect(new HypaProcesser(e).addText(["a", "b"])).rejects.toMatchObject({
             name: "ContextualEmbeddingCountError",
         });
-        await expect(new HypaProcesser(e).similaritySearch("q")).rejects.toThrow("malformed vectors");
-        expect(e.cache.stats().rows).toBe(0);
+        const processor = new HypaProcesser(e);
+        await processor.addText(["document"]);
+        await expect(processor.similaritySearch("q")).rejects.toThrow("malformed vectors");
+        expect(e.cache.stats().rows).toBe(1);
     });
 
     it("leaves the keys out of an error text: plain, JSON-escaped, and URL-encoded; a whitespace-only key is not one", async () => {
@@ -915,6 +985,30 @@ describe("HypaProcessorV2", () => {
     });
 
     type Meta = { group: string };
+
+    it.each(["custom", "nomic"] as const)(
+        "embeds identical %s misses once and ranks both IDs with their own metadata",
+        async (model) => {
+            const calls: Call[] = [];
+            const runs: { texts: string[]; model: string }[] = [];
+            const e = env({
+                db: { hypaModel: model },
+                fetch: fakeFetch({ calls }),
+                transformers: fakeTransformers(runs),
+            });
+            const processor = new HypaProcessorV2<Meta>(e);
+            const items = [
+                { id: "first", content: "shared", metadata: { group: "a" } },
+                { id: "second", content: "shared", metadata: { group: "b" } },
+            ];
+            await processor.addTexts(items);
+            expect([...calls.map(({ body }) => body.input), ...runs.map(({ texts }) => texts)]).toEqual([["shared"]]);
+            const ranked = await processor.similaritySearchScored("shared");
+            expect(ranked.map(([{ id, content, metadata }]) => ({ id, content, metadata }))).toEqual(items);
+            expect(ranked[0][0].embedding).toEqual(ranked[1][0].embedding);
+            expect(ranked[0][1]).toBeCloseTo(1);
+        },
+    );
 
     it("embeds API texts in chunks of 50 through the rate limiter, keeps metadata, and gives a cache hit the client's shape (no id)", async () => {
         const calls: Call[] = [];
@@ -1317,9 +1411,14 @@ describe("HypaProcessorV2", () => {
         // Query first, in a fresh cache: the document is still asked for.
         const queryFirst = env({ fetch: fakeFetch({ calls }), db: { hypaModel: "voyageContext4" } });
         const other = new HypaProcessorV2<Meta>(queryFirst);
+        await other.addTexts([{ id: "other", content: "other document" }]);
         await other.similaritySearchScored("same text");
         await other.addTexts([{ id: "d1", content: "same text" }]);
-        expect(calls.slice(2).map((call) => call.body.input_type)).toEqual(["query", "document"]);
+        expect(calls.slice(2).map(({ body }) => [body.input_type, body.inputs])).toEqual([
+            ["document", [["other document"]]],
+            ["query", [["same text"]]],
+            ["document", [["same text"]]],
+        ]);
     });
 
     it("an abort during a rate-limited batch ends the waiting tasks and rejects with the reason", async () => {

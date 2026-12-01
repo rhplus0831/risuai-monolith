@@ -35,15 +35,14 @@ export async function hanuraiMemory(
 ): Promise<{ tokens: number; chats: OpenAIChat[] } | { alert: string }> {
     const db = host.db;
     const tokenizer = arg.tokenizer;
-    const processer = new HypaProcesser(host.embeddings);
-    let addTexts: string[] = [];
+    const candidates: string[] = [];
     const queryStartIndex = chats.length - maxRecentChatQuery;
-    chats.map((chat, index) => {
+    for (const [index, chat] of chats.entries()) {
         if (queryStartIndex < index) {
-            return;
+            break;
         }
         if (!chat?.content?.trim()) {
-            return;
+            continue;
         }
         if (db.hanuraiSplit) {
             const splited = chat.content.split("\n\n");
@@ -51,30 +50,28 @@ export async function hanuraiMemory(
                 if (!split.trim()) {
                     continue;
                 }
-                addTexts.push(searchDocumentPrefix + split.trim());
+                candidates.push(searchDocumentPrefix + split.trim());
             }
         } else {
-            addTexts.push(searchDocumentPrefix + chat.content?.trim());
+            candidates.push(searchDocumentPrefix + chat.content.trim());
         }
-    });
-    await processer.addText(addTexts);
+    }
     host.fence();
 
-    let scoredResults: { [key: string]: number } = {};
-    for (let i = 1; i < maxRecentChatQuery; i++) {
-        const chat = chats[chats.length - i];
-        if (!chat?.content) {
-            continue;
-        }
-        const scoredArray = (await processer.similaritySearchScored("search_query: " + chat.content)).map((result) => {
-            return [result[0], result[1] / i] as [string, number];
-        });
+    const scoredResults: { [key: string]: number } = {};
+    if (candidates.length > 0) {
+        const processor = new HypaProcesser(host.embeddings);
+        await processor.addText(candidates);
         host.fence();
-        for (const scored of scoredArray) {
-            if (scoredResults[scored[0]]) {
-                scoredResults[scored[0]] += scored[1];
-            } else {
-                scoredResults[scored[0]] = scored[1];
+        for (let i = 1; i < maxRecentChatQuery; i++) {
+            const chat = chats[chats.length - i];
+            if (!chat?.content) {
+                continue;
+            }
+            const scored = await processor.similaritySearchScored("search_query: " + chat.content);
+            host.fence();
+            for (const [text, score] of scored) {
+                scoredResults[text] = (scoredResults[text] || 0) + score / i;
             }
         }
     }

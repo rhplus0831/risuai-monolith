@@ -470,8 +470,8 @@ async function openAIEmbeds(env: EmbeddingEnv, model: string, input: string[] | 
 /**
  * The Voyage `/v1/embeddings` request (`voyageEmbeds` of the client's `hypamemory.ts`): `inputType`
  * is `document` for stored texts and `query` for a search, which give different vectors
- * (`HypaProcesser` caches no query; `HypaProcessorV2` keeps a Voyage query under its own key). It
- * sends what it is given and counts no tokens: `HypaProcesser.getEmbeds` (including `embedDocuments`)
+ * and are cached separately. It sends what it is given and counts no tokens:
+ * `HypaProcesser.getEmbeds` (including `embedDocuments`)
  * and `HypaProcessorV2`'s API batches pass at most 50 texts.
  */
 async function voyageEmbeds(
@@ -496,8 +496,8 @@ async function voyageEmbeds(
 
 /**
  * The tab's `HypaProcesser` on an `EmbeddingEnv`: stored texts' vectors (`addText`, cached in the
- * `VectorCache` under embedding-space keys) and a dot-product search. Queries are uncached unless
- * the caller explicitly uses `getCachedQueries` (Structured Memory's disjoint query namespace).
+ * `VectorCache` under embedding-space keys) and a dot-product search. Search queries use the same
+ * disjoint cache namespace as Structured Memory.
  */
 export class HypaProcesser {
     oaikey: string | undefined;
@@ -610,8 +610,9 @@ export class HypaProcesser {
      * Keys contain no pipe, so no document or HypaProcessorV2 key can equal one. The discriminator
      * matches document keys' embedding space, including the normalized custom endpoint, without credentials.
      */
-    async getCachedQueries(texts: readonly string[]): Promise<VectorArray[]> {
+    async getCachedQueries(input: string | readonly string[]): Promise<VectorArray[]> {
         checkAborted(this.env);
+        const texts = typeof input === "string" ? [input] : input;
         const space = embeddingSpaceKey(this.env, this.model, this.customEmbeddingUrl);
         const key = (text: string) =>
             "structured-query-v2:" +
@@ -626,7 +627,7 @@ export class HypaProcesser {
             else missing.push(text);
         }
         if (missing.length > 0) {
-            const embedded = await this.getEmbeds(missing, "query");
+            const embedded = await this.getEmbeds(typeof input === "string" ? missing[0] : missing, "query");
             checkAborted(this.env);
             missing.forEach((text, index) => {
                 vectors.set(text, embedded[index]);
@@ -637,19 +638,19 @@ export class HypaProcesser {
     }
 
     async addText(texts: string[]) {
+        checkAborted(this.env);
         const space = embeddingSpaceKey(this.env, this.model, this.customEmbeddingUrl);
         // Callers also mutate `vectors` directly, so rebuild membership for each admission.
         const loaded = new Set(this.vectors.map(({ content }) => content));
         const missing: string[] = [];
         for (const text of texts) {
             if (loaded.has(text)) continue;
+            loaded.add(text);
             const itm = loadVector(this.env, `${text}|${space}`, text);
             if (itm) {
                 itm.alreadySaved = true;
                 this.vectors.push(itm);
-                loaded.add(text);
             } else {
-                // Keep cold duplicates: the client embeds and stores both copies.
                 missing.push(text);
             }
         }
@@ -676,12 +677,16 @@ export class HypaProcesser {
     }
 
     async similaritySearch(query: string) {
-        const results = await this.similaritySearchVectorWithScore((await this.getEmbeds(query))[0]);
+        const results = await this.similaritySearchScored(query);
         return results.map((result) => result[0]);
     }
 
     async similaritySearchScored(query: string) {
-        return await this.similaritySearchVectorWithScore((await this.getEmbeds(query))[0]);
+        checkAborted(this.env);
+        if (this.vectors.length === 0) return [];
+        const [queryVector] = await this.getCachedQueries(query);
+        checkAborted(this.env);
+        return this.similaritySearchVectorWithScore(queryVector);
     }
 
     private similaritySearchVectorWithScore(query: VectorArray): [string, number][] {
@@ -806,8 +811,9 @@ export class HypaProcessorV2<TMetadata> {
     }
 
     public async similaritySearchScoredBatch(queries: string[]): Promise<[EmbeddingResult<TMetadata>, number][][]> {
-        if (queries.length === 0) {
-            return [];
+        checkAborted(this.env);
+        if (this.vectors.size === 0 || queries.length === 0) {
+            return queries.map(() => []);
         }
 
         // Remove duplicate queries
@@ -821,6 +827,7 @@ export class HypaProcessorV2<TMetadata> {
 
         // Get query embeddings (don't save to memory)
         const ebdResults = await this.getEmbeds(ebdTexts, false);
+        checkAborted(this.env);
 
         const scoredResultsMap = new Map<string, [EmbeddingResult<TMetadata>, number][]>();
 
@@ -845,12 +852,12 @@ export class HypaProcessorV2<TMetadata> {
         ebdTexts: EmbeddingText<TMetadata>[],
         saveToMemory: boolean = true,
     ): Promise<EmbeddingResult<TMetadata>[]> {
+        checkAborted(this.env);
         if (ebdTexts.length === 0) {
             return [];
         }
 
         const resultMap: Map<string, EmbeddingResult<TMetadata>> = new Map();
-        const toEmbed: EmbeddingText<TMetadata>[] = [];
         // Stored texts are documents; the texts of a search (not kept) are its queries.
         const inputType = saveToMemory ? "document" : "query";
 
@@ -942,19 +949,21 @@ export class HypaProcessorV2<TMetadata> {
             return ebdTexts.map((item) => resultMap.get(item.id)!);
         }
 
-        // Load cache
+        // Context-free misses with the same key share a vector, while results keep their input IDs.
+        const misses = new Map<string, EmbeddingText<TMetadata>[]>();
+        const missingIds: string[] = [];
         for (const item of ebdTexts) {
             const { id, content, metadata } = item;
 
             // Use if already in memory
-            if (this.vectors.has(id)) {
+            if (saveToMemory && this.vectors.has(id)) {
                 resultMap.set(id, this.vectors.get(id)!);
                 continue;
             }
 
             // The client's cached object is `{ content, embedding }`: a hit has no `id` of its own.
-            const cached = loadVector(this.env, this.getCacheKey(content, undefined, inputType), content) as
-                (memoryVector & { metadata?: TMetadata }) | null;
+            const key = this.getCacheKey(content, undefined, inputType);
+            const cached = loadVector(this.env, key, content) as (memoryVector & { metadata?: TMetadata }) | null;
 
             if (cached) {
                 // Add metadata
@@ -967,99 +976,71 @@ export class HypaProcessorV2<TMetadata> {
 
                 resultMap.set(id, cached as unknown as EmbeddingResult<TMetadata>);
             } else {
-                toEmbed.push(item);
+                missingIds.push(id);
+                const group = misses.get(key);
+                if (group) group.push(item);
+                else misses.set(key, [item]);
             }
         }
 
-        if (toEmbed.length === 0) {
+        if (misses.size === 0) {
             return ebdTexts.map((item) => resultMap.get(item.id)!);
         }
 
-        // Chunking array
-        const chunkSize = this.getOptimalChunkSize();
+        const chunks = this.chunkArray([...misses.keys()], this.getOptimalChunkSize());
+        const contentsOf = (keys: string[]) => keys.map((key) => misses.get(key)![0].content);
+        const storeResults = (keys: string[], embeddings: EmbeddingVector[]) => {
+            embeddings.forEach((embedding, index) => {
+                const key = keys[index];
+                saveVector(this.env, key, embedding);
+                for (const item of misses.get(key)!) {
+                    resultMap.set(item.id, { id: item.id, content: item.content, metadata: item.metadata, embedding });
+                }
+            });
+        };
 
-        const chunks = this.chunkArray(toEmbed, chunkSize);
+        try {
+            if (this.isLocalModel()) {
+                // Local model: Sequential processing
+                for (let i = 0; i < chunks.length; i++) {
+                    this.progressCallback?.(chunks.length - i - 1);
 
-        if (this.isLocalModel()) {
-            // Local model: Sequential processing
-            for (let i = 0; i < chunks.length; i++) {
-                // Progress callback
-                this.progressCallback?.(chunks.length - i - 1);
+                    const chunk = chunks[i];
+                    const embeddings = await this.getLocalEmbeds(contentsOf(chunk));
+                    checkAborted(this.env);
+                    storeResults(chunk, embeddings);
+                }
+            } else {
+                // API model: Parallel processing
+                const embeddingTasks = chunks.map((chunk) => () => this.getAPIEmbeds(contentsOf(chunk), inputType));
+                const batchResult = await this.executeEmbeddingTasks(embeddingTasks);
+                const errors: Error[] = [];
 
-                const chunk = chunks[i];
-                const embeddings = await this.getLocalEmbeds(chunk.map((item) => item.content));
-
-                embeddings.forEach((embedding, j) => {
-                    const { id, content, metadata } = chunk[j];
-
-                    const ebdResult: EmbeddingResult<TMetadata> = {
-                        id,
-                        content,
-                        embedding,
-                        metadata,
-                    };
-
-                    // Save to DB
-                    saveVector(this.env, this.getCacheKey(content), embedding);
-
-                    // Save to memory
-                    if (saveToMemory) {
-                        this.vectors.set(id, ebdResult);
+                batchResult.results.forEach((result, i) => {
+                    if (!result.success) {
+                        errors.push(result.error!);
+                        return;
                     }
 
-                    resultMap.set(id, ebdResult);
+                    if (!result.data) {
+                        errors.push(new Error("No embeddings found in the response."));
+                        return;
+                    }
+
+                    storeResults(chunks[i], result.data);
                 });
+
+                if (errors.length > 0) {
+                    throw errors.find((error) => !(error instanceof TaskCanceledError)) || errors[0];
+                }
             }
-        } else {
-            // API model: Parallel processing
-            const embeddingTasks = chunks.map((chunk) => {
-                const contents = chunk.map((item) => item.content);
-
-                return () => this.getAPIEmbeds(contents, inputType);
-            });
-
-            const batchResult = await this.executeEmbeddingTasks(embeddingTasks);
-            const errors: Error[] = [];
-
-            batchResult.results.forEach((result, i) => {
-                if (!result.success) {
-                    errors.push(result.error!);
-                    return;
+        } finally {
+            if (saveToMemory) {
+                // Keep admission order for tied scores and retain successful batches on partial failure.
+                for (const id of missingIds) {
+                    const result = resultMap.get(id);
+                    if (result) this.vectors.set(id, result);
                 }
-
-                if (!result.data) {
-                    errors.push(new Error("No embeddings found in the response."));
-                    return;
-                }
-
-                const chunk = chunks[i];
-                result.data.forEach((embedding, j) => {
-                    const { id, content, metadata } = chunk[j];
-
-                    const ebdResult: EmbeddingResult<TMetadata> = {
-                        id,
-                        content,
-                        embedding,
-                        metadata,
-                    };
-
-                    // Save to DB
-                    saveVector(this.env, this.getCacheKey(content, undefined, inputType), embedding);
-
-                    // Save to memory
-                    if (saveToMemory) {
-                        this.vectors.set(id, ebdResult);
-                    }
-
-                    resultMap.set(id, ebdResult);
-                });
-            });
-
-            // Throw major error if there are errors
-            if (errors.length > 0) {
-                const majorError = errors.find((error) => !(error instanceof TaskCanceledError)) || errors[0];
-
-                throw majorError;
             }
         }
 

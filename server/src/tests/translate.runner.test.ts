@@ -160,6 +160,36 @@ describe("createTranslationRunner over a fake request layer", () => {
         expect(calls).toHaveLength(MAX_RUNNING_TRANSLATIONS + 1);
     });
 
+    it("counts a superseded provider against all 16 slots until it drains", async () => {
+        const { runner } = build();
+        const pending = pendingAnswers();
+        const runs = Array.from({ length: 16 }, (_, i) => runner.translate(req(`m${i}`)));
+        await until(() => pending.length === 16);
+        chatBatch([{ op: "setText", id: "m0", text: "edited at capacity" }]);
+
+        const replacement = runner.translate(req("m0"));
+        expect(calls[0].signal.aborted).toBe(true);
+        expect(await runs[0]).toEqual({ ok: true, outcome: "ignored", translation: null });
+        expect(await replacement).toEqual({ ok: false, status: 429, error: "Too many translations are running" });
+        expect(runner.runningCount()).toBe(15);
+        expect(runner.workingCount()).toBe(16);
+        expect(calls).toHaveLength(16);
+
+        pending[0].resolve({ type: "success", result: "stale" });
+        await until(() => runner.workingCount() === 15);
+        expect(message("m0").translation).toBeUndefined();
+        fake.answer = async () => ({ type: "success", result: "current" });
+        expect(await runner.translate(req("m0"))).toMatchObject({
+            ok: true,
+            outcome: "applied",
+            translation: { text: "current" },
+        });
+        expect(calls).toHaveLength(17);
+        for (const answer of pending.slice(1)) answer.resolve({ type: "success", result: "finished" });
+        await Promise.all(runs);
+        await until(() => runner.workingCount() === 0);
+    });
+
     it("the write fence: shutdown settles the run 503, its answer is never written, and resume does not reopen", async () => {
         const { runner } = build();
         const pending = pendingAnswers();
@@ -352,7 +382,7 @@ describe("createTranslationRunner over a fake request layer", () => {
         expect(message("r2").translation?.text).toBe("둘");
     });
 
-    it("a request for a text the run in flight no longer translates waits for that run and then translates the current text; a hand-off made meanwhile is reported and followed through the chain", async () => {
+    it("supersedes an edited reply immediately and lets hand-off and later callers share its replacement", async () => {
         const { runner } = build();
         enableAutoTranslation();
         const pending = pendingAnswers();
@@ -360,25 +390,22 @@ describe("createTranslationRunner over a fake request layer", () => {
         await until(() => pending.length === 1);
         expect(runner.runningCount()).toBe(1);
 
-        // A continue extended the reply while its translation runs: the send's hand-off waits behind
-        // the run (and is reported, so the tab follows), and so does a follower's request.
         chatBatch([{ op: "setText", id: "r1", text: "reply one, continued" }]);
         expect(runner.handOff(target(), ["r1"])).toEqual(["r1"]);
+        expect(calls[0].signal.aborted).toBe(true);
         const follower = runner.translate(req("r1"));
-        // A request for the unchanged text of another message joins as before; nothing new started.
-        await tick();
-        expect(runner.runningCount()).toBe(1);
-        expect(calls).toHaveLength(1);
-
-        // The old run's write is ignored (its text is gone); the chain starts one run for the new text.
-        pending[0].resolve({ type: "success", result: "stale" });
         expect(await first).toEqual({ ok: true, outcome: "ignored", translation: null });
         await until(() => pending.length === 2);
         expect(runner.runningCount()).toBe(1);
+        expect(runner.workingCount()).toBe(2);
         expect(calls).toHaveLength(2);
         expect(JSON.stringify(calls[1].arg.formated)).toContain("reply one, continued");
         expect(calls[1].jobId).not.toBe(calls[0].jobId);
-        // A late joiner finds the new run through the map.
+        // Draining the old provider leaves the replacement joinable.
+        pending[0].resolve({ type: "success", result: "stale" });
+        await until(() => runner.workingCount() === 1);
+        expect(message("r1").translation).toBeUndefined();
+        expect(runner.runningCount()).toBe(1);
         const late = runner.translate(req("r1", { force: true }));
         await tick();
         expect(calls).toHaveLength(2);
@@ -394,15 +421,18 @@ describe("createTranslationRunner over a fake request layer", () => {
         expect(message("r1").translation).toEqual(results[0].ok ? results[0].translation : null);
         await until(() => runner.runningCount() === 0 && runner.workingCount() === 0);
 
-        // A chained request whose chat is gone when the run settles ends with the chain's own refusal.
+        // Deleting the chat before replacement admission leaves the original result superseded.
         const again = runner.translate(req("r2", { force: true }));
         await until(() => pending.length === 3);
         chatBatch([{ op: "setText", id: "r2", text: "reply two, continued" }]);
         const chained = runner.translate(req("r2"));
+        expect(calls[2].signal.aborted).toBe(true);
         deleteChat();
+        expect(await again).toEqual({ ok: true, outcome: "ignored", translation: null });
+        expect(await chained).toEqual({ ok: false, status: 404, error: "The job's chat no longer exists" });
+        expect(runner.workingCount()).toBe(1);
         pending[2].resolve({ type: "success", result: "stale" });
-        expect(await again).toEqual({ ok: false, status: 404, error: "The chat no longer exists" });
-        expect(await chained).toMatchObject({ ok: false, status: 404 });
+        await until(() => runner.workingCount() === 0);
         expect(calls).toHaveLength(3);
         expect(runner.runningCount()).toBe(0);
     });

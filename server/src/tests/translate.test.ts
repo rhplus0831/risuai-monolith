@@ -272,7 +272,7 @@ describe("POST /api/translate/message with the Echo model", () => {
         expect(runner().workingCount()).toBe(0);
     });
 
-    it("refuses translations requested while trashed and follow-ups waiting for an older translation", async () => {
+    it("refuses translations requested while trashed and superseded replacements when trashed mid-flight", async () => {
         await seed();
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
         const held = holdProvider();
@@ -283,6 +283,9 @@ describe("POST /api/translate/message with the Echo model", () => {
             const joined = admitted((request) => request.messageId === "r" && request.force === true);
             const followUp = translate(req("r", { force: true }));
             await joined;
+            expect(await first).toMatchObject({ status: 200, body: { outcome: "ignored", translation: null } });
+            await turns();
+            expect(held.calls()).toBe(2);
             const trash = await client.chatTrash("trash", {
                 characterId: "c",
                 chatId: "k",
@@ -292,10 +295,10 @@ describe("POST /api/translate/message with the Echo model", () => {
             const direct = translate(req("u"));
 
             held.release();
-            const [, directResult, followUpResult] = await Promise.all([first, direct, followUp]);
+            const [directResult, followUpResult] = await Promise.all([direct, followUp]);
             const refused = { status: 409, body: { error: "chatTrashed" } };
             expect([directResult, followUpResult]).toMatchObject([refused, refused]);
-            expect(held.calls()).toBe(1);
+            expect(held.calls()).toBe(2);
             expect((await readChat()).data.message.map(({ translation }) => translation)).toEqual([
                 undefined,
                 undefined,

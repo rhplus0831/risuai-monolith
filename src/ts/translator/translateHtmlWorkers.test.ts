@@ -217,52 +217,39 @@ describe("provider request deadlines", () => {
 });
 
 describe("rendered provider worker limit", () => {
-    it("stops failed siblings from taking new paragraphs and retries on the same signal using open and cached requests", async () => {
-        const source = paragraphs("Failed render retry");
+    it("retries unshared siblings while joining the composer flight and reusing a completed paragraph", async () => {
+        const source = paragraphs("Failed render retry", 4);
         const controller = new AbortController();
         const failed = render(source, controller.signal);
-        // The composer sees the producer's original error, independently of render-attempt cancellation.
-        const producerError = translate(source[0], false).catch((error: unknown) => error);
+        const producerError = observe(translate(source[0], false));
+        const composer = observe(translate(source[2], false));
         await vi.advanceTimersByTimeAsync(0);
-        const requested = [...open];
-        expect(requestedTexts()).toEqual(source.slice(0, 10));
-        expect(open.size).toBe(10);
+        const [failure, unshared, shared, completed] = open;
+        expect(requestedTexts()).toEqual(source);
 
-        requested[0].answer(quotaError());
+        completed.answer();
         await vi.advanceTimersByTimeAsync(0);
-        expect(failed.error).toBe(await producerError);
-        expect(failed.error).toBeInstanceOf(Error);
-        expect(isTransient(failed.error)).toBe(true);
+        failure.answer(quotaError());
+        await vi.advanceTimersByTimeAsync(0);
+        expect(failed.error).toBe(producerError.error);
+        expect(failed.error).toSatisfy(isTransient);
         expect(controller.signal.aborted).toBe(false);
-        expect([...open]).toEqual(requested.slice(1));
+        expect(provider.mock.calls[1][1]?.signal?.aborted).toBe(true);
+        expect(provider.mock.calls[2][1]?.signal?.aborted).toBe(false);
+        expect(composer).toEqual({});
 
-        requested[1].answer();
+        unshared.answer();
         await vi.advanceTimersByTimeAsync(0);
-        expect(requestedTexts()).toEqual(source.slice(0, 10));
-        expect([...open]).toEqual(requested.slice(2));
-
-        // ChatBody retries after 250 ms with this same render signal.
-        await vi.advanceTimersByTimeAsync(250);
         const retry = render(source, controller.signal);
         await vi.advanceTimersByTimeAsync(0);
-        expect(requestedTexts()).toEqual([...source.slice(0, 10), source[0], source[10]]);
-        expect(open.size).toBe(10);
+        expect(requestedTexts()).toEqual([...source, source[0], source[1]]);
         expect(retry).toEqual({});
 
-        // The first answer warmed paragraph 1; paragraph 2 is still open and must be joined.
-        requested[2].answer();
+        shared.answer();
+        for (const request of [...open]) request.answer();
         await vi.advanceTimersByTimeAsync(0);
-        expect(requestedTexts().filter((text) => text === source[2])).toHaveLength(1);
-        for (let wave = 0; wave < 2; wave += 1) {
-            for (const request of [...open]) request.answer();
-            await vi.advanceTimersByTimeAsync(0);
-        }
+        expect(composer).toEqual({ value: `Translated ${source[2]}` });
         expect(retry).toEqual({ value: translated(source) });
-        expect(requestedTexts().filter((text) => text === source[0])).toHaveLength(2);
-        for (const text of source.slice(1)) {
-            expect(requestedTexts().filter((requestedText) => requestedText === text)).toHaveLength(1);
-        }
-        expect(peak).toBe(10);
         expect(open.size).toBe(0);
     });
 
@@ -285,7 +272,7 @@ describe("rendered provider worker limit", () => {
         expect(open.size).toBe(0);
     });
 
-    it("withdraws every unshared queued paragraph before releasing the failed producer's permit", async () => {
+    it("withdraws failed queued paragraphs and releases both abandoned permits to an unrelated render", async () => {
         const blockerSource = paragraphs("Failure ordering blockers", 8);
         const blockers = render(blockerSource);
         await vi.advanceTimersByTimeAsync(0);
@@ -304,15 +291,9 @@ describe("rendered provider worker limit", () => {
         requested[0].answer(quotaError());
         await vi.advanceTimersByTimeAsync(0);
         expect(isTransient(failed.error)).toBe(true);
-        expect(requestedTexts()).toEqual([...blockerSource, ...source.slice(0, 2), unrelatedSource[0]]);
-        expect(open.size).toBe(10);
-        expect(open.has(requested[1])).toBe(true);
-
-        // The admitted sibling retains its permit until it settles, despite losing its caller.
-        requested[1].answer();
-        await vi.advanceTimersByTimeAsync(0);
+        expect(provider.mock.calls[9][1]?.signal?.aborted).toBe(true);
         expect(requestedTexts()).toEqual([...blockerSource, ...source.slice(0, 2), ...unrelatedSource.slice(0, 2)]);
-        expect(open.size).toBe(10);
+        expect(unrelated).toEqual({});
 
         for (const request of [...open]) request.answer();
         await vi.advanceTimersByTimeAsync(0);
@@ -321,7 +302,6 @@ describe("rendered provider worker limit", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(blockers).toEqual({ value: translated(blockerSource) });
         expect(unrelated).toEqual({ value: translated(unrelatedSource) });
-        expect(peak).toBe(10);
         expect(open.size).toBe(0);
     });
 
@@ -447,48 +427,33 @@ describe("rendered provider worker limit", () => {
         expect(open.size).toBe(0);
     });
 
-    it("keeps aborted callers' requested jobs in their slots until answers warm the pair cache", async () => {
-        const sources = ["Abandoned first", "Abandoned second", "Abandoned third"].map((prefix) => paragraphs(prefix));
-        const controllers = sources.map(() => new AbortController());
-        const callers = sources.map((source, index) => render(source, controllers[index].signal));
+    it("aborts an admitted producer after its only caller leaves and ignores its late reply", async () => {
+        const source = "Abandoned paragraph";
+        const controller = new AbortController();
+        const abandoned = render([source], controller.signal);
         await vi.advanceTimersByTimeAsync(0);
-        expect(open.size).toBe(10);
-        const requested = [...open];
-        expect(requested.map((request) => request.text)).toEqual(sources[0].slice(0, 10));
-        controllers.forEach((controller) => controller.abort());
+        const [held] = open;
+        const producerSignal = provider.mock.calls[0][1]?.signal;
+
+        controller.abort();
         await vi.advanceTimersByTimeAsync(0);
-        const fourthSources = paragraphs("Fourth render", 2);
-        const fourth = render(fourthSources);
-        // Join an abandoned producer after unrelated callers have queued for its occupied slot.
-        const joined = render([requested[0].text]);
+        expect(abandoned.error).toBe(controller.signal.reason);
+        expect(producerSignal?.aborted).toBe(true);
+
+        const fresh = render([source]);
         await vi.advanceTimersByTimeAsync(0);
-        expect(provider).toHaveBeenCalledTimes(10);
-        expect(open.size).toBe(10);
-        expect(fourth).toEqual({});
+        expect(requestedTexts()).toEqual([source, source]);
+        const replacement = [...open].at(-1)!;
+        held.answer(Response.json([[["Stale answer"]]]));
+        await vi.advanceTimersByTimeAsync(0);
+
+        const joined = render([source]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(requestedTexts()).toEqual([source, source]);
         expect(joined).toEqual({});
-
-        requested[0].answer();
+        replacement.answer();
         await vi.advanceTimersByTimeAsync(0);
-        expect(provider).toHaveBeenCalledTimes(11);
-        expect([...open].map((request) => request.text)).toContain("Fourth render 0");
-        expect(open.size).toBe(10);
-        expect(peak).toBe(10);
-        expect(joined).toEqual({ value: translated([requested[0].text]) });
-        requested[1].answer();
-        await vi.advanceTimersByTimeAsync(0);
-        expect(provider).toHaveBeenCalledTimes(12);
-        expect([...open].map((request) => request.text)).toContain("Fourth render 1");
-        expect(open.size).toBe(10);
-        for (const request of [...open]) request.answer();
-        await vi.advanceTimersByTimeAsync(0);
-        expect(callers).toEqual(controllers.map((controller) => ({ error: controller.signal.reason })));
-        expect(fourth).toEqual({ value: translated(fourthSources) });
-        expect(provider).toHaveBeenCalledTimes(12);
-        expect(open.size).toBe(0);
-
-        const cached = render(requested.map((request) => request.text));
-        await vi.advanceTimersByTimeAsync(0);
-        expect(cached).toEqual({ value: translated(sources[0].slice(0, 10)) });
-        expect(provider).toHaveBeenCalledTimes(12);
+        expect(fresh).toEqual({ value: translated([source]) });
+        expect(joined).toEqual(fresh);
     });
 });

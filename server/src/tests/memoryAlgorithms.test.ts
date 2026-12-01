@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -39,8 +40,8 @@ import {
 // counts, vectors, canned answers, random sequence, and vector store the client mocks are bound to),
 // and its outcome must equal the client's: the result or the thrown message, the ordered summary
 // requests, summarizer inputs, completions bodies, embedding requests, local model runs, cache keys
-// written, progress payloads, and alerts. A difference is a parity defect to attribute, never a
-// fixture to recapture from the server (the `hanurai-plain` and `hanurai-split-paragraphs` cases were
+// written, progress payloads, and alerts. Expectations below account for intentional server
+// differences (the `hanurai-plain` and `hanurai-split-paragraphs` cases were
 // hand-edited on 2026-10-17 for the corrected Hanurai prefix and duplicate check; see the fixture
 // README). Beside the fixture: the server-only refusal of HypaV3's WebLLM summarization models, and
 // the host's fence and signal reaching the algorithms.
@@ -110,8 +111,11 @@ function hostOf(
     };
 }
 
-async function runServer(scenario: Scenario, options: Parameters<typeof hostOf>[2] = {}): Promise<Outcome> {
-    const world = createWorld(scenario);
+async function runServer(
+    scenario: Scenario,
+    options: Parameters<typeof hostOf>[2] = {},
+    world = createWorld(scenario),
+): Promise<Outcome> {
     const host = hostOf(scenario, world, options);
     const chats = structuredClone(scenario.chats);
     const currentTokens = scenario.currentTokens ?? (await defaultCurrentTokens(chats));
@@ -196,12 +200,72 @@ describe("the server ports against the browser fixture", () => {
         expect(fixture.capturedFrom).toMatch(/client algorithms/);
     });
 
-    // The server's contextual document keys add the key version and the chunk's position in its group;
-    // the tab's keys, which the fixture records, do not (query keys are alike). The server's custom-model
-    // keys also name the endpoint the world's settings request; the tab's do not. The rest of these
-    // outcomes is the browser's.
-    const serverCustomKey = (key: string) =>
-        key.endsWith("|custom-em") ? `${key}|endpoint-v1:http://embed.test/v1/embeddings` : key;
+    // Server contextual documents carry a key version and the chunk's position in its group.
+    // Server custom-model keys also identify the configured endpoint.
+    const customSpace = "custom-em|endpoint-v1:http://embed.test/v1/embeddings";
+    const serverCustomKey = (key: string) => key.replace(/\|custom-em$/, `|${customSpace}`);
+    // The server keeps query vectors under separate keys. Use the frozen provider inputs to pin the
+    // queried text and the embedding space without copying opaque checksums into every scenario.
+    const queryKeys = (space: string, texts: string[]) =>
+        texts.map(
+            (text) =>
+                `structured-query-v2:${createHash("sha256")
+                    .update(JSON.stringify([space, text]))
+                    .digest("hex")}`,
+        );
+    const customQueries = [
+        "hyper-existing-data",
+        "v3-cold-overflow",
+        "v3-existing-then-summarize",
+        "v3-existing-selection",
+        "v3-similarity-correction",
+        "v3-user-messages-kept",
+        "hanurai-split-paragraphs",
+        "hanurai-exhaustion",
+    ];
+    const serverQueryKeys = new Map(
+        customQueries.map((name) => [
+            name,
+            queryKeys(
+                customSpace,
+                fixture.cases[name].http.slice(1).map(({ body }) => (body as { input: string }).input),
+            ),
+        ]),
+    );
+    serverQueryKeys.set(
+        "hanurai-plain",
+        queryKeys(
+            "MiniLM",
+            fixture.cases["hanurai-plain"].embeds.slice(1).flatMap(({ texts }) => texts),
+        ),
+    );
+    serverQueryKeys.set(
+        "v3-voyage-similar-full",
+        queryKeys(
+            "voyageContext3",
+            fixture.cases["v3-voyage-similar-full"].http
+                .slice(1)
+                .flatMap(({ body }) => (body as { inputs: string[][] }).inputs.flat()),
+        ),
+    );
+
+    // These runs have no candidates. The two V2 runs render every detail in the main summary,
+    // so the detail slot is empty and only the smaller card's token cost changes.
+    const repeatedV2Details = new Set(["v2-cold-overflow", "v2-existing-with-orphan"]);
+    const withoutRetrieval = new Set(["v2-fits", "v3-preset-by-id", ...repeatedV2Details]);
+    function withoutRepeatedDetails(result: { currentTokens: number; chats: OpenAIChat[] }) {
+        const [card, ...history] = result.chats;
+        const content = card.content.replace(
+            /<Past Events Details>[\s\S]*$/,
+            "<Past Events Details></Past Events Details>",
+        );
+        return {
+            ...result,
+            chats: [{ ...card, content }, ...history],
+            currentTokens: result.currentTokens - countTokens(card.content) + countTokens(content),
+        };
+    }
+
     const serverCacheKeys: Record<string, string[]> = {
         "v3-voyage-similar-full": [
             "Gravel underfoot.|voyageContext3|ctx:0277353d251a21|chunk-cache-v2|index:1",
@@ -266,16 +330,25 @@ describe("the server ports against the browser fixture", () => {
             });
             continue;
         }
-        it(`${scenario.name}: the port's outcome is the browser's`, async () => {
+        it(`${scenario.name}: matches the expected memory outcome`, async () => {
             const keys = serverCacheKeys[scenario.name] ?? browser.cacheKeys?.map(serverCustomKey);
             if (serverCacheKeys[scenario.name]) {
                 // Without the version and position, the keys are the tab's.
                 expect(keys.map((key) => key.replace(/\|chunk-cache-v2\|index:\d+$/, ""))).toEqual(browser.cacheKeys);
             }
             const leading = serverLeadingProgress[scenario.name];
+            const query = serverQueryKeys.get(scenario.name) ?? [];
             expect(await runServer(scenario)).toEqual({
                 ...browser,
-                ...(keys ? { cacheKeys: keys } : {}),
+                cacheKeys: [...(keys ?? []), ...query].sort(),
+                ...(withoutRetrieval.has(scenario.name) ? { http: [], cacheKeys: [] } : {}),
+                ...(repeatedV2Details.has(scenario.name)
+                    ? {
+                          result: withoutRepeatedDetails(
+                              browser.result as { currentTokens: number; chats: OpenAIChat[] },
+                          ),
+                      }
+                    : {}),
                 ...(leading ? { progress: [...leading, ...browser.progress] } : {}),
                 ...(serverCursorMissing.has(scenario.name)
                     ? { result: { ...(browser.result as object), cursorMissing: true } }
@@ -322,6 +395,181 @@ describe("the server ports against the browser fixture", () => {
 });
 
 describe("what the server adds to the algorithms", () => {
+    function expectNoRetrieval(outcome: Outcome) {
+        expect(outcome).toMatchObject({
+            http: [],
+            embeds: [],
+            requests: [],
+            summarizer: [],
+            completions: [],
+            cacheKeys: [],
+        });
+    }
+
+    it("assembles the HypaV2 memory card with zero retrieval calls when every detail is already rendered", async () => {
+        const chats = makeChats(4);
+        const memory = {
+            lastMainChunkID: 1,
+            mainChunks: [{ id: 1, text: "Main paragraph.", chatMemos: ["m0"], lastChatMemo: "m0" }],
+            chunks: [{ mainChunkID: 1, text: " Main paragraph. " }],
+        };
+        const outcome = await runServer({
+            name: "details already rendered",
+            algorithm: "v2",
+            chats,
+            room: { hypaV2Data: memory },
+            char: { type: "character", name: "Mira" },
+            settings: { maxResponse: 0, hypaAllocatedTokens: 40 },
+            maxContextTokens: 500,
+        });
+        expectNoRetrieval(outcome);
+        const card: OpenAIChat = {
+            role: "system",
+            memo: "supaMemory",
+            content:
+                "<Past Events Summary>\n\nMain paragraph.</Past Events Summary>\n<Past Events Details></Past Events Details>",
+        };
+        expect(outcome.result).toEqual({
+            chats: [card, ...chats.slice(1)],
+            currentTokens: (await defaultCurrentTokens(chats.slice(1))) + (await tokenizeChat(card)),
+            memory,
+        });
+    });
+
+    it("embeds HypaV2 details unless they exactly match a rendered main paragraph and preserves stored detail text", async () => {
+        const selected = "  First paragraph. \n\n  Kept paragraph. ";
+        const chunks = [
+            { mainChunkID: 1, text: " Kept paragraph. " },
+            { mainChunkID: 1, text: "Same main ID, new detail." },
+            { mainChunkID: 1, text: "Kept paragraph" },
+            { mainChunkID: 2, text: "Unselected paragraph." },
+        ];
+        const memory = {
+            lastMainChunkID: 2,
+            mainChunks: [
+                { id: 1, text: selected, chatMemos: ["m0"], lastChatMemo: "m0" },
+                { id: 2, text: `Unselected paragraph.\n\n${"x".repeat(160)}`, chatMemos: ["m1"], lastChatMemo: "m1" },
+            ],
+            chunks: structuredClone(chunks),
+        };
+        const scenario: Scenario = {
+            name: "rendered paragraphs",
+            algorithm: "v2",
+            chats: makeChats(6),
+            room: { hypaV2Data: memory },
+            char: { type: "character", name: "Mira" },
+            settings: { maxResponse: 0, hypaAllocatedTokens: 60 },
+            maxContextTokens: 500,
+        };
+        const world = createWorld(scenario);
+        const result = await hypaMemoryV2(
+            hostOf(scenario, world),
+            structuredClone(scenario.chats),
+            await defaultCurrentTokens(scenario.chats),
+            scenario.maxContextTokens,
+            scenario.room as unknown as Chat,
+            scenario.char as never,
+            { tokenizeChat },
+        );
+        const eligible = chunks.slice(1).map(({ text }) => text);
+        expect(world.log.http[0].body).toEqual({
+            model: "em",
+            input: eligible.map((text) => `search_document: ${text}`),
+        });
+        const content = result.chats[0].content;
+        expect(content).toContain(`<Past Events Summary>\n\n${selected}</Past Events Summary>`);
+        const details = content.split("<Past Events Details>")[1].replace("</Past Events Details>", "").trim();
+        expect(details.split("\n\n").sort()).toEqual([...eligible].sort());
+        expect(memory.chunks).toEqual(chunks);
+        expect(result.memory?.chunks).toEqual(chunks);
+    });
+
+    it("trims Hanurai history and assembles an empty card when only recent messages have text", async () => {
+        const blank = { role: "system" as const, memo: "blank", content: " \n" };
+        const recent = makeChats(3);
+        const outcome = await runServer({
+            name: "empty Hanurai index",
+            algorithm: "hanurai",
+            chats: [blank, ...recent],
+            room: {},
+            char: { type: "character", name: "Mira" },
+            settings: { hanuraiTokens: 8, hanuraiSplit: true },
+            currentTokens: 85,
+            maxContextTokens: 90,
+        });
+        expectNoRetrieval(outcome);
+        expect(outcome.result).toEqual({
+            tokens: 81,
+            chats: [{ role: "system", memo: "supaMemory", content: "" }, ...recent],
+        });
+    });
+
+    it.each(["v3", "v3exp"] as const)(
+        "composes %s recent and random memory without embedding or summarizing a correction when no chunks qualify",
+        async (algorithm) => {
+            const chats = makeChats(5).map((chat, index) => ({ ...chat, content: `Turn ${index}` }));
+            const blank = " ".repeat(16);
+            const summaries = [blank, "Recent"].map((text, index) => ({
+                text,
+                chatMemos: [`m${index}`],
+                isImportant: false,
+                tags: [],
+            }));
+            const outcome = await runServer({
+                name: "empty similarity candidates",
+                algorithm,
+                chats,
+                room: { hypaV3Data: { summaries } },
+                char: { type: "character", name: "Mira" },
+                settings: { maxResponse: 0 },
+                preset: {
+                    useExperimentalImpl: algorithm === "v3exp",
+                    enableSimilarityCorrection: true,
+                    recentMemoryRatio: 0.1,
+                    similarMemoryRatio: 0.6,
+                    memoryTokensRatio: 0.5,
+                    queryChatCount: 2,
+                },
+                maxContextTokens: 200,
+            });
+            expectNoRetrieval(outcome);
+            const card: OpenAIChat = {
+                role: "system",
+                memo: "supaMemory",
+                content: `<Past Events Summary>\n${blank}\n\nRecent\n</Past Events Summary>`,
+            };
+            const history = chats.slice(2);
+            expect(outcome.thrown).toBeUndefined();
+            expect(outcome.result).toMatchObject({
+                chats: [card, ...history],
+                currentTokens: (await defaultCurrentTokens(history)) + (await tokenizeChat(card)),
+                memory: {
+                    summaries,
+                    metrics: { lastRecentSummaries: [1], lastSimilarSummaries: [], lastRandomSummaries: [0] },
+                },
+            });
+            expect(outcome.result).not.toHaveProperty("error");
+        },
+    );
+
+    it("reuses standard HypaV3 query vectors across runs sharing a cache", async () => {
+        const scenario = scenarios.find(({ name }) => name === "v3-voyage-similar-full")!;
+        const world = createWorld(scenario);
+        const cold = await runServer(scenario, {}, world);
+        expect(cold.thrown).toBeUndefined();
+        expect(cold.result).not.toHaveProperty("error");
+        expect(cold.http.map(({ body }) => (body as { input_type: string }).input_type)).toEqual([
+            "document",
+            "query",
+            "query",
+            "query",
+        ]);
+        world.log.http.length = 0;
+        const warm = await runServer(scenario, {}, world);
+        expect(warm.http).toEqual([]);
+        expect(warm.result).toEqual(cold.result);
+    });
+
     it("keeps edited HypaV2 wording across disable and re-enable, but removes truly deleted sources", async () => {
         const mainChunk = { id: 1, text: "Human-edited memory.", chatMemos: ["A"], lastChatMemo: "A" };
         const room = {

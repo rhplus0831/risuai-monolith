@@ -120,11 +120,10 @@ function releaseTranslationSlot(): void {
 }
 
 /** FIFO permits for rendered producers; admission is synchronous, and abort only withdraws a queued acquisition. */
-function acquireTranslationSlot(onGranted: () => void, signal?: AbortSignal): Promise<() => void> {
-    signal?.throwIfAborted();
+function acquireTranslationSlot(signal: AbortSignal): Promise<() => void> {
+    signal.throwIfAborted();
     if (translationWorkers < MAX_TRANSLATION_WORKERS) {
         translationWorkers += 1;
-        onGranted();
         return Promise.resolve(releaseTranslationSlot);
     }
     return new Promise((resolve, reject) => {
@@ -133,20 +132,19 @@ function acquireTranslationSlot(onGranted: () => void, signal?: AbortSignal): Pr
             if (!waiting) return false;
             waiting = false;
             translationWaiters.delete(grant);
-            signal?.removeEventListener("abort", onAbort);
+            signal.removeEventListener("abort", onAbort);
             return true;
         };
         const grant = () => {
             if (remove()) {
-                onGranted();
                 resolve(releaseTranslationSlot);
             }
         };
         const onAbort = () => {
-            if (remove()) reject(signal!.reason);
+            if (remove()) reject(signal.reason);
         };
         translationWaiters.add(grant);
-        signal?.addEventListener("abort", onAbort, { once: true });
+        signal.addEventListener("abort", onAbort, { once: true });
     });
 }
 
@@ -204,7 +202,6 @@ type MemoryTranslationFlight = {
     promise: Promise<string>;
     controller: AbortController;
     subscribers: Set<{ onFailure?: (error: unknown) => void }>;
-    started: boolean;
 };
 const memoryInFlight = new Map<string, MemoryTranslationFlight>();
 
@@ -214,8 +211,8 @@ export async function translate(text: string, reverse: boolean) {
 }
 
 /**
- * Owns the non-LLM pair cache and flights by configuration, direction and exact text. A queued
- * flight leaves when its last caller aborts; admitted producers finish without caller signals.
+ * Owns the non-LLM pair cache and flights by configuration, direction and exact text. Each caller
+ * can leave independently. The final departure aborts the producer and removes the joinable flight.
  * Producer failures notify subscribed callbacks synchronously before releasing the permit, so
  * failed render attempts can withdraw their queued flights before another producer is admitted.
  * Provider configuration is read once per producer; only successful results populate its cache. Direct
@@ -251,17 +248,16 @@ async function translateShared(
             }),
             controller: new AbortController(),
             subscribers: new Set(),
-            started: !rendered,
         };
         // Register before admission so callers can also join while all permits are occupied.
         if (memoryCache) memoryInFlight.set(key, created);
         const produce = async () => {
+            const producerSignal = created.controller.signal;
             let release: (() => void) | undefined;
             try {
                 if (rendered) {
-                    release = await acquireTranslationSlot(() => {
-                        created.started = true;
-                    }, created.controller.signal);
+                    release = await acquireTranslationSlot(producerSignal);
+                    producerSignal.throwIfAborted();
                     const cached = memoryCache ? readMemoryCache(context.key, text, reverse) : undefined;
                     if (cached !== undefined) return cached;
                 }
@@ -269,7 +265,9 @@ async function translateShared(
                 const result = await runTranslator(text, reverse, context.from, context.target, {
                     failure,
                     provider: context.provider,
+                    signal: producerSignal,
                 });
+                producerSignal.throwIfAborted();
                 // The cache key and every chunk's result come from the same provider snapshot.
                 if (memoryCache && !failure.failed) {
                     writeMemoryCache(context.key, reverse ? result : text, reverse ? text : result);
@@ -300,7 +298,7 @@ async function translateShared(
         };
         const onAbort = () => {
             if (!leave()) return;
-            if (!shared.started && shared.subscribers.size === 0) {
+            if (shared.subscribers.size === 0) {
                 if (memoryInFlight.get(key) === shared) memoryInFlight.delete(key);
                 shared.controller.abort();
             }
@@ -652,15 +650,14 @@ export function isExpTranslator() {
  * node may exceed it), flushes the final partial batch, and retries jobs individually if the reply's
  * separator count disagrees. Cache hits and joins take no permit. New chunk producers share
  * `MAX_TRANSLATION_WORKERS` slots (10), including each DeepLX batch and fallback call. Flights are
- * joinable by configuration, direction and exact text, even while queued; the last caller leaving
- * withdraws a queued flight. Admitted producers keep their permit until settlement and can warm the
- * pair cache even after all callers leave. Each signal aborts only its caller's await. Each non-LLM
- * call to `globalFetch` has a 60 s deadline that starts after any DeepLX slot wait. Experimental
+ * joinable by configuration, direction and exact text, even while queued. The last caller leaving
+ * aborts the flight and removes it from the joinable entries. Admitted producers release their permit
+ * on settlement. Each non-LLM call to `globalFetch` has a 60 s deadline after any DeepLX slot wait. Experimental
  * Google can fall back to regular Google with a fresh deadline. A timeout that reaches the producer
  * is a transient failure and leaves no pair-cache entry. On a worker attempt's first failure, its
  * workers take no new job or chunk and its subscriptions leave before the failed producer releases
- * its permit. Queued flights with no remaining caller are withdrawn.
- * The attempt rejects with that same error, and a retry can join admitted producers or read their cache.
+ * its permit. The attempt rejects with that same error, and a retry can join flights with remaining
+ * subscribers or read cached results.
  * Both DOM dispatch modes share result application: combined paragraph jobs may rerun editdisplay
  * through `src/ts/parser/transformClient.ts`, then Markdown, before the final edittrans pass. The
  * LLM path goes straight to edittrans. A missing transform skips the server display-script stage.

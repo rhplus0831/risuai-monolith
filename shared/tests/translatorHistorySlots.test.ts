@@ -298,6 +298,45 @@ describe("buildTranslatorHistory", () => {
         ).rejects.toThrow("tokenizer down");
         expect(failing).toHaveBeenCalledTimes(2);
     });
+
+    it("batches the newest 50 entries in block order and trims both slots to the same fallback budget as sequential counts", async () => {
+        const messages = Array.from({ length: 51 }, (_, index) => msg(`entry ${index}`));
+        const last = messages[50];
+        last.translation = fresh("latest translation", last.data);
+        const source = (index: number) => `user: entry ${index}\n\n---\n\n`;
+        const empty = "user: \n\n---\n\n";
+        const translation = "user: latest translation\n\n---\n\n";
+        const count = (text: string) => (text === empty ? 1 : text === translation ? 2 : 1023);
+        const countTokensBatch = vi.fn(async (texts: readonly string[]) => texts.map(count));
+        const input = { messages, messageIndex: messages.length, counts: [1, 50, 51], maxTokens: undefined };
+        const batch = await buildTranslatorHistory({ ...input, countTokensBatch });
+        const sequential = await buildTranslatorHistory({ ...input, countTokens: async (text) => count(text) });
+        expect(countTokensBatch).toHaveBeenCalledExactlyOnceWith(
+            Array.from({ length: 50 }, (_, index) => [source(index + 1), index === 49 ? translation : empty]).flat(),
+        );
+        // The newest two entries cost 2049. Omitting the empty block's token would keep both.
+        for (const count of [1, 50, 51]) {
+            expect(batch("history", count)).toBe(sequential("history", count));
+            expect(batch("historytrans", count)).toBe(sequential("historytrans", count));
+        }
+        expect(batch("history", 50)).toBe(source(50));
+        expect(batch("historytrans", 50)).toBe(translation);
+        expect(batch("history", 51)).toBe("");
+    });
+
+    it("skips empty history batches and propagates a batch error when entries exist", async () => {
+        const error = new Error("tokenizer unavailable");
+        const countTokensBatch = vi.fn(async () => {
+            throw error;
+        });
+        const input = { messages: rows, counts: [2], maxTokens: 2048, countTokensBatch };
+        const history = await buildTranslatorHistory({ ...input, messageIndex: 0 });
+        expect(history("history", 2)).toBe("");
+        expect(history("historytrans", 2)).toBe("");
+        expect(countTokensBatch).not.toHaveBeenCalled();
+        await expect(buildTranslatorHistory({ ...input, messageIndex: 2 })).rejects.toBe(error);
+        expect(countTokensBatch).toHaveBeenCalledTimes(1);
+    });
 });
 
 // `transformText` (Exclude Chain-of-Thought) is applied by the collector to each entry's source and

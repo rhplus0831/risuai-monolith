@@ -1795,25 +1795,25 @@ async function selectStandard(
             };
         }
 
-        // Initialize embedding processor
-        const processor = new HypaProcesserEx(host.embeddings, db.hypaModel);
-
-        // Add summaryChunks to processor for similarity search
-        try {
-            await processor.addSummaryChunks(summaryChunks);
-        } catch (error) {
-            host.fence();
-            return {
-                currentTokens,
-                chats,
-                error: `${logPrefix} Similarity search failed: ${error}`,
-                memory: toSerializableHypaV3Data(data),
-            };
+        host.fence();
+        const processor = summaryChunks.length > 0 ? new HypaProcesserEx(host.embeddings, db.hypaModel) : undefined;
+        if (processor) {
+            try {
+                await processor.addSummaryChunks(summaryChunks);
+            } catch (error) {
+                host.fence();
+                return {
+                    currentTokens,
+                    chats,
+                    error: `${logPrefix} Similarity search failed: ${error}`,
+                    memory: toSerializableHypaV3Data(data),
+                };
+            }
         }
 
         const recentChats = chats.slice(-settings.queryChatCount).filter((chat) => chat.content.trim().length > 0);
 
-        if (recentChats.length > 0) {
+        if (processor && recentChats.length > 0) {
             // Raw recent chat search
             const queries = recentChats.map((chat) => chat.content);
 
@@ -2135,41 +2135,45 @@ async function selectExperimental(
             };
         }
 
-        // Initialize embedding processor
-        const processor = new HypaProcessorV2<Summary>(host.embeddings, {
-            rateLimiter: new TaskRateLimiter({
-                tasksPerMinute: settings.embeddingRequestsPerMinute,
-                maxConcurrentTasks: settings.embeddingMaxConcurrent,
-            }),
-        });
+        host.fence();
+        const processor =
+            ebdTexts.length > 0
+                ? new HypaProcessorV2<Summary>(host.embeddings, {
+                      rateLimiter: new TaskRateLimiter({
+                          tasksPerMinute: settings.embeddingRequestsPerMinute,
+                          maxConcurrentTasks: settings.embeddingMaxConcurrent,
+                      }),
+                  })
+                : undefined;
 
-        processor.progressCallback = (queuedCount) => {
-            host.progress({
-                open: true,
-                miniMsg: `${queuedCount}`,
-                msg: `${logPrefix} Similarity searching...`,
-                subMsg: `${queuedCount} queued`,
-            });
-        };
-
-        try {
-            // Add EmbeddingTexts to processor for similarity search
-            await processor.addTexts(ebdTexts);
-        } catch (error) {
-            host.fence();
-            return {
-                currentTokens,
-                chats,
-                error: `${logPrefix} Similarity search failed: ${error}`,
-                memory: toSerializableHypaV3Data(data),
+        if (processor) {
+            processor.progressCallback = (queuedCount) => {
+                host.progress({
+                    open: true,
+                    miniMsg: `${queuedCount}`,
+                    msg: `${logPrefix} Similarity searching...`,
+                    subMsg: `${queuedCount} queued`,
+                });
             };
-        } finally {
-            host.progress({
-                open: false,
-                miniMsg: "",
-                msg: "",
-                subMsg: "",
-            });
+
+            try {
+                await processor.addTexts(ebdTexts);
+            } catch (error) {
+                host.fence();
+                return {
+                    currentTokens,
+                    chats,
+                    error: `${logPrefix} Similarity search failed: ${error}`,
+                    memory: toSerializableHypaV3Data(data),
+                };
+            } finally {
+                host.progress({
+                    open: false,
+                    miniMsg: "",
+                    msg: "",
+                    subMsg: "",
+                });
+            }
         }
 
         const recentChats = chats.slice(-settings.queryChatCount).filter((chat) => chat.content.trim().length > 0);
@@ -2186,7 +2190,7 @@ async function selectExperimental(
             })
             .flat();
 
-        if (queries.length > 0) {
+        if (processor && queries.length > 0) {
             try {
                 const batchScoredResults = await processor.similaritySearchScoredBatch(
                     queries.map((query) => query.content),
@@ -2842,7 +2846,10 @@ class HypaProcesserEx extends HypaProcesser {
     }
 
     async similaritySearchScoredEx(query: string): Promise<[SummaryChunk, number][]> {
-        const queryVector = (await this.getEmbeds(query))[0];
+        this.env.signal.throwIfAborted();
+        if (this.summaryChunkVectors.length === 0) return [];
+        const [queryVector] = await this.getCachedQueries(query);
+        this.env.signal.throwIfAborted();
 
         return this.summaryChunkVectors
             .map((scv) => ({

@@ -12,6 +12,7 @@ import { installFlatDatabase } from "./storage/tests/installFlatDatabase";
 import {
     ChatTokenizer,
     countTokens,
+    countTokensBatchInScope,
     countTokensInScope,
     encodeWithTokenizer,
     getCharToken,
@@ -41,6 +42,13 @@ function serveCounts(count: (text: string) => number | null) {
         const body = JSON.parse(String(init?.body)) as CountBody;
         return Response.json({ counts: body.texts.map(count) });
     });
+}
+
+function holdResponse() {
+    let resolve!: (response: Response) => void;
+    const promise = new Promise<Response>((done) => (resolve = done));
+    mocks.authFetch.mockReturnValueOnce(promise);
+    return resolve;
 }
 
 beforeEach(() => {
@@ -204,6 +212,74 @@ describe("server token counts", () => {
             { status: "fulfilled", value: 9 },
         ]);
         expect(countBodies().map(({ texts }) => texts)).toEqual([["before", "<|endoftext|>", "after"]]);
+    });
+
+    it("batches unique scoped misses and restores order using the shared single-count cache", async () => {
+        const scope = { ...tabTokenScope(), useTokenizerCaching: true };
+        const { signal } = new AbortController();
+        const texts = ["batch-alpha", "batch-beta", "batch-alpha"];
+        serveCounts((text) => (text === texts[0] ? 7 : 2));
+        expect(await countTokensBatchInScope(texts, scope, signal)).toEqual([7, 2, 7]);
+        expect(countBodies()).toEqual([{ scope, texts: texts.slice(0, 2) }]);
+        expect(await countTokensInScope(texts[0], scope, signal)).toBe(7);
+        expect(await countTokensBatchInScope([texts[1], texts[0]], scope, signal)).toEqual([2, 7]);
+        expect(mocks.authFetch).toHaveBeenCalledTimes(1);
+
+        const uncached = { ...scope, useTokenizerCaching: false };
+        serveCounts(() => 13);
+        expect(await countTokensBatchInScope(texts, uncached, signal)).toEqual([13, 13, 13]);
+        serveCounts(() => 17);
+        expect(await countTokensBatchInScope(texts, uncached, signal)).toEqual([17, 17, 17]);
+        expect(countBodies().slice(1)).toEqual(Array(2).fill({ scope: uncached, texts: texts.slice(0, 2) }));
+    });
+
+    it("rejects a refused text without caching it and reuses the other counts from the batch", async () => {
+        const scope = { ...tabTokenScope(), useTokenizerCaching: true };
+        const { signal } = new AbortController();
+        const texts = ["batch-valid", "batch-refused"];
+        serveCounts((text) => (text === texts[0] ? 5 : null));
+        await expect(countTokensBatchInScope(texts, scope, signal)).rejects.toThrow("tokenizer refused the text");
+        serveCounts(() => 9);
+        expect(await countTokensBatchInScope(texts, scope, signal)).toEqual([5, 9]);
+        expect(countBodies().map(({ texts }) => texts)).toEqual([texts, [texts[1]]]);
+    });
+
+    const textLimit = Array.from({ length: 257 }, (_, index) => `batch-${index}`);
+    // Each of the two distinct JSON strings is 524,288 bytes with escaping and UTF-8.
+    const half = "한\n".repeat(104_857);
+    const byteLimit = [half + "a", half + "b", "tail"];
+
+    it.each([
+        { limit: "256 texts", texts: textLimit, split: 256 },
+        { limit: "one MiB of escaped UTF-8", texts: byteLimit, split: 2 },
+    ])("waits for the first scoped request before sending the rest past $limit", async ({ texts, split }) => {
+        const { signal } = new AbortController();
+        const scope = tabTokenScope();
+        const answerFirst = holdResponse();
+        serveCounts(() => 9);
+        const counts = countTokensBatchInScope(texts, scope, signal);
+        expect(countBodies()).toEqual([{ scope, texts: texts.slice(0, split) }]);
+        answerFirst(Response.json({ counts: Array(split).fill(7) }));
+        expect(await counts).toEqual([...Array(split).fill(7), 9]);
+        expect(countBodies()[1]).toEqual({ scope, texts: texts.slice(split) });
+        expect(mocks.authFetch.mock.calls.map(([, init]) => init?.signal)).toEqual([signal, signal]);
+    });
+
+    it.each(["abort", "HTTP failure"])("skips the remaining scoped chunk after a first-request %s", async (failure) => {
+        const controller = new AbortController();
+        const answerFirst = holdResponse();
+        const counts = countTokensBatchInScope(textLimit, tabTokenScope(), controller.signal);
+        const reason = new Error("stopped counting");
+        const aborted = failure === "abort";
+        const rejected = aborted ? expect(counts).rejects.toBe(reason) : expect(counts).rejects.toThrow("status 503");
+        if (aborted) {
+            controller.abort(reason);
+            answerFirst(Response.json({ counts: Array(256).fill(7) }));
+        } else {
+            answerFirst(new Response(null, { status: 503 }));
+        }
+        await rejected;
+        expect(countBodies().map(({ texts }) => texts)).toEqual([textLimit.slice(0, 256)]);
     });
 
     it("sends the captured preset's complete tokenizer scope without calling its legacy plugin tokenizer", async () => {

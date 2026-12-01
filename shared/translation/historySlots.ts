@@ -6,7 +6,7 @@ import { storedTranslation } from "./messageTranslation.ts";
  * The translator's history slots: `{{slot::history::N}}` (the source text of the N messages before
  * the translated one) and `{{slot::historytrans::N}}` (their fresh stored translations). Pure: the
  * server translator and the tab's input hook runner (`src/ts/process/inputHooks.ts`) supply token
- * counts through `buildTranslatorHistory`'s `countTokens`. Callers fill slots from the result;
+ * counts through `buildTranslatorHistory`. Callers fill slots from the result;
  * the tab's translator still fills its history slots in empty.
  */
 
@@ -88,18 +88,25 @@ export function translatorHistoryBlock(role: TranslatorHistoryEntry["role"], bod
  * dropped while their tokens pass `maxTokens` (`translatorHistoryMaxTokens`): an entry costs its
  * source block plus its translation block, an empty one when it has no translation (the block
  * `{{slot::historytrans::N}}` shows for it), so both slots list the same entries. The budget is per
- * count and covers these blocks only, not the rest of the request. Each entry's tokens are counted
- * once, one after another; an error from `countTokens` ends the build. `transformText` goes to
+ * count and covers these blocks only, not the rest of the request. Blocks are counted in entry order,
+ * with the source first, either as one batch or sequentially. A count error ends the build. `transformText` goes to
  * `collectTranslatorHistory`, so the blocks are counted as they are shown.
  */
-export async function buildTranslatorHistory(input: {
-    messages: readonly DeepReadonly<Message>[];
-    messageIndex: number;
-    counts: readonly number[];
-    maxTokens: unknown;
-    countTokens: (text: string) => Promise<number>;
-    transformText?: (text: string) => string;
-}): Promise<TranslatorHistory> {
+export async function buildTranslatorHistory(
+    input: {
+        messages: readonly DeepReadonly<Message>[];
+        messageIndex: number;
+        counts: readonly number[];
+        maxTokens: unknown;
+        transformText?: (text: string) => string;
+    } & (
+        | {
+              countTokensBatch: (texts: readonly string[]) => Promise<readonly number[]>;
+              countTokens?: (text: string) => Promise<number>;
+          }
+        | { countTokensBatch?: undefined; countTokens: (text: string) => Promise<number> }
+    ),
+): Promise<TranslatorHistory> {
     const counts = [...new Set(input.counts.filter((count) => translatorHistoryCount(String(count)) === count))];
     if (counts.length === 0) {
         return () => "";
@@ -111,12 +118,23 @@ export async function buildTranslatorHistory(input: {
         Math.max(...counts),
         input.transformText,
     );
-    const tokens: number[] = [];
-    for (const entry of entries) {
-        tokens.push(
-            (await input.countTokens(translatorHistoryBlock(entry.role, entry.source))) +
-                (await input.countTokens(translatorHistoryBlock(entry.role, entry.translated ?? ""))),
+    if (entries.length === 0) return () => "";
+
+    const blocks = entries.map((entry) => ({
+        history: translatorHistoryBlock(entry.role, entry.source),
+        historytrans: translatorHistoryBlock(entry.role, entry.translated ?? ""),
+    }));
+    let tokens: number[];
+    if (input.countTokensBatch) {
+        const blockCounts = await input.countTokensBatch(
+            blocks.flatMap(({ history, historytrans }) => [history, historytrans]),
         );
+        tokens = blocks.map((_, index) => blockCounts[index * 2] + blockCounts[index * 2 + 1]);
+    } else {
+        tokens = [];
+        for (const { history, historytrans } of blocks) {
+            tokens.push((await input.countTokens(history)) + (await input.countTokens(historytrans)));
+        }
     }
 
     const rendered = new Map<number, Record<TranslatorHistorySlot, string>>();
@@ -127,10 +145,10 @@ export async function buildTranslatorHistory(input: {
             total -= tokens[first];
             first += 1;
         }
-        const kept = entries.slice(first);
+        const kept = blocks.slice(first);
         rendered.set(count, {
-            history: kept.map((entry) => translatorHistoryBlock(entry.role, entry.source)).join(""),
-            historytrans: kept.map((entry) => translatorHistoryBlock(entry.role, entry.translated ?? "")).join(""),
+            history: kept.map((entry) => entry.history).join(""),
+            historytrans: kept.map((entry) => entry.historytrans).join(""),
         });
     }
     return (slot, count) => rendered.get(count)?.[slot] ?? "";

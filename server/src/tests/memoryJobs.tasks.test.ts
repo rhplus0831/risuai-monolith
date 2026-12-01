@@ -96,6 +96,14 @@ describe("HypaV3 with a memory task service", () => {
     const PLUGIN_HOOKS = { ...NO_GENERATION_HOOKS, providers: [{ name: "prov", model: PLUGIN_DESCRIPTOR }] };
     const PLUGIN_PROFILE_ID = "plugin-memory";
     const seededSummary = { text: "Seeded summary of the first steps.", chatMemos: ["m0", "m1"], isImportant: false };
+    const seededSummariesWithCandidate = [
+        {
+            text: "Older summary of earlier events that sits outside the recent slice so similarity search has a candidate.",
+            chatMemos: ["m0"],
+            isImportant: false,
+        },
+        { ...seededSummary, chatMemos: ["m1"] },
+    ];
 
     const memoryNotices = (events: any[]) =>
         events.filter((event) => event.type === "notice" && event.kind === "memoryProgress").map((e) => e.payload);
@@ -384,17 +392,20 @@ describe("HypaV3 with a memory task service", () => {
     it(
         "with the similarity correction on, a select-only send makes exactly one correction request before the main request and stores no summary",
         async () => {
-            await withHypaV3({ enableSimilarityCorrection: true }, async () => {
-                const chaId = await seedCharacter();
-                await setChatMeta(chaId, { hypaV3Data: { summaries: [seededSummary] } });
-                const { terminal } = await job("send", chaId, { input: "Hello", userMessageId: "u1" });
-                expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
-                expect(upstream.map((entry) => entry.summary)).toEqual([true, false]);
-                expect((await readChat(chaId)).data.hypaV3Data.summaries.map((s: any) => s.text)).toEqual([
-                    seededSummary.text,
-                ]);
-                expect(fake.handOffs).toHaveLength(1);
-            });
+            await withHypaV3(
+                { enableSimilarityCorrection: true, recentMemoryRatio: 0.1, similarMemoryRatio: 0.6 },
+                async () => {
+                    const chaId = await seedCharacter();
+                    await setChatMeta(chaId, { hypaV3Data: { summaries: seededSummariesWithCandidate } });
+                    const { terminal } = await job("send", chaId, { input: "Hello", userMessageId: "u1" });
+                    expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+                    expect(upstream.map((entry) => entry.summary)).toEqual([true, false]);
+                    expect((await readChat(chaId)).data.hypaV3Data.summaries.map((s: any) => s.text)).toEqual(
+                        seededSummariesWithCandidate.map((s) => s.text),
+                    );
+                    expect(fake.handOffs).toHaveLength(1);
+                },
+            );
         },
         SLOW,
     );
@@ -473,55 +484,65 @@ describe("HypaV3 with a memory task service", () => {
     it(
         "'generate' takes the lease, summarizes the gap one window at a time with each summary saved before the next request and before the main request, reuses the gap measurement's correction, and reports the initial run",
         async () => {
-            await withHypaV3({ gapConfirmTokens: 0, enableSimilarityCorrection: true }, async () => {
-                const chaId = await seedCharacter();
-                await setChatMeta(chaId, { hypaV3Data: { summaries: [seededSummary] } });
-                fake.setPendingManual(true);
-                const storedAtRequest: number[] = [];
-                state.holdSummary = async () => {
-                    storedAtRequest.push((await readChat(chaId)).data.hypaV3Data.summaries.length);
-                };
-                state.onMain = async () => (await readChat(chaId)).data.hypaV3Data;
-                const { events, terminal } = await job(
-                    "send",
-                    chaId,
-                    { input: "Hello", userMessageId: "u1" },
-                    { answer: () => "generate" },
-                );
-                expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
-                const question = questions(events)[0];
-                expect(question.payload.plannedCalls).toBeGreaterThan(1);
-                // One correction request (the gap measurement's, reused by the run), then the history summaries.
-                const planned = question.payload.plannedCalls as number;
-                expect(summaries()).toHaveLength(planned + 1);
-                expect(storedAtRequest).toEqual([1, ...Array.from({ length: planned }, (_, i) => 1 + i)]);
-                expect(mains()).toHaveLength(1);
-                const atMain = mains()[0].chatAtRequest as { summaries: { text: string }[] };
-                expect(atMain.summaries).toHaveLength(1 + planned);
-                expect(atMain.summaries[0].text).toBe(seededSummary.text);
-                const stored = (await readChat(chaId)).data.hypaV3Data.summaries.map((s: any) => s.text);
-                expect(stored).toEqual(atMain.summaries.map((s) => s.text));
-                const prompt = mains()[0].body.messages as { content: string }[];
-                expect(memoryCard(prompt)?.content).toContain("events happened.");
-                expect(JSON.stringify(prompt)).toContain("Message number 23:");
-                expect(fake.leases).toEqual([
-                    { chatRef: { chaId, chatId: "k" }, ownerId: currentJobId, released: true },
-                ]);
-                const initial = memoryNotices(events).filter((n) => n.phase === "initial");
-                expect(initial[0]).toMatchObject({ reason: "gap", open: true, done: 0, total: planned });
-                expect(initial.filter((n) => n.open).at(-1)).toMatchObject({ done: planned, total: planned });
-                expect(
-                    memoryNotices(events)
-                        .filter((n) => n.runId === initial[0].runId)
-                        .at(-1),
-                ).toEqual({
-                    chatRef: { chaId, chatId: "k" },
-                    runId: initial[0].runId,
-                    open: false,
-                });
-                // A manual start waits for the chat: the input is handed off whatever the lookahead says.
-                expect(fake.handOffs).toHaveLength(1);
-            });
+            await withHypaV3(
+                {
+                    gapConfirmTokens: 0,
+                    enableSimilarityCorrection: true,
+                    recentMemoryRatio: 0.1,
+                    similarMemoryRatio: 0.6,
+                },
+                async () => {
+                    const chaId = await seedCharacter();
+                    await setChatMeta(chaId, { hypaV3Data: { summaries: seededSummariesWithCandidate } });
+                    fake.setPendingManual(true);
+                    const storedAtRequest: number[] = [];
+                    state.holdSummary = async () => {
+                        storedAtRequest.push((await readChat(chaId)).data.hypaV3Data.summaries.length);
+                    };
+                    state.onMain = async () => (await readChat(chaId)).data.hypaV3Data;
+                    const { events, terminal } = await job(
+                        "send",
+                        chaId,
+                        { input: "Hello", userMessageId: "u1" },
+                        { answer: () => "generate" },
+                    );
+                    expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+                    const question = questions(events)[0];
+                    expect(question.payload.plannedCalls).toBeGreaterThan(1);
+                    // One correction request (the gap measurement's, reused by the run), then the history summaries.
+                    const planned = question.payload.plannedCalls as number;
+                    expect(summaries()).toHaveLength(planned + 1);
+                    expect(storedAtRequest).toEqual([2, ...Array.from({ length: planned }, (_, i) => 2 + i)]);
+                    expect(mains()).toHaveLength(1);
+                    const atMain = mains()[0].chatAtRequest as { summaries: { text: string }[] };
+                    expect(atMain.summaries).toHaveLength(2 + planned);
+                    expect(atMain.summaries.slice(0, 2).map((s) => s.text)).toEqual(
+                        seededSummariesWithCandidate.map((s) => s.text),
+                    );
+                    const stored = (await readChat(chaId)).data.hypaV3Data.summaries.map((s: any) => s.text);
+                    expect(stored).toEqual(atMain.summaries.map((s) => s.text));
+                    const prompt = mains()[0].body.messages as { content: string }[];
+                    expect(memoryCard(prompt)?.content).toContain("events happened.");
+                    expect(JSON.stringify(prompt)).toContain("Message number 23:");
+                    expect(fake.leases).toEqual([
+                        { chatRef: { chaId, chatId: "k" }, ownerId: currentJobId, released: true },
+                    ]);
+                    const initial = memoryNotices(events).filter((n) => n.phase === "initial");
+                    expect(initial[0]).toMatchObject({ reason: "gap", open: true, done: 0, total: planned });
+                    expect(initial.filter((n) => n.open).at(-1)).toMatchObject({ done: planned, total: planned });
+                    expect(
+                        memoryNotices(events)
+                            .filter((n) => n.runId === initial[0].runId)
+                            .at(-1),
+                    ).toEqual({
+                        chatRef: { chaId, chatId: "k" },
+                        runId: initial[0].runId,
+                        open: false,
+                    });
+                    // A manual start waits for the chat: the input is handed off whatever the lookahead says.
+                    expect(fake.handOffs).toHaveLength(1);
+                },
+            );
         },
         SLOW,
     );
@@ -719,38 +740,45 @@ describe("HypaV3 with a memory task service", () => {
     it(
         "a whole-chat replace during the step (same ids, texts, and memory; another scriptstate) hands off nothing",
         async () => {
-            await withHypaV3({ enableSimilarityCorrection: true }, async () => {
-                const chaId = await seedCharacter();
-                await setChatMeta(chaId, { hypaV3Data: { summaries: [seededSummary] } });
-                let replaced = false;
-                // The correction request runs inside the step, after the history and its generation were read.
-                state.holdSummary = async () => {
-                    if (!replaced) {
-                        replaced = true;
-                        const chat = await readChat(chaId);
-                        const res = await batch({
-                            chats: [
-                                {
-                                    characterId: chaId,
-                                    chatId: "k",
-                                    baseRevision: chat.revision,
-                                    ops: [{ op: "replace", chat: { ...chat.data, scriptstate: { reloaded: "1" } } }],
-                                },
-                            ],
-                        });
-                        expect(res.status, JSON.stringify(res.body).slice(0, 300)).toBe(200);
-                    }
-                };
-                const { terminal } = await job("send", chaId, { input: "Hello", userMessageId: "u1" });
-                expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
-                expect(replaced).toBe(true);
-                expect(mains()).toHaveLength(1);
-                const chat = (await readChat(chaId)).data;
-                expect(chat.scriptstate).toEqual({ reloaded: "1" });
-                expect(chat.hypaV3Data.summaries.map((s: any) => s.text)).toEqual([seededSummary.text]);
-                expect(chat.message.at(-1).data).toBe("Main reply.");
-                expect(fake.handOffs).toHaveLength(0);
-            });
+            await withHypaV3(
+                { enableSimilarityCorrection: true, recentMemoryRatio: 0.1, similarMemoryRatio: 0.6 },
+                async () => {
+                    const chaId = await seedCharacter();
+                    await setChatMeta(chaId, { hypaV3Data: { summaries: seededSummariesWithCandidate } });
+                    let replaced = false;
+                    // The correction request runs inside the step, after the history and its generation were read.
+                    state.holdSummary = async () => {
+                        if (!replaced) {
+                            replaced = true;
+                            const chat = await readChat(chaId);
+                            const res = await batch({
+                                chats: [
+                                    {
+                                        characterId: chaId,
+                                        chatId: "k",
+                                        baseRevision: chat.revision,
+                                        ops: [
+                                            { op: "replace", chat: { ...chat.data, scriptstate: { reloaded: "1" } } },
+                                        ],
+                                    },
+                                ],
+                            });
+                            expect(res.status, JSON.stringify(res.body).slice(0, 300)).toBe(200);
+                        }
+                    };
+                    const { terminal } = await job("send", chaId, { input: "Hello", userMessageId: "u1" });
+                    expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+                    expect(replaced).toBe(true);
+                    expect(mains()).toHaveLength(1);
+                    const chat = (await readChat(chaId)).data;
+                    expect(chat.scriptstate).toEqual({ reloaded: "1" });
+                    expect(chat.hypaV3Data.summaries.map((s: any) => s.text)).toEqual(
+                        seededSummariesWithCandidate.map((s) => s.text),
+                    );
+                    expect(chat.message.at(-1).data).toBe("Main reply.");
+                    expect(fake.handOffs).toHaveLength(0);
+                },
+            );
         },
         SLOW,
     );
