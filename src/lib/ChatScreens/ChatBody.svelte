@@ -158,7 +158,7 @@
     let lastAutoDecision: boolean | undefined;
     /** Explicit choices persist until the character, chat index or auto-translate flag changes. */
     let userOwnsTranslation = false;
-    let lastCacheProbe: { key?: string; data: string; prefix: string; mode: string } | undefined;
+    let lastCacheProbe: { key?: string; data: string; prefix: string; mode: string; policyVersion: number } | undefined;
     let lastRenderedRevision: number | null = null;
     /**
      * The newest render's run. Only that render writes `lastParsed` and `lastRenderedRevision`: an
@@ -215,6 +215,7 @@
         requestedRevision: number,
         /** The render's run (`parseRun` when it began); its retries keep it. */
         run: number,
+        policyVersion: number,
         tries?: number,
         /** A retry's: the operation's own capture (a retry keeps the chat, preset, and persona it began with). */
         retryTransform?: CapturedTransform | null,
@@ -344,6 +345,7 @@
             const cacheOnly = cachedOnly && !userOwnsTranslation;
             // Read synchronously so configuration changes invalidate this render, including after a miss.
             const cachePrefix = cacheOnly ? llmTranslationCacheKey("") : undefined;
+            const policyChanged = lastCacheProbe !== undefined && policyVersion !== lastCacheProbe.policyVersion;
             const translateBeforeFormatting =
                 settings.memoryTranslateMedia.translatorType === "llm" &&
                 settings.memoryTranslateMedia.translateBeforeHTMLFormatting;
@@ -358,7 +360,8 @@
                         !lastCacheProbe ||
                         data !== lastCacheProbe.data ||
                         cachePrefix !== lastCacheProbe.prefix ||
-                        translationMode !== lastCacheProbe.mode))
+                        translationMode !== lastCacheProbe.mode ||
+                        policyChanged))
             ) {
                 lastParsedQueue = "";
                 let translateText = translated;
@@ -370,7 +373,7 @@
                     lastAutoTranslate = auto;
                     lastAutoDecision = userOwnsTranslation ? undefined : translateText;
                     lastCacheProbe = cacheOnly
-                        ? { key: probeKey, data, prefix: cachePrefix, mode: translationMode }
+                        ? { key: probeKey, data, prefix: cachePrefix, mode: translationMode, policyVersion }
                         : undefined;
                 };
                 try {
@@ -383,7 +386,7 @@
                                     ? data
                                     : await parse(data, legacyTranslation ? mode : "pretranslate");
                                 probeKey = llmTranslationCacheKey(translationSource);
-                                if (restartAuto || probeKey !== lastCacheProbe?.key) {
+                                if (restartAuto || policyChanged || probeKey !== lastCacheProbe?.key) {
                                     const cache = await getLLMCache(translationSource);
                                     signal?.throwIfAborted();
                                     translateText = cache !== null;
@@ -485,6 +488,7 @@
                         chatID,
                         requestedRevision,
                         run,
+                        policyVersion,
                         (tries ?? 0) + 1,
                         transform,
                         { stored, shownStored, pairing },
@@ -632,6 +636,8 @@
         moduleAssets;
         confirmedRevision;
         rawStreamingRevision;
+        // Pretranslation can filter imports, so a policy change restarts parsing from msgDisplay.
+        const policyVersion = cssImportTrust.cssImportPolicyVersion;
         parseController?.abort();
         if (held) {
             parseController = undefined;
@@ -647,6 +653,7 @@
             idx,
             renderRevision,
             ++parseRun,
+            policyVersion,
             undefined,
             undefined,
             undefined,

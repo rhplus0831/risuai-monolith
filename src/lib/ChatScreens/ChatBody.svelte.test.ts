@@ -11,7 +11,7 @@ type Deferred = { text: string; resolve: (html: string) => void };
 const hoisted = vi.hoisted(() => ({
     parses: [] as Deferred[],
     settings: {
-        ui: { showTranslationLoading: true, hideAllImages: false },
+        ui: { showTranslationLoading: true, hideAllImages: false, allowedCssImportHosts: [] as string[] },
         memoryTranslateMedia: {} as Partial<
             typeof import("src/ts/storage/settingsViews.svelte").settings.memoryTranslateMedia
         >,
@@ -44,12 +44,24 @@ vi.mock("src/ts/storage/characterStore.svelte", async (importOriginal) => ({
     ...(await importOriginal<typeof import("src/ts/storage/characterStore.svelte")>()),
     selectedCharacter: vi.fn(),
 }));
-vi.mock("src/ts/storage/settingsViews.svelte", async (importOriginal) => ({
-    ...(await importOriginal<typeof import("src/ts/storage/settingsViews.svelte")>()),
-    settings: hoisted.settings,
-}));
+vi.mock("src/ts/storage/settingsViews.svelte", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("src/ts/storage/settingsViews.svelte")>();
+    Object.defineProperty(hoisted.settings.ui, "allowedCssImportHosts", {
+        get: () => actual.settings.ui.allowedCssImportHosts,
+        set: (value: string[]) => {
+            actual.settings.ui.allowedCssImportHosts = value;
+        },
+        enumerable: true,
+        configurable: true,
+    });
+    return {
+        ...actual,
+        settings: hoisted.settings,
+    };
+});
 
 import { alertError } from "src/ts/alert";
+import { allowCssImportHost, resetCssImportTrustState } from "src/ts/parser/cssImportTrust.svelte";
 import { ParseMarkdown, trimMarkdown } from "src/ts/parser/parser.svelte";
 import { markTransient } from "src/ts/parser/renderErrors";
 import { getLLMCache, llmTranslationCacheKey, translateHTML } from "src/ts/translator/translator";
@@ -70,6 +82,8 @@ afterEach(async () => {
     document.body.innerHTML = "";
     hoisted.settings.memoryTranslateMedia = {};
     hoisted.settings.ui.hideAllImages = false;
+    hoisted.settings.ui.allowedCssImportHosts = [];
+    resetCssImportTrustState();
     vi.mocked(translateHTML)
         .mockReset()
         .mockImplementation(async (html) => html);
@@ -673,6 +687,46 @@ describe("ChatBody render lifetime", () => {
                 ]);
                 expect(props.translated).toBe(true);
                 expect(target.textContent).toBe("New requested translation");
+            },
+        );
+    });
+
+    it("reprobes a settled cached-only miss when the CSS import policy changes", async () => {
+        hoisted.settings.memoryTranslateMedia = { autoTranslateCachedOnly: true, translatorType: "llm" };
+        let approved = false;
+        vi.mocked(getLLMCache).mockImplementation(async (source) =>
+            source === "<style>@import</style><p>Old text</p>" ? "Approved cached translation" : null,
+        );
+        vi.mocked(translateHTML).mockResolvedValue("<style>@import</style><p>Translated body</p>");
+
+        await vi.mocked(ParseMarkdown).withImplementation(
+            async (text, _char, mode) =>
+                mode === "pretranslate" && approved ? `<style>@import</style><p>${text}</p>` : `<p>${text}</p>`,
+            async () => {
+                const props = $state({ ...bodyProps(), autoTranslate: true });
+                const { instance, target } = mountBody(props);
+                await vi.runAllTimersAsync();
+                flushSync();
+                await instance.whenRendered();
+                expect(props.translated).toBe(false);
+                expect(getLLMCache).toHaveBeenCalledExactlyOnceWith("<p>Old text</p>");
+                expect(translateHTML).not.toHaveBeenCalled();
+
+                approved = true;
+                allowCssImportHost("probe.example");
+                flushSync();
+                await vi.runAllTimersAsync();
+                flushSync();
+                await instance.whenRendered();
+
+                expect(props.translated).toBe(true);
+                expect(vi.mocked(getLLMCache).mock.calls.map(([source]) => source)).toEqual([
+                    "<p>Old text</p>",
+                    "<style>@import</style><p>Old text</p>",
+                ]);
+                expect(translateHTML).toHaveBeenCalledTimes(1);
+                expect(vi.mocked(translateHTML).mock.calls[0][0]).toBe("<style>@import</style><p>Old text</p>");
+                expect(target.textContent).toBe("@importTranslated body");
             },
         );
     });

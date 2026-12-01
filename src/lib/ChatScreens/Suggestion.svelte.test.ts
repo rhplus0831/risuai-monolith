@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
     requests: [] as { chat: string; signal: AbortSignal | null; answer: (result: string) => void }[],
+    realParseMarkdown: undefined as typeof import("src/ts/parser/parser.svelte").ParseMarkdown | undefined,
 }));
 
 vi.mock("src/ts/process/request/request", () => ({
@@ -28,8 +29,18 @@ vi.mock("src/ts/process/request/request", () => ({
     ),
 }));
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
-vi.mock("src/ts/model/modellist", () => ({ getModelInfoForMode: vi.fn(() => ({ id: "gpt-test" })) }));
-vi.mock("src/ts/parser/parser.svelte", () => ({ ParseMarkdown: vi.fn(async (text: string) => text) }));
+vi.mock("src/ts/model/modellist", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("src/ts/model/modellist")>()),
+    getModelInfoForMode: vi.fn(() => ({ id: "gpt-test" })),
+}));
+vi.mock("src/ts/parser/parser.svelte", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("src/ts/parser/parser.svelte")>();
+    mocks.realParseMarkdown = actual.ParseMarkdown;
+    return {
+        ...actual,
+        ParseMarkdown: vi.fn(async (text: string) => text),
+    };
+});
 vi.mock("src/ts/translator/translator", () => ({ translate: vi.fn(async (text: string) => text) }));
 vi.mock("src/ts/process/modules", () => ({
     moduleUpdate: vi.fn(),
@@ -41,6 +52,8 @@ vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globa
 
 import { language } from "src/lang";
 import { alertConfirm } from "src/ts/alert";
+import { allowCssImportHost, resetCssImportTrustState } from "src/ts/parser/cssImportTrust.svelte";
+import { ParseMarkdown } from "src/ts/parser/parser.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { findChat, selectChat, setChatMeta, type ChatRef } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
@@ -91,9 +104,14 @@ async function answer(index: number, result = "- one\n- two") {
 
 beforeEach(() => {
     mocks.requests.length = 0;
+    vi.mocked(ParseMarkdown)
+        .mockReset()
+        .mockImplementation(async (text) => text);
     vi.mocked(translate)
         .mockReset()
         .mockImplementation(async (text) => text);
+    settings.ui.allowedCssImportHosts = [];
+    resetCssImportTrustState();
     installFlatDatabaseWithChats({
         characters: [
             {
@@ -181,6 +199,44 @@ describe("suggestion translation ownership", () => {
         await settle();
         expect(labels()).toEqual(["Translated new first", "Translated new second"]);
     });
+
+    it("refreshes rendered suggestion styles on local approval and remote revocation without changing source or selection", async () => {
+        vi.spyOn(performance, "now").mockReturnValue(0);
+        vi.mocked(ParseMarkdown).mockImplementation(mocks.realParseMarkdown!);
+        const imported = '@import "https://suggest.example/a.css";';
+        setChatMeta(chatK, {
+            suggestMessages: [
+                `<style>${imported}.suggest-probe{color:red}</style>\n\n<span class="suggest-probe">Reply</span>`,
+            ],
+        });
+        open();
+
+        const styleText = () =>
+            Array.from(target.querySelectorAll("style"))
+                .map((style) => style.textContent ?? "")
+                .join("\n");
+        const until = async (ready: () => boolean) => {
+            for (let round = 0; round < 50; round++) {
+                flushSync();
+                if (ready()) return;
+                await Promise.resolve();
+            }
+            flushSync();
+            expect(ready()).toBe(true);
+        };
+
+        await until(() => target.querySelector(".x-risu-suggest-probe")?.textContent === "Reply");
+        expect(styleText()).toContain(".x-risu-suggest-probe");
+        expect(styleText()).not.toContain(imported);
+
+        allowCssImportHost("suggest.example");
+        await until(() => styleText().includes(imported));
+        expect(styleText()).toContain(imported);
+
+        settings.ui.allowedCssImportHosts = [];
+        await until(() => !styleText().includes(imported) && styleText().includes(".x-risu-suggest-probe"));
+        expect(styleText()).not.toContain(imported);
+    });
 });
 
 afterEach(async () => {
@@ -188,6 +244,9 @@ afterEach(async () => {
     for (const release of releases.splice(0)) {
         release();
     }
+    settings.ui.allowedCssImportHosts = [];
+    resetCssImportTrustState();
+    vi.restoreAllMocks();
     document.body.replaceChildren();
 });
 

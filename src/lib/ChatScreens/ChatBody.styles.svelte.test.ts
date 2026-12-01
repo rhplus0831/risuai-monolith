@@ -9,14 +9,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // own `<style>`. The parser is real: `ParseMarkdown` decodes the styles. This file is
 // `.svelte.test.ts` so the props can be `$state` and change on the mounted rows.
 
+const styleRegistryOverride = vi.hoisted(() => ({
+    current: null as import("src/ts/parser/chatStyles").ChatStyleRegistry | null,
+}));
+
 vi.mock("src/ts/storage/database.svelte", () => ({ appVer: "1234.5.67" }));
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 // `stores.svelte` runs module effects over the selection and the chat; nothing under test reads it.
 vi.mock("src/ts/stores.svelte", async () => (await import("src/ts/tests/storesMock")).createStoresMock({}));
+vi.mock("src/ts/parser/chatStyles", async (original) => {
+    const actual = await original<typeof import("src/ts/parser/chatStyles")>();
+    return {
+        ...actual,
+        getChatStyleRegistry: () => actual.getChatStyleRegistry() ?? styleRegistryOverride.current,
+    };
+});
 vi.mock("src/ts/translator/translator", () => ({
     applyEdittransToStoredTranslation: (text: string) => text,
     getLLMCache: async () => null,
-    translateHTML: async (html: string) => html,
+    translateHTML: vi.fn(async (html: string) => html),
 }));
 vi.mock("src/ts/parser/transformClient", () => ({ captureTransform: () => null }));
 // The parser imports from `alert` and `util` too: partial and real, so a decode never trips on a mock.
@@ -27,6 +38,7 @@ vi.mock("src/ts/alert", async (original) => ({
 
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { allowCssImportHost, removeCssImportHost, resetCssImportTrustState } from "src/ts/parser/cssImportTrust.svelte";
+import { translateHTML } from "src/ts/translator/translator";
 import ChatBody from "./ChatBody.svelte";
 import ChatStyleProviderFixture from "./tests/ChatStyleProviderFixture.svelte";
 import { ChatStyleRegistry } from "src/ts/parser/chatStyles";
@@ -46,13 +58,22 @@ let registry: ChatStyleRegistry;
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.spyOn(performance, "now").mockReturnValue(0);
+    styleRegistryOverride.current = null;
+    vi.mocked(translateHTML)
+        .mockReset()
+        .mockImplementation(async (html: string) => html);
     settings.ui.allowedCssImportHosts = [];
+    settings.memoryTranslateMedia.legacyTranslation = false;
+    settings.memoryTranslateMedia.translateBeforeHTMLFormatting = false;
     resetCssImportTrustState();
 });
 afterEach(async () => {
     for (const instance of mounted.splice(0)) await unmount(instance);
     registry?.destroy();
+    styleRegistryOverride.current = null;
     document.body.innerHTML = "";
+    settings.ui.allowedCssImportHosts = [];
+    resetCssImportTrustState();
     vi.restoreAllMocks();
     vi.useRealTimers();
 });
@@ -194,4 +215,99 @@ describe("ChatBody under a chat style registry", () => {
         await until(() => target.querySelector("p.x-risu-probe") !== null);
         expect(Array.from(target.querySelectorAll("style")).map((style) => style.textContent)).toEqual([RED]);
     });
+
+    it.each(["shared", "inline"] as const)(
+        "regenerates non-legacy pretranslation on approval and blocks stale deferred imports after revocation (%s styles)",
+        async (styleMode) => {
+            const imported = '@import "https://live.example/a.css";';
+            const pendingTranslations: {
+                source: string;
+                signal: AbortSignal | undefined;
+                resolve: (html: string) => void;
+            }[] = [];
+            vi.mocked(translateHTML).mockImplementation(
+                (html: string, _fromUser, _char, _chatId, _retranslate, _transform, signal) =>
+                    new Promise<string>((resolve) => {
+                        pendingTranslations.push({ source: html, signal, resolve });
+                    }),
+            );
+
+            const target = document.createElement("div");
+            target.className = "chattext";
+            document.body.append(target);
+            if (styleMode === "shared") {
+                registry = new ChatStyleRegistry();
+                const host = document.createElement("div");
+                host.hidden = true;
+                document.body.append(host);
+                registry.attach(host);
+                styleRegistryOverride.current = registry;
+            }
+
+            const renderedStyles = () =>
+                styleMode === "shared"
+                    ? sheets()
+                    : Array.from(target.querySelectorAll("style")).map((style) => style.textContent);
+
+            const props = $state({
+                msgDisplay: styled(imported + ".probe{color:red}", "hello"),
+                role: "char",
+                translated: true,
+                translating: false,
+                retranslate: false,
+                autoTranslate: true,
+                renderRevision: 0,
+            });
+            mounted.push(mount(ChatBody, { target, props }));
+
+            // Initial denied render strips @import during pretranslation.
+            await until(() => pendingTranslations.length === 1);
+            expect(pendingTranslations[0].source).not.toContain(imported);
+            pendingTranslations[0].resolve(pendingTranslations[0].source.replace("hello", "denied-translated"));
+            await until(() => target.querySelector("p.x-risu-probe")?.textContent === "denied-translated");
+            expect(renderedStyles()).toEqual([RED]);
+
+            // Approving the host regenerates pretranslation source from msgDisplay and restores @import.
+            allowCssImportHost("live.example");
+            await until(() => pendingTranslations.length === 2);
+            expect(pendingTranslations[1].source).toContain(imported);
+            pendingTranslations[1].resolve(pendingTranslations[1].source.replace("hello", "approved-translated"));
+            await until(() => renderedStyles().some((css) => css?.includes(imported) === true));
+            expect(renderedStyles()).toEqual([imported + RED]);
+            expect(target.querySelector("p.x-risu-probe")?.textContent).toBe("approved-translated");
+
+            // Start a new approved translation, defer it, and revoke before it resolves.
+            props.renderRevision += 1;
+            flushSync();
+            await until(() => pendingTranslations.length === 3);
+            const staleApproved = pendingTranslations[2];
+            expect(staleApproved.source).toContain(imported);
+            expect(staleApproved.signal?.aborted).toBe(false);
+
+            settings.ui.allowedCssImportHosts = [];
+            await until(() => pendingTranslations.length === 4);
+            expect(staleApproved.signal?.aborted).toBe(true);
+            // Pending display immediately drops the revoked import before the new translation settles.
+            expect(renderedStyles().some((css) => css?.includes(imported) === true)).toBe(false);
+
+            const freshRevoked = pendingTranslations[3];
+            expect(freshRevoked.source).not.toContain(imported);
+            freshRevoked.resolve(freshRevoked.source.replace("hello", "revoked-translated"));
+            await until(() => target.querySelector("p.x-risu-probe")?.textContent === "revoked-translated");
+            expect(renderedStyles()).toEqual([RED]);
+
+            // Resolve the older deferred approved translation last: it must never reach inline or shared sheets.
+            staleApproved.resolve(staleApproved.source.replace("hello", "stale-approved"));
+            await vi.advanceTimersByTimeAsync(20);
+            flushSync();
+            expect(target.querySelector("p.x-risu-probe")?.textContent).toBe("revoked-translated");
+            expect(renderedStyles()).toEqual([RED]);
+            expect(
+                Array.from(target.querySelectorAll("style")).some((style) => style.textContent?.includes(imported)),
+            ).toBe(false);
+            if (styleMode === "shared") {
+                expect(sheets().some((css) => css?.includes(imported) === true)).toBe(false);
+            }
+        },
+    );
 });

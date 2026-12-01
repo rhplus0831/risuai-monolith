@@ -27,6 +27,7 @@
         selectedChatId,
         setChatMeta,
     } from "src/ts/storage/chatStore.svelte";
+    import { cssImportTrust } from "src/ts/parser/cssImportTrust.svelte";
     import { ParseMarkdown } from "src/ts/parser/parser.svelte";
     import { defaultAutoSuggestPrompt } from "../../ts/storage/defaultPrompts.js";
 
@@ -315,6 +316,12 @@
             translationRun += 1;
         };
     });
+
+    function renderSuggestion(text: string) {
+        // Track policy changes before the parser awaits, so the resolved suggestion renders again.
+        void cssImportTrust.cssImportPolicyVersion;
+        return ParseMarkdown(text);
+    }
 </script>
 
 <div class="chat-screen-content-width ml-4 flex flex-wrap">
@@ -357,6 +364,13 @@
             </button>
         </div>
         {#each suggestMessages ?? [] as suggest, i}
+            {@const text =
+                settings.memoryTranslateMedia.translator !== "" &&
+                toggleTranslate &&
+                suggestMessagesTranslated &&
+                suggestMessagesTranslated.length > 0
+                    ? (suggestMessagesTranslated[i] ?? suggest)
+                    : suggest}
             <div class="flex mr-2 mb-2">
                 <button
                     class="bg-textcolor2 hover:bg-darkbutton text-textcolor font-bold py-2 px-4 rounded-sm"
@@ -366,7 +380,7 @@
                         send();
                     }}
                 >
-                    {#await ParseMarkdown(settings.memoryTranslateMedia.translator !== "" && toggleTranslate && suggestMessagesTranslated && suggestMessagesTranslated.length > 0 ? (suggestMessagesTranslated[i] ?? suggest) : suggest) then md}
+                    {#await renderSuggestion(text) then md}
                         {@html md}
                     {/await}
                 </button>
