@@ -461,6 +461,28 @@ function stagedFiles(client: ResourceTestClient) {
     return existsSync(dir) ? readdirSync(dir).filter((name) => name.startsWith("chat-history-")) : [];
 }
 
+it("rejects a capture delete with 1,001 ids and keeps the named capture readable", async () => {
+    const client = await start();
+    await seed(client);
+    await answer(await run(client));
+    const [capture] = (await captures(client)).captures;
+    const ids = [capture.id, ...Array.from({ length: 1000 }, (_, index) => String(index))];
+
+    expect(await answer(await client.json(history("delete"), { scope: "captures", ids }, {}, null), 400)).toEqual({
+        error: "invalidRequest",
+    });
+    expect(await answer(await client.json(history("read"), { id: capture.id }, {}, null))).toMatchObject({ capture });
+});
+
+it("returns an unprocessable response for a corrupt capture", async () => {
+    const client = await start();
+    vi.spyOn(client.context.chatHistory, "read").mockReturnValue({ outcome: "corrupt" });
+
+    expect(await answer(await client.json(history("read"), { id: "capture" }, {}, null), 422)).toEqual({
+        error: "corrupt",
+    });
+});
+
 it("requires replacement with the current capture count before reading an upload, then replaces the whole history", async () => {
     const source = await start();
     await seed(source);
@@ -502,6 +524,43 @@ it("requires replacement with the current capture count before reading an upload
         expect(client.context.chatHistory.read(capture.id)).toEqual({ outcome: "missing" });
     }
     expect(stagedFiles(client)).toEqual([]);
+});
+
+it("rejects duplicate replacement flags without changing the existing captures", async () => {
+    const client = await start({ assetLifecycle: { statfs: async () => diskWithFree(Number.MAX_SAFE_INTEGER) } });
+    await seed(client);
+    await answer(await run(client));
+    const file = await historyFile(client);
+    const before = await captures(client);
+
+    const response = await client.request(history("import?replace=0&replace=1"), { method: "POST", body: file }, null);
+    expect(await answer(response, 400)).toEqual({ error: "invalidQuery" });
+    expect(await captures(client)).toEqual(before);
+});
+
+it("refuses a second replacement import while the first is validating", async () => {
+    const client = await start({ assetLifecycle: { statfs: async () => diskWithFree(Number.MAX_SAFE_INTEGER) } });
+    await seed(client);
+    await answer(await run(client));
+    const file = await historyFile(client);
+    const entered = deferred();
+    const release = deferred();
+    const runWorker = fileWorker.runChatHistoryFileWorker;
+    const validate = vi.spyOn(fileWorker, "runChatHistoryFileWorker").mockImplementationOnce(async (task, options) => {
+        entered.resolve();
+        await release.promise;
+        return runWorker(task, options);
+    });
+    const importing = importFile(client, file, true);
+    try {
+        await entered.promise;
+        expect(await answer(await importFile(client, file, true), 409)).toEqual({ error: "importRunning" });
+        expect(validate).toHaveBeenCalledOnce();
+    } finally {
+        release.resolve();
+        await importing;
+    }
+    expect(await answer(await importing)).toMatchObject({ captures: 1 });
 });
 
 it("rechecks replacement inside installation when a capture is written during validation", async () => {
@@ -647,6 +706,43 @@ it("rechecks history install space after upload validation", async () => {
     const response = await importFile(client, Uint8Array.of(1));
     expect(await answer(response, 507)).toEqual({ error: "insufficientStorage" });
     expect(install).not.toHaveBeenCalled();
+    expect(stagedFiles(client)).toEqual([]);
+});
+
+it("leaves captures intact when the upload is aborted during the final disk check", async () => {
+    const free = diskWithFree(Number.MAX_SAFE_INTEGER);
+    const statfs = vi.fn(async () => free);
+    const client = await start({ assetLifecycle: { statfs } });
+    await seed(client);
+    await answer(await run(client));
+    const file = await historyFile(client);
+    const before = await captures(client);
+    const entered = deferred();
+    const release = deferred();
+    const runWorker = fileWorker.runChatHistoryFileWorker;
+    vi.spyOn(fileWorker, "runChatHistoryFileWorker").mockImplementationOnce(async (task, options) => {
+        const report = await runWorker(task, options);
+        statfs.mockImplementationOnce(async () => {
+            entered.resolve();
+            await release.promise;
+            return free;
+        });
+        return report;
+    });
+    const install = vi.spyOn(client.context.chatHistory, "install");
+    const controller = new AbortController();
+    const importing = client.request(
+        history("import?replace=1"),
+        { method: "POST", body: file, signal: controller.signal },
+        null,
+    );
+    await entered.promise;
+    controller.abort();
+    release.resolve();
+
+    await importing;
+    expect(install).not.toHaveBeenCalled();
+    expect(await captures(client)).toEqual(before);
     expect(stagedFiles(client)).toEqual([]);
 });
 

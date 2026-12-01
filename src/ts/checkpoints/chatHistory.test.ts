@@ -1,6 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatHistoryCaptureSummary, ChatHistoryReadAnswer } from "../../../shared/chatHistory.ts";
+import {
+    CHAT_HISTORY_IMPORT_PATH,
+    type ChatHistoryCaptureSummary,
+    type ChatHistoryReadAnswer,
+} from "../../../shared/chatHistory.ts";
 import type { Chat } from "../../../shared/database.ts";
 import { sealHypaV3Data, type StructuredMemoryFileRecords } from "../../../shared/structuredMemory.ts";
 import { bootMutations, plain, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
@@ -359,6 +363,21 @@ describe("chat history", () => {
         if (busy.outcome !== "refused") throw new Error("Expected an already-running refusal");
         const { language } = await import("src/lang");
         expect(client.chatHistoryFailureText(busy)).toBe(language.storagePage.chatHistory.dialog.errors.busy);
+    });
+
+    it("uploads the original file without replacement and returns the existing capture count", async () => {
+        const file = new File(["history"], "history.sqlite");
+        mocks.fetch
+            .mockReset()
+            .mockImplementation(async (path) =>
+                path === CHAT_HISTORY_IMPORT_PATH
+                    ? Response.json({ error: "replaceRequired", captures: 3 }, { status: 409 })
+                    : Response.json({ error: "invalidQuery" }, { status: 400 }),
+            );
+
+        expect(await client.importChatHistoryFile(file, false)).toEqual({ outcome: "replaceRequired", captures: 3 });
+        expect(mocks.fetch).toHaveBeenCalledOnce();
+        expect(mocks.fetch.mock.calls[0][1]?.body).toBe(file);
     });
 
     it("sends notConnected=1 only when requested on lineage pages", async () => {

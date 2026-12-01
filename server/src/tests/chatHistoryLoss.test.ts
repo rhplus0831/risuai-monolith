@@ -249,6 +249,23 @@ it("excludes earlier operations of the same batch from the capture", () => {
     expect(readCapture(history, saved[0].id).envelope).toEqual(envelope(chat()));
 });
 
+it("rolls back an edit and replacement when reading capture settings fails", () => {
+    const { store } = fixture();
+    const revision = store.chatRevision("c", "k");
+    const error = new Error("Cannot read history settings");
+    vi.spyOn(store, "get").mockImplementationOnce(() => {
+        throw error;
+    });
+
+    expect(() =>
+        edit(store, [
+            { op: "setText", id: "reply", text: "Uncommitted reply" },
+            { op: "replace", chat: replacement() },
+        ]),
+    ).toThrow(error);
+    expect(readChat(store)).toMatchObject({ revision, data: chat() });
+});
+
 it("keeps the capture and committed chat when a later operation conflicts", () => {
     const { store, history } = fixture();
     const revision = store.chatRevision("c", "k");

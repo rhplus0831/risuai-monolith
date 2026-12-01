@@ -3,12 +3,18 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import * as workerThreads from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatHistoryImportAnswer } from "../../../shared/chatHistory.ts";
 import * as worker from "../data/chatHistoryFile/runner.ts";
-import { matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
+import { validateChatHistoryFile } from "../data/chatHistoryFile/validate.ts";
+import { diskWithFree, matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
 import { memoryRecords } from "./memoryFixtures.ts";
 import { createResourceTestClient, type ResourceTestClient } from "./testSupport.ts";
+
+vi.mock("node:worker_threads", async (importOriginal) => ({
+    ...(await importOriginal<typeof workerThreads>()),
+}));
 
 const now = Date.UTC(2026, 0, 1);
 const ref = { characterId: "guide", chatId: "harbor" };
@@ -21,15 +27,16 @@ afterEach(() => {
     vi.useRealTimers();
 });
 
-function deferred() {
-    let resolve!: () => void;
-    const promise = new Promise<void>((done) => (resolve = done));
+function deferred<T = void>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => (resolve = done));
     return { promise, resolve };
 }
 
 async function start(options: Parameters<typeof createResourceTestClient>[0] = {}) {
     const client = await createResourceTestClient({
         ...options,
+        assetLifecycle: { statfs: async () => diskWithFree(Number.MAX_SAFE_INTEGER), ...options.assetLifecycle },
         chatHistoryPass: {
             freeSpace: async () => {},
             databaseBytes: async () => 4096,
@@ -41,7 +48,11 @@ async function start(options: Parameters<typeof createResourceTestClient>[0] = {
     return client;
 }
 
-async function seed(client: ResourceTestClient, note = "At the harbor.") {
+async function seed(
+    client: ResourceTestClient,
+    note = "At the harbor.",
+    { pages, events, threads } = memoryRecords(["arrival"]),
+) {
     await client.create("characters", ref.characterId, { chaId: ref.characterId, name: "Guide" });
     const response = await client.json("/api/resources/batch", {
         chats: [ref.chatId, "bridge"].map((chatId) => ({
@@ -53,7 +64,6 @@ async function seed(client: ResourceTestClient, note = "At the harbor.") {
     });
     expect(response.status).toBe(200);
     const { chats } = (await response.json()) as { chats: { revision: string }[] };
-    const { pages, events, threads } = memoryRecords(["arrival"]);
     expect(
         (
             await client.json("/api/memory/structured/guide/harbor/restore", {
@@ -223,6 +233,52 @@ it("exports a consistent compact file across a capture write and imports readabl
     expect(history.chatKeys()).toMatchObject({ chats: [{ lineage: "same" }, { lineage: "same" }] });
 });
 
+it("rolls back a replacement when the validated byte total differs from the copied pages", async () => {
+    const client = await start();
+    await seed(client);
+    const file = await exported(client);
+    const report = validateChatHistoryFile(file);
+    const before = snapshot(client);
+
+    expect(
+        client.context.chatHistory.install(
+            file,
+            { ...report, countedBytes: report.countedBytes + 1 },
+            { replace: true },
+        ),
+    ).toMatchObject({ outcome: "failed" });
+    expect(snapshot(client)).toEqual(before);
+});
+
+it("waits for the worker to terminate before rejecting an aborted task", async () => {
+    const stopped = deferred<number>();
+    const terminate = vi.fn(() => stopped.promise);
+    vi.spyOn(workerThreads, "Worker").mockImplementationOnce(
+        class {
+            on() {}
+            terminate = terminate;
+        } as unknown as typeof workerThreads.Worker,
+    );
+    const controller = new AbortController();
+    const reason = new Error("Upload aborted");
+    const settled = vi.fn();
+    const running = worker.runChatHistoryFileWorker(
+        { task: "validate", file: "upload.sqlite" },
+        { signal: controller.signal },
+    );
+    void running.then(settled, settled);
+    controller.abort(reason);
+
+    try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(terminate).toHaveBeenCalledOnce();
+        expect(settled).not.toHaveBeenCalled();
+    } finally {
+        stopped.resolve(1);
+    }
+    await expect(running).rejects.toBe(reason);
+});
+
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 type CaptureRow = { seq: number; pages: string; fields: string; memory: string; memoryRows: number };
 function rehashCapture(db: DatabaseSync, row: CaptureRow, pages: string[]) {
@@ -234,14 +290,15 @@ function rehashCapture(db: DatabaseSync, row: CaptureRow, pages: string[]) {
             memoryRows: row.memoryRows === 1,
         }),
     );
-    db.prepare("UPDATE historyCaptures SET pages = ?, contentHash = ? WHERE seq = ?").run(
+    db.prepare("UPDATE historyCaptures SET pages = ?, contentHash = ?, memoryRows = ? WHERE seq = ?").run(
         JSON.stringify(pages),
         contentHash,
+        row.memoryRows,
         row.seq,
     );
 }
 
-const corruptions: { name: string; tamper: (db: DatabaseSync) => void }[] = [
+const corruptions: { name: string; tamper: (db: DatabaseSync) => void; memory?: Parameters<typeof seed>[2] }[] = [
     { name: "an unsupported version", tamper: (db) => db.exec("PRAGMA user_version = 999") },
     { name: "a missing column", tamper: (db) => db.exec("ALTER TABLE historyChats DROP COLUMN keyEpoch") },
     {
@@ -259,6 +316,21 @@ const corruptions: { name: string; tamper: (db: DatabaseSync) => void }[] = [
     {
         name: "a capture naming an absent page",
         tamper: (db) => db.exec("DELETE FROM historyPages WHERE hash = (SELECT memory FROM historyCaptures LIMIT 1)"),
+    },
+    {
+        name: "a valid page without a capture reference",
+        tamper: (db) => {
+            const text = JSON.stringify("Unreferenced 한글 😀");
+            db.prepare("INSERT INTO historyPages VALUES (?, ?, ?)").run(hash(text), Buffer.byteLength(text), text);
+        },
+    },
+    {
+        name: "a memory page with memoryRows set to 0",
+        memory: { ...memoryRecords(["arrival"]), events: [], threads: [] },
+        tamper: (db) => {
+            const row = db.prepare("SELECT * FROM historyCaptures WHERE memoryRows = 1").get() as CaptureRow;
+            rehashCapture(db, { ...row, memoryRows: 0 }, JSON.parse(row.pages) as string[]);
+        },
     },
     {
         name: "a reference the capture does not name",
@@ -312,9 +384,9 @@ const corruptions: { name: string; tamper: (db: DatabaseSync) => void }[] = [
     },
 ];
 
-it.each(corruptions)("refuses $name without changing any installed history", async ({ tamper }) => {
+it.each(corruptions)("refuses $name without changing any installed history", async ({ tamper, memory }) => {
     const client = await start();
-    await seed(client);
+    await seed(client, undefined, memory);
     const file = await exported(client);
     withDb(file, tamper);
     const history = client.context.chatHistory;

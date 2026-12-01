@@ -331,6 +331,53 @@ it("answers running, maintenance, unavailable, and closed when a pass cannot sta
     expect(await pass.run()).toEqual({ outcome: "closed" });
 });
 
+it("reports a settings read error and skips capture and retention work", async () => {
+    const { store, history, pass } = fixture();
+    vi.spyOn(store, "get").mockImplementationOnce(() => {
+        throw new Error("UI settings unavailable");
+    });
+    const examine = vi.spyOn(history, "examine");
+    const markOrphans = vi.spyOn(history, "markOrphans");
+    const cleanup = vi.spyOn(history, "cleanup");
+    const vacuum = vi.spyOn(history, "incrementalVacuum");
+
+    expect(await pass.run()).toMatchObject({
+        outcome: "ran",
+        result: { error: "Reading the settings failed: UI settings unavailable" },
+    });
+    for (const step of [examine, markOrphans, cleanup, vacuum]) expect(step).not.toHaveBeenCalled();
+});
+
+it("stops before the second vacuum step when maintenance starts during its yield", async () => {
+    const barrier = pause();
+    const { dir, store, history, pass, gate, setUi } = fixture({ yieldTurn: barrier.yieldTurn });
+    setUi({ chatHistoryEnabled: false });
+    edit(store, "a", "A".repeat(32 * 1024));
+    expect(history.examine("c", "a", "timed").outcome).toBe("captured");
+    expect(history.delete({ scope: "all" })).toMatchObject({ outcome: "ok", captures: 1 });
+    const db = new DatabaseSync(path.join(dir, "data", "chat-history.sqlite"), { readOnly: true });
+    onTestFinished(() => db.close());
+    const freePages = () => Number(db.prepare("PRAGMA freelist_count").get()!.freelist_count);
+    const before = freePages();
+    expect(before).toBeGreaterThan(1);
+    const incrementalVacuum = history.incrementalVacuum;
+    const vacuum = vi.spyOn(history, "incrementalVacuum").mockImplementation((options) => {
+        barrier.arm();
+        return incrementalVacuum({ ...options, stepPages: 1 });
+    });
+    const running = pass.run();
+    try {
+        await barrier.entered;
+        expect(freePages()).toBe(before - 1);
+        gate.active = true;
+    } finally {
+        barrier.release();
+        await running;
+    }
+    expect(vacuum.mock.calls[0][0]?.shouldStop?.()).toBe(true);
+    expect(freePages()).toBe(before - 1);
+});
+
 it("close waits for the running pass and stops it before its next chat", async () => {
     const barrier = pause();
     const { pass, history } = fixture({ yieldTurn: barrier.yieldTurn });

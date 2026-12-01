@@ -474,6 +474,44 @@ describe("chat checkpoints over the server store", () => {
         });
     });
 
+    it("rejects deleting a checkpoint with another checkpoint's revision", async () => {
+        const first = await tab.checkpoints.saveCheckpoint(ref, "First");
+        const second = await tab.checkpoints.saveCheckpoint(ref, "Second");
+        if (first.status !== "ok" || second.status !== "ok") throw new Error("Checkpoint setup failed");
+
+        const result = await tab.checkpoints.deleteCheckpoint(ref, {
+            id: first.checkpoint.id,
+            revision: second.checkpoint.revision,
+        });
+        expect(result).toEqual({ status: "error", reason: "conflict" });
+        expect(await tab.checkpoints.listCheckpoints(ref)).toEqual({
+            status: "ok",
+            checkpoints: expect.arrayContaining([first.checkpoint, second.checkpoint]),
+        });
+    });
+
+    it("refuses a checkpoint save when a feed lock arrives during the flush", async () => {
+        const flushing = deferred();
+        const flushed = deferred<Awaited<ReturnType<typeof tab.sync.flushResources>>>();
+        vi.spyOn(tab.sync, "flushResources").mockImplementationOnce(() => {
+            flushing.resolve();
+            return flushed.promise;
+        });
+        const saving = tab.checkpoints.saveCheckpoint(ref, "While a reply starts");
+        await flushing.promise;
+        tab.chat.noteRemoteStreaming([
+            {
+                characterId: ref.chaId,
+                id: ref.chatId,
+                streaming: [{ messageId: "reply", generationId: "remote-job", seq: 1 }],
+            },
+        ]);
+        flushed.resolve({ discarded: [], refused: [] });
+
+        expect(await saving).toEqual({ status: "not-sent", reason: "generating" });
+        expect(server.requests).toHaveLength(0);
+    });
+
     it("does not save a checkpoint when the flush discards this chat", async () => {
         tab.chat.replaceChat(ref, { ...initialChat, note: "Local replacement" });
         remoteEdit([{ op: "setText", id: "reply", text: "Changed elsewhere" }]);
@@ -496,6 +534,40 @@ describe("chat checkpoints over the server store", () => {
         expect(tab.chat.findChat(ref)!.GLGlobalVariables).not.toHaveProperty("ephemeral");
         expect(tab.chat.heldChatRevision(ref)).toBe(loadAnswer().body.chatRevision);
         expect(checkpointRequests("load")).toHaveLength(1);
+    });
+
+    it("reports a committed load and displays a newer remote edit after the held answer", async () => {
+        const checkpoint = await checkpointThenChange();
+        const held = server.holdLoad("answer");
+        const loading = tab.checkpoints.loadCheckpoint(ref, checkpoint.id);
+        try {
+            await held.entered;
+            expect(loadAnswer().status).toBe(200);
+            remoteEdit([{ op: "setText", id: "reply", text: "Edited after the load committed" }]);
+        } finally {
+            held.release();
+        }
+        expect(await loading).toMatchObject({ status: "loaded", chatRevision: loadAnswer().body.chatRevision });
+        expect(texts()).toEqual(["Edited after the load committed"]);
+    });
+
+    it("refuses to save while a committed load answer is still pending", async () => {
+        const checkpoint = await checkpointThenChange();
+        const held = server.holdLoad("answer");
+        const loading = tab.checkpoints.loadCheckpoint(ref, checkpoint.id);
+        try {
+            await held.entered;
+            expect(loadAnswer().status).toBe(200);
+            const savesBefore = checkpointRequests("save").length;
+            expect(await tab.checkpoints.saveCheckpoint(ref, "During the load")).toEqual({
+                status: "not-sent",
+                reason: "busy",
+            });
+            expect(checkpointRequests("save")).toHaveLength(savesBefore);
+        } finally {
+            held.release();
+            await loading;
+        }
     });
 
     it("releases the load guard at the save deadline without sending a checkpoint request", async () => {
@@ -648,6 +720,15 @@ describe("chat checkpoints over the server store", () => {
         acknowledge.resolve();
         await tick();
         expect(location.reload).toHaveBeenCalledOnce();
+    });
+
+    it("halts on a successful checkpoint list carrying a different epoch", async () => {
+        mocks.authFetch.mockResolvedValueOnce(Response.json({ epoch: "restored-epoch", checkpoints: [] }));
+
+        await expect(tab.checkpoints.listCheckpoints(ref)).rejects.toBeInstanceOf(
+            tab.client.ResourceEpochMismatchError,
+        );
+        expect(mocks.terminal).toHaveBeenCalledExactlyOnceWith(tab.language.resourceRestored);
     });
 
     it("re-reads after a lost load answer and reports an unknown outcome without retrying", async () => {
