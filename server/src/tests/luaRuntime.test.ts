@@ -1,6 +1,9 @@
 // @vitest-environment node
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, globalAgent } from "node:https";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -10,6 +13,7 @@ import {
     type EgressDeps,
     isBlockedAddress,
     MAX_REQUESTS_PER_WINDOW,
+    pinnedHttpsFetch,
     REQUEST_WINDOW_MS,
     serverLuaRequest,
     validateEgressUrl,
@@ -314,6 +318,25 @@ describe("the pinned TLS transport against a local server", () => {
             ],
             { stdio: "ignore" },
         );
+    });
+
+    it("caps the pinned response by UTF-8 bytes", async () => {
+        const cert = readFileSync(path.join(certDir, "cert.pem"));
+        const key = readFileSync(path.join(certDir, "key.pem"));
+        const server = createServer({ cert, key }, (_req, res) => res.end("é".repeat(1_000_001)));
+        await once(server.listen(0, "127.0.0.1"), "listening");
+        const previousCa = globalAgent.options.ca;
+        try {
+            globalAgent.options.ca = cert;
+            const { port } = server.address() as AddressInfo;
+            await expect(pinnedHttpsFetch(`https://fable.test:${port}`, ["127.0.0.1"])).rejects.toThrow(
+                "response too large",
+            );
+        } finally {
+            globalAgent.options.ca = previousCa;
+            server.closeAllConnections();
+            await once(server.close(), "close");
+        }
     });
 
     it(

@@ -49,6 +49,28 @@ describe("concurrent lore effects", () => {
         expect(result?.chat.scriptstate?.$after).toBe("from-trigger");
     });
 
+    it("leaves both stored lore entries alone when a duplicate id appears during a pause", async () => {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        const target = entry("target", "target-id");
+        const duplicate = entry("duplicate", target.id);
+        const h = harness({
+            char: { globalLore: [target] },
+            triggers: [
+                trig([
+                    pause(),
+                    ef("v2ModifyLorebook", { targetType: "value", target: "target", ...v("from-trigger") }),
+                ]),
+            ],
+        });
+        h.answers.push(async () => {
+            h.stored.globalLore = [duplicate, target];
+            return "continue";
+        });
+        await h.run();
+        expect(h.stored.globalLore).toEqual([duplicate, target]);
+        expect(h.characterPatches).toEqual([]);
+    });
+
     it("appends a created lore entry to the current array after another writer appends", async () => {
         const original = entry("original");
         const concurrent = entry("concurrent", "new-id");

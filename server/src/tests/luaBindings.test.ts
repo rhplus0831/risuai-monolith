@@ -18,7 +18,7 @@ import { createSnapshotManager } from "../data/snapshots.ts";
 import { assetLeased, withAssetLocks } from "../http/assetLeases.ts";
 import type { RunningJob } from "../jobs/generationJobs.ts";
 import { flushChatMetadata, loadJobScope, type JobScope } from "../jobs/jobScope.ts";
-import { createLuaBindings } from "../lua/bindings.ts";
+import { createLuaBindings, LuaJobFatalError } from "../lua/bindings.ts";
 import { resolveStorageKey } from "../routes/storage.ts";
 import type { HostContext } from "../scripts/workerPool.ts";
 import { allowListenerOrigin, createSigner, createTestServer, json, waitFor } from "./testSupport.ts";
@@ -821,8 +821,8 @@ function imageAssetFixture(method: (typeof imageMethods)[number], answerStoredIm
         lifecycle,
         clock,
         callback,
-        putImage() {
-            put("inlays", id, { asset, type: "image", name: id, ext: "png" });
+        putImage(imageId = id) {
+            put("inlays", imageId, { asset, type: "image", name: imageId, ext: "png" });
         },
         removeImage() {
             store.delete(kind("inlays"), id, store.get(kind("inlays"), id)!.revision);
@@ -850,6 +850,20 @@ function imageAssetFixture(method: (typeof imageMethods)[number], answerStoredIm
         },
     };
 }
+
+it("fatally rejects an image callback answer with a different stored image id", async () => {
+    const f = imageAssetFixture("getCharacterImageMain");
+    try {
+        const otherId = "other-stored-image";
+        f.putImage(otherId);
+        f.callback.mockResolvedValueOnce({ outcome: "answered", value: { id: otherId } });
+
+        await expect(f.invoke()).rejects.toThrow(LuaJobFatalError);
+        expect(f.callback).toHaveBeenCalledExactlyOnceWith("inlayImage", { id: f.id, asset: f.id }, undefined);
+    } finally {
+        await f.close();
+    }
+});
 
 it.each(imageMethods)(
     "%s blocks sweep during the reused asset check and leases the file afterwards",
@@ -1715,6 +1729,24 @@ describe("Lua full-chat updates", () => {
         );
         expect(result).toEqual([{ chatId: expect.any(String), role: "user", data: "Edited question." }, messages[1]]);
         expect(result[0].chatId).not.toBe(messages[0].chatId);
+    });
+
+    it("creates a fresh message when an id-less row changes role on either chat path", async () => {
+        for (const working of [false, true]) {
+            const label = working ? "trigger working copy" : "live chat";
+            const result = await update(
+                `setFullChat(id, {{role = "user", data = "Original question."}, {role = "user", data = "Untouched reply."}})`,
+                working,
+            );
+            expect(result, label).toEqual([
+                messages[0],
+                { chatId: expect.any(String), role: "user", data: "Untouched reply." },
+            ]);
+            expect(
+                messages.map((message) => message.chatId),
+                label,
+            ).not.toContain(result[1].chatId);
+        }
     });
 
     it("removes omitted messages and preserves the retained message's fields", async () => {

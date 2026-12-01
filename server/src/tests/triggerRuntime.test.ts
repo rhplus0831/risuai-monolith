@@ -847,6 +847,17 @@ describe("the request-trigger predicate", () => {
     const requestTrig = (effect: triggerEffect[], extra: Partial<triggerscript> = {}) =>
         trig(effect, { type: "request", ...extra });
 
+    it("removes the character patch listener after each out-of-range request edit", async () => {
+        const h = harness({
+            triggers: [requestTrig([ef("v2SetRequestState", { index: "1", indexType: "value", ...v("edited") })])],
+        });
+        const displayData = JSON.stringify([{ role: "user", content: "original" }]);
+        for (let attempt = 0; attempt < 2; attempt++) {
+            await expect(h.run("request", { displayMode: true, displayData })).rejects.toThrow(TypeError);
+            expect(h.listeners.size).toBe(0);
+        }
+    });
+
     it.each([
         [
             "a character's request trigger with a request effect",

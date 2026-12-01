@@ -138,6 +138,16 @@ describe("the shared pool", () => {
     beforeAll(() => Promise.all([pool.warm(), single.warm()]), BOOT_TIMEOUT_MS);
     afterAll(() => Promise.all([pool.dispose(), single.dispose(), defaults.dispose()]));
 
+    it("only stops sending when stopChat receives the run's safe key", async () => {
+        const invalid = await single.runLua(task('function probe(id) stopChat("invalid") end'));
+        expect(invalid.stopSending).toBe(false);
+        expect(invalid.error).toBeUndefined();
+
+        const valid = await single.runLua(task("function probe(id) stopChat(id) end"));
+        expect(valid.stopSending).toBe(true);
+        expect(valid.error).toBeUndefined();
+    });
+
     describe("hardening", () => {
         it("removes io, debug, the file searchers, os process functions, and binary chunks; keeps json, text load, and traceback", async () => {
             const r = await pool.runLua(
@@ -193,6 +203,26 @@ describe("the shared pool", () => {
                 },
             },
         };
+
+        it("releases host call capacity after each caught asynchronous rejection", async () => {
+            const fail = vi.fn(async () => {
+                throw new Error("host rejected");
+            });
+            const succeed = vi.fn(async () => "host answered");
+            const result = await pool.runLua(
+                task(`probe = async(function(id)
+                    for i = 1, 64 do
+                        local ok = pcall(function() fail(id):await() end)
+                        if ok then error("expected a host rejection") end
+                    end
+                    return succeed(id):await()
+                end)`),
+                { host: { async: { fail, succeed } } },
+            );
+            expect(fail).toHaveBeenCalledTimes(64);
+            expect(succeed).toHaveBeenCalledTimes(1);
+            expect(result.res).toBe("host answered");
+        });
 
         it("refuses an object or array host answer as the call's error, asynchronous and synchronous", async () => {
             const r = await pool.runLua(
@@ -533,6 +563,32 @@ describe("the shared pool", () => {
             expect(r.aborted).toBe(true);
             expect(r.res).toBeUndefined();
             expect(pool.stats().terminated).toBe(before);
+        });
+
+        it("clears a finished run's abort grace before reusing its worker", async () => {
+            const { terminated } = single.stats();
+            const controller = new AbortController();
+            const first = heldHost();
+            const second = heldHost();
+            const code = "probe = async(function(id) return hold():await() end)";
+            const run = single.runLua(task(code), { host: first.host, signal: controller.signal });
+            await first.entered;
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            try {
+                controller.abort();
+                expect(await run).toMatchObject({ aborted: true });
+
+                const next = single.runLua(task(code), { host: second.host });
+                await second.entered;
+                vi.advanceTimersByTime(LONG_MS + 1);
+                expect(single.stats().terminated).toBe(terminated);
+                second.release("next answer");
+                expect((await next).res).toBe("next answer");
+            } finally {
+                first.release();
+                second.release();
+                vi.useRealTimers();
+            }
         });
 
         it("terminates the worker of an aborted run that has not stopped once the abort grace passes", async () => {
@@ -1121,7 +1177,7 @@ describe("the shared pool", () => {
 });
 
 describe("the watchdog on a controlled busy time", () => {
-    const graced = makePool({ size: 1, maxSize: 1, watchdogGraceMs: 50 });
+    const graced = makePool({ size: 1, maxSize: 1, watchdogGraceMs: 50, syncHostTimeoutMs: LONG_MS });
     const givingUp = makePool({ size: 1, maxSize: 1, watchdogGraceMs: 100, syncHostTimeoutMs: 30_000 });
     beforeAll(() => Promise.all([graced.warm(), givingUp.warm()]), BOOT_TIMEOUT_MS);
     afterAll(() => Promise.all([graced.dispose(), givingUp.dispose()]));
@@ -1166,6 +1222,55 @@ describe("the watchdog on a controlled busy time", () => {
         vi.advanceTimersByTime(50);
         expect(graced.stats().terminated).toBe(before + 1);
         expect(await run).toMatchObject({ timedOut: true, error: WATCHDOG_ERROR, cpuMs: LONG_MS + 51 });
+    });
+
+    it("charges the next run in full when an aborted run's synchronous host answers late", async () => {
+        await graced.warm();
+        const { spawned, terminated } = graced.stats();
+        const controller = new AbortController();
+        const entered = deferred<void>();
+        const answer = deferred<string>();
+        const next = heldHost();
+        const now = vi.spyOn(performance, "now").mockReturnValue(0);
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+            const first = graced.runLua(task("function probe(id) return late(id) end"), {
+                host: {
+                    sync: {
+                        late: () => {
+                            entered.resolve();
+                            return answer.promise;
+                        },
+                    },
+                },
+                signal: controller.signal,
+            });
+            await entered.promise;
+            controller.abort();
+            expect(await first).toMatchObject({ aborted: true });
+            vi.useRealTimers();
+
+            const { run, setActive } = runOnControlledClock(
+                graced,
+                "probe = async(function(id) return hold():await() end)",
+                LONG_MS,
+                next.host,
+            );
+            await next.entered;
+            expect(graced.stats().spawned).toBe(spawned);
+            now.mockReturnValue(100);
+            answer.resolve("late answer");
+            // The pool was already awaiting this promise, so its reply runs before this continuation.
+            await answer.promise;
+
+            setActive(LONG_MS + 51);
+            vi.advanceTimersByTime(50);
+            expect(graced.stats().terminated).toBe(terminated + 1);
+            expect(await run).toMatchObject({ timedOut: true, error: WATCHDOG_ERROR, cpuMs: LONG_MS + 51 });
+        } finally {
+            answer.resolve("late answer");
+            next.release();
+        }
     });
 
     it("leaves out an unanswered synchronous call only up to the worker's own give-up", async () => {

@@ -391,6 +391,15 @@ describe("the cache helpers", () => {
         expect(key(false, "Mira")).toBe(key(false, "Risu"));
     });
 
+    it("expands a CBS action after a spaced comma in both the match and the cache key", () => {
+        const scripts = [script({ in: "{{char}}", out: "[$&]", ableFlag: true, flag: "g<order 10, cbs>" })];
+        const parse = (text: string) => text.replaceAll("{{char}}", "Risu");
+        const data = "Risu met Risu";
+
+        expect(run(data, scripts, { parse }).data).toBe("[Risu] met [Risu]");
+        expect(regexScriptCacheKey(scripts, data, "editoutput", 0, "c/chat", parse)).toContain("|||Risu|||");
+    });
+
     it("keeps the most recent entries up to its limit and resets", () => {
         const cache = createScriptCache(2);
         cache.set("a", "1");
