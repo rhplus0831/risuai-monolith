@@ -42,7 +42,7 @@
     "structured-memory/records": "b87c3f84d5661d66b24996e6157a22d006d66678",
     "structured-memory/threads": "b87c3f84d5661d66b24996e6157a22d006d66678",
     "structured-memory/writer": "b87c3f84d5661d66b24996e6157a22d006d66678",
-    "test-harness": "b87c3f84d5661d66b24996e6157a22d006d66678",
+    "test-harness": "8a123fb5b466b25011211df35a6a5ebca14f0c0b",
     "tokenizers": "30dfebce57bde82398bd4ad80de82acdcddb974b",
     "translation": "30dfebce57bde82398bd4ad80de82acdcddb974b",
     "ui-theming": "30dfebce57bde82398bd4ad80de82acdcddb974b"

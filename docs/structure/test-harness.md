@@ -27,10 +27,11 @@ codes; the entries name the role and the identifiers to look up.
 
 ### Human gate
 
-- `util/requireHuman.mjs` `requireHuman`: Vitest calls it when loading `vitest.config.ts`. `package.json` calls it
-  before `test:e2e`. Set `HUMAN` in the environment of an editor's Vitest extension.
-- See [V1](../../STRUCTURE.md#verification) for the agent convention and the exception for an unsupported command such
-  as `HUMAN=1 pnpm exec vitest list`.
+- Vitest calls `requireHuman` from `util/requireHuman.mjs` when loading `vitest.config.ts`. `package.json` calls it
+  before `test:e2e`. The gate accepts `CI`, `HUMAN`, or `AGENT_TEST`. Set `HUMAN` in the environment of an editor's
+  Vitest extension.
+- Use `test:agent` for runs under [V1](../../STRUCTURE.md#verification). For runner commands outside the wrapper's
+  interface, use `HUMAN=1`, as in `HUMAN=1 pnpm exec vitest list`.
 
 ### Vitest config and setup
 
@@ -45,17 +46,24 @@ codes; the entries name the role and the identifiers to look up.
 
 ### Test inventory
 
-- `pnpm check:tests` (`util/testInventory.mjs`, plain Node: no test run, so no human gate): runner patterns, the
-  [slow-test tables](#slow-tests) against the tags (`readSlowTable`, `checkSlowTable`), test imports from product code,
-  and the [line budget](#test-file-size) of Vitest files (`checkFileBudgets`). Run it after adding, moving, or tagging a
-  test; teach the script a config shape before using one.
-- `util/testFileBudgets.json`: the line ceilings of files over the budget. A file may shrink under its ceiling but not
-  grow over it. An entry whose file is gone or within the budget fails the check, so delete it with the split.
-- `pnpm check:tests --report` prints runner and line totals, the size bands, the files over the target, and the small
-  files. It always exits 0.
+- `pnpm check:tests` runs `util/testInventory.mjs` in plain Node and bypasses the human gate. It checks runner patterns,
+  compares the [slow-test tables](#slow-tests) with source tags (`readSlowTable`, `compareSlowTable`), flags test
+  imports from product code, and enforces the [Vitest line budget](#test-file-size). Run it after adding, moving, or
+  tagging a test. Update the parser before using a new runner config shape.
+- `checkRunners` requires exactly one runner per test file. `testRunner` assigns `e2e/**/*.spec.ts` to Playwright and
+  all other test files to Vitest. The checker reads both configs as source and applies each runner's matchers.
+- `util/testFileBudgets.json` is `{}`, so every Vitest file uses the standard line budget. The checker supports per-file
+  ceilings for Vitest files over budget. Entries must map repository-relative POSIX paths to positive integers. Delete
+  the entry when the file is removed or fits the standard budget.
+- `pnpm check:tests --report` prints file counts by runner, total test lines, and the Vitest line count, size bands,
+  files over the target, and small files. It reports line-budget problems without enforcing them or running the other
+  inventory checks.
 
 ### Fixtures
 
+- `server/src/tests/testSupport.ts` provides `createTestServer` for in-process `app.request` and
+  `createResourceTestClient` for authenticated requests carrying the last read resource epoch. Both accept
+  `chatHistoryPass` overrides for the clock, first delay, free-space check, database size, yield, and log.
 - Boot fixtures (`src/ts/storage/tests/fixtures/boot/`) are maintained by hand; no capture driver exists. Follow its
   `README.md` for fixture provenance and deliberate default updates.
 - Preserve the independent browser expectations in `server/src/tests/fixtures/tokens/browser-ids.json` and
@@ -69,10 +77,12 @@ codes; the entries name the role and the identifiers to look up.
 Use the [commands in Recipes](#recipes). The header of `util/agentTest.mjs` lists the wrapper flags and Vitest argument
 pass-through. See [Browser specs](playwright-harness.md#browser-specs) for the `--e2e` branch.
 
-The bare gate calls `gateScope`. A one-sided `src/` or `server/` change can skip tests on the other side, keeping tests
-that name the changed side directly or through test helpers. A product import from the skipped side into the changed
-side makes the gate whole. See `changedSide` for the counted paths and `gateScope` for full-suite fallbacks. The wrapper
-reports the scope and includes it in the cache key. `--whole` requests the full gate.
+The bare gate calls `gateScope`, which compares the working tree with the merge base of `HEAD` and local `dev`, falling
+back to `origin/dev`. It includes untracked files and ignores paths under `docs/`, `.claude/`, and `.github/`. When all
+counted changes are under `src/` or all are under `server/`, the gate keeps tests on the other side that name the
+changed side directly or through test helpers. A product import from the skipped side into the changed side makes the
+gate whole. `gateScope` also falls back to the full gate on `dev`, in CI, or when Git cannot determine the change. The
+wrapper reports the scope and includes it in the cache key. `--whole` requests the full gate.
 
 1. The wrapper shares `workingTreeFiles` and `programKey` with `util/typeCheckCache.mjs` for working-tree inputs,
    including untracked files and ignored files under its source roots. A cache hit replays before either lock. A new
@@ -82,8 +92,9 @@ reports the scope and includes it in the cache key. `--whole` requests the full 
    [parallel run timings](../reports/measurements/toolchain/test-suite-lock-2026-10-30.md).
 3. The Vitest child gets `AGENT_TEST=1`. The wrapper holds its output, and the reporter writes per-file results to
    `RISU_REPORT_RESULTS_FILE` for `planRerun` and `mergeRerun`.
-4. `rerunFailedFiles` runs eligible failures alone and merges their verdicts. A file that passes alone counts as passed
-   and emits `FLAKY`. Use `--no-rerun` for a break-test or probe whose failure is expected.
+4. `rerunFailedFiles` reruns failing files one at a time when at most five files failed and the reporter records zero
+   unhandled errors. A file that passes alone counts as passed and emits `FLAKY`. Use `--no-rerun` for a break-test or
+   probe whose failure is expected.
 5. `SLOW` reports passing tests over 10 s. `--slow-tests[=<ms>]` sets the threshold and defaults to 1 s. A plain
    `--no-lock` run omits `SLOW`. `slowerLine` compares against the last cached result for the same arguments if it
    passed. `SLOW` and `SLOWER` leave the exit code unchanged. Run a named test's file alone before attributing the
@@ -99,9 +110,9 @@ overrides it. The runner needs Linux `taskset` from util-linux.
 
 - `node_modules/.cache/agent-test/<args hash>.json` holds the last result for those arguments, including failures. The
   wrapper replays it only for a matching key.
-- `node_modules/.cache/agent-test/flaky.jsonl` (`FLAKY_LOG`): one JSON line per test that failed and passed on rerun.
-  Its tree is `null` when the wrapper cannot compute cache inputs.
-- Lock port 6198, held by listening, covers whole-suite runs.
+- `node_modules/.cache/agent-test/flaky.jsonl` (`FLAKY_LOG`) holds one JSON line per reported failure from a file that
+  passed on rerun. Its tree is `null` when the wrapper cannot compute cache inputs.
+- Vitest runs without a file filter listen on port 6198 while holding the machine-wide lock.
 
 ## Coupling
 
@@ -114,8 +125,9 @@ overrides it. The runner needs Linux `taskset` from util-linux.
 
 - [STRUCTURE](../../STRUCTURE.md#repository-wide-invariants) V1, V2, V3, V6, V7, V8, and V9 apply to every test; this
   guide holds their detail.
-- Keep each slow-test table contiguous with its `Test (file in ...)` header. `readSlowTable` takes the directory from
-  each header and reads its rows until the first line that does not start with `|`.
+- Keep each slow-test table contiguous with its ``Test (file in `...`)`` header. `readSlowTable` takes the directory
+  from that header and reads rows while they start with `|`. Each first cell names a file in backticks, followed by
+  `(the whole file)` for a module tag or double-quoted test titles. In titles, `...` matches any intervening text.
 
 ## Recipes
 
@@ -142,8 +154,8 @@ See [Human gate](#human-gate) for direct runner access. `--force` bypasses repla
 
 ## Tests
 
-A `FLAKY` warning records tests that passed on the isolated rerun. Report it with the verdict. Investigate recurring
-failures under the [overload runner](#overload-runner). Domain guides list the focused tests for their code.
+A `FLAKY` warning records failures from files that passed on the isolated rerun. Report it with the verdict. Investigate
+recurring failures under the [overload runner](#overload-runner). Domain guides list the focused tests for their code.
 
 - Setup, module reset, icon rewriting, and the network guard: `vitest.setup.test.ts`, `vitest.resetModules.test.ts`,
   `vitest.lucideImports.test.ts`, `vitest.testNetwork.test.ts` (happy-dom), and `vitest.testNetwork.node.test.ts`
@@ -186,8 +198,9 @@ and survive behavior-preserving refactors; add them only for code the task chang
 ### Test file size
 
 Aim for about 300–1,500 lines per Vitest file. `pnpm check:tests` prints a `near` line for a file over
-`TEST_LINES_TARGET` (1,800) and fails on a file over `TEST_LINES_BUDGET` (2,500) that has no [ceiling](#test-inventory).
-Playwright specs and helper modules are not measured.
+`TEST_LINES_TARGET` (1,800) that fits its limit. It fails when a Vitest file exceeds its limit. The default is
+`TEST_LINES_BUDGET` (2,500), and a configured [per-file ceiling](#test-inventory) sets that file's limit. Playwright
+specs contribute to the aggregate line count in `--report`.
 
 - Extend an existing related file before creating one under `TEST_LINES_SMALL` (80) lines. A separate small file fits
   when its `vi.mock()` setup, environment (`node` or `happy-dom`), or one-sided gate scope (`util/agentTestScope.mjs`)
@@ -198,8 +211,8 @@ Playwright specs and helper modules are not measured.
 - Put setup and fakes the parts share in a helper in a sibling `tests/` directory (STRUCTURE V7 and V8), such as
   `<base>Harness.ts`. Never import one `*.test.ts` from another. Keep browser and server helpers apart, so that no part
   widens its gate scope.
-- A Vitest filter is a substring match, so `<base>.test.ts` skips the other parts. Guides and commands name a split
-  group by a directory-qualified prefix or a glob, such as `server/src/tests/memoryTasks*.test.ts`.
+- A Vitest filter is a substring match. To run every part after a split, pass a directory-qualified prefix, as in
+  `pnpm --silent test:agent server/src/tests/memoryTasks`, or let the shell expand `server/src/tests/backups*.test.ts`.
 
 ### Mock factories
 
