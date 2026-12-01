@@ -19,7 +19,7 @@ import { createGenerationJobs, type RunningJob } from "../jobs/generationJobs.ts
 import { createGenerationLock } from "../jobs/generationLock.ts";
 import { loadJobScope, type JobScope } from "../jobs/jobScope.ts";
 import { createLuaBindings, LuaJobFatalError } from "../lua/bindings.ts";
-import { MAX_TOOL_LIST_TOOLS, type McpClient } from "../mcp/client.ts";
+import { MAX_TOOL_LIST_BYTES, MAX_TOOL_LIST_TOOLS, type McpClient } from "../mcp/client.ts";
 import { callDiceTool, MAX_DICE_NOTATION_CHARS, MAX_DICE_PER_CALL, rollDice } from "../mcp/dice.ts";
 import {
     createJobTools,
@@ -48,6 +48,12 @@ import { waitFor } from "./testSupport.ts";
 
 // The server job's MCP registry, tool set, and owner questions, including credential persistence
 // and cancellation through the job channel and Lua bindings.
+
+vi.mock("node:crypto", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("node:crypto")>();
+    let id = 0;
+    return { ...actual, randomUUID: () => `00000000-0000-4000-8000-${(++id).toString(16).padStart(12, "0")}` };
+});
 
 afterEach(() => {
     vi.useRealTimers();
@@ -265,10 +271,9 @@ describe("createJobTools", () => {
         } as unknown as JobScope;
     }
     type Answer = CallbackResult | { ok: true; value: unknown } | { ok: false; error: string } | Error;
+    type Callback = (name: string, payload: unknown) => Answer | undefined;
     /** Recording services; `callbacks` answers `tryCallback` (an Error is a latched fatal outcome). */
-    function fakeServices(
-        options: { callbacks?: (name: string, payload: unknown) => Answer | undefined; code?: string } = {},
-    ) {
+    function fakeServices(options: { callbacks?: Callback; code?: string } = {}) {
         const log = {
             callbacks: [] as { name: string; payload: unknown; timeoutMs?: number }[],
             notices: [] as GenerationNotice[],
@@ -324,6 +329,125 @@ describe("createJobTools", () => {
         const server = recorder(handler);
         return { server, store, registry: createMcpRegistry({ store, kinds, fetchImpl: server.fetchImpl }) };
     }
+
+    const credential = "MCP_TEST_CREDENTIAL";
+    function toolsOver(
+        identifier: string,
+        options: {
+            secret?: string;
+            handler?: Handler;
+            callbacks?: Callback;
+        } = {},
+    ) {
+        const { registry, store, server } = registryOver(options.handler ?? (() => accepted()));
+        const { services, log } = fakeServices({ callbacks: options.callbacks });
+        const tools = createJobTools({
+            job: fakeJob({ mcpTools: identifier.startsWith("plugin:") ? [identifier] : [] }),
+            scope: fakeScope([identifier], { secret: options.secret }),
+            state: createJobToolState(),
+            registry,
+            store,
+            kinds,
+            services,
+        });
+        const dispose = () => {
+            registry.dispose();
+            store.close();
+        };
+        return { dispose, server, log, tools };
+    }
+
+    it("skips discovery callbacks for registered plugin identifiers that carry a stored credential", async () => {
+        const { tools, log, dispose } = toolsOver(`plugin:${credential}`, {
+            secret: credential,
+            callbacks: () => ({ ok: true, value: [tool("picker")] }),
+        });
+        try {
+            const { descriptors } = await tools.list(ctxOf());
+            expect(log.callbacks).toEqual([]);
+            expect(descriptors).toEqual([]);
+        } finally {
+            dispose();
+        }
+    });
+
+    it("refuses to post a call for an advertised tool named with a stored credential", async () => {
+        const { tools, server, dispose } = toolsOver("http://mcp.test/mcp", {
+            secret: credential,
+            handler: streamable({ pages: [[tool(credential)]] }),
+        });
+        const ctx = ctxOf();
+        try {
+            const set = await tools.list(ctx);
+            expect(set.descriptors.map(({ name }) => name)).toEqual([credential]);
+            expect(await tools.call(set, credential, {}, ctx)).toEqual([
+                { type: "text", text: expect.stringContaining("The tool call carries a stored credential") },
+            ]);
+            expect(methods(server.calls)).not.toContain("tools/call");
+        } finally {
+            dispose();
+        }
+    });
+
+    it("masks stored credentials in a tab tool's failure message", async () => {
+        const { tools, dispose } = toolsOver("internal:fs", {
+            secret: credential,
+            callbacks: (name) =>
+                name === "mcpList"
+                    ? { ok: true, value: [tool("picker")] }
+                    : { ok: false, error: `picker failed: ${credential}` },
+        });
+        const ctx = ctxOf();
+        try {
+            const set = await tools.list(ctx);
+            expect(await tools.call(set, "picker", {}, ctx)).toEqual([
+                { type: "text", text: "Tool call failed with error: picker failed: [redacted]" },
+            ]);
+        } finally {
+            dispose();
+        }
+    });
+
+    it("rejects a tab tool descriptor one byte over the listing budget", async () => {
+        const descriptor = { ...tool("picker"), description: "" };
+        descriptor.description = "x".repeat(MAX_TOOL_LIST_BYTES + 1 - Buffer.byteLength(JSON.stringify(descriptor)));
+        const { tools, dispose } = toolsOver("internal:fs", {
+            callbacks: () => ({ ok: true, value: [descriptor] }),
+        });
+        try {
+            await expect(tools.list(ctxOf())).rejects.toThrow("The tool list is too large");
+        } finally {
+            dispose();
+        }
+    });
+
+    it("replaces an entire tool result when any entry is malformed", async () => {
+        const { tools, dispose } = toolsOver("internal:fs", {
+            callbacks: (name) => ({
+                ok: true,
+                value:
+                    name === "mcpList"
+                        ? [tool("picker")]
+                        : [
+                              { type: "text", text: "valid" },
+                              { type: "text", text: 7 },
+                          ],
+            }),
+        });
+        const ctx = ctxOf();
+        try {
+            const set = await tools.list(ctx);
+            expect(await tools.call(set, "picker", {}, ctx)).toEqual([
+                {
+                    type: "text",
+                    text: "Tool call failed with error: The tool answered a value that is not tool content",
+                },
+            ]);
+        } finally {
+            dispose();
+        }
+    });
+
     /** Dispatches by host: `mcp.test` and `second.test` are streamable servers. */
     const twoServers: Handler = (call, index) =>
         call.url.startsWith("http://second.test/")

@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fetchNative } from "src/ts/globalApi.svelte";
+import { fetchNative, openURL } from "src/ts/globalApi.svelte";
 import { ensureAuth } from "src/ts/storage/serverAuth";
 import type { MCPPrompt, MCPTool } from "../mcplib";
 
@@ -65,6 +66,11 @@ vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).cre
 vi.mock("src/ts/storage/serverAuth", async () =>
     (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock(),
 );
+vi.mock("uuid", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("uuid")>();
+    let id = 0;
+    return { ...actual, v4: () => `00000000-0000-4000-8000-${(++id).toString(16).padStart(12, "0")}` };
+});
 
 const enc = new TextEncoder();
 
@@ -936,6 +942,45 @@ describe("remote MCP OAuth", () => {
 
     beforeEach(() => {
         vi.spyOn(crypto.subtle, "digest").mockResolvedValue(new ArrayBuffer(32));
+        vi.mocked(openURL).mockClear();
+    });
+
+    it("rejects an FTP authorization endpoint before opening it or calling the code helper", async () => {
+        const client = await newClient();
+        server.handle = (call) =>
+            call.url === discoveryUrl
+                ? reply({
+                      json: {
+                          authorization_endpoint: "ftp://mcp.test/authorize",
+                          registration_endpoint: registrationUrl,
+                          token_endpoint: refreshToken.tokenUrl,
+                      },
+                  })
+                : oauthResponse(call);
+        try {
+            await expect(client.oauthLogin()).rejects.toThrow("The OAuth authorization endpoint is not a web address");
+            expect(openURL).not.toHaveBeenCalled();
+            expect(methodsOf()).toEqual([`GET ${discoveryUrl}`, `POST ${registrationUrl}`]);
+        } finally {
+            client.destroy();
+        }
+    });
+
+    it("submits a PKCE verifier whose SHA-256 digest matches the opened S256 challenge", async () => {
+        vi.mocked(crypto.subtle.digest).mockRestore();
+        const client = await newClient();
+        server.handle = oauthResponse;
+        try {
+            await client.oauthLogin();
+            expect(openURL).toHaveBeenCalledTimes(1);
+            const { searchParams } = new URL(vi.mocked(openURL).mock.calls[0][0]);
+            const verifier = calls.find((call) => call.url === refreshToken.tokenUrl)?.body.code_verifier;
+            expect(verifier).toEqual(expect.stringMatching(/.+/));
+            expect(searchParams.get("code_challenge_method")).toBe("S256");
+            expect(searchParams.get("code_challenge")).toBe(createHash("sha256").update(verifier).digest("base64url"));
+        } finally {
+            client.destroy();
+        }
     });
 
     it("disables request logging for the OAuth helper exchange", async () => {

@@ -1055,6 +1055,22 @@ describe("the events", () => {
 });
 
 describe("the callbacks", () => {
+    it("keeps explicit chatless MCP callbacks independent of the selected chat", async () => {
+        selectCharacter("char-1");
+        stubs.fetch.mockResolvedValueOnce(
+            sseResponse([
+                accepted,
+                { type: "callback", id: "tool", name: "mcpTool", payload: { name: "read", args: {} } },
+                success,
+            ]),
+        );
+
+        expect(await requestServer({ ...baseArg(), toolChatRef: null }, "model", null, modelInfo)).toEqual(
+            success.response,
+        );
+        expect(stubs.callTool).toHaveBeenCalledExactlyOnceWith("read", {}, null, undefined, expect.any(AbortSignal));
+    });
+
     it("passes the exact request controller to an MCP call and aborts its pending fetch when the consumer cancels", async () => {
         const controlled = controlledResponse();
         let requestSignal: AbortSignal | undefined;

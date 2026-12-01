@@ -4,7 +4,9 @@ import { getEventListeners } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
     MAX_MCP_MESSAGE_BYTES,
+    MAX_OAUTH_BODY_BYTES,
     MCP_OAUTH_TIMEOUT_MS,
+    MAX_TOOL_LIST_BYTES,
     MAX_TOOL_LIST_PAGES,
     MAX_TOOL_LIST_TOOLS,
     McpClient,
@@ -33,7 +35,19 @@ import { sleep, waitFor } from "./testSupport.ts";
 
 // The server MCP client's transport, session lifecycle, and OAuth through injected fetch.
 
+vi.mock("node:crypto", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("node:crypto")>();
+    let id = 0;
+    return { ...actual, randomUUID: () => `00000000-0000-4000-8000-${(++id).toString(16).padStart(12, "0")}` };
+});
+
 const enc = new TextEncoder();
+
+function deferred<T = void>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => (resolve = done));
+    return { promise, resolve };
+}
 
 /** A fetch that answers only when the request is aborted (a server that withholds its headers). */
 const withheld = (call: Call) =>
@@ -58,6 +72,90 @@ afterEach(() => {
 });
 
 describe("McpClient over streamable HTTP", () => {
+    it("aborts an open response stream when the matching tool answer arrives", async () => {
+        const stream = sseStream();
+        const content = [{ type: "text", text: "done" }];
+        const server = recorder(
+            streamable({
+                onCall: (call) => {
+                    stream.event({ jsonrpc: "2.0", id: call.rpc.id, result: { content } });
+                    return stream.response;
+                },
+            }),
+        );
+        const mcp = client(server.fetchImpl);
+        try {
+            expect(await mcp.callTool("echo", {}, ioOf())).toEqual(content);
+            expect(stream.open).toBe(true);
+            expect(server.calls.at(-1)?.signal.aborted).toBe(true);
+        } finally {
+            stream.close();
+            mcp.destroy();
+        }
+    });
+
+    it("reuses a ping reply slot when its deadline aborts the POST", async () => {
+        vi.useFakeTimers();
+        const deadlines: AbortController[] = [];
+        vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+            const deadline = new AbortController();
+            deadlines.push(deadline);
+            return deadline.signal;
+        });
+        let ping = 0;
+        const serve = streamable({
+            onCall: (call) => {
+                const stream = sseStream(call.signal);
+                const count = ping === 0 ? 5 : 1;
+                for (let i = 0; i < count; i++) {
+                    stream.event({ jsonrpc: "2.0", id: `ping-${++ping}`, method: "ping" });
+                }
+                stream.event({ jsonrpc: "2.0", id: call.rpc.id, result: { content: [] } });
+                return stream.response;
+            },
+        });
+        const replies: Call[] = [];
+        const server = recorder((call, index) => {
+            if (!call.rpc?.method) {
+                replies.push(call);
+                return withheld(call);
+            }
+            return serve(call, index);
+        });
+        const mcp = client(server.fetchImpl);
+        try {
+            await mcp.callTool("echo", {}, ioOf());
+            expect(replies.map((call) => call.rpc.id)).toEqual(["ping-1", "ping-2", "ping-3", "ping-4"]);
+            deadlines[0]?.abort(new DOMException("Ping deadline", "TimeoutError"));
+            await vi.advanceTimersByTimeAsync(0);
+            await mcp.callTool("echo", {}, ioOf());
+            expect(replies.map((call) => call.rpc.id)).toEqual(["ping-1", "ping-2", "ping-3", "ping-4", "ping-6"]);
+            expect(replies[0].signal.aborted).toBe(true);
+        } finally {
+            mcp.destroy();
+        }
+    });
+
+    it("keeps the initialize session id when a JSON listing sends another one", async () => {
+        const serve = streamable({ session: "session-a" });
+        const server = recorder((call, index) =>
+            call.rpc?.method === "tools/list"
+                ? rpcAnswer(call, { result: { tools: [tool("echo")] } }, { "Mcp-Session-Id": "session-b" })
+                : serve(call, index),
+        );
+        const mcp = client(server.fetchImpl);
+        try {
+            expect(await mcp.getToolList(ioOf())).toEqual([tool("echo")]);
+            await mcp.callTool("echo", {}, ioOf());
+            expect(server.calls.at(-1)).toMatchObject({
+                rpc: { method: "tools/call" },
+                headers: { "mcp-session-id": "session-a" },
+            });
+        } finally {
+            mcp.destroy();
+        }
+    });
+
     it("holds at most four ping replies per client across SSE transports and reuses settled slots", async () => {
         for (const transport of ["streamable", "legacy"] as const) {
             const held: { resolve(response: Response): void; reject(error: Error): void }[] = [];
@@ -426,9 +524,145 @@ describe("McpClient over streamable HTTP", () => {
         expect(methods(server.calls)).toEqual(["initialize", "notifications/initialized"]);
         mcp.destroy();
     });
+
+    it("omits tools whose input schema is an array", async () => {
+        const valid = tool("valid");
+        const serve = streamable();
+        const server = recorder((call, index) =>
+            call.rpc?.method === "tools/list"
+                ? rpcAnswer(call, { result: { tools: [valid, { name: "invalid", inputSchema: [] }] } })
+                : serve(call, index),
+        );
+        const mcp = client(server.fetchImpl);
+        try {
+            expect(await mcp.getToolList(ioOf())).toEqual([valid]);
+        } finally {
+            mcp.destroy();
+        }
+    });
+
+    it("rejects a tool list one byte over the combined page budget and restarts at the first page", async () => {
+        const first = tool("first");
+        const second = { ...tool("second"), description: "" };
+        const size = Buffer.byteLength(JSON.stringify(first)) + Buffer.byteLength(JSON.stringify(second));
+        const oversized = { ...second, description: "x".repeat(MAX_TOOL_LIST_BYTES + 1 - size) };
+        let serve = streamable({ pages: [[first], [oversized]] });
+        const server = recorder((call, index) => serve(call, index));
+        const mcp = client(server.fetchImpl);
+        try {
+            await expect(mcp.getToolList(ioOf())).rejects.toThrow("tool list is too large");
+            serve = streamable({ pages: [[first], [second]] });
+            expect(await mcp.getToolList(ioOf())).toEqual([first, second]);
+            expect(
+                server.calls.filter((call) => call.rpc?.method === "tools/list").map((call) => call.rpc.params),
+            ).toEqual([{}, { cursor: "1" }, {}, { cursor: "1" }]);
+        } finally {
+            mcp.destroy();
+        }
+    });
+
+    it("rejects a cursor that reappears after a different cursor without requesting another page", async () => {
+        const serve = streamable();
+        const cursors: string[] = [];
+        const server = recorder((call, index) => {
+            if (call.rpc?.method !== "tools/list") return serve(call, index);
+            cursors.push(call.rpc.params.cursor ?? "");
+            return rpcAnswer(call, { result: { tools: [], nextCursor: ["A", "B", "A"][cursors.length - 1] } });
+        });
+        const mcp = client(server.fetchImpl);
+        try {
+            await expect(mcp.getToolList(ioOf())).rejects.toThrow("tool list repeats a cursor");
+            expect(cursors).toEqual(["", "A", "B"]);
+        } finally {
+            mcp.destroy();
+        }
+    });
 });
 
 describe("McpClient over the legacy SSE transport", () => {
+    it("keeps a replacement session when the abandoned reader ends", async () => {
+        vi.useFakeTimers();
+        const remote = legacy();
+        const abandoned = sseStream();
+        const reading = deferred<AbortSignal>();
+        let firstGet = true;
+        const server = recorder((call, index) => {
+            if (call.method === "GET" && firstGet) {
+                firstGet = false;
+                reading.resolve(call.signal);
+                return abandoned.response;
+            }
+            return remote.handler(call, index);
+        });
+        const mcp = client(server.fetchImpl);
+        const caller = new AbortController();
+        const first = mcp.checkHandshake(ioOf({}, caller.signal)).catch((error: unknown) => error);
+        try {
+            const signal = await reading.promise;
+            await vi.advanceTimersByTimeAsync(0);
+            expect(abandoned.response.body?.locked).toBe(true);
+            const reason = new Error("caller left");
+            caller.abort(reason);
+            expect(await first).toBe(reason);
+            expect(signal.aborted).toBe(true);
+
+            await mcp.checkHandshake(ioOf());
+            abandoned.close();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(await mcp.callTool("legacy_tool", {}, ioOf())).toEqual([{ type: "text", text: "legacy" }]);
+            expect(server.calls.filter((call) => call.method === "GET")).toHaveLength(2);
+        } finally {
+            abandoned.close();
+            mcp.destroy();
+        }
+    });
+
+    it("keeps legacy POSTs on the configured origin when the endpoint starts with two slashes", async () => {
+        const session = sseStream();
+        const origin = "http://mcp.test";
+        const server = recorder((call) => {
+            if (call.method === "GET") {
+                session.push("event: endpoint\ndata: //other.test/rpc\n\n");
+                return session.response;
+            }
+            if (call.url === `${origin}/sse`) return json({}, 404);
+            if (call.rpc?.id !== undefined) {
+                session.event({ jsonrpc: "2.0", id: call.rpc.id, ...legacyAnswer(call.rpc) });
+            }
+            return accepted();
+        });
+        const mcp = client(server.fetchImpl, { url: `${origin}/sse` });
+        try {
+            expect(await mcp.callTool("legacy_tool", {}, ioOf())).toEqual([{ type: "text", text: "legacy" }]);
+            expect(
+                server.calls.filter((call) => call.method === "POST").map((call) => new URL(call.url).origin),
+            ).toEqual([origin, origin, origin, origin]);
+        } finally {
+            session.close();
+            mcp.destroy();
+        }
+    });
+
+    it("settles a forbidden legacy tool POST without waiting for an SSE answer", async () => {
+        vi.useFakeTimers();
+        const remote = legacy();
+        const server = recorder((call, index) =>
+            call.rpc?.method === "tools/call"
+                ? new Response(null, { status: 403, statusText: "Forbidden" })
+                : remote.handler(call, index),
+        );
+        const mcp = client(server.fetchImpl);
+        let content: Awaited<ReturnType<McpClient["callTool"]>> | undefined;
+        const pending = mcp.callTool("legacy_tool", {}, ioOf()).then((value) => (content = value));
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(content).toEqual([{ type: "text", text: expect.stringContaining('"code":403') }]);
+        } finally {
+            mcp.destroy();
+            await pending;
+        }
+    });
+
     it("falls back on a 404, posts to the origin's endpoint and reads the answers on the session stream, answers a ping, and drops an unknown id", async () => {
         const remote = legacy();
         const server = recorder(remote.handler);
@@ -551,6 +785,14 @@ describe("McpClient over the legacy SSE transport", () => {
 });
 
 describe("McpClient OAuth", () => {
+    const discoveryUrl = "http://mcp.test/.well-known/oauth-authorization-server";
+    const helperUrl = "https://account.sionyw.com/oauthhelper/api";
+    const endpoints = {
+        authorization_endpoint: "http://mcp.test/authorize",
+        token_endpoint: "http://mcp.test/token",
+        registration_endpoint: "http://mcp.test/register",
+    };
+
     type OAuthOptions = {
         /** What the refresh grant answers. */
         refresh?: "ok" | "empty" | "html" | "denied" | "network";
@@ -589,21 +831,16 @@ describe("McpClient OAuth", () => {
                 exchanges.push(form);
                 return json(options.exchange ?? { access_token: "logged-in", refresh_token: "rt-new" });
             }
-            if (call.url === "http://mcp.test/.well-known/oauth-authorization-server") {
+            if (call.url === discoveryUrl) {
                 return options.discovery === false
                     ? json({ error: "not found" }, 404)
-                    : json({
-                          authorization_endpoint: "http://mcp.test/authorize",
-                          token_endpoint: "http://mcp.test/token",
-                          registration_endpoint: "http://mcp.test/register",
-                          ...options.endpoints,
-                      });
+                    : json({ ...endpoints, ...options.endpoints });
             }
             if (call.url === "http://mcp.test/register") {
                 registrations.push(call.rpc);
                 return json({ client_id: "cid", client_secret: "csec" }, 201);
             }
-            if (call.url === "https://account.sionyw.com/oauthhelper/api") {
+            if (call.url === helperUrl) {
                 helper.push(call.rpc);
                 return json({ success: true, payload: { code: "server-code" } });
             }
@@ -615,6 +852,118 @@ describe("McpClient OAuth", () => {
         return { handler, refreshes, exchanges, registrations, helper };
     }
     const stored = { clientId: "c", clientSecret: "s", refreshToken: "rt", tokenUrl: "http://mcp.test/token" };
+    const askCode = async () => "user-code";
+
+    it("starts discovery without posting a stored refresh grant to an FTP URL", async () => {
+        const { handler } = oauthServer();
+        const server = recorder(handler);
+        const refresh = { ...stored, tokenUrl: "ftp://mcp.test/token" };
+        const mcp = client(server.fetchImpl, { refresh });
+        try {
+            await mcp.checkHandshake(ioOf({ askCode }));
+            expect(server.calls).toContainEqual(expect.objectContaining({ url: discoveryUrl, method: "GET" }));
+            expect(
+                server.calls.filter((call) => new URLSearchParams(call.raw).get("grant_type") === "refresh_token"),
+            ).toEqual([]);
+        } finally {
+            mcp.destroy();
+        }
+    });
+
+    it("rejects OAuth discovery one byte over the response budget before registration", async () => {
+        const { handler, registrations } = oauthServer();
+        const body = JSON.stringify(endpoints).padEnd(MAX_OAUTH_BODY_BYTES + 1);
+        const server = recorder((call, index) =>
+            call.url === discoveryUrl
+                ? new Response(body, { headers: { "content-type": "application/json" } })
+                : handler(call, index),
+        );
+        const mcp = client(server.fetchImpl);
+        try {
+            await expect(mcp.checkHandshake(ioOf({ askCode }))).rejects.toThrow("server's answer is too large");
+            expect(registrations).toEqual([]);
+        } finally {
+            mcp.destroy();
+        }
+    });
+
+    it("opens authorization URLs with distinct state values on consecutive full logins", async () => {
+        const { handler, exchanges } = oauthServer();
+        const server = recorder(handler);
+        const states: (string | null)[] = [];
+        const io = ioOf({ askCode, openUrl: (url) => states.push(new URL(url).searchParams.get("state")) });
+        for (let login = 0; login < 2; login++) {
+            const mcp = client(server.fetchImpl);
+            try {
+                await mcp.checkHandshake(io);
+            } finally {
+                mcp.destroy();
+            }
+        }
+        expect(exchanges).toHaveLength(2);
+        expect(states).toEqual([expect.stringMatching(/.+/), expect.stringMatching(/.+/)]);
+        expect(states[0]).not.toBe(states[1]);
+    });
+
+    it("requires boolean success from the OAuth helper before posting the code to the token endpoint", async () => {
+        const { handler, exchanges } = oauthServer();
+        const server = recorder((call, index) =>
+            call.url === helperUrl
+                ? json({ success: "false", payload: { code: "server-code" } })
+                : handler(call, index),
+        );
+        const mcp = client(server.fetchImpl);
+        try {
+            await expect(mcp.checkHandshake(ioOf({ askCode }))).rejects.toThrow(
+                "Failed to get authorization code from helper",
+            );
+            expect(exchanges).toEqual([]);
+        } finally {
+            mcp.destroy();
+        }
+    });
+
+    it("rejects an empty access token without persisting the refresh token", async () => {
+        const { handler } = oauthServer({ exchange: { access_token: "", refresh_token: "rt-new" } });
+        const mcp = client(recorder(handler).fetchImpl);
+        const writeRefresh = vi.fn();
+        try {
+            await expect(mcp.checkHandshake(ioOf({ askCode, writeRefresh }))).rejects.toThrow(
+                "Failed to exchange authorization code for access token",
+            );
+            expect(writeRefresh).not.toHaveBeenCalled();
+        } finally {
+            mcp.destroy();
+        }
+    });
+
+    it("does not persist credentials when a code exchange answers after the client closes", async () => {
+        vi.useFakeTimers();
+        const { handler } = oauthServer();
+        const exchanging = deferred<AbortSignal>();
+        const answer = deferred<Response>();
+        const server = recorder((call, index) => {
+            if (call.url !== endpoints.token_endpoint) return handler(call, index);
+            exchanging.resolve(call.signal);
+            return answer.promise;
+        });
+        const mcp = client(server.fetchImpl);
+        const writeRefresh = vi.fn();
+        const pending = mcp.checkHandshake(ioOf({ askCode, writeRefresh })).catch((error: unknown) => error);
+        const release = () => answer.resolve(json({ access_token: "late", refresh_token: "rt-new" }));
+        try {
+            const signal = await exchanging.promise;
+            mcp.destroy();
+            expect(await pending).toBeInstanceOf(McpClientClosedError);
+            expect(signal.aborted).toBe(true);
+            release();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(writeRefresh).not.toHaveBeenCalled();
+        } finally {
+            mcp.destroy();
+            release();
+        }
+    });
 
     it("uses a stored refresh token when the token endpoint answers 200 with a token, and asks the owner nothing", async () => {
         const oauth = oauthServer({ refresh: "ok" });
