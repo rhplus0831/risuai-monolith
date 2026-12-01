@@ -7,6 +7,7 @@ import path from "node:path";
 import { matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
 import { serve } from "@hono/node-server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readModuleFileHeader } from "../../../shared/moduleImport.ts";
 import { encodeRPack } from "../../../shared/rpack.ts";
 import { allowListenerOrigin, createResourceTestClient, type ResourceTestClient, waitFor } from "./testSupport.ts";
 
@@ -138,6 +139,14 @@ function unreadBody() {
 function firstRecordClock(s: ResourceTestClient) {
     vi.spyOn(performance, "now").mockImplementation(() => (assetFiles(s).length ? 200 : 0));
 }
+
+it("accepts a 64 MiB module main record length and refuses one byte more", () => {
+    const limit = 64 * 1024 * 1024;
+    const header = (length: number) => Buffer.concat([Buffer.from([111, 0]), u32(length)]);
+
+    expect(readModuleFileHeader(header(limit))).toEqual({ mainLength: limit });
+    expect(() => readModuleFileHeader(header(limit + 1))).toThrow("The module's main record is too large");
+});
 
 describe("POST /api/import/module", () => {
     it("stores decoded bytes at browser keys, preserves metadata, repairs damaged files, skips held ones and accepts legacy empty tails", async () => {

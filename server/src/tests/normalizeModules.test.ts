@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ModuleShapeError, normalizeModule, upgradeLorebook } from "../../../shared/modules.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { normalizeModules } from "../data/normalize/modules.ts";
@@ -11,6 +11,14 @@ import { ResourceValidationError } from "../data/resourceStore.ts";
 // (`upgradeLorebook`).
 
 describe("normalizeModule", () => {
+    it("refuses zero and false IDs without calling the ID factory", () => {
+        const newId = vi.fn(() => "new-id");
+        for (const id of [0, false]) {
+            expect(() => normalizeModule({ id }, newId)).toThrow(ModuleShapeError);
+        }
+        expect(newId).not.toHaveBeenCalled();
+    });
+
     it("refuses a non-object, a non-string name or description, and a present non-list lorebook, regex, or trigger", () => {
         for (const input of [
             null,

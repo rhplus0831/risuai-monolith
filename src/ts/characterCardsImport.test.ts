@@ -150,6 +150,23 @@ afterEach(() => {
 });
 
 describe("importCharacterProcess creates the character through addCharacter", () => {
+    it("stores an all-key exclusion for selective lore with logic 1", async () => {
+        const { cards, record } = await boot();
+        const book = characterBook("Lore", "Lore content");
+        const entry = {
+            ...book.entries[0],
+            secondary_keys: ["one", "two"],
+            selective: true,
+            extensions: { selectiveLogic: 1 },
+        };
+        const card = cardV2("Selective lore", { character_book: { ...book, entries: [entry] } });
+        const id = await cards.importCharacterProcess({ name: "lore.json", data: encode(card) });
+
+        expect(record("characters", id!).globalLore).toEqual([
+            expect.objectContaining({ content: "@@exclude_keys_all one,two\nLore content", selective: false }),
+        ]);
+    });
+
     it("a JSON V2 card: the character, its chat, and the order entry are created in one cycle and saved", async () => {
         const { cards, ids, added, imports, selectionModule } = await boot();
         const before = ids();
@@ -419,6 +436,20 @@ describe("importCharacterProcess creates the character through addCharacter", ()
 });
 
 describe("character import save confirmation", () => {
+    it("reports a discarded import when saving the new character's first chat is refused", async () => {
+        const { cards, characterList, sync } = await boot();
+        const firstNewIndex = characterList().length;
+        vi.spyOn(sync, "flushResources").mockImplementationOnce(async () => {
+            const { chaId, chats } = characterList()[firstNewIndex];
+            return { discarded: [], refused: [`chats/${chaId}/${chats[0].id}`] };
+        });
+
+        const id = await cards.importCharacterProcess({ name: "card.json", data: encode(cardV2("Chat refused")) });
+        expect(id).toBeNull();
+        expect(alerts.error).toHaveBeenCalledExactlyOnceWith(language.characterImportDiscarded);
+        expect(alerts.normal).not.toHaveBeenCalled();
+    });
+
     it("announces standard cards and off-spec JSON and PNG cards only after the character and first chat are acknowledged", async () => {
         const h = await boot();
         const offSpec = { name: "Off", description: "off desc", first_mes: "hello" };

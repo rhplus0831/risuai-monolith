@@ -279,6 +279,14 @@ describe("normalizeCharacter", () => {
 describe("the characters normalizer", () => {
     const kind = createKindRegistry(DEFAULT_RESOURCE_KINDS).get("characters")!;
 
+    it("refuses character records that hold null or object chats", () => {
+        for (const chats of [null, {}]) {
+            expect(() => kind.normalize({ chaId: "c", chats }, { id: "c" })).toThrow(
+                new ResourceValidationError("character must not hold chats"),
+            );
+        }
+    });
+
     it("returns the helper's record for a valid character and refuses the shapes it cannot store", () => {
         const input = { chaId: "c", name: "C" };
         expect(kind.normalize(input, { id: "c" })).toEqual(normalizeCharacter(input));

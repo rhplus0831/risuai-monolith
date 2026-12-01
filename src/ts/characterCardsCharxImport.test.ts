@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import * as fflate from "fflate";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { language } from "src/lang";
-import { cardV3, charx } from "./storage/tests/importFixtures";
+import { cardV3, characterBook, charx } from "./storage/tests/importFixtures";
 import { bootMutations, plain } from "./storage/tests/mutationStoresHarness";
 import { lowLevelAccessAnswer, lowLevelAccessDialog } from "./tests/lowLevelAccessDialog";
 
@@ -129,6 +129,41 @@ afterEach(() => {
 });
 
 describe("CharX files through the server and real records", () => {
+    it("replaces the card's lore with an explicitly empty embedded module lorebook", async () => {
+        const { cards, modules, record } = await boot();
+        const card = cardV3("Card with lore", { character_book: characterBook("Card lore", "Original lore") });
+        const module = await modules.exportModuleLegacy(
+            { id: "empty-lore", name: "Empty lore", description: "", lorebook: [] },
+            { saveData: false, alertEnd: false },
+        );
+        const id = await cards.importCharacterProcess({
+            name: "lore.charx",
+            data: charx(card, { "module.risum": module! }),
+        });
+
+        expect(record("characters", id!).globalLore).toEqual([]);
+    });
+
+    it("uses the main icon as the portrait and keeps the secondary icon in card assets", async () => {
+        const { cards, record } = await boot();
+        const alternate = Uint8Array.of(1, 2, 3);
+        const card = cardV3("Two icons", {
+            assets: [
+                { type: "icon", name: "main", uri: "embeded://main.png", ext: "png" },
+                { type: "icon", name: "alternate", uri: "embeded://alternate.png", ext: "png" },
+            ],
+        });
+        const id = await cards.importCharacterProcess({
+            name: "icons.charx",
+            data: charx(card, { "main.png": payload, "alternate.png": alternate }),
+        });
+
+        expect(record("characters", id!)).toMatchObject({
+            image: keyOf(payload),
+            ccAssets: [{ type: "icon", name: "alternate", uri: keyOf(alternate), ext: "png" }],
+        });
+    });
+
     it.each(["risupreset", "risup"])(
         "a dropped .%s imports a preset and announces success only for an accepted file",
         async (extension) => {

@@ -845,6 +845,27 @@ describe("the staged Realm import (commit and cancel)", () => {
     /** A CharX with one asset: the commit's write is visible. */
     const withAsset = (name: string) => archive({ [`assets/${name}.png`]: bytes(`asset of ${name}`) });
 
+    it("commits a PNG asset indexed by __proto__ as an own key", async () => {
+        const s = await createResourceTestClient();
+        servers.push(s);
+        const asset = bytes("prototype-named PNG asset");
+        const image = png(
+            ihdr,
+            text("ccv3", v3("PNG card")),
+            text("chara-ext-asset___proto__", asset.toString("base64")),
+            iend,
+        );
+        vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+            new Response(image, { headers: { "content-type": "image/png" } }),
+        );
+
+        const { committed } = await realmImport(s, "prototype-key");
+        const { assets } = committed.at(-1);
+        expect(Object.hasOwn(assets, "__proto__")).toBe(true);
+        expect(assets["__proto__"]).toBe(keyOf(asset));
+        expect(stored(s, assets["__proto__"])).toEqual(asset);
+    });
+
     it("writes nothing for a cancelled import: the folder is removed, a commit then answers 404, a cancel again 204", async () => {
         const realm = await startRealm();
         const s = await server(realm);
@@ -1090,7 +1111,7 @@ describe("planPngFile caps", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "risu-png-plan-"));
     afterAll(() => rmSync(dir, { recursive: true, force: true }));
     async function plan(image: Buffer) {
-        const file = path.join(dir, `${randomBytes(4).toString("hex")}.png`);
+        const file = path.join(dir, "card.png");
         writeFileSync(file, image);
         const handle = await fs.open(file, "r");
         try {
@@ -1102,6 +1123,16 @@ describe("planPngFile caps", () => {
     }
     /** A text chunk whose data is exactly `length` bytes. */
     const sized = (key: string, length: number) => text(key, Buffer.alloc(length - key.length - 1, 0x41));
+
+    it("refuses a chunk with a 0xffffffff length that runs past EOF", async () => {
+        const oversized = Buffer.alloc(11);
+        oversized.writeUInt32BE(0xffffffff);
+        oversized.write("tIME", 4);
+
+        await expect(plan(png(ihdr, text("ccv3", v3("PNG card")), oversized))).rejects.toThrow(
+            "A PNG chunk runs past the file's end",
+        );
+    });
 
     it("refuses a card or asset chunk over MAX_PNG_TEXT_CHUNK_BYTES and reads no other text chunk", async () => {
         const cap = MAX_PNG_TEXT_CHUNK_BYTES;

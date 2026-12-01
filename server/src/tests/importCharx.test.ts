@@ -11,11 +11,14 @@ import {
     type StatsFs,
 } from "node:fs";
 import fs from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { Zip, ZipDeflate, zipSync } from "fflate";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { excludedBeforeReading, readCentralDirectory } from "../../../shared/charxImport.ts";
 import { encodeRPack } from "../../../shared/rpack.ts";
+import { planCharxFile } from "../routes/importCharx.ts";
 import { diskNeeded } from "./assetSweepFixtures.ts";
 import { createResourceTestClient, type ResourceTestClient, waitFor } from "./testSupport.ts";
 
@@ -149,7 +152,90 @@ function diskCapacity(free: number, bsize = 1): StatsFs {
     };
 }
 
+describe("CharX archive limits", () => {
+    it("accepts 200,000 central-directory records and refuses one more", () => {
+        const record = Buffer.alloc(47);
+        record.writeUInt32LE(0x02014b50);
+        record.writeUInt16LE(20, 4);
+        record.writeUInt16LE(20, 6);
+        record.writeUInt16LE(1, 28);
+        record[46] = 0x78;
+        const directory = Buffer.alloc(200_001 * record.length, record);
+
+        expect(readCentralDirectory(directory.subarray(0, -record.length))).toHaveLength(200_000);
+        expect(() => readCentralDirectory(directory)).toThrow("The zip holds too many entries");
+    });
+
+    it("refuses a directory over 64 MiB before reading it", async () => {
+        const directoryBytes = 64 * 1024 * 1024 + 1;
+        const end = Buffer.alloc(22);
+        end.writeUInt32LE(0x06054b50);
+        end.writeUInt32LE(directoryBytes, 12);
+        const read = vi.fn<(buffer: Uint8Array) => Promise<{ bytesRead: number }>>(async () => {
+            throw new Error("Unexpected directory read");
+        });
+        read.mockImplementationOnce(async (buffer) => {
+            buffer.set(end, buffer.length - end.length);
+            return { bytesRead: buffer.length };
+        });
+        const handle = { stat: async () => ({ size: directoryBytes + end.length }), read } as unknown as FileHandle;
+
+        await expect(planCharxFile(handle)).rejects.toThrow("The zip central directory is too large");
+        expect(read).toHaveBeenCalledTimes(1);
+    });
+
+    it("includes entries through the 51 MiB compressed size limit", () => {
+        const limit = 51 * 1024 * 1024;
+        const local = {
+            name: bytes("x"),
+            flags: 0,
+            method: 8,
+            compressedSize: limit,
+            uncompressedSize: 1,
+            headerLength: 31,
+            zip64: false,
+        };
+        const central = { ...local, offset: 0, zip64Sizes: false };
+
+        expect(excludedBeforeReading(local, central, limit)).toBe(false);
+        expect(excludedBeforeReading(local, central, limit + 1)).toBe(true);
+    });
+});
+
 describe("POST /api/import/charx", () => {
+    it("stores a descriptor entry whose decoded size equals the entry limit", async () => {
+        const payload = Buffer.alloc(1024, 0x41);
+        const s = await server({ routeLimits: { charxEntryBytes: payload.length } });
+        const result = (await lines(await post(s, descriptorArchive({ "exact.bin": payload })))).at(-1);
+
+        expect(result.assets["exact.bin"]).toBe(keyOf(payload));
+        expect(readFileSync(path.join(s.savePath, result.assets["exact.bin"]))).toEqual(payload);
+    });
+
+    it("keeps asset names with leading ../ distinct from their basenames", async () => {
+        const s = await server();
+        const parent = bytes("parent asset");
+        const local = bytes("local asset");
+        const entries = { "../sample.bin": parent, "sample.bin": local };
+        const result = (await lines(await post(s, archive(entries)))).at(-1);
+
+        expect(result.assets).toEqual({ "../sample.bin": keyOf(parent), "sample.bin": keyOf(local) });
+        expect(assetFiles(s)).toEqual([keyOf(parent), keyOf(local)].map((key) => path.basename(key)).sort());
+        for (const [name, payload] of Object.entries(entries)) {
+            expect(readFileSync(path.join(s.savePath, result.assets[name]))).toEqual(payload);
+        }
+    });
+
+    it("returns a streaming ZIP member named __proto__ as an own asset key", async () => {
+        const s = await server();
+        const payload = bytes("prototype-named ZIP member");
+        const result = (await lines(await post(s, descriptorArchive({ ["__proto__"]: payload })))).at(-1);
+
+        expect(Object.hasOwn(result.assets, "__proto__")).toBe(true);
+        expect(result.assets["__proto__"]).toBe(keyOf(payload));
+        expect(readFileSync(path.join(s.savePath, result.assets["__proto__"]))).toEqual(payload);
+    });
+
     it.each([false, true])(
         "reads descriptor entries whole, hashes bytes and repairs a damaged existing key (JPEG prefix: %s)",
         async (prefixed) => {
@@ -223,6 +309,11 @@ describe("POST /api/import/charx", () => {
         ["missing card.json", Buffer.from(zipSync({ "first.bin": bytes("must not write") }))],
         ["bad late local header", edit(invalidBase, "last.bin", (b, e) => b.writeUInt32LE(0, e.local))],
         ["bad central directory", edit(invalidBase, "last.bin", (b, e) => b.writeUInt32LE(0, e.central))],
+        ["same-length name mismatch", edit(invalidBase, "last.bin", (b, e) => (b[e.central + 46] = 0x78))],
+        [
+            "stored entry with deflated central method",
+            edit(invalidBase, "last.bin", (b, e) => b.writeUInt16LE(8, e.central + 10)),
+        ],
         ["encrypted local header", edit(invalidBase, "last.bin", (b, e) => b.writeUInt16LE(1, e.local + 6))],
         ["encrypted central record", edit(invalidBase, "last.bin", (b, e) => b.writeUInt16LE(1, e.central + 8))],
         ["entry on another disk", edit(invalidBase, "last.bin", (b, e) => b.writeUInt16LE(1, e.central + 34))],

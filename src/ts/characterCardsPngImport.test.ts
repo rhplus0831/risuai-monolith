@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { cardV3, pngWithText } from "./storage/tests/importFixtures";
+import { cardV2, cardV3, pngWithText } from "./storage/tests/importFixtures";
 import { bootMutations, plain, warmMutationGraph } from "./storage/tests/mutationStoresHarness";
 
 const { server, alerts } = vi.hoisted(() => ({
@@ -155,6 +155,22 @@ afterEach(() => {
 });
 
 describe("PNG streaming entry points", () => {
+    it("imports only the V3 card in either V2 and V3 chunk order", async () => {
+        const { cards, ids, character } = await boot();
+        const chara = cardV2("V2 card");
+        const ccv3 = cardV3("V3 card");
+
+        for (const chunks of [
+            { chara, ccv3 },
+            { ccv3, chara },
+        ]) {
+            const before = ids();
+            const id = await cards.importCharacterProcess({ name: "cards.png", data: pngWithText(chunks) });
+            expect(ids()).toEqual([...before, id]);
+            expect(character(id!).name).toBe("V3 card");
+        }
+    });
+
     it("imports a stream once, pulls only as asset batch writes allow, and reports running asset counts", async () => {
         const b = await boot();
         const { bytes, values } = fixture(32);

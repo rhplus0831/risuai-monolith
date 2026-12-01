@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { language } from "src/lang";
+import { decodeModuleMain, MODULE_FILE_HEADER_BYTES, readModuleFileHeader } from "../../../shared/moduleImport.ts";
 import { cardV3, characterBook, charx } from "../storage/tests/importFixtures";
 import { settleFlush } from "../storage/tests/flushRetry";
 import { bootMutations, plain } from "../storage/tests/mutationStoresHarness";
@@ -168,6 +169,22 @@ afterEach(() => {
     vi.clearAllMocks();
     vi.unstubAllGlobals();
     server.current?.close();
+});
+
+it("exports a legacy Ogg asset tuple with its extension and an empty storage key", async () => {
+    const { modules } = await boot();
+    const globalApi = await import("../globalApi.svelte");
+    const readAssets = vi.spyOn(globalApi, "loadAssets").mockResolvedValueOnce([new TextEncoder().encode("OggS")]);
+    const key = "assets/audio.ogg";
+    const bytes = (await modules.exportModuleLegacy(
+        { id: "audio", name: "Audio", description: "", assets: [["Sound", key, "ogg"]] },
+        { saveData: false, alertEnd: false },
+    ))!;
+
+    expect(readAssets).toHaveBeenCalledExactlyOnceWith([key], { signal: expect.any(AbortSignal) });
+    const { mainLength } = readModuleFileHeader(bytes);
+    const main = decodeModuleMain(bytes.slice(MODULE_FILE_HEADER_BYTES, MODULE_FILE_HEADER_BYTES + mainLength));
+    expect(main.assets).toEqual([["Sound", "", "ogg"]]);
 });
 
 describe("importModule adds the module through addModule", () => {
@@ -1117,7 +1134,7 @@ describe("server module file imports", () => {
         { name: "body disconnected", network: "body", message: () => language.moduleImportInterrupted },
         { name: "malformed answer", body: "not NDJSON\n", message: () => language.errors.noData },
         {
-            name: "different asset count",
+            name: "fewer server asset tuples than the file",
             body: ndjson({
                 module: { id: "server-id", name: "Wrong", assets: [] },
                 assetsWritten: 0,
@@ -1125,9 +1142,24 @@ describe("server module file imports", () => {
             }),
             message: () => language.errors.noData,
         },
+        {
+            name: "more server asset tuples than the file",
+            body: ndjson({
+                module: {
+                    id: "server-id",
+                    name: "Wrong",
+                    assets: [
+                        ["icon", "assets/icon.png", "png"],
+                        ["extra", "assets/extra.png", "png"],
+                    ],
+                },
+                assetsWritten: 2,
+                assetsSkipped: 0,
+            }),
+            message: () => language.errors.noData,
+        },
     ])("alerts and adds nothing after one request: $name", async (testCase) => {
         const { modules, list } = await boot();
-        // A shorter server list must be refused, even though copying zero keys would not throw.
         const bytes = await packedMain(
             JSON.stringify({
                 type: "risuModule",
