@@ -1,8 +1,1 @@
-{
-  "server/src/tests/backups.test.ts": 2510,
-  "server/src/tests/mcp.test.ts": 2728,
-  "src/lib/ChatScreens/DefaultChatScreen.drafts.test.ts": 2790,
-  "src/ts/network/jobChannel.test.ts": 2662,
-  "src/ts/storage/tests/resourceSyncChats.test.ts": 2677,
-  "src/ts/storage/tests/resourceSyncHydration.test.ts": 2585
-}
+{}

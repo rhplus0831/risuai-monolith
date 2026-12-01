@@ -168,7 +168,7 @@ chat changes. A new review replaces proposals for the ids it sent.
 - Focused server and shared checks
   `pnpm --silent test:agent quietThreads threadReview retrieve prompts assemble promptRunner memoryJobs generations shared/contextReport.test.ts`.
 - Focused tab checks
-  `pnpm --silent test:agent chatStatus StructuredMemoryPanel MemoryThreadReminder DefaultChatScreen.drafts ContextMeter`.
+  `pnpm --silent test:agent chatStatus StructuredMemoryPanel MemoryThreadReminder DefaultChatScreen.controls ContextMeter`.
 - `quietThreads.test.ts` supplies explicit transcript positions, event records, and recorded ids to the pure counter.
 - `threadReview.test.ts` uses the Structured Memory story fixture and its real temporary store to seed a chat and
   records.

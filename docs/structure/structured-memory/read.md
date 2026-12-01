@@ -336,7 +336,7 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
   `Chat.interactions.svelte.test.ts` and `ContextMeter.svelte.test.ts`. Health coverage is in `memoryStore.test.ts`,
   `structuredMemoryRoutes*.test.ts` and `src/ts/process/chatStatus.test.ts`.
 - `MemorySettings.structuredMemory.test.ts` checks the preset control allowlist. Selection and openers are covered in
-  `shared/tests/chatMemory.test.ts`, `ChatMemoryPanel.test.ts`, `DefaultChatScreen.drafts.test.ts` and
+  `shared/tests/chatMemory.test.ts`, `ChatMemoryPanel.test.ts`, `DefaultChatScreen.controls.test.ts` and
   `CharConfig.emotions.test.ts`. Fine-tuning uses `prompts.test.ts` and `StructuredMemoryPrompts.test.ts`;
   `normalizeCollections.test.ts` covers persisted preset normalization.
 - `util/memoryEval.mjs` runs the [evaluation harness](../../../server/src/tests/fixtures/memory/structured/README.md)
@@ -345,7 +345,7 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
 - Focused server and shared:
   `pnpm --silent test:agent memory/structured memoryJobs memoryTasks promptRunner assemble structuredMemoryRoutes normalizeCollections memoryStore lore.test shared/contextReport.test.ts shared/tests/chatMemory.test.ts shared/structuredMemory.test.ts`.
 - Focused tab:
-  `pnpm --silent test:agent structuredMemory StructuredMemory MemoryReceiptLine ContextMeter ChatMemoryPanel Chat.interactions DefaultChatScreen.drafts CharConfig.emotions src/ts/process/chatStatus.test.ts`.
+  `pnpm --silent test:agent structuredMemory StructuredMemory MemoryReceiptLine ContextMeter ChatMemoryPanel Chat.interactions DefaultChatScreen.controls CharConfig.emotions src/ts/process/chatStatus.test.ts`.
   The read path has no slow or browser spec of its own. The [slow-test table](../test-harness.md#slow-test-table) lists
   shared-file cases in `promptRunner*.test.ts` and `lore.test.ts`.
 

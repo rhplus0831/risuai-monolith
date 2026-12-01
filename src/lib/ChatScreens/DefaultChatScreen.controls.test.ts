@@ -1,0 +1,734 @@
+// @vitest-environment happy-dom
+
+import type { ChatGroup } from "../../../shared/chats";
+import type { ResourceBatchResult } from "../../../shared/resources";
+import { expect, it, vi } from "vitest";
+import { language } from "src/lang";
+import {
+    a,
+    b,
+    drive,
+    flushSync,
+    mountComposer,
+    selectChat,
+    setupComposerTests,
+    tick,
+    until,
+} from "./tests/defaultChatScreenHarness";
+
+const { io, transcript, authFetch, tts } = await vi.hoisted(async () =>
+    (await import("./tests/defaultChatScreenHarness")).createComposerMocks(vi),
+);
+
+vi.mock("src/ts/process/tts", () => tts);
+vi.mock("src/ts/alert", async () =>
+    (await import("src/ts/tests/alertMock")).createAlertMock({
+        alertConfirm: io.confirm,
+        alertError: io.alertError,
+    }),
+);
+vi.mock("src/ts/storage/serverAuth", async () =>
+    (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({ authFetch }),
+);
+vi.mock("src/ts/util", async (original) => ({
+    ...(await original<typeof import("src/ts/util")>()),
+    selectMultipleFile: io.selectFiles,
+}));
+
+setupComposerTests(io, transcript);
+
+it("keeps plugin panel classes and attributes on the HTML wrapper inside the section", async () => {
+    const { target } = await mountComposer();
+    const { chatPanelStore } = await import("src/ts/stores.svelte");
+    const className = "fixed inset-0 z-50 contain-none";
+    chatPanelStore.push({
+        id: "positioned-panel",
+        pluginName: "UnprivilegedPanel",
+        className,
+        html: "<p>Plugin panel content</p>",
+    });
+    flushSync();
+    try {
+        const wrapper = target.querySelector<HTMLElement>('[data-plugin-chat-panel="positioned-panel"]')!;
+        expect(wrapper).not.toBeNull();
+        const section = wrapper.closest("section")!;
+        expect(section).not.toBeNull();
+        expect(wrapper.parentElement).toBe(section);
+        expect(wrapper.querySelector("p")?.textContent).toBe("Plugin panel content");
+        expect(section.hasAttribute("data-plugin-chat-panel")).toBe(false);
+        for (const token of className.split(" ")) {
+            expect(wrapper.classList.contains(token)).toBe(true);
+            expect(section.classList.contains(token)).toBe(false);
+        }
+    } finally {
+        chatPanelStore.splice(0);
+        flushSync();
+    }
+});
+
+it("reveals the latest message once after a notification request and clears the request before the tick", async () => {
+    await mountComposer();
+    const { ShowLatestMessageStore } = await import("src/ts/stores.svelte");
+    expect(transcript.readProps!().messages.at(-1)?.chatId).toBe("a-answer");
+    expect(transcript.scrollToLatestMessage).not.toHaveBeenCalled();
+
+    ShowLatestMessageStore.value = true;
+    flushSync();
+    expect(ShowLatestMessageStore.value).toBe(false);
+    expect(transcript.scrollToLatestMessage).not.toHaveBeenCalled();
+
+    await tick();
+    expect(transcript.scrollToLatestMessage).toHaveBeenCalledTimes(1);
+    expect(transcript.scrollToLatestMessage.mock.calls[0][0].messages.at(-1)?.chatId).toBe("a-answer");
+    await drive(Promise.resolve());
+    expect(ShowLatestMessageStore.value).toBe(false);
+    expect(transcript.scrollToLatestMessage).toHaveBeenCalledTimes(1);
+});
+
+it("aligns swapped replies from the reader's follow state before the swap and only in the same chat", async () => {
+    const { target, click, menu, menuItem } = await mountComposer({
+        configureChat: (chat) => {
+            Object.assign(chat.message[1], {
+                candidates: [
+                    { id: "first", data: "earlier answer" },
+                    { id: "second", data: "another answer" },
+                ],
+                selected: 0,
+            });
+        },
+    });
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const { flushResources } = await import("src/ts/storage/resourceSync.svelte");
+    // This screen harness's resource fake handles records; acknowledge its candidate writes too.
+    const fetch = io.server!.fetch;
+    let revision = 1;
+    vi.spyOn(io.server!, "fetch").mockImplementation(async (path, init) => {
+        const response = await fetch(path, init);
+        if (path !== "/api/resources/batch" || !response.ok) return response;
+        const body = JSON.parse(String(init?.body)) as { chats?: ChatGroup[] };
+        const result = (await response.json()) as ResourceBatchResult;
+        return Response.json({
+            ...result,
+            chats: (body.chats ?? []).map(({ characterId, chatId }) => ({
+                characterId,
+                id: chatId,
+                revision: `r${++revision}`,
+                selections: ["applied"],
+            })),
+        });
+    });
+    settings.ui.autoScrollToNewMessage = true;
+    settings.ui.alwaysScrollToNewMessage = false;
+    settings.ui.sideMenuRerollButton = true;
+    // Swapping replies changes the transcript's follow answer. Both directions must
+    // use the old answer, even though the new reply has rendered before the save settles.
+    transcript.followsLatest.mockImplementation((props) => props.messages.at(-1)?.selected === 0);
+    flushSync();
+    menu();
+    click(menuItem(language.reroll));
+    expect(transcript.readProps!().messages.at(-1)?.data).toBe("another answer");
+    expect(transcript.scrollToLatestMessage).not.toHaveBeenCalled();
+    await drive(flushResources());
+    await tick();
+    expect(transcript.scrollToLatestMessage).toHaveBeenCalledTimes(1);
+    expect(transcript.scrollToLatestMessage.mock.calls[0][0].messages.at(-1)?.data).toBe("another answer");
+
+    transcript.scrollToLatestMessage.mockClear();
+    click(target.querySelector(".button-icon-unreroll"));
+    expect(transcript.readProps!().messages.at(-1)?.data).toBe("earlier answer");
+    await drive(flushResources());
+    await tick();
+    expect(transcript.scrollToLatestMessage).not.toHaveBeenCalled();
+
+    // A follow that was requested in A must not align B when A's candidate save finishes.
+    click(target.querySelector(".button-icon-reroll"));
+    selectChat("c", "b");
+    flushSync();
+    await drive(flushResources());
+    await tick();
+    expect(transcript.readProps!().messages.at(-1)?.chatId).toBe("b-answer");
+    expect(transcript.scrollToLatestMessage).not.toHaveBeenCalled();
+    expect(io.alertError).not.toHaveBeenCalled();
+    expect(io.createJob).not.toHaveBeenCalled();
+});
+
+it("skips loading older messages while transcript rows are held and resumes within 100px after release", async () => {
+    const { target } = await mountComposer({
+        chatLoadInitialPages: 2,
+        configureChat: (chat) => {
+            for (let index = 2; index < 8; index++) {
+                chat.message.push({ role: "char", data: `reply ${index}`, chatId: `a-answer-${index}` });
+            }
+        },
+    });
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    settings.ui.chatLoadAdditionalPages = 3;
+    const scroller = target.querySelector<HTMLElement>(".default-chat-screen")!;
+    Object.defineProperties(scroller, {
+        scrollHeight: { value: 1000, configurable: true },
+        clientHeight: { value: 400, configurable: true },
+    });
+    const scroll = (distanceFromOldest: number) => {
+        scroller.scrollTop = distanceFromOldest - 600;
+        scroller.dispatchEvent(new Event("scroll"));
+        flushSync();
+    };
+    expect(transcript.readProps!().loadPages).toBe(2);
+    expect(transcript.readProps!().messages).toHaveLength(8);
+
+    transcript.setHolding!(true);
+    flushSync();
+    scroll(99);
+    expect(transcript.readProps!().loadPages).toBe(2);
+
+    transcript.setHolding!(false);
+    flushSync();
+    scroll(100);
+    expect(transcript.readProps!().loadPages).toBe(2);
+    scroll(99);
+    expect(transcript.readProps!().loadPages).toBe(5);
+});
+
+it("names the shown persona and character in the placeholder and asks for the setup of an incomplete chat", async () => {
+    const { input } = await mountComposer();
+    const { chatBindingPatch } = await import("src/ts/storage/chatBinding.svelte");
+    expect(input().placeholder).toBe("User → C");
+
+    chatBindingPatch({ chaId: "c", chatId: "b" }, { personaId: null });
+    selectChat("c", "b");
+    flushSync();
+    expect(input().placeholder).toBe(language.chatBinding.setupNeeded);
+
+    selectChat("c", "a");
+    flushSync();
+    expect(input().placeholder).toBe("User → C");
+});
+
+it("locks both composers of an incomplete chat, keeps their text, and still opens the setup with Enter", async () => {
+    const { input, target, type } = await mountComposer();
+    const { chatBindingPatch } = await import("src/ts/storage/chatBinding.svelte");
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const { chatBindingDialog } = await import("src/ts/stores.svelte");
+    const { get } = await import("svelte/store");
+    const ref = { chaId: "c", chatId: "a" };
+    type("kept draft");
+    settings.ui.sendWithEnter = true;
+    settings.memoryTranslateMedia.useAutoTranslateInput = true;
+    flushSync();
+    const translation = () => target.querySelector<HTMLTextAreaElement>("#messageInputTranslate")!;
+    expect(input().readOnly).toBe(false);
+    expect(translation().readOnly).toBe(false);
+
+    chatBindingPatch(ref, { personaId: null });
+    flushSync();
+    expect(input().readOnly).toBe(true);
+    expect(translation().readOnly).toBe(true);
+    expect(input().disabled).toBe(false);
+    expect(input().value).toBe("kept draft");
+
+    const getAsFile = vi.fn(() => null);
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", {
+        value: { items: [{ kind: "file", type: "image/png", getAsFile }] },
+    });
+    input().dispatchEvent(paste);
+    expect(getAsFile).not.toHaveBeenCalled();
+
+    input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await until(() => get(chatBindingDialog) !== null);
+    expect(get(chatBindingDialog)).toEqual(ref);
+    expect(input().value).toBe("kept draft");
+    expect(io.createJob).not.toHaveBeenCalled();
+
+    chatBindingPatch(ref, { personaId: "persona" });
+    flushSync();
+    expect(input().readOnly).toBe(false);
+    expect(translation().readOnly).toBe(false);
+});
+
+for (const type of ["done", "error"] as const) {
+    it(`removes the mounted Stop after ${type} while the WebSocket close handshake stays open`, async () => {
+        const { target, type: enter, click } = await mountComposer();
+        const sockets: HeldSocket[] = [];
+        class HeldSocket {
+            static OPEN = 1;
+            readyState = 0;
+            onopen: (() => void) | null = null;
+            onmessage: ((event: { data: string }) => void) | null = null;
+            onclose: ((event: { code: number }) => void) | null = null;
+            close = vi.fn<() => void>(() => {
+                this.readyState = 2;
+            });
+            send = vi.fn<(data: string) => void>();
+            constructor() {
+                sockets.push(this);
+            }
+        }
+        vi.stubGlobal("WebSocket", HeldSocket);
+        io.createJob.mockResolvedValue({ outcome: "created", jobId: "held-close" });
+        enter("send through the real follow");
+        click(target.querySelector(".button-icon-send"));
+        await until(() => sockets.length === 1);
+        const socket = sockets[0];
+        socket.readyState = 1;
+        socket.onopen!();
+        flushSync();
+        expect(target.querySelector('[aria-labelledby="cancel"]')).not.toBeNull();
+        const terminal =
+            type === "done"
+                ? { type, epoch: io.server!.epoch, revision: null }
+                : {
+                      type,
+                      epoch: io.server!.epoch,
+                      reason: "failed",
+                      stage: "generate",
+                      status: 500,
+                      message: "provider failed",
+                  };
+        socket.onmessage!({ data: JSON.stringify(terminal) });
+        await until(() => target.querySelector('[aria-labelledby="cancel"]') === null);
+        expect(target.querySelector(".button-icon-send")).not.toBeNull();
+        expect(socket.close).toHaveBeenCalled();
+        const { followedJobs } = await import("src/ts/process/serverCommands");
+        const { get } = await import("svelte/store");
+        expect(get(followedJobs).size).toBe(0);
+        socket.onclose!({ code: 1000 });
+        await tick();
+        flushSync();
+        expect(target.querySelector('[aria-labelledby="cancel"]')).toBeNull();
+        expect(target.querySelector(".button-icon-send")).not.toBeNull();
+    });
+}
+
+it.each([
+    { locale: "en", role: "participant", label: "Loading chat…" },
+    { locale: "ko", role: "foreign", label: "채팅 불러오는 중…" },
+    { locale: "de", role: "participant", label: "Loading chat…" },
+])(
+    "shows $locale loading text on the selected chat's $role Stop and keeps cancellation usable",
+    async ({ locale, role, label }) => {
+        const { target, click } = await mountComposer();
+        const { changeLanguage } = await import("src/lang");
+        changeLanguage(locale);
+        const { language: strings } = await import("src/lang");
+        const chat = await import("src/ts/storage/chatStore.svelte");
+        const commands = await import("src/ts/process/serverCommands");
+        const transport = await import("src/ts/network/generationJobs");
+        const sync = await import("src/ts/storage/resourceSync.svelte");
+        vi.spyOn(sync, "refreshStaleChat").mockResolvedValue(true);
+        const abort = vi.spyOn(transport, "abortGenerationJob").mockResolvedValue();
+        let finish!: (value: undefined) => void;
+        const answer = new Promise<undefined>((resolve) => {
+            finish = resolve;
+        });
+        vi.spyOn(chat, "ensureChatLoaded").mockReturnValueOnce(answer);
+        const ref = { chaId: "c", chatId: "a" };
+        const following = commands.followJobToEnd(
+            "loading",
+            ref,
+            undefined,
+            role === "foreign" ? { ticket: "takeover" } : {},
+        );
+        flushSync();
+        const stop = () =>
+            target.querySelector<HTMLButtonElement>(
+                role === "participant"
+                    ? '[aria-labelledby="cancel"]'
+                    : `button[aria-label="${strings.serverJob.stopOther.label}"]`,
+            );
+        expect(stop()?.querySelector('[role="status"]')?.textContent).toBe(label);
+        expect(stop()?.disabled).toBe(false);
+        selectChat("c", "b");
+        flushSync();
+        expect(target.querySelector('[role="status"]')).toBeNull();
+        selectChat("c", "a");
+        flushSync();
+        expect(stop()?.querySelector('[role="status"]')?.textContent).toBe(label);
+        if (role === "participant") {
+            click(stop());
+            expect(abort).toHaveBeenCalledExactlyOnceWith("loading");
+            expect(io.confirm).not.toHaveBeenCalled();
+        } else {
+            io.confirm.mockResolvedValueOnce(true);
+            io.generationFetch
+                .mockResolvedValueOnce(
+                    Response.json({ jobId: "loading", kind: "send", owned: false, stage: "generating" }),
+                )
+                .mockResolvedValueOnce(Response.json({ aborted: true }));
+            click(stop());
+            await until(() => io.generationFetch.mock.calls.length === 2);
+            expect(io.confirm).toHaveBeenCalledTimes(1);
+            expect(io.generationFetch.mock.calls[1][0]).toBe("/api/generations/stop");
+            expect(JSON.parse(String(io.generationFetch.mock.calls[1][1]?.body)).jobId).toBe("loading");
+            expect(abort).not.toHaveBeenCalled();
+        }
+        finish(undefined);
+        await drive(following);
+        expect(target.querySelector('[role="status"]')).toBeNull();
+    },
+);
+
+it("shows the selected participant job's retry label beside the Stop spinner in English and Korean", async () => {
+    const { target } = await mountComposer();
+    const { changeLanguage } = await import("src/lang");
+    const { followedJobs } = await import("src/ts/process/serverCommands");
+    const { applyGenerationEvent } = await import("src/ts/network/generationJobs");
+    const ref = { chaId: "c", chatId: "a" };
+    const epoch = io.server!.epoch;
+    const stop = () => target.querySelector('[aria-labelledby="cancel"]');
+    try {
+        changeLanguage("en");
+        followedJobs.set(
+            new Map([
+                ["retry-job", a],
+                ["other-job", b],
+            ]),
+        );
+        applyGenerationEvent("other-job", { chaId: "c", chatId: "b" }, { type: "retry", epoch, retry: 9 });
+        applyGenerationEvent("retry-job", ref, { type: "stage", epoch, stage: "generating" });
+        flushSync();
+        expect(stop()?.querySelector(".loadmove")).not.toBeNull();
+        expect(stop()?.querySelector('[role="status"]')).toBeNull();
+
+        applyGenerationEvent("retry-job", ref, { type: "retry", epoch, retry: 1 });
+        flushSync();
+        expect(stop()?.querySelector(".loadmove")?.nextElementSibling?.textContent).toBe("Retry 1");
+        changeLanguage("ko");
+        applyGenerationEvent("retry-job", ref, { type: "retry", epoch, retry: 2 });
+        flushSync();
+        expect(stop()?.querySelector(".loadmove")?.nextElementSibling?.textContent).toBe("재시도 2회");
+        applyGenerationEvent("retry-job", ref, { type: "stage", epoch, stage: "finishing" });
+        applyGenerationEvent("retry-job", ref, { type: "retry", epoch, retry: null });
+        flushSync();
+        expect(stop()?.querySelector(".loadmove")).not.toBeNull();
+        expect(stop()?.querySelector('[role="status"]')).toBeNull();
+    } finally {
+        followedJobs.set(new Map());
+        changeLanguage("en");
+    }
+});
+
+it("offers Stop beside Send for an unfollowed lock, busy refusal, or replay, and confirms the looked-up job", async () => {
+    const { target, click } = await mountComposer();
+    const chat = await import("src/ts/storage/chatStore.svelte");
+    const status = await import("src/ts/process/chatStatus.svelte");
+    const commands = await import("src/ts/process/serverCommands");
+    const transport = await import("src/ts/network/generationJobs");
+    const { selectedCharacter } = await import("src/ts/storage/characterStore.svelte");
+    const { get } = await import("svelte/store");
+    const ref = { chaId: "c", chatId: "a" };
+    const stopButton = () => target.querySelector(`[aria-label="${language.serverJob.stopOther.label}"]`);
+    const dispose = status.watchChatVisibility();
+    try {
+        expect(stopButton()).toBeNull();
+        for (const source of ["lock", "chatBusy", "replay"] as const) {
+            const advisoryId = `${source}-advisory`;
+            const currentId = `${source}-current`;
+            io.generationFetch
+                .mockReset()
+                .mockResolvedValue(Response.json({ error: "Generation not found" }, { status: 404 }));
+            if (source === "lock") {
+                chat.noteRemoteStreaming([
+                    {
+                        characterId: "c",
+                        id: "a",
+                        streaming: [{ messageId: "a-answer", generationId: advisoryId, seq: 0 }],
+                    },
+                ]);
+            } else {
+                if (source === "chatBusy")
+                    io.createJob.mockRejectedValueOnce(new transport.GenerationBusyError(advisoryId));
+                else
+                    io.createJob.mockResolvedValueOnce({
+                        outcome: "replayed",
+                        jobId: advisoryId,
+                        owned: false,
+                        status: {
+                            jobId: advisoryId,
+                            kind: "command",
+                            characterId: "c",
+                            chatId: "a",
+                            epoch: io.server!.epoch,
+                            state: "running",
+                        },
+                    });
+                await drive(commands.runServerButton(selectedCharacter()!, "go", ref));
+                expect(get(status.foreignJobs).get(a)).toBe(advisoryId);
+            }
+            flushSync();
+            expect(stopButton()).not.toBeNull();
+            expect(target.querySelector(".button-icon-send")).not.toBeNull();
+            expect(get(commands.followedJobs).size).toBe(0);
+            let confirm!: (yes: boolean) => void;
+            io.confirm.mockReset().mockImplementation(
+                () =>
+                    new Promise((resolve) => {
+                        confirm = resolve;
+                    }),
+            );
+            io.generationFetch
+                .mockReset()
+                .mockResolvedValueOnce(
+                    Response.json({ jobId: currentId, kind: "command", owned: false, stage: "memory" }),
+                )
+                .mockResolvedValueOnce(Response.json({ aborted: true }));
+            click(stopButton());
+            await until(() => io.confirm.mock.calls.length === 1);
+            expect(io.generationFetch).toHaveBeenCalledTimes(1);
+            const lookup = new URL(io.generationFetch.mock.calls[0][0], "https://test.invalid");
+            expect(lookup.pathname).toBe("/api/generations/current");
+            expect(Object.fromEntries(lookup.searchParams)).toEqual({
+                characterId: "c",
+                chatId: "a",
+                clientId: transport.generationClientId(),
+            });
+            expect(io.confirm.mock.calls[0][0]).toContain(language.serverJob.stopOther.kinds.command);
+            expect(io.confirm.mock.calls[0][0]).toContain(language.serverJob.stopOther.stages.memory);
+            expect(transport.savedGenerationJobIds()).toEqual([]);
+            expect(transport.generationPluginWorkActive()).toBe(false);
+            confirm(true);
+            await until(() => io.generationFetch.mock.calls.length === 2);
+            const [path, request] = io.generationFetch.mock.calls[1];
+            expect(path).toBe("/api/generations/stop");
+            expect(request?.method).toBe("POST");
+            expect(new Headers(request?.headers).get("x-resource-epoch")).toBe(io.server!.epoch);
+            expect(JSON.parse(String(request?.body))).toEqual({
+                characterId: "c",
+                chatId: "a",
+                jobId: currentId,
+                clientId: transport.generationClientId(),
+            });
+            // A followed chat uses its ordinary owner Stop, even if an advisory mark remains.
+            commands.followedJobs.set(new Map([[currentId, a]]));
+            flushSync();
+            expect(stopButton()).toBeNull();
+            commands.followedJobs.set(new Map());
+            chat.releaseFeedLocks();
+            status.clearForeignJob(ref);
+            flushSync();
+            expect(stopButton()).toBeNull();
+        }
+    } finally {
+        dispose();
+    }
+});
+
+it("confirms a replacement after jobChanged and clears Stop when that job ends during confirmation", async () => {
+    const { target, click } = await mountComposer();
+    const status = await import("src/ts/process/chatStatus.svelte");
+    const { get } = await import("svelte/store");
+    const ref = { chaId: "c", chatId: "a" };
+    status.noteForeignJob(ref, "advisory");
+    flushSync();
+    const confirms: ((yes: boolean) => void)[] = [];
+    io.confirm.mockImplementation(() => new Promise((resolve) => confirms.push(resolve)));
+    io.generationFetch
+        .mockResolvedValueOnce(Response.json({ jobId: "first", kind: "send", owned: false, stage: "generating" }))
+        .mockResolvedValueOnce(Response.json({ error: "jobChanged" }, { status: 409 }))
+        .mockResolvedValueOnce(
+            Response.json({ jobId: "replacement", kind: "command", owned: false, stage: "finishing" }),
+        )
+        .mockResolvedValueOnce(Response.json({ error: "idle" }, { status: 404 }));
+    const stopButton = () => target.querySelector(`[aria-label="${language.serverJob.stopOther.label}"]`);
+    click(stopButton());
+    await until(() => confirms.length === 1);
+    expect(io.generationFetch).toHaveBeenCalledTimes(1);
+    confirms[0](true);
+    await until(() => confirms.length === 2);
+    expect(io.generationFetch).toHaveBeenCalledTimes(3);
+    expect(io.confirm.mock.calls[1][0]).toContain(language.serverJob.stopOther.kinds.command);
+    expect(io.confirm.mock.calls[1][0]).toContain(language.serverJob.stopOther.stages.finishing);
+    expect(new URL(io.generationFetch.mock.calls[2][0], "https://test.invalid").pathname).toBe(
+        "/api/generations/current",
+    );
+    // The server now answers idle: confirming must not issue a wider stop or retry a different id.
+    confirms[1](true);
+    await until(() => !get(status.foreignJobs).has(a));
+    expect(io.generationFetch).toHaveBeenCalledTimes(4);
+    expect([1, 3].map((i) => JSON.parse(String(io.generationFetch.mock.calls[i][1]?.body)).jobId)).toEqual([
+        "first",
+        "replacement",
+    ]);
+    expect(stopButton()).toBeNull();
+    expect(target.querySelector(".button-icon-send")).not.toBeNull();
+    expect(io.alertError).not.toHaveBeenCalled();
+});
+
+it("opens structured memory from the menu ahead of older flags and preserves the other algorithms", async () => {
+    const { target, menu, click } = await mountComposer();
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const { hypaV3ModalOpen } = await import("src/ts/stores.svelte");
+    const { get } = await import("svelte/store");
+    settings.ui.showMenuHypaMemoryModal = true;
+    for (const [algorithm, v2, v3, label] of [
+        ["structuredMemory", true, true, language.structuredMemory.panel.title],
+        ["structuredMemory", false, false, language.structuredMemory.panel.title],
+        ["hypaV2", true, true, language.hypaMemoryV2Modal],
+        ["hypaV3", false, true, language.hypaMemoryV3Modal],
+    ] as const) {
+        settings.ui.memoryAlgorithmType = algorithm;
+        settings.memoryTranslateMedia.supaModelType = "subModel";
+        settings.memoryTranslateMedia.hypav2 = v2;
+        settings.memoryTranslateMedia.hypaV3 = v3;
+        hypaV3ModalOpen.set(false);
+        flushSync();
+        menu();
+        expect(target.textContent).toContain(label);
+        if (algorithm === "structuredMemory") {
+            expect(target.textContent).not.toContain(language.hypaMemoryV2Modal);
+            expect(target.textContent).not.toContain(language.hypaMemoryV3Modal);
+        } else expect(target.textContent).not.toContain(language.structuredMemory.panel.title);
+        click([...target.querySelectorAll("span")].find((node) => node.textContent.trim() === label)!.parentElement);
+        expect(get(hypaV3ModalOpen)).toBe(algorithm !== "hypaV2");
+    }
+    hypaV3ModalOpen.set(false);
+});
+
+it("shows the structured memory and HypaV3 menu rows without the menu toggle, and HypaV2 only with it", async () => {
+    const { target, menu, click } = await mountComposer();
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const { hypaV3ModalOpen } = await import("src/ts/stores.svelte");
+    const { get } = await import("svelte/store");
+    settings.ui.showMenuHypaMemoryModal = false;
+    settings.memoryTranslateMedia.supaModelType = "subModel";
+    for (const [algorithm, v2, v3, label] of [
+        ["structuredMemory", false, false, language.structuredMemory.panel.title],
+        ["hypaV3", false, true, language.hypaMemoryV3Modal],
+    ] as const) {
+        settings.ui.memoryAlgorithmType = algorithm;
+        settings.memoryTranslateMedia.hypav2 = v2;
+        settings.memoryTranslateMedia.hypaV3 = v3;
+        hypaV3ModalOpen.set(false);
+        flushSync();
+        menu();
+        click([...target.querySelectorAll("span")].find((node) => node.textContent.trim() === label)!.parentElement);
+        expect(get(hypaV3ModalOpen)).toBe(true);
+    }
+    settings.ui.memoryAlgorithmType = "hypaV2";
+    settings.memoryTranslateMedia.hypav2 = true;
+    settings.memoryTranslateMedia.hypaV3 = false;
+    flushSync();
+    menu();
+    expect(target.textContent).not.toContain(language.hypaMemoryV2Modal);
+    hypaV3ModalOpen.set(false);
+});
+
+it.each(["a foreign generation", "a pending chat read"] as const)(
+    "opens HypaV2 from the chat menu without initializing memory during %s",
+    async (reason) => {
+        const { menu, menuItem, click } = await mountComposer();
+        const { settings } = await import("src/ts/storage/settingsViews.svelte");
+        const { captureChatBaseline, findChat, finishIdleChatRefresh, markChatStale } =
+            await import("src/ts/storage/chatStore.svelte");
+        const { noteGenerationFrame } = await import("src/ts/process/generationProgress.svelte");
+        const { showHypaV2Alert } = await import("src/ts/alert");
+        const show = vi.mocked(showHypaV2Alert);
+        settings.ui.showMenuHypaMemoryModal = true;
+        settings.ui.memoryAlgorithmType = "hypaV2";
+        settings.memoryTranslateMedia.hypav2 = true;
+        const ref = { chaId: "c", chatId: "a" };
+        const job = { jobId: "foreign-job", characterId: ref.chaId, chatId: ref.chatId };
+        const generating = reason === "a foreign generation";
+        if (generating) {
+            noteGenerationFrame({ ...job, state: "running", kind: "send", clientId: "other-tab", startedAt: 1, at: 1 });
+        } else {
+            expect(markChatStale(ref)).toBe(true);
+        }
+        flushSync();
+        menu();
+        click(menuItem(language.hypaMemoryV2Modal));
+        expect(show).toHaveBeenCalledTimes(1);
+        expect(findChat(ref)?.hypaV2Data).toBeUndefined();
+
+        if (generating) {
+            noteGenerationFrame({ ...job, state: "ended" });
+        } else {
+            const data = captureChatBaseline(ref).chat;
+            expect(finishIdleChatRefresh({ characterId: ref.chaId, id: ref.chatId, revision: "r1", data })).toBe(true);
+        }
+        flushSync();
+        menu();
+        click(menuItem(language.hypaMemoryV2Modal));
+        expect(show).toHaveBeenCalledTimes(2);
+        expect(findChat(ref)?.hypaV2Data).toEqual({ lastMainChunkID: 0, mainChunks: [], chunks: [] });
+    },
+);
+
+it("renders a memory health badge with the context meter off and opens the panel on press", async () => {
+    const { target, click } = await mountComposer();
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const { findCharacter } = await import("src/ts/storage/characterStore.svelte");
+    const { createHypaV3Preset } = await import("../../../shared/hypaV3Presets.ts");
+    const { hypaV3ModalOpen } = await import("src/ts/screenVisibility");
+    const { currentChatRef } = await import("src/ts/storage/chatStore.svelte");
+    const { noteJobDone } = await import("src/ts/process/chatStatus.svelte");
+    const { get } = await import("svelte/store");
+    settings.ui.memoryAlgorithmType = "structuredMemory";
+    settings.ui.contextMeter = false;
+    settings.hypaV3Presets.items = [createHypaV3Preset("Memory", { structured: { fineTuning: true } }, "memory")];
+    settings.hypaV3Presets.selectedId = "memory";
+    Object.assign(findCharacter("c")!, { supaMemory: true });
+    hypaV3ModalOpen.set(false);
+    flushSync();
+    // A custom writer prompt alone is not a health state.
+    expect(target.querySelector("[data-memory-health-badge]")).toBeNull();
+    noteJobDone(currentChatRef()!, {
+        type: "error",
+        epoch: "e",
+        message: "over",
+        status: 500,
+        reason: "failed",
+        code: "memoryRequiredOverCap",
+    });
+    flushSync();
+    const badge = target.querySelector('[data-memory-health-badge="requiredOverCap"]');
+    expect(badge).not.toBeNull();
+    click(badge);
+    expect(get(hypaV3ModalOpen)).toBe(true);
+    settings.ui.memoryAlgorithmType = "none";
+    flushSync();
+    expect(target.querySelector("[data-memory-health-badge]")).toBeNull();
+    hypaV3ModalOpen.set(false);
+});
+
+it("shows quiet threads with the meter off and no health badge until chat memory is switched off", async () => {
+    const { target } = await mountComposer({
+        configureChat(chat) {
+            chat.memoryMode = "structuredMemory";
+            chat.memoryEnabled = true;
+            chat.message[1].generationInfo = {
+                context: {
+                    v: 1,
+                    maxContext: 1000,
+                    maxResponse: 100,
+                    input: 250,
+                    sections: [],
+                    adjustment: 250,
+                    attributionExact: true,
+                    history: { total: 1, kept: 1, totalUser: 1, keptUser: 1, droppedTokens: 0 },
+                    lore: { budgetUsed: 0, budget: 0, rejectedCount: 0, rejectedTokens: 0, active: 0 },
+                    tokenScope: "scope",
+                    historyDigest: "digest",
+                    memory: {
+                        kind: "structuredMemory",
+                        tokens: 0,
+                        coverage: "covered",
+                        quietThreads: [{ id: "key", turns: 16 }],
+                        quietTotal: 1,
+                    },
+                },
+            };
+        },
+    });
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const { setChatMeta } = await import("src/ts/storage/chatStore.svelte");
+    settings.ui.contextMeter = false;
+    flushSync();
+    const chip = () => target.querySelector<HTMLButtonElement>(".memory-thread-reminder-chip");
+    expect(target.querySelector("[data-memory-health-badge]")).toBeNull();
+    expect(chip()?.textContent.trim()).toBe("1");
+
+    setChatMeta({ chaId: "c", chatId: "a" }, { memoryEnabled: false });
+    flushSync();
+    expect(chip()).toBeNull();
+});

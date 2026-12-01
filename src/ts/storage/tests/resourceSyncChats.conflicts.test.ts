@@ -1,0 +1,978 @@
+import { tick } from "svelte";
+import { describe, expect, it, vi } from "vitest";
+import { advanceUntil, settleFlush } from "./flushRetry";
+import { m, recoverOldDelete, refJ, refK, SAVE_DEBOUNCE_MS } from "./mutationStoresHarness";
+import { setupResourceSyncChatsTests, warnsOnUnload, type ChatModule, type Sync } from "./resourceSyncChatsHarness";
+import type { StoreBackedServer } from "./storeBackedServer";
+
+// Refused chat writes and concurrent changes to chat membership or order against the real server store.
+
+const { server, alerts } = vi.hoisted(() => ({
+    server: { current: null as StoreBackedServer | null },
+    alerts: { error: vi.fn(), normal: vi.fn(), normalWait: vi.fn(async () => undefined) },
+}));
+
+vi.mock("../serverAuth", async () =>
+    (await import("./serverAuthMock")).createServerAuthMock({
+        authFetch: (path, init, options) => {
+            options?.beforeDispatch?.();
+            return server.current!.fetch(path, init);
+        },
+    }),
+);
+vi.mock("../../alert", async () =>
+    (await import("src/ts/tests/alertMock")).createAlertMock({
+        alertError: alerts.error,
+        alertNormal: alerts.normal,
+        alertReloadNotice: alerts.normal,
+        alertNormalWait: alerts.normalWait,
+    }),
+);
+vi.mock("src/lang", async () => (await import("./resourceSyncChatsHarness")).createLanguageMock());
+vi.mock("../../process/modules", async () => (await import("./resourceSyncChatsHarness")).createModulesMock());
+vi.mock("../../parser/parser.svelte", async () => (await import("./resourceSyncChatsHarness")).createParserMock());
+vi.mock("../../globalApi.svelte", async () => (await import("../../tests/globalApiMock")).createGlobalApiMock());
+
+const boot = setupResourceSyncChatsTests(server);
+
+describe("one chat's trouble does not block the rest", () => {
+    it("reports every still-refused chat on a later flush without repeating its discard", async () => {
+        const { fake, sync, chat, settings } = await boot();
+        chat.setMessageText(refK, "a", "draft kept in this tab");
+        chat.setChatMeta(refK, { fmIndex: "invalid" as any });
+        chat.setChatMeta(refJ, { fmIndex: "also invalid" as any });
+        await sync.flushResources();
+        expect(alerts.error).toHaveBeenCalledTimes(2);
+        // The alert boundary settles immediately in this harness. Start a new discard window.
+        await tick();
+        alerts.error.mockClear();
+
+        settings.ui.theme = "healthy edit after the refusal";
+        const result = await sync.flushResources();
+        expect(result.discarded).toEqual([]);
+        expect(result.refused.sort()).toEqual(["chats/c/j", "chats/c/k"]);
+        expect(fake.record("ui", "main")!.data).toMatchObject({ theme: "healthy edit after the refusal" });
+        expect(chat.findChat(refK)!.message[0].data).toBe("draft kept in this tab");
+        expect(fake.chat("c", "k")!.data.message[0].data).toBe("A");
+        expect(alerts.error).not.toHaveBeenCalled();
+    });
+
+    it("packs a settings edit and a chat edit together again once an isolated HTML 413 quarantined the refused unit", async () => {
+        const { fake, sync, chat, settings } = await boot();
+        // A proxy in front of the server refuses large bodies with HTML: the refusal names no unit.
+        const pass = fake.fetch.bind(fake);
+        const sent: { ops: unknown[]; chats: unknown[] }[] = [];
+        vi.spyOn(fake, "fetch").mockImplementation(async (path: string, init?: RequestInit) => {
+            if (path === "/api/resources/batch") {
+                const body = String(init!.body);
+                sent.push(JSON.parse(body));
+                if (new TextEncoder().encode(body).byteLength > 1024) {
+                    return new Response("<html>Request too large</html>", { status: 413 });
+                }
+            }
+            return pass(path, init);
+        });
+        settings.ui.theme = "z".repeat(4096);
+        chat.setChatMeta(refJ, { note: "fits" });
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(sync.refusedItems()).toEqual([expect.objectContaining({ resourceKind: "ui" })]);
+        expect(fake.chat("c", "j")!.data.note).toBe("fits");
+
+        settings.ui.theme = "small again";
+        chat.setChatMeta(refJ, { note: "small again" });
+        const before = sent.length;
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(sync.refusedItems()).toEqual([]);
+        expect(sent.slice(before)).toMatchObject([{ ops: [{ kind: "ui" }], chats: [{ chatId: "j" }] }]);
+        expect(fake.record("ui", "main")!.data).toMatchObject({ theme: "small again" });
+        expect(fake.chat("c", "j")!.data.note).toBe("small again");
+    });
+
+    it("resolves later flushes with a refused order and keeps its intent for retry or changed ids", async () => {
+        const { fake, sync, chat, mirrorIds } = await boot();
+        chat.createChat("c", { id: "n", name: "N", message: [] } as any);
+        await sync.flushResources();
+        const refuseOrder = async (ids: string[]) => {
+            fake.failNext = {
+                status: 413,
+                body: { error: "order too large" },
+                times: 1,
+                match: (path) => path === "/api/resources/batch",
+            };
+            chat.reorderChats("c", ids);
+            await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+            expect(sync.refusedItems()).toEqual([
+                expect.objectContaining({ kind: "order", chaId: "c", reason: "order too large" }),
+            ]);
+        };
+
+        await refuseOrder(["j", "k", "n"]);
+        const batches = fake.batchCount();
+        await expect(sync.flushResources()).resolves.toEqual({ discarded: [], refused: ["chats/c"] });
+        expect(fake.batchCount()).toBe(batches);
+        expect(mirrorIds()).toEqual(["j", "k", "n"]);
+        expect(fake.order("c")!.ids).toEqual(["k", "j", "n"]);
+        expect(warnsOnUnload()).toBe(true);
+
+        sync.retryRefused(sync.refusedItems()[0].key);
+        await expect(sync.flushResources()).resolves.toEqual({ discarded: [], refused: [] });
+        expect(fake.order("c")!.ids).toEqual(["j", "k", "n"]);
+        expect(sync.refusedItems()).toEqual([]);
+
+        await refuseOrder(["k", "j", "n"]);
+        await expect(sync.flushResources()).resolves.toEqual({ discarded: [], refused: ["chats/c"] });
+        chat.reorderChats("c", ["n", "k", "j"]);
+        await expect(sync.flushResources()).resolves.toEqual({ discarded: [], refused: [] });
+        expect(fake.order("c")!.ids).toEqual(["n", "k", "j"]);
+        expect(sync.refusedItems()).toEqual([]);
+        expect(warnsOnUnload()).toBe(false);
+    });
+
+    it("quarantines a chat whose data the server refuses and keeps saving the others and the ui section", async () => {
+        // The per-chat quarantine relies on the server naming the group (`chats[i]...`) in every
+        // validation error of a chat group, including one found while applying the group (a `meta`
+        // patch whose merged result the normalizer refuses).
+        const { fake, sync, chat, settings } = await boot();
+        expect(warnsOnUnload()).toBe(false);
+        chat.setMessageText(refK, "a", "refused draft");
+        chat.setChatMeta(refK, { fmIndex: "not a number" as any });
+        chat.setChatMeta(refJ, { note: "fine" });
+        settings.ui.theme = "section edit";
+        const result = await sync.flushResources();
+        expect(result.discarded).toEqual(["chats/c/k"]);
+        expect(alerts.error).toHaveBeenCalledTimes(1);
+        expect(alerts.error.mock.calls[0][0]).toMatch(/chat k could not be saved: chats\[0\]\.ops\[/);
+        expect((fake.chat("c", "j")!.data as any).note).toBe("fine");
+        expect(fake.record("ui", "main")!.data).toMatchObject({ theme: "section edit" });
+        // The refused value did not land: the chat keeps the server's default (-1).
+        expect((fake.chat("c", "k")!.data as any).fmIndex).toBe(-1);
+        expect(chat.hasChatWork()).toBe(false);
+        chat.setChatMeta(refJ, { note: "still saving" });
+        await sync.flushResources();
+        expect((fake.chat("c", "j")!.data as any).note).toBe("still saving");
+        expect(warnsOnUnload()).toBe(true);
+        expect(chat.findChat(refK)!.message[0].data).toBe("refused draft");
+        expect(sync.refusedItems()).toEqual([
+            expect.objectContaining({
+                kind: "chat",
+                key: expect.any(String),
+                chaId: "c",
+                chatId: "k",
+                reason: expect.stringMatching(/chats\[0\]\.ops\[/),
+            }),
+        ]);
+        const batches = fake.batchCount();
+        await vi.advanceTimersByTimeAsync(30_000);
+        await sync.flushResources();
+        expect(fake.batchCount()).toBe(batches);
+        expect(warnsOnUnload()).toBe(true);
+
+        // Discard reads the server's current copy, including changes made after the refusal.
+        fake.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: fake.chat("c", "k")!.revision,
+                ops: [
+                    { op: "setText", id: "a", text: "server copy" },
+                    { op: "meta", set: { note: "remote note" } },
+                ],
+            },
+        ]);
+        const serverCopy = JSON.parse(JSON.stringify(fake.chat("c", "k")!.data));
+        await sync.discardRefused(sync.refusedItems()[0].key);
+        expect(chat.findChat(refK)).toEqual(serverCopy);
+        expect(sync.refusedItems()).toEqual([]);
+        expect(warnsOnUnload()).toBe(false);
+        await sync.flushResources();
+        expect(fake.batchCount()).toBe(batches);
+    });
+
+    it("resends the whole refused chat on its held revision after an edit and warns until acceptance", async () => {
+        const { fake, sync, chat } = await boot();
+        const saved = JSON.parse(JSON.stringify(fake.chat("c", "k")!.data));
+        const heldRevision = fake.chat("c", "k")!.revision;
+        expect(warnsOnUnload()).toBe(false);
+        fake.failNext = {
+            status: 413,
+            body: { error: "chat too large" },
+            times: 1,
+            match: (path) => path === "/api/resources/batch",
+        };
+        chat.setChatMeta(refK, { note: "unsaved note" });
+        chat.setMessageText(refK, "a", "unsaved text");
+        expect(await sync.flushResources()).toEqual({ discarded: ["chats/c/k"], refused: ["chats/c/k"] });
+        expect(warnsOnUnload()).toBe(true);
+        expect(sync.refusedItems()).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(30_000);
+        await sync.flushResources();
+        expect(fake.batchCount()).toBe(1);
+
+        chat.appendMessage(refK, m("d", "explicit edit"));
+        const expectedChat = {
+            ...saved,
+            note: "unsaved note",
+            message: [
+                { ...saved.message[0], data: "unsaved text" },
+                ...saved.message.slice(1),
+                m("d", "explicit edit"),
+            ],
+        };
+        fake.holdNextBatchResponse = true;
+        const flush = sync.flushResources();
+        await vi.waitFor(() => expect(fake.releaseBatchResponse).not.toBeNull());
+        expect(fake.batchCount()).toBe(2);
+        expect(fake.batchBodies()[1].chats).toEqual([
+            expect.objectContaining({
+                characterId: "c",
+                chatId: "k",
+                baseRevision: heldRevision,
+                ops: [{ op: "replace", chat: expectedChat }],
+            }),
+        ]);
+        expect(warnsOnUnload()).toBe(true);
+        fake.releaseBatchResponse!();
+        expect(await flush).toEqual({ discarded: [], refused: [] });
+        expect(fake.chat("c", "k")!.data).toEqual(expectedChat);
+        expect(sync.refusedItems()).toEqual([]);
+        expect(warnsOnUnload()).toBe(false);
+    });
+
+    it("quarantines a refused chat again after an edit or explicit retry, alerts only once, and sends nothing automatically", async () => {
+        const { fake, sync, chat } = await boot();
+        chat.setChatMeta(refK, { fmIndex: "not a number" as any });
+        expect(await sync.flushResources()).toEqual({ discarded: ["chats/c/k"], refused: ["chats/c/k"] });
+        const key = sync.refusedItems()[0].key;
+        chat.setMessageText(refK, "a", "still refused");
+        expect(await sync.flushResources()).toEqual({ discarded: ["chats/c/k"], refused: ["chats/c/k"] });
+        expect(fake.batchCount()).toBe(2);
+        expect(sync.refusedItems()).toEqual([
+            expect.objectContaining({ kind: "chat", key, reason: expect.any(String) }),
+        ]);
+        expect(warnsOnUnload()).toBe(true);
+        expect(alerts.error).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(30_000);
+        await sync.flushResources();
+        expect(fake.batchCount()).toBe(2);
+
+        sync.retryRefused(key);
+        expect(await sync.flushResources()).toEqual({ discarded: ["chats/c/k"], refused: ["chats/c/k"] });
+        expect(fake.batchCount()).toBe(3);
+        expect(alerts.error).toHaveBeenCalledTimes(1);
+        expect(sync.refusedItems()).toEqual([
+            expect.objectContaining({ kind: "chat", key, reason: expect.any(String) }),
+        ]);
+        await vi.advanceTimersByTimeAsync(30_000);
+        await sync.flushResources();
+        expect(fake.batchCount()).toBe(3);
+        expect(warnsOnUnload()).toBe(true);
+        await sync.discardRefused(key);
+        expect(warnsOnUnload()).toBe(false);
+    });
+
+    it("protects a refused chat order until an explicit retry saves it or discard restores the server order", async () => {
+        const { fake, sync, chat, mirrorIds } = await boot();
+        const refuseOrder = () => {
+            fake.failNext = {
+                status: 413,
+                body: { error: "order too large" },
+                times: 1,
+                match: (path) => path === "/api/resources/batch",
+            };
+        };
+        expect(warnsOnUnload()).toBe(false);
+        refuseOrder();
+        chat.reorderChats("c", ["j", "k"]);
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+        expect(sync.refusedItems()).toEqual([
+            expect.objectContaining({ kind: "order", key: expect.any(String), chaId: "c", reason: "order too large" }),
+        ]);
+        expect(warnsOnUnload()).toBe(true);
+        expect(fake.order("c")!.ids).toEqual(["k", "j"]);
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(fake.batchCount()).toBe(1);
+        sync.retryRefused(sync.refusedItems()[0].key);
+        expect(warnsOnUnload()).toBe(true);
+        await sync.flushResources();
+        expect(fake.batchCount()).toBe(2);
+        expect(fake.order("c")!.ids).toEqual(["j", "k"]);
+        expect(sync.refusedItems()).toEqual([]);
+        expect(warnsOnUnload()).toBe(false);
+
+        refuseOrder();
+        chat.reorderChats("c", ["k", "j"]);
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+        expect(warnsOnUnload()).toBe(true);
+        expect(sync.refusedItems()).toHaveLength(1);
+        await sync.discardRefused(sync.refusedItems()[0].key);
+        expect(mirrorIds()).toEqual(["j", "k"]);
+        expect(sync.refusedItems()).toEqual([]);
+        expect(warnsOnUnload()).toBe(false);
+        await sync.flushResources();
+        expect(fake.batchCount()).toBe(3);
+    });
+
+    it("defers the conflict of a chat a server job streams into, saves the rest on its own, and reloads the chat once the job ends", async () => {
+        const { fake, sync, chat, settings } = await boot();
+        chat.applyServerGeneration(refK, { jobId: "J", messageId: "a", generationId: "g", text: "streamed", seq: 0 });
+        fake.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: fake.chat("c", "k")!.revision,
+                ops: [{ op: "meta", set: { note: "remote" } }],
+            },
+        ]);
+        chat.removeMessages(refK, ["b", "c"]);
+        chat.setChatMeta(refJ, { note: "j saved" });
+        settings.ui.theme = "section saved";
+        await expect(sync.flushResources()).rejects.toThrow(/still being generated/);
+        // The rest goes out on its own in the next cycle, the save debounce after the refusal.
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+        expect(fake.record("ui", "main")!.data).toMatchObject({ theme: "section saved" });
+        expect((fake.chat("c", "j")!.data as any).note).toBe("j saved");
+        expect(chat.findChat(refK)!.message.map((message) => message.data)).toEqual(["streamed"]);
+        expect(chat.isMessageLocked(refK, "a")).toBe(true);
+
+        chat.endServerJob("J");
+        expect(chat.isMessageLocked(refK, "a")).toBe(false);
+        const result = await sync.flushResources();
+        // The bulk removal is discarded with the reload; the server's copy replaces the chat.
+        expect(result.discarded).toEqual(["chats/c/k"]);
+        expect(chat.findChat(refK)!.message.map((message) => message.data)).toEqual(["A", "B", "C"]);
+        expect((chat.findChat(refK) as any).note).toBe("remote");
+        expect(alerts.normal).toHaveBeenCalledWith("reloaded");
+        expect(fake.texts("c", "k")).toEqual(["A", "B", "C"]);
+        expect(chat.hasChatWork()).toBe(false);
+    });
+
+    it("re-bases a chat acknowledged on an older revision once it is idle, so a later revision-bound op does not conflict", async () => {
+        const { fake, sync, chat } = await boot();
+        fake.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: fake.chat("c", "k")!.revision,
+                ops: [{ op: "setText", id: "b", text: "remote" }],
+            },
+        ]);
+        chat.setChatMeta(refK, { note: "mine" });
+        const stale = await sync.flushResources();
+        expect(stale.discarded).toEqual([]);
+        await vi.waitFor(() => expect(chat.findChat(refK)!.message[1].data).toBe("remote"), { timeout: 5000 });
+        expect(chat.idleChatRefreshes()).toEqual([]);
+        expect((chat.findChat(refK) as any).note).toBe("mine");
+        expect(alerts.normal).not.toHaveBeenCalledWith("reloaded");
+
+        chat.removeMessages(refK, ["b", "c"]);
+        const bulk = await sync.flushResources();
+        expect(bulk.discarded).toEqual([]);
+        expect(fake.texts("c", "k")).toEqual(["A"]);
+        expect(alerts.normal).not.toHaveBeenCalledWith("reloaded");
+    });
+
+    it("keeps another tab's text when this tab toggles Disable on an older base, and keeps its variables when this tab merges one: the idle refresh then converges the mirror", async () => {
+        const { fake, sync, chat } = await boot();
+        chat.setChatMeta(refK, { scriptstate: { $c: "3" } });
+        await sync.flushResources();
+        // The other tab: a text edit of `a` and a variable, landed; this tab has not read them (its
+        // feed is not delivered here), so its base is older when its own writes go out.
+        fake.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: fake.chat("c", "k")!.revision,
+                ops: [
+                    { op: "setText", id: "a", text: "A by the other tab" },
+                    { op: "meta", merge: { scriptstate: { $a: "1" } } },
+                ],
+            },
+        ]);
+        expect(chat.findChat(refK)!.message[0].data).toBe("A");
+        chat.patchMessage(refK, "a", { disabled: true });
+        chat.mergeChatMeta(refK, "scriptstate", { $b: "2" }, ["$c"]);
+        const stale = await sync.flushResources();
+        expect(stale.discarded).toEqual([]);
+        const group = fake.batchBodies().at(-1).chats[0];
+        expect(group.ops).toEqual([
+            { op: "patchMessage", id: "a", set: { disabled: true } },
+            { op: "meta", merge: { scriptstate: { $b: "2" } }, mergeUnset: { scriptstate: ["$c"] } },
+        ]);
+        // The server holds both tabs' changes.
+        expect(fake.chat("c", "k")!.data.message[0]).toEqual({
+            ...m("a", "A by the other tab", "char"),
+            disabled: true,
+        });
+        expect((fake.chat("c", "k")!.data as any).scriptstate).toEqual({ $a: "1", $b: "2" });
+        // Acknowledged as stale: the idle refresh reads the chat whole, and the mirror converges.
+        await vi.waitFor(() => expect(chat.findChat(refK)!.message[0].data).toBe("A by the other tab"), {
+            timeout: 5000,
+        });
+        expect(chat.findChat(refK)!.message[0]).toEqual({ ...m("a", "A by the other tab", "char"), disabled: true });
+        expect((chat.findChat(refK) as any).scriptstate).toEqual({ $a: "1", $b: "2" });
+        expect(chat.idleChatRefreshes()).toEqual([]);
+        expect(alerts.normal).not.toHaveBeenCalledWith("reloaded");
+    });
+
+    it("removes a character another tab deleted, with its chats, and moves the selection home", async () => {
+        const { fake, sync, chat, characters, selection } = await boot();
+        fake.store.delete(fake.kind("characters"), "c", fake.record("characters", "c")!.revision);
+        selection.selectCharacterAt(0);
+        await tick();
+        chat.setChatMeta(refK, { note: "edit on a deleted character's chat" });
+        const scope = sync.beginMutationScope();
+        // The flush settles the captured edit (discarded by its conflict); the character itself goes
+        // with the background list read that follows.
+        await sync.flushResources();
+        await vi.advanceTimersByTimeAsync(1000);
+        const result = await sync.flushResources({ scope });
+        expect(result.discarded.sort()).toEqual(["characters/c", "chats/c/k"]);
+        expect(characters()).toEqual([]);
+        expect(selection.selectedIndex()).toBe(-1);
+        expect(chat.hasChatWork()).toBe(false);
+        const before = fake.batchCount();
+        await sync.flushResources();
+        expect(fake.batchCount()).toBe(before);
+    });
+
+    it("learns about chats another tab created when its own create is acknowledged, and keeps saving", async () => {
+        const { fake, sync, chat, mirrorIds } = await boot();
+        fake.chatBatch([
+            {
+                characterId: "c",
+                chatId: "r",
+                baseRevision: null,
+                ops: [{ op: "create", chat: { id: "r", name: "R", message: [] } as any }],
+            },
+        ]);
+        chat.createChat("c", { id: "local", name: "L", message: [] } as any);
+        await sync.flushResources();
+        chat.reorderChats("c", ["local", "k", "j"]);
+        chat.setChatMeta(refJ, { note: "must save" });
+        const result = await sync.flushResources();
+        expect(result.discarded).toEqual([]);
+        expect(alerts.error).not.toHaveBeenCalled();
+        expect(mirrorIds()).toEqual(fake.order("c")!.ids);
+        expect(mirrorIds()).toContain("r");
+        expect((fake.chat("c", "j")!.data as any).note).toBe("must save");
+        // The refresh after the acknowledgement keeps the reorder queued after it (this client's order
+        // first, the other tab's chat after), nothing is discarded, no notice.
+        expect(fake.order("c")!.ids).toEqual(["local", "k", "j", "r"]);
+        expect(alerts.normal).not.toHaveBeenCalledWith("reloaded");
+        expect(chat.hasChatWork()).toBe(false);
+    });
+
+    it("discards and reports a reorder the acknowledgement's refresh cannot rebase (a kept chat with work is gone on the server), then that chat's work", async () => {
+        const { fake, sync, chat, mirrorIds } = await boot();
+        fake.chatBatch([
+            {
+                characterId: "c",
+                chatId: "r",
+                baseRevision: null,
+                ops: [{ op: "create", chat: { id: "r", name: "R", message: [] } as any }],
+            },
+        ]);
+        chat.createChat("c", { id: "local", name: "L", message: [] } as any);
+        await sync.flushResources();
+        // Before the list is read again: another tab deletes `j`, this tab edits it and reorders.
+        fake.deleteChatForever("c", "j");
+        chat.setChatMeta(refJ, { note: "edit of a chat gone on the server" });
+        chat.reorderChats("c", ["local", "k", "j"]);
+        const result = await sync.flushResources();
+        // The refresh keeps busy `j`, so the reorder could not be a permutation of the server's list:
+        // it is discarded (`chats/c`) with the notice; `j`'s edit then conflicts and is discarded too.
+        expect(result.discarded.sort()).toEqual(["chats/c", "chats/c/j"]);
+        expect(alerts.normal).toHaveBeenCalledWith("reloaded");
+        expect(alerts.error).not.toHaveBeenCalled();
+        // The reorder was never sent; the server's order stands.
+        expect(fake.batchBodies().flatMap((batch) => batch.chatOrders ?? [])).toEqual([]);
+        expect(fake.order("c")!.ids).toEqual(["k", "local", "r"]);
+        expect(mirrorIds()).toEqual(["k", "local", "r"]);
+        expect(chat.hasChatWork()).toBe(false);
+    });
+
+    async function loseReorderAnswer(
+        { fake, sync, chat }: Awaited<ReturnType<typeof boot>>,
+        stage: "before commit" | "after commit",
+    ) {
+        if (stage === "before commit") fake.holdNextBatch = true;
+        else fake.holdNextBatchResponse = true;
+
+        // The client loses the answer even though the original request still runs on the server.
+        let rejectAnswer!: (error: Error) => void;
+        const lostAnswer = new Promise<never>((_, reject) => {
+            rejectAnswer = reject;
+        });
+        const fetch = fake.fetch.bind(fake);
+        let original: Promise<Response> | undefined;
+        const transport = vi.spyOn(fake, "fetch").mockImplementation((path, init) => {
+            const response = fetch(path, init);
+            if (path !== "/api/resources/batch" || original) return response;
+            original = response;
+            return Promise.race([response, lostAnswer]);
+        });
+        chat.reorderChats("c", ["j", "k"]);
+        const flushing = sync.flushResources();
+        const settled = vi.fn();
+        flushing.then(settled, settled);
+        await vi.advanceTimersByTimeAsync(0);
+        const release = stage === "before commit" ? fake.releaseBatch : fake.releaseBatchResponse;
+        expect(release).toBeTypeOf("function");
+        rejectAnswer(new TypeError("reorder answer lost"));
+        // The flush does not settle at the lost answer: it waits out its backoff before the resend.
+        await vi.advanceTimersByTimeAsync(0);
+        expect(settled).not.toHaveBeenCalled();
+        expect(fake.batchCount()).toBe(1);
+        transport.mockRestore();
+        return {
+            flushing,
+            deliver: async () => {
+                release!();
+                await original;
+            },
+        };
+    }
+
+    it.each([
+        { stage: "after commit", membership: "unchanged membership" },
+        { stage: "before commit", membership: "unchanged membership" },
+        { stage: "after commit", membership: "sibling create" },
+        { stage: "before commit", membership: "sibling create" },
+    ] as const)("keeps the newer reorder after a lost answer ($stage, $membership)", async ({ stage, membership }) => {
+        const h = await boot();
+        const { fake, sync, chat } = h;
+        const { flushing, deliver } = await loseReorderAnswer(h, stage);
+        expect(fake.order("c")!.ids).toEqual(stage === "after commit" ? ["j", "k"] : ["k", "j"]);
+
+        // The newer reorder comes while the flush waits out its backoff, before the resend.
+        chat.reorderChats("c", ["k", "j"]);
+        if (membership === "sibling create") {
+            chat.createChat("c", { id: "n", name: "New", message: [], note: "", localLore: [] });
+        }
+        const { discarded, refused } = await (async () => {
+            try {
+                const retried = await settleFlush(flushing);
+                const later = await sync.flushResources();
+                return { discarded: [...retried.discarded, ...later.discarded], refused: later.refused };
+            } finally {
+                await deliver();
+            }
+        })();
+        const result = { discarded, refused };
+        const stored = fake.store.readRefs([], { chatCollections: ["c"] }).chatCollections[0];
+        const order = stored.order!.ids;
+        expect({ ...result, relativeOrder: order.filter((id) => id !== "n") }).toEqual({
+            discarded: [],
+            refused: [],
+            relativeOrder: ["k", "j"],
+        });
+        const members = stored.chats.map((entry) => entry.id).sort();
+        expect(members).toEqual(membership === "sibling create" ? ["j", "k", "n"] : ["j", "k"]);
+        expect([...order].sort()).toEqual(members);
+    });
+
+    it.each(["different", "equal"])(
+        "reports a lost reorder with no newer reorder only when the server order differs (%s)",
+        async (serverOrder) => {
+            const { fake, sync, chat, mirrorIds } = await boot();
+            chat.reorderChats("c", ["j", "k"]);
+            fake.dropNextBatchResponse = true;
+            const flushing = sync.flushResources();
+            // The answer is lost; another tab may reorder while the flush waits out its backoff.
+            await vi.advanceTimersByTimeAsync(0);
+            expect(fake.batchCount()).toBe(1);
+            expect(fake.order("c")!.ids).toEqual(["j", "k"]);
+            if (serverOrder === "different") {
+                fake.store.applyChanges({
+                    chatOrders: [
+                        {
+                            characterId: "c",
+                            baseRevision: fake.order("c")!.revision,
+                            ids: ["k", "j"],
+                        },
+                    ],
+                });
+            }
+            // The resend conflicts in both cases. The authoritative read decides whether
+            // the sent order survived, rather than treating every refusal as an acknowledgement.
+            expect(await settleFlush(flushing)).toEqual({
+                discarded: serverOrder === "different" ? ["chats/c"] : [],
+                refused: [],
+            });
+            const expectedOrder = serverOrder === "different" ? ["k", "j"] : ["j", "k"];
+            expect(fake.order("c")!.ids).toEqual(expectedOrder);
+            expect(mirrorIds()).toEqual(expectedOrder);
+            if (serverOrder === "different") expect(alerts.normal).toHaveBeenCalledWith("reloaded");
+            else expect(alerts.normal).not.toHaveBeenCalled();
+            expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+        },
+    );
+
+    it.each(["create", "delete"])(
+        "replays a lost %s first: a create's replay refreshes the order before the queued reorder is sent; a delete's (journaled by an earlier build) is refused and the reorder discarded",
+        async (membership) => {
+            const { fake, sync, chat, mirrorIds } = await boot((server) => {
+                if (membership === "delete")
+                    server.chatBatch([
+                        {
+                            characterId: "c",
+                            chatId: "n",
+                            baseRevision: null,
+                            ops: [{ op: "create", chat: { id: "n", name: "N", message: [] } as any }],
+                        },
+                    ]);
+            });
+            if (membership === "create") chat.createChat("c", { id: "n", name: "N", message: [] } as any);
+            else recoverOldDelete(chat, { chaId: "c", chatId: "n" });
+            // A delete op is never applied (the server answers it `useTrash`): its lost answer is a
+            // request that failed in transit.
+            if (membership === "create") fake.dropNextBatchResponse = true;
+            else fake.failNext = { status: 0, times: 1, match: (path) => path === "/api/resources/batch" };
+            const flushing = sync.flushResources();
+            // The reorder is queued while the flush waits out its backoff.
+            await vi.advanceTimersByTimeAsync(0);
+            expect(fake.batchCount()).toBe(1);
+            const lost = fake.batchBodies()[0].chats[0];
+            const freshOrderRevision = fake.order("c")!.revision;
+            const desired = membership === "create" ? ["n", "j", "k"] : ["j", "k"];
+            // The reorder comes after the flush began: its discard is reported within this scope.
+            const scope = sync.beginMutationScope();
+            chat.reorderChats("c", desired);
+            fake.requests.length = 0;
+
+            if (membership === "delete") {
+                // The replay keeps its id and retry flag; the server refuses it (`useTrash`) and keeps
+                // `n`, which comes back, and the reorder queued without it is discarded.
+                expect((await settleFlush(flushing)).discarded).toContain("chats/c/n");
+                expect(await sync.flushResources({ scope })).toEqual({
+                    discarded: ["chats/c/n", "chats/c"],
+                    refused: [],
+                });
+                expect(fake.batchBodies()).toEqual([
+                    expect.objectContaining({ chats: [{ ...lost, retry: true }], chatOrders: [] }),
+                ]);
+                expect(fake.order("c")!.revision).toBe(freshOrderRevision);
+                expect(fake.order("c")!.ids).toEqual(["k", "j", "n"]);
+                expect(mirrorIds()).toEqual(["k", "j", "n"]);
+                expect(alerts.normal).toHaveBeenCalledWith("reloaded");
+                expect(alerts.error).not.toHaveBeenCalled();
+                expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+                expect(fake.batchCount()).toBe(1);
+                return;
+            }
+            expect(await settleFlush(flushing)).toEqual({ discarded: [], refused: [] });
+            expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+            const [replay, reordered] = fake.batchBodies();
+            expect(replay.chats).toEqual([{ ...lost, retry: true }]);
+            expect(replay.chatOrders ?? []).toEqual([]);
+            expect(reordered.chatOrders).toEqual([
+                { characterId: "c", baseRevision: freshOrderRevision, ids: desired },
+            ]);
+            const readIndex = fake.requests.findIndex((request) => request.body?.chatSummaryCollections?.includes("c"));
+            const reorderIndex = fake.requests.findIndex((request) => request.body?.chatOrders?.length);
+            expect(readIndex).toBeGreaterThan(0);
+            expect(reorderIndex).toBeGreaterThan(readIndex);
+            expect(fake.order("c")!.ids).toEqual(desired);
+            expect(mirrorIds()).toEqual(desired);
+            expect(alerts.normal).not.toHaveBeenCalled();
+            expect(alerts.error).not.toHaveBeenCalled();
+        },
+    );
+
+    it("reports the unsent work and the queued reorder of a character another tab deleted (the live update), with the notice", async () => {
+        const { fake, sync, chat, characters } = await boot();
+        const scope = sync.beginMutationScope();
+        chat.appendMessage(refK, m("z", "unsent"));
+        chat.reorderChats("c", ["j", "k"]);
+        fake.store.delete(fake.kind("characters"), "c", fake.record("characters", "c")!.revision);
+        sync.noteRemoteChanges({
+            resources: [{ kind: "characters", id: "c", revision: null }],
+            chats: [],
+            chatOrders: [],
+        });
+        await vi.advanceTimersByTimeAsync(700);
+        const result = await sync.flushResources({ scope });
+        expect(result.discarded.sort()).toEqual(["chats/c", "chats/c/k"]);
+        expect(alerts.normal.mock.calls.map(([value]) => value)).toEqual(["reloaded"]);
+        expect(characters()).toEqual([]);
+        expect(chat.hasChatWork()).toBe(false);
+    });
+
+    it("settles a queued chat delete (journaled by an earlier build) that another tab's deletion of the character fulfils, without a report or notice", async () => {
+        const { fake, sync, chat, characters } = await boot();
+        const scope = sync.beginMutationScope();
+        recoverOldDelete(chat, refJ);
+        fake.store.delete(fake.kind("characters"), "c", fake.record("characters", "c")!.revision);
+        sync.noteRemoteChanges({
+            resources: [{ kind: "characters", id: "c", revision: null }],
+            chats: [],
+            chatOrders: [],
+        });
+        await vi.advanceTimersByTimeAsync(700);
+        const result = await sync.flushResources({ scope });
+        expect(result.discarded).toEqual([]);
+        expect(alerts.normal).not.toHaveBeenCalledWith("reloaded");
+        expect(characters()).toEqual([]);
+        expect(chat.hasChatWork()).toBe(false);
+    });
+
+    it("shows one reload notice when the recovery's chat-list read fails after its discards, and none more on the loss-free retry", async () => {
+        const { fake, sync, chat, settings, mirrorIds } = await boot();
+        const scope = sync.beginMutationScope();
+        settings.ui.theme = "mine";
+        fake.set("ui", "main", { ...(fake.record("ui", "main")!.data as object), theme: "theirs" });
+        fake.deleteChatForever("c", "j");
+        chat.setChatMeta(refJ, { note: "edit of a chat gone on the server" });
+        // The conflict read succeeds; the chat-list read after the discards fails.
+        let reads = 0;
+        fake.failNext = { status: 500, times: 1, match: (path) => path === "/api/resources/read" && ++reads === 2 };
+        // Both captured edits were discarded by the conflict, so the flush resolves; the failed list
+        // read is the background queue's, retried after its backoff.
+        await expect(sync.flushResources()).resolves.toEqual({ discarded: ["ui/main", "chats/c/j"], refused: [] });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(reads).toBe(2);
+        expect(alerts.normal.mock.calls.map(([value]) => value)).toEqual(["reloaded"]);
+        expect(settings.ui.theme).toBe("theirs");
+        await vi.advanceTimersByTimeAsync(2500);
+        const result = await sync.flushResources({ scope });
+        expect(result.discarded.sort()).toEqual(["chats/c/j", "ui/main"]);
+        expect(alerts.normal).toHaveBeenCalledTimes(1);
+        expect(mirrorIds()).toEqual(["k"]);
+        expect(chat.hasChatWork()).toBe(false);
+    });
+});
+
+describe("kept absent chats leave the order", () => {
+    /** Boots with a third chat `r` the other tab created: the server order is `k, j, r`. */
+    const bootWithR = () =>
+        boot((fake) =>
+            fake.chatBatch([
+                {
+                    characterId: "c",
+                    chatId: "r",
+                    baseRevision: null,
+                    ops: [{ op: "create", chat: { id: "r", name: "R", message: [] } as any }],
+                },
+            ]),
+        );
+    /** The other tab deletes `j` on its current revision. */
+    const deleteElsewhere = (fake: StoreBackedServer) => fake.deleteChatForever("c", "j");
+    /** The live update of a change the other tab made to `j` and the order (the socket's frames). */
+    const announce = (sync: Sync, fake: StoreBackedServer) =>
+        sync.noteRemoteChanges({
+            resources: [],
+            chats: [{ characterId: "c", id: "j", revision: fake.chat("c", "j")?.revision ?? null }],
+            chatOrders: [{ characterId: "c", revision: fake.order("c")!.revision }],
+        });
+    /** Every reorder the server received, in order (as sent). */
+    const sentOrders = (fake: StoreBackedServer) => fake.batchBodies().flatMap((body) => body.chatOrders ?? []);
+    const reads = (fake: StoreBackedServer) =>
+        fake.requests.filter((request) => request.path === "/api/resources/read");
+    /** Quarantines `j` (a meta patch the server refuses); returns a scope begun before the refusal. */
+    async function quarantineJ(sync: Sync, chat: ChatModule) {
+        const scope = sync.beginMutationScope();
+        chat.setChatMeta(refJ, { fmIndex: "not a number" as any });
+        const refused = await sync.flushResources({ scope });
+        expect(refused.discarded).toEqual(["chats/c/j"]);
+        expect(alerts.error).toHaveBeenCalledTimes(1);
+        expect(alerts.error.mock.calls[0][0]).toMatch(/chat j could not be saved/);
+        return scope;
+    }
+
+    it("leaves a quarantined chat another tab deleted out of the reorders and create indices once the live update lists the deletion, keeps its draft, and keeps reporting it; a list that places it again lets it back in", async () => {
+        const { fake, sync, chat, mirrorIds } = await bootWithR();
+        expect(mirrorIds()).toEqual(["k", "j", "r"]);
+        const scope = await quarantineJ(sync, chat);
+        deleteElsewhere(fake);
+        const afterDelete = fake.order("c")!.revision;
+        announce(sync, fake);
+        await vi.advanceTimersByTimeAsync(700);
+        // The list (`applyRemoteCollection`) keeps the quarantined draft after the server's chats.
+        expect(mirrorIds()).toEqual(["k", "r", "j"]);
+        expect((chat.findChat(refJ) as any).fmIndex).toBe("not a number");
+        expect(fake.chat("c", "j")).toBeNull();
+
+        chat.reorderChats("c", ["r", "k", "j"]);
+        const first = await sync.flushResources({ scope });
+        // The reorder lands without `j`, on the order revision the deletion produced; the quarantine
+        // is still the only report, and nothing was reloaded.
+        expect(first.discarded).toEqual(["chats/c/j"]);
+        expect(sentOrders(fake)).toEqual([{ characterId: "c", baseRevision: afterDelete, ids: ["r", "k"] }]);
+        expect(fake.order("c")!.ids).toEqual(["r", "k"]);
+        expect(mirrorIds()).toEqual(["r", "k", "j"]);
+        expect(alerts.error).toHaveBeenCalledTimes(1);
+        expect(alerts.normal).not.toHaveBeenCalledWith("reloaded");
+
+        // A second reorder, on the revision the first produced.
+        const afterFirst = fake.order("c")!.revision;
+        chat.reorderChats("c", ["k", "j", "r"]);
+        expect((await sync.flushResources()).discarded).toEqual([]);
+        expect(sentOrders(fake).at(-1)).toEqual({ characterId: "c", baseRevision: afterFirst, ids: ["k", "r"] });
+        expect(fake.order("c")!.ids).toEqual(["k", "r"]);
+
+        // A create placed after the absent chat counts only the chats the server holds before it, and
+        // its acknowledgement's order (without `j`) is adopted without a list refresh.
+        const readsBefore = reads(fake).length;
+        chat.createChat("c", { id: "n", name: "N", message: [] } as any, { index: 2 });
+        expect(mirrorIds()).toEqual(["k", "j", "n", "r"]);
+        expect((await sync.flushResources()).discarded).toEqual([]);
+        expect(fake.batchBodies().at(-1).chats[0].ops[0].index).toBe(1);
+        expect(fake.order("c")!.ids).toEqual(["k", "n", "r"]);
+        expect(reads(fake).length).toBe(readsBefore);
+        expect(alerts.normal).not.toHaveBeenCalledWith("reloaded");
+
+        // The other tab creates `j` again under its id: the list places it, so the next reorder
+        // includes it (the quarantined draft keeps its copy).
+        fake.chatBatch([
+            {
+                characterId: "c",
+                chatId: "j",
+                baseRevision: null,
+                ops: [{ op: "create", chat: { id: "j", name: "J again", message: [] } as any }],
+            },
+        ]);
+        expect(fake.order("c")!.ids).toEqual(["k", "n", "r", "j"]);
+        announce(sync, fake);
+        await vi.advanceTimersByTimeAsync(700);
+        expect(mirrorIds()).toEqual(["k", "n", "r", "j"]);
+        expect((chat.findChat(refJ) as any).fmIndex).toBe("not a number");
+        const afterRecreate = fake.order("c")!.revision;
+        chat.reorderChats("c", ["j", "k", "n", "r"]);
+        expect((await sync.flushResources()).discarded).toEqual([]);
+        expect(sentOrders(fake).at(-1)).toEqual({
+            characterId: "c",
+            baseRevision: afterRecreate,
+            ids: ["j", "k", "n", "r"],
+        });
+        expect(fake.order("c")!.ids).toEqual(["j", "k", "n", "r"]);
+        expect(alerts.error).toHaveBeenCalledTimes(1);
+        expect(alerts.normal).not.toHaveBeenCalledWith("reloaded");
+        expect(chat.hasChatWork()).toBe(false);
+    });
+
+    it("sends a reorder queued before the deletion is known with the quarantined chat, which conflicts on the order revision and is reported discarded; the recovery's list marks it, and the next reorder lands without it", async () => {
+        const { fake, sync, chat, mirrorIds } = await bootWithR();
+        const scope = await quarantineJ(sync, chat);
+        deleteElsewhere(fake);
+        const afterDelete = fake.order("c")!.revision;
+        // Not told yet (the live update is not delivered here): the reorder goes out with `j`.
+        chat.reorderChats("c", ["r", "k", "j"]);
+        const first = await sync.flushResources({ scope });
+        // The sent reorder conflicts (409 on the order revision, never the permutation 400); the
+        // server's order differs from the sent one, so it is reported discarded with the notice.
+        // `acceptRemoteCollection` keeps the quarantined draft after the server's chats.
+        expect(first.discarded).toEqual(["chats/c/j", "chats/c"]);
+        expect(sentOrders(fake)).toEqual([
+            { characterId: "c", baseRevision: expect.any(String), ids: ["r", "k", "j"] },
+        ]);
+        expect(sentOrders(fake)[0].baseRevision).not.toBe(afterDelete);
+        expect(alerts.normal).toHaveBeenCalledWith("reloaded");
+        expect(alerts.error).toHaveBeenCalledTimes(1);
+        expect(fake.order("c")!.ids).toEqual(["k", "r"]);
+        expect(fake.order("c")!.revision).toBe(afterDelete);
+        expect(mirrorIds()).toEqual(["k", "r", "j"]);
+        expect((chat.findChat(refJ) as any).fmIndex).toBe("not a number");
+
+        chat.reorderChats("c", ["r", "k", "j"]);
+        const second = await sync.flushResources({ scope });
+        // The same scope still names the earlier discarded reorder; this one lands.
+        expect(second.discarded).toEqual(["chats/c/j", "chats/c"]);
+        expect(sentOrders(fake).at(-1)).toEqual({ characterId: "c", baseRevision: afterDelete, ids: ["r", "k"] });
+        expect(fake.order("c")!.ids).toEqual(["r", "k"]);
+        expect(mirrorIds()).toEqual(["r", "k", "j"]);
+        // No order quarantine (`chatOrderRefused`): the one alert is the chat's.
+        expect(alerts.error).toHaveBeenCalledTimes(1);
+        expect(chat.hasChatWork()).toBe(false);
+    });
+
+    it("releases a quarantined chat another tab deleted when its draft is discarded here: the chat leaves, and the reorder lands without it", async () => {
+        const { fake, sync, chat, mirrorIds } = await bootWithR();
+        await quarantineJ(sync, chat);
+        deleteElsewhere(fake);
+        const afterDelete = fake.order("c")!.revision;
+        announce(sync, fake);
+        await vi.advanceTimersByTimeAsync(700);
+        expect(mirrorIds()).toEqual(["k", "r", "j"]);
+        // The explicit discard of the draft leaves the quarantine.
+        await sync.discardRefused(sync.refusedItems()[0].key);
+        expect(sync.refusedItems()).toEqual([]);
+        await vi.advanceTimersByTimeAsync(700);
+        expect(mirrorIds()).toEqual(["k", "r"]);
+        chat.reorderChats("c", ["r", "k"]);
+        expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+        expect(chat.heldChatRevision(refJ)).toBeNull();
+        expect(sentOrders(fake)).toEqual([{ characterId: "c", baseRevision: afterDelete, ids: ["r", "k"] }]);
+        expect(fake.order("c")!.ids).toEqual(["r", "k"]);
+        expect(mirrorIds()).toEqual(["r", "k"]);
+        expect(chat.hasUnsavedChatWork()).toBe(false);
+        expect(alerts.error).toHaveBeenCalledTimes(1);
+        expect(alerts.normal).not.toHaveBeenCalledWith("reloaded");
+    });
+
+    it("keeps the absence mark when a replayed create's answer (no order result) arrives after an overlapping list read saw the chat deleted, reads the list again, and reorders without it", async () => {
+        const { fake, sync, chat, mirrorIds } = await bootWithR();
+        // An earlier build's journaled delete, recovered, then created again under its id while the
+        // old revision is still held.
+        recoverOldDelete(chat, refJ);
+        chat.createChat("c", { id: "j", name: "J again", message: [] } as any);
+        expect(mirrorIds()).toEqual(["k", "r", "j"]);
+        const oldRevision = chat.heldChatRevision(refJ);
+        expect(oldRevision).not.toBeNull();
+        // The other tab deletes the old `j` first: this tab's delete of it settles against that
+        // (dropping the old revision), then its create lands; the create's answer is lost.
+        deleteElsewhere(fake);
+        fake.dropNextBatchResponse = true;
+        const flight = sync.flushResources();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fake.dropNextBatchResponse).toBe(false);
+        expect(fake.chat("c", "j")!.data.name).toBe("J again");
+        expect(fake.order("c")!.ids).toEqual(["k", "r", "j"]);
+        expect(chat.heldChatRevision(refJ)).toBeNull();
+        const beforeReplay = fake.order("c")!.revision;
+
+        // The flush's resend after its backoff is answered as a duplicate while `j` exists (no order
+        // result); its answer is held in transit ...
+        fake.holdNextBatchResponse = true;
+        await advanceUntil(() => fake.releaseBatchResponse !== null);
+        expect(fake.batchBodies().at(-1).chats).toEqual([expect.objectContaining({ chatId: "j", retry: true })]);
+        expect(fake.order("c")!.revision).toBe(beforeReplay);
+        // ... while the other tab deletes the recreated `j`, and an on-demand summary read (a load
+        // of a chat the list does not have) applies that list: `j` is kept (in flight) and marked.
+        deleteElsewhere(fake);
+        const afterDelete = fake.order("c")!.revision;
+        expect(afterDelete).not.toBe(beforeReplay);
+        expect(await chat.loadChat({ chaId: "c", chatId: "not-a-chat" })).toBeUndefined();
+        expect(chat.heldOrderRevision("c")).toBe(afterDelete);
+        expect(mirrorIds()).toEqual(["k", "r", "j"]);
+        // The answered resend settles the flush before any background timer runs.
+        fake.releaseBatchResponse!();
+        expect((await flight).discarded).toEqual([]);
+        // The replay's answer holds the create's revision but carries no order listing `j`: the
+        // adopted order revision stays the deletion's.
+        expect(chat.heldChatRevision(refJ)).not.toBe(oldRevision);
+        expect(chat.heldOrderRevision("c")).toBe(afterDelete);
+        expect(fake.order("c")!.revision).toBe(afterDelete);
+
+        // The mark stays: the list is read again before the reorder, which leaves `j` out (the
+        // refresh removes the idle chat the server no longer has) and lands, never refused.
+        const readsBefore = reads(fake).length;
+        chat.reorderChats("c", ["r", "k", "j"]);
+        expect((await sync.flushResources()).discarded).toEqual([]);
+        expect(reads(fake).length).toBe(readsBefore + 1);
+        expect(reads(fake).at(-1)!.body.chatSummaryCollections).toEqual(["c"]);
+        expect(sentOrders(fake)).toEqual([{ characterId: "c", baseRevision: afterDelete, ids: ["r", "k"] }]);
+        expect(fake.order("c")!.ids).toEqual(["r", "k"]);
+        expect(mirrorIds()).toEqual(["r", "k"]);
+        expect(alerts.error).not.toHaveBeenCalled();
+        expect(alerts.normal).not.toHaveBeenCalledWith("reloaded");
+        expect(chat.hasChatWork()).toBe(false);
+    });
+});
+
+// This tab's deletion of a character settles its chats' work when the deletion is collected
+// (`settleCharacterDelete`), but keeps the resends whose group may have landed (`parkedResends`)
+// until the server confirms the character gone. A deletion that fails and a re-add of the id then
+// reconcile those chats like any the client knows: a landed create is replaced behind its replay
+// instead of being forgotten (before the fix a reused id conflicted), and a lost edit's replay keeps
+// the replacement's replace off a stale base. The re-add deletes no chat: the chats the server holds
+// and the replacement omits stay after the replacement's chats, in an order the server accepts.

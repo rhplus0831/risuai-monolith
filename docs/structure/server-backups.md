@@ -191,7 +191,7 @@ the gate.
 - In `backups.test.ts`, export admission is `snapshots.exclusive`; staged-directory visibility alone does not prove it
   has entered the queue.
 - Snapshots, archives, and imports:
-  `pnpm --silent test:agent server/src/tests/{snapshots,backups,restoreStage,importModule,importCharx,importRealm}.test.ts server/src/tests/upstream`.
+  `pnpm --silent test:agent server/src/tests/backups*.test.ts server/src/tests/{snapshots,restoreStage,importModule,importCharx,importRealm}.test.ts server/src/tests/upstream`.
 - Worker coverage for `restoreWorker.test.ts`, `upstreamImportWorker.test.ts` and `upstreamExportWorker.test.ts` is
   entirely slow. The slow-test table also lists the native archive and CharX cap cases and the upstream conversion
   volume case.

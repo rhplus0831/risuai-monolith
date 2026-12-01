@@ -383,8 +383,9 @@ of the group: no walk reads them.
 - `shared/structuredMemory.test.ts` exercises the shared contract on plain records.
 - `server/src/tests/memoryStore.test.ts` drives `createResourceStore` on a real file, with a read-only second connection
   to see the rows, a SQLite trigger to fail a write midway, and `installSnapshot` for restores.
-- `server/src/tests/restoreStage.test.ts` drives a crafted source through the real staging and install;
-  `backups.test.ts` the snapshot and archive routes. Both take their records from `tests/memoryFixtures.ts`.
+- `server/src/tests/restoreStage.test.ts` drives a crafted source through the real staging and install.
+  `backups.chats.test.ts` drives the snapshot and archive routes. Both take their records from
+  `tests/memoryFixtures.ts`.
 - `server/src/tests/structuredMemoryRoutes*.test.ts` drives the routes on a real app, seeded through a second store on
   the same file, since the app does not export its own. A frozen `Date` holds the rate limit window.
 - `src/ts/process/structuredMemory.test.ts` runs in Node with `authFetch` scripted. It dynamically imports

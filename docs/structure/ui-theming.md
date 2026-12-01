@@ -363,7 +363,7 @@ Look for component contracts in their `<script>` headers and module contracts in
   one request the test answers when it chooses, so fake timers and deferred answers drive the debounce and the races.
 - `OocPanel.test.ts` mocks the OOC module and stands in for `ChatBody` with `tests/OocChatBodyStub.svelte`.
   `OocBookmarkLayers.svelte` mounts bookmarks and OOC together for Escape priority.
-- `DefaultChatScreen.drafts.test.ts` and `DefaultChatScreen.foreignProgress.test.ts` mock the screen's children.
+- `DefaultChatScreen.controls.test.ts` and `DefaultChatScreen.foreignProgress.test.ts` mock the screen's children.
   `tests/ChatsStub.svelte` supplies the transcript's follow, reveal, and hold interfaces.
 - `GenerationProgressWindow.test.ts` drives the window from the real progress store with fake `Date` and intervals, and
   mocks `openPinnedChat` at the module boundary.

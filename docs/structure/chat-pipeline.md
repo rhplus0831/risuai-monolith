@@ -361,7 +361,7 @@ lore.
 ## Tests
 
 - Focused:
-  `pnpm --silent test:agent src/ts/process src/ts/messageSearch.test.ts src/lib/ChatScreens/{DefaultChatScreen.drafts,messageJump}.test.ts src/lib/SideBars/DevTool.test.ts`
+  `pnpm --silent test:agent src/ts/process src/ts/messageSearch.test.ts src/lib/ChatScreens/{DefaultChatScreen.{drafts,generation,controls},messageJump}.test.ts src/lib/SideBars/DevTool.test.ts`
   for the tab. `pnpm --silent test:agent shared/contextReport.test.ts shared/tests/inputHooks.test.ts` for report and
   hook shapes. `pnpm --silent test:agent src/ts/ooc shared/ooc.test.ts` for OOC.
 - Server:
@@ -372,8 +372,8 @@ lore.
 - `e2e`: `e2e/perChatSends.spec.ts`, `e2e/rerollCandidates.spec.ts`, `e2e/chatLoreOverrides.spec.ts`,
   `e2e/chatBinding.spec.ts`.
 - `promptRunner*.test.ts` runs the send with real Lua/regex workers, a plugin hook, and a fake provider.
-- `DefaultChatScreen.drafts.test.ts`: real stores; `mountComposer` controls the clock, job creation, and resource I/O
-  (`FakeResourceServer`), with fake IndexedDB and Web Locks and stubbed children.
+- `DefaultChatScreen.{drafts,generation}.test.ts` use real stores. The shared `mountComposer` controls the clock, job
+  creation, and resource I/O (`FakeResourceServer`), with fake IndexedDB and Web Locks and stubbed children.
 - `src/ts/ooc/oocSession.test.ts` uses the real chat store with the preview job and answer request mocked.
 - Browser checks: `util/playwright/checkServerSend.mjs`, `checkServerJobMatrix.mjs`, `checkSidebarChatStatus.mjs`, and
   `checkStreamingModes.mjs`. `checkJobProtocol.mjs` drives the job client with a real plugin provider

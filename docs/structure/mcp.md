@@ -162,11 +162,12 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 
 - Focused:
   `pnpm --silent test:agent src/ts/process/mcp src/ts/process/request/tests/transport.test.ts src/ts/network/jobChannel.test.ts`
-  for the tab; `pnpm --silent test:agent server/src/tests/{mcp,mcpInternal,mcpSse}.test.ts` for the server. Provider
-  adapter tool loops: [LLM requests](llm-requests.md).
+  for the tab; `pnpm --silent test:agent server/src/tests/mcp*.test.ts` for the server. Provider adapter tool loops:
+  [LLM requests](llm-requests.md).
 - `slow`: none. `e2e`: `e2e/lazyChats.spec.ts` (RisuAccess history).
 - `mcplib.test.ts`: a fake `fetchNative`. `mcpLeases.test.ts`: a fake `MCPClient` with gated calls.
-- `server/src/tests/mcp.test.ts`: injected `fetch`. `mcpInternal.test.ts`: the job tool set over a real store.
+- `server/src/tests/mcp.test.ts` covers client transports and OAuth with injected `fetch`. `mcp.jobTools.test.ts` covers
+  the registry, job tool set, and owner callbacks. `mcpInternal.test.ts` covers internal tools over a real store.
 - `util/playwright/checkMcpFixes.mjs`: a manual browser check with a local MCP server that can refuse a token and rotate
   the refresh grant.
 - `filesystemclient.test.ts` covers filesystem tool advertisement and dispatch without a selected directory. Not tested:
