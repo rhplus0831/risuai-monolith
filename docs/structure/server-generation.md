@@ -88,8 +88,9 @@ JWT, authenticated limiter.
   owned by [LLM requests](llm-requests.md#server-request-layer). The `registerLlmRoutes` contract in
   `server/src/routes/llm.ts` gives the epoch, cap and answer rules. Wire shapes are in `shared/llm/request.ts`.
 - `POST /api/tokens/count` and `POST /api/tokens/encode` (`server/src/routes/tokens.ts` `registerTokenRoutes`) count for
-  a `TabTokenScope` and encode for the tab's playground. Its comment gives the read-only route contract and the
-  disconnect behavior. See [tokenizers](tokenizers.md#flows) for worker cancellation and shared counts.
+  a `TabTokenScope` and encode for the tab's playground. The routes share eight in-flight slots after auth and before
+  body reads. The next request gets 429. See `registerTokenRoutes` for the full contract and
+  [tokenizers](tokenizers.md#flows) for worker cancellation and shared counts.
 
 ## Flows
 
@@ -242,7 +243,8 @@ accepts an older server's 404 as idle. The registry attributes the first stop, i
   unflagged owners get whole rows from the same diff.
 - `hydrateAll` flushes pending job writes before building a callback's receipts, including on replay. `hydrateJobChat`
   can send a receipt without a chat event when every attached socket advertised `hydration=patch` and the revision
-  matches `sentChat`. A changed chat can go as a patch or a whole copy.
+  matches `sentChat`. A changed chat can go as a patch or a whole copy. With no attached sockets, or any owner or viewer
+  without the capability, hydration sends a whole copy.
 - The tab flushes local work and retries remembered hydration. If the tab still lacks the job chat's receipt revision,
   the [callback barrier](chat-store.md#callback-hydration) permits one fenced whole read even while it streams, with the
   job's held `streaming` list. The hook waits until the tab holds every receipt or a newer revision.
@@ -352,6 +354,7 @@ measurement and streaming timing checks see the [slow-test table](test-harness.m
 - Transform and translation: `pnpm --silent test:agent server/src/tests/{transform,transformService,translate}.test.ts`.
 - LLM and tokens: `pnpm --silent test:agent server/src/tests/{llmRoutes,llmRequests*,tokenRoutes,tokens}.test.ts`.
 - Job modules and CBS: `pnpm --silent test:agent server/src/tests/{jobModules,dynamicAssets,cbs}.test.ts`.
+- Job scope and captured memory connection: `pnpm --silent test:agent server/src/tests/jobScopeCharacters.test.ts`.
 - Other scripts, memory, MCP, and CBS tests: their owner guides.
 
 ## Known Hazards

@@ -44,6 +44,8 @@ Identifiers the flows below name are not repeated here.
   still be pending.
 - See `generationProgress.svelte.ts` for the lifetime of `hello.generations` and `generation` progress. The hello task
   snapshot and `memoryTask` frames feed the [memory task fences](memory.md#background-memory-task).
+- The opt-in [traffic meter](diagnostics.md#browser) counts registration on send and incoming frame bytes before
+  admission, with malformed JSON counted under `other`.
 - The [reroll screen](chat-pipeline.md#reroll) uses `hello.rerollInPlace` through `serverRerollsInPlace` and
   `awaitServerRerollsInPlace`. Their `eventFeed.ts` comments describe the connection lifetime and bounded wait.
 
@@ -156,7 +158,7 @@ Identifiers the flows below name are not repeated here.
 ## Tests
 
 - Focused:
-  `pnpm --silent test:agent src/ts/network/{eventFeed,socketLiveness}.test.ts src/ts/process/generationProgress.test.ts src/ts/storage/tests/resourceSync{Live,FeedPatches,Patches,Notices,Refresh,Chats,LazyChats}.test.ts`.
+  `pnpm --silent test:agent src/ts/network/{eventFeed,socketLiveness}.test.ts src/ts/process/generationProgress.test.ts src/ts/storage/tests/resourceSync{Live,FeedPatches,Patches,Notices,Refresh,Chats,Chats.conflicts,LazyChats}.test.ts`.
   `slow`: none of its own. `e2e`: `e2e/terminalNotice.spec.ts`, restore halt; `e2e/multiClientGeneration.spec.ts`, feed
   locks.
 - See [resource-sync fixtures](resource-sync.md#tests) for `FakeResourceServer` and `StoreBackedServer`.

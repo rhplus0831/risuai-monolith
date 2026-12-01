@@ -91,6 +91,8 @@ host compatibility and size limits live in `shared/remoteCommands.ts` (`remoteCo
 - The sender posts a send or reload, polls `/:id/status` and can post `/:id/cancel`. The target host receives an
   [addressed notice](live-update-feed.md#presence), reads `/:id` with its contract version, and posts `/:id/state` with
   the attempt it read. See `remoteCommandNeedsActionSupport` for the fields that require a compatible host.
+- Pickup is GET-only. `HEAD` returns 405 without advancing the attempt. An omitted `contractVersion` defaults to 1. An
+  explicit version must be a positive safe integer written in decimal without leading zeroes.
 - The relay checks the original sender and action before retargeting or replay. Retrying an open command preserves the
   first body and clears its stop request. A sender's cancel can close a queued command or request a stop from its host.
   The host owns execution and cancellation. See the [tab recovery rules](network-jobs.md#remote-send) for an absent
@@ -183,13 +185,14 @@ admission, wire keys, body caps, and response policy.
   `readReferenceChunk`. An unavailable or failing history makes the scan incomplete, and the sweep re-marks when the
   history's `writeCount()` moved since the scan began.
 - `POST /api/assets/sweep` deletes eligible past-grace candidates. See `sweep` for the lock order and the checks in the
-  synchronous deletion turn.
+  synchronous deletion turn. A real sweep also clears candidates and their grace stamps when it finds a live reference
+  or a replaced inlay. The next complete scan starts a fresh grace period if the item becomes a candidate again.
 
 ### Login flow
 
 1. The tab keeps an ES256 key pair in IndexedDB. `runAuthCheck` in `src/ts/storage/serverAuth.ts` uses `/api/test_auth`
-   to decide whether to set the password first or proceed to login. Login registers the tab's public key hash and issues
-   no token.
+   to decide whether to set the password first or proceed to login. Login validates the P-256 public key before
+   registering its hash. A malformed key returns 400.
 2. The tab's `createAuth` signs the JWT for authenticated HTTP and WebSocket upgrades. See `verifyJwt`, `failureBodies`,
    and `isAuthorizedToken` in `server/src/routes/auth.ts` for expiry checks and failures.
 

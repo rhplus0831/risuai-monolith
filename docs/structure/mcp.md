@@ -140,6 +140,8 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 - Each tab OAuth exchange (discovery, registration, code helper, token exchange, refresh) gets 30 s after app sign-in,
   including its response body. The authorization page and code prompt are outside that clock. A deadline fails the
   handshake. Follow `oauthLogin` and `destroy` in `mcplib.ts` for the attempt fence around credential writes.
+- `mcplib.ts` disables the tab request log for the OAuth code helper. Handshake console output masks URL credentials
+  with `redactUrlCredentials`, and legacy SSE logs the `endpoint` event name alone.
 - Pass caller signals from `getTools`/`callTool` and from job callbacks to tab-client readiness, listings and calls.
   Remote MCP and Google Search forward them to network work and throw on abort. `request.ts` converts aborted discovery
   to an `Aborted` failure. `transport.ts` and `jobChannel.ts` report callback errors to the server.

@@ -50,7 +50,8 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
   provider, and redaction differences from the tab.
 - `server/src/data/vectorCache.ts`: the server's shared, rebuildable SQLite vector cache (`createVectorCache`).
 - `server/src/prompt/{transformers,transformersWorker}.ts`: server-side local models in one child process; their headers
-  define queue, loading, and memory limits.
+  define queue, loading, and memory limits. The worker's `none` network mode preserves cache reads and restricts fetches
+  to loopback without redirects for the send probe.
 
 ### UI
 
@@ -157,7 +158,8 @@ persists through the [chat store](chat-store.md#server-memory-writes) and warms 
 [chat rebuilds](structured-memory/rebuild.md#a-run).
 
 A manual Start on an archived group's chat returns 409 `groupArchived`. The tab restores the previous fence and shows
-the refusal. A trashed chat refuses Start with 409 `chatTrashed`.
+the refusal. A trashed chat refuses Start with 409 `chatTrashed`. Observing trash clears the tab's pending manual start
+and fences out its late answer.
 
 Trashing advances the chat's source generation. The trash change reaches the feed before the task's `sourceChanged`
 terminal at the trashed revision. `invalidate` cancels older tasks and vector warming and drops their retained input and
@@ -171,6 +173,10 @@ reconciliation or a live retry answer. The server answers `running` for a live t
 A task checks its kind against the stored algorithm at start and again at window and commit boundaries. A mismatch skips
 with `notHypaV3` or `notStructuredMemory`. HypaV3 drains in-flight calls and discards their results. A mode change that
 resolves to the same algorithm leaves queued work valid because the fingerprint uses resolved settings.
+
+Detached work refuses Plugin memory models. For Structured Memory it checks named patch and compaction connections too.
+An optional automatic chapter skips its own call when its connection uses a Plugin model. See the
+[writer task](structured-memory/writer.md#the-writer-task) for recording and page-update fences.
 
 ### Progress and the stop control
 
@@ -348,6 +354,8 @@ lookahead starts at stored coverage and does not defer summaries.
   `memoryTasks: "disabled"` removes the runner's task integration and disables manual task requests.
 - `createFakeMemoryTasks` (`server/src/tests/memoryJobsHarness.ts`) stands in for the service: hand-offs and leases
   recorded, status and `pendingManual` set by the test.
+- `memoryTasks.wiring.test.ts` covers route and feed integration, including trash cancellation ordering. The split task
+  suites share `server/src/tests/memoryTasksHarness.ts`.
 - Fences: `src/lib/Others/HypaV3Modal.fence.test.ts` and `src/ts/storage/tests/localLoreDraft.fence.test.ts`. Legacy
   editors use `src/lib/Others/AlertComp.test.ts` and `src/lib/SideBars/CharConfig.popupEditor.test.ts`.
 - Not tested in a real browser: phone-width chat memory controls, two-tab switch sync, the trim questions, local

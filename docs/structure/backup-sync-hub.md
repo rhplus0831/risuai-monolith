@@ -61,7 +61,8 @@ and keeps what spans files.
   snapshot holds the server's copy and its UI reports the omitted edits.
 - Native export streams the server's version-2 archive. `SaveLocalBackup` compares the manifest with a tab inventory
   captured before the flush. `SavePartialLocalBackup` labels the server's missing entries with that inventory.
-  `selectPartialBackupAssets` selects from the archived snapshot on the server.
+  `selectPartialBackupAssets` selects from the archived snapshot on the server. Full export includes regular asset files
+  within the archive size limit and lists keys it cannot archive as missing.
 - RisuAI-compatible export uses `SaveUpstreamLocalBackup` for the key choice and report confirmation. After the flush,
   `prepareUpstreamExport(tabExportRequest(...))` projects one server copy with `tabSelectionIds` and the open chat
   (`currentChatRef` as `selectedChat`). The export uses tab preset and persona selection independently of the chat's
@@ -82,8 +83,8 @@ and keeps what spans files.
     hook and says the restore may have happened. The client attempts to cancel any stage without a confirmed commit. See
     `commitAnswerLost` and `failureText` for the classifications and proxy upload notice.
 - For native `.bin` restores, `restoreErrorText` asks the user to reload and check after a dispatched request loses its
-  answer or a gateway status arrives without a server JSON error. The server can install after the tab stops waiting. A
-  413 without a server JSON error gets a proxy upload notice.
+  answer, its success body is unreadable, or a gateway status arrives without a server JSON error. The server can
+  install after the tab stops waiting. A 413 without a server JSON error gets a proxy upload notice.
 - Snapshot `restore` shows success or epoch conflict and reloads even if the snapshot list refresh fails. Other tabs
   reload through [restore halt](live-updates.md#restore-halt).
 - Realm browse starts at `MainMenu` → `RealmMain` → `getRisuHub`. A block written by either `RealmPopUp` host or
@@ -141,17 +142,18 @@ and keeps what spans files.
   before the database.
 - `buildUpstreamDatabase` shares the section, collection, selection, and character helpers in
   `server/src/data/databaseProjection.ts` with `loadJobScope`.
-- See `upstreamPreset` and `upstreamHypaV3Presets` for preset projection and conversion to upstream memory ratios.
-- `upstreamCharacters` keeps archived group records and filters trashed chats before deriving `chatPage`. Native backups
-  keep trashed chats. Any exported chat with memory enabled sets its owner's `supaMemory`. A synthetic first chat
-  inherits the owner's resolved default.
+- See `upstreamPreset` and `upstreamHypaV3Presets` for preset projection and conversion to upstream memory ratios. The
+  report names presets with customized Structured Memory settings under `structured-memory-presets`.
+- `upstreamCharacters` keeps archived group records and filters trashed chats before deriving `chatPage`, reporting the
+  count as `trashed-chats`. Native backups keep the trash mark. Any exported chat with memory enabled sets its owner's
+  `supaMemory`. A synthetic first chat inherits the owner's resolved default.
 - Existing HypaV3 summaries take priority over the
   [unsealed projection](structured-memory/projection.md#the-hypav3-projection) for eligible Structured Memory chats. The
   compatible export counts excluded pages and threads, and the confirmation points to the native backup.
 - `buildUpstreamDatabase` removes `METATRON_ONLY_SETTINGS` after forwarding roots. The `metatron-settings` report
   compares these fields with fresh-boot values and skips names in `UNREPORTED_SETTINGS`. The list includes response
-  minima, context meter preferences, `chatTrashDays`, and `realmTermsAccepted`. Upstream lacks the module and persona
-  folder fields, so they start empty on import from upstream.
+  minima, context meter preferences, chat trash and history settings, `memoMarkdown`, and `realmTermsAccepted`. Module
+  and persona folders start empty on import from upstream.
 - `upstreamCharacters` reports omitted `structuredMemoryInstructions` as `character-fields`. `upstreamChat` reports
   omitted memos as `chat-fields` and omitted translations and reroll candidates as `message-translations` and
   `message-candidates`. See the exporter's field lists for the rest of the projection.
@@ -195,8 +197,9 @@ and keeps what spans files.
   [server scrub worker](server-backups.md#archive-export-and-import). They carry other private data, including
   `googleSearchCredentials`, the Iris dialogue, auxiliary service keys, TTS keys, MCP OAuth secrets, plugin storage, and
   plugin grants. Server snapshots keep the `llmSecrets` record.
-- RisuAI-compatible export follows `includeSecrets`. Choosing No blanks auxiliary and character TTS keys and removes MCP
-  OAuth secrets as well as omitting provider keys.
+- RisuAI-compatible export follows `includeSecrets`. Choosing No omits provider keys, blanks auxiliary and character TTS
+  keys, removes MCP OAuth secrets and request header overrides, and masks credentials in exported endpoint URLs. See
+  `clearAuxiliaryKeys` and `clearRequestCredentials`.
 
 ## Recipes
 

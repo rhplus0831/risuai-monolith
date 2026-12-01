@@ -53,7 +53,10 @@
   notification's `openRoute` sets `ShowLatestMessageStore` even for an already-open chat. The screen then calls
   `scrollToLatestMessage`. See [router](app-shell.md#router).
 - The memo action in `Chat` checks that the row belongs to the open chat, consumes the last usable selection for its
-  `data-memo-source` message, and passes the chat ref, message ID, and text to `MemoPanel` to open a linked draft.
+  `data-memo-source`, and passes the chat ref, message ID, and text to `MemoPanel`. `messageSelectionSource` keys the
+  selection by character, chat, and message because branches can share message IDs.
+- Adding a bookmark pins the target chat across the name prompt. Before writing, `Chat.svelte` rechecks the chat owner
+  and message, appends to the live bookmark list if needed, and merges the name by message ID.
 
 ### Editor viewport
 

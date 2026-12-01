@@ -6,7 +6,8 @@
   documentation and analysis tools, the PWA worker and manifest, the userscript bridge, release identifiers, and repo
   dotfiles.
 - Not here:
-  - Test commands, Vitest/Playwright, and browser checks → [test-harness](test-harness.md).
+  - Shared test commands and Vitest → [test-harness](test-harness.md).
+  - Playwright and browser checks → [playwright-harness](playwright-harness.md).
   - Remote Host behavior, handoff and `fetchNative` → [network-jobs](network-jobs.md).
   - Server process, routes, and Docker → [self-host-server](self-host-server.md).
 
@@ -55,7 +56,8 @@
   - `pnpm docs:owner <path>...` uses `util/docsOwner.mjs` to resolve single and shared owners from
     `docs/structure/ownership.json`.
   - `pnpm docs:contracts <file-or-dir>...` uses `util/docsContracts.mjs` to show module headers, documented and
-    undocumented exports, and re-exports. See its header for supported file types and directory exclusions.
+    undocumented exports, and re-exports. Parse errors go to stderr and set exit status 1 while valid files still print.
+    See its header for supported file types and directory exclusions.
   - `pnpm docs:ledger <guide> [--base <ref>] [--strict]` uses `util/docsLedger.mjs` to trace base `Files` and `Flows`
     identifiers against the working guide and its named files. `pnpm docs:ledger --stale [<guide>...]` reports
     unresolved source identifiers across all sections. See the header for the separate scopes and exit statuses.
@@ -134,10 +136,11 @@
 - Structured Memory fixture measurements and `util/memoryEval.mjs` are in
   [the read guide](structured-memory/read.md#tests).
 - `util/sendProbe.mjs` times one chat's `preview` or `send` job with the server in process on a temporary save. See its
-  header and `prepareCopy` for the SQLite copies, asset and model links, network modes and content-free reports. Use the
-  server's own checkout so the probe loads the same code as the running server.
+  header and `prepareCopy` for the SQLite copies, asset symlink, private copy of the Transformers model cache, and
+  content-free reports. Use the server's own checkout so the probe loads the same code as the running server.
 - The send probe aborts a `send` at the first provider request. Its default network mode permits embedding and remote
-  token-count calls. See `probeFetch` for which requests the probe refuses.
+  token-count calls. `--network none` restricts probe fetches and model-worker downloads to loopback. See `probeFetch`
+  for admission in the probe process.
 - The send probe starts with an empty persistent local token count cache. `--tokenizer-caching off` disables the
   in-memory id cache. Warm runs still read persistent counts. See [tokenizer state](tokenizers.md#state).
 
@@ -219,6 +222,8 @@ The page, the worker, and the server's asset route together ([assets](assets.md)
   loads `/sw/img/<hex>`; `/sw/check` serves only when page-side Cache Storage lookup is unavailable or fails. Without a
   usable worker cache path, `getFileSrc` uses an object URL for bytes it can read. Activation drops `/sw/img/` entries.
   `getSource` can recover an eligible subresource miss from the signed route, preserving an issued URL.
+- The worker posts its own fetch timing sizes as `risu-traffic` to one controlled window. The page's opt-in
+  [traffic meter](diagnostics.md#browser) counts them. The worker stores no entries.
 
 ### Share target
 
@@ -350,12 +355,13 @@ Test commands, rules, and the slow-test table: [test-harness](test-harness.md).
   reported.
 - `util/{docsBudget,docsRead,docsOwner,docsContracts,docsLedger,docsDue,guideReads}.test.ts` (node) run the
   documentation scripts through exported functions over temporary fixtures; `docsDue` uses temporary git repositories to
-  check ownership, commit counts, and verification records.
+  check ownership, commit counts, and verification records. `docsContracts.test.ts` also checks CLI output and exit
+  status when malformed and valid scripts share a directory.
 - See the [assets guide](assets.md#tests) for the focused command for `e2e/storedFileSrc.spec.ts` and the related
   browser probes.
 - Not tested: the worker's `/sw/check` response, the `fetch` handler's default `/sw/*` and `/tf` responses, default push
   title and body, and the userscript. Verify those manually.
-- Not tested: the documentation scripts' command lines (exit codes, output streams).
+- Not tested: CLI exit codes and output streams for the other documentation scripts.
 - Not tested: the dev runner's process handling (process groups, the lock, the readiness wait); verify it manually when
   changing that code.
 - Not tested: `util/heap/snapshot.mjs` `loadSnapshot`/`parseSnapshot` and `dominators` in isolation; heap measurements

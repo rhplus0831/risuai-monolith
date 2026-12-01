@@ -114,8 +114,9 @@
   `chatHistoryMinutes` read at that moment. A manual `run` starts no timer. A run answers `running`, `closed`,
   `maintenance`, or `unavailable` without doing anything, otherwise `ran` with the result it kept through `recordPass`.
 - With `chatHistoryEnabled` on, a run lists `chatKeys()`; the chats whose lineage is not `same` are candidates. Before
-  the first it asks `ensureFreeSpace` under `save/data/` for `liveDatabaseBytes` while a chat has no lineage, otherwise
-  256 MiB. A known shortage skips every candidate and sets `shortage`; a failed size read is the pass's `error`.
+  capturing, it asks `ensureFreeSpace` under `save/data/` for twice `liveDatabaseBytes` if a chat has no lineage,
+  allowing for the copy and its WAL, or 256 MiB otherwise. A known shortage skips every candidate and sets `shortage`. A
+  failed size read is the pass's `error`.
 - Then one candidate per turn: a chat `chatHeld` holds is skipped and stays a candidate, since its key did not move;
   another goes through `examine(characterId, chatId, "timed")`. Only `captured` counts as a capture.
 - On or off, the run then calls `markOrphans()`, `cleanup()` with the normalized `chatHistoryDays` and
@@ -152,7 +153,7 @@
   (with `Retry-After: 5`) and `unavailable`. On every route but `status`, an unavailable store is 503 and a failed one
   500; a refusal names a `ChatHistoryErrorCode`.
 - The Storage panel reads `status`, then, for an available store only, the first page of `chats`: on mount, from
-  Refresh, when "Not connected only" (`notConnected=1`) changes, after its actions, and when a capture dialog it opened
+  Refresh, when "Deleted chats only" (`notConnected=1`) changes, after its actions, and when a capture dialog it opened
   closes. "Load more" follows `next`; a newer read drops an older one's answer.
 - It shows the setting, the counts, both byte totals, the last pass or none, and notices for `shortage` and `overCap`;
   an unavailable store or a failed status read leaves only Refresh. A row shows a lineage's names, state, capture count
@@ -168,13 +169,17 @@
 
 - `POST export` checks free space for the live file and its WAL, then the worker writes a `VACUUM INTO` copy under
   `save/.tmp` on a read-only connection of its own: one snapshot, so a capture committed meanwhile is wholly in or out,
-  with `user_version` and auto-vacuum kept and a rollback journal. The answer is that file with its `Content-Length`.
+  with `user_version` and auto-vacuum kept and a rollback journal. The answer is that file with its `Content-Length`. A
+  second export returns 409 `running` until the first export's cleanup completes.
 - Its preparation and send are one `track`ed lifetime with one finalizer, which removes the copy once the worker ended
   and the body closed, failed, or was cancelled. The client leaving or a shutdown terminates the worker, and during the
   send errors the body instead of ending it, so a cut download never looks whole.
 - `POST import[?replace=1]` takes the file as the raw body under `maxImportBytes`, one import at a time. While the
   history holds captures and `replace=1` is absent it answers 409 `replaceRequired` with their count before reading the
   body. It then spools the body under `save/.tmp` and walks it in the worker; a refusal is 400 `invalidFile`.
+- Import checks disk space for a declared length up front or in allowances of up to 4 MiB while spooling an
+  unknown-length body. After validation it checks for twice the staged file size before install. Transfer disk shortages
+  return 507 `insufficientStorage`, including `ENOSPC`.
 - After a last check of the shutdown and the client, with no await after it, `install` checks the file is the one walked
   and attaches it read-only. One write transaction reads the capture count again (`replaceRequired` without `replace`),
   deletes every row, copies the file's with their seqs, clears every pin and lineage key, and recounts the counted
@@ -317,11 +322,10 @@
   messages and 1.9 to 2.7 s for one with 131 MB of memory records, during which the server answers nothing else; a
   capture after a small change costs about 80% of a first, since the whole chat is read and hashed again.
 - The first pass stores every chat's message and metadata text once more, and its memory records encoded again as JSON
-  strings; it is skipped while free space under `save/data/` is short of the live database's size. On the measured
-  stores it added 57% (transcript-heavy) and 92% (memory-heavy) of the main database in page text, and the WAL keeps the
-  size of the largest capture until the server closes.
-- The size cap is a target, not a bound: protected captures are outside it, capture rows are not counted, and the file
-  shrinks only as the incremental vacuum proceeds.
+  strings. On the measured stores it added 57% (transcript-heavy) and 92% (memory-heavy) of the main database in page
+  text. The WAL can grow past 64 MiB during a large write. SQLite applies `journal_size_limit` when it resets the WAL.
+- Protected captures can keep page usage above the size cap. The cap counts page bytes, and the file shrinks only as the
+  incremental vacuum proceeds.
 - "Delete forever" does not remove every copy: captures stay until the retention passes or a person removes them, and a
   pinned capture until it is unpinned; the trash's questions say so without promising a copy exists.
 - A chat created again under the id of a deleted one continues the old lineage. The names a lineage shows are those of

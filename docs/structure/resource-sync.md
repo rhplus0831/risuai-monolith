@@ -103,6 +103,8 @@ remote adoption handoff under [Coupling](#coupling).
   request is one server transaction. See `splitBatches` for packing and `MAX_BATCH_BYTES` for the hard limit. A new
   character travels with or before its chats. `rebaseChatOrders` uses earlier batches' membership acknowledgements
   before later reorders dispatch.
+- `batchBody` gives the opt-in [traffic meter](diagnostics.md#browser) the record boundary in the serialized request so
+  it counts record and chat work separately.
 - See `collectOperations` for the `chaId` membership diff and [chat reconciliation](chat-store.md#character-lifecycle)
   when a character is removed and re-added. The server refuses duplicate resource targets and chat changes beside their
   parent's delete.
@@ -272,7 +274,8 @@ enter the chat module's [`hydrateChat`](chat-store.md#job-hydration); job patche
   signing and mutation admission. `ResourceRequestDeadlineError` has status 0 and preserves the `notSent` flag.
 - For native backup restores, `restoreErrorText` treats a 413 `ResourceRequestError` with `serverError === null` as a
   proxy refusal. With the same missing error text, `isGatewayFailureStatus` identifies gateway responses that leave the
-  restore uncertain. See [restore flows](backup-sync-hub.md#flows).
+  restore uncertain. `importBackup` also reports an unreadable success body as a dispatched status-0 error. See
+  [restore flows](backup-sync-hub.md#flows).
 - The shared `checkAuth` gives key acquisition and signing one 20 s bound, and each of `/api/test_auth`, `/api/crypto`,
   `/api/set_password` and `/api/login` its own 20 s for fetch and body read. User prompts stay outside those timers.
   Timeout releases the shared check so the next caller can start a fresh one. A late expired step cannot install an auth
@@ -325,6 +328,10 @@ enter the chat module's [`hydrateChat`](chat-store.md#job-hydration); job patche
   `src/ts/storage/tests/resourceSyncHydration.test.ts`. Browser coverage lives in `e2e/multiClient.spec.ts`,
   `e2e/multiClientGeneration.spec.ts` and `e2e/lazyChats.spec.ts`. See [live updates](live-updates.md#tests) for feed
   checks.
+- `resourceSyncChats.test.ts` covers batching and flush admission. `resourceSyncChats.conflicts.test.ts` and
+  `resourceSyncChats.retries.test.ts` cover conflict isolation and lost-answer replay. `resourceSyncHydration.test.ts`
+  covers record and chat patch adoption and readback. `resourceSyncHydration.generation.test.ts` covers streamed
+  replies, locks and generating refusals.
 - Boot-cache suites: see [app-shell](app-shell.md#tests).
 - Transport and pure merge:
   `pnpm --silent test:agent src/ts/storage/tests/resourceClient.test.ts src/ts/storage/tests/recordMerge.test.ts`.

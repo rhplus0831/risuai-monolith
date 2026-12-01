@@ -12,8 +12,8 @@
 
 ## Files
 
-- `util/agentE2e.mjs`: which specs a change reaches (`selectSpecs`, `EVERY_SPEC_FILES`, `reachesBrowser`,
-  `pageImportUses`, `touchedNames`).
+- `util/agentE2e.mjs` discovers specs recursively under `e2e/` in `loadSpecs`. See `selectSpecs`, `EVERY_SPEC_FILES`,
+  `reachesBrowser`, `pageImportUses`, and `touchedNames` for change matching.
 
 ### Browser stack
 
@@ -61,7 +61,8 @@ None is in the gate; all are in `util/playwright/`.
   builder `buildBootFixture`/`seedBootFixture`), and `measureFileSources.mjs`. `measureTransformLua.mjs` runs the server
   in process; `probeDirectAssets.mjs` probes the direct asset mechanics on its own server, not the app.
 - `util/playwright/measureRenderWork.mjs`: render work, mount traces, and screenshot peak memory on the dev stack under
-  `offline.sh`. See `coverageReader`, `processMemory`, and `resetPeak` and the
+  `offline.sh`. The screenshot probe opens selection before resetting peak memory and starts export with Capture All.
+  See `coverageReader`, `processMemory`, and `resetPeak` and the
   [results](../reports/measurements/client/render-work-budget-2026-11-05.md).
 - For CDP call counts, use `detailed: true` so `await` resumptions do not count as calls. Time an uninstrumented run.
 - See the [browser-check observations](../reports/measurements/toolchain/browser-check-observations-2026-11-11.md) for
@@ -134,7 +135,8 @@ entries. A failed spec has no isolated rerun because specs share one server stor
 
 ## Tests
 
-- Spec selection: `util/agentE2e.test.ts` exercises selection logic. It has no slow tag or e2e membership.
+- `util/agentE2e.test.ts` exercises spec selection, including discovery and import matching for nested specs. It has no
+  slow tag or e2e membership.
 - Focused command: `pnpm --silent test:agent util/agentE2e.test.ts`.
 - Not tested directly: the wrapper's actual Playwright subprocess integration and its machine-wide e2e lock. Verify
   those entrypoints manually when changing those contracts.

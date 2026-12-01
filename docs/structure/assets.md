@@ -77,6 +77,8 @@ fallback, `fileSources` in `src/ts/globalApi.svelte.ts` tracks pins and holds. S
   [server storage routes](self-host-server.md#storage-routes).
 - An archive shares the batch record framing. A codec change also reaches `server/src/data/archive.ts` and the
   [backup importer and exporter](server-backups.md#archive-export-and-import).
+- [Chat History captures](chat-history.md#coupling) keep the assets and inlays they reference even after the live chat
+  is gone. The server's [asset mark and sweep](self-host-server.md#asset-mark) include capture references.
 
 ## Invariants
 
@@ -106,6 +108,7 @@ fallback, `fileSources` in `src/ts/globalApi.svelte.ts` tracks pins and holds. S
   `answer.current`.
 - Controller loss and chat-row retries:
   `pnpm --silent test:agent src/ts/bootstrap.serviceWorker.test.ts src/lib/ChatScreens/ChatBody.assetReads.svelte.test.ts`.
+- Capture retention and sweep rechecks: `pnpm --silent test:agent server/src/tests/assetLifecycle.test.ts`.
 - Browser specs: `pnpm --silent test:agent --e2e e2e/storedFileSrc.spec.ts` ([test-harness](test-harness.md)). Probes:
   `util/playwright/measureFileSources.mjs` and `probeDirectAssets.mjs`.
 - Slow asset batch cap: `pnpm --silent test:agent --tags-filter=slow server/src/tests/assets.test.ts`

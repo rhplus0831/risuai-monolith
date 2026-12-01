@@ -137,13 +137,12 @@ PDF conversion in MCP tools see [MCP](mcp.md).
 
 ### Send
 
-The ordinary send runs from `DefaultChatScreen.svelte` (`send` or `sendContinue`, then `sendMain`, `sendChatMain`)
-through `sendChat`, `sendChatOnServer`, and `runServerJob`. `runSend` may route an eligible send through another host
-tab under the same reservation ([remote send](network-jobs.md#remote-send)).
+`DefaultChatScreen.svelte` (`send` or `sendContinue`, then `sendMain`, `sendChatMain`) calls `sendChat`, which routes to
+`sendChatOnServer` and `runServerJob` or to [remote send](network-jobs.md#remote-send) under the same reservation.
 
-1. `sendMain` documents the screen checks before consumption, including the reservation during slash dispatch and the
-   unchanged-line check. After an unknown command, generation proceeds only if the submitted text is still in the box
-   and the chat is still available and idle. The later flush and server admission can still refuse it.
+1. `sendMain` reserves the chat during slash dispatch. A handled command clears the unchanged line and invalidates input
+   translation only for the same displayed chat. An unknown command can send only while the line still matches and the
+   chat is available and idle. Flush and server admission can still refuse it.
 2. `sendDraftMessage` sends the draft box and attachments through the same job path. The raw snapshot stays with the
    composer. With hook translation enabled and nonblank main text, the job receives the raw main box as `inputOriginal`
    ([translation](translation.md#send-hand-off)).
@@ -189,6 +188,8 @@ tab under the same reservation ([remote send](network-jobs.md#remote-send)).
 - `prepareServerJob` captures binding ids, waits for the save and refreshes the pinned chat before create. A stale
   refresh that fails to take can trigger one more flush and refresh. Stop or the deadline ends each flush wait while the
   shared write continues. See [remote send](network-jobs.md#remote-send) for the common preflight and timeout.
+- In Host Mode, `runSend` uses `prepareHostCompletionHold` for a local non-preview send unless a caller supplied its own
+  hold. A settled result starts the release wait in the background so a plugin send can return before plugin quiet.
 - A local job takes the binding ids before waiting for opted-in
   [plugin chat instances](plugin-chat-instances.md#creation-and-binding). It binds a new owned job before `onStart` or
   any followed callback, and holds that binding through reconnect and late listener replay. A relay-only preflight
@@ -227,27 +228,26 @@ tab under the same reservation ([remote send](network-jobs.md#remote-send)).
 
 ### OOC question
 
-`OocPanel.svelte` calls `askOoc` or `retryOoc`. A question reserves its chat in this tab and pins it through its last
-write. Admission requires an individual chat with a complete binding, no conflicting generation, no orphaned overrides
-and a valid segment anchor. Only `refreshOoc` moves a missing anchor to the newest message.
+`OocPanel.svelte` calls `askOoc` or `retryOoc`. Admission requires an active individual chat, complete bindings, an idle
+slot, valid overrides, and a valid segment anchor. `refreshOoc` moves a missing anchor to the latest message. The tab
+reserves and pins the chat. Trash cancels the flight, and permanent removal clears the session state.
 
 1. The first question anchors a segment at the latest message. `oocPrune` protects picked attachments. The question is
    merged into `oocLog` before creating the job.
-2. A server `preview` job with `context.oocExchangeId` assembles the question on a detached chat. The caller holds the
-   local send slot through this preview and handles its own OOC refusal codes. Only a preview result with `ooc: true`
-   can launch the answer ([server generation](server-generation.md#prompt-job-execution)).
+2. A server `preview` with `context.oocExchangeId` assembles on a detached chat. The caller handles OOC refusals and
+   requires `ooc: true` before launching the answer. See [server generation](server-generation.md#prompt-job-execution).
 3. The tab releases the send slot before `requestChatData`, so the main chat can send while the answer streams. The
    answer request uses the captured chat owner and `tools: []`. Stop or failure leaves partial text in this tab. An
    unanswered exchange in the current segment can be retried.
-4. The tab merges a completed answer optimistically with `ifOocUnanswered`. The server applies it only to an existing,
-   unanswered exchange. A refusal for an answered or missing exchange gives the losing tab a notice and marks the chat
-   for an idle reread. See [map merges](chat-store.md#map-merges).
+4. The tab merges with `ifOocUnanswered` and holds the pin and answer through a scoped flush. A refused, discarded,
+   unconfirmed, or superseded save reports `saveFailed` and retains the streamed text. See the server's conditional
+   merge and reread rules under [map merges](chat-store.md#map-merges).
 
 ### Attachment and autopilot sends
 
 - `postChatFile` pins the captured chat across the picker and all PO files. `sendPofile` rechecks its owner after each
-  send. A PO file downloads once, after every entry succeeds. The parser accepts blank lines and EOF as entry boundaries
-  and preserves the catalog's newline style.
+  send. A PO file downloads once after every entry succeeds. The parser accepts blank lines and EOF as boundaries,
+  preserves newlines, and passes the trimmed value of `#. Note =` into the prompt.
 - PO translation and DevTool autopilot call `checkServerJobBinding` before each raw append. They append to the captured
   chat before calling `sendChat`. See [Limitations](#limitations) for a later admission refusal.
 
@@ -372,15 +372,14 @@ lore.
 - `e2e`: `e2e/perChatSends.spec.ts`, `e2e/rerollCandidates.spec.ts`, `e2e/chatLoreOverrides.spec.ts`,
   `e2e/chatBinding.spec.ts`.
 - `promptRunner*.test.ts` runs the send with real Lua/regex workers, a plugin hook, and a fake provider.
-- `DefaultChatScreen.{drafts,generation}.test.ts` use real stores. The shared `mountComposer` controls the clock, job
-  creation, and resource I/O (`FakeResourceServer`), with fake IndexedDB and Web Locks and stubbed children.
+- `mountComposer` in `src/lib/ChatScreens/tests/defaultChatScreenHarness.ts` runs composer suites with real stores,
+  controlled clocks, `FakeResourceServer`, fake IndexedDB and Web Locks, and stubbed children.
 - `src/ts/ooc/oocSession.test.ts` uses the real chat store with the preview job and answer request mocked.
 - Browser checks: `util/playwright/checkServerSend.mjs`, `checkServerJobMatrix.mjs`, `checkSidebarChatStatus.mjs`, and
   `checkStreamingModes.mjs`. `checkJobProtocol.mjs` drives the job client with a real plugin provider
   ([test-harness](test-harness.md)).
-- Not tested: a successful paste upload reaching the mounted composer's attachment list. The mounted test covers the
-  chat passed to `postChatFile`. Mounted input translation invalidation and auto mode ending when `selection.chatOpen`
-  becomes false also lack coverage.
+- Not tested: successful paste upload reaching the mounted attachment list, and auto mode ending when
+  `selection.chatOpen` becomes false. The paste test checks the chat passed to `postChatFile`.
 - Not tested: IME behavior on real devices (Android Korean, desktop Japanese). `checkServerSend.mjs` checks Stop after a
   reload. Stop on a resumed job beside another chat's send lacks a combined check.
 - Not tested: the DevTool preview and autopilot beyond `src/lib/SideBars/DevTool.test.ts`; check by hand.

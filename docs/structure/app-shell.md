@@ -21,7 +21,8 @@
 
 - `src/main.ts`: the entry and the server gate (`isNodeServer`): the dynamic `./boot` import, or only
   `NodeServerRequired`. Its header says why the app graph stays behind that import.
-- `src/boot.ts` `boot` starts the [diagnostics collector](diagnostics.md) and loads `src/startApp.ts` `startApp`.
+- `src/boot.ts` `boot` starts the diagnostics collector, opt-in browser log, and opt-in traffic meter before importing
+  `src/startApp.ts`. See [browser diagnostics](diagnostics.md#browser).
 - `src/lib/Others/NodeServerRequired.svelte`: the notice without the self-host server, English only.
 - `src/App.svelte`: the component contract covers root screen precedence, overlay mounts, file drops, and the keep-alive
   gesture. See [Screen selection](#screen-selection) for the chat branches and Remote Host Mode.
@@ -74,6 +75,8 @@
 - `src/lib/UI/MainMenu.svelte` owns home. Its component contract covers the shared pinned-chat projection and the More
   cards (Realm, import and Remote Host). Pins come from `activeChatList`, so a trashed chat stays off home just as it
   does off the sidebar.
+- Home shows `v<upstream>/Metatron-<fork>` outside the Realm view. `copyVersion` asks for confirmation before copying
+  that line with the build ID and the full commit when available.
 - `src/lib/UI/mainMenuProjection.ts` `collectHomeRecentCharacters` supplies home recents. Follow
   [Archived groups](characters-modules.md#archived-groups) when changing home or the previous/next character hotkeys.
 - `src/lib/UI/Title.svelte`: the seasonal logo and mini-game, used only by `MainMenu.svelte`.
@@ -149,7 +152,8 @@ back to the stores. Follow [Add a screen or modal](#add-a-screen-or-modal) to ad
 ### Escape order
 
 - Window capture runs first. `MemoPanel` and the BTW `InputHookPicker` yield to `doingAlert()`, the terminal notice,
-  `topBindingLayer()`, and IME composition. A dirty memo asks for confirmation before closing.
+  `topBindingLayer()`, and IME composition. In Remote Host Mode `MemoPanel` also yields. Otherwise, closing a dirty memo
+  asks for confirmation.
 - Document capture runs before the global hotkey. `PromptDiffModal` yields to `doingAlert()` and the terminal notice.
   `MessageSearch`, `BookmarkList`, and `OocPanel` also yield to `topBindingLayer()`. OOC yields to search and bookmarks
   and acts only on an Escape inside OOC or from the page body.

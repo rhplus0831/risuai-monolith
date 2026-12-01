@@ -78,6 +78,8 @@ Pages live in `src/lib/Setting/Pages/`.
 - Declarative: `AccessibilitySettings`, `InteractionSettings`, `AdvancedSettings`, `StorageSettings`, and
   `DeviceLinkSettings` (the header array, then `SettingsSections`), `DisplaySettings` (sectioned per tab),
   `ChatFormatSettings`, and `LanguageSettings` (the UI language only).
+- Advanced › Requests & tools registers `DiagnosticsPanel`, `BrowserLogPanel`, and `TrafficPanel` as searchable custom
+  items in `src/ts/setting/advancedSettingsData.ts`. See [browser diagnostics](diagnostics.md#browser).
 - `DeviceLinkSettings`: `Device/DeviceNameInput.svelte` edits `clientName`. `Device/RemoteHostControls.svelte` selects
   the host by name and sends reload or fallback commands. `Device/HostModeButton.svelte` enters the host lock screen and
   `Device/HandoffToggles.svelte` edits handoff preferences. See [State](#state).
@@ -100,11 +102,16 @@ Pages live in `src/lib/Setting/Pages/`.
   [a writer run](structured-memory/writer.md#a-writer-run) for the calls each stage covers.
 - The block's advanced writer settings edit `patchBatchEvents` and `patchFlushImportant`. See
   [deferring page updates](structured-memory/page-updates.md#deferring-page-updates) for when page updates wait.
+- `StructuredMemoryPrompts.svelte` captures the memory preset ID before confirming fine-tuning and fetching defaults.
+  `setStructuredForPreset` resolves that ID again before writing, so a switch preserves the target and a deletion skips
+  the write.
 - `ImageGenerationSettings` (provider controls, `NAIApiKey`, WaveSpeed LoRA rows) and `VoiceSettings` (TTS, Emotion
   Images): runtime behavior is in [media](media-aux.md).
 - `ImageGenerationSettings.svelte` edits the ComfyUI API workflow as text at
   `settings.memoryTranslateMedia.comfyConfig.workflow`. `importComfyWorkflow` stores the original JSON text after a
   syntax check and keeps the current workflow on cancel or a parse error.
+- `uploadImage` commits the reference asset ID and base64 in one `batchRecordWrites` call after saving the asset. Each
+  slot supersedes its earlier uploads on a new pick or clear, and unmount fences pending commits.
 - `StorageSettings` (menu 23): its sections read the page's `Storage/storageController.svelte.ts` (via
   `Storage/storageContext.ts`), so polling ends with the page.
 - Storage › Chat trash renders `storage.chatTrashDays` from `src/ts/setting/storageSettingsData.ts` and writes the `ui`
@@ -258,6 +265,8 @@ Pages live in `src/lib/Setting/Pages/`.
   The live `providers` record omits these compatibility fields.
 - Prompt edits must keep the `PromptItem` discriminated shape and reassign arrays after splicing.
   `normalizePromptTemplate` (`shared/presets.ts`) handles imports.
+- Prompt and Request Rules drag previews and drops recheck that the source index still exists in the live list.
+  `PromptSettings.svelte` also clears the drag when the edited preset changes.
 - See `SettingSelect.svelte` for option labels and `changeLanguage` in `src/lang/index.ts` for the English fallback.
 - A prompt preset's `archived` (`PROMPT_PRESET_LOCAL_FIELDS`) controls the list view and Ctrl+1..9 numbering. Selection,
   chat bindings and `presetChain` read the whole list.

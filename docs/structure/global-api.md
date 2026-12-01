@@ -71,6 +71,8 @@
 
 - `alert.ts` helpers enqueue dialogs in the store instantiated in `src/ts/stores.svelte.ts`. `AlertComp` or `initHotkey`
   answers the visible dialog, settling that caller before the next dialog shows.
+- `alertToast` and `errorAlert` forward entries to the opt-in [browser log](diagnostics.md#browser) before installing
+  their status or dialog.
 - Close the owning dialog before opening its follow-up. The job error opens request history with its job filter. See the
   [request history viewer](diagnostics.md#browser) and `ServerRequestHistory.svelte` for its close before confirmation
   or a share error.
@@ -78,7 +80,7 @@
   This order loads the target without loading the owner's previous chat. `changeChatTo` opens the screen and bumps the
   refresh pointer only after selection succeeds.
 - `withServerImportWait` in `src/ts/storage/serverImportClient.ts` passes the same Cancel action and `keepAcrossDialogs`
-  to every `alertWait` progress update, so an intervening dialog cannot drop Cancel while the import waits. The action
+  to every `alertWait` progress update. The queue hides the wait behind dialogs and preserves it through toasts. Cancel
   aborts the request, and cleanup retires the last wait by identity before the importer handles the result.
 
 ## State
@@ -102,6 +104,8 @@
   notice's OK before reloading. The plugin key gate stays closed through the acknowledgement and reload.
 - Review in `ReloadNotice` and Settings open the same [recovery dialog](draft-recovery.md#recovery-drafts).
   `ReloadNotice` renders `RecoveryDrafts.svelte` outside the notice panel, so Settings can open it after dismissal.
+- `alertChatOptions` offers Chat History. `SideChatList.svelte` rechecks the captured chat's active membership before
+  opening its [capture dialog](chat-history.md#routes-and-client).
 
 ## Invariants
 
@@ -127,7 +131,7 @@
 ## Tests
 
 - Vitest:
-  `pnpm --silent test:agent src/ts/alert{Queue,Terminal,CardExport}.test.ts src/lib/Others/{AlertToast,AlertComp,ReloadNotice.drafts}.test.ts src/ts/{sourcemap,util,globalApiDisclosure}.test.ts src/ts/util/koreanSearch.test.ts`.
+  `pnpm --silent test:agent src/ts/alert{Queue,Terminal,CardExport,BrowserLog}.test.ts src/lib/Others/{AlertToast,AlertComp,ReloadNotice.drafts}.test.ts src/ts/{sourcemap,util,globalApiDisclosure}.test.ts src/ts/util/koreanSearch.test.ts`.
 - `AppendableBuffer` is covered by `src/ts/globalApiRetention.test.ts` in the [assets test command](assets.md#tests).
 - `src/ts/tests/alertMock.ts` provides `createAlertMock` for helper and answer stubs.
 - `src/ts/tests/globalApiMock.ts` provides `createGlobalApiMock` for facade stubs and `globalFetchFromResponse` for an

@@ -117,9 +117,10 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   captured token to the [trash route](server-resources.md#chat-trash). The mutation takes effect in the tab through the
   answer or a server update, outside the save queue and journal. A 409 or uncertain result after dispatch triggers
   readback and a notice.
-- Moving to trash keeps membership and drafts. Permanent deletion settles once for the deleted incarnation across the
-  answer, feed, and collection read. See `settleDeletedChat` and `removeRemoteChat` for the removal fence and the
-  handoff to a collection refresh when the deleted chat is the only member held by this tab.
+- Moving to trash keeps membership and drafts. `installChatTrashState` notifies `onChatTrashed` listeners synchronously
+  on an accepted trash revision so [OOC](chat-pipeline.md#ooc-question) can cancel in-flight work.
+- Permanent deletion settles once for the deleted incarnation across the answer, feed, and collection read. See
+  `settleDeletedChat` and `removeRemoteChat` for the removal fence and collection refresh when only one member is held.
 - Journaled hard deletes can receive `useTrash`. [Conflict recovery](resource-sync.md#chat-and-order-conflicts) rereads
   the collection for the retained chat's server position even if the tab already recreated the same id.
 
@@ -228,7 +229,8 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   request deadline. A load that times out after dispatch re-reads the chat. If the client received 200 headers, the
   result is `refresh-pending`. Other post-dispatch timeouts return `unknown`. The guard stays held through readback.
 - `checkpointLoadBusy` disables the modal controls and keeps Escape from closing it in `hotkey.ts`. A remote trash mark
-  closes the modal with a notice. `loadCheckpoint` checks that the chat is active again immediately before dispatch.
+  closes the modal with a notice. `loadCheckpoint` checks activity again before dispatch. If trash wins that race, a 409
+  `chatTrashed` with a valid revision triggers a refresh and returns `conflict`.
 - The dialog disables Save As and Load while `isChatGenerating`. Their client requests recheck the lock in `prepare`.
 - The server protects a repeat restore by checking `chatBaseRevision` in `server/src/data/checkpointService.ts`'s
   `load`.
@@ -321,7 +323,8 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 - Loading and editor drafts:
   `pnpm --silent test:agent chatLazyLoading resourceSyncLazyChats loreOverridesDraft.fence Chat.draft.test.ts`. The
   [memory tests](memory.md#tests) cover the local lore fence.
-- `src/ts/storage/tests/{chatStore*,resourceSyncChats}.test.ts` use [`StoreBackedServer`](resource-sync.md#tests).
+- `src/ts/storage/tests/chatStoreHarness.ts` boots the split chat-store suites with real stores and
+  [`StoreBackedServer`](resource-sync.md#tests). The `resourceSyncChats*.test.ts` suites use the same server fixture.
 - `src/ts/storage/tests/chatStoreMock.ts` provides the empty store for UI tests through `createChatStoreMock`.
 - `src/ts/checkpoints/tests/checkpointServer.ts` wraps that store with the real checkpoint service and controls load
   admission, commit, and lost answers; its policy routes are real too.

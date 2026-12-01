@@ -119,13 +119,15 @@ browser to start the send and provide those callbacks.
 - `runHostCommand` checks `canSelectCharacter` and chat availability before and after plugin startup, before pinning or
   selecting. Missing owners, archived groups, and missing, trashed or known-absent chats give `chatMissing` on the first
   attempt. A read marked `attempted` reports `uncertain` on a pre-send refusal.
-- `jobChannel.ts` suppresses TTS and page notification notices while the tab is in host mode. When notifications and an
-  opted-in running v3 plugin are enabled, the send takes a mutation mark and passes `context.completionHoldMs` for a
+- `jobChannel.ts` suppresses TTS and page notification notices while the tab is in host mode.
+  `prepareHostCompletionHold` takes a mutation mark before a local or relayed host send when notifications are enabled
+  and a running v3 plugin opted in. The send passes `context.completionHoldMs` for a
   [server push hold](server-generation.md#completion-holds).
-- A settled failure can release the hold immediately. On success the host queues its terminal report and waits for the
-  opted-in plugins to go quiet, then flushes the marked work. Activity during the flush requires another quiet period; a
-  failed or lossy flush waits until the cap. This wait holds neither the chat pin nor plugin work. An uncertain send or
-  epoch change leaves release to the server deadline.
+- A settled failure can release the hold immediately. After a relayed send the host queues its terminal report first. On
+  success it waits for opted-in plugins to go quiet, then flushes the marked work. Activity during the flush starts
+  another quiet period. A failed or lossy flush waits until the cap. The background wait acquires no chat pin or
+  plugin-work hold, so a plugin calling `sendChat` can finish. An uncertain send or epoch change leaves release to the
+  server deadline.
 - `requestHostReload` polls HTTP status for one outcome. A plugins-only reload waits for
   [deferred reload](plugin-sandbox.md#deferred-reload). A confirmed page reload saves its attempt before navigating and
   reports the next boot's plugin load outcome. If it cannot save the attempt, it reports `notReloaded`.
@@ -237,7 +239,8 @@ browser to start the send and provide those callbacks.
 - `applyGenerationEvent` mirrors the server's presentation stage in `src/ts/process/jobStages.ts` for the composer.
 - `getFetchLogs` exposes the live `fetchLog` array to the popup's "This tab" view. The v3 API's `getFetchLogs` returns a
   permission-gated projection. All writes go through `writeFetchLog`, whose comment and `FETCH_LOG_MAX_*` constants
-  define redaction and in-place retention. The server's request history shares the header redactor.
+  define in-place retention. `shared/logRedaction.ts` redacts headers, bodies and URL credentials. Server request logs
+  share the header and URL helpers.
 - The `log` events of `/api/llm/request` supply redacted provider entries to the tab list via `appendFetchLog`.
 
 ## Coupling
@@ -246,7 +249,7 @@ browser to start the send and provide those callbacks.
   (`server/src/jobs/channel.ts`) are in [server generation](server-generation.md#generation-channels); plugin hooks and
   the API a plugin sees are in [plugins](plugin-sandbox.md).
 - [Diagnostics](diagnostics.md) owns the durable request history, viewer, browser collector, reports and support
-  sharing, including job timing.
+  sharing, including job timing and the opt-in traffic meter that counts job socket frames at send and receive.
 
 ## Invariants
 
@@ -278,6 +281,10 @@ browser to start the send and provide those callbacks.
 - Vitest:
   `pnpm --silent test:agent src/ts/network src/ts/globalApiNativeFetch.test.ts src/ts/process/serverCommands*.test.ts shared/tests/notifications.test.ts`.
   Slow: none in this selection.
+- `jobChannel.test.ts` covers notices, questions and memory progress. `jobChannel.callbacks.test.ts` covers callback
+  dispatch and cancellation, and `jobChannel.callbackHandlers.test.ts` covers reply-tail, selected-chat and provider
+  handlers. The split suites share the doubles in `src/ts/network/tests/jobChannelHarness.ts` and
+  `src/ts/network/tests/jobChannelMocks.ts`.
 - Tab request-log retention: run `src/ts/globalApiRetention.test.ts`, included in the
   [assets test command](assets.md#tests).
 - `generationJobsPluginWork.test.ts` uses `FakeSocket` to deliver job events and fake timers to advance retries.

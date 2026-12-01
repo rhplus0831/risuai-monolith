@@ -111,6 +111,8 @@ for cancellation checks and staging cleanup.
   records and their order during conversion, see [archived groups](characters-modules.md#archived-groups).
 - Import reports changes for review; the commit's recheck, its 412 and `409 changedSinceReview`, and when the import is
   handed back are the comment above the commit route.
+- Commit verifies the stage and checks install space while writes stay open. A 507 preflight refusal returns the stage
+  to the waiting set with a fresh TTL. The tab cancels any stage left after a definite failed commit.
 - Export reads the snapshot without checkpoint tables, so upstream saves hold no named checkpoint history. The flat save
   uses the eligible chats' memory projections and reports the count of omitted pages and threads. A failed memory walk
   leaves the rest exportable ([projection](structured-memory/projection.md#the-hypav3-projection)).
@@ -188,6 +190,8 @@ the gate.
 [slow-test table](test-harness.md#slow-test-table).
 
 - `restore.runner` replaces what stages a restore, and `upstreamImport.runner` runs an upstream prepare in process.
+- `backups.snapshots.test.ts` covers snapshot controls, restore and maintenance. `backups.chats.test.ts` covers chat,
+  checkpoint and memory round trips. Both share the server setup in `server/src/tests/backupsHarness.ts`.
 - In `backups.test.ts`, export admission is `snapshots.exclusive`; staged-directory visibility alone does not prove it
   has entered the queue.
 - Snapshots, archives, and imports:

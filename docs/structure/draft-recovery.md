@@ -156,6 +156,8 @@
 - The dialog calls `applyRecoveryDraft` to apply explicit intent through normal writers in a mutation scope. Its comment
   defines admission, expiry, layer priority and the stable id for a recreated chat. `recoveryDraftDetails` blocks edits
   to [archived groups](characters-modules.md#archived-groups), leaving Export and Discard available.
+- A fresh Apply to a chat in [Trash](chat-store.md#chat-trash) requires restoration. The dialog shows the block and
+  `writeRecoveryDraft` rechecks it after loading. A repeat Apply with an existing confirmation still checks that save.
 - `loadChatForApply` rereads a chat that is behind and waits for a recovered resend that blocks that read. Apply keeps
   the draft if it cannot verify the current target. An OOC exchange the server already holds exactly counts as saved.
 - A server memory or OOC refusal marks the draft's chat discarded in the scoped flush. `ackChatWork` passes the group's

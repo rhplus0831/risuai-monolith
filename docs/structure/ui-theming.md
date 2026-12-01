@@ -83,8 +83,8 @@ Look for component contracts in their `<script>` headers and module contracts in
   playground. Its header defines which panels can use the list entry and which wait for the loaded chat. The Chat
   settings dialog reuses `ChatBindingPanel` and `src/lib/SideBars/ChatMemoryPanel.svelte`.
 - `src/lib/SideBars/ChatDraftHookPanel.svelte`: chat-specific Draft hook choice (`draftHookId`, `setChatMeta`).
-- `src/lib/SideBars/DevTool.svelte` owns prompt/lore previews and autopilot; `src/lib/SideBars/Toggles.svelte` owns
-  per-chat prompt toggles.
+- `src/lib/SideBars/DevTool.svelte` owns prompt/lore previews and autopilot. `src/lib/SideBars/Toggles.svelte` owns
+  per-chat prompt toggles. Its select and text controls fill the remaining row width and wrap below long labels.
 - `src/ts/gui/branches.ts` (`getChatBranches`): the character's active chats as a greeting and message tree. The sidebar
   opens the view in `src/lib/Others/AlertComp.svelte`, which pins the chats before loading and releases them when the
   view closes.
@@ -109,10 +109,14 @@ Look for component contracts in their `<script>` headers and module contracts in
   write and [Apply](draft-recovery.md#apply) for settling an earlier answer and preserving unapplied work.
 - `src/lib/Others/ChatCheckpointsDialog.svelte` ([chat store](chat-store.md#chat-checkpoints)) and
   `src/lib/Others/MessageSearch.svelte` ([search state](chat-pipeline.md#slash-commands-groups-and-search)).
+- `src/lib/Others/ChatHistoryDialog.svelte` opens above checkpoints and below the preset pickers in the binding stack.
+  See its [entry points](chat-history.md#files).
 - `src/lib/Others/MemoPanel.svelte`: sidebar and composer menus open it through `memoPanelOpen`. A message row uses
   `openMemoPanelWithSource` with a chat ref, message id, and selected text. With `settings.ui.memoMarkdown` on,
   `parseMarkdownSafe` renders cards with literal CBS. The panel forbids `mark` to avoid bare highlights and `form` to
   prevent navigation. See [mount and jump](app-shell.md#screen-selection) and [memo writes](chat-store.md#map-merges).
+- `MemoPanel` moves focus into the dialog on mount. On close it restores the connected opener when focus stayed in the
+  dialog or returned to the page body.
 - `src/lib/Others/OocPanel.svelte`: `App` mounts it with `MessageSearch` after loading. The open flag is in
   `src/ts/ooc/oocPanel.svelte.ts`. The wide panel leaves the chat interactive, and the narrow panel fills the viewport.
   Rows use `ChatBody` with `idx={-1}` and defer translation of a streamed answer until it settles. See
@@ -205,6 +209,8 @@ Look for component contracts in their `<script>` headers and module contracts in
   [Unload](resource-sync.md#unload).
 - The HypaV2 menu can open the alert while `memoryEditorWriteFence` is active. It initializes missing `hypaV2Data` only
   if the sidebar's memory write fence allows it.
+- `bindingIncomplete` makes the main, Draft, and translation composers read-only while preserving their focus and text.
+  Draft Enter opens setup only when `draftSendDisabled` is false.
 
 ### OOC composer
 
@@ -242,9 +248,11 @@ Look for component contracts in their `<script>` headers and module contracts in
 - Row buttons stop click propagation to the row's open handler. `chatOptions` selects a copied chat without opening it.
   It uses `createInheritingChat` for a full copy and `createChat` for a settings-only copy
   ([copied fields](persistence.md#chat-fields)).
+- Chat history opens for the captured row only if it is still active after the options dialog.
 - Restore acts without confirmation. Delete forever and Empty trash ask once. `emptyTrash` captures refs and
   [trash tokens](chat-store.md#chat-trash) before asking, for the entire character's trash regardless of filter. It
-  reports a combined failure list. Folder deletion clears `folderId` only on active chats.
+  reports a combined failure list. Both confirmations warn that earlier history captures can remain. Folder deletion
+  clears `folderId` only on active chats.
 - `ChatCheckpointsDialog.svelte` closes with a notice when its chat is trashed. Its Save, Load, Rename and Delete
   actions recheck the captured chat after their prompt (`stillHere`).
 

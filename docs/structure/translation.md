@@ -119,8 +119,9 @@
 
 - `ChatBody` leaves rendered-path streaming text untranslated. See `markParsing` for the order of `ParseMarkdown`,
   `translateHTML` and `postTranslationParse`, including `legacyTranslation`, `translateBeforeHTMLFormatting`, and the
-  `autoTranslateCachedOnly` probe. `exportChat` calls `translateHTML` on parsed text with the exported chat's captured
-  transform.
+  `autoTranslateCachedOnly` probe. Automatic cache-only renders use a cached LLM result or return the input, even if a
+  producer is in flight. A user-controlled translation can still run the provider. `exportChat` uses parsed text and the
+  exported chat's captured transform.
 - See `translateHTML` for how combined paragraphs re-enter `serverProcessScript` as `editdisplay` with target
   `translation`, then go through Markdown before `edittrans`.
 - The full and partial editors in `Chat.svelte` keep the key returned by `getTranslationCacheKey` for their write. See

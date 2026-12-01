@@ -91,7 +91,10 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
 - `server/src/llm/shared.ts` `applyParameters`, `applyAdditionalParameters`: server parameter application and the
   trusted custom-parameter syntax, mirrored in `src/ts/process/request/shared.ts`.
 - `server/src/llm/redact.ts`: `collectSecrets`, `createRedactor`, and re-exported `REDACTED`/`redactHeaderText` from
-  `shared/logRedaction.ts`; the secret projection shares header redaction with the [tab log](network-jobs.md#state).
+  `shared/logRedaction.ts`. The secret projection shares credential-header, query-value and URL userinfo masking with
+  the [tab log](network-jobs.md#state).
+- `server/src/llm/jsonSchema.ts`: `convertInterfaceToSchema` names empty and invalid JSON schemas in its failures.
+  `server/src/llm/messages.ts` supplies those messages and Gemini's buffered empty or non-JSON body failures.
 - `server/src/llm/sseLines.ts` `SseLines`, and the stream parsers in `server/src/llm/openAI/requests.ts`,
   `server/src/llm/google.ts`, and `server/src/llm/anthropic.ts` (comments on each parser), under the snapshot contract
   in `Flows`.
@@ -235,9 +238,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 - The settings pages (`Model/ProfileSlotSelect.svelte`, `Model/ModelProfileEditor.svelte`) write the slots through the
   store actions (`setMainModelSlot`, `setSubModelSlot`, `setAuxModelSlot`) and edit profiles through
   `profileForSlot`/`updateModelProfile` (`settingsViews.svelte.ts`, `collectionStore.svelte.ts`).
-- Connections confirms profile deletion with the model and translator presets that use it. See
-  `presetsUsingModelProfile`, `translatorPresetsUsingModelProfile`, and `deleteModelProfile` for dangling references and
-  last-profile protection.
+- Connections shows model and translator preset references, the count of chats using the memory profile, and HypaV3
+  presets using it for a Structured Memory stage before confirming deletion. See `presetsUsingModelProfile`,
+  `translatorPresetsUsingModelProfile`, and `deleteModelProfile` for preset lookup and last-profile protection.
 
 ## Invariants
 

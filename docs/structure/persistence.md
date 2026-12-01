@@ -109,7 +109,8 @@ Kinds (`shared/resources.ts`):
   `llmSecrets.credentials` (`SECRET_ENTRY_MAPS`). See [credential writes](resource-sync.md#credential-writes) and
   `normalizeLlmSecrets` in `server/src/data/normalize/llmSecrets.ts`.
 - Read `normalizeUi` in `server/src/data/normalize/ui.ts` for `blockedRealmCreators` and `COMPLETION_WAIT_MAX_SECONDS`.
-  See the settings guide for [Chat Trash retention](settings-i18n.md#pages) and [memo display](settings-i18n.md#state).
+  The `ui` record also owns [Chat Trash retention](settings-i18n.md#pages), [memo display](settings-i18n.md#state), and
+  the [chat history settings](chat-history.md#state), whose numeric defaults and ranges come from `shared/database.ts`.
 - Per record: `characters` (id = `chaId`, without `chats`, `chatPage`, `reloadKeys`), `inlays`
   ([chat pipeline](chat-pipeline.md)).
 - Chats use their own tables and wire ops. See [server chat summaries](server-resources.md#chat-summaries) and
@@ -134,6 +135,8 @@ local deletion, permission revocations, and restore handling.
   `chatEdits.ts`.
 - Code that serializes, exports, syncs, or hands data to plugins takes a snapshot builder, `$state.snapshot`, or
   `safeStructuredClone`.
+- For full plugin database reads, `buildDatabaseSubset` uses the character ids captured before chat preparation and
+  filters `characterOrder` to the surviving ids. See [plugin data access](plugin-data-access.md).
 - Named credential values never reach a plugin projection. `applyPluginKey` in `src/ts/plugins/apiV3/v3.svelte.ts`
   routes a root `credentials` key to plain `pluginCustomStorage` data. `updateSettings` refuses `llmSecrets` fields.
   Direct view and wrapper writes follow the [credential boundary](#record-wrappers).
@@ -314,8 +317,9 @@ changes live in the [draft journal](draft-recovery.md). Server snapshots and fil
 - Keep credentials out of preset/profile records and exports. Provider default credentials and named key values live in
   `llmSecrets`, while profiles refer to a named key by id. The server normalizers remove legacy credential fields.
   `downloadPreset` exports the preset's field lists. See [credential binding](llm-requests.md).
-- `exportAsDataset` does no redaction. When a new setting holds free text or identifies a person or service, review
-  `buildSettingsReport` and `REPORT_REMOVED_KEYS` in `src/ts/storage/snapshots.svelte.ts`.
+- `exportAsDataset` does no redaction. `buildSettingsReport` also removes request header overrides and masks URL
+  credentials in retained top-level endpoint settings. When a new setting holds free text or identifies a person or
+  service, review `buildSettingsReport` and `REPORT_REMOVED_KEYS` in `src/ts/storage/snapshots.svelte.ts`.
 - Compatibility rule: data in an upstream RisuAI format is owed a one-way migration into the current store: an upstream
   `.bin` backup (`database.risudat`, its cold-storage records and assets) and an older metatron backup holding
   `database.risudat`. That file is upstream's legacy MessagePack save or the block save; both import, and a live block

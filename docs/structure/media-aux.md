@@ -33,7 +33,7 @@ aux-model selector, playground tools, and the legacy 3D and voice files.
 
 - `src/ts/media/index.ts`: the entry, naming its consumers. `src/ts/media/imageType.ts` `getImageType`;
   `src/ts/media/compressImage/compressImage.ts` `compressImage`; `src/ts/media/compressImage/lossyCompression.ts`
-  `doLossyCompression`.
+  `doLossyCompression`, which rejects decode and canvas failures.
 
 ### Playground
 
@@ -116,6 +116,8 @@ aux-model selector, playground tools, and the legacy 3D and voice files.
   supplied value.
 - Keep `sayTTS`'s hook and cancellation contract for both buffered playback paths. `stopTTS` has tab-wide scope across
   [concurrent chats](chat-pipeline.md#limitations).
+- Hugging Face retries a 503 with a usable JSON `estimated_time` on the playback signal. It accepts MIME parameters such
+  as a charset. Other HTTP errors surface the response body.
 - `generateAIImage(..., "inlay")` returns a URI. Persist it through `writeInlayImage` only when an inlay reference is
   needed. `PlaygroundImageGen.svelte` displays the preview URI directly.
 - Preserve the persisted `seperateModelsForAxModels` spelling. For `submodel` and auxiliary request routing see
@@ -155,7 +157,7 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
   creates and reopens playground chat.
 - TTS: `pnpm --silent test:agent src/ts/process/tts*.test.ts`.
 - Image generation: `pnpm --silent test:agent src/ts/process/imageDelivery.test.ts`.
-- Job notices and image callbacks: `pnpm --silent test:agent src/ts/network/jobChannel.test.ts` and
+- Job notices and image callbacks: `pnpm --silent test:agent src/ts/network/jobChannel*.test.ts` and
   `pnpm --silent test:agent server/src/tests/{promptTail,luaBindings}.test.ts`.
 - Media: `pnpm --silent test:agent src/ts/media`.
 - `ttsPlayback.test.ts` substitutes provider requests and browser audio so tests can control playback and Stop.

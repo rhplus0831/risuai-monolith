@@ -30,6 +30,8 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
   comment owns query shapes, status codes, and write order. Client entrypoints in `src/ts/network/requestHistory.ts`:
   `listRequestHistory`, `readRequestHistory`, `deleteRequestHistory`, `shareRequestHistory`, `listRequestHistoryShares`,
   `RequestHistoryError`, `listRequestHistoryJobs`, `readRequestHistoryJob`.
+- Both history lists reject malformed character and chat ID filters. The request list also validates its job ID filter,
+  and the job detail route validates its path ID. Empty query filters remain optional.
 - Job timings: `server/src/jobs/jobTiming.ts` `createJobTiming` and `meteredDeps`. See `timings` in
   `server/src/jobs/generationJobs.ts` for registry integration and `shared/requestHistory.ts` for `RequestHistoryJob`,
   `RequestHistoryJobTiming`, `parseJobTiming`, and `REQUEST_HISTORY_JOB_METERS`.
@@ -107,7 +109,8 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
   enabled. Maintenance and caller-handled refusals have their own paths.
 - `src/lib/Others/AlertComp.svelte` calls `jobDebugInfo` for Copy debug info. Open in request history passes the job ID
   through `alertRequestLogs` to the popup's Server history filter. Jobs passes the same filter through Show its
-  requests. Both tabs use `JobTimeline`, and Server history fetches the timing separately from the request list.
+  requests. Both tabs use `JobTimeline`. Server history fetches timing separately and ignores a result from a superseded
+  filter or unmounted view.
 - `createDiagnosticReport` combines checked server events and state, this tab's ring, and the worker's push records.
   When the server read fails, the panel still shows the browser report. Only Save submits the shown report to
   `registerDiagnosticsRoutes` for canonical validation and persistence.
@@ -163,6 +166,9 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
 - Content capture is sampled per request. Turning it off preserves earlier rows and still keeps bounded redacted errors
   in history. Support copies of those new rows carry summaries only. Plugin consent for the tab log grants access only
   to that log.
+- `shared/logRedaction.ts` defines credential header names and URL userinfo and query masking. Server capture and
+  support copies use these rules through `server/src/llm/redact.ts`. Tab request logs and bug report snapshots reuse the
+  shared helpers.
 - Preserve JWT, the shared limiter, `no-store`, and shutdown admission for history and diagnostics, which remain outside
   the resource epoch and maintenance gates. See `registerDiagnosticsRoutes` and `registerRequestHistoryRoutes` for the
   write rechecks.

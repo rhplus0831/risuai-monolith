@@ -43,7 +43,8 @@
 - `src/ts/tokenCountField.ts` `createTokenCountField`: the reusable UI count lifecycle. Editor call sites and component
   behavior are indexed in [UI](ui-theming.md#editor-token-counts).
 - `src/lib/Playground/PlaygroundTokenizer.svelte`: the inspector calls `encodeWithTokenizer` in `src/ts/tokenizer.ts`
-  with a name from `tokenizerList`. The encode route resolves that name with `playgroundFamily`.
+  with a name from `tokenizerList` and forwards the count field's cancellation signal. The encode route resolves that
+  name with `playgroundFamily`.
 
 ## Flows
 
@@ -56,13 +57,15 @@
 - Both token routes forward disconnects to the worker set. For a running local count or encode, `createWorkerTokenizers`
   terminates the long worker or discards the ordinary worker's eventual answer. `createTokenCounter` fences cache writes
   and forwards the shared Google count's signal to its local fallback. `countLocal` takes no caller signal.
+- The count and encode routes share eight in-flight slots. Once those are full, another authenticated request gets 429.
 - `count` looks up a local count in the in-memory id cache when enabled, then in the persistent cache. A miss fills the
   persistent cache. With `useTokenizerCaching` on, the worker returns ids that also fill the id cache. With it off, only
   the count crosses the worker boundary. Google counts, refusals, aborts, `encode`, and `countLocal` leave the
   persistent cache untouched.
 - `createTokenCounter` shares Google work by text and model, including a local fallback after a non-200 response. A
-  signal cancels the shared request when its last caller leaves. See `requestGoogleCount` for the remote deadline, which
-  excludes queue time and the local fallback.
+  signal cancels the shared request when its last caller leaves. A 200 response must contain a nonnegative safe integer
+  `totalTokens`. An invalid count fails without filling the cache. See `requestGoogleCount` for the remote deadline,
+  which excludes queue time and the local fallback.
 
 ## State
 

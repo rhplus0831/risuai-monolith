@@ -38,8 +38,8 @@ entrypoints.
   `customProviderStore`, and a job's bound walk `jobHooks`.
 - The [chat instance seam](plugin-chat-instances.md#files) connects `src/ts/process/serverCommands.ts` to
   `src/ts/plugins/jobChatInstances.ts` without importing `v3.svelte.ts`.
-- `src/ts/plugins/apiV3/pluginContext.ts`: a hook's call context, a stack per loaded instance (module header):
-  `PluginCallContext`, `capturePluginContext`, `invokeHook`, `currentContext`, `hasReadOnlyContext`,
+- `src/ts/plugins/apiV3/pluginContext.ts`: a hook's call context, a stack keyed by the loaded instance's `contextOwner`
+  (module header): `PluginCallContext`, `capturePluginContext`, `invokeHook`, `currentContext`, `hasReadOnlyContext`,
   `PluginTargetGoneError`.
 - `src/ts/storage/pluginStorageStore.svelte.ts`: the only runtime writer of `pluginCustomStorage` (module header).
   `src/ts/plugins/pluginSafeClass.ts`: `isJsonValue`, `SafeLocalStorage`, `SafeLocalPluginStorage`.
@@ -137,9 +137,9 @@ instance's ambient context.
 - A changed list calls `setStandingPermissionGrants` and bumps the reset count. See `reviewPluginPermissions` for the
   standing grants, revocations and unchanged-list check. `PluginSettings.svelte` calls `loadPlugins` after a change or a
   save error. During import, a permission-save error is reported and an unchanged target can still install.
-- For a list that would write, `StalePermissionListError` guards the reset count across writes and conflicts.
-  `stillCurrent` checks for script replacement at confirmation. `importPlugin` rechecks the installed script again after
-  review before replacing it.
+- `stillCurrent` checks for script replacement at confirmation. Before each write attempt, including after a conflict
+  read, `setStandingPermissionGrants` also checks the target and reset count. Either stale value throws
+  `StalePermissionListError`. `importPlugin` rechecks the installed script after review.
 - A live `pluginPermissions` change calls `refreshPluginPermissions` in the grant-write queue. Its 30 s read deadline
   starts after sign-in; a timeout leaves the held grants in place and frees the queue. `bootstrap.ts` retries a failed
   refresh up to three times, 5 s apart. Boot migration and conflict rereads use separate paths.
@@ -236,7 +236,8 @@ instance's ambient context.
   after cancellation while the hook still runs.
 - `sendChat` rejects `pluginmodel:::` model ids before appending. `runLLMModel` gates Plugin-format models on
   `allowPlugins: true`.
-- After those checks, orphaned lore overrides refuse before appending, with an alert and false.
+- After those checks, orphaned lore overrides and an incomplete chat binding both refuse before appending, with an alert
+  and false. The binding check is shared with job preflight through `checkServerJobBinding`.
 - With no job channel callback running, idle chat B can send while A sends here; shared flush
   (`GenerationBlockedError`), binding, and server refusals still apply.
 

@@ -32,6 +32,7 @@ headers and method comments.
   `shared/pluginStorage.ts` and the kind declarations.
 - `server/src/data/checkpointStore.ts` (`createCheckpointTables`, `walkCheckpointSnapshot`) and
   `server/src/data/checkpointService.ts` (`createCheckpointService`: `save`, `load`, `autoSave`): checkpoints.
+  `server/src/data/contentPages.ts` (`cutRowPages`) shares the page boundaries with [chat history](chat-history.md).
 - `server/src/data/chatTrashPurge.ts` (`createChatTrashPurge`), the [purge](#chat-trash-retention).
 - `server/src/data/databaseProjection.ts` (the flat `Database` projection of a job's scope and the upstream export) and
   `server/src/data/recordPatchText.ts` (`diffRecordText`, the stored-text diff for record patches).
@@ -149,8 +150,8 @@ The tab derives [last-chatted ordering](chat-store.md#last-chatted) from chats w
   and falls back to `COUNT(*)` on a miss.
 - `createResourceStore`'s `beforeChatLoss` hook runs inside the write transaction before a `replace`, a `remove` of two
   or more ids, a permanent chat delete, and each chat of a character's delete (`chatStore.ts` `applyGroup`,
-  `deleteChat`, `deleteCharacter`); [chat history](chat-history.md#flows) binds it. Its capture reads the whole chat in
-  that transaction, so a large chat holds the write for up to seconds ([measured](chat-history.md#limitations)).
+  `deleteChat`, `deleteCharacter`). The [chat history capture](chat-history.md#before-a-loss) reads the last committed
+  chat on a separate connection while the write transaction waits. Large chats can hold the write for seconds.
 - Reroll snapshots (`scriptstateCheckpoint`, candidates' `scriptstateAfter`) follow position: after an `append` only the
   newest non-comment message or a live job's row keeps them; `setMessage`/`patchMessage` cannot restore them on a row
   holding none unless an admitted generation or the lock owner writes (`candidateRows` reports `cleared`).
@@ -293,7 +294,7 @@ default) replaces `FULL` on this connection only to reduce commit time on SD car
 [slow-test table](test-harness.md#slow-test-table).
 
 - Store, chats, and checkpoints:
-  `pnpm --silent test:agent server/src/tests/{resourceStore,normalizationPass,chats,chatStore,chatSummaries,chatCheckpoint,sqliteSynchronous}`.
+  `pnpm --silent test:agent server/src/tests/{resourceStore,normalizationPass,chats,chatStore*,chatSummaries,chatCheckpoint*,sqliteSynchronous}.test.ts`.
 - Routes:
   `pnpm --silent test:agent server/src/tests/resources server/src/tests/{resourceCompression,resourcePatchParts,messageSearch}.test.ts`.
 - Chat trash routes and timed purge with injected clock and intervals:

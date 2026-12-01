@@ -151,6 +151,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   owner/list replacement or editor destruction.
 - Regex deletion captures owner and row identity before confirmation and resolves that row again before removal; preset
   imports parse a detached list and apply only while the captured owner/list remains current.
+- `regexScriptCacheKey` shares `parseFlagActions` with execution. It expands the input pattern when `ableFlag` is on and
+  an action is `cbs`, including comma-separated blocks such as `<cbs,no_end_nl>`.
 - The job's `MAX_TRIGGER_EFFECTS` limit of 100,000 applies across nested runs and ends privileged recursion. The effect
   loop in `createTriggerRuntime` fences cancellation and yields after 50 ms so aborts and pending I/O can run.
 - Lua chat getters expose the stored message id as both `id` and `chatId`. Live and working-copy `setFullChat` use
@@ -217,6 +219,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - For the editors and tab dispatch run
   `pnpm --silent test:agent src/lib/SideBars/Scripts src/ts/process/{command,serverCommands*}.test.ts src/lib/ChatScreens/Chat.test.ts`.
   The rendered display integration runs in `e2e/transformGolden.spec.ts` and `e2e/serverTransform.spec.ts`.
+- `src/ts/process/tests/serverCommandsHarness.ts` supplies the shared chat fixture and job transport stubs to the split
+  tab suites.
 - Some worker, Lua, trigger and prompt cases are slow. Use `pnpm --silent test:agent --all <file>` for an affected file
   and see the [slow-test table](test-harness.md#slow-test-table) for membership.
 - Not tested: most v2 block-editor interactions, the chat row's trigger-id owner token, and following a command job

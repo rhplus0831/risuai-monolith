@@ -31,6 +31,9 @@
   `withDetachedDatabaseChats` outside hooks. A chat instance's fixed target outside a hook supplies context without
   switching the loading path. A fully held, current page skips the flush. Otherwise the tab flushes queued saves before
   reading detached bodies. Failed saves or detached reads fall back to loading while save admission still holds.
+- A full `getDatabase` read captures character ids at entry. `buildDatabaseSubset` returns the surviving members and
+  filters `characterOrder` to those ids when both keys are requested. A character synced during the read appears on the
+  next call, when its chats can be prepared.
 - The server projects each detached body using its saved memory mode or the saved global fallback. The tab checks that
   classification again before returning the copy. See `withDetachedDatabaseChats` for the retry and fallback rules and
   [structured memory](structured-memory/projection.md#a-plugins-read) for projection refreshes.

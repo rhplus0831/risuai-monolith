@@ -101,7 +101,7 @@ Read the module header or the named entrypoint with its code.
 ### Import transports
 
 - `src/ts/storage/serverImportClient.ts`: `importFileOverServer` and `withServerImportWait` own NDJSON, progress, and
-  cancellation.
+  cancellation. `keepAcrossDialogs` preserves the wait and Cancel button across queued dialogs and transient toasts.
 - `src/ts/storage/moduleImportClient.ts` (`importModuleOverServer`) and `src/ts/storage/charxImportClient.ts`
   (`importCharxOverServer`) select the routes. Response contracts live in `shared/moduleImport.ts` and
   `shared/charxImport.ts`. `serverImportErrorMessage` in `src/ts/process/modules.ts` maps refusals and cancellations to
@@ -134,8 +134,8 @@ Follow [Realm download](backup-sync-hub.md#realm-download) for staging, the card
 ### Import results
 
 - `importLoreBook("global")` writes through `updateCharacter` using the character id captured before the dialog. The
-  `"local"` path reloads the captured chat and checks its owner token. At the write, `localLoreWriteFenced` checks for
-  this tab's send, a followed job, or a generation lock.
+  `"local"` path reloads the captured chat, checks its owner token, and applies the shared `loreWriteFenced` guard at
+  the write, including running jobs from the feed.
 - A chat's JSON file carries its structured memory beside `data`, which `importChat` restores behind the action:
   [Chat files](structured-memory/lifecycle.md#chat-files).
 - `importChat` silently drops malformed `memos` using `chatMemosError` and validates every chat before adding folders or
@@ -155,9 +155,10 @@ compatible with existing readers ([card formats](#card-formats)).
 
 - `exportAllChats` uses `readChatsDetached` to settle queued saves before reading server copies. It excludes chats in
   the [Trash](chat-store.md#chat-trash) before reading structured memory or deciding whether to ask about memos.
-- `exportChat` in JSON mode and `exportAllChats` ask once about including memos when any exported chat has a memo. The
-  first choice is “Leave memos out,” and the answer applies to the whole file. An HTML file always omits `memos` from
-  its hidden `.idat`. TXT and HTML Embed export only the conversation.
+- `exportChat` in JSON mode and `exportAllChats` use `confirmExportChatMemos` when any exported chat has a memo. The
+  first choice is “Leave memos out,” and the answer applies to the whole file. The capture dialog reuses that prompt. An
+  HTML file always omits `memos` from `.idat`. TXT and HTML Embed export the conversation with its active greeting from
+  `shared/greetings.ts` `greetingText`.
 
 ### Drops and deep links
 
@@ -245,9 +246,10 @@ files. Both document the dispatch to the card, preset and module importers.
 - V3 JSON export checks the importer's strict `CARD_DATA_URI_BASE64_LIMIT` against each asset's base64 text after
   compression, naming the asset with `jsonExportAssetTooLarge`. The total uses input bytes before compression, as
   documented on `JSON_EXPORT_ASSET_LIMIT`.
-- Modules with an icon require CharX. See `exportModuleLegacy` for refusal before it initializes the output.
+- Modules with an icon require CharX. See `exportModuleLegacy` for refusal before it initializes the output. CharX
+  module import clears the placeholder icon when the card carries `moduleNoneImage`.
 - `importCharacterCardSpec` maps a well-formed `extensions.depth_prompt` to the native field. `createBaseV2` omits
-  emotions and additional assets; `createBaseV3` includes both.
+  emotions and additional assets. `createBaseV3` includes both. V2 export preserves regex lore keys via `use_regex`.
 - Embedded card and module image assets take the `compressImage` path, which uses `db.imageCompression` and leaves
   stored originals alone. The outer portrait of a PNG card uses `reencodeImage` in `src/ts/process/files/inlays.ts`,
   preserving PNG bytes. See `doLossyCompression` in `src/ts/media/compressImage/lossyCompression.ts` for encoding, and
