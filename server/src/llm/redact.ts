@@ -1,5 +1,5 @@
 import type { RequestDb } from "./settings.ts";
-import { REDACTED, SECRET_HEADERS } from "../../../shared/logRedaction.ts";
+import { redactUrlCredentials, REDACTED, SECRET_HEADERS } from "../../../shared/logRedaction.ts";
 
 export { REDACTED, redactHeaderText } from "../../../shared/logRedaction.ts";
 
@@ -15,8 +15,7 @@ export { REDACTED, redactHeaderText } from "../../../shared/logRedaction.ts";
  *   replaced by `[redacted]` wherever it occurs in a string, also in its JSON-escaped and
  *   URL-encoded forms; every non-empty value, however short. The readable siblings (`google.projectId`,
  *   `hordeConfig.model`, `hordeConfig.softPrompt`, `novelai.model`, `vertexClientEmail`) are not credentials.
- * - By name: the credential headers listed in `shared/logRedaction.ts`, and the `key`, `api_key`, and `token`
- *   query parameters of any URL-looking string.
+ * - By name: the credential headers and query parameters listed in `shared/logRedaction.ts`, along with URL userinfo.
  *
  * A free-form `header::` value in `additionalParams` or a custom model's `params` that is not a
  * stored credential is user configuration, outside this guarantee.
@@ -28,8 +27,6 @@ export { REDACTED, redactHeaderText } from "../../../shared/logRedaction.ts";
  * opaque callback/tool data rather than rewrite it. `trimPartial` removes a trailing secret prefix from bounded
  * captures after full-value redaction.
  */
-
-const SECRET_QUERY = /([?&](?:key|api_key|token)=)[^&#\s"'\\]*/gi;
 
 const STRING_SECRET_FIELDS = [
     "openAIKey",
@@ -126,7 +123,7 @@ function normalizePercentEscapes(text: string): string {
 }
 
 /**
- * Builds a mutable secret matcher. `text` also masks named query values; `apply` copies JSON-like arrays/objects and
+ * Builds a mutable secret matcher. `text` also masks URL credentials; `apply` copies JSON-like arrays/objects and
  * masks string values and secret headers without rewriting keys. `carries` checks stored secret forms in values and
  * keys, not the header/query-name rules. Cyclic inputs are not handled by either recursive traversal.
  */
@@ -151,9 +148,7 @@ export function createRedactor(initial: string[]): Redactor {
     }
 
     function text(value: string): string {
-        let out = pattern ? value.replace(pattern, REDACTED) : value;
-        out = out.replace(SECRET_QUERY, `$1${REDACTED}`);
-        return out;
+        return redactUrlCredentials(pattern ? value.replace(pattern, REDACTED) : value);
     }
 
     function contains(text: string): boolean {

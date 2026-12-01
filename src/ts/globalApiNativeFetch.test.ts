@@ -208,6 +208,17 @@ describe.each(["direct fetch", "userscript", "/proxy2"] as const)("fetchNative v
 });
 
 describe("internal fetchNative body contract", () => {
+    it("masks URL credentials and the MCP session header in Tab Request Logs", async () => {
+        const endpoint = "https://user:pass@mcp.test/messages?session_id=private&view=full";
+        const headers = { "Mcp-Session-Id": "private-session", Accept: "application/json" };
+        await fetchNative(endpoint, { headers });
+
+        expect(fetchStub).toHaveBeenCalledWith(endpoint, expect.objectContaining({ headers }));
+        const log = getFetchLogs()[0];
+        expect.soft(log.url).toBe("https://mcp.test/messages?session_id=[redacted]&view=full");
+        expect(JSON.parse(log.header)).toEqual({ ...headers, "Mcp-Session-Id": "[redacted]" });
+    });
+
     it("sends sign-in credentials unchanged and returns the original response while retaining only redacted request data", async () => {
         const exchange = {
             grant_type: "authorization_code",

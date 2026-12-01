@@ -48,7 +48,7 @@ import { moduleUpdate } from "./process/modules";
 import { isLocalNetworkUrl } from "./network/localNetwork";
 import { getNodeServerProxyAuth } from "./storage/serverAuth";
 import { aiDisclosureEnabled } from "./platform";
-import { redactBodyText, redactHeaderText } from "../../shared/logRedaction.ts";
+import { redactBodyText, redactHeaderText, redactUrlCredentials } from "../../shared/logRedaction.ts";
 
 /**
  * Client facade for asset bytes and URLs, remote fetches and tab request logs, downloads and
@@ -95,6 +95,7 @@ const fetchLog: fetchLog[] = [];
 function writeFetchLog(entry: fetchLog): void {
     fetchLog.unshift({
         ...entry,
+        url: redactUrlCredentials(entry.url),
         body: redactBodyText(entry.body),
         header: redactHeaderText(entry.header),
         response: redactBodyText(entry.response),

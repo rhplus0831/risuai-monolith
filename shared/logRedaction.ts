@@ -10,9 +10,59 @@ export const SECRET_HEADERS: ReadonlySet<string> = new Set([
     "api-key",
     "apikey",
     "xi-api-key",
+    "mcp-session-id",
     "cookie",
     "set-cookie",
 ]);
+
+const SECRET_QUERY_FIELDS = new Set([
+    "key",
+    "api_key",
+    "apikey",
+    "token",
+    "access_token",
+    "auth",
+    "auth_token",
+    "secret",
+    "password",
+    "passwd",
+    "pwd",
+    "sig",
+    "signature",
+    "credential",
+    "session_id",
+    "session",
+]);
+const URL_USERINFO = /((?:\b[a-z][a-z\d+.-]*:|^)\/\/)[^/?#\s"'\\<>]+@/gi;
+const QUERY_FIELD = /[?&]([^?&#=\s"'\\<>]+)=/g;
+const QUERY_VALUE = /[^&#\s"'\\<>]*/y;
+
+/** Removes URL userinfo and masks credential query values, including in URLs embedded in log text. */
+export function redactUrlCredentials(value: string): string {
+    const text = value.replace(URL_USERINFO, "$1");
+    let output = "";
+    let start = 0;
+    for (const match of text.matchAll(QUERY_FIELD)) {
+        if (match.index < start) {
+            continue;
+        }
+        const name = match[1];
+        const decodedName = name.includes("%") ? (new URLSearchParams(`name=${name}`).get("name") ?? name) : name;
+        if (SECRET_QUERY_FIELDS.has(decodedName.toLowerCase())) {
+            const valueStart = match.index + match[0].length;
+            QUERY_VALUE.lastIndex = valueStart;
+            QUERY_VALUE.exec(text);
+            output += text.slice(start, valueStart) + REDACTED;
+            start = QUERY_VALUE.lastIndex;
+        }
+    }
+    return output + text.slice(start);
+}
+
+/** Header rows in settings can hold credentials under any header name. */
+export function isAdditionalHeaderParam(entry: unknown): boolean {
+    return Array.isArray(entry) && typeof entry[0] === "string" && entry[0].toLowerCase().startsWith("header::");
+}
 
 /** Masks named credentials in the JSON text of a log entry's request headers. */
 export function redactHeaderText(header: string): string {

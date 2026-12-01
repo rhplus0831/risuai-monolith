@@ -1,4 +1,5 @@
 import { v4 } from "uuid";
+import { redactUrlCredentials } from "../../../../shared/logRedaction.ts";
 import { fetchNative, openURL } from "../../globalApi.svelte";
 import { alertInput } from "../../alert";
 import { type MCPTool, MCPToolHandler } from "../../../../shared/mcp/risuaccess/host.ts";
@@ -300,10 +301,7 @@ export class MCPClient {
         if (!data) {
             return;
         }
-        console.log("MCP SSE Data", {
-            eventName: eventName,
-            data: data,
-        });
+        console.log("MCP SSE Data", eventName === "endpoint" ? { eventName } : { eventName, data });
 
         if (eventName === "endpoint") {
             const sseEventDetail: SseEventDetail = {
@@ -747,7 +745,7 @@ export class MCPClient {
         signal?.throwIfAborted();
         this.assertOpen();
         let legacySession: AbortController | null = null;
-        console.log("MCP Handshake", this.url, this.mcpClientObjectId);
+        console.log("MCP Handshake", redactUrlCredentials(this.url), this.mcpClientObjectId);
         this.protocolVersion = "2025-03-26"; //default to latest version
         let { rpc: d, http } = await this.request(
             "initialize",
@@ -1011,6 +1009,7 @@ export class MCPClient {
 
         const { data: authHelperResponseJson } = await exchange("https://account.sionyw.com/oauthhelper/api", {
             method: "POST",
+            logFetch: false,
             body: JSON.stringify({
                 code: code,
             }),

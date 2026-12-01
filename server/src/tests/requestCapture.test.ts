@@ -873,6 +873,33 @@ describe("the history observer (createHistoryObserver)", () => {
 // ---------------------------------------------------------------------------------------------
 
 describe("a request's row (over the request layer)", () => {
+    it("masks URL credentials and the MCP session header in stored exchanges", async () => {
+        const query = "?access_token=wire-token&%53ession_ID=wire-session&mode=chat";
+        const url = `https://alice:wire-password@mock.test/v1/chat/completions${query}`;
+        const records = makeRecords({ preset: { forceReplaceUrl: url } });
+        records.providers = normalizeProviders({
+            autofillRequestUrl: false,
+            additionalParams: [["header::Mcp-Session-Id", "wire-header"]],
+        });
+        const { registry, history, calls } = harness(records, () => chat("ok"));
+        try {
+            const { id } = await run(registry, body());
+            expect(calls[0].url).toBe(url);
+            expect(calls[0].headers["mcp-session-id"]).toBe("wire-header");
+            const exchange = history.get(id)!.exchanges![0];
+            expect.soft(exchange.url).toBe(`${PROVIDER}?access_token=[redacted]&%53ession_ID=[redacted]&mode=chat`);
+            expect
+                .soft(
+                    Object.fromEntries(
+                        Object.entries(JSON.parse(exchange.header)).map(([name, value]) => [name.toLowerCase(), value]),
+                    ),
+                )
+                .toHaveProperty("mcp-session-id", "[redacted]");
+        } finally {
+            await registry.dispose();
+        }
+    });
+
     it("records only the interception prompts inserted for the request's mode, or null when none apply, with capture on or off", async () => {
         const records = makeRecords({
             providers: {

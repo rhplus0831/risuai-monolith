@@ -1,5 +1,6 @@
 import { untrack } from "svelte";
 import type { character, Chat, Database, groupChat } from "../../../shared/database.ts";
+import { isAdditionalHeaderParam, redactUrlCredentials } from "../../../shared/logRedaction.ts";
 import { plainClone } from "../../../shared/presets.ts";
 import { SECTION_FIELDS } from "../../../shared/sections.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
@@ -182,8 +183,8 @@ const auxiliarySecretFields: ReadonlySet<string> = new Set(SECTION_FIELDS.secret
 /**
  * The settings report for a bug report: the legacy flat settings (`rootSnapshot`) without the
  * personal and bulky keys (`REPORT_REMOVED_KEYS`), every `llmSecrets` or auxiliary `secrets` field,
- * and every key whose name contains `key`, `proxy`, or `hypa` (any case); then
- * `meta`.
+ * and every key whose name contains `key`, `proxy`, or `hypa` (any case). Removes request header overrides and
+ * masks URL credentials in retained endpoint settings.
  */
 export function buildSettingsReport(): Record<string, unknown> {
     const report = rootSnapshot();
@@ -198,7 +199,12 @@ export function buildSettingsReport(): Record<string, unknown> {
             lower.includes("hypa")
         ) {
             delete report[key];
+        } else if (lower.endsWith("url") && typeof report[key] === "string") {
+            report[key] = redactUrlCredentials(report[key]);
         }
+    }
+    if (Array.isArray(report.additionalParams)) {
+        report.additionalParams = report.additionalParams.filter((entry) => !isAdditionalHeaderParam(entry));
     }
     report.meta = {
         isNodeServer: true,

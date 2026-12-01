@@ -394,6 +394,21 @@ describe("buildDatabaseSubset (the plugin getDatabase)", () => {
 });
 
 describe("buildSettingsReport", () => {
+    it("removes header overrides and endpoint credentials from the bug report", () => {
+        const additionalParams = [
+            ["Header::X-Custom", "private header"],
+            ["temperature", "0.8"],
+        ] satisfies [string, string][];
+        const voicevoxUrl = "https://user:pass@voice.test/api?%74oken=private&speaker=1";
+        installFlatDatabaseWithChats({ ...fixture(), additionalParams, voicevoxUrl });
+
+        expect(buildSettingsReport()).toMatchObject({
+            additionalParams: [["temperature", "0.8"]],
+            voicevoxUrl: "https://voice.test/api?%74oken=[redacted]&speaker=1",
+        });
+        expect(rootSnapshot()).toMatchObject({ additionalParams, voicevoxUrl });
+    });
+
     it("omits non-empty request interceptions from the settings report", () => {
         const requestInterceptions = [
             {

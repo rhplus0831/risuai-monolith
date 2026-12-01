@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fetchNative } from "src/ts/globalApi.svelte";
 import { ensureAuth } from "src/ts/storage/serverAuth";
 import type { MCPPrompt, MCPTool } from "../mcplib";
 
@@ -935,6 +936,17 @@ describe("remote MCP OAuth", () => {
 
     beforeEach(() => {
         vi.spyOn(crypto.subtle, "digest").mockResolvedValue(new ArrayBuffer(32));
+    });
+
+    it("disables request logging for the OAuth helper exchange", async () => {
+        const client = await newClient();
+        server.handle = oauthResponse;
+        try {
+            expect(await client.getToolList()).toEqual(TOOLS.tools);
+            expect(fetchNative).toHaveBeenCalledWith(helperUrl, expect.objectContaining({ logFetch: false }));
+        } finally {
+            client.destroy();
+        }
     });
 
     it.each([

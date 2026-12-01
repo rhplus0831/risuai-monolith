@@ -473,6 +473,28 @@ function legacyServer(session: ReturnType<typeof streamOf>) {
 const endpoint = "event:endpoint\ndata:/messages\n\n";
 
 describe("MCP legacy session lifetime", () => {
+    it("logs a redacted handshake URL and only the name of the legacy endpoint event", async () => {
+        const client = new MCPClient("http://user:pass@mcp.test/mcp?token=private");
+        clients.push(client);
+        const session = streamOf(["event:endpoint\ndata:/messages?session_id=private\n\n"], { open: true });
+        server.handle = (call) => {
+            if (call.method === "GET") return reply({ stream: session.stream });
+            if (new URL(call.url).pathname === "/mcp") return reply({ status: 404 });
+            if (call.body.method === "initialize") send(session, call, INFO);
+            return reply({ status: 202 });
+        };
+
+        await client.checkHandshake();
+
+        expect(calls.some((call) => new URL(call.url).searchParams.get("session_id") === "private")).toBe(true);
+        expect
+            .soft(console.log)
+            .toHaveBeenCalledWith("MCP Handshake", "http://mcp.test/mcp?token=[redacted]", expect.anything());
+        expect(vi.mocked(console.log).mock.calls.filter(([, detail]) => detail?.eventName === "endpoint")).toEqual([
+            ["MCP SSE Data", { eventName: "endpoint" }],
+        ]);
+    });
+
     it("cancels a legacy POST answer without closing another caller's session", async () => {
         const client = newClient();
         const session = streamOf([endpoint], { open: true });
