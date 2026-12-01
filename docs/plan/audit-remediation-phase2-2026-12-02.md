@@ -1,6 +1,6 @@
 # Audit Remediation Plan — Phase 2 (2026-12-02)
 
-Status: follow-up complete-coverage plan, 2026-12-02 (scheduled after [Phase 1](audit-remediation-phase1-2026-12-02.md) lands on `dev`). Closes every remaining verified finding from [static-audit-2026-12-02.md](../reports/audits/codebase/static-audit-2026-12-02.md) across residual P2/P3 data-loss gaps, large-scale network/token/rendering/SQLite optimizations, storage GC, and compatibility-gated dead-code retirement.
+Status: in progress, 2026-12-02 (Phase 1 archived at `91386ef53` in [archived plans](../archived-plan/README.md); owner decisions Q10–Q15 approved per default proposals). Closes every remaining verified finding from [static-audit-2026-12-02.md](../reports/audits/codebase/static-audit-2026-12-02.md) across residual P2/P3 data-loss gaps, large-scale network/token/rendering/SQLite optimizations, storage GC, and compatibility-gated dead-code retirement.
 
 Sources: [static-audit-2026-12-02.md](../reports/audits/codebase/static-audit-2026-12-02.md), [hotspot-audit-2026-12-02.md](../reports/audits/codebase/hotspot-audit-2026-12-02.md), [found-issues.md](../backlog/found-issues.md), and `docs/structure/`. Each wave starts with a focused pre-wave read against the post-Phase-1 `dev` tree (`STRUCTURE.md` protocol).
 
