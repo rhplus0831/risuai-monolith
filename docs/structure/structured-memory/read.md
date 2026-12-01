@@ -47,14 +47,14 @@ Read each module's header or component contract, then read the named export's co
 - `src/lib/Others/StructuredMemory/MemoryLinkButton.svelte`: record and message link; `Props`.
 - `src/lib/Others/StructuredMemory/MemoryManifest.svelte`: shared report view; `Props`, `writerReasonText`.
 - `src/lib/Others/StructuredMemory/memoryText.ts`: stored-code text; `codeText`, `memoryReasonText`,
-  `memoryReadFailureText`, `storyTimeText`.
+  `memoryReadFailureText`, `storyTimeText`, model and entity labels, and run timestamp and token-share formatting.
 - `src/lib/Others/StructuredMemory/memoryRecordPress.ts`: command presses; `pressMemoryRecord`, `pressMemoryTest`,
   `pressMemoryFlush`.
 - `src/lib/Others/HypaV3Modal/taskStatusLine.ts`: shared task line; `memoryTaskStatusLine`.
 - `src/ts/process/structuredMemory.svelte.ts`: receipt, report and panel adapters; `memoryReceiptView`,
   `reconcileMemoryCoverage`, `joinMemoryCoverage`, `memoryPanelGreeting`, `memoryGreetingChanged`, `memoryTimelineRows`,
-  `memoryChapterLayout`, `memoryRunView`, `requestMemoryPanelTarget`, `memoryTextSearch`, `standingMemoryReport`,
-  `memoryItemsUsed`, `memoryTestResultView`, `memoryFlushResultView`.
+  `memoryChapterLayout`, `memoryRunView`, `memoryRunSummaryView`, `requestMemoryPanelTarget`, `memoryTextSearch`,
+  `standingMemoryReport`, `memoryItemsUsed`, `memoryTestResultView`, `memoryFlushResultView`.
 - `src/lib/ChatScreens/MemoryReceiptLine.svelte`: per-message receipt view; `stored`, `view`, `openChange`, `revert`.
 - `src/lib/Setting/Pages/StructuredMemoryPrompts.svelte`: preset prompt editor; `tick`, `loadDefaults`, `test`.
 
@@ -123,7 +123,13 @@ reread.
 The receipt line shows only in a Structured Memory chat with memory on. `memoryReceiptView` owns missing-row display.
 `MemoryReceiptLine` reads the held chat to follow receipt-only feed patches and sets `requestMemoryPanelTarget` before
 opening the panel. `Chat.svelte` renders it in the `mobilechat` and `cardboard` footers too. A local send or known job
-disables revert even on other messages. Recorded receipts with `patchDeferred` say page updates are waiting.
+disables revert even on other messages. Recorded receipts with `patchDeferred` say page updates are waiting. The details
+show the input and output token shares when tokens were used. Refused page names come from saved receipts or the current
+contents, which the line reads on expansion when it has an existing-page refusal.
+
+The first runs round can carry a chat-wide summary. The reader drops malformed optional summaries and keeps the round's
+runs. `memoryRunSummaryView` totals loaded run views. Their applied changes include every receipt page and section
+heading. A section with a history id can open its diff.
 
 ### The memory panel
 
@@ -179,7 +185,8 @@ provider descriptor. The record still answers when counting fails. Two other rea
 Timeline Read joins `readStructuredMemoryStory` to coverage by event id and keeps the titles if that read fails. The
 story reader keeps valid dates even without time text. Opening an event fetches its record. Open in Manage also rereads
 an already open record and checks the editor's displayed base. Timeline and Log share `MemoryEventFacts` and
-`storyTimeText`. Timeline resolves the labels from contents and Log displays ids.
+`storyTimeText`. The facts component localizes section headings and accepts title maps or resolvers. Resolvers can
+identify live records for navigation when a caller supplies an open callback.
 
 Manage is also where a retracted event is deleted, its one control beside a correction's release badge
 ([the remove route](records.md#the-remove-route)). `removeRetracted` asks first, with the words for an event whose cited
@@ -256,7 +263,7 @@ slot and rebuild lock protect the command without a writer lease. See the `testR
 `createMemoryTaskHost` in `server/src/prompt/memory/memoryTaskHost.ts` for detached capabilities. The writer's `dryRun`
 still validates page changes. The answer crosses `done.result` as `StructuredMemoryTestResult` in
 `shared/structuredMemory.ts`. See `pressMemoryTest` for missing-result handling and `testResult.outcomes` for the result
-labels.
+labels. An existing-page refusal triggers a best-effort contents read for its title while the test result stays visible.
 
 ### Reply screening
 

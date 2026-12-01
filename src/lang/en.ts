@@ -3140,6 +3140,8 @@ export const languageEnglish = {
             refused: "Refused",
             model: "Model",
             tokens: (input: number, output: number) => `Tokens: ${input} in, ${output} out`,
+            tokensWithRatio: (input: number, output: number, inputShare: number, outputShare: number) =>
+                `Tokens: ${input} in (${inputShare}%), ${output} out (${outputShare}%)`,
             customPrompt: "Custom prompt",
             repairPending: "Re-record waiting — click Record now to update marked events",
             patchDeferred: "Page updates queued for batching",
@@ -3307,6 +3309,9 @@ export const languageEnglish = {
             range: (first: number, last: number, count: number) => `#${first}–#${last} (${count})`,
         },
         log: {
+            deletedCustomModel: "Deleted custom model",
+            deletedPage: "Deleted page",
+            deletedThread: "Deleted thread",
             total: (held: number, total: number) => `Showing ${held} of ${total} runs`,
             empty: "No memory recordings in this chat yet.",
             export: "Export",

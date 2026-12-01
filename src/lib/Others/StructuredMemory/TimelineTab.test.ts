@@ -2,9 +2,13 @@
 // Open in Manage opens the row as a press does: it reads the record again even when Read had it open.
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
+import { language } from "src/lang";
+import { memoryRunView } from "src/ts/process/structuredMemory.svelte";
 import { ensureAuth } from "src/ts/storage/serverAuth";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
+import MemoryEventFacts from "./MemoryEventFacts.svelte";
 import TimelineTab from "./TimelineTab.svelte";
+import { memoryEntityResolver } from "./memoryText";
 
 const { authFetch } = vi.hoisted(() => ({ authFetch: vi.fn<typeof import("src/ts/storage/serverAuth").authFetch>() }));
 vi.mock("src/ts/storage/serverAuth", async () =>
@@ -33,6 +37,57 @@ afterEach(async () => {
     vi.useRealTimers();
     authFetch.mockReset();
     vi.mocked(ensureAuth).mockReset();
+});
+
+it("opens resolved fact links by record id and keeps missing records and model text as plain text", () => {
+    const missing = "aaaaaaaa-0000-4000-8000-000000000000";
+    const contents = {
+        pages: [{ id: "gate", title: "<Renamed gate>" }],
+        trash: [],
+        threads: [{ id: "promise", title: "Keep the promise" }],
+    };
+    const receipt = { pages: [{ pageId: "gate", title: "Old gate" }] };
+    const event = memoryRunView({
+        analysis: {
+            event: {
+                stateChanges: [{ pageId: "OLD GATE", section: "currentState", before: "closed", after: "<open>" }],
+                knowledge: [{ pageId: missing, knowers: ["gate", missing], stance: "believes", fact: "A fact" }],
+                openThreads: { close: ["promise"] },
+            },
+        },
+    }).event!;
+    const onOpenPage = vi.fn();
+    const onOpenThread = vi.fn();
+    document.body.appendChild(target);
+    mounted = mount(MemoryEventFacts, {
+        target,
+        props: {
+            event,
+            resolvePage: memoryEntityResolver("page", { contents, receipt }),
+            resolveThread: memoryEntityResolver("thread", { contents }),
+            onOpenPage,
+            onOpenThread,
+        },
+    });
+    flushSync();
+    const buttons = [...target.querySelectorAll("button")];
+    expect(buttons.map((button) => button.textContent?.trim())).toEqual([
+        "<Renamed gate>",
+        "<Renamed gate>",
+        "Keep the promise",
+    ]);
+    buttons[0].click();
+    buttons[2].click();
+    expect(onOpenPage).toHaveBeenCalledExactlyOnceWith("gate");
+    expect(onOpenThread).toHaveBeenCalledExactlyOnceWith("promise");
+    expect(target.textContent).toContain(
+        `<Renamed gate> / ${language.structuredMemory.pages.headings.currentState}: closed → <open>`,
+    );
+    expect(target.textContent).not.toContain(missing);
+    expect(target.querySelector(`span[title="${missing}"]`)?.textContent).toBe(
+        language.structuredMemory.log.deletedPage,
+    );
+    expect(target.querySelector("open, renamed")).toBeNull();
 });
 
 it.each(["first read failed", "first read succeeded"])(

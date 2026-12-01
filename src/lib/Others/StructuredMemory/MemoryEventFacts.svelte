@@ -1,23 +1,50 @@
 <script lang="ts">
     import { language } from "src/lang";
     import type { MemoryRunEventView } from "src/ts/process/structuredMemory.svelte";
-    import { codeText } from "./memoryText";
+    import MemoryLinkButton from "./MemoryLinkButton.svelte";
+    import { codeText, memoryEntityLabel, type MemoryEntityLabel, type MemoryEntityResolver } from "./memoryText";
 
-    /** Event changes stay plain text, with optional titles falling back to ids and unverified quotes marked. */
+    /** Event changes stay plain text. Resolved live records can open from the text. */
     interface Props {
         event: MemoryRunEventView;
         pageTitles?: ReadonlyMap<string, string> | null;
         threadTitles?: ReadonlyMap<string, string> | null;
+        resolvePage?: MemoryEntityResolver;
+        resolveThread?: MemoryEntityResolver;
+        onOpenPage?: (id: string) => void;
+        onOpenThread?: (id: string) => void;
     }
 
-    let { event, pageTitles, threadTitles }: Props = $props();
+    let { event, pageTitles, threadTitles, resolvePage, resolveThread, onOpenPage, onOpenThread }: Props = $props();
 
     const text = language.structuredMemory.log;
     const receiptText = language.structuredMemory.receipt;
+    const headings = language.structuredMemory.pages.headings;
     const threadStates = language.structuredMemory.threads.states;
-    const pageTitle = (id: string) => pageTitles?.get(id) ?? id;
-    const threadTitle = (id: string) => threadTitles?.get(id) ?? id;
+
+    function entity(id: string, kind: "page" | "thread"): MemoryEntityLabel {
+        const resolve = kind === "page" ? resolvePage : resolveThread;
+        if (resolve) return resolve(id);
+        const title = (kind === "page" ? pageTitles : threadTitles)?.get(id);
+        return title === undefined ? memoryEntityLabel(id, kind) : { label: title, id, linkable: true };
+    }
 </script>
+
+{#snippet entityLink(reference: string, kind: "page" | "thread")}
+    {@const { label, id, linkable, title } = entity(reference, kind)}
+    {@const open = kind === "page" ? onOpenPage : onOpenThread}
+    {#if linkable && id !== undefined && open}
+        <MemoryLinkButton {label} quiet onclick={() => open(id)} />
+    {:else}
+        <span {title}>{label}</span>
+    {/if}
+{/snippet}
+
+{#snippet pages(ids: string[])}
+    {#each ids as id, i}
+        {i === 0 ? "" : ", "}{@render entityLink(id, "page")}
+    {/each}
+{/snippet}
 
 {#snippet quote(quoted: string, unverified: boolean)}
     {#if quoted !== ""}
@@ -36,16 +63,21 @@
 {#if event.stateChanges.length > 0}
     <h3 class="font-semibold">{text.stateChanges}</h3>
     {#each event.stateChanges as change}
-        <p>{pageTitle(change.pageId)} / {change.section}: {change.before} → {change.after}</p>
+        <p>
+            {@render entityLink(
+                change.pageId,
+                "page",
+            )}{` / ${codeText(headings, change.section)}: ${change.before} → ${change.after}`}
+        </p>
         {@render quote(change.quote, change.unverified)}
     {/each}
 {/if}
 {#if event.knowledge.length > 0}
     <h3 class="font-semibold">{text.knowledge}</h3>
     {#each event.knowledge as item}
-        <p>{pageTitle(item.pageId)} ({codeText(text.stances, item.stance)}): {item.fact}</p>
+        <p>{@render entityLink(item.pageId, "page")}{` (${codeText(text.stances, item.stance)}): ${item.fact}`}</p>
         {#if item.knowers.length > 0}
-            <p>{text.knowers}: {item.knowers.map(pageTitle).join(", ")}</p>
+            <p>{text.knowers}: {@render pages(item.knowers)}</p>
         {/if}
         {@render quote(item.quote, item.unverified)}
     {/each}
@@ -53,22 +85,25 @@
 {#if event.relationshipShifts.length > 0}
     <h3 class="font-semibold">{text.relationshipShifts}</h3>
     {#each event.relationshipShifts as shift}
-        <p>{pageTitle(shift.from)} → {pageTitle(shift.to)}: {shift.direction}{shift.note ? ` (${shift.note})` : ""}</p>
+        <p>
+            {@render entityLink(shift.from, "page")}{" → "}{@render entityLink(
+                shift.to,
+                "page",
+            )}{`: ${shift.direction}`}{shift.note ? ` (${shift.note})` : ""}
+        </p>
     {/each}
 {/if}
 {#if event.threads.added.length + event.threads.closed.length + event.threads.moved.length > 0}
     <h3 class="font-semibold">{text.threads}</h3>
     {#each event.threads.added as thread}
         <p>
-            {text.threadAdded}: {thread.title}{thread.who.length > 0
-                ? ` (${thread.who.map(pageTitle).join(", ")})`
-                : ""}
+            {text.threadAdded}: {thread.title}{#if thread.who.length > 0}{" ("}{@render pages(thread.who)}{")"}{/if}
         </p>
     {/each}
     {#each event.threads.closed as thread}
-        <p>{text.threadClosed}: {threadTitle(thread)}</p>
+        <p>{text.threadClosed}: {@render entityLink(thread, "thread")}</p>
     {/each}
     {#each event.threads.moved as move}
-        <p>{threadTitle(move.threadId)} → {codeText(threadStates, move.to)}</p>
+        <p>{@render entityLink(move.threadId, "thread")}{` → ${codeText(threadStates, move.to)}`}</p>
     {/each}
 {/if}

@@ -1163,8 +1163,8 @@ it("shows an opened Timeline event's changes below its key lines, using page and
     expect(row.querySelector("button")?.getAttribute("aria-expanded")).toBe("true");
     expect(row.textContent).toContain("I opened the gate and kept my promise.");
     const changes = [
-        "The gate / state: closed → open",
-        "missing-page / state: locked → unlocked",
+        `The gate / ${language.structuredMemory.pages.headings.state}: closed → open`,
+        `missing-page / ${language.structuredMemory.pages.headings.state}: locked → unlocked`,
         "Watch schedule (believes): The watch changes at dawn",
         `${language.structuredMemory.log.knowers}: Mira, missing-knower`,
         "Mira → The captain: trust increases (the promise was kept)",

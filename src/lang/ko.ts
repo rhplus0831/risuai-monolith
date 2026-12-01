@@ -3091,6 +3091,8 @@ export const languageKorean = {
             refused: "거부됨",
             model: "모델",
             tokens: (input: number, output: number) => `토큰: 입력 ${input}, 출력 ${output}`,
+            tokensWithRatio: (input: number, output: number, inputShare: number, outputShare: number) =>
+                `토큰: 입력 ${input} (${inputShare}%), 출력 ${output} (${outputShare}%)`,
             customPrompt: "사용자 지정 프롬프트",
             repairPending: "재기록 대기 중 — '지금 기록'으로 표시된 사건을 다시 기록합니다",
             patchDeferred: "문서 업데이트 대기 중 (묶음 적용 예정)",
@@ -3253,6 +3255,9 @@ export const languageKorean = {
             range: (first: number, last: number, count: number) => `#${first}~#${last} (${count})`,
         },
         log: {
+            deletedCustomModel: "삭제된 사용자 지정 모델",
+            deletedPage: "삭제된 문서",
+            deletedThread: "삭제된 스레드",
             total: (held: number, total: number) => `전체 ${total}회 중 최근 ${held}회`,
             empty: "아직 메모리 기록 실행 내역이 없습니다.",
             export: "내보내기",

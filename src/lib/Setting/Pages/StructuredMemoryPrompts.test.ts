@@ -214,4 +214,59 @@ it("tests only an open chat, reports followed and lost results, and renders the 
     expect(target.querySelector("[data-memory-test-unquoted]")?.textContent).toContain("{{slot::rules}}");
     expect(target.querySelector("[data-memory-test-unknown]")?.textContent).toContain("{{slot::typo}}");
     expect(target.querySelector("img, script")).toBeNull();
+    expect(authFetch).not.toHaveBeenCalled();
+});
+
+it("shows the test result while refused-page titles load and keeps it visible when those titles cannot be read", async () => {
+    const id = "aaaaaaaa-0000-4000-8000-000000000000";
+    let resolveContents!: (response: Response) => void;
+    const lookup = new Promise<Response>((resolve) => {
+        resolveContents = resolve;
+    });
+    const fetch = vi.mocked(authFetch).mockReturnValueOnce(lookup);
+    open();
+    selectCharacter("c");
+    selectChat("c", "k");
+    flushSync();
+    vi.mocked(runServerJob).mockResolvedValue({
+        outcome: "started",
+        terminal: {
+            type: "done",
+            epoch: "e",
+            revision: "r",
+            result: {
+                kind: "memoryTest",
+                outcome: "recorded",
+                model: "xcustom:::removed",
+                modelName: "Recorded model",
+                inputTokens: 19,
+                outputTokens: 1,
+                refused: [{ candidate: { targetId: id }, refusal: "missingTarget" }],
+            },
+        },
+    });
+    const run = () => button("[data-structured-memory-test-run]");
+    run().click();
+    await settle();
+    const result = () => target.querySelector('[data-structured-memory-test-result="recorded"]')!;
+    expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/memory/structured/c/k", expect.anything());
+    expect(run().disabled).toBe(false);
+    expect(result().textContent).toContain("Recorded model");
+    expect(result().textContent).toContain("Tokens: 19 in (95%), 1 out (5%)");
+    expect(result().textContent).not.toContain("xcustom:::removed");
+    expect(result().querySelector(`[title="${id}"]`)?.textContent).toContain(language.structuredMemory.log.deletedPage);
+
+    resolveContents(
+        Response.json({ revision: "r", pages: [{ id, title: "Current page" }], threads: [], events: [], runs: [] }),
+    );
+    await settle();
+    expect(result().textContent).toContain("Current page");
+    expect(result().textContent).not.toContain(id);
+
+    fetch.mockResolvedValueOnce(Response.json({ error: "Unavailable" }, { status: 503 }));
+    run().click();
+    await settle();
+    expect(result().textContent).toContain(language.structuredMemory.log.deletedPage);
+    expect(result().textContent).not.toContain("Current page");
+    expect(run().disabled).toBe(false);
 });

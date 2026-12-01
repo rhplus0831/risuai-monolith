@@ -21,11 +21,16 @@ import {
     storedStoryDate,
     MEMORY_FIND_HITS_MAX,
     MEMORY_HEALTH_CHATS_MAX,
+    MEMORY_INPUT_BREAKDOWN_BUCKETS,
     MEMORY_KNOWLEDGE_STANCES,
     MEMORY_PACKAGE_VERSION,
     MEMORY_PAGE_TYPES,
     MEMORY_RESTORE_BODY_BYTES,
+    MEMORY_RUN_KINDS,
+    MEMORY_RUN_TRIGGERS,
     MEMORY_THREAD_STATES,
+    MEMORY_USAGE_STAGES,
+    MEMORY_USAGE_STATUSES,
     memoryEventCovers,
     memoryThreadEnded,
     memoryScreenReason,
@@ -33,6 +38,10 @@ import {
     memoryChatGreeting,
     greetingCited,
     type MemoryGreetingSource,
+    type MemoryRunKind,
+    type MemoryRunSubject,
+    type MemoryRunUsage,
+    type MemoryStageUsage,
     storedMemoryGreeting,
     storedMemorySources,
     memorySourceHashFields,
@@ -102,6 +111,7 @@ import {
     type StructuredMemoryRevertAnswer,
     type StructuredMemoryRevisionsAnswer,
     type StructuredMemoryRunsRound,
+    type StructuredMemoryRunsSummary,
     type StructuredMemorySettings,
     type StructuredMemorySlotWarnings,
     type StructuredMemoryStoryEvent,
@@ -373,9 +383,19 @@ export type MemoryReceiptChange = {
 
 /** The lists a receipt or a test run carries, each item as plain text. */
 export type MemoryReceiptLists = {
-    warnings: { kind: string; detail?: string }[];
+    warnings: { kind: string; detail?: string; pageId?: string; heading?: string }[];
     unverified: { kind: string; text: string; reason?: string }[];
-    refused: { candidate: string; refusal: string }[];
+    refused: { candidate: string; refusal: string; targetId?: string }[];
+};
+
+export type MemoryReceiptPageChange = {
+    pageId: string;
+    title: string;
+    created: boolean;
+    kind?: string;
+    /** The first section diff to open from the page row. Without one, open the page itself. */
+    historyId?: string;
+    sections: (Pick<MemoryReceiptChange, "historyId" | "kind"> & { heading: string })[];
 };
 
 /** A receipt display copy; `action` is a possible press, never evidence that a window is admitted or due. */
@@ -387,7 +407,9 @@ export type MemoryReceiptView = MemoryReceiptLists & {
     counts: { events: number; pages: number; refused: number; unverified: number };
     /** What the recording changed, by page in the receipt's order, each new page ahead of its sections. */
     changes: MemoryReceiptChange[];
+    pages: MemoryReceiptPageChange[];
     model?: string;
+    modelName?: string;
     inputTokens?: number;
     outputTokens?: number;
     /** Fine-tuning was enabled, even if no custom frame ran. */
@@ -406,6 +428,7 @@ const NO_RECEIPT_ITEMS = {
     unverified: [],
     refused: [],
     changes: [],
+    pages: [],
     customPrompt: false,
     patchDeferred: false,
 } satisfies Partial<MemoryReceiptView>;
@@ -418,6 +441,10 @@ function storedItems(value: unknown): Record<string, unknown>[] {
 const storedText = (value: unknown) => (typeof value === "string" ? value : undefined);
 
 const storedCount = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+
+function isNonnegativeMetric(value: unknown): value is number {
+    return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
 
 const storedGrade = (value: unknown) =>
     typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= STRUCTURED_MEMORY_LIMITS.gradeMax
@@ -455,12 +482,41 @@ function receiptChanges(pages: unknown): MemoryReceiptChange[] {
     });
 }
 
+/** Every applied page change, including updates without a section or a retained history entry. */
+function receiptPageChanges(pages: unknown): MemoryReceiptPageChange[] {
+    return storedItems(pages).flatMap((page) => {
+        const pageId = storedText(page.pageId);
+        if (!pageId) return [];
+        const sections: MemoryReceiptPageChange["sections"] = [];
+        for (const { heading, historyId, highlighted } of storedItems(page.sections)) {
+            if (typeof heading !== "string") continue;
+            sections.push({
+                heading,
+                ...present("historyId", storedText(historyId) || undefined),
+                ...present("kind", storedText(highlighted)),
+            });
+        }
+        return [
+            {
+                pageId,
+                title: storedText(page.title) ?? "",
+                created: page.created === true,
+                ...present("kind", storedText(page.highlighted)),
+                ...present("historyId", sections.find((section) => section.historyId !== undefined)?.historyId),
+                sections,
+            },
+        ];
+    });
+}
+
 /** The lists of a stored receipt, or of anything that carries them, read as data of any shape. */
 function receiptLists(stored: Record<string, unknown>): MemoryReceiptLists {
     return {
-        warnings: storedItems(stored.warnings).map(({ kind, detail }) => ({
+        warnings: storedItems(stored.warnings).map(({ kind, detail, pageId, heading }) => ({
             kind: storedText(kind) ?? "",
             ...present("detail", storedText(detail)),
+            ...present("pageId", storedText(pageId)),
+            ...present("heading", storedText(heading)),
         })),
         unverified: storedItems(stored.unverified).map((item) => ({
             kind: storedText(item.kind) ?? "",
@@ -470,6 +526,10 @@ function receiptLists(stored: Record<string, unknown>): MemoryReceiptLists {
         refused: storedItems(stored.refused).map((item) => ({
             candidate: candidateText(item.candidate),
             refusal: storedText(item.refusal) ?? "",
+            ...present(
+                "targetId",
+                storedText(isPlainObject(item.candidate) ? item.candidate.targetId : undefined) || undefined,
+            ),
         })),
     };
 }
@@ -514,7 +574,9 @@ export function memoryReceiptView(
         },
         ...lists,
         changes: receiptChanges(receipt.pages),
+        pages: receiptPageChanges(receipt.pages),
         ...present("model", storedText(receipt.model) || undefined),
+        ...present("modelName", storedText(receipt.modelName) || undefined),
         ...present("inputTokens", storedCount(receipt.inputTokens)),
         ...present("outputTokens", storedCount(receipt.outputTokens)),
         customPrompt: receipt.customPrompt === true,
@@ -978,15 +1040,53 @@ function parseDefaultPrompts(body: AnswerBody): StructuredMemoryDefaultPromptsAn
     return isPrompt(analysis) && isPrompt(patch) ? (body as StructuredMemoryDefaultPromptsAnswer) : null;
 }
 
+function storedRunSummary(value: unknown): StructuredMemoryRunsRound["summary"] {
+    if (value === "unavailable") return value;
+    if (!isPlainObject(value)) return undefined;
+    const {
+        totalRuns,
+        inputTokens,
+        outputTokens,
+        durationMs,
+        failedRuns,
+        deferredRuns,
+        detailedRuns,
+        byKind,
+        byStage,
+    } = value;
+    const hasTokens = (row: Record<string, unknown>) =>
+        isNonnegativeMetric(row.inputTokens) && isNonnegativeMetric(row.outputTokens);
+    if (
+        ![totalRuns, failedRuns, deferredRuns, detailedRuns].every(isNonnegativeCount) ||
+        ![inputTokens, outputTokens, durationMs].every(isNonnegativeMetric) ||
+        !isPlainObject(byKind) ||
+        !isPlainObject(byStage) ||
+        !Object.values(byKind).every((row) => isPlainObject(row) && isNonnegativeCount(row.runs) && hasTokens(row)) ||
+        !Object.values(byStage).every((row) => isPlainObject(row) && isNonnegativeMetric(row.calls) && hasTokens(row))
+    ) {
+        return undefined;
+    }
+    return value as unknown as StructuredMemoryRunsSummary;
+}
+
 function parseRunsRound(body: AnswerBody, cursor: number): StructuredMemoryRunsRound | null {
     const { revision, total, runs, next } = body;
-    return typeof revision === "string" &&
-        storedCount(total) !== undefined &&
-        Array.isArray(runs) &&
-        (next === null ||
-            (Number.isSafeInteger(next) && (next as number) > 0 && (cursor === 0 || (next as number) < cursor)))
-        ? (body as StructuredMemoryRunsRound)
-        : null;
+    if (
+        typeof revision !== "string" ||
+        typeof total !== "number" ||
+        !Number.isFinite(total) ||
+        !Array.isArray(runs) ||
+        (next !== null && (!isNonnegativeCount(next) || next === 0 || (cursor !== 0 && next >= cursor)))
+    ) {
+        return null;
+    }
+    return {
+        revision,
+        total,
+        runs,
+        next: typeof next === "number" ? next : null,
+        ...present("summary", cursor === 0 ? storedRunSummary(body.summary) : undefined),
+    };
 }
 
 /** A list of another `length` than the request's says nothing of the chats it named, by position. */
@@ -2824,9 +2924,16 @@ export type MemoryRunEventView = {
 /** What a Log row shows of a run. */
 export type MemoryRunView = {
     id: string;
+    kind: MemoryRunKind;
+    trigger?: StructuredMemoryLogRun["trigger"];
+    startedAt?: number;
+    usage?: MemoryRunUsage;
+    labels?: Record<string, string>;
+    subject?: MemoryRunSubject;
     /** The positions the run's window held, first to last, and how many messages it held. */
     range: { first: number; last: number; count: number } | null;
     model?: string;
+    modelName?: string;
     stageModels?: StructuredMemoryLogRun["stageModels"];
     inputTokens?: number;
     outputTokens?: number;
@@ -2840,10 +2947,13 @@ export type MemoryRunView = {
     answer?: string;
     /** The event the run committed, which can differ from what it extracted. */
     eventId?: string;
+    patchDeferred: boolean;
+    changes: MemoryReceiptPageChange[];
     /** Null for a run with no extraction. */
     event: MemoryRunEventView | null;
     candidates: {
         title: string;
+        targetId?: string;
         pageType?: string;
         created: boolean;
         reason: string;
@@ -2855,6 +2965,90 @@ export type MemoryRunView = {
     /** The preset's own prompts stood in for the defaults. */
     customPrompt: boolean;
 };
+
+function storedRunUsage(value: unknown): MemoryRunUsage | undefined {
+    if (!isPlainObject(value) || !Array.isArray(value.stages)) return undefined;
+    const stages = storedItems(value.stages).flatMap((row): MemoryStageUsage[] => {
+        const { calls, inputTokens, outputTokens, durationMs } = row;
+        const stage = MEMORY_USAGE_STAGES.find((entry) => entry === row.stage);
+        if (
+            stage === undefined ||
+            !isNonnegativeMetric(calls) ||
+            !isNonnegativeMetric(inputTokens) ||
+            !isNonnegativeMetric(outputTokens) ||
+            !isNonnegativeMetric(durationMs)
+        ) {
+            return [];
+        }
+        const breakdown = row.inputBreakdown;
+        const inputBreakdown: MemoryStageUsage["inputBreakdown"] = isPlainObject(breakdown)
+            ? Object.fromEntries(
+                  MEMORY_INPUT_BREAKDOWN_BUCKETS.flatMap((key) =>
+                      isNonnegativeMetric(breakdown[key]) ? [[key, breakdown[key]]] : [],
+                  ),
+              )
+            : undefined;
+        if (inputBreakdown && isPlainObject(breakdown) && breakdown.estimated === true) {
+            inputBreakdown.estimated = true;
+        }
+        return [
+            {
+                stage,
+                calls,
+                inputTokens,
+                outputTokens,
+                durationMs,
+                ...present("model", storedText(row.model) || undefined),
+                ...present("modelName", storedText(row.modelName) || undefined),
+                ...present(
+                    "status",
+                    MEMORY_USAGE_STATUSES.find((entry) => entry === row.status),
+                ),
+                ...present("inputBreakdown", inputBreakdown),
+            },
+        ];
+    });
+    return { stages };
+}
+
+function storedRunSubject(value: unknown): MemoryRunSubject | undefined {
+    if (!isPlainObject(value)) return undefined;
+    const { kind, events, pages, threads, verdicts } = value;
+    switch (kind) {
+        case "flush":
+            return isNonnegativeCount(events) && isNonnegativeCount(pages)
+                ? {
+                      kind,
+                      events,
+                      pages,
+                      ...present(
+                          "eventTitles",
+                          Array.isArray(value.eventTitles) ? storedTexts(value.eventTitles) : undefined,
+                      ),
+                  }
+                : undefined;
+        case "chapter":
+            return isNonnegativeCount(events)
+                ? {
+                      kind,
+                      events,
+                      ...present("title", storedText(value.title)),
+                      ...(value.remake === true ? { remake: true } : {}),
+                  }
+                : undefined;
+        case "threadReview":
+            if (!isNonnegativeCount(threads)) return undefined;
+            if (isPlainObject(verdicts)) {
+                const { done, cancelled, keep } = verdicts;
+                if (isNonnegativeCount(done) && isNonnegativeCount(cancelled) && isNonnegativeCount(keep)) {
+                    return { kind, threads, verdicts: { done, cancelled, keep } };
+                }
+            }
+            return { kind, threads };
+        default:
+            return undefined;
+    }
+}
 
 const quoteKey = (kind: string, text: string) => `${kind}\u0000${text}`;
 
@@ -2938,15 +3132,33 @@ export function memoryRunView(run: unknown): MemoryRunView {
     };
     const window = storedItems(stored.window);
     const positions = window.flatMap(({ index }) => storedCount(index) ?? []);
-    const { refused, unverified, warnings } = memoryReceiptView(stored.receipt, { newest: false, taskLive: false });
+    const { refused, unverified, warnings } = receiptLists(receipt);
+    const labels = isPlainObject(stored.labels)
+        ? Object.fromEntries<string>(
+              Object.entries(stored.labels).flatMap(([id, label]) =>
+                  typeof label === "string" && label.trim() ? [[id, label]] : [],
+              ),
+          )
+        : undefined;
+    const usage = storedRunUsage(stored.usage);
     const quotes = new Set(unverified.map(({ kind, text }) => quoteKey(kind, text)));
     return {
         id: storedText(stored.id) ?? "",
+        kind: MEMORY_RUN_KINDS.find((entry) => entry === stored.kind) ?? "record",
+        ...present(
+            "trigger",
+            MEMORY_RUN_TRIGGERS.find((entry) => entry === stored.trigger),
+        ),
+        ...present("startedAt", storedCount(stored.startedAt)),
+        ...present("usage", usage),
+        ...present("labels", labels),
+        ...present("subject", storedRunSubject(stored.subject)),
         range:
             positions.length > 0
                 ? { first: positions[0], last: positions[positions.length - 1], count: window.length }
                 : null,
         ...present("model", storedText(stored.model) || undefined),
+        ...present("modelName", storedText(stored.modelName) || undefined),
         ...present("stageModels", Object.keys(stageModels).length > 0 ? stageModels : undefined),
         ...present("inputTokens", storedCount(stored.inputTokens)),
         ...present("outputTokens", storedCount(stored.outputTokens)),
@@ -2955,12 +3167,16 @@ export function memoryRunView(run: unknown): MemoryRunView {
         ...present("reason", storedText(stored.reason) ?? storedText(receipt.reason)),
         ...present("error", storedText(stored.error)),
         ...present("answer", storedText(stored.answer)),
-        ...present("eventId", storedText(stored.eventId)),
+        ...present("eventId", storedText(stored.eventId) ?? storedText(receipt.eventId)),
+        patchDeferred:
+            receipt.patchDeferred === true || (usage?.stages.some(({ status }) => status === "deferred") ?? false),
+        changes: receiptPageChanges(receipt.pages),
         event: isPlainObject(analysis.event) ? runEventView(analysis.event, quotes) : null,
         candidates: storedItems(analysis.pageCandidates).map((candidate) => {
-            const { create, reason, confidence } = candidate;
+            const { create, targetId, reason, confidence } = candidate;
             return {
                 title: candidateText(candidate),
+                ...present("targetId", storedText(targetId) || undefined),
                 ...present("pageType", storedText(isPlainObject(create) ? create.type : undefined)),
                 created: isPlainObject(create),
                 reason: storedText(reason) ?? "",
@@ -2972,6 +3188,45 @@ export function memoryRunView(run: unknown): MemoryRunView {
         warnings,
         customPrompt: stored.customPrompt === true,
     };
+}
+
+/** The same totals as a chat summary, over only the run views currently held by the client. */
+export function memoryRunSummaryView(views: readonly MemoryRunView[]): StructuredMemoryRunsSummary {
+    const summary: StructuredMemoryRunsSummary = {
+        totalRuns: views.length,
+        inputTokens: 0,
+        outputTokens: 0,
+        durationMs: 0,
+        failedRuns: 0,
+        deferredRuns: 0,
+        detailedRuns: 0,
+        byKind: {},
+        byStage: {},
+    };
+    for (const view of views) {
+        const input = isNonnegativeMetric(view.inputTokens) ? view.inputTokens : 0;
+        const output = isNonnegativeMetric(view.outputTokens) ? view.outputTokens : 0;
+        summary.inputTokens += input;
+        summary.outputTokens += output;
+        summary.durationMs += isNonnegativeMetric(view.durationMs) ? view.durationMs : 0;
+        if (view.result === "failed") summary.failedRuns++;
+        if (view.patchDeferred) summary.deferredRuns++;
+
+        const kind = (summary.byKind[view.kind] ??= { runs: 0, inputTokens: 0, outputTokens: 0 });
+        kind.runs++;
+        kind.inputTokens += input;
+        kind.outputTokens += output;
+
+        if (view.usage === undefined) continue;
+        summary.detailedRuns++;
+        for (const stage of view.usage.stages) {
+            const total = (summary.byStage[stage.stage] ??= { calls: 0, inputTokens: 0, outputTokens: 0 });
+            total.calls += stage.calls;
+            total.inputTokens += stage.inputTokens;
+            total.outputTokens += stage.outputTokens;
+        }
+    }
+    return summary;
 }
 
 /** A chapter command's completed batch or remake, when the terminal still carries its result. */
@@ -3018,6 +3273,7 @@ export function memoryThreadReviewView(result: unknown): StructuredMemoryThreadR
 /** What the settings page shows of a test run: the shared result with its lists as plain text and its answers as data. */
 export type MemoryTestResultView = MemoryReceiptLists &
     Omit<StructuredMemoryTestResult, "kind" | "analysis" | "patches" | keyof MemoryReceiptLists> & {
+        modelName?: string;
         /** The model's answers as parsed, shown as text; absent when the call did not get that far. */
         analysis?: unknown;
         patches?: unknown;
@@ -3055,6 +3311,7 @@ export function memoryTestResultView(result: unknown): MemoryTestResultView | nu
         patchCalled: result.patchCalled === true,
         ...receiptLists(result),
         ...present("model", storedText(result.model) || undefined),
+        ...present("modelName", storedText(result.modelName) || undefined),
         inputTokens: storedCount(result.inputTokens) ?? 0,
         outputTokens: storedCount(result.outputTokens) ?? 0,
     };

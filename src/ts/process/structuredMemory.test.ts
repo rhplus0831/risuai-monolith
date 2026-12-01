@@ -5,7 +5,8 @@ import { readFileSync } from "node:fs";
 import type { Message } from "../../../shared/database.ts";
 import { strFromU8, strToU8, zipSync, unzipSync } from "fflate";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { storyTimeText } from "src/lib/Others/StructuredMemory/memoryText";
+import { memoryEntityResolver, memoryTimestampText, storyTimeText } from "src/lib/Others/StructuredMemory/memoryText";
+import { language } from "src/lang";
 import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import {
     memoryChapterMark,
@@ -32,11 +33,13 @@ import {
     readStructuredMemoryChapters,
     removeStructuredMemoryChapters,
     readStructuredMemoryStory,
+    readStructuredMemoryRuns,
     findStructuredMemory,
     readStructuredMemoryFile,
     joinMemoryCoverage,
     memoryEventView,
     memoryRunView,
+    memoryRunSummaryView,
     memoryTimelineRows,
     memoryChapterLayout,
     memoryChapterOutOfDate,
@@ -63,6 +66,7 @@ const { authFetch } = vi.hoisted(() => ({ authFetch: vi.fn<typeof import("../sto
 vi.mock("../storage/serverAuth", async () =>
     (await import("../storage/tests/serverAuthMock")).createServerAuthMock({ authFetch }),
 );
+vi.mock(import("src/ts/model/modellist"), () => ({ getModelInfo: vi.fn() }));
 
 const ref = { chaId: "character/문", chatId: "chat/one" };
 const base = "/api/memory/structured/character%2F%EB%AC%B8/chat%2Fone";
@@ -73,6 +77,244 @@ beforeEach(() => {
 afterEach(() => {
     setEpochMismatchListener(null);
     setResourceEpoch("");
+});
+
+it("accepts well-formed run summaries on the first round and keeps the runs when an optional summary is malformed", async () => {
+    const summary = {
+        totalRuns: 2,
+        inputTokens: 30,
+        outputTokens: 10,
+        durationMs: 3.5,
+        failedRuns: 1,
+        deferredRuns: 0,
+        detailedRuns: 1,
+        byKind: { record: { runs: 1, inputTokens: 20, outputTokens: 10 } },
+        byStage: { analysis: { calls: 1, inputTokens: 20, outputTokens: 10 } },
+    };
+    const round = { revision: "r", total: 2, runs: [{ id: "a" }], next: null };
+    for (const accepted of [summary, "unavailable"]) {
+        authFetch.mockResolvedValueOnce(Response.json({ ...round, summary: accepted }));
+        expect(await readStructuredMemoryRuns(ref)).toEqual({ outcome: "ok", value: { ...round, summary: accepted } });
+    }
+    for (const invalid of [
+        undefined,
+        null,
+        "busy",
+        { ...summary, failedRuns: -1 },
+        { ...summary, inputTokens: "30" },
+        { ...summary, byKind: { record: { runs: 1 } } },
+        { ...summary, byStage: { analysis: { calls: -1, inputTokens: 10, outputTokens: 0 } } },
+        { ...summary, byStage: [] },
+    ]) {
+        authFetch.mockResolvedValueOnce(Response.json({ ...round, summary: invalid }));
+        expect(await readStructuredMemoryRuns(ref)).toEqual({ outcome: "ok", value: round });
+    }
+    authFetch.mockResolvedValueOnce(Response.json({ ...round, summary }));
+    expect(await readStructuredMemoryRuns(ref, 2, "r")).toEqual({ outcome: "ok", value: round });
+});
+
+it("keeps run metadata, existing-page references and all applied page changes with their available history ids", () => {
+    const receipt = {
+        state: "recorded",
+        patchDeferred: true,
+        eventId: "saved-event",
+        pages: [
+            { pageId: "new", title: "New page", created: true },
+            { pageId: "relationships", title: "Contacts", created: false },
+            {
+                pageId: "updated",
+                title: "Updated page",
+                created: false,
+                sections: [
+                    { heading: "state", historyId: "history", highlighted: "edit" },
+                    { heading: "goals" },
+                    { heading: "inventory", historyId: 123 },
+                    { heading: 3 },
+                ],
+            },
+        ],
+        refused: [{ candidate: { targetId: "existing" }, refusal: "missingTarget" }],
+        warnings: [{ kind: "unknownHeading", detail: "detail", pageId: "updated", heading: "goals" }],
+    };
+    const stage = {
+        stage: "patch",
+        calls: 1,
+        inputTokens: 20,
+        outputTokens: 10,
+        durationMs: 0.5,
+        model: "id",
+        modelName: "Patch model",
+        status: "ok",
+    };
+    const view = memoryRunView({
+        kind: "flush",
+        trigger: "manual",
+        startedAt: 1000,
+        modelName: "Run model",
+        usage: {
+            stages: [
+                { ...stage, inputBreakdown: { system: 8, cast: -1, unrelated: 100, estimated: true } },
+                { ...stage, stage: "bogus" },
+                { ...stage, calls: "1" },
+                null,
+            ],
+        },
+        labels: { existing: "Old name", noisy: ["bad"], blank: " " },
+        subject: { kind: "flush", events: 1, pages: 3, eventTitles: ["Opened gate", null] },
+        analysis: { pageCandidates: [{ targetId: "existing", reason: "Named in the event", confidence: 0.9 }] },
+        receipt,
+    });
+    expect(view).toMatchObject({
+        kind: "flush",
+        trigger: "manual",
+        startedAt: 1000,
+        modelName: "Run model",
+        subject: { kind: "flush", events: 1, pages: 3, eventTitles: ["Opened gate"] },
+        eventId: "saved-event",
+        patchDeferred: true,
+        candidates: [{ targetId: "existing", title: "existing", created: false }],
+        refused: [{ targetId: "existing", candidate: "existing", refusal: "missingTarget" }],
+        warnings: [{ kind: "unknownHeading", detail: "detail", pageId: "updated", heading: "goals" }],
+    });
+    expect(view.labels).toEqual({ existing: "Old name" });
+    expect(view.usage).toEqual({ stages: [{ ...stage, inputBreakdown: { system: 8, estimated: true } }] });
+    expect(view.changes).toEqual([
+        { pageId: "new", title: "New page", created: true, sections: [] },
+        { pageId: "relationships", title: "Contacts", created: false, sections: [] },
+        {
+            pageId: "updated",
+            title: "Updated page",
+            created: false,
+            historyId: "history",
+            sections: [
+                { heading: "state", historyId: "history", kind: "edit" },
+                { heading: "goals" },
+                { heading: "inventory" },
+            ],
+        },
+    ]);
+    expect(memoryReceiptView(receipt, { newest: true, taskLive: false }).changes).toEqual([
+        { pageId: "new", title: "New page" },
+        { pageId: "updated", title: "Updated page", heading: "state", historyId: "history", kind: "edit" },
+    ]);
+    const malformed = memoryRunView({
+        kind: ["record"],
+        trigger: "unexpected",
+        startedAt: Infinity,
+        modelName: 1,
+        usage: { stages: {} },
+        labels: [],
+        subject: { kind: "chapter", events: -1 },
+        eventId: 1,
+        receipt: { patchDeferred: "true" },
+    });
+    expect(malformed).toMatchObject({ kind: "record", patchDeferred: false, changes: [] });
+    for (const field of ["trigger", "startedAt", "modelName", "usage", "labels", "subject", "eventId"]) {
+        expect(malformed).not.toHaveProperty(field);
+    }
+});
+
+it("totals loaded runs by kind and stage while counting failures, deferrals, and runs with detailed usage", () => {
+    const analysis = { stage: "analysis", calls: 1, inputTokens: 8, outputTokens: 1, durationMs: 0.5 };
+    const deferred = { stage: "patch", calls: 0, inputTokens: 0, outputTokens: 0, durationMs: 0, status: "deferred" };
+    const runs = [
+        { result: "failed", inputTokens: 10, outputTokens: -1, durationMs: 2 },
+        {
+            result: "recorded",
+            inputTokens: 8,
+            outputTokens: 1,
+            durationMs: 0.5,
+            receipt: { patchDeferred: true },
+            usage: { stages: [analysis, deferred] },
+        },
+        {
+            kind: "flush",
+            inputTokens: 12,
+            outputTokens: 2,
+            durationMs: 3,
+            usage: { stages: [{ ...deferred, calls: 1, inputTokens: 12, outputTokens: 2, status: "ok" }] },
+        },
+        { kind: "chapter", usage: { stages: [deferred] } },
+    ];
+    expect(memoryRunSummaryView(runs.map(memoryRunView))).toEqual({
+        totalRuns: 4,
+        inputTokens: 30,
+        outputTokens: 3,
+        durationMs: 5.5,
+        failedRuns: 1,
+        deferredRuns: 2,
+        detailedRuns: 3,
+        byKind: {
+            record: { runs: 2, inputTokens: 18, outputTokens: 1 },
+            flush: { runs: 1, inputTokens: 12, outputTokens: 2 },
+            chapter: { runs: 1, inputTokens: 0, outputTokens: 0 },
+        },
+        byStage: {
+            analysis: { calls: 1, inputTokens: 8, outputTokens: 1 },
+            patch: { calls: 1, inputTokens: 12, outputTokens: 2 },
+        },
+    });
+});
+
+it("resolves memory references by id before receipt draft titles and exposes missing ids only as tooltips", () => {
+    const missing = "aaaaaaaa-0000-4000-8000-000000000000";
+    const contents = {
+        pages: [
+            { id: "live", title: "Renamed" },
+            { id: "unrelated", title: "Unrelated title" },
+        ],
+        trash: [{ id: "trash", title: "Trashed name" }],
+        threads: [{ id: "live", title: "Saved thread" }],
+    };
+    const receipt = {
+        pages: [
+            { pageId: "live", title: " Old name " },
+            { pageId: "trash", title: "Old trash title" },
+            { pageId: "saved", title: "Snapshot" },
+            { pageId: "other", title: " snapshot " },
+        ],
+    };
+    const run = {
+        labels: {
+            live: "Stale live",
+            trash: "Stale trash",
+            saved: "Stale snapshot",
+            labelled: "Label",
+            "Old name": "Named in run",
+        },
+    };
+    const pageLabel = memoryEntityResolver("page", { contents, receipt, run });
+    expect(pageLabel("live")).toEqual({ label: "Renamed", id: "live", linkable: true });
+    expect(pageLabel("trash")).toEqual({ label: "Trashed name", id: "trash", trashed: true });
+    expect(pageLabel("saved")).toEqual({ label: "Snapshot" });
+    expect(pageLabel("labelled")).toEqual({ label: "Label" });
+    expect(pageLabel("Old name")).toEqual({ label: "Named in run" });
+    expect(pageLabel("  OLD NAME")).toEqual({ label: "Renamed", id: "live", linkable: true });
+    expect(pageLabel("OLD TRASH TITLE")).toEqual({ label: "Trashed name", id: "trash", trashed: true });
+    expect(pageLabel("SNAPSHOT")).toEqual({ label: "SNAPSHOT" });
+    expect(pageLabel("unrelated title")).toEqual({ label: "unrelated title" });
+    expect(pageLabel(missing)).toEqual({
+        label: language.structuredMemory.log.deletedPage,
+        missing: true,
+        title: missing,
+    });
+    const threadLabel = memoryEntityResolver("thread", { contents, receipt, run });
+    expect(threadLabel("live")).toEqual({ label: "Saved thread", id: "live", linkable: true });
+    expect(threadLabel("saved")).toEqual({ label: "Stale snapshot" });
+    expect(threadLabel("  OLD NAME")).toEqual({ label: "  OLD NAME" });
+    expect(threadLabel(missing)).toEqual({
+        label: language.structuredMemory.log.deletedThread,
+        missing: true,
+        title: missing,
+    });
+});
+
+it("formats stored run timestamps and leaves unreadable times blank", () => {
+    const time = Date.UTC(2026, 10, 12, 15, 16);
+    expect(memoryTimestampText(time)).toBe(new Date(time).toLocaleString());
+    expect(memoryTimestampText(0)).toBe(new Date(0).toLocaleString());
+    expect(memoryTimestampText(NaN)).toBe("");
+    expect(memoryTimestampText(undefined)).toBe("");
 });
 
 it("returns a failed restore after 30 seconds without the response body", async () => {

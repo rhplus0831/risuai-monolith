@@ -8,6 +8,7 @@
     import {
         memoryReceiptView,
         newestAssistantMessageId,
+        readStructuredMemoryContents,
         requestMemoryPanelTarget,
         revertStructuredMemoryChange,
         type MemoryReceiptChange,
@@ -17,7 +18,14 @@
     import { hypaV3ModalOpen } from "src/ts/stores.svelte";
     import MemoryLinkButton from "../Others/StructuredMemory/MemoryLinkButton.svelte";
     import { pressMemoryRecord } from "../Others/StructuredMemory/memoryRecordPress";
-    import { codeText, memoryReadFailureText } from "../Others/StructuredMemory/memoryText";
+    import {
+        codeText,
+        memoryEntityResolver,
+        memoryModelLabel,
+        memoryReadFailureText,
+        memoryTokenCountsText,
+    } from "../Others/StructuredMemory/memoryText";
+    import type { StructuredMemoryContents } from "../../../shared/structuredMemory.ts";
 
     /**
      * One assistant message's writer receipt, read from the held chat in
@@ -48,6 +56,7 @@
     let { chatRef, messageId, idx, locked, owner }: Props = $props();
 
     let expanded = $state(false);
+    let contents = $state.raw<StructuredMemoryContents | null>(null);
     let pressing = $state(false);
     let reverting = $state(false);
     /** The history entries reverted from this line: the receipt is a stored copy, which no revert changes. */
@@ -62,6 +71,22 @@
     const status = $derived(memoryTaskStatus(chatRef));
     const taskLive = $derived(status?.state === "queued" || status?.state === "running");
     const view = $derived(memoryReceiptView(stored, { newest, taskLive }));
+    const modelLabel = $derived(memoryModelLabel(view.model, view.modelName));
+    const resolvePage = $derived(memoryEntityResolver("page", { contents, receipt: view }));
+    const needsRefusedTitles = $derived(view.refused.some((item) => item.targetId !== undefined));
+
+    // Read current titles only for details that can use them. Saved titles are available immediately.
+    $effect(() => {
+        contents = null;
+        if (!expanded || !needsRefusedTitles) return;
+        let current = true;
+        void readStructuredMemoryContents(chatRef).then((read) => {
+            if (current && read.outcome === "ok") contents = read.value;
+        });
+        return () => {
+            current = false;
+        };
+    });
     /** The buttons are off: a press is in flight, the writer is working, or a job owns the message. */
     const busy = $derived(pressing || reverting || taskLive || locked);
     const revertDisabled = $derived(
@@ -99,7 +124,7 @@
             view.unverified.length > 0 ||
             view.refused.length > 0 ||
             view.error !== undefined ||
-            view.model !== undefined ||
+            modelLabel !== "" ||
             hasTokens,
     );
 
@@ -255,18 +280,19 @@
                 {#if view.refused.length > 0}
                     <span class="font-semibold">{text.refused}</span>
                     {#each view.refused as item}
-                        <span>
-                            {item.candidate}{item.refusal
+                        {@const entity = item.targetId === undefined ? undefined : resolvePage(item.targetId)}
+                        <span title={entity?.title}>
+                            {entity?.label ?? item.candidate}{item.refusal
                                 ? `: ${reasonText(language.structuredMemory.refusalKinds, item.refusal)}`
                                 : ""}
                         </span>
                     {/each}
                 {/if}
-                {#if view.model !== undefined}
-                    <span>{text.model}: {view.model}</span>
+                {#if modelLabel !== ""}
+                    <span title={view.model !== modelLabel ? view.model : undefined}>{text.model}: {modelLabel}</span>
                 {/if}
                 {#if hasTokens}
-                    <span>{text.tokens(view.inputTokens ?? 0, view.outputTokens ?? 0)}</span>
+                    <span>{memoryTokenCountsText(view.inputTokens ?? 0, view.outputTokens ?? 0)}</span>
                 {/if}
             </div>
         {/if}

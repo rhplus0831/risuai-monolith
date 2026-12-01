@@ -3,6 +3,7 @@
     import { alertConfirm } from "src/ts/alert";
     import {
         type MemoryTestResultView,
+        readStructuredMemoryContents,
         readStructuredMemoryDefaultPrompts,
     } from "src/ts/process/structuredMemory.svelte";
     import { characterList } from "src/ts/storage/characterStore.svelte";
@@ -12,11 +13,19 @@
     import TextAreaInput from "src/lib/UI/GUI/TextAreaInput.svelte";
     import type {
         StructuredMemoryDefaultPromptsAnswer,
+        StructuredMemoryContents,
         StructuredMemorySettings,
         StructuredMemorySlotWarnings,
     } from "../../../../shared/structuredMemory.ts";
     import { pressMemoryTest } from "../../Others/StructuredMemory/memoryRecordPress";
-    import { codeText, memoryReadFailureText, memoryReasonText } from "../../Others/StructuredMemory/memoryText";
+    import {
+        codeText,
+        memoryEntityResolver,
+        memoryModelLabel,
+        memoryReadFailureText,
+        memoryReasonText,
+        memoryTokenCountsText,
+    } from "../../Others/StructuredMemory/memoryText";
 
     /**
      * The preset's `fineTuning`, `analysisPrompt`, and `patchPrompt` controls. Enabling asks first and
@@ -51,10 +60,13 @@
     let showDefaults = $state(false);
     let ticking = $state(false);
     let testing = $state(false);
-    let result = $state<MemoryTestResultView | null>(null);
+    let result = $state.raw<MemoryTestResultView | null>(null);
+    let contents = $state.raw<StructuredMemoryContents | null>(null);
 
     const chatRef = $derived(currentChatRef());
     const owner = $derived(characterList().find((entry) => entry?.chaId === chatRef?.chaId));
+    const modelLabel = $derived(memoryModelLabel(result?.model, result?.modelName));
+    const resolvePage = $derived(memoryEntityResolver("page", { contents }));
 
     /** The defaults, read once; null after a read that did not answer, with the failure shown. */
     async function loadDefaults(): Promise<StructuredMemoryDefaultPromptsAnswer | null> {
@@ -124,6 +136,12 @@
             const answered = await pressMemoryTest(owner, ref);
             if (answered) {
                 result = answered;
+                contents = null;
+                if (answered.refused.some((item) => item.targetId !== undefined)) {
+                    void readStructuredMemoryContents(ref).then((read) => {
+                        if (result === answered && read.outcome === "ok") contents = read.value;
+                    });
+                }
             }
         } finally {
             testing = false;
@@ -250,10 +268,12 @@
                 {#if result.error !== undefined}
                     <span class="text-draculared" data-memory-test-error>{resultText.error}: {result.error}</span>
                 {/if}
-                {#if result.model !== undefined}
-                    <span>{receiptText.model}: {result.model}</span>
+                {#if modelLabel !== ""}
+                    <span title={result.model !== modelLabel ? result.model : undefined}
+                        >{receiptText.model}: {modelLabel}</span
+                    >
                 {/if}
-                <span>{receiptText.tokens(result.inputTokens, result.outputTokens)}</span>
+                <span>{memoryTokenCountsText(result.inputTokens, result.outputTokens)}</span>
                 <span>{result.patchCalled ? resultText.patchCalled : resultText.patchNotCalled}</span>
                 {#if result.warnings.length > 0}
                     <span class="font-semibold">{receiptText.warnings}</span>
@@ -274,8 +294,9 @@
                 {#if result.refused.length > 0}
                     <span class="font-semibold">{receiptText.refused}</span>
                     {#each result.refused as item}
-                        <span>
-                            {item.candidate}{item.refusal
+                        {@const entity = item.targetId === undefined ? undefined : resolvePage(item.targetId)}
+                        <span title={entity?.title}>
+                            {entity?.label ?? item.candidate}{item.refusal
                                 ? `: ${codeText(language.structuredMemory.refusalKinds, item.refusal)}`
                                 : ""}
                         </span>

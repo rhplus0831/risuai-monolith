@@ -331,7 +331,7 @@ it("shows run metrics and extracted items beside their verified or unverified qu
     expect(quotes.map((quote) => quote.dataset.memoryQuote)).toEqual([undefined, undefined, "unverified"]);
     expect(quotes.map((quote) => quote.previousElementSibling?.textContent?.trim())).toEqual([
         "Speaker",
-        "door / state: closed → open",
+        `door / ${language.structuredMemory.pages.headings.state}: closed → open`,
         expect.stringContaining("the fact"),
     ]);
     expect(row.textContent).toContain("Extracted title");

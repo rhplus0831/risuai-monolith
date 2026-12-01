@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { CustomModel } from "../../../shared/database.ts";
 import type { MemoryReceipt } from "../../../shared/structuredMemory.ts";
 
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
@@ -21,6 +22,7 @@ import { runServerJob } from "src/ts/process/serverCommands";
 import { resetMemoryTasks, noteMemoryTaskFrame } from "src/ts/process/memoryTasks.svelte";
 import { findCharacter, type AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
 import { noteRemoteStreaming, patchMessage } from "src/ts/storage/chatStore.svelte";
+import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import MemoryReceiptLine from "./MemoryReceiptLine.svelte";
 
@@ -110,7 +112,7 @@ it("updates a held message's collapsible receipt without remounting and names th
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(target.textContent).toContain("writer-model");
     expect(target.textContent).toContain("Check this evidence");
-    expect(target.textContent).toContain("Tokens: 12 in, 7 out");
+    expect(target.textContent).toContain("Tokens: 12 in (63%), 7 out (37%)");
     toggle.click();
     flushSync();
     expect(target.textContent).not.toContain("Check this evidence");
@@ -120,6 +122,87 @@ it("updates a held message's collapsible receipt without remounting and names th
     }
     patch(receipt({ state: "failed", reason: "requestFailed" }));
     expect(target.textContent).toContain(receiptText.notRecorded(failureReasons.requestFailed));
+});
+
+it("updates an open receipt when its custom model is renamed or deleted and shows no share for zero tokens", () => {
+    const model: CustomModel = {
+        id: "xcustom:::memory",
+        name: "Original model",
+        internalId: "memory",
+        url: "",
+        format: 0,
+        tokenizer: 1,
+        params: "",
+        flags: [],
+    };
+    settings.customModels = [model];
+    render();
+    patch(receipt({ model: model.id, inputTokens: 0, outputTokens: 0 }));
+    target.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click();
+    flushSync();
+    expect(target.textContent).toContain("Original model");
+    expect(target.textContent).toContain("Tokens: 0 in, 0 out");
+    expect(target.textContent).not.toContain("%");
+
+    settings.customModels = [{ ...model, name: "Renamed model" }];
+    flushSync();
+    expect(target.textContent).toContain("Renamed model");
+    settings.customModels = [];
+    flushSync();
+    expect(target.textContent).toContain(language.structuredMemory.log.deletedCustomModel);
+    expect(target.textContent).not.toContain(model.id);
+    expect(target.querySelector(`[title="${model.id}"]`)).not.toBeNull();
+});
+
+it("shows saved refused-page titles until current titles arrive and keeps refused drafts as text", async () => {
+    const id = "aaaaaaaa-0000-4000-8000-000000000000";
+    const missing = "bbbbbbbb-0000-4000-8000-000000000000";
+    let resolveContents!: (response: Response) => void;
+    const read = new Promise<Response>((resolve) => {
+        resolveContents = resolve;
+    });
+    const fetch = vi.mocked(authFetch).mockClear().mockReturnValueOnce(read);
+    render();
+    patch(
+        receipt({
+            pages: [{ pageId: id, created: false, title: "Saved title", sections: [] }],
+            refused: [
+                { candidate: { targetId: id, reason: "", confidence: 0.5 }, refusal: "missingTarget" },
+                { candidate: { targetId: missing, reason: "", confidence: 0.5 }, refusal: "missingTarget" },
+                {
+                    candidate: {
+                        create: { title: "<Draft>", type: "location", aliases: [] },
+                        reason: "",
+                        confidence: 0.5,
+                    },
+                    refusal: "lowConfidence",
+                },
+            ],
+        }),
+    );
+    expect(fetch).not.toHaveBeenCalled();
+    target.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click();
+    flushSync();
+    expect(target.textContent).toContain("Saved title");
+    expect(target.textContent).toContain("<Draft>");
+    expect(target.querySelector("draft")).toBeNull();
+    expect(target.querySelector(`[title="${missing}"]`)?.textContent).toContain(
+        language.structuredMemory.log.deletedPage,
+    );
+    expect(target.textContent).not.toContain(id);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/memory/structured/c/k", expect.anything());
+    resolveContents(
+        Response.json({
+            revision: "r",
+            pages: [{ id, title: "Current title" }],
+            threads: [],
+            runs: [],
+            events: [],
+        }),
+    );
+    for (let i = 0; i < 30; i++) await tick();
+    expect(target.textContent).toContain("Current title");
+    expect(target.textContent).not.toContain("Saved title");
 });
 
 it("records the newest message or resumes the chat through a job, and disables recording while the task or generation owns it", async () => {
