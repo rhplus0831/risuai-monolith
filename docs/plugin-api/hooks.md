@@ -4,14 +4,15 @@ Part of the [Risuai Plugin Development Guide](README.md).
 
 ## Script Handlers
 
-Modify content at different processing stages:
+Use `addRisuScriptHandler(mode, handler)` to transform text. Each handler receives the previous result.
+Return a string to replace it, including `""` to clear it, or return `null` or `undefined` to keep it.
+Removal takes the same mode and function you registered.
 
 ```javascript
-// Add handler for display output
-await Risuai.addRisuScriptHandler("display", async (content) => {
-  // Modify content before display
+const displayHandler = async (content) => {
   return content.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
-});
+};
+await Risuai.addRisuScriptHandler("display", displayHandler);
 
 // Add handler for user input
 await Risuai.addRisuScriptHandler("input", async (content) => {
@@ -20,58 +21,89 @@ await Risuai.addRisuScriptHandler("input", async (content) => {
 });
 
 // Remove handler
-await Risuai.removeRisuScriptHandler("display", handlerFunction);
+await Risuai.removeRisuScriptHandler("display", displayHandler);
 ```
 
 **Available modes:**
 
-- `'display'` - Modify content before showing to user
-- `'output'` - Modify AI output
-- `'process'` - Modify content during processing
-- `'input'` - Modify user input
+- `display` transforms text for rendering.
+- `output` transforms the model reply. A server job runs it on completed text, including after streaming.
+- `process` transforms prompt text and also runs when `parseRisuChat` requests the process pipeline.
+- `input` transforms user input before it is appended during generation.
 
 ### Read-only transform continuations
 
 Handlers invoked by a tab-side `editdisplay` or `editprocess` transform cannot write durable character, chat, settings or asset data through the v3 data APIs. This includes display rendering and `parseRisuChat(text, { processRegex: true })`'s process handlers. Job-callback hooks dispatched during generation keep their normal write behavior.
 
-Refusal logs `console.warn` naming the API, returns without writing, and does not throw or fail the transform:
+The host logs refused writes with `console.warn` and lets the transform continue.
 
-| API                                                                                              | Result while read-only                                                                             |
-| ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| `setCharacter`, `setChar`, `setCharacterToIndex`, `setChatToIndex`                               | `undefined`; no changes                                                                            |
-| `setDatabase`, `setDatabaseLite`                                                                 | `undefined`; the entire call is skipped, including plugin custom keys; use `pluginStorage` instead |
-| `changeColorScheme`, `setColorScheme`, `changeTextTheme`, `setCustomTextTheme`, `checkCharOrder` | `undefined`; no changes                                                                            |
-| `setArg("another-plugin::key", value)`                                                           | `undefined`; no changes                                                                            |
-| `sendChat`                                                                                       | `false`; no message or job is started                                                              |
-| `saveAsset`                                                                                      | `""` (no saved path); no asset is written                                                          |
-| `parseRisuChat`                                                                                  | Parsed text as usual, with `runVar` forced to `false` even if requested                            |
+| API                                                                                              | Result while read-only                                              |
+| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
+| `setCharacter`, `setChar`, `setCharacterToIndex`, `setChatToIndex`                               | `undefined`                                                         |
+| `setDatabase`, `setDatabaseLite`                                                                 | `undefined`. The host skips the entire call, including custom keys. |
+| `changeColorScheme`, `setColorScheme`, `changeTextTheme`, `setCustomTextTheme`, `checkCharOrder` | `undefined`                                                         |
+| `setArg("another-plugin::key", value)`                                                           | `undefined`                                                         |
+| `sendChat`                                                                                       | `false`                                                             |
+| `saveAsset`                                                                                      | `""`                                                                |
+| `parseRisuChat`                                                                                  | Parsed text with `runVar` forced to `false`.                        |
 
-Plugin-private state remains writable: `pluginStorage` (including its `_…PluginStorage` host aliases), the object returned by `getLocalPluginStorage()`, `safeLocalStorage` and its aliases, and your own arguments through `setArgument` or `setArg("your-plugin::key", value)`.
+Plugin storage remains writable, including `pluginStorage`, `getLocalPluginStorage()`, and `safeLocalStorage`.
+Your own arguments remain writable through `setArgument` or `setArg("your-plugin::key", value)`.
 
-The host checks all active contexts of the calling plugin instance at API entry. An overlapping writable hook of that same instance is also refused while a transform handler is in flight; target selection still follows the innermost context. A timed-out handler remains read-only until it settles. Exact attribution would require a call id in sandbox RPC.
+The host checks all active contexts of the calling plugin instance at API entry. An overlapping writable hook of
+that instance is subject to the same write restrictions. Target selection still follows the innermost context.
+A timed-out handler remains read-only until it settles.
 
-Accepted exclusions: `runLLMModel` remains available and its transport can persist returned inlays; `postPluginChannelMessage` does not pass the context to its receiver; `loadPlugins` creates instances that do not inherit the old context. General networking (`nativeFetch` and legacy `risuFetch`) and permission-grant bookkeeping remain available. These rules constrain the host data setters, not all indirect effects. `installPlugin` only returns a list approved by the user; saving that list requires `setDatabase`, which is refused here.
+`runLLMModel` remains available and its transport can persist returned inlays. General networking and permission
+checks remain available. Plugin channel messages carry no transform context to the receiver, and reloading
+starts fresh instances. The `installPlugin(plugins)` compatibility helper returns the new or changed API 3.0 entries the user confirms. Saving them requires
+`setDatabase`, which is subject to the write restriction.
 
 ## Text Replacers
 
-Replace or modify message arrays:
+Replacers require `replacer` permission. The second argument is the request mode.
+`beforeRequest` takes and returns a message array. `afterRequest` takes and returns text and runs on
+buffered successes. A streamed response can reach it if the caller first buffers it. Standalone
+`runLLMModel` calls skip both replacers.
 
 ```javascript
 // Add replacer before sending to AI
-await Risuai.addRisuReplacer("beforeRequest", async (messages, type) => {
+const beforeRequest = async (messages, mode) => {
   // Add system message
   return [{ role: "system", content: "You are a helpful assistant." }, ...messages];
-});
+};
+await Risuai.addRisuReplacer("beforeRequest", beforeRequest);
 
 // Add replacer after receiving from AI
-await Risuai.addRisuReplacer("afterRequest", async (content, type) => {
+await Risuai.addRisuReplacer("afterRequest", async (content, mode) => {
   // Modify response text
   return content.toUpperCase();
 });
 
 // Remove replacer
-await Risuai.removeRisuReplacer("beforeRequest", replacerFunction);
+await Risuai.removeRisuReplacer("beforeRequest", beforeRequest);
 ```
+
+## Chat Output Listeners
+
+`addRisuChatListener("output", callback)` requires `replacer` permission. It runs after the reply has been
+processed and committed, including after streaming, Lua output triggers, and host output transforms.
+Each listener is awaited in order and receives a fresh `{ char, chat, characterIndex, chatIndex, messageIndex }`
+snapshot. `char` is the speaker. `characterIndex` is the chat owner's current index, and `messageIndex` is
+`-1` if the output message was removed. A listener's exception is logged and later listeners still run.
+
+```javascript
+const logReply = ({ chat, messageIndex }) => {
+  const message = chat.message[messageIndex];
+  if (message) console.log(message.data);
+};
+await Risuai.addRisuChatListener("output", logReply);
+// Later, stop listening:
+await Risuai.removeRisuChatListener("output", logReply);
+```
+
+Use a [setter](data.md#character--chat-by-index) to persist changes. If work continues after the listener
+returns, use stable IDs to resolve the same chat and message again before writing.
 
 ## TTS Hooks
 
@@ -79,7 +111,8 @@ Risuai's plugin API lets you intercept Text-to-Speech just before synthesis and 
 
 ### `Risuai.addTTSPreprocessor(func)`
 
-Runs before TTS synthesis for every message, across every provider (including `webspeech`). The hook receives the text that is about to be spoken along with the active provider's name and the character id, and may return a replacement text or abort playback.
+Runs before synthesis, including for `webspeech`. The callback receives `{ text, ttsMode, characterId }`.
+Return `{ text }` to replace the text, `{ skip: true }` to suppress playback, or `undefined` to keep it.
 
 ```javascript
 //@name simple-tts-prefix
@@ -94,44 +127,42 @@ Runs before TTS synthesis for every message, across every provider (including `w
 
 ### `Risuai.addTTSPostprocessor(func)`
 
-Runs after the provider returns its audio, just before it is decoded and played. The hook receives the raw encoded bytes (mp3, wav, etc.) plus the MIME type. Return a replacement `{ audio, mimeType }` to swap the audio, `{ skip: true }` to suppress playback, or `undefined` / `void` to pass through unchanged.
-
-Does **not** run for the `webspeech` provider (the browser synthesizes and plays internally, so there is no audio buffer to intercept) or the `vits` provider (uses its own playback path).
+Runs on the buffered audio playback path. The callback receives `{ audio, mimeType, ttsMode, characterId }`,
+with encoded audio in an `ArrayBuffer`. Return replacement `audio` and/or `mimeType`, `{ skip: true }`
+to suppress playback, or `undefined` to keep the current values. `webspeech` and `vits` bypass this path.
 
 ```javascript
-//@name volume-normalize-tts
+//@name filter-tts-playback
 //@api 3.0
 
-(async () => {
-  await Risuai.addTTSPostprocessor(async (ctx) => {
-    // Decode to PCM inside the plugin iframe.
-    const audioCtx = new AudioContext();
-    const decoded = await audioCtx.decodeAudioData(ctx.audio);
-    // ... analyse peak amplitude, produce a normalised Float32Array,
-    //     re-encode to wav bytes as `newBytes` ...
-    return { audio: newBytes, mimeType: "audio/wav" };
-  });
-})();
+await Risuai.addTTSPostprocessor(({ audio }) => {
+  if (audio.byteLength === 0) return { skip: true };
+});
 ```
 
 ### Pipeline semantics
 
-- **Sequential.** Hooks run in registration order; each receives the previous hook's output.
+- **Sequential.** Each hook receives the previous hook's output, in registration order.
 - **Error isolation.** If a hook throws, its result is discarded and the next hook runs. TTS playback itself is not interrupted.
-- **No enforced timeout.** Matches the trust model of `addRisuScriptHandler` and `addRisuReplacer`. A hook that hangs will stall TTS playback for that message. Plugins that call slow services (auxiliary LLMs, remote audio processors) should implement their own `AbortController` + timer for cancellation.
+- **60 seconds per hook.** The pipeline logs a timeout, discards the result, and continues. The callback itself
+  can still be running, so manage cancellation for any network or audio work it starts.
 - **Short-circuit.** A hook that returns `{ skip: true }` stops the pipeline and aborts the TTS for that message. Later hooks are not called.
-- **No permission prompt.** These hooks are in the same trust category as `addRisuScriptHandler`. They transform text or audio that the plugin could already transmit via `nativeFetch`.
+- **No permission prompt.** TTS hooks register in the main instance.
 - **Auto-cleanup.** Hooks registered by a plugin are removed automatically when the plugin unloads.
 
 ## Body Interceptors
 
-Intercept and modify HTTP request bodies sent to LLM APIs (sensitive fields like API keys are stripped before your callback):
+Use `registerBodyIntercepter(callback)` on requests that opt into body interception. The callback receives
+the request body and a request-type string. The host keeps the previous body if a callback throws or returns
+a falsy value. Server-job requests refuse to pass a body containing a stored credential to the callback.
+Registration requires `replacer` permission and resolves to `{ id }` or `null` on denial. Interceptors
+receive no explicit chat context.
 
 ```javascript
 const interceptor = await Risuai.registerBodyIntercepter(async (body, type) => {
-  // Modify request body before it's sent
-  body.temperature = 0.7;
-  body.stream = true;
+  if (body && typeof body === "object" && !Array.isArray(body) && "temperature" in body) {
+    return { ...body, temperature: 0.7 };
+  }
   return body;
 });
 

@@ -2,87 +2,35 @@
 
 Part of the [Risuai Plugin Development Guide](README.md).
 
-## API v3.0 Architecture
+## The Iframe Sandbox
 
-### The Iframe Sandbox Model
+Each loaded plugin instance runs in a separate sandboxed iframe without same-origin access to the app. Use the iframe's
+`document` for your own UI. For main-document access, request a restricted `SafeDocument` wrapper through
+`getRootDocument()`. It resolves to `null` when the user denies `mainDom` or the caller is a chat instance.
+See [DOM access](dom.md#accessing-the-main-document) and [chat instances](lifecycle.md#chat-instances).
 
-API v3.0 plugins run inside a **sandboxed iframe** for security. This architecture provides:
+The iframe's content security policy blocks direct network connections such as `fetch` and WebSocket. Use
+[`Risuai.nativeFetch()`](network.md#nativefetch) for HTTP requests through the host.
 
-1. **Isolation**: Each plugin runs in its own isolated context
-2. **Security**: Limited access to the main application prevents data leaks
-3. **Custom UI**: The iframe can display custom interfaces
-4. **Structured Communication**: Data is safely passed using structured cloning
+## The Guest API
 
-```
-+=====================================+
-|   Main Risuai Application          |
-|                                     |
-|  +===============================+ |
-|  |  Plugin Iframe (Hidden)       | |
-|  |                               | |
-|  |  - Your Plugin Code           | |
-|  |  - Custom UI (optional)       | |
-|  |  - Risuai API access          | |
-|  +===============================+ |
-|                                     |
-|  Safe DOM Access via getRootDocument()
-+=====================================+
-```
-
-### Important: Everything is Async!
-
-**CRITICAL:** All API methods in v3.0 return Promises, even if they appear synchronous in the code. **Always use `await` or `.then()`** when calling API methods.
+`Risuai` and `risuai` are aliases. Host methods and methods on host wrappers return promises, including legacy methods
+such as `getArg` and `setArg`. The version properties are available as values.
 
 ```javascript
-// L WRONG - Will not work as expected
-const character = Risuai.getCharacter();
-
-//  CORRECT - Always use await
-const character = await Risuai.getCharacter();
-
-//  ALSO CORRECT - Using .then()
-Risuai.getCharacter().then((character) => {
-  // Work with character
-});
-```
-
-This applies to ALL `Risuai` API methods, including:
-
-- Data access (`getCharacter`, `getDatabase`, etc.)
-- DOM operations via `getRootDocument()`
-- Storage operations
-- All other API methods
-
-## Core Concepts
-
-### Accessing the API
-
-All API v3.0 functionality is available through the global `Risuai` object:
-
-```javascript
-// Get character data
-const character = await Risuai.getCharacter();
-
-// Access the main document
-const rootDoc = await Risuai.getRootDocument();
-```
-
-### The `Risuai` Object
-
-The `Risuai` global object is your gateway to all plugin functionality:
-
-```javascript
-// Version information
 console.log(Risuai.apiVersion); // "3.0"
 console.log(Risuai.apiVersionCompatibleWith); // ["3.0"]
 
-// Logging
-console.log("This appears as: [Risuai Plugin: PluginName] This...");
-
-// Container management
-await Risuai.showContainer("fullscreen"); // Show your iframe UI
-await Risuai.hideContainer(); // Hide your iframe UI
-
-// DOM access
-const doc = await Risuai.getRootDocument(); // Access main document safely
+const character = await Risuai.getCharacter();
+if (character) {
+  console.log(character.name);
+}
 ```
+
+The bridge copies serializable values such as character records. A snapshot can be edited locally and passed to a
+setter to persist a change. Host objects such as `SafeElement` are remote wrappers. Call their methods with
+`await`. Pass callbacks and wrappers as individual arguments. Callbacks or wrappers nested inside ordinary arrays
+or objects cannot cross the bridge.
+
+The iframe's own DOM methods and `console.log()` use the standard browser APIs. The legacy `Risuai.log(message)`
+method writes to the host console with a plugin-name prefix.

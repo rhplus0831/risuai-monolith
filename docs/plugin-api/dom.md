@@ -7,18 +7,13 @@ Part of the [Risuai Plugin Development Guide](README.md).
 Your plugin has access to **two separate DOM contexts**:
 
 1. **Your iframe's DOM** (standard `document` object)
-   - Full access using standard DOM APIs
-   - Hidden by default
-   - Use for your plugin's custom UI
-   - Sandboxed from the main application, no additional security restrictions and breaking changes expected
+   - Use standard DOM APIs to build your plugin UI.
+   - The iframe starts hidden and runs under the [sandbox's content security policy](architecture.md#the-iframe-sandbox).
 
 2. **Main application DOM** (via `getRootDocument()`)
-   - Restricted access through `SafeDocument`/`SafeElement` wrappers
-   - Use to interact with Risuai's interface
-   - Security restrictions prevent malicious behavior
-   - Additional restrictions might be added in the future for user safety, including breaking changes.
-
-We recommend using your iframe's DOM for custom UI whenever possible, and only access the main document when absolutely necessary.
+   - Request `mainDom` permission through `getRootDocument()`. The promise resolves to `SafeDocument`
+     or `null` if permission is denied or the caller is a chat instance.
+   - Use the async `SafeDocument` and `SafeElement` methods to interact with the host document.
 
 ## Accessing your Iframe's DOM
 
@@ -42,8 +37,9 @@ document.body.appendChild(container);
 **Remember: Use `await` because all API methods are async!**
 
 ```javascript
-// Get the root document
 const rootDoc = await Risuai.getRootDocument();
+const body = await rootDoc?.querySelector("body");
+if (!body) return;
 
 // Create elements
 const container = await rootDoc.createElement("div");
@@ -53,16 +49,13 @@ const button = await rootDoc.createElement("button");
 await button.setTextContent("Click Me!");
 await container.appendChild(button);
 
-// Query existing elements
-const chatArea = await rootDoc.querySelector(".chat-container");
-if (chatArea) {
-  await chatArea.appendChild(container);
-}
+await body.appendChild(container);
+await Risuai.onUnload(() => container.remove());
 ```
 
 ## SafeElement API
 
-The `SafeElement` wrapper provides secure DOM manipulation with these methods:
+The `SafeElement` wrapper exposes a subset of DOM operations.
 
 ### Element Manipulation
 
@@ -95,7 +88,7 @@ await element.setInnerText("Hello World");
 
 ### HTML Content (Auto-Sanitized)
 
-All HTML is automatically sanitized with DOMPurify to prevent XSS attacks:
+The host sanitizes HTML passed to `setInnerHTML` and `setOuterHTML` with DOMPurify.
 
 ```javascript
 // Set HTML (safe - scripts are removed)
@@ -120,10 +113,6 @@ For security reasons, only `x-` prefixed custom attributes can be directly acces
 //  Allowed - custom attributes
 await element.setAttribute("x-plugin-id", "my-id");
 const id = await element.getAttribute("x-plugin-id");
-
-// L Not allowed - will throw error
-await element.setAttribute("onclick", "alert()"); // Error!
-await element.setAttribute("href", "javascript:..."); // Error!
 ```
 
 Use dedicated methods for standard attributes:
@@ -173,6 +162,9 @@ const parent = await element.getParent();
 const matches = await element.matches(".selected");
 ```
 
+Queries and child lists wrap `HTMLElement` nodes. A single-element query returns `null` if its first match
+is missing or isn't an `HTMLElement`. Escape dynamic IDs and class names before passing them as selectors.
+
 ### Dimensions and Position
 
 ```javascript
@@ -182,8 +174,10 @@ const top = await element.clientTop();
 const left = await element.clientLeft();
 
 const rect = await element.getBoundingClientRect();
-const rects = await element.getClientRects();
 ```
+
+`getClientRects()` returns a host `DOMRectList`, which Chromium cannot clone across the iframe bridge.
+Use `getBoundingClientRect()` for the overall bounds.
 
 ### Event Listeners
 
@@ -191,6 +185,8 @@ Event listeners register on the wrapped element and return unique IDs. Normal DO
 bubble propagation applies, including capture listeners on ancestors receiving non-bubbling events.
 For document-wide listening, call `getRootDocument()` and register on the returned wrapper (requires
 permission).
+Listener IDs are tied to the underlying target, so another wrapper for that same target can remove the listener.
+Removal uses the original registration options. The host removes these listeners at plugin reload.
 
 ```javascript
 // Add event listener - returns ID for later removal
@@ -219,7 +215,8 @@ and `buttons`; keyboard events add `key`, `code`, and `repeat`. Both groups incl
 
 **Allowed Events (Random Delay for Anti-Fingerprinting):**
 
-- Keyboard: `keydown`, `keyup`, `keypress` (delayed randomly to prevent timing attacks)
+- Keyboard: `keydown`, `keyup`, `keypress`. Delivery is randomly delayed. Key events from password fields or
+  fields marked as secret, and keys pressed while the terminal notice is active, are suppressed.
 
 **Blocked Events:**
 All other event types are blocked for security reasons.
@@ -254,6 +251,7 @@ await element.scrollIntoView({ behavior: "smooth", block: "center" });
 
 ```javascript
 const doc = await Risuai.getRootDocument();
+if (!doc) return;
 
 // Create regular elements (limited to whitelist)
 const div = await doc.createElement("div");
@@ -266,7 +264,7 @@ const unknown = await doc.createElement("custom-element"); // Creates <div>
 // Create validated anchor links
 const link = await doc.createAnchorElement("https://example.com");
 
-// Only http/https allowed
+// Absolute HTTP or HTTPS URLs are accepted.
 const badLink = await doc.createAnchorElement("javascript:alert()"); // href becomes '#'
 ```
 
@@ -275,6 +273,10 @@ const badLink = await doc.createAnchorElement("javascript:alert()"); // href bec
 Use `SafeMutationObserver` to watch for changes:
 
 ```javascript
+const rootDoc = await Risuai.getRootDocument();
+const body = await rootDoc?.querySelector("body");
+if (!body) return;
+
 // Create observer
 // The callback receives a SafeClassArray<SafeMutationRecord>
 const observer = await Risuai.createMutationObserver(async (mutations) => {
@@ -301,16 +303,19 @@ const observer = await Risuai.createMutationObserver(async (mutations) => {
 });
 
 // Start observing
-const rootDoc = await Risuai.getRootDocument();
-const body = await rootDoc.querySelector("body");
 await observer.observe(body, {
   childList: true,
   subtree: true,
   attributes: true,
 });
+
+// Call await observer.disconnect() when you are done observing.
 ```
 
-`getAddedNodes()` and `getRemovedNodes()` include only `HTMLElement` nodes. Text nodes and SVG elements are excluded.
+`observe(element, options)` takes standard `MutationObserverInit` options and requires an element already in
+the main document. The host disconnects the observer on unload. `getAddedNodes()` and `getRemovedNodes()`
+include only `HTMLElement` nodes. A non-element mutation target is represented by its parent element, and
+records with no element to represent the target are omitted.
 
 ## SafeClassArray
 

@@ -2,212 +2,66 @@
 
 Part of the [Risuai Plugin Development Guide](README.md).
 
-## Best Practices
+## Await Calls and Handle Missing Data
 
-### 1. Always Use Async/Await
-
-All `Risuai` API methods are async - never forget `await`:
-
-```javascript
-// L WRONG
-const char = Risuai.getCharacter();
-console.log(char.name); // undefined or Promise
-
-//  CORRECT
-const char = await Risuai.getCharacter();
-console.log(char.name); // Works!
-```
-
-### 2. Wrap in Try-Catch
-
-Always handle errors gracefully:
+Host API calls and methods on host wrappers return promises. Handle a missing value or denied permission before
+using the result. In this example, `getCharacter()` can resolve to `undefined` when there is no selection.
 
 ```javascript
-(async () => {
-  try {
-    const data = await Risuai.getDatabase();
-    // Process data
-  } catch (error) {
-    console.log(`Error: ${error.message}`);
-  }
-})();
-```
-
-### 3. Use Plugin Storage for Persistence
-
-Prefer `pluginStorage` over `safeLocalStorage` for syncable data:
-
-```javascript
-//  Good - syncs across devices
-await Risuai.pluginStorage.setItem("settings", JSON.stringify(settings));
-
-// Device-specific only
-await Risuai.safeLocalStorage.setItem("device_id", id);
-```
-
-### 4. Clean Up Resources
-
-Remove event listeners when done:
-
-```javascript
-const listeners = [];
-
-// Store listener IDs
-listeners.push(await element.addEventListener("click", handler));
-
-// Clean up
-for (const id of listeners) {
-  await element.removeEventListener("click", id);
+try {
+  const character = await Risuai.getCharacter();
+  if (character) console.log(character.name);
+} catch (error) {
+  console.error("Could not read the character:", error.message);
 }
 ```
 
-### 5. Use Modern Naming Conventions
+For lists, request [chat summaries or pages](data.md#database-access). Data reads return copies. To save an edit,
+use the appropriate setter and handle its permission and context rules. For example, `setCharacter` requires
+`dbWrite` and logs a warning on denial. A [read-only transform](hooks.md#read-only-transform-continuations)
+also refuses the write.
 
-Prefer new API names over deprecated ones:
+## Keep Track of Resources
 
-```javascript
-//  Modern
-await Risuai.getCharacter();
-await Risuai.setCharacter(char);
-await Risuai.getArgument(key);
-
-// L Deprecated (still work but avoid)
-await Risuai.getChar();
-await Risuai.setChar(char);
-await Risuai.getArg(key);
-```
-
-### 6. Respect the Sandbox
-
-Don't try to break out of the iframe or access restricted APIs. The sandbox is for user security.
-
-### 7. Document Your Plugin
-
-Add clear comments and metadata:
+Use your iframe's DOM to build plugin UI. Main-document access requires `mainDom` and uses wrappers that restrict
+attributes to names starting with `x-`. Use `setTextContent` for plain text and `setInnerHTML` for sanitized
+markup. Use listener IDs for main-document cleanup.
 
 ```javascript
-//@name my_plugin
-//@display-name My Awesome Plugin
-//@api 3.0
-//@arg api_key string Get your key at https://example.com
-//@link https://github.com/user/plugin Documentation
-//@link https://github.com/user/plugin/issues Report Issues
-```
+const rootDoc = await Risuai.getRootDocument();
+const body = await rootDoc?.querySelector("body");
+if (!body) return;
 
-## Troubleshooting
-
-### My API calls return undefined
-
-**Problem:** Not using `await` on async methods.
-
-```javascript
-// L Wrong
-const char = Risuai.getCharacter();
-console.log(char); // Promise or undefined
-
-//  Correct
-const char = await Risuai.getCharacter();
-console.log(char); // Actual character object
-```
-
-### Can't set element attributes
-
-**Problem:** Trying to set non-`x-` prefixed attributes.
-
-```javascript
-// L Wrong - throws error
-await element.setAttribute("onclick", "alert()");
-
-//  Correct - use x- prefix for custom attributes
-await element.setAttribute("x-custom-id", "my-id");
-
-//  Or use dedicated methods
-await element.setStyle("color", "red");
-await element.setInnerHTML("<div>Safe content</div>");
-```
-
-### Event listeners not working
-
-**Problem:** Using standard addEventListener syntax or not storing the ID.
-
-```javascript
-// L Wrong - need await and ID storage
-element.addEventListener("click", handler);
-
-//  Correct
-const listenerId = await element.addEventListener("click", async (e) => {
-  // Handle event
-});
-
-// Later, remove with ID
-await element.removeEventListener("click", listenerId);
-```
-
-### Plugin storage not persisting
-
-**Problem:** Confusing `pluginStorage` with `safeLocalStorage`.
-
-- **`pluginStorage`**: Save-file specific, syncs across devices
-- **`safeLocalStorage`**: Device-specific, shared between plugins
-
-```javascript
-// For user preferences (syncs)
-await Risuai.pluginStorage.setItem("preference", "value");
-
-// For device-specific data
-await Risuai.safeLocalStorage.setItem("device_id", "uuid");
-```
-
-### Script tags being removed from HTML
-
-**Problem:** This is intentional! All HTML is sanitized with DOMPurify.
-
-```javascript
-// Scripts are removed for security
-await element.setInnerHTML('<script>alert("XSS")</script>');
-// Result: empty element (script removed)
-
-// Use event listeners instead
 const button = await rootDoc.createElement("button");
-await button.setTextContent("Click Me");
-await button.addEventListener("click", async () => {
-  console.log("Button clicked!");
+await button.setTextContent("Plugin action");
+const id = await button.addEventListener("click", () => console.log("Clicked"));
+await body.appendChild(button);
+
+await Risuai.onUnload(async () => {
+  await button.removeEventListener("click", id);
+  await button.remove();
 });
 ```
 
-### Can't access iframe DOM from root
+Read or cancel `nativeFetch` response bodies. Use the supplied signal in [provider requests](network.md#custom-ai-provider)
+so pending work can stop when the request is cancelled.
 
-**Problem:** Trying to access your iframe's `document` from root or vice versa.
+## Choose the Storage Scope
 
-```javascript
-// L Wrong - these are separate contexts
-const rootDoc = await Risuai.getRootDocument();
-await rootDoc.querySelector("#my-iframe-element"); // Won't find it
-```
+Use `pluginStorage` for per-plugin state that syncs across devices. It accepts JSON data, so you can store an
+object directly.
 
 ```javascript
-//  Correct - access each separately
-// Your iframe's DOM:
-document.getElementById("my-iframe-element");
-
-// Risuai's main DOM:
-const rootDoc = await Risuai.getRootDocument();
-await rootDoc.querySelector(".Risuai-element");
+await Risuai.pluginStorage.setItem("preferences", { theme: "dark" });
+await Risuai.safeLocalStorage.setItem("device_id", "unique-id");
 ```
 
-### Changes not saving to database
+`safeLocalStorage` is browser-local and shared by plugins. `getLocalPluginStorage()` is shared and server-backed.
+If a value seems to disappear after reload, check whether the user [listed it as an instance-local key](lifecycle.md#chat-instances)
+or a [storage conflict discarded the queued write](data.md#when-a-write-is-saved).
 
-**Problem:** Forgetting to call `setDatabase()` or `setDatabaseLite()`.
+## Keep Hooks Bound to Their Chat
 
-```javascript
-// L Wrong - changes not saved
-const db = await Risuai.getDatabase();
-db.characters.push(newChar);
-
-//  Correct - save changes
-const db = await Risuai.getDatabase();
-db.characters.push(newChar);
-await Risuai.setDatabase(db); // Or setDatabaseLite(db)
-```
-
----
+Register hooks during startup so a [chat instance](lifecycle.md#chat-instances) can match the main instance.
+Await work that needs the hook's target within the hook callback. For detached work, carry character, chat, and
+message IDs and re-resolve indexes before writing. A later selection or reorder can change what an index refers to.

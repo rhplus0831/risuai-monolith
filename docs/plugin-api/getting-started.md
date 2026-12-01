@@ -4,7 +4,7 @@ Part of the [Risuai Plugin Development Guide](README.md).
 
 ## What are Risuai Plugins?
 
-Risuai plugins are JavaScript extensions that can add new features, customize behavior, and integrate with external services. Plugins run in a secure, sandboxed environment to protect user data and privacy.
+Risuai plugins are JavaScript extensions that can add new features, customize behavior, and integrate with external services. Plugins run in a sandboxed iframe and use the host API to access application data.
 
 ## Plugin Structure
 
@@ -12,15 +12,17 @@ Risuai plugins are JavaScript extensions that can add new features, customize be
 
 We recommend starting with our TypeScript plugin template for best practices and type safety.
 
-You can download the TypeScript template from the Risuai app -> Plugin Settings -> </> Menu -> Download plugin template.
+Download and unpack the [TypeScript starter archive](../../public/plugin_start.7z).
 
 If you are using IDE like Visual Studio Code, you can open the template folder directly and start coding with IntelliSense support.
 
 ### Initial Setup
 
-You can import your plugin script directly in Risuai app via Plugin Settings -> Import Plugin.
+In Settings > Plugins, use the **+** button to import a `.js` or `.ts` file. TypeScript imports are transpiled to JavaScript.
 
-If your browser supports local file access, we recommend the **Hot Reload** feature for a faster development cycle. To use Hot Reload, import the plugin via Plugin Settings -> </> Menu -> Import plugin with hot reload
+For live development in a browser with the File System Access API, choose **Import plugin with hot reload**
+from the code menu in Settings > Plugins. The app polls the selected file every 500 ms and re-imports it when it changes.
+Regular imports offer a [permission review](lifecycle.md#permissions). Hot reload skips that review.
 
 ### Basic Structure
 
@@ -48,8 +50,7 @@ Every plugin starts with metadata comments and a main script:
 
 ### Metadata Comments
 
-Metadata comments define your plugin's identity and configuration:
-It must be placed at the very top of your plugin script.
+Put metadata at the top of the script, with each header starting in the first column.
 
 #### Required Metadata
 
@@ -81,7 +82,7 @@ It must be placed at the very top of your plugin script.
   ```javascript
   //@risu-arg setting_name string Description of the setting
   //@arg max_items int Maximum number of items
-  //@risu-arg api_key string Your API key {{password}} {{placeholder::Paste key}}
+  //@risu-arg api_key string Your API key {{placeholder::Paste key}}
   ```
 
   Syntax: `//@risu-arg <name> <type> <description and optional metadata>` (the alias uses the same syntax).
@@ -112,10 +113,9 @@ It must be placed at the very top of your plugin script.
   a value stops import with `plugin allowed IPC declaration is incorrect, did you put space after //@allowed-ipc?`.
 
   `Risuai.postPluginChannelMessage(pluginName, channelName, message)` requires both sides to allow each other:
-  the receiver's `allowedIPC` must include the sender's internal name, and the sender's must include the receiver's.
-  Missing permission on either side logs a warning and returns without delivering the message; a missing receiver also
-  warns and returns. With both checks passed, a registered channel listener receives the message and
-  `{ sender, channel }`.
+  list the other plugin in each script. For a missing receiver or allowlist entry, the host logs a warning and skips
+  delivery. Use `addPluginChannelListener(channelName, callback)` in the receiver. The callback receives the message
+  and `{ sender, channel }`. The send resolves without waiting for the receiver to finish.
 
 - **`//@link`** - Add custom links
 
@@ -124,7 +124,7 @@ It must be placed at the very top of your plugin script.
   //@link https://example.com/support Get Support
   ```
 
-  The links will appear in the plugin settings UI.
+  Use HTTPS URLs. The links appear in the plugin settings UI.
 
 - **`//@update-url`** - URL to check for updates
 
@@ -132,7 +132,8 @@ It must be placed at the very top of your plugin script.
   //@update-url https://raw.githubusercontent.com/username/repo/branch/plugin.js
   ```
 
-  Put your plugin's latest raw js file URL here for automatic update checks. The server must support CORS and Range requests. We recommend hosting on GitHub repo and referencing the raw file URL. (e.g. `https://raw.githubusercontent.com/username/repo/branch/plugin.js`).
+  Use an absolute HTTPS URL for the latest plugin script. The update checker requests `Range: bytes=0-512` to read
+  the version. The full script is fetched when the user chooses to update.
 
 - **`//@version`** - Version of your plugin
 
@@ -140,5 +141,5 @@ It must be placed at the very top of your plugin script.
   //@version 1.0.0
   ```
 
-  Required for update checks. Although other version formats are supported, we recommend using [Semantic Versioning](https://semver.org/) (e.g. `1.0.0`, `2.1.3`).
-  This should be updated manually by you whenever you release a new version. Unlike other metadata, it must be near the top of the file, ideally right below the `//@name` and `//@api` metadata, so that the update checker can read it easily.
+  Required with `//@update-url`. Use a dot-separated numeric version of at least `0.0.1`. The checker compares the
+  numeric components. Bump the version for each release and finish the entire header within the first 500 UTF-8 bytes.

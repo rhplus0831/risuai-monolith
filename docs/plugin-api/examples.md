@@ -16,27 +16,27 @@ Part of the [Risuai Plugin Development Guide](README.md).
     await Risuai.registerSetting(
       "Theme Settings",
       async () => {
-        const theme = await Risuai.getArgument("theme");
-
         document.body.innerHTML = `
           <div style="padding: 20px; background: #2d2d2d; color: white; font-family: sans-serif;">
             <h1>Theme Settings</h1>
-            <p>Current theme: <strong>${theme}</strong></p>
+            <p>Current theme: <strong id="current-theme"></strong></p>
             <button id="light-btn">Light Theme</button>
             <button id="dark-btn">Dark Theme</button>
             <button id="close-btn">Close</button>
           </div>
         `;
 
-        document.getElementById("light-btn").addEventListener("click", async () => {
-          await Risuai.setArgument("theme", "light");
-          console.log("Theme set to light");
-        });
+        const currentTheme = document.getElementById("current-theme");
+        currentTheme.textContent = (await Risuai.getArgument("theme")) || "System default";
 
-        document.getElementById("dark-btn").addEventListener("click", async () => {
-          await Risuai.setArgument("theme", "dark");
-          console.log("Theme set to dark");
-        });
+        async function selectTheme(theme) {
+          await Risuai.setArgument("theme", theme);
+          await Risuai.changeColorScheme(theme);
+          currentTheme.textContent = theme;
+        }
+
+        document.getElementById("light-btn").addEventListener("click", () => selectTheme("light"));
+        document.getElementById("dark-btn").addEventListener("click", () => selectTheme("dark"));
 
         document.getElementById("close-btn").addEventListener("click", async () => {
           await Risuai.hideContainer();
@@ -44,8 +44,8 @@ Part of the [Risuai Plugin Development Guide](README.md).
 
         await Risuai.showContainer("fullscreen");
       },
-      "https://example.com/icon_src_here.png",
-      "img",
+      "⚙️",
+      "html",
     );
 
     console.log("Settings panel registered");
@@ -64,6 +64,9 @@ Part of the [Risuai Plugin Development Guide](README.md).
 
 (async () => {
   try {
+    let infoBox;
+    await Risuai.onUnload(() => infoBox?.remove());
+
     await Risuai.registerButton(
       {
         name: "Show Character Info",
@@ -73,11 +76,14 @@ Part of the [Risuai Plugin Development Guide](README.md).
       },
       async () => {
         const char = await Risuai.getCharacter();
+        if (!char) return;
 
         const rootDoc = await Risuai.getRootDocument();
-        const body = await rootDoc.querySelector("body");
+        const body = await rootDoc?.querySelector("body");
+        if (!body) return;
 
-        const infoBox = await rootDoc.createElement("div");
+        await infoBox?.remove();
+        infoBox = await rootDoc.createElement("div");
         await infoBox.setStyle("position", "fixed");
         await infoBox.setStyle("top", "50%");
         await infoBox.setStyle("left", "50%");
@@ -87,20 +93,20 @@ Part of the [Risuai Plugin Development Guide](README.md).
         await infoBox.setStyle("border", "2px solid black");
         await infoBox.setStyle("zIndex", "9999");
 
-        await infoBox.setInnerHTML(`
-          <h2>${char.name}</h2>
-          <p><strong>Description:</strong> ${char.description || "No description"}</p>
-          <button id="close-info">Close</button>
-        `);
+        const title = await rootDoc.createElement("h2");
+        await title.setTextContent(char.name);
+        await infoBox.appendChild(title);
 
+        const description = await rootDoc.createElement("p");
+        await description.setTextContent(char.description || "No description");
+        await infoBox.appendChild(description);
+
+        const closeBtn = await rootDoc.createElement("button");
+        await closeBtn.setTextContent("Close");
+        const panel = infoBox;
+        await closeBtn.addEventListener("click", () => panel.remove(), { once: true });
+        await infoBox.appendChild(closeBtn);
         await body.appendChild(infoBox);
-
-        const closeBtn = await infoBox.querySelector("#close-info");
-        if (closeBtn) {
-          await closeBtn.addEventListener("click", async () => {
-            await infoBox.remove();
-          });
-        }
       },
     );
     console.log("Character info button registered");
@@ -120,6 +126,8 @@ Part of the [Risuai Plugin Development Guide](README.md).
 (async () => {
   try {
     const rootDoc = await Risuai.getRootDocument();
+    const body = await rootDoc?.querySelector("body");
+    if (!body) return;
 
     // Add a status indicator
     const indicator = await rootDoc.createElement("div");
@@ -134,10 +142,8 @@ Part of the [Risuai Plugin Development Guide](README.md).
     await indicator.setStyle("borderRadius", "5px");
     await indicator.setTextContent("Plugin Active");
 
-    const body = await rootDoc.querySelector("body");
-    if (body) {
-      await body.appendChild(indicator);
-    }
+    await body.appendChild(indicator);
+    await Risuai.onUnload(() => indicator.remove());
 
     // Monitor DOM changes
     let changeCount = 0;
@@ -170,13 +176,10 @@ Part of the [Risuai Plugin Development Guide](README.md).
       await indicator.setTextContent(`Changes: ${changeCount}`);
     });
 
-    if (body) {
-      await observer.observe(body, {
-        childList: true,
-        subtree: true,
-        attributes: false,
-      });
-    }
+    await observer.observe(body, {
+      childList: true,
+      subtree: true,
+    });
 
     console.log("DOM monitoring started");
   } catch (error) {
@@ -205,7 +208,7 @@ Part of the [Risuai Plugin Development Guide](README.md).
       return content;
     });
 
-    // Process user input to add timestamps
+    // Record when the input handler last ran
     await Risuai.addRisuScriptHandler("input", async (content) => {
       const timestamp = new Date().toLocaleTimeString();
       await Risuai.pluginStorage.setItem("last_input_time", timestamp);

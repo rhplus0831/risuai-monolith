@@ -15,13 +15,29 @@ await Risuai.onUnload(async () => {
 });
 ```
 
+The host starts unload callbacks in registration order and gives their promises up to one second in total
+before teardown. Registrations made after unload begins are refused. The host removes registered hooks, UI,
+and observers. Remove any main-document elements you inserted yourself.
+
 ### Reload All Plugins
 
-Force a reload of all plugins (use sparingly):
+In a main instance, `loadPlugins()` queues a local reload of the enabled plugins. It destroys the calling sandbox
+and starts new iframes. Put any required work before the call. New guest scripts can still be initializing when
+the host finishes its reload.
 
 ```javascript
 await Risuai.loadPlugins();
 ```
+
+Reloads triggered by synced changes or by changing the chat-instance settings wait for active plugin work and jobs
+in the tab to finish. An unfinished hook or stream can keep that reload waiting.
+
+### Remote-host completion notifications
+
+In Settings > Plugins, users can opt a plugin into delaying remote-host completion notifications until it is
+quiet. The quiet period is 1–60 seconds (default 3). Work in the main instance and every chat instance of the
+plugin counts, including work for other chats. A guest timer with no host work in flight can appear quiet.
+The display settings cap the total wait.
 
 ## Chat Instances
 
@@ -34,39 +50,38 @@ generates, beside the plugin's usual **main instance**.
 list of **instance-local storage keys**. Updates, re-imports and `setDatabase` keep both settings. Starting a chat
 instance requires the switch to be on and the list to hold at least one key. Every loaded instance keeps its own
 in-memory value for each listed key. The main instance uses these keys even with the switch off. Each value starts
-empty, is never saved or synced, and hides the saved value of the same key. `keys()`, `key(i)` and `length()` list
-the saved keys without the listed ones, then the instance's own keys. The list applies to `pluginStorage`.
-`getLocalPluginStorage()` and `safeLocalStorage` stay shared. A plugin that writes a "this instance is the active
-one" guard key at startup needs that key listed, or each new instance takes the guard from the others. A plugin
-known to have such a key gets it offered as a suggestion.
+absent, is never saved or synced, and hides the saved value of the same key. Enumeration lists the visible
+persisted keys first, then the private keys set in that instance. `pluginStorage.clear()` clears the caller's private
+values and the plugin's persisted storage, including hidden keys. Other instances keep their private values.
+The list applies to `pluginStorage`. `getLocalPluginStorage()` and `safeLocalStorage` stay shared.
+A plugin that writes a startup guard key to mark itself active needs that key listed, or each new instance takes
+the guard from the others. The settings suggest known guard keys.
 
 **When a chat instance runs your hooks.** When this tab sends a chat and creates its server job, it first starts (or
 reuses) that chat's instance and waits until it is ready, at most 15 seconds. Ready means its top-level script has
-returned and it has registered as many hooks of each kind (script handlers, replacers, chat listeners) as the main
-instance has. For that job, the `beforeRequest` and `afterRequest` replacers, the `input`, `process`, `output` and
-`display` script handlers and the `output` chat listeners (`addRisuChatListener`) then run in the chat instance, and
-the main instance's hooks of those kinds do not run. A kind the chat instance did not register still runs in the main
-instance. The tab's own requests and display rendering outside a job keep using the main instance.
+returned and it matches the main instance's registration count for each kind the main instance registered
+(script handlers, replacers, chat listeners). A bound job uses the chat instance's `beforeRequest` and
+`afterRequest` replacers, `input`, `process`, `output`, and `display` script handlers, and `output` chat
+listeners in place of the main instance's hooks. A previously registered kind with no live chat-instance handlers
+falls back to the main instance. Tab-local requests and display rendering outside a job use the main instance.
 
 **What a chat instance sees.**
 
 - `getCurrentCharacterIndex`, `getCurrentChatIndex`, `getCharacter` and the other "current" calls answer with its
-  chat, also from a timer after the hook returned, whatever chat the tab shows. Once the chat is deleted, those calls
-  fail and the instance is ended.
+  fixed chat outside a hook, including from timers. Explicit indexes still address their named entries. Calls
+  requiring the fixed target reject if it leaves the active chat list, and the instance is disposed.
 - It has no UI: `getRootDocument()` returns `null`, `showContainer` and `hideContainer` do nothing, and native
   `alert`, `confirm` and `prompt` in its iframe open nothing. `Risuai.alert` and `alertError` go to the console, and
   `alertConfirm` answers `false`.
-- It asks the user nothing. `requestPluginPermission` and every API that needs consent answer from an answer the user
-  already gave on this page, else from a saved grant, else `false`. Give the plugin standing grants (Settings >
-  Plugins > Permissions) for the work it does in hooks. `installPlugin` and plugin entries in `setDatabase` are
-  declined without a dialog, and `loadPlugins` does nothing.
+- Its consent checks use a cached page answer, else a saved grant for its script, else `false`.
+  A saved grant remains usable when due for reconfirmation. The check opens no prompt and renews no grant.
+  `installPlugin` and plugin entries in `setDatabase` are declined without a dialog, and `loadPlugins` does nothing.
 - Chat instances register script handlers, replacers and chat listeners in their own hook sets. `onUnload` and
   `onStorageDiscarded` are available in both roles and cleaned up with the instance that registered them.
   `addProvider`, `registerMCP`, `registerBodyIntercepter`, `addTTSPreprocessor`, `addTTSPostprocessor`, plugin
-  channel listeners, `registerSetting`, `registerButton` and `setChatPanel` register nothing but return what they
-  normally return, and
-  `unregisterUIPart`, `unregisterMCP` and `unregisterBodyIntercepter` remove nothing, so a chat instance's cleanup
-  never removes the main instance's UI.
+  channel listeners, `registerSetting`, `registerButton` and `setChatPanel` leave the main registries alone.
+  UI registration calls still return IDs. `registerBodyIntercepter` returns an ID if its silent permission
+  check succeeds, or `null` on denial. The matching removal methods leave main registrations in place.
 - `getRuntimeInfo()` does not say which kind of instance is running.
 
 **How long it lives.** A chat instance can serve several jobs for its chat. It ends with the main instance (on disable,
@@ -77,7 +92,7 @@ replacement. At capacity the tab disposes the least recently used idle, unbound 
 it. If none is eligible, the new job uses the main instance. Your `onUnload` callbacks run in each instance when it
 ends.
 
-**What it cannot do.**
+**Fallbacks and limits.**
 
 - Its memory is its own: nothing moves between instances, to another tab that takes the job over, or across a reload.
   A job this tab did not create (taken over, resumed after a reload) runs in the main instance.
@@ -117,13 +132,14 @@ and from Settings > Plugins > Permissions. A permission allowed there is not ask
 until the plugin's script changes; an update shows the list again with the previous version's permissions checked. So
 a call that needs consent may resolve without any prompt.
 
-`'dbWrite'` is requested automatically by `setDatabase`, `setDatabaseLite`, `setCharacter`, `setChar`,
-`setCharacterToIndex` and `setChatToIndex`, separately from `'db'`: a plugin that may read the database is still asked
-before its first write. Like `'db'`, the answer holds for the page load and is asked again when the last grant is older
-than three days. If the user declines, the call writes nothing, logs a warning and resolves `undefined`. The call's
-target (the selected character and presets, or the character and chat at the given indexes) is the one when the call
-was made, even if the user changes the selection while the prompt is open. A name that is not a permission answers
-`false` without a prompt.
+The database and character/chat setters request `dbWrite` automatically. The host captures their targets at API
+entry, before consent. Denial logs a warning and resolves to `undefined` without writing.
+
+Permission answers are cached until unload, reset, or revocation. When there is no cached answer, the APIs that use
+periodic reconfirmation can prompt again after three days for a non-standing grant. This includes the database read
+and write APIs, replacer and chat listener registration, provider invocation, and inlay reads.
+`requestPluginPermission(name)` checks without requesting periodic reconfirmation. An unknown name resolves to
+`false` without prompting.
 
 A grant is not permanent: the user can reset a plugin's permissions or change its permission list in Settings >
 Plugins, and removing a plugin revokes its grants. After a reset, `requestPluginPermission` and the APIs that need

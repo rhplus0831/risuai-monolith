@@ -4,49 +4,48 @@ Part of the [Risuai Plugin Development Guide](README.md).
 
 ## Asset Management
 
-```javascript
-// Read image assets
-const imageData = await Risuai.readImage("asset-id");
+`readImage(path)` reads bytes from an asset filename, with an optional `assets/` prefix. Pass a filename
+without path separators after that prefix. `saveAsset(data)` takes a `Uint8Array` and resolves to an
+`assets/<id>.png` path. Use PNG bytes for the saved PNG asset.
 
-// Save assets
-const savedPath = await Risuai.saveAsset(assetData);
+```javascript
+async function copyPng(path) {
+  const bytes = await Risuai.readImage(path);
+  if (!bytes) return "";
+  return await Risuai.saveAsset(bytes);
+}
 ```
 
 In a read-only transform continuation, `saveAsset` warns and resolves to `""` without writing. Check for a nonempty path before using it.
 
 ### Inlay Assets (user-attached images / audio / video)
 
-Inlay assets are files the **user attaches** to a chat message (e.g. drag-and-dropped images). Raw message text contains a placeholder of the form `{{inlayed::<uuid>}}` referencing the asset.
+Raw chat text can contain `{{inlayed::<uuid>}}` placeholders for inline media, including user attachments.
+`readInlay(id)` requires `inlay` permission and returns `null` if access is denied or the asset is missing.
 
 ```javascript
-// In a custom provider handler, recover the user-attached image:
-const charIdx = await Risuai.getCurrentCharacterIndex();
-const chatIdx = await Risuai.getCurrentChatIndex();
-const chat = await Risuai.getChatFromIndex(charIdx, chatIdx);
-const lastMsg = chat.message[chat.message.length - 1];
-
-const m = lastMsg.data.match(/\{\{inlayed::([a-f0-9-]+)\}\}/i);
-if (m) {
-  const inlay = await Risuai.readInlay(m[1]);
-  // inlay.data === "data:image/png;base64,iVBORw0..."
-  // inlay.ext  === "png"
-  // inlay.type === "image"
-  // ... forward to external multi-modal API (Anthropic / OpenAI / etc.)
+async function readAttachedImage(messageText) {
+  const match = messageText.match(/\{\{inlayed::([a-f0-9-]+)\}\}/i);
+  if (!match) return null;
+  const inlay = await Risuai.readInlay(match[1]);
+  return inlay?.type === "image" ? inlay.data : null;
 }
 ```
 
-`readInlay(id)` returns `null` if no asset exists for the given UUID. Supported `type` values: `'image' | 'video' | 'audio' | 'signature'`.
+The result includes `name`, `ext`, `type`, `data`, and dimensions when available. For `image`, `video`, and
+`audio`, `data` is a base64 data URL. For `signature`, it is the stored signature text.
 
 ## Theming
 
 ### Color Scheme
 
-Change the application color scheme at runtime:
+Available presets are `default`, `dark`, `light`, `cherry`, `galaxy`, `nature`, `ocean`, `aurora`, `twilight`,
+`realblack`, `monokai-light`, `monokai-black`, `sky-light`, `sage-light`, `lavender-light`, `slate-light`,
+and `lite`. Use `"custom"` to select the saved custom scheme. Unknown names leave the scheme unchanged.
+`setColorScheme` requires all the fields shown below, with `type` set to `"light"` or `"dark"`.
 
 ```javascript
 // Switch to a preset color scheme
-// Available presets: 'default', 'dark', 'light', 'cherry', 'galaxy',
-//                   'nature', 'realblack', 'monokai-light', 'monokai-black'
 await Risuai.changeColorScheme("dark");
 
 // Get the current scheme name and values
@@ -71,7 +70,9 @@ await Risuai.setColorScheme({
 
 ### Text Theme
 
-Control chat text colors:
+Use `changeTextTheme` with `"standard"` or `"highcontrast"`. An unknown name rejects.
+`setCustomTextTheme` requires all six color strings and selects the custom theme.
+The theme setters are subject to the [read-only transform restrictions](hooks.md#read-only-transform-continuations).
 
 ```javascript
 // Switch to a preset text theme: 'standard' | 'highcontrast'
@@ -98,8 +99,8 @@ await Risuai.setCustomTextTheme({
 ```javascript
 const info = await Risuai.getRuntimeInfo();
 console.log(info.apiVersion); // e.g., '3.0'
-console.log(info.platform); // always 'node' ('web' was returned by the removed standalone browser build)
-console.log(info.saveMethod); // always 'local' ('account' was returned before Risu Account sync was removed)
+console.log(info.platform); // "node"
+console.log(info.saveMethod); // "local"
 ```
 
 ### Unwrap SafeClassArray
@@ -109,6 +110,10 @@ Convert any `SafeClassArray<T>` to a plain JavaScript array:
 ```javascript
 const array = await Risuai.unwarpSafeArray(safeArray);
 ```
+
+### Character Order
+
+`checkCharOrder()` repairs the sidebar's character order. It is subject to the read-only transform restrictions.
 
 ### Translation Cache
 
