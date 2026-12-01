@@ -554,6 +554,19 @@ describe("owned storage administration", () => {
             _ownedPluginStorage: { "other\u0000assign": "other value" },
         });
     });
+
+    it("preserves a similarly named owner's entries and clear marker when deleting owned storage", async () => {
+        const { sync, pluginStorageStore: ps, record } = await boot();
+        const remaining = { AB: { legacyHidden: true }, "AB\u0000key": "AB", "AB\u0000second": 2 };
+        const seeded = { _ownedPluginStorage: { A: { legacyHidden: true }, "A\u0000key": "A", ...remaining } };
+        ps.replacePluginCustomStorage(seeded);
+        await sync.flushResources();
+        expect(record("pluginStorage")).toEqual(seeded);
+
+        ps.deleteOwnedPluginStorage("A");
+        await sync.flushResources();
+        expect(record("pluginStorage")).toEqual({ _ownedPluginStorage: remaining });
+    });
 });
 
 describe("keys the proxy would not store", () => {

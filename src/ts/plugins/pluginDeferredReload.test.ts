@@ -290,6 +290,43 @@ describe("the reload after a remote plugins change", () => {
         expect(loads()).toEqual([["g1"], ["g1", "g2"], ["g1", "g2", "g3"]]);
     });
 
+    it("loads the latest list once when a local load supersedes an already queued remote reload", async () => {
+        settings.plugins = [plugin("starting")];
+        const entered = deferred<void>();
+        const hold = deferred<void>();
+        mocks.loadV3Plugins.mockImplementationOnce(() => {
+            entered.resolve();
+            return hold.promise;
+        });
+        const starting = loadPlugins();
+        await entered.promise;
+
+        settings.plugins = [plugin("remote")];
+        remoteChange();
+        await settle();
+        settings.plugins = [plugin("latest")];
+        const local = loadPlugins();
+        hold.resolve();
+        await Promise.all([starting, local]);
+        await settle();
+
+        expect(loads()).toEqual([["starting"], ["latest"]]);
+    });
+
+    it("reloads the previously running list when it returns remotely after a failed replacement", async () => {
+        const original = plugin("original");
+        settings.plugins = [original];
+        await loadPlugins();
+        mocks.loadV3Plugins.mockRejectedValueOnce(new Error("replacement failed"));
+        settings.plugins = [plugin("replacement")];
+        await expect(loadPlugins()).rejects.toThrow("replacement failed");
+
+        settings.plugins = [original];
+        remoteChange();
+        await settle();
+        expect(loads()).toEqual([["original"], ["replacement"], ["original"]]);
+    });
+
     it("leaves the running signature unset after a failed load, so the next change reloads", async () => {
         const logged = vi.spyOn(console, "error").mockImplementation(() => {});
         settings.plugins = [plugin("h1"), plugin("h2")];

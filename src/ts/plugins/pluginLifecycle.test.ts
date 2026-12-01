@@ -163,6 +163,40 @@ describe("chat instance registrations", () => {
         });
     });
 
+    it("terminates a chat guest before its main guest and before the replacement starts", async () => {
+        const name = "with-chat";
+        settings.plugins = [plugin(name)];
+        await loadPlugins();
+        const main = host(name);
+        await startChatInstance(getV3PluginInstance(name)!, ref).start;
+        const chat = harness.hosts[1];
+        const entered = deferred();
+        const release = deferred();
+        chat.api.onUnload(() => {
+            entered.resolve();
+            return release.promise;
+        });
+        const startReplacement = vi.spyOn(SandboxHost.prototype, "run");
+        settings.plugins = [plugin(name, "replacement")];
+        const reload = loadPlugins();
+        await entered.promise;
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(chat.terminate).not.toHaveBeenCalled();
+            expect(main.terminate).not.toHaveBeenCalled();
+            expect(startReplacement).not.toHaveBeenCalled();
+        } finally {
+            release.resolve();
+            await reload;
+        }
+        expect(chat.terminate).toHaveBeenCalledOnce();
+        expect(main.terminate).toHaveBeenCalledOnce();
+        expect(startReplacement).toHaveBeenCalledOnce();
+        expect(chat.terminate).toHaveBeenCalledBefore(main.terminate);
+        expect(chat.terminate).toHaveBeenCalledBefore(startReplacement);
+        expect(host(name).result).toBe("replacement");
+    });
+
     it("leaves the main registrations working through chat registration, removal and disposal", async () => {
         const name = "shared-registrations";
         const entry = { ...plugin(name), allowedIPC: [name] };
@@ -277,6 +311,32 @@ describe("chat instance registrations", () => {
 });
 
 describe("plugin reload lifecycle", () => {
+    it("terminates a guest and finishes reload at the cleanup deadline after an unload callback rejects", async () => {
+        const name = "rejecting-cleanup";
+        settings.plugins = [plugin(name)];
+        await loadPlugins();
+        const old = host(name);
+        const unload = vi.fn(async () => {
+            throw new Error("unload refused");
+        });
+        old.api.onUnload(unload);
+        settings.plugins = [plugin(name, "replacement")];
+        const finished = vi.fn();
+        void loadPlugins().then(() => finished("applied"), finished);
+        try {
+            await vi.advanceTimersByTimeAsync(999);
+            expect(unload).toHaveBeenCalledOnce();
+            expect(old.terminate).not.toHaveBeenCalled();
+            expect(finished).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+            expect(finished).toHaveBeenCalledExactlyOnceWith("applied");
+            expect(old.terminate).toHaveBeenCalledOnce();
+            expect(host(name).result).toBe("replacement");
+        } finally {
+            if (!old.terminate.mock.calls.length) old.terminate();
+        }
+    });
+
     it("unloads one instance while the hooks and setting of its same-name sibling still work", async () => {
         const entry = plugin("same-name");
         const main = createPluginInstanceRecord();

@@ -71,6 +71,13 @@ describe("isJsonValue", () => {
         const shared = { x: 1 };
         expect(isJsonValue({ a: shared, b: shared })).toBe(true);
     });
+
+    it("accepts 256 nested JSON containers and refuses a 257th", () => {
+        let value: unknown = null;
+        for (let depth = 0; depth < 256; depth++) value = depth % 2 === 0 ? [value] : { value };
+        expect(isJsonValue(value)).toBe(true);
+        expect(isJsonValue([value])).toBe(false);
+    });
 });
 
 describe("SafeLocalPluginStorage", () => {

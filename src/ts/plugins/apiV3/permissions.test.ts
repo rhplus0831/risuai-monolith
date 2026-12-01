@@ -92,12 +92,14 @@ import {
     executePluginV3,
     getV3PluginInstance,
     loadV3Plugins,
+    resetPluginPermissions,
     reviewPluginPermissions,
     startChatInstance,
     type ChatPluginInstance,
 } from "./v3.svelte";
 import { chatPanelStore } from "src/ts/stores.svelte";
-import { StalePermissionListError } from "./permissionStore";
+import { hasPermissionGrant, revokePermissionGrants, StalePermissionListError } from "./permissionStore";
+import { hasher } from "src/ts/parser/parser.svelte";
 import { alertError, alertNormal } from "src/ts/alert";
 import { language } from "src/lang";
 import { endJobChannel, handleChannelEvent } from "src/ts/network/jobChannel";
@@ -295,6 +297,36 @@ describe("chat instance permissions and dialogs", () => {
         expect(confirm).toHaveBeenCalledTimes(1);
         expect(await chat.requestPluginPermission("inlay")).toBe(false);
         expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses a silent check that was hashing when reset began, while the old grant is still saved", async () => {
+        const key = "h(chat-script)_inlay";
+        grants.add(key);
+        let finishHash!: (hash: string) => void;
+        vi.mocked(hasher).mockReturnValueOnce(new Promise<string>((resolve) => (finishHash = resolve)));
+        const checked = chat.requestPluginPermission("inlay");
+        expect(hasher).toHaveBeenLastCalledWith(new TextEncoder().encode("chat-script"));
+
+        let releaseWrite!: () => void;
+        let writing!: () => void;
+        const entered = new Promise<void>((resolve) => (writing = resolve));
+        const persisted = new Promise<void>((resolve) => (releaseWrite = resolve));
+        vi.mocked(revokePermissionGrants).mockImplementationOnce(async () => {
+            writing();
+            await persisted;
+            grants.delete(key);
+        });
+        const reset = resetPluginPermissions(instance.main.name, instance.main.script);
+        await entered;
+        try {
+            finishHash("h(chat-script)");
+            expect(hasPermissionGrant(key)).toBe(true);
+            expect(await checked).toBe(false);
+            expect(confirm).not.toHaveBeenCalled();
+        } finally {
+            releaseWrite();
+            await reset;
+        }
     });
 
     it("declines both installation paths silently and applies the other database keys", async () => {

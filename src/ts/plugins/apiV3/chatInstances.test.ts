@@ -7,10 +7,12 @@ import { reloadPluginsWhenIdle } from "../plugins.svelte";
 import { ControlledSandbox, guestStartup, sandboxes } from "./tests/controlledSandbox";
 import {
     chatInstanceReady,
+    disposeChatInstance,
     ensureChatInstances,
     getChatInstance,
     getV3PluginInstance,
     loadV3Plugins,
+    pluginWorkIdle,
     unbindChatInstances,
 } from "./v3.svelte";
 
@@ -34,6 +36,14 @@ const plugin: RisuPlugin = {
 };
 const refs = ["a", "b", "c", "d", "e", "f"].map((chatId) => ({ chaId: "owner", chatId }));
 const [a, b, c, d, e, f] = refs;
+const output = (jobId: string) => Promise.all(Array.from(jobHooks("editoutput", jobId), (hook) => hook("")));
+
+function holdUnload(host: ControlledSandbox) {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => (finish = resolve));
+    host.api.onUnload(() => pending);
+    return finish;
+}
 
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -113,6 +123,108 @@ it("starts no chat sandbox when instance-local keys are empty", async () => {
     const send = ensureChatInstances(a);
     expect(send.wait).toBeUndefined();
     expect(sandboxes).toHaveLength(1);
+});
+
+it("starts no chat sandbox when chat instances are disabled despite instance-local keys", async () => {
+    await loadV3Plugins([{ ...plugin, chatInstances: false }]);
+    const send = ensureChatInstances(a);
+    expect(send.instances).toEqual([]);
+    expect(send.wait).toBeUndefined();
+    expect(sandboxes).toHaveLength(1);
+});
+
+it("walks the main hooks when a hook added after chat readiness prevents binding", async () => {
+    await loadV3Plugins([plugin]);
+    const main = sandboxes[0].api;
+    main.addRisuScriptHandler("output", () => "main");
+    const send = ensureChatInstances(a);
+    sandboxes[1].api.addRisuScriptHandler("output", () => "chat");
+    await send.wait;
+    expect(chatInstanceReady(send.instances[0])).toBe(true);
+
+    main.addRisuScriptHandler("output", () => "late main");
+    expect(send.bind("job-a")).toBe(false);
+    expect(await output("job-a")).toEqual(["main", "late main"]);
+});
+
+it("keeps the first binding for a job and releases its work in one unbind", async () => {
+    await loadV3Plugins([plugin]);
+    sandboxes[0].api.addRisuScriptHandler("output", () => "main");
+    const first = ensureChatInstances(a);
+    const second = ensureChatInstances(b);
+    sandboxes[1].api.addRisuScriptHandler("output", () => "chat A");
+    sandboxes[2].api.addRisuScriptHandler("output", () => "chat B");
+    await Promise.all([first.wait, second.wait]);
+
+    expect(first.bind("job-a")).toBe(true);
+    expect(second.bind("job-a")).toBe(false);
+    expect(await output("job-a")).toEqual(["chat A"]);
+    expect(pluginWorkIdle()).toBe(false);
+    unbindChatInstances("job-a");
+    expect(await output("job-a")).toEqual(["main"]);
+    expect(pluginWorkIdle()).toBe(true);
+});
+
+it("walks the main hooks as soon as a bound chat begins disposal", async () => {
+    await loadV3Plugins([plugin]);
+    sandboxes[0].api.addRisuScriptHandler("output", () => "main");
+    const send = ensureChatInstances(a);
+    const guest = sandboxes[1];
+    const [instance] = send.instances;
+    // Keep a hook in the guest's set until final disposal to exercise the retirement fence.
+    instance.record.hooks.editoutput.add(() => "chat");
+    await send.wait;
+    expect(send.bind("job-a")).toBe(true);
+    expect(await output("job-a")).toEqual(["chat"]);
+
+    const finish = holdUnload(guest);
+    const disposing = disposeChatInstance(instance);
+    try {
+        expect(await output("job-a")).toEqual(["main"]);
+        expect(guest.terminate).not.toHaveBeenCalled();
+    } finally {
+        finish();
+        await disposing;
+    }
+});
+
+it("keeps a bound chat serving its job until release when another chat fails startup", async () => {
+    await loadV3Plugins([plugin]);
+    sandboxes[0].api.addRisuScriptHandler("output", () => "main");
+    const first = ensureChatInstances(a);
+    const guest = sandboxes[1];
+    guest.api.addRisuScriptHandler("output", () => "chat A");
+    await first.wait;
+    expect(first.bind("job-a")).toBe(true);
+
+    guestStartup.mockResolvedValueOnce("failed");
+    await ensureChatInstances(b).wait;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sandboxes[2].terminate).toHaveBeenCalledOnce();
+    expect(guest.terminate).not.toHaveBeenCalled();
+    expect(await output("job-a")).toEqual(["chat A"]);
+
+    unbindChatInstances("job-a");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(guest.terminate).toHaveBeenCalledOnce();
+    expect(await output("job-a")).toEqual(["main"]);
+});
+
+it("reuses a chat replacement after the old guest finishes disposal", async () => {
+    await loadV3Plugins([plugin]);
+    const first = ensureChatInstances(a);
+    await first.wait;
+    const finish = holdUnload(sandboxes[1]);
+    const disposing = disposeChatInstance(first.instances[0]);
+    const replacement = ensureChatInstances(a);
+    finish();
+    await disposing;
+    await replacement.wait;
+
+    expect(sandboxes[1].terminate).toHaveBeenCalledOnce();
+    expect(replacement.instances[0]).not.toBe(first.instances[0]);
+    expect(ensureChatInstances(a).instances[0]).toBe(replacement.instances[0]);
+    expect(sandboxes).toHaveLength(3);
 });
 
 it("shares a starting sandbox between sends and lets one stop without failing the other", async () => {

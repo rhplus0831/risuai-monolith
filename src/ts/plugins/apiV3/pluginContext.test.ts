@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { loreBook } from "../../../../shared/database";
 
 // A plugin hook runs with a captured call context (the chat, the preset, and the persona id), and
@@ -1028,6 +1028,52 @@ describe("gone targets", () => {
 });
 
 describe("the runners", () => {
+    it("blocks writes from a concurrent writable hook until the same instance's transform settles", async () => {
+        vi.useFakeTimers({
+            toFake: ["Date", "setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"],
+        });
+        onTestFinished(() => {
+            vi.useRealTimers();
+        });
+        const api = await makeApi();
+        const entered = deferred<void>();
+        const release = deferred<void>();
+        api.addRisuScriptHandler("process", async (text: string) => {
+            entered.resolve();
+            await release.promise;
+            return text;
+        });
+        const listener = await listenerOf(api, () => api.setDatabaseLite({ theme: "from listener" }));
+        saved(refB1);
+        const context = capturePluginContext(refB1);
+        const continuation = captureTransform(-1, { chatRef: refB1, pluginContext: context })!;
+        grants.value = false;
+        const original = settings.ui.theme;
+        const transforming = serverProcessScript(
+            characterList()[1],
+            "text",
+            "editprocess",
+            -1,
+            {},
+            continuation,
+            "text",
+        );
+        await vi.advanceTimersByTimeAsync(16);
+        await entered.promise;
+        try {
+            await invokeHook(listener, context, listenerArg);
+            expect(alerts.confirm).not.toHaveBeenCalled();
+            expect(settings.ui.theme).toBe(original);
+        } finally {
+            release.resolve();
+            await transforming;
+        }
+
+        await invokeHook(listener, context, listenerArg);
+        expect(alerts.confirm).toHaveBeenCalledOnce();
+        expect(settings.ui.theme).toBe("from listener");
+    });
+
     it("a script handler run by the server transform's continuation gets the context the caller passes, else one captured at entry", async () => {
         const api = await makeApi();
         api.addRisuScriptHandler("process", async (data: string) => {

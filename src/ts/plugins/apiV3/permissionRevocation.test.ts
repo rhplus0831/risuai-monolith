@@ -187,6 +187,29 @@ describe("permission revocation through the plugin API", () => {
         expect(confirm).toHaveBeenCalledTimes(2);
     });
 
+    it("rejects an open prompt when the permission record and its reset count disappear", async () => {
+        const loaded = plugin("foo", "script with a reset count");
+        settings.plugins = [loaded];
+        const revision = fake.set("pluginPermissions", "main", { grants: {}, lastGrantTime: {}, resets: { foo: 1 } });
+        await refreshPluginPermissions(revision);
+        const api = await load(loaded);
+        const opened = deferred();
+        const answer = deferred<boolean>();
+        confirm.mockImplementationOnce(() => {
+            opened.resolve();
+            return answer.promise;
+        });
+        const requesting = api.requestPluginPermission("db");
+        await opened.promise;
+
+        fake.delete("pluginPermissions", "main");
+        await refreshPluginPermissions(null);
+        answer.resolve(true);
+
+        expect(await requesting).toBe(false);
+        expect(fake.requests.filter(({ method }) => method === "PUT")).toEqual([]);
+    });
+
     it("keeps different permissions granted by concurrent tabs after a write conflict", async () => {
         const loaded = plugin("foo", "concurrent script");
         settings.plugins = [loaded];

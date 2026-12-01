@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Chat, character } from "../../../../shared/database.ts";
-import { RESOURCE_KIND } from "../../../../shared/resources.ts";
+import { parseRevisionToken, RESOURCE_KIND } from "../../../../shared/resources.ts";
 import {
     isSealedHypaV3Data,
+    sealedHypaV3DataIntact,
     sealedHypaV3DataRevision,
     STRUCTURED_MEMORY_PATH,
 } from "../../../../shared/structuredMemory.ts";
@@ -1341,6 +1342,113 @@ it.each([
     );
     expect(requestedChats(fake)).toEqual([{ characterId: "c", id: "projected" }]);
     expect(b.chat.findChat(ref("c", "projected"))).toBeUndefined();
+});
+
+it("keeps a newer projection when an earlier projection response arrives late", async () => {
+    boundary.liveFeedCurrent.mockReturnValue(true);
+    const fake = await structuredFixture([chatData("projected")]);
+    remember(fake, "c", "projected", "First memory");
+    const { api } = await boot(fake);
+    const summary = async () => (await api.getChats("c")).chats[0].hypaV3Data.summaries[0].text;
+    expect(await summary()).toBe("First memory");
+
+    remember(fake, "c", "projected", "Second memory");
+    const entered = deferred();
+    const release = deferred();
+    boundary.fetch = async (path, init) => {
+        const response = await fake.fetch(path, init);
+        if (path === projectionPath) {
+            boundary.fetch = fake.fetch;
+            entered.resolve();
+            await release.promise;
+        }
+        return response;
+    };
+    const delayed = summary();
+    await entered.promise;
+    try {
+        remember(fake, "c", "projected", "Third memory");
+        fake.requests.length = 0;
+        expect(await summary()).toBe("Third memory");
+        expect(fake.requests.map(({ path }) => path)).toEqual([revisionPath, projectionPath]);
+    } finally {
+        release.resolve();
+        await delayed;
+    }
+    expect(await delayed).toBe("Third memory");
+    fake.requests.length = 0;
+    expect(await summary()).toBe("Third memory");
+    expect(fake.requests.map(({ path }) => path)).toEqual([revisionPath]);
+});
+
+it("reads the whole chat when a sealed projection belongs to a newer incarnation", async () => {
+    boundary.liveFeedCurrent.mockReturnValue(true);
+    const stored = chatData("projected");
+    const fake = await structuredFixture([stored, chatData("sibling")]);
+    remember(fake, "c", stored.id, "Old memory");
+    const { api, chat } = await boot(fake);
+    const get = async () =>
+        returnedCharacter(await api.getDatabase(["characters"]), "c").chats.find(({ id }) => id === stored.id)!;
+    expect(await get()).toMatchObject(stored);
+    const target = ref("c", stored.id);
+    const heldRevision = chat.heldChatRevision(target)!;
+
+    fake.deleteChatForever("c", stored.id);
+    const replacement = { ...stored, note: "Replacement body" };
+    fake.chatBatch([
+        { characterId: "c", chatId: stored.id, baseRevision: null, ops: [{ op: "create", chat: replacement }] },
+    ]);
+    remember(fake, "c", stored.id, "Replacement memory");
+    const value = fake.store.memory.readProjection("c", stored.id)!.data;
+    expect(sealedHypaV3DataIntact(value)).toBe(true);
+    const before = parseRevisionToken(heldRevision)!;
+    const after = parseRevisionToken(sealedHypaV3DataRevision(value))!;
+    expect(after.epoch).toBe(before.epoch);
+    expect(after.seq).not.toBe(before.seq);
+    expect(chat.heldChatRevision(target)).toBe(heldRevision);
+    fake.requests.length = 0;
+
+    expect(await get()).toMatchObject({ ...replacement, hypaV3Data: value });
+    expect(fake.requests.map(({ path }) => path)).toEqual([revisionPath, projectionPath, readPath]);
+    expect(requestedChats(fake)).toEqual([{ characterId: "c", id: stored.id }]);
+});
+
+it("evicts the oldest cached chat when a refreshed projection crosses the byte budget", async () => {
+    boundary.liveFeedCurrent.mockReturnValue(true);
+    const fillers = Array.from({ length: 63 }, (_, index) => chatData(String(index).padStart(2, "0")));
+    const projected = chatData("projected");
+    const fake = await structuredFixture([...fillers, projected]);
+    remember(fake, "c", projected.id, "First memory");
+    const { api, chat } = await boot(fake);
+    const cache = await import("./detachedChatCache");
+    const initial = fake.store.memory.readProjection("c", projected.id)!.data;
+    const generation = cache.detachedChatCacheGeneration();
+    const mib = 1024 * 1024;
+    const note = "x".repeat(mib - JSON.stringify(fillers[0]).length);
+    const seed = (data: Chat) => {
+        const target = ref("c", data.id);
+        cache.rememberDetachedChat(target, { revision: chat.heldChatRevision(target)!, data }, true, generation);
+    };
+    for (const data of fillers) seed({ ...data, note });
+    const projectionBytes = JSON.stringify({ hypaV3Data: initial }).length;
+    // Each filler is 1 MiB of ASCII JSON. Leave 256 bytes for projection growth.
+    seed({
+        ...projected,
+        note: "x".repeat(mib - JSON.stringify(projected).length - projectionBytes - 256),
+        hypaV3Data: initial,
+    });
+    expect(cache.detachedChatCacheSize()).toBe(64);
+
+    const summary = "Updated memory. ".repeat(64);
+    remember(fake, "c", projected.id, summary);
+    const updated = await api.getChats("c", { offset: fillers.length, limit: 1 });
+    expect(updated.chats[0].hypaV3Data.summaries[0].text).toBe(summary);
+    expect(fake.requests.map(({ path }) => path)).toEqual([revisionPath, projectionPath]);
+
+    fake.requests.length = 0;
+    const page = await api.getChats("c", { limit: 2 });
+    expect(page.chats.map(({ id }: Chat) => id)).toEqual(fillers.slice(0, 2).map(({ id }) => id));
+    expect(requestedChats(fake)).toEqual([{ characterId: "c", id: fillers[0].id }]);
 });
 
 it("reads the whole chat when a sealed projection disappears to recover the unknown stored value", async () => {
