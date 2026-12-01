@@ -266,11 +266,11 @@
     { "match": "server/src/tests/fixtures/tokens/**", "guide": "tokenizers" },
     { "match": "server/src/tests/{{mcp{,.?*},mcpInternal,mcpSse}.test,mcpTestHarness}.ts", "guide": "mcp" },
     {
-      "match": "server/src/tests/{{embeddings,hypaV3Budget,hypaV3Limits,hypaV3MemoryWrite,hypaV3Parts,memoryAlgorithms,memoryTaskHost,transformers,vectorCache}.test,memory{Jobs,Tasks}{.test,.?*.test,Harness}}.ts",
+      "match": "server/src/tests/{{embeddings,hypaV3Budget,hypaV3Limits,hypaV3MemoryWrite,hypaV3Parts{,.?*},memoryAlgorithms,memoryTaskHost,transformers,vectorCache}.test,hypaV3PartsHarness,memory{Jobs,Tasks}{.test,.?*.test,Harness}}.ts",
       "guide": "memory"
     },
     {
-      "match": "server/src/tests/{chatMetadataCoalescing,chatResult,commandExecutor,commandRunner,luaBindings,luaBindingsFences,luaRuntime,luaRuntimeCharge,manualTriggerMetadata,manualTriggers,regex,regexScriptsTask,scriptWorker,scriptWorkerOptions,triggerRuntime}.test.ts",
+      "match": "server/src/tests/{{chatMetadataCoalescing,chatResult,commandExecutor,commandRunner,luaBindings,luaBindingsFences,luaRuntime,luaRuntimeCharge,manualTriggerMetadata,manualTriggers,regex,regexScriptsTask,scriptWorker,scriptWorkerOptions,triggerRuntime{,.?*}}.test,triggerRuntimeHarness}.ts",
       "guide": "scripts-triggers"
     },
     {
@@ -383,7 +383,8 @@
     { "match": "src/ts/character*.test.ts", "guide": "characters-modules" },
     { "match": "src/ts/{assetList,exportBatches,personaImport}.test.ts", "guide": "characters-modules" },
     { "match": "src/ts/messageSearch.test.ts", "guide": "chat-pipeline" },
-    { "match": "src/ts/bootstrap.journalRecovery.test.ts", "guide": "draft-recovery" },
+    { "match": "src/ts/bootstrap.journalRecovery{,.?*}.test.ts", "guide": "draft-recovery" },
+    { "match": "src/ts/tests/bootstrapJournalRecoveryHarness.ts", "guide": "draft-recovery" },
     {
       "match": "src/ts/{alertBrowserLog,alertCardExport,alertQueue,alertTerminal,sourcemap,util}.test.ts",
       "guide": "global-api"
@@ -391,7 +392,10 @@
     { "match": "src/ts/tokenizer.test.ts", "guide": "tokenizers" },
     { "match": "src/ts/globalApiNativeFetch.test.ts", "guide": "network-jobs" },
     { "match": "src/ts/{chatLoadPages,stores.popupEditorSession,tokenCountField}.test.ts", "guide": "ui-theming" },
-    { "match": "src/ts/network/{generationJobs,pushNotifications,requestHistory}.test.ts", "guide": "diagnostics" },
+    {
+      "match": "src/ts/network/{generationJobs{,.?*},pushNotifications,requestHistory}.test.ts",
+      "guide": "diagnostics"
+    },
     { "match": "src/ts/network/eventFeed.test.ts", "guide": "live-updates" },
     { "match": "src/ts/network/generationJobsPluginWork.test.ts", "guide": "plugin-sandbox" },
     { "match": "src/ts/network/tests/eventSocket.ts", "guide": "live-updates" },

@@ -1,0 +1,534 @@
+// @vitest-environment node
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { loreBook } from "../../../shared/database.ts";
+import { ef, harness, out, say, setVar, texts, trig, v } from "./triggerRuntimeHarness.ts";
+
+afterEach(() => {
+    vi.restoreAllMocks();
+});
+
+describe("concurrent lore effects", () => {
+    const entry = (key: string, id?: string): loreBook => ({
+        key,
+        id,
+        comment: key,
+        content: `before-${key}`,
+        mode: "normal",
+        insertorder: 100,
+        alwaysActive: false,
+        secondkey: "",
+        selective: false,
+    });
+    const pause = () => out("v2GetAlertInput", "answer", { display: "pause", displayType: "value" });
+
+    it("preserves another writer's lore edit and reorder while modifying the run's entry by id", async () => {
+        const target = entry("target", "target-id");
+        const other = entry("other", "other-id");
+        const h = harness({
+            char: { globalLore: [target, other] },
+            triggers: [
+                trig([
+                    pause(),
+                    ef("v2ModifyLorebook", { targetType: "value", target: "target", ...v("from-trigger") }),
+                    out("v2GetLorebook", "after", { targetType: "value", target: "target" }),
+                ]),
+            ],
+        });
+        h.answers.push(async () => {
+            h.stored.globalLore = [
+                { ...other, content: "from-other-writer" },
+                { ...target, alwaysActive: true },
+            ];
+            return "continue";
+        });
+        const result = await h.run();
+        expect(h.stored.globalLore).toEqual([
+            { ...other, content: "from-other-writer" },
+            { ...target, content: "from-trigger", alwaysActive: true },
+        ]);
+        expect(result?.chat.scriptstate?.$after).toBe("from-trigger");
+    });
+
+    it("appends a created lore entry to the current array after another writer appends", async () => {
+        const original = entry("original");
+        const concurrent = entry("concurrent", "new-id");
+        const h = harness({
+            char: { globalLore: [original] },
+            triggers: [
+                trig([
+                    pause(),
+                    ef("v2CreateLorebook", {
+                        name: "created",
+                        nameType: "value",
+                        key: "created",
+                        keyType: "value",
+                        content: "from-trigger",
+                        contentType: "value",
+                        insertOrder: "7",
+                        insertOrderType: "value",
+                    }),
+                    out("v2GetLorebookCountNew", "count"),
+                ]),
+            ],
+        });
+        h.answers.push(async () => {
+            h.stored.globalLore = [original, concurrent];
+            return "continue";
+        });
+        const result = await h.run();
+        expect(h.stored.globalLore).toEqual([
+            original,
+            concurrent,
+            {
+                key: "created",
+                comment: "created",
+                content: "from-trigger",
+                mode: "normal",
+                insertorder: 7,
+                alwaysActive: false,
+                secondkey: "",
+                selective: false,
+            },
+        ]);
+        // Later effects see this run's own append, rather than rereading external edits.
+        expect(result?.chat.scriptstate?.$count).toBe("2");
+    });
+
+    it("warns and refuses deletion of a legacy entry changed while the trigger waits", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const target = entry("legacy");
+        const other = entry("other");
+        const h = harness({
+            char: { globalLore: [target, other] },
+            triggers: [trig([pause(), ef("v2DeleteLorebookByIndex", { index: "0", indexType: "value" })])],
+        });
+        h.answers.push(async () => {
+            h.stored.globalLore = [{ ...target, content: "newer-content" }, other];
+            return "continue";
+        });
+        await h.run();
+        expect(h.stored.globalLore).toEqual([{ ...target, content: "newer-content" }, other]);
+        expect(h.characterPatches).toEqual([]);
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+            "[Trigger] The character or lore entry is gone or changed; the lore change was not saved",
+        );
+    });
+});
+
+describe("chat, character, persona, and UI effects", () => {
+    it("edits the working copy: cut, modify, impersonate, and the message reads", async () => {
+        const h = harness({
+            triggers: [
+                trig([
+                    out("v2GetMessageCount", "count"),
+                    out("v2GetLastMessage", "last"),
+                    out("v2GetMessageAtIndex", "at0", { index: "0", indexType: "value" }),
+                    out("v2GetMessageAtIndex", "at9", { index: "9", indexType: "value" }),
+                    out("v2GetLastUserMessage", "lastUser"),
+                    out("v2GetLastCharMessage", "lastChar"),
+                    out("v2GetFirstMessage", "first"),
+                    out("v2GetAuthorNote", "note0"),
+                    say("user", "third"),
+                    ef("v2ModifyChat", { index: "0", indexType: "value", ...v("edited") }),
+                    ef("v2ModifyChat", { index: "9", indexType: "value", ...v("nowhere") }),
+                    ef("v2CutChat", { start: "1", startType: "value", end: "nan", endType: "value" }),
+                    ef("v2SetAuthorNote", v("note!")),
+                    out("v2GetAuthorNote", "note1"),
+                ]),
+            ],
+            chat: { fmIndex: 1 },
+        });
+        const result = await h.run();
+        expect(texts(result?.chat)).toEqual(["user:hi there", "user:third"]);
+        expect(result?.chat.scriptstate).toMatchObject({
+            $count: "2",
+            $last: "hi there",
+            $at0: "greeting",
+            $at9: "null",
+            $lastUser: "hi there",
+            $lastChar: "greeting",
+            $first: "alt1",
+            $note0: "",
+            $note1: "note!",
+        });
+        expect(result?.chat.note).toBe("note!");
+        expect(h.metaWrites).toEqual([{ note: "note!" }]);
+        // The stored chat is untouched by the copy's edits: only the immediate writes landed.
+        expect(texts(h.live)).toEqual(["char:greeting", "user:hi there"]);
+    });
+
+    it("v2GetFirstMessage reads a missing or out-of-range greeting index as the main first message", async () => {
+        for (const fmIndex of [2, 9, -2, undefined]) {
+            const h = harness({ triggers: [trig([out("v2GetFirstMessage", "first")])], chat: { fmIndex } });
+            expect((await h.run())?.chat.scriptstate, String(fmIndex)).toMatchObject({ $first: "first" });
+        }
+    });
+
+    it("deprecated lore effects read and write object fields without adding numeric properties", async () => {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        const entries = ["first", "target"].map((key) => ({
+            key,
+            comment: `comment-${key}`,
+            content: `content-${key}`,
+            mode: "normal" as const,
+            insertorder: 5,
+            alwaysActive: false,
+            secondkey: "",
+            selective: false,
+        }));
+        const h = harness({
+            char: { globalLore: entries },
+            triggers: [
+                trig([
+                    out("v2GetLorebook", "before", { targetType: "value", target: "target" }),
+                    ef("v2ModifyLorebook", { targetType: "value", target: "target", ...v("updated") }),
+                    out("v2GetLorebook", "after", { targetType: "value", target: "target" }),
+                    out("v2GetLorebookEntry", "indexed", { indexType: "value", index: "1" }),
+                    out("v2GetLorebookIndexViaName", "index", { nameType: "value", name: "target" }),
+                    ef("v2SetLorebookActivation", { indexType: "var", index: "index", value: true }),
+                    out("v2GetLorebook", "missing", { targetType: "value", target: "missing" }),
+                    out("v2GetLorebookIndexViaName", "missingIndex", { nameType: "value", name: "missing" }),
+                    out("v2GetLorebookEntry", "badIndex", { indexType: "value", index: "8" }),
+                    out("v2GetLorebookEntry", "nanIndex", { indexType: "value", index: "NaN" }),
+                    ...["-1", "1.5", "NaN", "8"].map((index) =>
+                        ef("v2SetLorebookActivation", { indexType: "value", index, value: false }),
+                    ),
+                ]),
+            ],
+        });
+
+        expect((await h.run())?.chat.scriptstate).toMatchObject({
+            $before: "content-target",
+            $after: "updated",
+            $indexed: "updated",
+            $index: "1",
+            $missing: "null",
+            $missingIndex: "-1",
+            $badIndex: "null",
+            $nanIndex: "content-first",
+        });
+        expect(h.stored.globalLore).toEqual([entries[0], { ...entries[1], content: "updated", alwaysActive: true }]);
+        for (const entry of h.stored.globalLore) {
+            for (const key of ["0", "1", "2"]) expect(Object.hasOwn(entry, key)).toBe(false);
+        }
+    });
+
+    it("writes the character effects one field at a time on the copy's character, and goes on with a warning when it is gone", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const loreFields = (name: string, content: string, insertOrder = "5") => ({
+            name,
+            nameType: "value",
+            key: "k-" + name,
+            keyType: "value",
+            content,
+            contentType: "value",
+            insertOrder,
+            insertOrderType: "value",
+        });
+        const h = harness({
+            triggers: [
+                trig([
+                    ef("v2SetCharacterDesc", v("desc1")),
+                    out("v2GetCharacterDesc", "d"),
+                    ef("v2SetReplaceGlobalNote", v("gn")),
+                    out("v2GetReplaceGlobalNote", "gn"),
+                    ef("v2CreateLorebook", loreFields("L1", "c1")),
+                    ef("v2CreateLorebook", loreFields("L2", "c2", "nan")),
+                    ef("v2ModifyLorebookByIndex", {
+                        index: "1",
+                        indexType: "value",
+                        name: "{{slot}}-mod",
+                        nameType: "value",
+                        key: "{{slot}}",
+                        keyType: "value",
+                        content: "{{slot}}!",
+                        contentType: "value",
+                        insertOrder: "{{slot}}",
+                        insertOrderType: "value",
+                    }),
+                    ef("v2SetLorebookAlwaysActive", { index: "0", indexType: "value", value: true }),
+                    ef("v2SetLorebookAlwaysActive", { index: "7", indexType: "value", value: true }),
+                    out("v2GetAllLorebooks", "all"),
+                    out("v2GetLorebookByIndex", "by1", { index: "1", indexType: "value" }),
+                    out("v2GetLorebookByIndex", "by9", { index: "9", indexType: "value" }),
+                    out("v2GetLorebookCountNew", "n"),
+                    ef("v2DeleteLorebookByIndex", { index: "0", indexType: "value" }),
+                    ef("v2DeleteLorebookByIndex", { index: "9", indexType: "value" }),
+                    out("v2GetLorebookCountNew", "n2"),
+                ]),
+            ],
+        });
+        const result = await h.run();
+        expect(result?.chat.scriptstate).toMatchObject({
+            $d: "desc1",
+            $gn: "gn",
+            $all: '["c1","c2!"]',
+            $by1: "c2!",
+            $by9: "null",
+            $n: "2",
+            $n2: "1",
+        });
+        // Two creates, the modify, one activation (the out-of-range one warns and writes nothing),
+        // one delete (the out-of-range one writes nothing).
+        expect(h.characterPatches.map((patch) => Object.keys(patch))).toEqual([
+            ["desc"],
+            ["replaceGlobalNote"],
+            ["globalLore"],
+            ["globalLore"],
+            ["globalLore"],
+            ["globalLore"],
+            ["globalLore"],
+        ]);
+        expect(h.stored.globalLore).toEqual([
+            {
+                key: "k-L2",
+                comment: "L2-mod",
+                content: "c2!",
+                mode: "normal",
+                insertorder: 100,
+                alwaysActive: false,
+                secondkey: "",
+                selective: false,
+            },
+        ]);
+        expect(h.stored.globalLore.at(0)?.insertorder).toBe(100); // "{{slot}}" of the NaN-defaulted 100
+        expect(h.characterPatches[2]).toEqual({
+            globalLore: [
+                {
+                    key: "k-L1",
+                    comment: "L1",
+                    content: "c1",
+                    mode: "normal",
+                    insertorder: 5,
+                    alwaysActive: false,
+                    secondkey: "",
+                    selective: false,
+                },
+            ],
+        });
+
+        const gone = harness({ triggers: [trig([ef("v2SetCharacterDesc", v("x")), out("v2GetCharacterDesc", "d")])] });
+        gone.state.characterGone = true;
+        expect((await gone.run())?.chat.scriptstate).toEqual({ $d: "x" });
+        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/character is gone/));
+    });
+
+    it("writes the persona description to the job's effective persona and reads the frozen selected one; none or a gone persona warns", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const h = harness({
+            triggers: [trig([ef("v2SetPersonaDesc", v("new prompt")), out("v2GetPersonaDesc", "p")])],
+            effectivePersonaId: "bound",
+        });
+        expect((await h.run())?.chat.scriptstate).toEqual({ $p: "selected persona" });
+        expect(h.personaWrites).toEqual([["bound", "new prompt"]]);
+
+        const none = harness({ triggers: [trig([ef("v2SetPersonaDesc", v("x"))])], effectivePersonaId: null });
+        await none.run();
+        const gone = harness({ triggers: [trig([ef("v2SetPersonaDesc", v("x"))])] });
+        gone.state.personaGone = true;
+        await gone.run();
+        expect(none.personaWrites).toEqual([]);
+        expect(warn.mock.calls.map((call) => String(call[0]))).toEqual([
+            expect.stringMatching(/No persona is selected/),
+            expect.stringMatching(/persona is gone/),
+        ]);
+    });
+
+    it("turns alerts into notices and questions, GUI updates into notices, and a chat update into a reloadChat of the stored message", async () => {
+        const h = harness({
+            triggers: [
+                trig([
+                    ef("v2ShowAlert", v("hello {{getvar::dv}}")),
+                    out("v2GetAlertInput", "name", { display: "Name?", displayType: "value" }),
+                    out("v2GetAlertSelect", "pick", { display: "Pick", displayType: "value", ...v("a|b|c") }),
+                    ef("v2UpdateGUI"),
+                    ef("v2UpdateChatAt", { index: 1 }),
+                    ef("v2UpdateChatAt", { index: 9 }),
+                    ef("v2ConsoleLog", { source: "logged", sourceType: "value" }),
+                ]),
+            ],
+        });
+        const log = vi.spyOn(console, "log").mockImplementation(() => {});
+        h.answers.push("Ada", "b");
+        const result = await h.run();
+        expect(result?.chat.scriptstate).toEqual({ $name: "Ada", $pick: "b" });
+        expect(h.questions).toEqual([
+            { kind: "alertInput", payload: { message: "Name?" } },
+            { kind: "alertSelect", payload: { options: ["a", "b", "c"], display: "Pick" } },
+        ]);
+        expect(h.notices).toEqual([
+            { kind: "alertNormal", payload: { message: "hello null" } },
+            { kind: "updateGUI", payload: {} },
+            { kind: "reloadChat", payload: { chaId: "c", chatId: "k", messageId: "m2" } },
+            // The run changed variables: one more updateGUI at its end.
+            { kind: "updateGUI", payload: {} },
+        ]);
+        expect(log).toHaveBeenCalledWith("[Trigger]", "logged");
+    });
+
+    it("runs v2ImgGen, v2RunLLM (with its model and the ChatML body), v2CheckSimilarity, and v2SendAIprompt with lowLevelAccess", async () => {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        const h = harness({
+            triggers: [
+                trig([
+                    out("v2ImgGen", "img", { ...v("a cat"), negValue: "dogs", negValueType: "value" }),
+                    out("v2RunLLM", "llm", {
+                        ...v("<|im_start|>system<|im_sep|>be brief<|im_end|><|im_start|>user<|im_sep|>hi<|im_end|>"),
+                        model: "submodel",
+                        streaming: true,
+                    }),
+                    out("v2CheckSimilarity", "sim", { source: "a", sourceType: "value", ...v("b§c") }),
+                    ef("v2SendAIprompt"),
+                ]),
+            ],
+        });
+        const result = await h.run();
+        expect(result?.sendAIprompt).toBe(true);
+        // The similarity search gets the source and the value split on `§`; its ranking is joined with `§`.
+        expect(result?.chat.scriptstate).toEqual({ $img: "{{inlay::inlay-1}}", $llm: "llm said", $sim: "c§b" });
+        expect(h.similarities).toEqual([{ source: "a", values: ["b", "c"] }]);
+        expect(h.images).toEqual([{ prompt: "a cat", negative: "dogs", characterId: "c" }]);
+        expect(h.requests).toHaveLength(1);
+        expect(h.requests[0].mode).toBe("submodel");
+        expect(h.requests[0].arg).toMatchObject({
+            formated: [
+                { role: "system", content: "be brief" },
+                { role: "user", content: "hi" },
+            ],
+            useStreaming: true,
+            noMultiGen: true,
+            chatRef: { chaId: "c", chatId: "k" },
+        });
+
+        // A failed image and a failed request write "null"; a plain prompt is one user message.
+        const failing = harness({
+            triggers: [
+                trig([
+                    out("v2ImgGen", "img", { ...v("p"), negValue: "", negValueType: "value" }),
+                    out("v2RunLLM", "llm", { ...v("plain"), model: "model" }),
+                ]),
+            ],
+        });
+        failing.state.imageAnswer = null;
+        failing.state.requestAnswer = { type: "fail", result: "nope" };
+        expect((await failing.run())?.chat.scriptstate).toEqual({ $img: "null", $llm: "null" });
+        expect(failing.requests[0].arg.formated).toEqual([{ role: "user", content: "plain" }]);
+
+        // A streaming answer is collected to its last snapshot.
+        const streaming = harness({ triggers: [trig([out("v2RunLLM", "llm", { ...v("p"), model: "model" })])] });
+        streaming.state.requestAnswer = {
+            type: "streaming",
+            result: new ReadableStream({
+                start(controller) {
+                    controller.enqueue({ "0": "par" });
+                    controller.enqueue({ "0": "partial answer" });
+                    controller.close();
+                },
+            }),
+        };
+        expect((await streaming.run())?.chat.scriptstate).toEqual({ $llm: "partial answer" });
+    });
+
+    it("adds system prompts, counts their tokens at the end, and stops prompt sending", async () => {
+        const h = harness({
+            triggers: [
+                trig([
+                    ef("v2SystemPrompt", { location: "start", ...v("S") }),
+                    ef("v2SystemPrompt", { location: "promptend", ...v("PE") }),
+                    ef("v2StopPromptSending"),
+                ]),
+            ],
+        });
+        const result = await h.run();
+        expect(result?.additonalSysPrompt).toEqual({ start: "S\n\n", historyend: "", promptend: "PE\n\n" });
+        expect(result?.tokens).toBe(7);
+        expect(result?.stopSending).toBe(true);
+        expect(h.trace.filter((entry) => entry.startsWith("tokens:"))).toEqual(["tokens:S\n\n", "tokens:PE\n\n"]);
+    });
+
+    it.each([
+        { name: "granted contributors", parentAccess: true, childAccess: true, prefix: "", remoteAccess: true },
+        { name: "ungranted child", parentAccess: true, childAccess: false, prefix: "", remoteAccess: false },
+        { name: "ungranted parent", parentAccess: false, childAccess: true, prefix: "", remoteAccess: false },
+        { name: "unknown origin", parentAccess: true, childAccess: true, prefix: "outside\n\n", remoteAccess: false },
+    ])(
+        "keeps mixed or unknown system-prompt provenance local across nested runs ($name)",
+        async ({ parentAccess, childAccess, prefix, remoteAccess }) => {
+            const h = harness({
+                char: { lowLevelAccess: parentAccess },
+                triggers: [
+                    trig([
+                        ef("v2SystemPrompt", { location: "start", ...v("parent") }),
+                        ef("v2RunTrigger", { target: "child" }),
+                        ef("v2SystemPrompt", { location: "promptend", ...v("separate") }),
+                    ]),
+                ],
+                moduleTriggers: [
+                    trig([ef("v2SystemPrompt", { location: "start", ...v("child") })], {
+                        comment: "child",
+                        lowLevelAccess: childAccess,
+                    }),
+                ],
+            });
+            const counts = vi.spyOn(h.services, "tokenize");
+            const result = await h.run("manual", {
+                additonalSysPrompt: { start: prefix, historyend: "", promptend: "" },
+            });
+
+            const start = `${prefix}parent\n\nchild\n\n`;
+            expect(result?.additonalSysPrompt).toEqual({ start, historyend: "", promptend: "separate\n\n" });
+            expect(result?.tokens).toBe(start.length + "separate\n\n".length);
+            // Both the nested and outer counts must retain every contributor's permission.
+            expect(counts.mock.calls.filter(([text]) => text === start)).toEqual([
+                [start, remoteAccess],
+                [start, remoteAccess],
+            ]);
+            expect(counts).toHaveBeenCalledWith("separate\n\n", parentAccess);
+            expect(counts).toHaveBeenCalledTimes(3);
+        },
+    );
+
+    it.each(["{{setvar::x::1}}", "{{return::/echo example}}"])(
+        "continues past a literal /multisend without evaluating %s or dispatching it",
+        async (argument) => {
+            const line = `/multisend ${argument}`;
+            const h = harness({ triggers: [trig([ef("v2Command", v(line)), setVar("next", "=", "ran")])] });
+            const result = await h.run();
+            expect(h.trace).not.toContain(`parse:${line}`);
+            expect(h.commands).toEqual([]);
+            expect(result?.chat.scriptstate).toEqual({ $next: "ran" });
+        },
+    );
+
+    it("resolves a variable command and evaluates a pipeline before dispatching their retired segments", async () => {
+        const h = harness({
+            chat: { scriptstate: { $line: "/multisend from variable" } },
+            cbs: { key: "line", first: "a", last: "b" },
+            triggers: [
+                trig([
+                    ef("v2Command", { valueType: "var", value: "{{key}}" }),
+                    ef("v2Command", v("/echo {{first}}|/multisend {{last}}")),
+                ]),
+            ],
+        });
+        await h.run();
+        expect(h.commands).toEqual(["/multisend from variable", "/echo a|/multisend b"]);
+    });
+
+    it("runs v2Command with the CBS'd line through the job's executor and v2Wait as an abortable sleep", async () => {
+        const h = harness({
+            triggers: [
+                trig([ef("v2Command", v("/echo {{getvar::dv}}")), ef("v2Wait", v("0.01")), say("char", "after")]),
+            ],
+        });
+        expect(texts((await h.run())?.chat).at(-1)).toBe("char:after");
+        expect(h.commands).toEqual(["/echo null"]);
+
+        // The sleep ends with the signal's own reason (the runner lets an abort escape as it is).
+        const waiting = harness({ triggers: [trig([ef("v2Wait", v("30")), say("char", "never")])] });
+        const run = waiting.run();
+        setTimeout(() => waiting.controller.abort(new Error("stop")), 20);
+        await expect(run).rejects.toThrow("stop");
+        expect(waiting.commands).toEqual([]);
+    });
+});
