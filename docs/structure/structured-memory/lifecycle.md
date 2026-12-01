@@ -119,8 +119,9 @@ request through its response body. Timeout returns a failure result. The create 
 The route checks the epoch and target fence, then reads, builds with `inheritedRecords` and writes at the target's read
 revision in one synchronous step. The source can be read while fenced because a source writer cannot enter between
 reads. `holdsRows` checks the target for records, including runs and trashed pages, while chapters live separately. The
-builder owns evidence mapping, greeting carry and page-history rewind. Crossing events keep their pending targets. The
-panel's `memoryGreetingChanged` can label a carried citation "changed" against the target's greeting.
+builder owns evidence mapping, greeting carry and page-history rewind. Crossing events keep their pending targets.
+Thread state replays from unretracted crossing events. Retracted events neither replay nor trigger a rewind. The panel's
+`memoryGreetingChanged` can label a carried citation "changed" against the target's greeting.
 
 [Chapters](records.md#chapter-writes) cross in a separate transaction under the same epoch immediately after the record
 write. `memoryStore.ts`'s chapter `copy` checks membership and claims, including claims from malformed target chapters.
@@ -130,8 +131,7 @@ chapter transaction fails, the records and the inheritance answer stand.
 ### Chat files
 
 JSON chat files carry live pages, events and threads, preserving coverage on an unchanged round trip even to another
-server. Runs stay behind because they hold whole prompts and the file can be shared. The imported Log starts empty, with
-no pause.
+server. They omit the run history, which can contain prompts kept for writer retries. The imported Log starts empty.
 
 The greeting citation and `greetingKept` cross as stored, with the same "changed" label when the imported chat's
 greeting differs.
@@ -257,7 +257,8 @@ import with adoptable summaries and no records asks for a choice. The restore ro
 - Pure record cases are in `structured/{reconcile,inherit,restore,adopt}.test.ts` and `shared/structuredMemory.test.ts`.
   The reconciliation tests also use a real store for live and staged reactions.
 - `structuredMemoryRoutes*.test.ts` uses real apps and stores for the lifecycle routes, including round trips between
-  stores. `memoryStore.test.ts`, `memoryTasks*.test.ts` and `memoryJobs*.test.ts` cover notices and writer repairs.
+  stores. `memoryStore.history.test.ts` covers checkpoint citation replacement and staged citations.
+  `memoryTasks*.test.ts` and `memoryJobs*.test.ts` cover writer repairs.
 - `chatCheckpoints.test.ts` and `chatCheckpointRoutes.test.ts` exercise the checkpoint service. `restoreStage.test.ts`
   supplies crafted manifests and chunks.
 - `src/ts/process/structuredMemory.test.ts` checks client hashes and scripts `authFetch` for file reads and write
@@ -280,74 +281,63 @@ import with adoptable summaries and no records asks for a choice. The restore ro
 ### Limitations
 
 - When a confirmed tail deletion rewinds a batch history entry, it restores the pre-batch section. Surviving events'
-  changes to that section need a rebuild. Decision: Structured Memory Writer Cost D29.
+  changes to that section need a rebuild.
 - A branch between events of a flushed batch can rewind their shared history entry. The earlier event's change is
-  missing on the branch until a rebuild. Decision: Structured Memory Writer Cost D29.
-- On flush, a target whose page was trashed, removed by rebuild or omitted from a copy is dropped. Decision: Structured
-  Memory Writer Cost D30.
+  missing on the branch until a rebuild.
+- On flush, a target whose page was trashed, removed by rebuild or omitted from a copy is dropped.
 - A pending event that is stale or marked for re-record waits for eligibility or replacement. A keep only clears a mark
-  when it writes a repair. Decision: Structured Memory Writer Cost D28.
+  when it writes a repair.
 - `removeRetractedEvents` keeps historical references, including receipts and runs. Chapters can read out of date and
   flagged sections keep their [revert offers](read.md#the-evidence-missing-tab). If pages or threads outlive all events,
-  the stored summaries lose reset eligibility. Decision: owner, 2026-11-20.
+  the stored summaries lose reset eligibility.
 - Regrouping can lose corrected wording under [rebuild preservation](rebuild.md#what-a-rebuild-keeps).
 - `staleReasonOf` detects relative changes in source order and spacing. A repeat appended after an earlier deletion can
-  read as `inserted`, which a keep answers. The stored `index` holds no capture boundary. Decision: Structured Memory
-  D4, archive.
+  read as `inserted`, which a keep answers. The stored `index` holds no capture boundary.
 - A confirmed delete lands after the coverage read and the question, so a send can start in that gap. Only a lock taken
   meanwhile refuses it; otherwise the reply can be built on the deleted message and the event retracted during the job.
-  The read has no deadline of its own, so a hung read holds the delete with no question shown. Decision: Structured
-  Memory slice 5b, archive.
+  The read has no deadline of its own, so a hung read holds the delete with no question shown.
 - Among retractions, only a confirmed delete can rewind. `withDeletedTailRewound` uses contents order: a later-stored
   standing event from a backfill or historical re-record can block the newest turn's rewind. A middle delete, panel
-  retraction or re-record can flag unsupported text while preserving it. Decision: owner, 2026-11-10.
+  retraction or re-record can flag unsupported text while preserving it.
 - `withDeletedTailRewound` skips cuts blocked by edits, reverts, reshaping or bounded history. An ordinary unreshaped
   page with its tail creation in history goes to trash intact, including the user's work on it. The scene's attendance
-  clears. Decision: owner, 2026-11-10.
+  clears.
 - A `rerecord` mark can outlive a reverted edit. If the event reads active again, `automaticRerecords` skips it and
   `applyEventRepair` treats keep as a no-op. Retrying a live save refusal can send a whole `replace`, which loses by-ID
-  `retract` and `rewritten` notices and leaves hash-detectable changes for panel repair. Decision: Structured Memory
-  slice 5b, archive.
+  `retract` and `rewritten` notices and leaves hash-detectable changes for panel repair.
 - Checkpoint save reads and hashes every record in one synchronous step, so its hold grows with the chat's memory
   ([measured](../../reports/measurements/server/structured-memory-2026-11-03.md#checkpoint-save)). Load also parses
   every record. Old runs keep prompts until a [settling commit prunes them](writer.md#a-writer-run), including after
-  restoring an old checkpoint. Decision: Structured Memory slice 5d, archive; the prune, owner, 2026-11-08.
+  restoring an old checkpoint.
 - [Chapters stay local](records.md#limitations). A checkpoint load leaves chapter rows in place.
   `memoryChapterOutOfDate` and `memoryChapterLayout` read them against restored events, so a chapter made later can
-  still be current. `makeChapters` removes orphaned chapters and `remakeChapter` touches only its target. Decision:
-  Timeline Chapter Synopses C9 (2026-11-18).
+  still be current. `makeChapters` removes orphaned chapters and `remakeChapter` touches only its target.
 - A tab closed before [the inherit](#copies-and-branches) posts leaves the new chat with no records and no notice:
-  nothing retries it. Decision: Structured Memory slice 5c, archive.
+  nothing retries it.
 - A send that reaches the new chat first can fence inheritance or leave target rows, so the copy can keep a coverage
-  gap. Decision: Structured Memory slice 5c, archive.
+  gap.
 - A branch keeps changes whose history aged out, including a page whose `create` entry aged out. Bounded provenance can
   also lose the evidence needed to flag them. `shownSections` can send text flagged `unsupported`. A person's edit after
-  the branch point crosses unless its heading is rewound past it. Decision: Structured Memory slice 5c, archive.
+  the branch point crosses unless its heading is rewound past it.
 - A chat's records over [the restore](#chat-files)'s body cap cannot be restored, and the export does not warn: the file
-  holds them and the import shows the size notice. Decision: Structured Memory slice 5f, archive.
+  holds them and the import shows the size notice.
 - HTML and jsonl chat files carry no records, so a chat imported from either starts with a coverage gap. TXT export also
-  carries no records; `importChat` has no TXT import branch. Decision: Structured Memory slice 5f, archive.
-- [Adoption](#adopting-hypav3-summaries) never merges summaries with existing events, live pages or threads. Decision:
-  Structured Memory slice 6a, archive.
+  carries no records; `importChat` has no TXT import branch.
+- [Adoption](#adopting-hypav3-summaries) never merges summaries with existing events, live pages or threads.
 - Under `doNotSummarizeUserMessage` a summary cites only replies, so an adopted chat's user messages stay uncovered
-  until [a backfill](rebuild.md#backfill). Decision: Structured Memory slice 6a, archive.
+  until [a backfill](rebuild.md#backfill).
 - With `omitUserMessages` on, [backfill folds](rebuild.md#the-swap) can attach user anchors to an active event. User
-  messages with no suitable active event remain uncovered. Decision: Structured Memory Reply-Only Recording D5 and
-  D11–D13 (2026-11-13).
+  messages with no suitable active event remain uncovered.
 - Decline blocks Structured Memory's reset, so plugins keep reading the stored summaries. Selecting HypaV3 and using its
   modal can remove them. A held chat sends without summary coverage and can trim older history. The evidence lane can
-  still return excerpts of trimmed messages. Decision: Structured Memory slice 6c, archive.
+  still return excerpts of trimmed messages.
 - An adopted summary can exceed the card budget and be dropped whole (`budget`) while its covered messages leave the
   prompt. Its flow title can still fit. If embedding the whole summary fails, the adopted event has no participants for
-  fallback. Compaction edits pages only. Decision: Structured Memory slice 6a, archive.
+  fallback. Compaction edits pages only.
 - `pinned` selects nothing in any lane, so adoption gives important HypaV3 summaries no guaranteed prompt slot.
-  Decision: Structured Memory slice 6a, archive.
 - Keeping a stale adopted event leaves missing evidence missing. For eligible replies and greeting fallback see
-  `memoryRerecordTarget`. An unanchored message prevents inheritance. Decision: Structured Memory slice 6a and Greeting
-  Source, archive.
+  `memoryRerecordTarget`. An unanchored message prevents inheritance.
 - An all-chats export reads the chats first and their records after, so a chat can be older than its records. Each
-  chat's read has its own 60 s bound, so a server that hangs by then holds the file a minute per chat. Decision:
-  Structured Memory slice 5f, archive.
+  chat's read has its own 60 s bound, so a server that hangs by then holds the file a minute per chat.
 - A send that reaches an imported chat first can fence restore or leave rows, so the restore reports failure. Closing
-  the tab before the request leaves the chat unrestored with no notice or retry. Decision: Structured Memory slice 5f,
-  archive.
+  the tab before the request leaves the chat unrestored with no notice or retry.

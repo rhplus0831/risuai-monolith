@@ -2,10 +2,9 @@
 
 ## Scope
 
-The `structuredMemory` algorithm keeps events, pages with sections, threads and writer runs in `data/resources.sqlite`.
-The server records memory during jobs and background tasks. Panel mutations also write the records. Prompt selection
-reads them, and a compatibility projection answers readers expecting HypaV3's `hypaV3Data`. Choose a guide by the
-operation you are changing. See the [plan archive](../../archived-plan/README.md) for design decisions and the
+The `structuredMemory` algorithm keeps events, pages with sections, threads, and runs in `data/resources.sqlite`. Jobs
+and background tasks record windows. The chat's Log also shows standalone page flushes, chapter attempts, and thread
+reviews. Panel edits change the records used by prompt selection and the HypaV3 compatibility projection. See the
 [backlog](../../README.md#backlog) for open work.
 
 See [memory](../memory.md) for per-chat algorithm, preset and connection selection, the other algorithms, the memory
@@ -16,11 +15,11 @@ and transactions.
 
 | Task                                                                                                                                                       | Guide                           |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| Record and chapter shapes, limits and storage, read, edit, revert, clear and restore routes, revision-checked writes, Markdown export                      | [records](records.md)           |
+| Record and chapter shapes, run summaries, revision-checked writes, read and edit routes, Markdown export                                                   | [records](records.md)           |
 | The HypaV3 projection: the view, the seal, the tab's mirror, a plugin read's refresh, the upstream export, the reset                                       | [projection](projection.md)     |
 | Writer settings and overrides, reply and greeting sources, recording windows and tasks, admission, extraction, gap runs, record now and chapter generation | [writer](writer.md)             |
 | Patch prompts, line deltas, deferring and flushing page updates, and section compaction                                                                    | [page updates](page-updates.md) |
-| Prompt lanes and budgets, story dates, greeting coverage, context reports and previews, receipts, panel and health, prompt fine-tuning and its test run    | [read](read.md)                 |
+| Prompt lanes and budgets, coverage, context reports, receipts, the Log and other panel tabs, health, prompt fine-tuning and test runs                      | [read](read.md)                 |
 | Thread prompt visibility, quiet-turn count and standing list, Threads tab, composer chip and memory-model review                                           | [threads](threads.md)           |
 | Reconciliation and repairs, retraction, checkpoint restore, copies and branches, chat files and HypaV3 adoption                                            | [lifecycle](lifecycle.md)       |
 | Rebuild, fresh rebuild, and backfill: a run, the plan, staging, the swap, the lock, the cost preview                                                       | [rebuild](rebuild.md)           |

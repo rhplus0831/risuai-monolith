@@ -61,9 +61,9 @@ A run is a persisted row, outliving tasks and processes. The Structured Memory w
 2. `store.memory.rebuild.begin` and `MemoryTaskService.rebuild` share one synchronous step. Refusing the queue removes a
    run created by that press. The job's `done` acknowledges the queue; recording starts on a later turn. The writer gets
    `rebuildStore`, so its reads, writes, and [failed-window replay](writer.md#a-writer-run) use staged records.
-3. A recorded writer window and its cursor advance commit together; auxiliary runs never advance the window cursor.
-   `commitOfRebuild` checks the live adoption hold before calling `commitWindow` on the staged store. The task service's
-   rebuild contract owns window ceilings, empty windows, chaining, and stop details.
+3. `rebuildStore` advances the cursor in the same write as a `recorded` run that passes `isWriterRun`. Auxiliary runs
+   leave the cursor in place. `commitOfRebuild` checks the live adoption hold before `commitWindow`. The task service
+   owns window ceilings, explicit advances for empty windows, chaining, and stops.
 4. Chaining reuses the task input, and `startChecks` stops it on a settings fingerprint mismatch. Resume uses current
    settings with the stored plan. Staged windows use the normal
    [batching rules](page-updates.md#deferring-page-updates). At the cursor's end, the task flushes eligible staged
@@ -73,8 +73,8 @@ A run is a persisted row, outliving tasks and processes. The Structured Memory w
 bodyless `POST .../rebuild/abandon`; the route cancels the task and removes the run and staging in one synchronous step.
 Its comment owns refusals and no-run behavior.
 
-The panel uses the run from contents in addition to the tab's task fence. It refreshes contents when a known run's task
-ends and after a successful abandon so it can pick up the server's current lock.
+The panel uses the run from contents in addition to the tab's task fence. It rereads contents when a known run's task
+ends and after a successful abandon. `/threads` rounds also carry rebuild status for revision-bound reminder actions.
 
 Run-specific controls use the mode in `StructuredMemoryRebuildMode`. The job refusal `memoryRebuilding` has no run
 details, so its localized message names all three modes.
@@ -128,9 +128,9 @@ events and new pages. Historical windows patch their own targets and never defer
 
 `rebuildWork` calls [`flushPendingPatches`](page-updates.md#flushing-without-a-window) over staged records before the
 swap if any staged event qualifies. When the window or time share is spent, it queues a continuation first.
-`commitRebuildFlush` checks the rebuild fence, live chat and adoption hold, and staged memory revision. It saves the
-settled flush run with the staged pages and events without advancing the cursor. The swap moves that run to the live
-log. A failed flush stops the task with staging intact and leaves the pending events for resume to try again.
+`commitRebuildFlush` checks the rebuild fence, live chat, adoption hold, and staged revision. It saves the `flush` run
+with trigger `rebuild` alongside staged pages and events. The swap moves that row to the live Log. A failed flush stops
+the task with pending events available for resume and writes no flush row.
 
 `swapRebuild` rechecks the live hold, reads live records and their revision, builds `rebuildChanges`, then calls
 `store.memory.rebuild.swap`. `server/src/data/resourceStore.ts` wraps `server/src/data/memoryStore.ts`'s swap in one
@@ -244,7 +244,8 @@ beside the rebuild buttons. The comparison starts no work; a person must press. 
 ## Tests
 
 - `structured/rebuild.test.ts` drives planning, preservation, folds, and cost calculations on plain records.
-- `memoryStore.test.ts` uses a real temporary SQLite file for staging, rollback, reopen, and snapshot reads.
+- `memoryStore.history.test.ts` uses a real SQLite file to check staging, cursor advances, rollback, reopen, and
+  snapshots.
 - `memoryTasks*.test.ts` uses the real store with a scripted provider. A new service over the same store stands in for a
   restart.
 - `structuredMemoryRoutes*.test.ts` drives the routes, the lock, the fence, the command's admission, and the reaction to
@@ -260,19 +261,16 @@ beside the rebuild buttons. The comparison starts no work; a person must press. 
 
 ### Limitations
 
-Decisions: Structured Memory slice 6b, archive, unless an entry names another.
-
 - A staged event that is stale or marked for re-record waits through the pre-swap flush and keeps its pending field in
-  the live records. It takes part once eligible again or is replaced by re-recording. Decision: Structured Memory Writer
-  Cost D28.
+  the live records. It takes part once eligible again or is replaced by re-recording.
 
 - A stopped run keeps its lock across restarts while the chat selects Structured Memory. Pausing leaves the run in
   place.
 - Backfill leaves existing pages, the scene, and threads as they stand. See [Backfill](#backfill) for historical writes.
 - A rebuild forgets reverts on sections with no mark: such a section is written anew, its history goes, and the writer
-  can propose the change again. Decision: Structured Memory slice 7b, archive.
+  can propose the change again.
 - A fresh rebuild forgets everything a person did to the records, and the confirmation says so; it does not touch the
-  chat's stored HypaV3 summaries, which keep their own reset. Decision: owner, 2026-11-09.
+  chat's stored HypaV3 summaries, which keep their own reset.
 - A person's state change on a writer's thread does not survive a rebuild: only `openedBy` says whose a thread is.
 - Old receipts stay on their messages with their event and run ids. Fill gaps can record a reply while its receipt line
   still says failed. The context meter clears that writer state when [the health read](read.md#the-read-path) returns
@@ -283,7 +281,6 @@ Decisions: Structured Memory slice 6b, archive, unless an entry names another.
 - The cost preview's `record` mode has no cadence, so `everyK` above 2 overstates calls.
 - The analysis input estimate can run high in English and low in Korean. It excludes patches, compaction, and output.
   See the [measured range](../../reports/measurements/server/structured-memory-2026-11-03.md#the-cost-preview).
-  Decision: owner, 2026-11-08.
 - A build that predates the rebuild tables ignores them, including the run lock. A later swap can lose records that
   build writes while a run is stopped. Snapshot validation accepts the extra tables and restore drops their rows.
 

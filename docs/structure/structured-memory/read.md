@@ -9,8 +9,6 @@
 
 ## Files
 
-Read each module's header or component contract, then read the named export's comment with its code.
-
 - `server/src/prompt/memory/structured/lanes.ts`: budget sharing; `readBudget`, `spendLanes`, `LaneItem`, `rawWindow`.
 - `server/src/prompt/memory/structured/retrieve.ts`: candidate retrieval; `retrieveLanes`, `RETRIEVAL_LIMITS`,
   `prepareRetrieval`, `eventVectorTexts`.
@@ -39,22 +37,21 @@ Read each module's header or component contract, then read the named export's co
   `only="unsupported"`.
 - `src/lib/Others/StructuredMemory/TimelineTab.svelte`: event Read and Manage views, Read's text search, the check
   notice, and repairs; `reconciled`, `readStory`, `reveal`, `sendRepair`, `rerecord`.
-- `src/lib/Others/StructuredMemory/LogTab.svelte`: run viewer; `readRound`, `exportLog`.
+- `src/lib/Others/StructuredMemory/LogTab.svelte` owns run summaries, filters, `readRound`, and `exportLog`.
+  `RunTokenBreakdown.svelte` renders ratios and expanded stage and slot usage.
 - `src/lib/Others/StructuredMemory/MemoryEventFacts.svelte`: an event's state changes, knowledge, relationship shifts,
   and thread changes, shared by Log and Timeline; `Props`.
 - `src/lib/Others/StructuredMemory/SettingsTab.svelte`: chat override editor and the owner's writer instructions;
   `setLanguage`, `setHighlightMode`, `setOwnerInstructions`.
 - `src/lib/Others/StructuredMemory/MemoryLinkButton.svelte`: record and message link; `Props`.
 - `src/lib/Others/StructuredMemory/MemoryManifest.svelte`: shared report view; `Props`, `writerReasonText`.
-- `src/lib/Others/StructuredMemory/memoryText.ts`: stored-code text; `codeText`, `memoryReasonText`,
-  `memoryReadFailureText`, `storyTimeText`, model and entity labels, and run timestamp and token-share formatting.
+- `src/lib/Others/StructuredMemory/memoryText.ts` supplies localized codes, `memoryModelLabel`, `memoryEntityResolver`,
+  and token formatting.
 - `src/lib/Others/StructuredMemory/memoryRecordPress.ts`: command presses; `pressMemoryRecord`, `pressMemoryTest`,
   `pressMemoryFlush`.
 - `src/lib/Others/HypaV3Modal/taskStatusLine.ts`: shared task line; `memoryTaskStatusLine`.
-- `src/ts/process/structuredMemory.svelte.ts`: receipt, report and panel adapters; `memoryReceiptView`,
-  `reconcileMemoryCoverage`, `joinMemoryCoverage`, `memoryPanelGreeting`, `memoryGreetingChanged`, `memoryTimelineRows`,
-  `memoryChapterLayout`, `memoryRunView`, `memoryRunSummaryView`, `requestMemoryPanelTarget`, `memoryTextSearch`,
-  `standingMemoryReport`, `memoryItemsUsed`, `memoryTestResultView`, `memoryFlushResultView`.
+- `src/ts/process/structuredMemory.svelte.ts` supplies the route client and adapters including `memoryReceiptView`,
+  `joinMemoryCoverage`, `memoryRunView`, `memoryRunSummaryView`, and `requestMemoryPanelTarget`.
 - `src/lib/ChatScreens/MemoryReceiptLine.svelte`: per-message receipt view; `stored`, `view`, `openChange`, `revert`.
 - `src/lib/Setting/Pages/StructuredMemoryPrompts.svelte`: preset prompt editor; `tick`, `loadDefaults`, `test`.
 
@@ -120,24 +117,36 @@ reread.
   (`writerPaused`) on its own reply. It cannot wait for a task: no window may be due. A later recording replaces the
   `memory` field.
 
-The receipt line shows only in a Structured Memory chat with memory on. `memoryReceiptView` owns missing-row display.
-`MemoryReceiptLine` reads the held chat to follow receipt-only feed patches and sets `requestMemoryPanelTarget` before
-opening the panel. `Chat.svelte` renders it in the `mobilechat` and `cardboard` footers too. A local send or known job
-disables revert even on other messages. Recorded receipts with `patchDeferred` say page updates are waiting. The details
-show the input and output token shares when tokens were used. Refused page names come from saved receipts or the current
-contents, which the line reads on expansion when it has an existing-page refusal.
+The receipt line follows receipt-only feed patches in Structured Memory chats with memory on. `Chat.svelte` also renders
+it in the `mobilechat` and `cardboard` footers. A local send or known job disables revert. On expansion,
+`MemoryReceiptLine` shows the input and output counts and uses `memoryModelLabel` for the model. It reads contents for
+an existing-page refusal and uses the saved receipt title when available. Changes open Pages through
+`requestMemoryPanelTarget`. A deferred receipt describes its window even after a later flush.
 
-The first runs round can carry a chat-wide summary. The reader drops malformed optional summaries and keeps the round's
-runs. `memoryRunSummaryView` totals loaded run views. Their applied changes include every receipt page and section
-heading. A section with a history id can open its diff.
+### The Log
+
+`LogTab` reads newest-first run pages, restarting at cursor 0 on a revision conflict. It keeps a valid first-page
+summary across pagination. Without one, `memoryRunSummaryView` totals the loaded runs. Summary ratios use input and
+output tokens and available totals by kind and stage. The recording, flush, chapter/review, and issue filters apply to
+loaded rows. Issues include failures, warnings, and failed stages. JSON export reads the whole Log and includes any
+prompts still stored for [writer retries](writer.md#a-writer-run).
+
+Cards show kind, trigger, local start time, resolved model, and stage chips, with legacy stage models as a fallback. A
+deferred receipt and the current event's pending mark distinguish past deferral from waiting work. `RunTokenBreakdown`
+shows input/output ratios when tokens exist. Expanded cards show stage models, calls, counts, duration, status, and
+shares of the displayed input buckets, with estimates marked.
+
+Contents is a best-effort lookup. `memoryEntityResolver` prefers live titles, then trash titles, saved receipt titles,
+and run labels. Missing UUIDs get a localized deleted-record label with an id tooltip. Live fact, candidate, and warning
+references can open Pages or focus a thread by id, including an ended one. Applied changes open a page or a history diff
+when a section has a history id. Unparsed answers stay plain text. `memoryModelLabel` prefers the current model name,
+then the saved name, and gives missing custom models a localized label.
 
 ### The memory panel
 
-`src/App.svelte` mounts the panel under `hypaV3ModalOpen` when the selected chat's own algorithm (`chatMemoryAlgorithm`)
-is Structured Memory, the HypaV3 modal otherwise; the `DefaultChatScreen` menu and `CharConfig` button follow it too.
-The component contract owns tab mounting and refresh. `TABS` starts on Pages unless `takeMemoryPanelTarget` names a tab.
-Preview runs only on its button since its local send moves `refresh`. The panel, Coverage, Timeline and command presses
-resolve preset settings from `chatEntry(ref)`, including for unloaded chats.
+`hypaV3ModalOpen` mounts this panel when the selected chat uses Structured Memory. It starts on Pages unless
+`takeMemoryPanelTarget` names a tab. Tab state is keyed by chat identity. `beginContentsRead` sequences panel, Pages,
+Threads, and Held replies. Preview runs on demand. `chatEntry(ref)` supplies preset settings.
 
 Contents from `server/src/routes/structuredMemory.ts` supplies `adoption`, `rebuild`, `recordedLanguage`, `health`,
 `unsupportedPages`, and `heldCandidates`; the tab's HypaV3 mirror decides none. A
@@ -153,15 +162,10 @@ button is disabled while read-only, pressing, or a task or job runs. The count a
 `HeldTab.svelte` shows active and dismissed entries from [Held Candidates](records.md#held-candidates). It refreshes the
 active count through `onContents` and opens the Pages tab after promotion or Timeline when following an event.
 
-Coverage and Timeline apply the send's reconciliation rule to the coverage route's facts and the held chat through
-`reconcileMemoryCoverage`, without a request or stored write. `joinMemoryCoverage` owns row priority and the greeting
-row. The components skip reconciliation for unloaded chats. Coverage, Timeline Manage and Pages share
-`GreetingCitation.svelte` for jumps and revision-bound repairs. Pages finds citations through section provenance.
-`memoryGreetingChanged` owns the display-only comparison with the current and kept greeting; Timeline Read offers the
-jump alone.
-
-`memoryItemsUsed` supplies last-send badges from the same newest-valid-report boundary as the meter; its comment owns
-badge selection.
+Coverage and Timeline reconcile route facts against a loaded transcript without writing memory. `joinMemoryCoverage`
+sets row priority. Coverage, Timeline Manage, and Pages share `GreetingCitation` for jumps and repairs. Pages finds
+citations through provenance, and Timeline Read offers the jump. `memoryItemsUsed` derives last-send badges from the
+same newest valid report as the meter.
 
 ### Pages, Timeline, and Threads
 
@@ -170,10 +174,9 @@ The [coverage route](records.md#the-read-routes) supplies event facts in storage
 tab's `focus`; `jump(target)` opens the chat with `setChatOpen`, calls `requestMessageJump` with a message id or
 `{ greeting: true }`, then closes the panel.
 
-The Pages component contract owns Read, Manage, and history targets from the receipt line. For a saved scene, Manage
-requests `sceneBudget=1`. `savedSceneBudget` in `server/src/routes/structuredMemory.ts` uses the bound model and the
-card's required lane to count the tagged scene line against `requiredCap`. A Plugin model needs the tab's matching
-provider descriptor. The record still answers when counting fails. Two other reads cross the server boundary:
+Pages handles Read, Manage, and history targets. Manage requests `sceneBudget=1` for the saved scene and shows its
+required-lane charge. The server uses the bound model, with the tab's matching descriptor for Plugin, and returns the
+record even if counting fails. Two other reads cross the server boundary:
 
 - Pages and Timeline Read share `memoryTextSearch` for `findStructuredMemory`; it checks the chat, refresh and trimmed
   draft before installing an answer. A page hit opens Pages and an event hit opens or reveals it in Timeline. See the
@@ -183,23 +186,17 @@ provider descriptor. The record still answers when counting fails. Two other rea
   list. `PagesTab.svelte` owns display of recent and important events and rejection of stale answers.
 
 Timeline Read joins `readStructuredMemoryStory` to coverage by event id and keeps the titles if that read fails. The
-story reader keeps valid dates even without time text. Opening an event fetches its record. Open in Manage also rereads
-an already open record and checks the editor's displayed base. Timeline and Log share `MemoryEventFacts` and
-`storyTimeText`. The facts component localizes section headings and accepts title maps or resolvers. Resolvers can
-identify live records for navigation when a caller supplies an open callback.
+story reader keeps valid dates without time text. Manage rereads an already open event and checks the editor's base.
+Timeline and Log share `MemoryEventFacts` and `storyTimeText`. Facts localize section headings and resolve page and
+thread references from maps or resolvers. An open callback makes a live reference navigable.
 
-Manage is also where a retracted event is deleted, its one control beside a correction's release badge
-([the remove route](records.md#the-remove-route)). `removeRetracted` asks first, with the words for an event whose cited
-messages or greeting are still in the held chat (`citesHeld`), because those read as unrecorded afterwards. Above the
-list a count of retracted events offers one sweep of the ones nothing in the chat stands behind (`orphanedRetracted`),
-sent `MEMORY_REMOVE_EVENTS_MAX` ids a request, each naming the revision the last answered. With no chat held nothing can
-be ruled out, so the sweep is not offered and every question warns.
+Manage can [delete retracted events](records.md#the-remove-route) after confirmation. It warns when removing a citation
+would leave messages or the greeting unrecorded. The bulk action sweeps orphaned events in revision-bound batches of
+`MEMORY_REMOVE_EVENTS_MAX`. With no loaded transcript, only individual removals are offered and each warns.
 
-Read joins the [chapters](records.md#the-read-routes) with story and coverage. The component contract and
-`memoryChapterLayout` own grouping and reveal. `memoryChapterOutOfDate` is applied only when all three reads name the
-same memory revision. Batch and remake both use `pressMemoryChapters` and require memory on through dispatch. A batch
-reads `/chapters/cost` first and asks before two or more requests. Remake sends directly. A finished chapter action
-rereads chapters, and the newest applicable read can release the controls even when it supersedes the action's read.
+Timeline Read joins chapters, story, and coverage, checking `memoryChapterOutOfDate` only at a shared revision.
+`pressMemoryChapters` requires memory on. A batch checks `/chapters/cost` and asks before two or more calls. Remake
+sends directly. After either action, the newest applicable chapters read releases the controls.
 
 See [Threads](threads.md) for panel targets, quiet-thread reports, composer reminders, and review.
 
@@ -221,11 +218,9 @@ recovery. A [new page](pages.md#a-persons-page) uses the contents revision even 
 edit advances that revision before contents rereads. Read-only keeps a Pages draft and disables Save. The reread when
 the fence falls checks the draft's base before allowing another write.
 
-Timeline sends text changes and repairs with the coverage revision. Its component contract owns the rereads, draft
-checks and repair order. The coverage, story, event record, chapter and cost requests used by Timeline, and its edit and
-removal requests, have a per-request 30 s bound after sign-in (`CHAT_MEMORY_WRITE_DEADLINE_MS`). This includes each
-coverage or story round and its response body. A timed-out edit still rereads before its controls return. The server can
-commit an edit before its answer times out.
+Timeline sends text changes and repairs with the coverage revision. Its covered requests have a per-request 30 s bound
+after sign-in, through the response body. A timed-out edit rereads before controls return because it may have committed.
+[Read route deadlines](records.md#the-read-routes)
 
 Settings writes chat overrides through `setChatMeta` in `src/ts/storage/chatStore.svelte.ts` and writer instructions on
 the owner through `updateCharacter` in `src/ts/storage/characterStore.svelte.ts`. The
@@ -240,8 +235,8 @@ share `pressMemoryRecord`.
 
 ### Prompt fine-tuning
 
-The settings component edits the preset's `fineTuning`, `analysisPrompt`, and `patchPrompt`; its contract owns warning
-and default seeding from `GET /api/memory/structured/default-prompts`.
+`StructuredMemoryPrompts` edits `fineTuning`, `analysisPrompt`, and `patchPrompt`. Enabling captures the preset id
+across confirmation and the `default-prompts` fetch, then seeds only blank frames on that preset.
 
 `parseCustomFrame` owns ChatML, CBS and required slots. Analysis requires `messages` and `scene`. The messages carry
 [quote tags](writer.md#quote-evidence), with rules for references and verbatim copies. The scene slot carries the
@@ -262,8 +257,8 @@ receipt and Log rows read their stored mode. It is not a health state; no badge 
 slot and rebuild lock protect the command without a writer lease. See the `testRun.ts` header for replay selection and
 `createMemoryTaskHost` in `server/src/prompt/memory/memoryTaskHost.ts` for detached capabilities. The writer's `dryRun`
 still validates page changes. The answer crosses `done.result` as `StructuredMemoryTestResult` in
-`shared/structuredMemory.ts`. See `pressMemoryTest` for missing-result handling and `testResult.outcomes` for the result
-labels. An existing-page refusal triggers a best-effort contents read for its title while the test result stays visible.
+`shared/structuredMemory.ts`. The result uses the receipt's model-label and token-count helpers. An existing-page
+refusal triggers a best-effort title lookup while the result stays visible. See `pressMemoryTest` for missing results.
 
 ### Reply screening
 
@@ -339,9 +334,10 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
 - `structuredMemoryRoutes*.test.ts` uses a second connection to poison a stored run body that a route must skip.
   `structuredMemory.test.ts` covers tab adapters and revision restarts. `StructuredMemoryPanel*.test.ts` mounts the
   panel and App with fake timers and scripted `authFetch`; `TimelineTab.test.ts` drives the Timeline request bounds.
-- Receipt and meter coverage is in `memoryTasks*.test.ts`, `MemoryReceiptLine.svelte.test.ts`,
-  `Chat.interactions.svelte.test.ts` and `ContextMeter.svelte.test.ts`. Health coverage is in `memoryStore.test.ts`,
-  `structuredMemoryRoutes*.test.ts` and `src/ts/process/chatStatus.test.ts`.
+- `LogTab.test.ts` covers loaded-row filters, summaries, token usage, and title resolution.
+  `StructuredMemoryPanel.threads.test.ts` covers tab filters and review. `MemoryReceiptLine.svelte.test.ts` covers
+  receipts. `ContextMeter.memory.svelte.test.ts` covers memory in the meter. Health uses `memoryStore.test.ts`,
+  `structuredMemoryRoutes*.test.ts`, and `chatStatus.test.ts`.
 - `MemorySettings.structuredMemory.test.ts` checks the preset control allowlist. Selection and openers are covered in
   `shared/tests/chatMemory.test.ts`, `ChatMemoryPanel.test.ts`, `DefaultChatScreen.controls.test.ts` and
   `CharConfig.emotions.test.ts`. Fine-tuning uses `prompts.test.ts` and `StructuredMemoryPrompts.test.ts`;
@@ -352,7 +348,7 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
 - Focused server and shared:
   `pnpm --silent test:agent memory/structured memoryJobs memoryTasks promptRunner assemble structuredMemoryRoutes normalizeCollections memoryStore lore.test shared/contextReport.test.ts shared/tests/chatMemory.test.ts shared/structuredMemory.test.ts`.
 - Focused tab:
-  `pnpm --silent test:agent structuredMemory StructuredMemory MemoryReceiptLine ContextMeter ChatMemoryPanel Chat.interactions DefaultChatScreen.controls CharConfig.emotions src/ts/process/chatStatus.test.ts`.
+  `pnpm --silent test:agent structuredMemory StructuredMemory LogTab MemoryReceiptLine ContextMeter.memory ChatMemoryPanel Chat.interactions DefaultChatScreen.controls CharConfig.emotions src/ts/process/chatStatus.test.ts`.
   The read path has no slow or browser spec of its own. The [slow-test table](../test-harness.md#slow-test-table) lists
   shared-file cases in `promptRunner*.test.ts` and `lore.test.ts`.
 
@@ -360,70 +356,57 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
 
 ### Limitations
 
-- A deferred receipt describes its own window. A later flush updates records and leaves that receipt in place. Decision:
-  Structured Memory Writer Cost D34.
 - `verified` reads assembly's returned prompt. Plugin replacers and `request` triggers run later on every attempt, so
   removed lines still read verified; a provider gathering system entries (Ooba mode) undoes placement. A tag left in a
-  kept message (an old echo, a paste) verifies a lost line. Decision: D8, archive.
+  kept message (an old echo, a paste) verifies a lost line.
 - An ordinary preview runs the start trigger, whose edits can commit, and counts in `statics.messages`. An
-  [OOC preview](../server-generation.md#prompt-job-execution) skips the trigger and uses a detached chat. Decision:
-  Structured Memory slice 3c and OOC Session, archive.
+  [OOC preview](../server-generation.md#prompt-job-execution) skips the trigger and uses a detached chat.
 - A tab older than the `structuredMemory` kind reads such a report as none and shows an older one.
 - The receipt line knows nothing of the hold. On a held chat a newest reply with no receipt still offers record now, and
   the press gets the 409. After the choice an `awaitingAdoption` receipt keeps its words with no button until a run
-  replaces it, and Coverage reads it `skipped`. The panel's writer line is right throughout. Decision: Structured Memory
-  slice 6c, archive.
+  replaces it, and Coverage reads it `skipped`. The panel's writer line is right throughout.
 - Coverage's gap and leaving rows read the stored greeting and messages, where a send reads processed text: a reply a
   script blanks counts as a turn here, and uncovered history that no longer fits also trims at send time. The panel says
-  so, and a preview is the exact form. Decision: Structured Memory D8, archive.
+  so, and a preview is the exact form.
 - A press that re-records an event can also record ordinary windows open under its message if the re-record windows
   leave room under `maxWriterWindows`. The shared `pressMemoryRecord` cost preview and confirmation apply
-  ([cost preview](rebuild.md#the-cost-preview)). Decision: Structured Memory D3, archive.
+  ([cost preview](rebuild.md#the-cost-preview)).
 - Coverage counts tokens with the tab's scope, whose model settings fall back when a chat's binding is missing, and a
   refresh with unchanged texts does not recount after a tokenizer change.
 - Timeline rereads chapters only on `refresh` and after its own chapter actions and edits: a chapter change from another
-  tab, or one that lands while another fence keeps the panel read-only, shows on the next `refresh`. Decision: Timeline
-  Chapter Synopses C16, 2026-11-18.
+  tab, or one that lands while another fence keeps the panel read-only, shows on the next `refresh`.
 - A Timeline search hit opened while a coverage reread is out settles in Read from the held coverage. If that reread
-  marks the event retracted, Read keeps no row and shows no notice; the Manage segment lists the event. Decision: owner,
-  2026-11-21 (found-issues review): the window is narrow and nothing is lost.
-- A test run refuses a Plugin `memory` slot or a `request` trigger, because a tab callback saves its mutations even when
-  it throws. Decision: Structured Memory slice 7c, archive.
-- A test run leaves the request history row, its diagnostics event, and the job's generation receipt: the call's logs,
-  as for a preview. The press also saves pending settings first, which is the settings save. Decision: Structured Memory
-  slice 7c, archive.
+  marks the event retracted, Read keeps no row and shows no notice; the Manage segment lists the event.
+- A test run refuses Plugin models and request triggers that need a tab. It leaves request, diagnostics and job logs.
 - A test run replays over the records as they stand, so the window's own changes are already on the pages, and its
   answer can differ from what the run recorded. It costs up to two calls and asks first about neither.
 - A custom prompt may leave out `{{slot::rules}}`: `takenBack` still shows in the cast, without the rule that says to
   respect it. The test run lists the slot. `memoryWorkCost` does not know a custom prompt's size.
 - A seeded prompt is a copy: a later change of a default frame does not reach it, though a change of a slot's text does.
 - A chat too large for a health read (`unavailable`) lists no flagged page, so it shows no Evidence missing tab and its
-  flagged sections have no keep or one-press revert; the page history's revert still works. Decision: owner, 2026-11-10.
+  flagged sections have no keep or one-press revert; the page history's revert still works.
 - The badge is a last observation: memory writes publish nothing, so a writer run or another tab's repair shows at the
-  next read. Decision: Structured Memory slice 7e, archive.
+  next read.
 - The badge uses report-derived gap and stale exclusions only for the open chat. Without a held report it derives
-  staleness from stored stale events and pending repairs. Decision: Structured Memory slice 7e, archive.
-- A reload loses the over-cap mark, and only the tab that followed the job holds it. Decision: Structured Memory slice
-  7e, archive.
+  staleness from stored stale events and pending repairs.
+- A reload loses the over-cap mark, and only the tab that followed the job holds it.
 - Gap is the last send's dropped tokens, which a later recording does not rewrite, and a screened reply counts once it
-  trims. Decision: Structured Memory slice 7e, archive.
+  trims.
 - `overBudgetSections` counts code points, not `memorySectionOverBudget`'s UTF-16 units, so a body with astral
   characters near its budget can read differently.
 - A screened reply can stay in the writer's context-only `previous` slot, and a user message strands when the next reply
-  is already recorded. Decision: Structured Memory slice 7e, archive.
+  is already recorded.
 - Tokenization and cache reads dominate `selectMemory` in long chats. Recounting identical text within selection saved
-  little; assembly has counts that selection could reuse. Late lanes can starve at small contexts. Decision: Found
-  Issues Decisions, 2026-11-08 ([measurements](../../reports/measurements/server/structured-memory-2026-11-03.md)).
+  little; assembly has counts that selection could reuse. Late lanes can starve at small contexts. See
+  [measurements](../../reports/measurements/server/structured-memory-2026-11-03.md).
 - Measurements of the default lane shares (`STRUCTURED_MEMORY_LANE_SHARES`) cover only the fixture chats. A small share
   can starve a lane's core round. Lending and the timeline's extension can spend what a lane leaves. A preset sets
-  shares in `laneShares` under `auto` or token counts in `laneTargets` under `manual`. Decision: Structured Memory
-  Recent Timeline D8 (owner, 2026-11-11); shares became a preset setting at the owner's request on 2026-11-12.
+  shares in `laneShares` under `auto` or token counts in `laneTargets` under `manual`.
 - The timeline batch-counts full candidates. In nine-probe medians for 1,000-turn ko/en fixtures (2026-11-12,
   `bb2ede7d6`), on-demand counting saved 91–164 of about 2,600 tokenizer calls and 9–15 ms of about 600 ms at 3,276 and
   6,553 tokens, within run-to-run spread. At 50,000 tokens it saved no calls, and sequential counting could require up
-  to 200 network round trips. Small budgets can lose a long on-stage page at the default page share. Decision: Recent
-  Timeline D14, 2026-11-11
-  ([costs and lane shares](../../reports/measurements/server/structured-memory-timeline-2026-11-11.md)).
+  to 200 network round trips. Small budgets can lose a long on-stage page at the default page share. See
+  [costs and lane shares](../../reports/measurements/server/structured-memory-timeline-2026-11-11.md).
 - The story date can lag in an unrecorded or undated tail. Only Gregorian dates get distance labels, and a date without
   a year counts as within the past year of the story. See the
   [design review](../../reports/audits/plan-runner/structured-memory-story-dates-2026-11-18.md).

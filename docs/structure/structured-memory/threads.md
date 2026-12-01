@@ -57,9 +57,9 @@ also drops ids whose thread is missing, on hold, ended, or set to `"never"`, or 
 report carrier in the held transcript. These observations are per chat and expire on a report in a later message. A
 report that replaces one in the same message or a switch to an earlier saved candidate keeps them.
 
-`readMemoryQuietThreads` uses `readThreads` for a revision-consistent walk through `/threads` for the selected chat when
-its report names threads. `watchChatVisibility` owns the background triggers. In the playground the open read waits for
-its transcript to be visible. Opening the popover also reads; a send supplies the list with the report.
+`readMemoryQuietThreads` uses `readThreads` for a revision-consistent walk through `/threads` when the selected chat's
+report names threads. The rounds carry rebuild status for action gating. `watchChatVisibility` owns background reads.
+The playground waits for the transcript to be visible. Opening the popover reads again.
 
 The latest applicable read returns its records and revision. A newer read, a later report, or leaving the chat can
 supersede it. A failed or refused read leaves the standing observations alone, and a successful read preserves
@@ -70,6 +70,9 @@ successful edits made while it was in flight.
 See the `ThreadsTab.svelte` component contract and `filtered` for filter order, search, and row reads. “Needs a look”
 uses the standing count and falls back to Unresolved when the list empties. The panel's tab label instead uses the
 unresolved count from contents. `onContents` updates it after a tab read or accepted edit.
+
+A Log link sends a thread-id focus. After contents arrives, the tab chooses the matching state group, clears its search,
+and reveals and opens the requested row, including ended threads and rows past the initial display limit.
 
 Both the tab and the popover take the last `eligibleHistory` message's valid id for a state edit's `reminder.from` and
 for Still going. A chat without a valid id can send the state alone. The tab's `edit` owns optimistic updates and
@@ -118,8 +121,10 @@ count uses each event's latest source. See `threadRows`, `threadReviewSlots`, an
 references, bounds, and the answer shape.
 
 `readReviews` filters the model's answer before the job puts `StructuredMemoryThreadReviewResult` in `done.result`. The
-tab's `memoryThreadReviewView` validates that payload as a whole. The server appends one settled review run with model
-usage and counts of accepted verdicts, or a redacted error on failure. The run leaves the memory revision unchanged.
+tab's `memoryThreadReviewView` validates the payload as a whole. When eligible threads remain, the server attempts one
+settled `threadReview` append with trigger `manual`, stage usage, and counts of accepted verdicts or a bounded, redacted
+error. The append leaves an existing memory revision unchanged, so the review preserves the revision for accepting a
+proposal. Writer health and pause use [writer runs](records.md#patch-and-flush-fields).
 
 Only Done and Cancel proposals surface in the tab. Accept uses the ordinary state edit and Dismiss drops that row.
 Proposals disappear on edit, when a reread finds the thread absent or no longer unresolved, or when the mounted tab or
@@ -188,34 +193,31 @@ chat changes. A new review replaces proposals for the ids it sent.
 ### Limitations
 
 - A regular rebuild discards answers on threads with `openedBy`. Threads it retains without `openedBy` carry their
-  answers, and a fresh rebuild removes all old threads. Rebuilt threads can be due on the next reply. Decision: rebuild
-  retention.
+  answers, and a fresh rebuild removes all old threads. Rebuilt threads can be due on the next reply.
 - Quiet turns reflect the last report. A record change from another device can remove a reminder on the next applicable
-  read. A later report can recompute the count and add entries. Decision: report-backed reminders.
+  read. A later report can recompute the count and add entries.
 - Activity the writer omits can still leave a thread quiet. Still going adds a new anchor, as does a writer mention that
-  leaves the state unchanged. Decision: count written mentions.
+  leaves the state unchanged.
 - A re-record carries forward old closes and ended moves the replacement does not supersede, and rebinds opening
-  references. An omitted non-ended move loses its old anchor, which can make a thread due sooner. Decision: re-record
-  retention.
+  references. An omitted non-ended move loses its old anchor, which can make a thread due sooner.
 - Edits made before reminders were stored left no reminder anchor. An edit without a valid eligible message id supplies
-  no new anchor. Decision: anchor by message id.
+  no new anchor.
 - An event folded over several windows has one placement at its newest source present in the send, so a move in an
-  earlier window can count from a later one. Decision: event placement for reminders.
+  earlier window can count from a later one.
 - A thread with neither a placed opening or mention nor a present `reminder.from` has no count. This can happen for a
-  restore without its events or after cutting away the cited history. Decision: require a positioned anchor.
+  restore without its events or after cutting away the cited history.
 - If a deletion, branch, or copy loses the message named by `reminder.from`, surviving event anchors can make the thread
-  due again. Decision: resolve the anchor in the current send.
+  due again.
 - An in-place reroll omits its reply from assembly, temporarily hiding a Still going anchor on that reply. The reroll
   can list the id again. The answering tab still filters it at the same carrier, and another tab can filter it on a
   read. A later send can use the anchor again when the message remains. A reroll that removes the message loses the
-  anchor. Decision: reroll history and report-backed reminders.
+  anchor.
 - When the newest report's reply is disabled, Still going can anchor to an earlier message. The tab that answered
   filters it, but a reload can show the old reminder until another reply because the anchor precedes the report.
-  Decision: use eligible history for edits.
 - Reports name at most 20 quiet threads. The rest are counted and can appear on later reports when space opens.
-  Acknowledging named threads does not reveal unlisted ones on the same report. Decision: cap report rows.
+  Acknowledging named threads does not reveal unlisted ones on the same report.
 - The exclusion list is capped at 32. A thread on hold can contribute to the total without a named row if higher
-  priority or earlier same-priority exclusions fill the list. Decision: cap report exclusions.
-- A tab whose validator lacks `on-hold` can fall back to an older report until reload. Decision: validate known reasons.
-- A writer run can move a thread on hold if the story advances. Decision: keep on-hold threads available to the writer.
-- The remote host relay carries sends and reloads. Review starts in the chat's tab. Decision: review command scope.
+  priority or earlier same-priority exclusions fill the list.
+- A tab whose validator lacks `on-hold` can fall back to an older report until reload.
+- A writer run can move a thread on hold if the story advances.
+- The remote host relay carries sends and reloads. Review starts in the chat's tab.

@@ -62,12 +62,17 @@ naming draft against the reread. See [What a rebuild keeps](rebuild.md#what-a-re
 
 `/records/pages/:id` still reads a trashed page for the panel; `/edits` page edits and `/revert` refuse it 400. Trash
 preserves reference ids, so restoring the page reconnects them where they still point to it. Use `applyPageTool` for
-restore, purge, and name-collision rules. A `purge` leaves dangling references, which readers tolerate.
+restore, purge, and name-collision rules. The Log resolves trashed titles from contents. After purge it uses the receipt
+or run's saved label when present. [The Log](read.md#the-log) owns that lookup.
 
 ### What a merge or split does to history
 
 `mergedPages` and `splitPages` leave heading blockers for [the revert route](records.md#the-revert-route). See
 `revertChange` for refusals. `withHistory` drops oldest first, so a blocker outlives what it blocks.
+
+`remappedEvent` rewrites stored event references on merge, including pending targets. It keeps malformed fields and
+members from native rows as stored, and takes the first reason when the remap makes two pending targets coincide.
+Historical runs keep their original references.
 
 `reshaped` outlives history on a merge target and both split pages. See `seededPage` in
 `server/src/prompt/memory/structured/rebuild.ts` for the seed and [Limitations](#limitations) for how a branch treats
@@ -142,7 +147,7 @@ revision outside the memory fence.
   `src/ts/process/structuredMemory.test.ts` keeps the fixture true to them and reads their output back through
   `parseMemoryPackage`. `structured/pages.test.ts` unit-tests the page tools.
 - `structured/rebuild.test.ts` and `structured/inherit.test.ts` drive a `reshaped` page through a seed and a branch.
-- `memoryStore.test.ts` and `restoreStage.test.ts` drive trash through a checkpoint, a snapshot, and a swap.
+- `memoryStore.history.test.ts` and `restoreStage.test.ts` drive trash through a checkpoint, a snapshot, and a swap.
 - `src/ts/process/structuredMemory.test.ts` drives the client with `authFetch` scripted, and
   `StructuredMemoryPanel*.test.ts` the controls, with `activateLore` proving the exported entry stays inactive.
 - Focused command:
@@ -153,8 +158,6 @@ revision outside the memory fence.
 ## Known Hazards
 
 ### Limitations
-
-Decisions: Structured Memory slice 7d, archive, unless an entry names another.
 
 - A rollback brings trash back quietly. An older build lists a `trashed` row in `contents.pages` and takes the true type
   from the record, so a trashed page reaches its sends and writer again, while its panel tree, which groups by known
@@ -178,5 +181,4 @@ Decisions: Structured Memory slice 7d, archive, unless an entry names another.
   event, and a send shows that text.
 - The lorebook entry can be lost to a stale whole-array write of `localLore` from another tab, as any lore edit can.
 - Round-based export can produce a package that exceeds import's client Markdown cap or server JSON cap.
-- Hand edits have no round-trip guarantee: a mismatched body line count refuses the file. Decision: Structured Memory
-  D5, archive.
+- Hand edits have no round-trip guarantee: a mismatched body line count refuses the file.

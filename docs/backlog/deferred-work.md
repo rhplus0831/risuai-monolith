@@ -288,11 +288,11 @@ Not planned (the plan's Outside this plan list). Plan: `git show d94043203:docs/
 Not planned (the plan's Outside this plan list).
 
 - A cost preview that counts patch and compaction calls, or prices a stage's model.
-- Token counts per stage model, and a receipt that names each stage's model.
+- Show each stage's model in the chat-message receipt.
 - Enforcing `maxChars` in the patch parser.
 - A connection of its own for the analysis call.
 - Record now flushing pending events by itself, and rewriting a deferred window's receipt when its flush lands.
-- A Log entry for a flush with no window, and a refusal text that names the deleted connection.
+- Name the deleted stage connection in the refusal text.
 - An answer length of its own for a stage or a batch.
 - Putting a rewound batch's surviving events back to pending.
 - A custom frame for compaction.
@@ -301,3 +301,12 @@ Not planned (the plan's Outside this plan list).
 
 - Split the six remaining files in `util/testFileBudgets.json` (`DefaultChatScreen.drafts.test.ts`, `mcp.test.ts`, `resourceSyncChats.test.ts`, `jobChannel.test.ts`, `resourceSyncHydration.test.ts`, `backups.test.ts`) when one is next touched, then delete the file once it is empty.
 - If the whole gate grows past about two minutes, evaluate the two-project `isolate: false` split left open in [Where the gate's time goes](../reports/measurements/toolchain/test-gate-cpu-profile-2026-11-12.md).
+
+## Structured Memory Log
+
+- Provider-reported billing counts for prompt, completion, and cached prompt tokens, plus monetary cost calculation.
+- Retain raw prompts (`input` and `patchInput`) on settled runs or add a raw-prompt inspector in the Log.
+- Delete, clear, or export filtered subsets of individual runs from the Log.
+- Server-side filters for `/runs` pagination in long chats.
+- Separate input buckets for preset `instructions` and character `ownerInstructions`.
+- Per-run timeline charts and multi-chat analytics outside the open chat's memory panel.

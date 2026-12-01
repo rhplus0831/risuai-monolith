@@ -6,11 +6,8 @@
   expects, the seal a tab's read carries, how the tab's mirror holds the value for plugins, the routes a plugin read
   refreshes it through, the upstream export's unsealed copy, and the reset that hands an adopted chat's field back to
   the records.
-- Not here:
-  - The records, their tables and store, and the other routes → [records](records.md).
-  - What the field holds under HypaV3, and its write rules → [memory](../memory.md), `shared/memory.ts`.
-  - Adopting a chat's HypaV3 summaries, and the adoption choice → [lifecycle](lifecycle.md#adopting-hypav3-summaries).
-  - The other structured memory guides → [the area README](README.md).
+- See [records](records.md) for storage and other routes, [memory](../memory.md) for HypaV3's own field, and
+  [lifecycle](lifecycle.md#adopting-hypav3-summaries) for adoption.
 
 ## Files
 
@@ -27,8 +24,8 @@
 - `server/src/data/chatStore.ts`: write-time projection rules; `withoutProjection`, `refusesHypaV3Data`,
   `prepareWholeChat`, `prepareOp`.
 - `server/src/routes/structuredMemory.ts`: projection and reset routes; the header's `revisions`, `projection`,
-  `reset-summaries`, and `resettable`. The shared `StructuredMemoryResetAnswer` is listed with
-  [records' Files](records.md#files).
+  `reset-summaries`, and `resettable`. The reset response is `StructuredMemoryResetAnswer` in
+  `shared/structuredMemory.ts`.
 - `src/ts/storage/chatStore.svelte.ts`: the held field and its write guard; `keepsHeldHypaV3Data`, `keepsProjection`,
   `sendChat`, `noticeRefusedProjection`, `ChatProjectionState`, `chatProjectionState`, `installChatProjection`.
 - `src/ts/plugins/apiV3/v3.svelte.ts`: plugin-read refresh; `refreshChatProjections`, `rotatingWindow`, `chatsOfRead`.
@@ -88,7 +85,8 @@ or chat instance's target when present and otherwise the selected chat. See
 
 1. `refreshChatProjections` calls the tab client's `readStructuredMemoryRevisions`, then the revisions route calls
    `store.memory.readProjectionRevisions`. One request checks due chats within `MEMORY_REVISION_CHATS_MAX`, without
-   reading messages; unchanged tokens need no projection fetch.
+   reading messages. Unchanged tokens need no projection fetch. A log-only auxiliary append leaves an existing memory
+   revision intact, so it does not invalidate a held projection. [Run storage](records.md#patch-and-flush-fields)
 2. For chats whose token changed, `readStructuredMemoryProjection` calls the projection route, which delegates to
    `store.memory.readProjection` and `sealedMemoryProjection` using stored messages. Both routes authenticate,
    rate-limit, and check the epoch.
@@ -183,14 +181,14 @@ would move the revision and could delete a newer value because a `meta` op can a
 
 - A held projection follows the memory revision, not the messages. A message edit or a send's manifest that changes
   reconciliation, the order, or `metrics` without moving the revision shows at the next whole read or the next move of
-  the revision. Decision: Structured Memory slice 5g, archive.
+  the revision.
 - A `chatOutput` listener's payload copies the mirror with no refresh, so its `hypaV3Data` is what the tab holds. A
   listener that needs the newest calls `getChatFromIndex`.
 - A sustained `getChatFromIndex` loop can exhaust the default per-IP bucket of 2,000 requests per minute. The loopback
   measurement hit it with 70 chats. The calculated threshold is 67 checks every two seconds. Other routes sharing the
   bucket can be refused until it resets. Coalescing adjacent refreshes into one revisions batch would lower the cost.
-  Decision: Found Issues Decisions (owner, 2026-11-08),
-  [audit](../../reports/measurements/server/structured-memory-2026-11-03.md#getchatfromindex-and-the-rate-limit).
+  See
+  [the measurement](../../reports/measurements/server/structured-memory-2026-11-03.md#getchatfromindex-and-the-rate-limit).
 
 ### Gotchas
 

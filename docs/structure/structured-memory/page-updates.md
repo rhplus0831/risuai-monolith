@@ -69,9 +69,9 @@ nonblank current lines and no `maxChars`. They ask for an upsert for identity, c
 sections with size guidance, empty slots and non-character pages. `MEMORY_DELTA_SLOTS` covers `condition`,
 `relationships`, `knowledge`, `goals`, `inventory` and `openContinuity`.
 
-`readDelta` reads a delta whole or drops it as `malformed`. See [record limits](records.md#patch-and-flush-fields) for
-the list and text bounds. The reader strips `(was: ...)` lines from additions and replacements. The matcher excludes
-whole stored `(was: ...)` records, including continuation lines, by tracking balanced parentheses.
+`readDelta` reads a delta whole or drops it as `malformed`. See [record limits](records.md#patch-and-flush-fields).
+`currentSectionLines` strips whole `(was: ...)` records, including balanced continuation lines, from submitted patch
+bodies and from the stored text used for delta matching.
 
 After the seen check, `applyLineDelta` selects distinct original lines for removals and replacements. It compares
 whitespace-collapsed text up to the first 300 characters, then tries a unique `- <key>:` prefix if no whole line
@@ -88,10 +88,11 @@ rules. Compaction frames are code-owned and carry language, date rules and prese
 
 `compactionChunks` groups targets in order up to `sectionBodyChars` (4,000) of bodies. One section takes the single
 frame. A larger chunk takes one batch frame with page id, type, title, heading, target length and body per section. The
-batch includes the relevant heading rules once per group. `readBatchCompaction` takes the first item naming each target
-and accepts a nonblank shorter body. An omitted target in a readable list warns `compactionFailed` with no single call.
-An unusable or unshortened body warns `compactionNotSmaller`. Unreadable batch JSON or a missing list triggers single
-calls for that chunk. A failed call, including an empty response, warns for each target. A thrown failure propagates.
+batch includes the relevant rules once per group. Only the character slots `knowledge` and `relationships` have
+specialized rules. `readBatchCompaction` takes the first item naming each target and accepts a nonblank shorter body. An
+omitted target in a readable list warns `compactionFailed` with no single call. An unusable or unshortened body warns
+`compactionNotSmaller`. Unreadable batch JSON or a missing list triggers single calls for that chunk. A failed call,
+including an empty response, warns for each target. A thrown failure propagates.
 
 `applyCompactions` applies a shorter answer through `changeSection` only if the closing attempt still changes the
 section to the same body and compaction is still allowed. A patch and its compaction have separate history entries in
@@ -112,15 +113,15 @@ from the current event.
 
 ### Flushing without a window
 
-`flushPendingPatches` uses the same eligible events, patch prompt, compaction and fresh-event checks. It commits a
-settled flush run with the changed pages and cleared events. The run keeps stage usage, a page receipt, and up to eight
-event titles. With only missing or refused targets it settles the events and logs the flush without a model call. With
-no eligible event it returns an empty result. A failed patch request or unreadable answer leaves pages, pending events
-and their revision intact. A standalone command attempts to append the failure as a separate run.
+`flushPendingPatches` shares batch eligibility, patch and compaction, and fresh-event checks. It commits a `flush` run
+with the changed pages and cleared events. The row includes patch usage, compaction usage if called, a page receipt,
+event and page counts, and up to eight event titles. A batch with only missing or refused targets can settle with zero
+calls. With no eligible event the command returns an empty result without a run.
 
-The caller supplies admission and the write fence. See [the command](../server-generation.md#prompt-job-execution) for
-the live lease and [the swap](rebuild.md#the-swap) for its staged caller. The
-[`StructuredMemoryFlushResult` fields](records.md#patch-and-flush-fields) are returned to the caller.
+`runMemoryFlush` uses the live writer lease and records trigger `manual`. A failed patch request or unreadable answer
+keeps the events pending and attempts a log-only append through `appendRun`. A staged flush uses trigger `rebuild` and
+publishes its successful row at the [swap](rebuild.md#the-swap). Failure stops the rebuild with its pending work in
+staging. See [run storage and command result](records.md#patch-and-flush-fields).
 
 ## State
 
@@ -167,31 +168,22 @@ the live lease and [the swap](rebuild.md#the-swap) for its staged caller. The
 ### Limitations
 
 - `maxChars` guides the model. A body within `sectionBodyChars` can exceed the guidance and still pass admission.
-  Decision: Structured Memory Writer Cost D11.
-- Compaction starts over the full section budget and aims at 85%. A shorter answer can still end above budget. Decision:
-  Structured Memory Writer Cost D12 (owner, 2026-11-30).
+- Compaction starts over the full section budget and aims at 85%. A shorter answer can still end above budget.
 - A section a failed or discarded compaction left long waits for its next change. So does one a readable batch answer
-  leaves out or does not shorten. Decision: Structured Memory D13, archive, and Structured Memory Writer Cost D13.
-- An unreadable batch answer costs one extra call before the single calls for that chunk. Decision: Structured Memory
-  Writer Cost D13 (owner, 2026-11-30).
-- A delta that fails to apply cancels the event's other patches for that page. Other pages can still commit. Decision:
-  Structured Memory Writer Cost D16.
+  leaves out or does not shorten.
+- An unreadable batch answer costs one extra call before the single calls for that chunk.
+- A delta that fails to apply cancels the event's other patches for that page. Other pages can still commit.
 - An unmatched closing parenthesis inside a stored `(was: ...)` record can end the scan early and leave continuation
-  lines in the delta's input. Decision: Structured Memory Writer Cost D16.
+  lines in the delta's input.
 - While an event is pending its pages lack its changes, though a send still reads the event itself. Without an eligible
-  later window or an “Apply now” press, a chat never recorded again keeps them waiting. Decision: Structured Memory
-  Writer Cost D27.
+  later window or an “Apply now” press, a chat never recorded again keeps them waiting.
 - A failed patch call ends the run and the window stays open, because one page refresh must not close a window. Only its
-  analysis is reused. Decision: Structured Memory D3, archive, and Structured Memory Writer Cost D1 (owner, 2026-11-30).
-- A locked or changed page can refuse its patch group, delaying that page's other changes to a later window. Decision:
-  Structured Memory D3, archive.
+  analysis is reused.
+- A locked or changed page can refuse its patch group, delaying that page's other changes to a later window.
 - A section whose text is retained by an identical upsert, disputed join, or compaction keeps only the newest
-  `sectionEvidence`. An older dropped event can still support it while it reads `unsupported`. Decision: Structured
-  Memory slice 4a, archive.
+  `sectionEvidence`. An older dropped event can still support it while it reads `unsupported`.
 - A section with standing `userCorrected` gets no compaction. A disputed join keeps its standing and newest values. Past
-  the hard length limit only that patch is refused and the person trims it. Decision: Structured Memory D13, archive.
-- `takenBack` is advice, so the model can write the text again. Only a scene field is held. Decision: Structured Memory
-  slice 7b, archive.
+  the hard length limit only that patch is refused and the person trims it.
+- `takenBack` is advice, so the model can write the text again. Only a scene field is held.
 - Section budgets count characters and leave `requiredCap` to the read path. Compaction precedes the commit, so record
   now waits for it and a deadline can cost the analysis and patch calls. `compactionFailed` holds no provider text.
-  Decision: Structured Memory D13, archive.

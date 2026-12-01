@@ -149,14 +149,6 @@ run holding parsed `analysis` reuses it without parsing or counting analysis tok
 the saved input again. A dry run builds and sends a fresh prompt. The opening row reserves its margin by leaving reused
 analysis out. The in-memory run keeps the input and analysis so a later failure can retry again.
 
-Writer runs store their start time and trigger. Analysis, patch and compaction usage records the model, request count,
-input and output tokens, and elapsed time by stage. The configured model supplies the id when the provider omits it. Run
-totals add the stage totals. Reused analysis and deferred patches record zero calls and tokens. When a retry sends saved
-input, it keeps the saved input breakdown if available. Local tokenizers count the data slots that were inserted,
-including each repeated occurrence. Google remote counts apportion the existing total by UTF-8 byte length and mark the
-breakdown estimated. Compaction adds usage across batch calls and single-section fallbacks. Recorded and failed runs
-snapshot up to 32 referenced page and thread titles.
-
 Analysis admission uses fresh records and supplies the event for [page updates](page-updates.md#deferring-page-updates).
 `createStructuredWriter` owns closing retries, including stable page IDs and re-admission without another model call. A
 recorded commit warms the same event and section texts retrieval embeds for [enabled lanes](read.md#the-read-path).
@@ -166,6 +158,25 @@ A settling write passes `pruneRunPrompts` from `commitWindow` to the store. `kep
 skipped writer run. Auxiliary results do not affect replay selection, pending cleanup, pause/failure state, or the test
 window. Opening a new run does not prune. The same policy applies to [rebuild staging and swap](rebuild.md#the-swap),
 while the [test run](read.md#the-test-run) captures the unpruned change set without writing it.
+
+### Run accounting
+
+`openRun` sets `startedAt` and `trigger` on the pending writer row. Ordinary starts record `auto` or `manual`, repairs
+use `rerecord`, and in-job gaps use `gap`. Staged windows use their rebuild mode.
+
+Analysis, patch, and compaction record calls, tokens, elapsed time, outcome, and model by stage. The resolved model
+supplies the id until the host reports one. Run tokens sum the stages, including compaction batches and single-section
+fallbacks. Reused analysis and deferred patch stages carry zero calls and tokens. Resending saved analysis input reuses
+its slot breakdown when present.
+
+`usage.ts` uses the chat's tokenizer for logical request input and response output. Local counts include each inserted
+slot occurrence. `system` holds the remaining input, including instructions. The Google remote tokenizer apportions the
+existing input count by UTF-8 bytes, marks it estimated, and makes no slot-specific calls. The Log excludes transport
+retries and detached prompt tests. Settled writer rows can snapshot up to 32 referenced page and thread titles in
+`labels`.
+
+Windowless [flushes](page-updates.md#flushing-without-a-window), chapters, and [thread review](threads.md#review) use
+the same usage fields. Auxiliary runs stay outside the writer's retry and pause logic.
 
 ### Record now
 
@@ -256,8 +267,9 @@ captured scope's language and preset instructions.
   Both return results through the command's `done.result`.
 - The command takes no writer lease. The job guard and fresh check of ordered event IDs and marks run synchronously with
   the [chapter write](records.md#chapter-writes). A refused guard or thrown host failure ends the command and keeps
-  earlier writes. Each attempt appends a settled chapter run with its token usage and outcome. The append leaves the
-  memory revision unchanged, and an append failure leaves the chapter command's result intact.
+  earlier writes. Each attempt tries to append a settled `chapter` run with stage usage, event count, title when
+  available, and a remake mark when applicable. Commands use trigger `manual`. The detached follow-up uses `auto`. A log
+  append preserves an existing memory revision and the chapter outcome.
 
 ## State
 
@@ -358,69 +370,60 @@ captured scope's language and preset instructions.
   `createFakeMemoryTasks` for the hand-off and a real stack for command jobs. `assemble*.test.ts` covers send selection
   and the gap.
 - `structuredMemoryRoutes*.test.ts` checks chapter command admission and `/chapters/cost`. Client task frames and
-  wording are covered by `src/ts/process/memoryTasks.test.ts` and `ContextMeter.svelte.test.ts`.
+  wording are covered by `src/ts/process/memoryTasks.test.ts` and `ContextMeter.memory.svelte.test.ts`.
 - Focused server command:
   `pnpm --silent test:agent server/src/prompt/memory/structured/ normalizeCollections memoryTaskHost upstreamExport memoryStore restoreStage server/src/tests/memoryTasks*.test.ts memoryJobs assemble structuredMemoryRoutes`.
-- Focused tab command: `pnpm --silent test:agent src/ts/process/memoryTasks.test.ts ContextMeter.svelte.test.ts`. The
-  writer has no dedicated `slow` or `e2e` cases.
+- Focused tab command: `pnpm --silent test:agent src/ts/process/memoryTasks.test.ts ContextMeter.memory.svelte.test.ts`.
+  The writer has no dedicated `slow` or `e2e` cases.
 
 ## Known Hazards
 
 ### Limitations
 
 - A retried window replays its snapshot only with unchanged message grouping: cadence regrouping a failed manual partial
-  window rebuilds its prompt. A retry that sends the saved input resends the original context. Decision: Structured
-  Memory D3, archive.
+  window rebuilds its prompt. A retry that sends the saved input resends the original context.
 - An automatic chapter's failure appears in the Log. The task status reports the recording's outcome, and the next
   recording can try the chapter again. Only the detached writer task makes automatic chapters, after its last window has
   recorded.
 - An interrupted run never counts toward the pause, so a model that only ever overruns the task deadline does not pause
-  recording. Decision: Structured Memory D3, archive.
+  recording.
 - `due` is captured before the reply, so an edit alone cannot make that send hand off a writer. A hand-off already due
-  or satisfying a waiting manual start plans from fresh stored messages and can take the new repair mark. Decision:
-  Structured Memory slice 5b, archive.
-- A reused analysis omits parser warnings because a run does not store them. Decision: Structured Memory Writer Cost D2.
-- A reused analysis keeps the scene field cuts from the first parse. Decision: Structured Memory Writer Cost D2.
+  or satisfying a waiting manual start plans from fresh stored messages and can take the new repair mark.
+- A reused analysis omits parser warnings because a run does not store them.
+- A reused analysis keeps the scene field cuts from the first parse.
 - A reused analysis is trusted as stored: run rows are not checked for its shape. A failed run whose `analysis` was
   changed outside the writer records what it says, or ends its retry with the task's error and no write past the opening
   row when a field the writer reads is missing. That row stays `pending`; the next admitted start closes it
-  `interrupted` and asks the model again. Decision: Structured Memory Writer Cost D1 (owner, 2026-11-30).
-- The refusal text omits the deleted stage connection's id. The settings picker shows it. Decision: Structured Memory
-  Writer Cost D19 (owner, 2026-11-30).
+  `interrupted` and asks the model again.
+- The refusal text omits the deleted stage connection's id. The settings picker shows it.
 - A deleted compaction or chapter connection leaves the window recorded. Compaction warns and the chapter step counts a
-  failure. Decision: Structured Memory Writer Cost D19 (owner, 2026-11-30).
+  failure.
 - An abort or unexpected non-`MemoryHostFailure` throw before the closing write can leave a job's run `pending` with no
   failed receipt; the next start closes it `interrupted`. A `MemoryHostFailure` attempts a failed-row write. Without a
-  service the job publishes no task status. Decision: Structured Memory slice 2d, archive.
+  service the job publishes no task status.
 - A tab loaded before a structured memory setting existed drops that field on its next edit of any structured memory
   setting, because `setStructured` stores what the tab's normalizer keeps; the field reads as its default from then on.
   This holds for every setting here, needs an edit in the stale tab, a reload avoids it, and no record is touched. This
-  includes stage connections and batching settings. Decision: Structured Memory Recent Timeline D13 (owner, 2026-11-11).
-  Decision: Structured Memory Writer Cost D25.
+  includes stage connections and batching settings.
 - Under `omitUserMessages` a user message's source keeps an ordinary anchor, so editing that message still marks its
   event for a re-record and the event reads stale on a send before it. The re-record is a full window, with a patch call
   when there are targets, for a result that read none of the edited text, and on an adopted event it replaces the
-  summary with a writer event. Avoiding it needs a source that says its text was not read, a new hash version. Decision:
-  Structured Memory Reply-Only Recording D14 (2026-11-13).
+  summary with a writer event. Avoiding it needs a source that says its text was not read, a new hash version.
 - `omitUserMessages` filters only what the code supplies. CBS in the preset's own instructions or custom frame is parsed
   over the whole chat in every writer call, so a transcript function (`userhistory`, `history`, `lastmessage`,
   `previouschatlog`) or text that calls one (`persona`, `call::`, and the like) still brings user messages in, past any
   quote check. So do the owner's `request` trigger and a plugin's `beforeRequest` hook on a job's writer request.
-  Decision: Structured Memory Reply-Only Recording D18 (owner, 2026-11-13).
 - A repair never carries an edit into later state; a rebuild from that point does. A later event with every cited
-  message deleted no longer counts. Decision: Implementation Audit Fixes Q3.
+  message deleted no longer counts.
 - The writer reads the greeting with its CBS expanded but without the `editprocess` scripts, so a script that rewrites
   the greeting's display text, or a CBS value that changes per send, can make what the writer read differ from what a
   send showed; the citation stays settled because it hashes the stored text. A greeting whose CBS changes between a
-  failed run and its retry rebuilds the prompt, subject to the greeting-only exception below. Decision: Structured
-  Memory Greeting Source D6 (owner, 2026-11-14).
+  failed run and its retry rebuilds the prompt, subject to the greeting-only exception below.
 - A greeting-only window can replay when its saved tagged greeting entry starts with the new one. If it resends the
-  saved input, a reference can read as `quoteNotFound` or resolve to a shortened sentence. Decision: Structured Memory
-  Writer Cost D10 (owner, 2026-11-30).
-- A verbatim quote field containing only text like `@k1` is read as a key-line reference. Decision: Structured Memory
-  Writer Cost D8.
+  saved input, a reference can read as `quoteNotFound` or resolve to a shortened sentence.
+- A verbatim quote field containing only text like `@k1` is read as a key-line reference.
 - A copy containing a literal source mark such as `[q1] ` and another inserted mark can fail both quote checks. Removing
-  the inserted mark also removes the literal one. Decision: Structured Memory Writer Cost D9.
+  the inserted mark also removes the literal one.
 
 ### Gotchas
 

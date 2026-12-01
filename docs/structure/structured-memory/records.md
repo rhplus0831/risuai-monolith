@@ -13,32 +13,16 @@
 - `shared/structuredMemory.ts` defines persisted record shapes (`MemoryEvent`, `MemoryPage`, `MemoryThread`,
   `MemoryRun`), their limits (`STRUCTURED_MEMORY_LIMITS`), evidence (`MemorySource`, `MemoryGreetingSource`) and the
   tab/server routes under `STRUCTURED_MEMORY_PATH`. The route's `satisfies` annotation names its answer type.
-- In the same file, `MemoryReceipt` records the window result, `MemoryManifest` the send, and
-  `StructuredMemoryFlushResult` a windowless flush. Chapters use `MemoryChapter`, `isMemoryChapter`, `memoryChapterMark`
-  and `memoryChapterUnits`.
-- `server/src/data/memoryStore.ts`: synchronous record storage; `createMemoryTables`, `MemoryChanges`, `MemoryContents`,
-  `MemoryRowTexts`, `readContents`, `readKindPage`, `readRecord`, `write`, `checkMemoryRow`; `messageSourceHash`
-  supplies source hashes and `greetingSourceHash` greeting hashes. `orderMemoryEvents` places events by their earliest
-  source for chapters and for `projectChatMemory` after reconciliation. The projection's part:
-  [projection](projection.md#files).
-- `server/src/data/chatStore.ts`: table declarations; `MEMORY_TABLES_SQL`, `MEMORY_CHAPTERS_SQL`,
-  `CHAT_OPEN_SCHEMA_SQL`.
-- `server/src/data/resourceStore.ts`: transaction and epoch boundary; `store.memory`, `readContents`, `readRecord`,
-  `write`, and `store.memory.chapters` over `createChapterTables` in the memory store. Other parts:
-  [projection](projection.md#files), [checkpoints](lifecycle.md#files).
-- `server/src/routes/structuredMemory.ts`: HTTP contracts and admission; `registerStructuredMemoryRoutes`, `roundOf`,
-  `savedSceneBudget`.
-- `server/src/app.ts`: route registration and fence wiring; `registerStructuredMemoryRoutes`, `chatHeld`, `fenced`.
-- `server/src/prompt/memory/structured/edits.ts`: pure edit admission and application; `parseMemoryEdit`,
-  `applyPageEdit`, `applyThreadEdit`, `applyEventText`, `applyEventRelease`, `MemoryEditRefusal`. Repairs
-  (`applyEventRepair`, `flagUnsupportedSections`): [lifecycle](lifecycle.md#files).
-- `server/src/prompt/memory/structured/pages.ts`: revert rules; `revertChange`, `revertGroup`, `revertedSection`,
-  `laterEventCount`. Owner: [page tools](pages.md).
-- `src/ts/process/structuredMemory.svelte.ts`: tab route client and package renderer; `StructuredMemoryResult`,
-  `readStructuredMemoryContents`, `readStructuredMemoryRecord`, `readStructuredMemoryCoverage`,
-  `readStructuredMemoryStory`, `findStructuredMemory`, `readStructuredMemoryRuns`, `readStructuredMemoryHealth`,
-  `readStructuredMemoryChapters`, `readStructuredMemoryChapterCost`, `removeStructuredMemoryChapters`,
-  `editStructuredMemory`, `buildStructuredMemoryPackage`, `buildStructuredMemoryLog`, `memoryGreetingHash`.
+- `server/src/data/memoryStore.ts` owns `createMemoryTables`, `checkMemoryRow`, `readKindPage`, `appendRun`,
+  `summarizeRuns`, `createChapterTables`, and the source hashes. `server/src/data/chatStore.ts` declares
+  `MEMORY_TABLES_SQL` and `MEMORY_CHAPTERS_SQL`. `server/src/data/resourceStore.ts` supplies the `store.memory`
+  transaction and epoch boundary.
+- `server/src/routes/structuredMemory.ts` owns `registerStructuredMemoryRoutes`, `roundOf`, and `savedSceneBudget`.
+  `server/src/app.ts` supplies `chatHeld` and `fenced`.
+- `server/src/prompt/memory/structured/edits.ts` owns `parseMemoryEdit` and the pure edit functions.
+  `server/src/prompt/memory/structured/pages.ts` owns `revertChange`, `revertGroup`, and `laterEventCount`.
+- `src/ts/process/structuredMemory.svelte.ts` supplies the route client, `buildStructuredMemoryPackage`,
+  `buildStructuredMemoryLog`, and `memoryGreetingHash`.
 
 ## Flows
 
@@ -52,10 +36,9 @@ comparison ties rounds together.
 - Contents and record reads use `store.memory.readContents` and `store.memory.readRecord`. See
   `registerStructuredMemoryRoutes` and `writerBlockingReason` for the contents fields. Tab callers in the same epoch
   share an in-flight `readStructuredMemoryContents` until a non-GET request settles.
-- The record route's optional `sceneBudget=1` on a scene read adds the saved scene's charge and total required-page
-  charge against the bound preset's `requiredCap`. `savedSceneBudget` uses the bound chat model's tokenizer, taking the
-  tab's matching provider descriptor for a plugin model. If it cannot compute the charge, the saved record still
-  answers. [Pages in the panel](read.md#pages-timeline-and-threads)
+- A scene read with `sceneBudget=1` adds the saved scene and total required-page charges against `requiredCap`.
+  `savedSceneBudget` passes request cancellation to the tokenizer.
+  [Pages in the panel](read.md#pages-timeline-and-threads)
 - `/coverage` normalizes citations and reads no chat. The tab reconciles those facts against the transcript it holds.
   See `registerStructuredMemoryRoutes` and `firstSourceIndex` for the fields and ordering.
   [The memory panel](read.md#the-memory-panel)
@@ -79,12 +62,11 @@ comparison ties rounds together.
 - `GET /default-prompts` returns the server's prompt frames and slot text for the settings editor.
   [Prompt fine-tuning](read.md#prompt-fine-tuning) owns that flow. The plugin's batched `POST /revisions` and per-chat
   `GET .../projection` are in [projection](projection.md).
-- The Log and its JSON export expose `patchInput` where it survives [the writer's prune](writer.md#a-writer-run).
-- `/runs` adds `summary` only at cursor 0. `summarizeRuns` checks stored run bytes against `MEMORY_HEALTH_ROUND_BYTES`
-  before aggregating in SQLite; an oversized history answers `"unavailable"`. Totals include all run kinds, while
-  `detailedRuns` counts rows with a stage array and `byStage` totals only known stages. Missing or malformed metrics
-  contribute zero. Deferred runs have a deferred stage or `receipt.patchDeferred`. Coverage and `recordedLanguage`
-  select writer runs before pagination or newest-run selection.
+- `GET /runs` lists all kinds newest first and adds a chat-wide `summary` at cursor 0. `summarizeRuns` checks
+  `MEMORY_HEALTH_ROUND_BYTES` before aggregating. Above the cap the summary is `"unavailable"` and pages still work.
+  SQLite totals runs, tokens, duration, failures, and deferrals. `detailedRuns` counts stage arrays, `byKind` groups
+  runs, and `byStage` totals calls and tokens for known stages. Missing or malformed metrics contribute zero. A deferred
+  stage or `receipt.patchDeferred` counts as a deferral. Coverage and `recordedLanguage` select writer runs.
 - `readStructuredMemoryHealth` calls `POST /health` for [the badge](read.md#the-health-badge), charging live pages,
   events and runs, reading no messages. `StructuredMemoryHealthFacts.lastRunFailed` is `writerFailing` over the runs'
   results, the rule a send's `writerState` reports `failed` by. An answer can be a prefix the tab resumes. A chat over
@@ -170,12 +152,10 @@ only change the held list.
 
 `POST .../clear` `{ revision }` is a start over for a chat with no turn left to record, the tab's
 `clearStructuredMemory` ([rebuild](rebuild.md#what-a-rebuild-keeps) owns when the press takes it). After the epoch,
-fence and maintenance checks it asks `rebuildCost` for a fresh rebuild's calls in the same synchronous step: with any,
-it refuses 409 `changed`, since that chat's start over is the `memoryRebuild` command. Otherwise one write removes every
-page, event, thread, trashed page, and held candidate, with `dropChapters` deleting the chapters in its transaction; the
-runs stay as the Log. With stored HypaV3 summaries still adoptable (`chatAdoptionHold` over the emptied contents) the
-write also sets `adoptionDeclined`, or the emptied chat would wait for the adoption choice again and hold every
-recording. `StructuredMemoryClearAnswer` says whether anything was removed; a chat with no record writes nothing.
+fence and maintenance checks, `rebuildCost` still finding a call gives 409 `changed`. Otherwise one write removes live
+and trashed pages, events, threads, candidates, and chapters. It passes `allowSceneRemoval` and `dropChapters`. Runs
+remain in the Log. If the emptied chat would be held for adoption, the write sets `adoptionDeclined`.
+`StructuredMemoryClearAnswer` reports whether anything was removed.
 
 ### The restore route
 
@@ -220,7 +200,7 @@ write when rows change and leaves the memory revision unchanged. See `createChap
 
 ## State
 
-- A chat's records are events, pages, threads and writer runs. An event can cite transcript messages, the eligible solo
+- A chat's records are events, pages, threads and runs. An event can cite transcript messages, the eligible solo
   greeting, or both. A recorded window has a receipt on its run. [Writer commits](writer.md#the-writer-task) also copy
   the receipt to eligible assistant messages.
 - `MemoryEventDraft` is what the writer returns; `MemoryEvent` adds what code owns (id, sources, status, grade, repeat
@@ -254,16 +234,15 @@ write when rows change and leaves the memory revision unchanged. See `createChap
 - `MemoryEvent.pendingPatch` holds optional JSON with `targets: { pageId: string; reason?: string }[]`. The writer keeps
   up to `pendingPatchTargets` (16). The batch threshold is `pendingPatchPages` (16 distinct pages). Live and staged
   contents read `pendingPatch: true` from the JSON without a new column.
-- `MemoryReceipt.patchDeferred` marks a window that left updates waiting. With a patch or compaction profile set,
-  `MemoryRun.stageModels` holds reported `analysis`, `patch` and `compact` names for `memoryRunView` in the Log. Reuse
-  supplies no analysis name. `openRun` seeds `model` from the base resolution. The run and receipt use the latest
-  reported name.
+- `MemoryReceipt.patchDeferred` marks a window that left updates waiting. The Log can fall back to legacy
+  `MemoryRun.stageModels` when stage usage is missing.
 - `StructuredMemoryFlushResult` returns settled event ids, page changes, refusals, warnings, an optional model and total
   input and output tokens in `done.result`.
-- `MemoryRun.kind` distinguishes `record`, `flush`, `chapter`, and `threadReview`; absent means `record`. `isWriterRun`
-  isolates writer retries, health, coverage, and language. Listings attach only known auxiliary kinds, preserving the
-  shape of older writer rows. Optional `trigger`, `startedAt`, `usage.stages`, `labels`, `modelName`, and `subject`
-  carry operation details; stage usage includes calls, tokens, duration, status, model, and input buckets.
+- Optional `MemoryRun` fields include `kind` (`record`, `flush`, `chapter`, `threadReview`), `trigger`, `startedAt`
+  (epoch ms), `usage.stages`, `labels`, `modelName`, and the kind-specific auxiliary `subject`. Stage usage holds calls,
+  tokens, duration, status, model, and input buckets. `isWriterRun` accepts an absent kind or `record` for replay,
+  prompt pruning, pause and health, coverage, recorded language, and rebuild progress. Listings attach a kind only for
+  known auxiliary rows.
 - `store.memory.appendRun` appends a settled auxiliary run under the current epoch, refusing writer or pending runs,
   retained prompts, duplicate ids, missing chats, and rebuild-held chats. It counts a snapshot write without moving an
   existing memory revision, chat revision, or feed. The first append creates `memory_state` at revision 1 so native
@@ -394,8 +373,8 @@ of the group: no walk reads them.
 ## Tests
 
 - `shared/structuredMemory.test.ts` exercises the shared contract on plain records.
-- `server/src/tests/memoryStore.test.ts` drives `createResourceStore` on a real file, with a read-only second connection
-  to see the rows, a SQLite trigger to fail a write midway, and `installSnapshot` for restores.
+- `server/src/tests/memoryStore.test.ts` checks real writes, rollback, auxiliary append, writer isolation, and run
+  summaries. `memoryStore.history.test.ts` covers chapters, citations, staged rebuilds, and historical rows.
 - `server/src/tests/restoreStage.test.ts` drives a crafted source through the real staging and install.
   `backups.chats.test.ts` drives the snapshot and archive routes. Both take their records from
   `tests/memoryFixtures.ts`.
@@ -416,30 +395,28 @@ of the group: no walk reads them.
 
 ### Limitations
 
-- Every stage's token counts use the chat's main-model tokenizer. The receipt carries one model name. Decision:
-  Structured Memory Writer Cost D23.
+- Stage counts use the chat's main-model tokenizer. See [writer accounting](writer.md#run-accounting) for the measured
+  quantities.
 - Chapters are local display data. A restore, an import, a chat file, the Markdown package and a checkpoint do not carry
-  them. Prompt construction and the HypaV3 projection read the underlying memory records. Decision: owner, 2026-11-18.
+  them. Prompt construction and the HypaV3 projection read the underlying memory records.
 - The `adoptionDeclined` column costs a rollback. Builds before it refuse later snapshots whole
   (`invalid memory table columns`), even without a decline. They open and write upgraded live databases, but then refuse
   their own snapshots because those include the column. Their upstream export reads no memory events, so a chat needing
-  the projection exports as `memory-unreadable`. They ignore declines and can record or adopt despite one. Decision:
-  Structured Memory slice 6c, archive.
+  the projection exports as `memory-unreadable`. They ignore declines and can record or adopt despite one.
 - Native snapshot and checkpoint rows keep their original JSON. Read rounds charge the stored bytes and re-serialize the
   response (three to five times larger for crafted numbers). Measuring each record cost about 18% of a `/package` round.
-  See [Gotchas](#gotchas) for sparse event fields. Decision: owner, 2026-11-12 and 2026-11-24.
-- The package holds no runs and no page history. Decision: Structured Memory slice 1d, archive.
+  See [Gotchas](#gotchas) for sparse event fields.
+- The package holds no runs and no page history.
 - A round is bounded but the tab holds the whole package, and `zipSync` runs on the main thread. The table of contents
-  has no budget of its own: it grows with the record count and the titles. Decision: Server Byte Budgets D2, archive.
+  has no budget of its own: it grows with the record count and the titles.
 - A `sectionKeep` without `preserve` adds no protection. A regular rebuild drops an unmarked section on a page that
   lacks `reshaped`. With `preserve` the section is `userCorrected`, so a regular rebuild keeps it and compaction skips
   it until the writer replaces the text or a person releases the mark. A fresh rebuild discards both kinds. A person's
-  body edit still keeps `unsupported`. Decision: owner, 2026-11-10.
-- A page's creation cannot be reverted: that would delete the page and everything citing it. Decision: Structured Memory
-  slice 7b, archive.
+  body edit still keeps `unsupported`.
+- A page's creation cannot be reverted: that would delete the page and everything citing it.
 - Two reverts newest first and then a branch cut between them keep the older entry's `revertedBy`, though the cut
   brought its text back: the badge is wrong and the entry cannot be undone, and the writer is told nothing, since its
-  list comes from the `revert` entries the cut dropped. Decision: Structured Memory slice 7b, archive.
+  list comes from the `revert` entries the cut dropped.
 
 ### Gotchas
 
