@@ -178,6 +178,54 @@ it("opens run details while current titles load and resolves live, trashed and s
     expect(buttons).not.toContain("In the trash");
 });
 
+it("renders a draft participant as plain text when its receipt title matches two pages", async () => {
+    const north = id("a");
+    const south = id("b");
+    const contents = serveAdoptionContents();
+    contents.pages = [
+        { id: north, title: "North Gate", type: "location", bytes: 1 },
+        { id: south, title: "South Gate", type: "location", bytes: 1 },
+    ];
+    serveResponseAt(runsPath, () =>
+        round([
+            {
+                id: "recording",
+                result: "recorded",
+                analysis: { event: { participants: ["Old Gate"] } },
+                receipt: {
+                    pages: [
+                        { pageId: north, title: "old gate", created: true },
+                        { pageId: south, title: " OLD GATE ", created: true },
+                    ],
+                },
+            },
+        ]),
+    );
+    await open();
+    await chooseTab("log");
+    click("[data-memory-run] button[aria-expanded]");
+
+    const participants = [...row().querySelectorAll("p")].find((p) =>
+        p.textContent.trim().startsWith(`${log.participants}:`),
+    );
+    expect(participants?.querySelector("button")).toBeNull();
+    expect(participants?.querySelector("span")?.textContent).toBe("Old Gate");
+});
+
+it("shows the deferred badge when a stale event still has a pending patch", async () => {
+    const eventId = id("a");
+    const contents = serveAdoptionContents();
+    contents.events = [{ id: eventId, title: "Opening", status: "stale", pendingPatch: true, bytes: 1 }];
+    serveResponseAt(runsPath, () =>
+        round([{ id: "recording", result: "recorded", eventId, receipt: { patchDeferred: true } }]),
+    );
+    await open();
+    await chooseTab("log");
+
+    expect(runHeader().textContent).toContain(log.deferredPatch);
+    expect(runHeader().textContent).not.toContain(log.pendingPatch);
+});
+
 it("keeps the log usable when current contents cannot be read", async () => {
     const page = id("a");
     serveAdoptionContents();
@@ -300,6 +348,31 @@ it("renders stage usage and normalized prompt slots with reactive custom model n
     expect(header.textContent).toContain("Saved run model");
     expect(analysis.textContent).toContain("Saved stage model");
     expect(details.textContent).not.toContain(custom.id);
+});
+
+it("pairs patch token counts with the target pages and event data labels", async () => {
+    const patch: MemoryStageUsage = {
+        stage: "patch",
+        calls: 1,
+        inputTokens: 30,
+        outputTokens: 5,
+        durationMs: 10,
+        inputBreakdown: { cast: 11, previous: 19 },
+    };
+    serveResponseAt(runsPath, () =>
+        round([{ id: "patch", result: "recorded", inputTokens: 30, outputTokens: 5, usage: { stages: [patch] } }]),
+    );
+    await open();
+    await chooseTab("log");
+    click("[data-memory-run] button[aria-expanded]");
+
+    const stage = row().querySelector('[data-memory-token-stage="patch"]');
+    expect(stage?.querySelector('[data-memory-slot="cast"]')?.textContent.trim()).toBe(
+        `${log.slots.targetPages} · ${log.slotTokens(11)}`,
+    );
+    expect(stage?.querySelector('[data-memory-slot="previous"]')?.textContent.trim()).toBe(
+        `${log.slots.eventData} · ${log.slotTokens(19)}`,
+    );
 });
 
 it("shows legacy ratios and omits percentages for zero-token runs and summaries", async () => {

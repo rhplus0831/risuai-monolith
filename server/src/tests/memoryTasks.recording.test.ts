@@ -288,6 +288,19 @@ describe("structured memory tasks", () => {
         expect(pages.filter(({ id, title }) => labels[id] === title.slice(0, LIMITS.labelChars))).toHaveLength(32);
     });
 
+    it("snapshots a participant title when its page is trashed during analysis", async () => {
+        const t = structuredHarness();
+        const [page] = memoryRecords(["gate"], "North Gate").pages;
+        writeMemory(t.store, "c", "k1", { pages: [page] });
+
+        const { request, terminal } = await beginAnalysis(t);
+        writeMemory(t.store, "c", "k1", { pages: [{ ...page, trashedAt: t.clock.now }] });
+        request.answer(JSON.stringify(analysis({ participants: [page.id] })));
+        await finishRecording(t, terminal);
+
+        expect(runRecord(t)).toMatchObject({ result: "recorded", labels: { [page.id]: "North Gate" } });
+    });
+
     it("keeps a cancelled recording charged until its outstanding local encode settles", async () => {
         const t = structuredHarness();
         const entered = deferred();

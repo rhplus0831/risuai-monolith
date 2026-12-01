@@ -215,6 +215,19 @@ it.each(["done", "cancelled"] as const)(
     },
 );
 
+it("selects Ended and expands the thread requested before the panel opens", async () => {
+    const { thread } = serveMemory();
+    thread.state = "done";
+    requestMemoryPanelTarget(ref, { tab: "threads", id: thread.id });
+    await open();
+
+    const selected = query('[data-memory-thread-filter] button[aria-pressed="true"]');
+    expect(selected?.textContent.trim()).toBe(`${language.structuredMemory.threads.filters.ended} (1)`);
+    const threadButton = query('[data-memory-thread="done"] button[aria-expanded]');
+    expect(threadButton?.textContent ?? "").toContain(thread.title);
+    expect(threadButton?.getAttribute("aria-expanded")).toBe("true");
+});
+
 it("opens Needs a look when contents arrive and returns to Unresolved as the last quiet thread is acknowledged", async () => {
     const memory = serveMemory();
     memory.thread.state = "open";

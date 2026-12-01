@@ -1286,6 +1286,18 @@ it("summarizes all run kinds and stage usage once per run without multiplying to
     });
 });
 
+it("counts a run with both deferred markers once", () => {
+    const { store } = fileStore();
+    seed(store);
+    const [run] = records(["deferred"]).runs;
+    run.receipt = { state: "recorded", patchDeferred: true, pages: [], refused: [], unverified: [], warnings: [] };
+    run.usage = {
+        stages: [{ stage: "patch", status: "deferred", calls: 0, inputTokens: 0, outputTokens: 0, durationMs: 0 }],
+    };
+    write(store, contents(store).revision, { runs: [run] });
+    expect(store.memory.summarizeRuns("c", "k")).toMatchObject({ totalRuns: 1, deferredRuns: 1 });
+});
+
 it("ignores malformed run metrics and stage entries while keeping readable totals", () => {
     const { store, file } = fileStore();
     seed(store);
