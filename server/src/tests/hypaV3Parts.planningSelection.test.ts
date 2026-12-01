@@ -96,6 +96,17 @@ describe("selection with trimUncovered", () => {
         expect(selection.memory).toEqual({ summaries: [] });
     });
 
+    it("counts a dropped image with whitespace-only text in the history gap", async () => {
+        const chats = makeChats(3);
+        chats[0].content = " \n\t";
+        chats[0].multimodals = [{ type: "image", base64: "" }];
+        const { selection } = await selectOnly(flatScenario("trim-image-only-history", 175, { chats }), withImages);
+
+        expect(selection.error).toBeUndefined();
+        expect(selection.currentTokens).toBe(CONTEXT);
+        expect(selection.trim?.gap).toEqual({ tokens: 35, messages: 1, memos: ["m0"] });
+    });
+
     it("returns the too-many-tokens error with the pre-selection memory when the protected entries do not fit", async () => {
         // A short history: three messages, all protected, nothing to drop (170 settled to 160).
         const short = await selectOnly(
@@ -189,6 +200,106 @@ describe("selection with trimUncovered", () => {
         const second = await selectHypaV3(host, prepared, execution, { correction });
         expect(world.log.requests).toHaveLength(executeRequests + 1);
         expect(normalize(second)).toEqual(normalize(first));
+    });
+});
+
+describe("stored summary selection", () => {
+    async function selectStored(
+        summaries: { text: string; tokens: number; isImportant?: boolean }[],
+        preset: Scenario["preset"],
+        { queries = ["Latest turn"], matching = [] }: { queries?: string[]; matching?: string[] } = {},
+    ) {
+        const chats = makeChats(summaries.length + queries.length);
+        for (const [index, content] of queries.entries()) {
+            chats[summaries.length + index].content = content;
+        }
+        const scenario = flatScenario("stored-summary-selection", 100, {
+            chats,
+            settings: { hypaModel: "MiniLM" },
+            preset: { ...HOOKED_PRESET, ...preset },
+            room: {
+                hypaV3Data: {
+                    summaries: summaries.map(({ text, isImportant = false }, index) => ({
+                        ...stored([`m${index}`], text),
+                        isImportant,
+                    })),
+                },
+            },
+        });
+        const host = hostOf(scenario, createWorld(scenario));
+        host.random = () => 0.5;
+        vi.spyOn(performance, "now").mockReturnValue(0);
+        vi.spyOn(host.embeddings.transformers, "runEmbedding").mockImplementation(async (texts) =>
+            texts.map((text) => Float32Array.from(matching.includes(text) ? [1, 0] : [0, 1])),
+        );
+        const costs = new Map(summaries.map(({ text, tokens }) => [`${text}\n\n`, tokens]));
+        const outcome = await prepareHypaV3(
+            host,
+            chats,
+            scenario.currentTokens!,
+            scenario.maxContextTokens,
+            scenario.room as never,
+            { tokenizeChat: async ({ content }) => costs.get(content) ?? TOKENS },
+        );
+        if (!outcome.ok) throw new Error(outcome.result.error);
+        const { prepared } = outcome;
+        const selection = await selectHypaV3(host, prepared, emptyHypaV3Execution(prepared));
+        expect(selection.error).toBeUndefined();
+        return selection;
+    }
+
+    it("standard: gives the unused 15 recent tokens to similarity when there is no random budget", async () => {
+        const selection = await selectStored(
+            [
+                { text: "Older summary", tokens: 20 },
+                { text: "Newest summary", tokens: 16 },
+            ],
+            { recentMemoryRatio: 0.5, similarMemoryRatio: 0.5 },
+            { matching: ["Older summary", "Latest turn"] },
+        );
+
+        expect(selection.memory?.metrics?.lastRecentSummaries).toEqual([]);
+        expect(selection.memory?.metrics?.lastSimilarSummaries).toEqual([0]);
+    });
+
+    it("standard: considers the next random summary when the first exceeds the 20-token budget", async () => {
+        const selection = await selectStored(
+            [
+                { text: "Oversized summary", tokens: 21 },
+                { text: "Short summary", tokens: 10 },
+            ],
+            { memoryTokensRatio: 0.3, recentMemoryRatio: 0, similarMemoryRatio: 0 },
+        );
+
+        expect(selection.memory?.metrics?.lastRandomSummaries).toEqual([1]);
+    });
+
+    it("experimental: charges an important summary before allocating tokens to recent summaries", async () => {
+        const selection = await selectStored(
+            [
+                { text: "Important summary", tokens: 20, isImportant: true },
+                { text: "Recent summary", tokens: 15 },
+            ],
+            EXPERIMENTAL_HOOKED,
+        );
+
+        expect(selection.chats[0].content).toBe("<Past Events Summary>\nImportant summary\n</Past Events Summary>");
+    });
+
+    it("experimental: shares each turn's similarity weight across its paragraphs", async () => {
+        const selection = await selectStored(
+            [
+                { text: "Older summary", tokens: 10 },
+                { text: "Newest summary", tokens: 10 },
+            ],
+            { ...EXPERIMENTAL_HOOKED, memoryTokensRatio: 0.2, recentMemoryRatio: 0, similarMemoryRatio: 1 },
+            {
+                queries: ["First paragraph\n\nSecond paragraph\n\nThird paragraph", "Latest turn"],
+                matching: ["Newest summary", "Latest turn"],
+            },
+        );
+
+        expect(selection.memory?.metrics?.lastSimilarSummaries).toEqual([1]);
     });
 });
 

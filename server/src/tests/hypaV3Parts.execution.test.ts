@@ -174,6 +174,21 @@ describe("execution with hooks: checkpoints", () => {
         expect(execution.data.metrics!.lastImportantSummaries).toEqual([2]);
     });
 
+    it("skips a pending summary when stored memory is cleared to null", async () => {
+        const reply = holds(1);
+        const { host, prepared, plan } = await setUp(withStored("cleared-during-summary", 190), { hold: reply.hold });
+        expect(plan.llmCalls).toBe(1);
+        const { store, checkpoint } = fakeStore(prepared.snapshot);
+        const pending = executeHypaV3Plan(host, prepared, plan, { checkpoint });
+
+        await reply.allStarted;
+        store.value = null;
+        await reply.release(0);
+
+        expect((await pending).endReason).toBe("writeSkipped");
+        expect(store.value).toBeNull();
+    });
+
     it("a refused checkpoint ends with writeSkipped: the window is not accepted and no later request is made", async () => {
         // 190 incoming, no summaries: 190 − 50 + 40 = 180, four windows.
         const { world, host, prepared, plan } = await setUp(flatScenario("v3-write-skipped", 190));
@@ -526,6 +541,47 @@ describe("execution with hooks: experimental concurrency, aborts, and hook excep
         expect(world.log.progress).toEqual([]);
         expect(world.log.requests).toEqual([]);
         expect(progress).toEqual([]);
+    });
+
+    it("standard: throws the abort reason when a pending provider request rejects after cancellation", async () => {
+        let start!: () => void;
+        const started = new Promise<void>((resolve) => {
+            start = resolve;
+        });
+        let rejectReply!: (error: Error) => void;
+        const reply = new Promise<never>((_, reject) => {
+            rejectReply = reject;
+        });
+        const { host, controller, prepared, plan } = await setUp(flatScenario("abort-during-summary", 150), {
+            hold: () => {
+                start();
+                return reply;
+            },
+        });
+        expect(plan.llmCalls).toBeGreaterThan(0);
+        host.fence = () => controller.signal.throwIfAborted();
+        const { store, checkpoint } = fakeStore(prepared.snapshot);
+        const pending = executeHypaV3Plan(host, prepared, plan, { checkpoint });
+
+        await started;
+        const reason = new Error("Summary cancelled");
+        controller.abort(reason);
+        rejectReply(new Error("Provider unavailable"));
+
+        await expect(pending).rejects.toBe(reason);
+        expect(store.checkpoints).toHaveLength(0);
+    });
+
+    it("standard: fails a reply containing only thoughts without advancing or saving", async () => {
+        const scenario = flatScenario("thoughts-only-summary", 150, { summaries: ["<Thoughts>reasoning</Thoughts>"] });
+        const { host, prepared, plan } = await setUp(scenario);
+        const { store, checkpoint } = fakeStore(prepared.snapshot);
+
+        const execution = await executeHypaV3Plan(host, prepared, plan, { checkpoint });
+
+        expect(execution).toMatchObject({ endReason: "providerFailed", cursor: prepared.startIdx });
+        expect(execution.error).toContain("Empty summary after removing thoughts content");
+        expect(store.checkpoints).toHaveLength(0);
     });
 
     it("standard: an abort raised from a hook is thrown, never returned as complete, and the saved summaries stay", async () => {

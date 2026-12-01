@@ -184,6 +184,22 @@ describe("the rows", () => {
         expect(cache.stats()).toEqual({ bytes: 32 + MAX_ENTRY_BYTES, rows: 2 });
     });
 
+    it("counts the oldest row's bytes once when a larger replacement triggers eviction", () => {
+        let now = 1_000_000;
+        const cache = open({ maxBytes: 80, now: () => now });
+        for (const key of ["oldest", "middle", "newest"]) {
+            cache.set(key, [1, 2, 3], cache.generation());
+            now += 1000;
+        }
+        const replacement = [4, 5, 6, 7, 8];
+        cache.set("oldest", replacement, cache.generation());
+
+        expect(cache.get("oldest")).toEqual(replacement);
+        expect(cache.get("middle")).toBeNull();
+        expect(cache.get("newest")).toEqual([1, 2, 3]);
+        expect(cache.stats()).toEqual({ bytes: 64, rows: 2 });
+    });
+
     it("trims the rows used longest ago down to 90% of the bound, a hit moving a row's used_at only after a minute", () => {
         let now = 1_000_000;
         const cache = open({ maxBytes: 100, now: () => now });

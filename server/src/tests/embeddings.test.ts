@@ -9,6 +9,7 @@ import {
     contextHash,
     createEmbeddings,
     type EmbeddingEnv,
+    getContextProvider,
     HypaProcesser,
     HypaProcessorV2,
     postJson,
@@ -276,6 +277,34 @@ describe("HypaProcesser over the providers", () => {
         await expect(new HypaProcesser(keyless).addText(["c"])).rejects.toThrow(
             "Voyage Context 3 requires a Voyage API Key",
         );
+    });
+
+    it("keeps Voyage document groups intact across the 16,000-chunk request limit and returns vectors in input order", async () => {
+        const calls: Call[] = [];
+        const model = "voyageContext3";
+        const e = env({
+            db: { hypaModel: model },
+            fetch: fakeFetch({
+                calls,
+                answer: (call) => ({
+                    body: {
+                        data: call.body.inputs.map((group: string[]) => ({
+                            data: group.map((chunk) => ({ embedding: [Number(chunk)] })),
+                        })),
+                    },
+                }),
+            }),
+        });
+        const groups = Array.from({ length: 17 }, (_, group) =>
+            Array.from({ length: 1000 }, (_, chunk) => String(group * 1000 + chunk)),
+        );
+
+        const vectors = await getContextProvider(e, model)!.embedDocumentGroups(groups);
+
+        const batches: string[][][] = calls.map((call) => call.body.inputs);
+        expect(batches.map((batch) => batch.flat().length)).toEqual([16_000, 1000]);
+        expect(batches.flat()).toEqual(groups);
+        expect(vectors).toEqual(groups.map((group) => group.map((chunk) => [Number(chunk)])));
     });
 
     it("calls Voyage Context 4 under its own model id and key suffix", async () => {
@@ -604,6 +633,19 @@ describe("what a provider answers", () => {
             expect(calls).toHaveLength(2);
         });
     }
+
+    it("rejects a JSON number that overflows to infinity before caching the vector", async () => {
+        const shared = cache();
+        const e = env({
+            cache: shared,
+            fetch: fakeFetch({ calls: [], answer: () => ({ raw: '{"data":[{"embedding":[1,1e309]}]}' }) }),
+        });
+
+        await expect(new HypaProcesser(e).addText(["document"])).rejects.toThrow(
+            "The embedding provider returned malformed vectors",
+        );
+        expect(shared.stats().rows).toBe(0);
+    });
 
     it("refuses malformed Voyage answers (a missing group as a count error, a missing query vector)", async () => {
         const calls: Call[] = [];

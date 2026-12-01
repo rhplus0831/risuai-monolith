@@ -364,6 +364,39 @@ describe("the queue", () => {
 });
 
 describe("persistence", () => {
+    it("skips a checkpoint when the committed metadata leaves memory unchanged", async () => {
+        const t = harness();
+        const memory = { summaries: [] };
+        t.write("k1", [{ op: "meta", set: { hypaV3Data: memory } }]);
+        const revision = t.revision("k1")!;
+        const applyChanges = t.store.applyChanges.bind(t.store);
+        vi.spyOn(t.store, "applyChanges").mockImplementationOnce((batch, options) =>
+            applyChanges(
+                {
+                    ...batch,
+                    chats: [
+                        {
+                            characterId: "c",
+                            chatId: "k1",
+                            baseRevision: revision,
+                            ops: [{ op: "meta", set: { name: "Renamed chat" } }],
+                        },
+                    ],
+                },
+                options,
+            ),
+        );
+        const terminal = t.nextTerminal("k1");
+        handOff(t, "k1", { entries: 2 });
+        (await t.provider.request(0)).answer("Summary 1");
+
+        const { status } = await terminal;
+        expect(t.revision("k1")).not.toBe(revision);
+        expect(t.memory("k1")).toEqual(memory);
+        expect(status).toMatchObject({ state: "skipped", reason: "writeSkipped", done: 0 });
+        expect(status).not.toHaveProperty("lastCommittedRevision");
+    });
+
     it("a summary edited between two task writes and one edited after the last write both survive", async () => {
         const t = harness();
         const terminal = t.nextTerminal("k1");
