@@ -1078,6 +1078,7 @@ export function createServerContext(options: {
         savePath,
         hookErrors: () => chatLossCapture?.errors() ?? 0,
     });
+    snapshots.onMaintenance(() => chatHistoryPass.pause());
     registerStructuredMemoryRoutes(app, {
         tokens: tokenCounter,
         store: resources,

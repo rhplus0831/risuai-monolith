@@ -180,7 +180,7 @@ export function registerChatHistoryRoutes(
         shutdown,
     }: {
         history: ChatHistoryStore;
-        pass: Pick<ChatHistoryPass, "run">;
+        pass: Pick<ChatHistoryPass, "run" | "pause">;
         auth: AuthStore;
         limiter: MiddlewareHandler<AppEnv>;
         /** The `ui` record's `chatHistoryEnabled`; it may throw, which `/status` answers as a 500. */
@@ -623,9 +623,15 @@ export function registerChatHistoryRoutes(
             const report = await runChatHistoryFileWorker({ task: "validate", file }, { signal });
             // The install writes the file's rows into the history file through its WAL.
             await checkSpace(2 * (await fs.stat(file)).size);
-            // No await from this check to the install's end, so a shutdown or a client gone changes nothing.
-            signal.throwIfAborted();
-            const result = history.install(file, report, { replace });
+            const resume = await pass.pause();
+            let result;
+            try {
+                // No worker can touch the history during install, and no await follows this check.
+                signal.throwIfAborted();
+                result = history.install(file, report, { replace });
+            } finally {
+                resume();
+            }
             switch (result.outcome) {
                 case "installed":
                     return c.json({

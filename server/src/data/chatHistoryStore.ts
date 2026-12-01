@@ -319,6 +319,11 @@ const REFERENCE_SOURCES: Record<ChatHistoryReferenceSource, { table: string; col
 };
 
 export type ChatHistoryStore = {
+    /** File-backed stores can examine chats on a separate worker connection. */
+    readonly file?: string;
+    readonly databaseFile?: string;
+    /** Accounts for a worker commit, or a terminated request whose commit is unknown, in the asset write fence. */
+    noteExternalWrite(): void;
     /** Whether the file opened and the store is not closed. */
     available(): boolean;
     /** Why the store is unavailable, or null while it is available. */
@@ -413,6 +418,7 @@ export type ChatHistoryStore = {
 
 type LineageRow = {
     seq: number;
+    chatName: string;
     keyEpoch: string | null;
     keyChatSeq: number | null;
     keyRevision: number | null;
@@ -433,6 +439,10 @@ type CaptureRow = {
 };
 
 type StoredCaptureRow = CaptureRow & { pages: string; fields: string; memory: string; memoryRows: number };
+type NewestCaptureRow = Pick<
+    StoredCaptureRow,
+    "pages" | "fields" | "memory" | "memoryRows" | "messageCount" | "userTurns" | "preview"
+> & { contentHash: string };
 
 type LineageListRow = {
     seq: number;
@@ -542,6 +552,59 @@ export function captureContentHash(content: {
     );
 }
 
+function parseStored(text: string | undefined): unknown {
+    try {
+        return text === undefined ? undefined : JSON.parse(text);
+    } catch {
+        return undefined;
+    }
+}
+
+const isHash = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+const isHashes = (value: unknown): value is string[] => Array.isArray(value) && value.every(isHash);
+
+function parseHashes(text: string | undefined): string[] | undefined {
+    const value = parseStored(text);
+    return isHashes(value) ? value : undefined;
+}
+
+function parseFields(text: string | undefined): Map<string, string> | undefined {
+    const value = parseStored(text);
+    return isPlainObject(value) && Object.values(value).every(isHash)
+        ? new Map(Object.entries(value) as [string, string][])
+        : undefined;
+}
+
+function parseManifest(text: string | undefined): HistoryMemoryManifest | undefined {
+    const value = parseStored(text);
+    return isPlainObject(value) &&
+        Object.keys(value).length === CAPTURED_MEMORY_KINDS.length &&
+        CAPTURED_MEMORY_KINDS.every((kind) => isHashes(value[kind]))
+        ? (value as HistoryMemoryManifest)
+        : undefined;
+}
+
+function parsePreview(text: string, messageCount: number): CheckpointPreview | undefined {
+    const value = parseStored(text);
+    const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+    return isPlainObject(value) &&
+        Object.keys(value).length === 4 &&
+        Array.isArray(value.messages) &&
+        value.messages.length === Math.min(2, messageCount) &&
+        value.messages.every(
+            (message) =>
+                isPlainObject(message) &&
+                Object.keys(message).length === 2 &&
+                (message.role === "user" || message.role === "char") &&
+                typeof message.text === "string",
+        ) &&
+        count(value.summaries) &&
+        count(value.loreEntries) &&
+        count(value.variables)
+        ? (value as CheckpointPreview)
+        : undefined;
+}
+
 function isPassResult(value: unknown): value is ChatHistoryPassResult {
     const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
     return (
@@ -645,7 +708,7 @@ function prepareHistory(db: DatabaseSync) {
             return query;
         },
         lineage: db.prepare(
-            "SELECT seq, keyEpoch, keyChatSeq, keyRevision, keyMemoryRevision FROM historyChats " +
+            "SELECT seq, chatName, keyEpoch, keyChatSeq, keyRevision, keyMemoryRevision FROM historyChats " +
                 "WHERE characterId = ? AND chatId = ?",
         ),
         lineageSeq: db.prepare("SELECT seq FROM historyChats WHERE characterId = ? AND chatId = ?"),
@@ -654,7 +717,10 @@ function prepareHistory(db: DatabaseSync) {
                 "EXISTS (SELECT 1 FROM historyCaptures c WHERE c.lineageSeq = l.seq) AS hasCapture FROM historyChats l",
         ),
         lineageStates: db.prepare("SELECT seq, characterId, chatId, orphanedAt FROM historyChats ORDER BY seq"),
-        newest: db.prepare("SELECT contentHash FROM historyCaptures WHERE lineageSeq = ? ORDER BY seq DESC LIMIT 1"),
+        newest: db.prepare(
+            "SELECT pages, fields, memory, memoryRows, messageCount, userTurns, preview, contentHash " +
+                "FROM historyCaptures WHERE lineageSeq = ? ORDER BY seq DESC LIMIT 1",
+        ),
         insertLineage: db.prepare(
             "INSERT INTO historyChats (characterId, chatId, chatName, characterName, keyEpoch, keyChatSeq, " +
                 "keyRevision, keyMemoryRevision) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -673,7 +739,8 @@ function prepareHistory(db: DatabaseSync) {
         ),
         setOrphaned: db.prepare("UPDATE historyChats SET orphanedAt = ? WHERE seq = ?"),
         insertPage: db.prepare("INSERT OR IGNORE INTO historyPages (hash, bytes, text) VALUES (?, ?, ?)"),
-        page: db.prepare("SELECT text FROM historyPages WHERE hash = ?"),
+        page: db.prepare("SELECT text, bytes FROM historyPages WHERE hash = ?"),
+        repairPage: db.prepare("UPDATE historyPages SET text = ?, bytes = ? WHERE hash = ?"),
         insertCapture: db.prepare(
             "INSERT INTO historyCaptures (id, lineageSeq, createdAt, reason, pinned, messageCount, userTurns, " +
                 "preview, pages, fields, memory, memoryRows, contentHash) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -756,6 +823,8 @@ export function createChatHistoryStore(options: {
     databaseFile: string;
     now?: () => number;
     warn?: (message: string) => void;
+    /** Worker connections use an existing store without initialization or recounting. */
+    mode?: "examine";
 }): ChatHistoryStore {
     const now = options.now ?? Date.now;
     const warn =
@@ -864,12 +933,21 @@ export function createChatHistoryStore(options: {
     }
 
     function open(): void {
+        if (options.mode === "examine") {
+            if (!existsSync(options.file)) throw new Error("The chat history file is missing");
+            db = new DatabaseSync(options.file);
+            db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}; PRAGMA foreign_keys = ON;`);
+            if (readVersion(db).version !== SCHEMA_VERSION) throw new Error("Unsupported chat history version");
+            statements = prepareHistory(db);
+            return;
+        }
         mkdirSync(path.dirname(options.file), { recursive: true });
         if (existsSync(options.file)) {
             // A read-write open and close can checkpoint a WAL file into the database, so a file that may
             // be unsupported is checked on a read-only connection first.
             const probe = new DatabaseSync(options.file, { readOnly: true });
             try {
+                probe.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
                 if (!supported(readVersion(probe))) {
                     throw new Error("Unsupported chat history version");
                 }
@@ -879,6 +957,7 @@ export function createChatHistoryStore(options: {
         }
         db = new DatabaseSync(options.file);
         const opened = db;
+        opened.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
         // Read again before any pragma that writes, on the connection that writes.
         const version = readVersion(opened);
         if (!supported(version)) {
@@ -983,29 +1062,32 @@ export function createChatHistoryStore(options: {
         chatId: string,
         requested: "timed" | "beforeLoss",
     ): ChatHistoryExamineResult {
-        const epochRow = src.epoch.get() as { value: string } | undefined;
-        if (!epochRow) {
-            throw new Error("The resource store has no epoch");
-        }
-        const chat = src.chat.get(characterId, chatId) as
-            { seq: number; revision: number; trashedAt: number | null } | undefined;
-        if (!chat) {
-            return { outcome: "missing" };
-        }
-        const memoryRevision = (src.memoryRevision.get(chat.seq) as { revision: number } | undefined)?.revision ?? 0;
-        const key: ChatHistoryKey = {
-            epoch: epochRow.value,
-            chatSeq: chat.seq,
-            revision: chat.revision,
-            memoryRevision,
-        };
-        const s = statements!;
-        const lineage = s.lineage.get(characterId, chatId) as LineageRow | undefined;
-        if (lineage && sameKey(lineage, key) && s.newest.get(lineage.seq)) {
-            return { outcome: "upToDate" };
-        }
         let changed = false;
-        const result = write((): ChatHistoryExamineResult => {
+        // Take the history writer lock before the resource snapshot or lineage reads. A worker and
+        // a synchronous before-loss capture must not publish an older snapshot over a newer key.
+        const result = write((s): ChatHistoryExamineResult => {
+            const epochRow = src.epoch.get() as { value: string } | undefined;
+            if (!epochRow) {
+                throw new Error("The resource store has no epoch");
+            }
+            const chat = src.chat.get(characterId, chatId) as
+                { seq: number; revision: number; trashedAt: number | null } | undefined;
+            if (!chat) {
+                return { outcome: "missing" };
+            }
+            const memoryRevision =
+                (src.memoryRevision.get(chat.seq) as { revision: number } | undefined)?.revision ?? 0;
+            const key: ChatHistoryKey = {
+                epoch: epochRow.value,
+                chatSeq: chat.seq,
+                revision: chat.revision,
+                memoryRevision,
+            };
+            const lineage = s.lineage.get(characterId, chatId) as LineageRow | undefined;
+            const newest = lineage && (s.newest.get(lineage.seq) as NewestCaptureRow | undefined);
+            if (lineage && sameKey(lineage, key) && newest) {
+                return { outcome: "upToDate" };
+            }
             let pagesAdded = 0;
             let bytesAdded = 0;
             const refs = new Set<string>();
@@ -1015,54 +1097,141 @@ export function createChatHistoryStore(options: {
                 if (Number(s.insertPage.run(hash, bytes, text).changes) > 0) {
                     pagesAdded += 1;
                     bytesAdded += bytes;
+                } else {
+                    const old = s.page.get(hash) as { text: string; bytes: number };
+                    if (old.text !== text) {
+                        s.repairPage.run(text, bytes, hash);
+                        s.addBytes.run(bytes - old.bytes);
+                        changed = true;
+                    }
                 }
                 refs.add(hash);
                 return hash;
             };
 
-            // The stored message text verbatim; only the last two rows are parsed, for the preview.
-            let messageCount = 0;
-            const lastRows: string[] = [];
-            const messageRows = function* () {
-                for (const row of src.messages.iterate(chat.seq) as Iterable<{ id: string; data: string }>) {
-                    messageCount += 1;
-                    lastRows.push(row.data);
-                    if (lastRows.length > 2) {
-                        lastRows.shift();
-                    }
-                    yield row;
+            const invalidPages = new Set<string>();
+            const pageText = (hash: string) => (s.page.get(hash) as { text: string } | undefined)?.text;
+            const reusePage = (text: string, previous: string | undefined): string => {
+                const oldText = previous === undefined || invalidPages.has(previous) ? undefined : pageText(previous);
+                if (oldText !== undefined && oldText.length === text.length && oldText === text) {
+                    refs.add(previous!);
+                    return previous!;
                 }
+                return putPage(text);
             };
-            const pages = cutRowPages(messageRows(), (data) => data, putPage);
-            const { count: userTurns } = src.userTurns.get(chat.seq) as { count: number };
+            const reusePages = (previous: readonly string[] | undefined) => {
+                let index = 0;
+                return (text: string) => reusePage(text, previous?.[index++]);
+            };
+            const validPage = (hash: string) => {
+                const text = pageText(hash);
+                const valid = text !== undefined && contentPageHash(text) === hash;
+                if (!valid) invalidPages.add(hash);
+                return valid;
+            };
+            const prevPages = parseHashes(newest?.pages);
+            const prevFields = parseFields(newest?.fields);
+            const prevManifest = parseManifest(newest ? pageText(newest.memory) : undefined);
+            const sameChat = lineage?.keyEpoch === key.epoch && lineage.keyChatSeq === key.chatSeq;
 
-            const meta = JSON.parse((src.chatMeta.get(chat.seq) as { meta: string }).meta) as Record<string, unknown>;
-            // A Map, then `Object.fromEntries`: every field name, `__proto__` too, stays a plain key.
-            const fields = new Map<string, string>();
-            for (const [field, value] of Object.entries(meta)) {
-                fields.set(field, putPage(JSON.stringify(value)));
-            }
-
-            // A chunk encodes its rows' texts as JSON strings, so its size counts the escaping too.
-            const manifest = {} as HistoryMemoryManifest;
-            for (const kind of CAPTURED_MEMORY_KINDS) {
-                const rows = function* () {
-                    for (const { seq } of src.memorySeqs[kind].iterate(chat.seq) as Iterable<{ seq: number }>) {
-                        yield src.memoryRow[kind].get(seq) as { id: string; data: string };
+            let pages: string[];
+            let fields: Map<string, string>;
+            let messageCount = 0;
+            let userTurns: number;
+            let preview: CheckpointPreview;
+            let previewText: string;
+            let chatName: string;
+            const prevPreview = newest && parsePreview(newest.preview, newest.messageCount);
+            if (
+                sameChat &&
+                lineage.keyRevision === key.revision &&
+                newest &&
+                prevPages &&
+                prevFields &&
+                prevPreview &&
+                prevPages.every(validPage) &&
+                [...prevFields.values()].every(validPage)
+            ) {
+                pages = prevPages;
+                fields = prevFields;
+                messageCount = newest.messageCount;
+                userTurns = newest.userTurns;
+                preview = prevPreview;
+                previewText = newest.preview;
+                chatName = lineage.chatName;
+                for (const hash of [...pages, ...fields.values()]) refs.add(hash);
+            } else {
+                // Only the last two message rows are parsed, for the preview.
+                const lastRows: string[] = [];
+                const messageRows = function* () {
+                    for (const row of src.messages.iterate(chat.seq) as Iterable<{ id: string; data: string }>) {
+                        messageCount += 1;
+                        lastRows.push(row.data);
+                        if (lastRows.length > 2) lastRows.shift();
+                        yield row;
                     }
                 };
-                manifest[kind] = cutRowPages(rows(), (data) => JSON.stringify(data), putPage);
+                pages = cutRowPages(messageRows(), (data) => data, reusePages(prevPages));
+                userTurns = (src.userTurns.get(chat.seq) as { count: number }).count;
+                const meta = JSON.parse((src.chatMeta.get(chat.seq) as { meta: string }).meta) as Record<
+                    string,
+                    unknown
+                >;
+                // A Map preserves every field name, including __proto__.
+                fields = new Map();
+                for (const [field, value] of Object.entries(meta)) {
+                    fields.set(field, reusePage(JSON.stringify(value), prevFields?.get(field)));
+                }
+                preview = capturePreview(lastRows, meta);
+                previewText = JSON.stringify(preview);
+                chatName = typeof meta.name === "string" ? meta.name : "";
             }
-            const memory = putPage(JSON.stringify(manifest));
-            const memoryRows =
-                (
-                    src.memoryRows.get(...Array<number>(src.memoryRowsKinds).fill(chat.seq)) as {
-                        present: number;
-                    }
-                ).present === 1;
 
+            let memory: string;
+            let memoryRows: boolean;
+            if (
+                sameChat &&
+                lineage.keyMemoryRevision === key.memoryRevision &&
+                newest &&
+                prevManifest &&
+                (newest.memoryRows === 0 || newest.memoryRows === 1) &&
+                validPage(newest.memory) &&
+                CAPTURED_MEMORY_KINDS.every((kind) => prevManifest[kind].every(validPage))
+            ) {
+                memory = newest.memory;
+                memoryRows = newest.memoryRows === 1;
+                refs.add(memory);
+                for (const kind of CAPTURED_MEMORY_KINDS) {
+                    for (const hash of prevManifest[kind]) refs.add(hash);
+                }
+            } else {
+                // Chunks encode row texts as JSON strings, including their escaping in the size.
+                const manifest = {} as HistoryMemoryManifest;
+                for (const kind of CAPTURED_MEMORY_KINDS) {
+                    const rows = function* () {
+                        for (const { seq } of src.memorySeqs[kind].iterate(chat.seq) as Iterable<{ seq: number }>) {
+                            yield src.memoryRow[kind].get(seq) as { id: string; data: string };
+                        }
+                    };
+                    manifest[kind] = cutRowPages(
+                        rows(),
+                        (data) => JSON.stringify(data),
+                        reusePages(prevManifest?.[kind]),
+                    );
+                }
+                memory = reusePage(JSON.stringify(manifest), newest?.memory);
+                memoryRows =
+                    (
+                        src.memoryRows.get(...Array<number>(src.memoryRowsKinds).fill(chat.seq)) as {
+                            present: number;
+                        }
+                    ).present === 1;
+            }
+
+            const nameRow = src.characterName.get(RESOURCE_KIND.characters, characterId) as
+                { name: unknown } | undefined;
+            const characterName = typeof nameRow?.name === "string" ? nameRow.name : "";
             const contentHash = captureContentHash({ pages, fields, memory, memoryRows });
-            const newest = lineage && (s.newest.get(lineage.seq) as { contentHash: string } | undefined);
             if (lineage && newest?.contentHash === contentHash) {
                 // Equal content names only pages the newest capture names; one it lacked is stored again.
                 s.moveKey.run(key.epoch, key.chatSeq, key.revision, key.memoryRevision, lineage.seq);
@@ -1073,10 +1242,6 @@ export function createChatHistoryStore(options: {
                 return { outcome: "unchanged" };
             }
 
-            const chatName = typeof meta.name === "string" ? meta.name : "";
-            const nameRow = src.characterName.get(RESOURCE_KIND.characters, characterId) as
-                { name: unknown } | undefined;
-            const characterName = typeof nameRow?.name === "string" ? nameRow.name : "";
             let lineageSeq: number;
             if (lineage) {
                 lineageSeq = lineage.seq;
@@ -1104,7 +1269,6 @@ export function createChatHistoryStore(options: {
                 );
             }
             const reason: ChatHistoryReason = requested === "timed" && !lineage ? "first" : requested;
-            const preview = capturePreview(lastRows, meta);
             const id = randomUUID();
             const createdAt = now();
             const captureSeq = Number(
@@ -1115,7 +1279,7 @@ export function createChatHistoryStore(options: {
                     reason,
                     messageCount,
                     userTurns,
-                    JSON.stringify(preview),
+                    previewText,
                     JSON.stringify(pages),
                     JSON.stringify(Object.fromEntries(fields)),
                     memory,
@@ -1816,6 +1980,11 @@ export function createChatHistoryStore(options: {
             });
         },
 
+        file: options.file,
+        databaseFile: options.databaseFile,
+        noteExternalWrite: () => {
+            writes += 1;
+        },
         writeCount: () => writes,
 
         close() {

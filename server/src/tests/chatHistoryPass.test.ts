@@ -3,12 +3,15 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { setImmediate as yieldImmediate } from "node:timers/promises";
+import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { Chat } from "../../../shared/database.ts";
 import { createChatHistoryPass, type ChatHistoryPassOptions } from "../data/chatHistoryPass.ts";
 import { createChatHistoryStore, type ChatHistoryStore } from "../data/chatHistoryStore.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore, type ResourceStore } from "../data/resourceStore.ts";
+import { diskWithFree } from "./assetSweepFixtures.ts";
 import { InsufficientStorageError } from "../http/diskSpace.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
 import { stageSnapshot } from "./stagedRestore.ts";
@@ -23,7 +26,10 @@ const ui = kinds.get("ui")!;
 const characters = kinds.get("characters")!;
 
 beforeEach(() => vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: NOW }));
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+});
 
 function chat(id: string, note = "Original"): Chat {
     return { id, name: id, note, localLore: [], fmIndex: -1, message: [] };
@@ -82,6 +88,7 @@ function fixture(options: Partial<ChatHistoryPassOptions> = {}) {
         yieldTurn: async () => {},
         now: () => Date.now(),
         log: vi.fn(),
+        useWorker: false,
         ...options,
     });
     onTestFinished(async () => {
@@ -407,6 +414,7 @@ async function serverWithChats(options: Parameters<typeof createResourceTestClie
     const server = await createResourceTestClient({
         ...options,
         chatHistoryPass: {
+            useWorker: false,
             freeSpace: async () => {},
             databaseBytes: async () => 4096,
             yieldTurn: async () => {},
@@ -419,8 +427,10 @@ async function serverWithChats(options: Parameters<typeof createResourceTestClie
         chats: [createChat("a"), createChat("b")],
     });
     expect(created.status).toBe(200);
+    const { chats: createdChats } = (await created.json()) as { chats: { revision: string }[] };
     return {
         ...server,
+        createdChats,
         async setUi(data: Record<string, unknown>) {
             const current = (await (await server.get("ui", "main")).json()) as { revision: string; data: object };
             expect(
@@ -517,3 +527,198 @@ it("server disposal drains the pass and closes history before the resource store
         databaseClose.mockRestore();
     }
 });
+
+/** Observe real worker requests; no worker implementation or response is mocked. */
+function observeWorkers() {
+    const sent = deferred();
+    const workers = new Set<Worker>();
+    const requests: unknown[] = [];
+    const limits: Worker["resourceLimits"][] = [];
+    const post = Worker.prototype.postMessage;
+    vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, value, transfer) {
+        if (typeof value?.characterId === "string" && typeof value?.chatId === "string") {
+            workers.add(this);
+            requests.push(value);
+            limits.push(this.resourceLimits);
+            sent.resolve();
+        }
+        return post.call(this, value, transfer);
+    });
+    return { workers, requests, limits, sent: sent.promise };
+}
+
+it("captures multiple chats in one real worker, synchronizes writes, and awaits its termination", async () => {
+    // No useWorker override: file-backed stores must select the worker by default.
+    const { history, pass } = fixture({ useWorker: undefined });
+    const observed = observeWorkers();
+    const local = vi.spyOn(history, "examine");
+    const writes = history.writeCount();
+    expect(await pass.run()).toMatchObject({ outcome: "ran", result: { captured: 2, error: null } });
+    expect(local).not.toHaveBeenCalled();
+    expect(observed.requests).toMatchObject([
+        { chatId: "a", id: 1 },
+        { chatId: "b", id: 2 },
+    ]);
+    expect(observed.workers.size).toBe(1);
+    expect([...observed.workers].every((worker) => worker.threadId === -1)).toBe(true);
+    expect(observed.limits[0]).toMatchObject({
+        maxOldGenerationSizeMb: 2048,
+        maxYoungGenerationSizeMb: 64,
+        stackSizeMb: 4,
+    });
+    expect(history.writeCount()).toBe(writes + 2);
+    expect(captures(history, "a")).toHaveLength(1);
+    expect(captures(history, "b")).toHaveLength(1);
+    expect(await pass.run()).toMatchObject({ result: { captured: 0 } });
+    expect(observed.workers.size).toBe(1);
+    expect(history.writeCount()).toBe(writes + 2);
+});
+
+it("starts no worker for held chats, disk shortage, or a store without file paths", async () => {
+    const observed = observeWorkers();
+    const held = fixture({ useWorker: true, chatHeld: () => true });
+    expect(await held.pass.run()).toMatchObject({ result: { captured: 0, skipped: 2 } });
+    const short = fixture({
+        useWorker: true,
+        freeSpace: async () => {
+            throw new InsufficientStorageError(1, 0);
+        },
+    });
+    expect(await short.pass.run()).toMatchObject({ result: { captured: 0, shortage: true } });
+    const local = fixture({ useWorker: true });
+    Object.defineProperty(local.history, "file", { value: undefined });
+    const examined = vi.spyOn(local.history, "examine");
+    expect(await local.pass.run()).toMatchObject({ result: { captured: 2 } });
+    expect(examined).toHaveBeenCalledTimes(2);
+    expect(observed.workers.size).toBe(0);
+});
+
+it("counts worker page repairs even when the capture content is unchanged", async () => {
+    const { history, store, pass } = fixture({ useWorker: true });
+    await pass.run();
+    const before = captures(history, "a");
+    const writes = history.writeCount();
+    const db = new DatabaseSync(history.file!);
+    try {
+        const row = db.prepare("SELECT memory FROM historyCaptures LIMIT 1").get() as { memory: string };
+        const removed = db.prepare("DELETE FROM historyPages WHERE hash = ? RETURNING bytes").get(row.memory) as {
+            bytes: number;
+        };
+        db.prepare("UPDATE historyMeta SET value = CAST(value AS INTEGER) - ? WHERE key = 'countedBytes'").run(
+            removed.bytes,
+        );
+    } finally {
+        db.close();
+    }
+    edit(store, "a", "Original");
+    expect(await pass.run()).toMatchObject({ result: { captured: 0, error: null } });
+    expect(history.writeCount()).toBe(writes + 1);
+    expect(captures(history, "a")).toEqual(before);
+    expect(history.read(before[0].id)).toMatchObject({ outcome: "ok" });
+});
+
+it("keeps the event loop responsive to close with a real worker request in flight", async () => {
+    const { store, history, pass } = fixture({ useWorker: true });
+    edit(store, "a", "Large content ".repeat(256 * 1024));
+    const observed = observeWorkers();
+    const cleanup = vi.spyOn(history, "cleanup");
+    const running = pass.run();
+    await observed.sent;
+    // A main-thread turn can run while the worker owns the request; no elapsed-time assertion.
+    await yieldImmediate();
+    await pass.close();
+    expect(await running).toMatchObject({ outcome: "ran", result: { error: null } });
+    expect([...observed.workers].every((worker) => worker.threadId === -1)).toBe(true);
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(await pass.run()).toEqual({ outcome: "closed" });
+});
+
+it.each(["maintenance", "import", "shutdown"] as const)(
+    "%s drains and terminates the pass worker before touching or closing its stores",
+    async (operation) => {
+        const barrier = pause();
+        const server = await serverWithChats({
+            chatHistoryPass: { useWorker: true, yieldTurn: barrier.yieldTurn },
+            assetLifecycle: { statfs: async () => diskWithFree(Number.MAX_SAFE_INTEGER) },
+        });
+        const { chatHistory: history, chatHistoryPass: pass } = server.context;
+        let file: Uint8Array | undefined;
+        if (operation === "import") {
+            expect(history.examine("c", "a", "timed").outcome).toBe("captured");
+            const exported = await server.json("/api/chat-history/export", {});
+            expect(exported.status).toBe(200);
+            file = new Uint8Array(await exported.arrayBuffer());
+            expect(
+                (
+                    await server.json("/api/resources/batch", {
+                        chats: [
+                            {
+                                characterId: "c",
+                                chatId: "a",
+                                baseRevision: server.createdChats[0].revision,
+                                ops: [{ op: "meta", set: { note: "After export" } }],
+                            },
+                        ],
+                    })
+                ).status,
+            ).toBe(200);
+        }
+        const observed = observeWorkers();
+        barrier.arm();
+        const running = pass.run();
+        await barrier.entered;
+        const worker = [...observed.workers][0];
+        expect(worker.threadId).not.toBe(-1);
+        const exited = new Promise<void>((resolve) => worker.once("exit", () => resolve()));
+        const assertEnded = () => expect([...observed.workers].every((worker) => worker.threadId === -1)).toBe(true);
+        let checked = false;
+        let changing: Promise<unknown>;
+        if (operation === "maintenance") {
+            changing = server.context.snapshots.withMaintenance(async () => {
+                assertEnded();
+                checked = true;
+                expect(await pass.run()).toEqual({ outcome: "maintenance" });
+            });
+        } else if (operation === "import") {
+            const install = history.install;
+            vi.spyOn(history, "install").mockImplementation((...args) => {
+                assertEnded();
+                checked = true;
+                return install(...args);
+            });
+            changing = server
+                .request("/api/chat-history/import?replace=1", { method: "POST", body: file! }, null)
+                .then(async (response) => {
+                    expect(response.status).toBe(200);
+                    expect(await response.json()).toMatchObject({ captures: 1 });
+                });
+        } else {
+            const close = history.close;
+            vi.spyOn(history, "close").mockImplementation(() => {
+                assertEnded();
+                checked = true;
+                close();
+            });
+            changing = server.context.dispose();
+        }
+        try {
+            await exited;
+            assertEnded();
+        } finally {
+            barrier.release();
+        }
+        await changing;
+        await running;
+        expect(checked).toBe(true);
+        if (operation === "import") {
+            expect(captures(history, "a")).toHaveLength(1);
+            expect(history.read(captures(history, "a")[0].id)).toMatchObject({
+                envelope: { data: { note: "Original" } },
+            });
+        }
+        if (operation !== "shutdown") {
+            expect(await pass.run()).toMatchObject({ outcome: "ran", result: { error: null } });
+            assertEnded();
+        }
+    },
+);

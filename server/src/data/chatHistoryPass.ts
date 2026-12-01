@@ -8,6 +8,7 @@ import {
 } from "../../../shared/database.ts";
 import { SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
 import { ensureFreeSpace, InsufficientStorageError, liveDatabaseBytes } from "../http/diskSpace.ts";
+import { createChatHistoryExamineWorker } from "./chatHistoryFile/examineRunner.ts";
 import type { ChatHistoryStore } from "./chatHistoryStore.ts";
 import type { ResourceKind } from "./kinds.ts";
 import type { ResourceStore } from "./resourceStore.ts";
@@ -20,7 +21,7 @@ import type { MaintenanceGate } from "./snapshots.ts";
  *
  * A run does nothing while the pass is closed, another run is going on, maintenance is active, or the
  * history store is unavailable. With `chatHistoryEnabled` on, it lists every chat's key and examines,
- * one chat per turn, the chats whose key differs from their lineage's (a chat without a lineage is
+ * one chat per request in a worker reused for that pass, the chats whose key differs from their lineage's (a chat without a lineage is
  * captured with the reason `first`); a chat a job holds is skipped and stays a candidate, since its key
  * did not move. Before the first capture it asks for free space under `save/data/`: the live database's
  * size while a chat has no lineage, otherwise 256 MiB. A known shortage skips that pass's captures and
@@ -30,7 +31,9 @@ import type { MaintenanceGate } from "./snapshots.ts";
  *
  * The run stops before its next chat, and leaves out the orphan marks and the cleanup, once the pass
  * closes, maintenance starts, or the resource store's epoch differs from the one the run began with: a
- * whole maintenance window, a restore included, can begin and end while the run awaits.
+ * whole maintenance window, a restore included, can begin and end while the run awaits. Maintenance
+ * and history imports call `pause` to abort and drain the worker before changing either store, then
+ * release admission. Shutdown aborts it too, and the pass always awaits termination before finishing.
  *
  * Nothing here throws out of the timer or writes the resource store: every history store method answers
  * an outcome, an unexpected error is caught at the run's boundary, and each kind of failure is logged
@@ -71,6 +74,8 @@ export type ChatHistoryPassOptions = {
     firstRunDelayMs?: number;
     /** Awaited between chats and between vacuum steps (default the next `setImmediate`). */
     yieldTurn?: () => Promise<void>;
+    /** Disable workers for synchronous fixtures; stores without file paths also run locally. */
+    useWorker?: boolean;
     /** Takes each kind of failure's one log line (default `console.error`). */
     log?: (message: string) => void;
 };
@@ -78,7 +83,7 @@ export type ChatHistoryPassOptions = {
 /** The pass options a test of the whole server replaces. */
 export type ChatHistoryPassTestOptions = Pick<
     ChatHistoryPassOptions,
-    "freeSpace" | "databaseBytes" | "now" | "firstRunDelayMs" | "yieldTurn" | "log"
+    "freeSpace" | "databaseBytes" | "now" | "firstRunDelayMs" | "yieldTurn" | "log" | "useWorker"
 >;
 
 export type ChatHistoryPass = ReturnType<typeof createChatHistoryPass>;
@@ -105,6 +110,8 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
         ((message: string) => {
             console.error(message);
         });
+    let suspended = 0;
+    let controller: AbortController | undefined;
     let started = false;
     let closed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -147,8 +154,22 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
         }
     }
 
-    async function pass(startEpoch: string): Promise<ChatHistoryRunAnswer> {
-        const interrupted = () => closed || gate.active || store.epoch() !== startEpoch;
+    async function pass(startEpoch: string, signal: AbortSignal): Promise<ChatHistoryRunAnswer> {
+        const interrupted = () =>
+            signal.aborted || closed || suspended > 0 || gate.active || store.epoch() !== startEpoch;
+        let worker: ReturnType<typeof createChatHistoryExamineWorker> | undefined;
+        const examine = (characterId: string, chatId: string) => {
+            if (options.useWorker === false || !history.file || !history.databaseFile) {
+                return history.examine(characterId, chatId, "timed");
+            }
+            worker ??= createChatHistoryExamineWorker({
+                file: history.file,
+                databaseFile: history.databaseFile,
+                signal,
+                noteExternalWrite: () => history.noteExternalWrite(),
+            });
+            return worker.examine(characterId, chatId, now());
+        };
         let captured = 0;
         let skipped = 0;
         let shortage = false;
@@ -164,7 +185,7 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
             return true;
         };
 
-        try {
+        async function work(): Promise<void> {
             let ui: Record<string, unknown>;
             try {
                 ui = readUi();
@@ -172,14 +193,14 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
                 // The defaults could delete captures a longer retention keeps, so nothing runs.
                 logOnce("settings", `Reading the settings failed: ${errorText(readError)}`);
                 error = `Reading the settings failed: ${errorText(readError)}`;
-                return finish();
+                return;
             }
 
             if (ui.chatHistoryEnabled !== false) {
                 const keys = history.chatKeys();
                 if (keys.outcome !== "ok") {
                     if (fail("Listing chats", keys)) {
-                        return finish();
+                        return;
                     }
                 } else {
                     const candidates = keys.chats.filter((chat) => chat.lineage !== "same");
@@ -216,13 +237,20 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
                             }
                             if (interrupted()) {
                                 skipped += candidates.length - index;
-                                return finish();
+                                return;
                             }
                             if (chatHeld(characterId, chatId)) {
                                 skipped += 1;
                                 continue;
                             }
-                            const examined = history.examine(characterId, chatId, "timed");
+                            let examined;
+                            try {
+                                examined = await examine(characterId, chatId);
+                            } catch (failure) {
+                                if (!interrupted()) throw failure;
+                                skipped += candidates.length - index;
+                                return;
+                            }
                             if (examined.outcome === "captured") {
                                 captured += 1;
                             } else if (examined.outcome === "unavailable" || examined.outcome === "failed") {
@@ -230,7 +258,7 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
                                 skipped += 1;
                                 if (fail("Capturing a chat", examined)) {
                                     skipped += candidates.length - index - 1;
-                                    return finish();
+                                    return;
                                 }
                             }
                         }
@@ -240,26 +268,34 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
 
             await yieldTurn();
             if (interrupted()) {
-                return finish();
+                return;
             }
             const orphans = history.markOrphans();
             if (orphans.outcome !== "ok" && fail("Marking orphans", orphans)) {
-                return finish();
+                return;
             }
             const cleanup = history.cleanup({
                 days: normalizeChatHistoryDays(ui.chatHistoryDays),
                 maxMb: normalizeChatHistoryMaxMb(ui.chatHistoryMaxMb),
             });
             if (cleanup.outcome !== "ok" && fail("Cleanup", cleanup)) {
-                return finish();
+                return;
             }
             const vacuum = await history.incrementalVacuum({ shouldStop: interrupted, yieldTurn });
             if (vacuum.outcome !== "ok") {
                 fail("Vacuum", vacuum);
             }
+        }
+
+        try {
+            await work();
         } catch (unexpected) {
             logOnce("unexpected", `The pass failed: ${errorText(unexpected)}`);
             error ??= `The pass failed: ${errorText(unexpected)}`;
+        } finally {
+            // Even an interrupted pass cannot finish, install a file, or close its stores with a
+            // worker connection still alive. Keep the result only after the worker is gone.
+            await worker?.close();
         }
         return finish();
 
@@ -290,13 +326,14 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
         if (active) {
             return Promise.resolve({ outcome: "running" });
         }
-        if (gate.active) {
+        if (gate.active || suspended > 0) {
             return Promise.resolve({ outcome: "maintenance" });
         }
         if (!history.available()) {
             return Promise.resolve({ outcome: "unavailable" });
         }
-        const running = pass(store.epoch())
+        controller = new AbortController();
+        const running = pass(store.epoch(), controller.signal)
             .catch((unexpected: unknown): ChatHistoryRunAnswer => {
                 logOnce("unexpected", `The pass failed: ${errorText(unexpected)}`);
                 return {
@@ -314,6 +351,7 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
             .finally(() => {
                 if (active === running) {
                     active = undefined;
+                    controller = undefined;
                 }
             });
         active = running;
@@ -341,6 +379,7 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
 
     function beginShutdown() {
         closed = true;
+        controller?.abort(new Error("The chat history pass closed"));
         clearTimeout(timer);
         timer = undefined;
     }
@@ -354,7 +393,20 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
             started = true;
             schedule(firstRunDelayMs);
         },
-        /** Stops the timer and refuses new runs; a running pass stops before its next chat. */
+        /** Refuses new runs and terminates/drains the current worker, until the returned release. */
+        async pause(): Promise<() => void> {
+            suspended += 1;
+            controller?.abort(new Error("The chat history pass paused"));
+            await active;
+            let released = false;
+            return () => {
+                if (!released) {
+                    released = true;
+                    suspended -= 1;
+                }
+            };
+        },
+        /** Stops the timer and refuses new runs; terminates a running capture worker immediately. */
         beginShutdown,
         /** `beginShutdown`, then waits for a running pass to end. */
         async close(): Promise<void> {

@@ -224,12 +224,9 @@ it("exports a consistent compact file across a capture write and imports readabl
             { chatId: "bridge", lineage: "changed" },
         ],
     });
-    const examine = vi.spyOn(history, "examine");
-    expect((await client.json(path("run"), {})).status).toBe(200);
-    expect(examine.mock.calls).toEqual([
-        ["guide", "harbor", "timed"],
-        ["guide", "bridge", "timed"],
-    ]);
+    const pass = await client.json(path("run"), {});
+    expect(pass.status).toBe(200);
+    expect(await pass.json()).toMatchObject({ result: { captured: 0, error: null } });
     expect(history.chatKeys()).toMatchObject({ chats: [{ lineage: "same" }, { lineage: "same" }] });
 });
 

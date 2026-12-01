@@ -3,11 +3,12 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatOp } from "../../../shared/chats.ts";
 import type { Chat, Message } from "../../../shared/database.ts";
 import { createChatHistoryStore, type ChatHistoryStore } from "../data/chatHistoryStore.ts";
+import * as contentPages from "../data/contentPages.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore, type ResourceStore } from "../data/resourceStore.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
@@ -26,6 +27,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    vi.restoreAllMocks();
     for (const history of histories.splice(0)) history.close();
     for (const store of resources.splice(0)) store.close();
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -127,6 +129,62 @@ const bytes = (text: string) => Buffer.byteLength(text, "utf8");
 const pageBytes = (stored: Record<string, string>) =>
     Object.values(stored).reduce((total, text) => total + bytes(text), 0);
 
+/** Observe executed statements, including statements prepared before observation began. */
+function sourceReads() {
+    const reads: string[] = [];
+    const get = StatementSync.prototype.get;
+    const iterate = StatementSync.prototype.iterate;
+    vi.spyOn(StatementSync.prototype, "get").mockImplementation(function (this: StatementSync, ...args) {
+        reads.push(this.sourceSQL);
+        return get.apply(this, args);
+    });
+    vi.spyOn(StatementSync.prototype, "iterate").mockImplementation(function (this: StatementSync, ...args) {
+        reads.push(this.sourceSQL);
+        return iterate.apply(this, args);
+    });
+    return reads;
+}
+
+function capturedContent(file: string) {
+    return withDatabase(file, true, (db) => {
+        const row = db
+            .prepare(
+                "SELECT pages, fields, memory, memoryRows, contentHash, messageCount, userTurns, preview " +
+                    "FROM historyCaptures ORDER BY seq DESC LIMIT 1",
+            )
+            .get();
+        const refs = db
+            .prepare(
+                "SELECT hash FROM historyPageRefs WHERE captureSeq = " +
+                    "(SELECT MAX(seq) FROM historyCaptures) ORDER BY hash",
+            )
+            .all();
+        const names = db.prepare("SELECT chatName, characterName FROM historyChats").get();
+        return { row, refs, names };
+    });
+}
+
+/** A fresh file forces all rows and hashes to be computed without a previous capture. */
+function expectColdCapture(
+    file: string,
+    databaseFile: string,
+    history: ChatHistoryStore,
+    baseline: Record<string, string>,
+) {
+    const coldFile = path.join(path.dirname(file), "cold.sqlite");
+    const cold = openHistory(coldFile, databaseFile);
+    const saved = capture(cold);
+    expect(capturedContent(file)).toEqual(capturedContent(coldFile));
+    // Both histories have exactly the same page union when the earlier capture is included.
+    const expected = { ...baseline, ...pages(coldFile) };
+    expect(pages(file)).toEqual(expected);
+    expect(history.status()).toMatchObject({ countedBytes: pageBytes(expected) });
+    expect(cold.status()).toMatchObject({ countedBytes: pageBytes(pages(coldFile)) });
+    expect(
+        read(history, (history.listCaptures("c", "k") as { captures: { id: string }[] }).captures[0].id).envelope,
+    ).toEqual(read(cold, saved.capture.id).envelope);
+}
+
 describe("chat history store", () => {
     it("reads a dated capture as a v2 chat file with all three structured memory lists", () => {
         const { store, history } = fixture();
@@ -201,6 +259,131 @@ describe("chat history store", () => {
         expect(read(history, after.capture.id).envelope).toEqual(
             envelope({ ...data, message: [...data.message, appended] }),
         );
+    });
+
+    it("skips every memory row read when only the chat revision changes and matches a cold capture", () => {
+        const { store, history, file, databaseFile } = fixture();
+        seed(store);
+        writeMemory(store, "c", "k", memoryRecords(["one", "two"]));
+        capture(history);
+        const baseline = pages(file);
+        edit(store, [{ op: "append", anchor: { end: true }, messages: [message("next", "다음 😀")] }]);
+        const reads = sourceReads();
+        capture(history);
+        expect(reads.filter((sql) => /FROM memory_(pages|events|threads|runs|chapters|rebuild)/.test(sql))).toEqual([]);
+        expect(reads.some((sql) => sql.includes("FROM messages"))).toBe(true);
+        expectColdCapture(file, databaseFile, history, baseline);
+    });
+
+    it("skips messages, turn counts and metadata on a memory revision and refreshes the character name", () => {
+        const { store, history, file, databaseFile } = fixture();
+        seed(store);
+        writeMemory(store, "c", "k", memoryRecords(["one"]));
+        capture(history);
+        const baseline = pages(file);
+        writeMemory(store, "c", "k", { pages: memoryRecords(["two"]).pages });
+        const character = store.get(characters, "c")!;
+        store.put(characters, "c", { ...(character.data as object), name: "Renamed" }, character.revision);
+        const reads = sourceReads();
+        capture(history);
+        expect(reads.filter((sql) => /FROM messages|SELECT meta FROM chats/.test(sql))).toEqual([]);
+        expect(reads.filter((sql) => sql.includes("json_extract(data, '$.name')"))).toHaveLength(1);
+        expectColdCapture(file, databaseFile, history, baseline);
+    });
+
+    it("reuses unchanged message pages and metadata without hashing or inserting them", () => {
+        const { store, history, file, databaseFile } = fixture();
+        const messages = Array.from({ length: 180 }, (_, i) => message(`row-${i}`, `Text ${i}`));
+        seed(store, chat({ message: messages }));
+        capture(history);
+        const baseline = pages(file);
+        const previous = capturedContent(file).row!;
+        const hashes = JSON.parse(previous.pages as string) as string[];
+        expect(hashes.length).toBeGreaterThan(2);
+        edit(store, [{ op: "append", anchor: { end: true }, messages: [message("appended")] }]);
+        const hashed = vi.spyOn(contentPages, "contentPageHash");
+        const inserted: unknown[] = [];
+        const run = StatementSync.prototype.run;
+        vi.spyOn(StatementSync.prototype, "run").mockImplementation(function (this: StatementSync, ...args) {
+            if (this.sourceSQL.startsWith("INSERT OR IGNORE INTO historyPages")) inserted.push(args[2]);
+            return run.apply(this, args);
+        });
+        capture(history);
+        const reused = [...hashes.slice(0, -1), ...(Object.values(JSON.parse(previous.fields as string)) as string[])];
+        for (const hash of reused) {
+            expect(hashed.mock.calls.some(([text]) => text === baseline[hash])).toBe(false);
+            expect(inserted).not.toContain(baseline[hash]);
+        }
+        expectColdCapture(file, databaseFile, history, baseline);
+    });
+
+    it("reuses unchanged memory chunks without hashing them when a memory page changes", () => {
+        const { store, history, file, databaseFile } = fixture();
+        seed(store);
+        writeMemory(store, "c", "k", memoryRecords(Array.from({ length: 150 }, (_, i) => `record-${i}`)));
+        capture(history);
+        const baseline = pages(file);
+        const manifest = JSON.parse(baseline[capturedContent(file).row!.memory as string]) as Record<string, string[]>;
+        writeMemory(store, "c", "k", { pages: memoryRecords(["record-149"], "Edited").pages });
+        const hashed = vi.spyOn(contentPages, "contentPageHash");
+        capture(history);
+        for (const hash of [...manifest.pages.slice(0, -1), ...manifest.events, ...manifest.threads]) {
+            expect(hashed.mock.calls.some(([text]) => text === baseline[hash])).toBe(false);
+        }
+        expectColdCapture(file, databaseFile, history, baseline);
+    });
+
+    it.each(["memory", "messages", "field"] as const)(
+        "rescans the source when an unchanged %s page is missing",
+        (side) => {
+            const { store, history, file, databaseFile } = fixture();
+            seed(store);
+            writeMemory(store, "c", "k", memoryRecords(["one"]));
+            capture(history);
+            const baseline = pages(file);
+            const row = capturedContent(file).row!;
+            const missing =
+                side === "memory"
+                    ? JSON.parse(baseline[row.memory as string]).pages[0]
+                    : side === "messages"
+                      ? JSON.parse(row.pages as string)[0]
+                      : JSON.parse(row.fields as string).note;
+            withDatabase(file, false, (db) => {
+                db.prepare("DELETE FROM historyPages WHERE hash = ?").run(missing);
+                db.prepare("UPDATE historyMeta SET value = CAST(value AS INTEGER) - ? WHERE key = 'countedBytes'").run(
+                    bytes(baseline[missing]),
+                );
+            });
+            if (side === "memory") edit(store, [{ op: "meta", set: { note: "Changed" } }]);
+            else writeMemory(store, "c", "k", { pages: memoryRecords(["two"]).pages });
+            const reads = sourceReads();
+            capture(history);
+            expect(reads.some((sql) => sql.includes(side === "memory" ? "FROM memory_pages" : "FROM messages"))).toBe(
+                true,
+            );
+            expectColdCapture(file, databaseFile, history, baseline);
+        },
+    );
+
+    it.each(["manifest", "memory page", "preview", "message list"])("falls back cleanly for a corrupt %s", (part) => {
+        const { store, history, file, databaseFile } = fixture();
+        seed(store);
+        writeMemory(store, "c", "k", memoryRecords(["one"]));
+        capture(history);
+        const baseline = pages(file);
+        const row = capturedContent(file).row!;
+        withDatabase(file, false, (db) => {
+            if (part === "preview" || part === "message list") {
+                db.prepare(`UPDATE historyCaptures SET ${part === "preview" ? "preview" : "pages"} = 'null'`).run();
+            } else {
+                const hash = part === "manifest" ? row.memory : JSON.parse(baseline[row.memory as string]).pages[0];
+                db.prepare("UPDATE historyPages SET text = 'null' WHERE hash = ?").run(hash);
+            }
+        });
+        if (part === "manifest" || part === "memory page") edit(store, [{ op: "meta", set: { note: "Changed" } }]);
+        else writeMemory(store, "c", "k", { pages: memoryRecords(["two"]).pages });
+        capture(history);
+        expectColdCapture(file, databaseFile, history, baseline);
     });
 
     it("advances the stored key without a capture when a revision changes but content is equal", () => {
