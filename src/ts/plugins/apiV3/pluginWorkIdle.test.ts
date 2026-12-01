@@ -539,11 +539,11 @@ describe("plugin read baseline lifetime", () => {
         expect(replacement).not.toBe(api);
         chatStore.setMessageText(chatA, "m", "after unload");
         await api.setChatToIndex(0, 0, oldRead);
-        // Old host continuations have no retained read after unload: comparison is at write time.
-        expect(chatStore.findChat(chatA)!.message[0].data).toBe("user first");
+        // Unloaded hosts and replacement hosts cannot reuse the old instance's tokens.
+        expect(chatStore.findChat(chatA)!.message[0].data).toBe("after unload");
         chatStore.setMessageText(chatA, "m", "replacement unread");
         await replacement.setChatToIndex(0, 0, oldRead);
-        expect(chatStore.findChat(chatA)!.message[0].data).toBe("user first");
+        expect(chatStore.findChat(chatA)!.message[0].data).toBe("replacement unread");
         const fresh: Chat = await replacement.getChatFromIndex(0, 0);
         chatStore.setMessageText(chatA, "m", "replacement user edit");
         fresh.note = "replacement plugin edit";
@@ -571,8 +571,8 @@ describe("plugin read baseline lifetime", () => {
         late.note = "late plugin edit";
         await api.setChatToIndex(0, 0, late);
         expect(chatStore.findChat(chatA)!).toMatchObject({
-            note: "late plugin edit",
-            message: [{ data: "before pending read" }],
+            note: "prime",
+            message: [{ data: "after late getter" }],
         });
         expect(chatStore.isChatPinned("a")).toBe(false);
     });

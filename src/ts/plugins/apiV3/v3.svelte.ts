@@ -31,6 +31,20 @@ import { provideJobChatInstances, type JobChatInstances } from "../jobChatInstan
 import { hostCallSignal, SandboxHost, type GuestStartup } from "./factory";
 import { databaseAccessRecorderScript } from "./developMode";
 import {
+    PLUGIN_READ_TOKEN,
+    openPluginReads,
+    revokePluginReads,
+    rememberPluginRead,
+    capturePluginRead,
+    pluginReadAvailable,
+    consumePluginRead,
+    stripPluginReadTokens,
+    type CapturedPluginRead,
+    type PluginWriteOptions,
+    type PluginWriteResult,
+} from "./pluginReadBaselines";
+import * as pluginAlerts from "src/ts/alert";
+import {
     cachedDetachedChat,
     cachedDetachedChatsForRead,
     detachedChatReadHitCurrent,
@@ -46,8 +60,8 @@ import {
     addPreparedCharacters,
     checkCharacterInput,
     prepareNewCharacter,
-    removeCharacter,
-    replaceCharacterAt,
+    removeCharacters,
+    reconcileCharacterFields,
     replaceCharacterFields,
 } from "src/ts/storage/characterStore.svelte";
 import {
@@ -67,7 +81,7 @@ import {
     requireArray,
     requireJsonData,
 } from "src/ts/storage/mutationValidation";
-import { pluginInstanceLocalKeys } from "../../../../shared/plugins.ts";
+import { pluginAllowsLegacyUnsafeWrites, pluginInstanceLocalKeys } from "../../../../shared/plugins.ts";
 import {
     clearOwnedPluginStorage,
     getOwnedPluginStorageValue,
@@ -133,7 +147,6 @@ import {
     selectChat,
     selectedChatIndex,
     withChatsCopy,
-    type ChatBaseline,
     type ChatRef,
 } from "src/ts/storage/chatStore.svelte";
 import { readChatRefsDetached, type DetachedChatRead } from "src/ts/storage/chatEdits";
@@ -2103,49 +2116,144 @@ async function withDetachedDatabaseChats<T>(
     }
 }
 
-/** Read baselines belong to the loaded API instance, never its name or another plugin's context. */
-const pluginChatBaselines = new WeakMap<object, Map<string, ChatBaseline>>();
-/** Maximum retained chat reads per instance; rereading a chat refreshes its eviction order. */
-const PLUGIN_CHAT_BASELINES_MAX = 16;
+/** Notices are shared by a plugin's main and chat instances for this session. */
+const unsafeWriteNotices = new Set<string>();
 
-function rememberChatRead(owner: object, ref: ChatRef, copy: Chat) {
-    const baselines = pluginChatBaselines.get(owner);
-    // A getter that finishes after unload must not recreate the old instance's state.
-    if (!baselines) return;
-    const key = `${ref.chaId}\u0000${ref.chatId}`;
-    baselines.delete(key);
-    baselines.set(key, captureChatBaseline(ref, copy));
-    if (baselines.size > PLUGIN_CHAT_BASELINES_MAX) {
-        baselines.delete(baselines.keys().next().value!);
-    }
+function rememberChatRead(owner: object, ref: ChatRef, copy: Chat): string {
+    // Detached server bodies have no installed version provenance. In particular, loading them
+    // later must never make a stale order look current.
+    const held = findChat(ref);
+    const chat = held
+        ? captureChatBaseline(ref, copy)
+        : {
+              ref,
+              chat: copy,
+              version: -1,
+              owner: chatOwnerToken(ref.chaId),
+          };
+    const token = rememberPluginRead({
+        instance: owner,
+        kind: "chat",
+        resourceId: ref.chatId,
+        chaId: ref.chaId,
+        epoch: getResourceEpoch(),
+        owner: chatOwnerToken(ref.chaId),
+        snapshot: {},
+        summaries: false,
+        membershipVersion: chatMembershipVersion(ref.chaId),
+        order: [],
+        chat,
+        revision: held ? heldChatRevision(ref) : cachedDetachedChat(ref)?.entry.revision,
+    });
+    Object.assign(copy, { [PLUGIN_READ_TOKEN]: token });
+    return token;
 }
 
-function rememberCharacterReads<T extends { chaId: string; chats: Chat[] }>(owner: object, copy: T): T {
-    for (const chat of copy.chats) {
-        rememberChatRead(owner, { chaId: copy.chaId, chatId: chat.id! }, chat);
-    }
+function rememberCharacterReads<T extends { chaId: string; chats?: Chat[] }>(
+    owner: object,
+    copy: T,
+    summaries = false,
+): T {
+    const chatTokens: Record<string, string> = Object.create(null);
+    // A detached body can be shared with the read cache; tokens belong only to the RPC copy.
+    if (copy.chats) copy.chats = copy.chats.map((chat) => plainClone(chat));
+    if (!summaries)
+        for (const chat of copy.chats ?? []) {
+            chatTokens[chat.id!] = rememberChatRead(owner, { chaId: copy.chaId, chatId: chat.id! }, chat);
+        }
+    const snapshot = Object.fromEntries(
+        Object.entries(copy).filter(
+            ([key]) => !["chats", "chatPage", "chatSummaries", "reloadKeys", PLUGIN_READ_TOKEN].includes(key),
+        ),
+    );
+    const token = rememberPluginRead({
+        instance: owner,
+        kind: "character",
+        resourceId: copy.chaId,
+        chaId: copy.chaId,
+        epoch: getResourceEpoch(),
+        owner: chatOwnerToken(copy.chaId),
+        snapshot,
+        summaries,
+        membershipVersion: chatMembershipVersion(copy.chaId),
+        order: activeChatList(copy.chaId).map((chat) => chat.id),
+        chatTokens,
+    });
+    Object.assign(copy, { [PLUGIN_READ_TOKEN]: token });
     return copy;
 }
 
-function peekChatRead(owner: object, ref: ChatRef): ChatBaseline | undefined {
-    return pluginChatBaselines.get(owner)?.get(`${ref.chaId}\u0000${ref.chatId}`);
+type CharacterWriteRead = {
+    read?: CapturedPluginRead;
+    tokenSupplied: boolean;
+    chats: Map<string, CapturedPluginRead>;
+    knownChatIds: Set<string>;
+    invalidChatIdentity: boolean;
+};
+type PluginWriteSafety = {
+    instance: object;
+    legacy: () => boolean;
+    blocked: (what: string) => void;
+    characters: Map<string, CharacterWriteRead>;
+    epoch: string | undefined;
+    active: () => boolean;
+    result: PluginWriteResult;
+    entryOwners?: ReadonlyMap<string, string>;
+};
+
+function currentPluginRead(
+    safety: PluginWriteSafety,
+    read: CapturedPluginRead | undefined,
+    kind: "character" | "chat",
+    chaId: string,
+    resourceId: string,
+) {
+    const baseline = read?.baseline;
+    return read &&
+        baseline &&
+        pluginReadAvailable(safety.instance, read) &&
+        baseline.kind === kind &&
+        baseline.chaId === chaId &&
+        baseline.resourceId === resourceId &&
+        baseline.epoch === getResourceEpoch() &&
+        baseline.owner === chatOwnerToken(chaId)
+        ? read
+        : undefined;
 }
 
-/** Consumes only the captured read; a refused consent or a newer read keeps its retained baseline. */
-function takeChatRead(owner: object, ref: ChatRef, baseline: ChatBaseline | undefined): ChatBaseline | undefined {
-    const baselines = pluginChatBaselines.get(owner);
-    const key = `${ref.chaId}\u0000${ref.chatId}`;
-    if (baseline !== undefined && baselines?.get(key) === baseline) baselines.delete(key);
-    return baseline;
-}
-
-/** Snapshots this character's retained reads before consent without consuming them. */
-function captureCharacterChatReads(owner: object, chaId: string | undefined) {
-    const reads = new Map<string, ChatBaseline>();
-    for (const [key, baseline] of pluginChatBaselines.get(owner) ?? []) {
-        if (baseline.ref.chaId === chaId) reads.set(key, baseline);
+/** Capture all submitted tokens before consent; subsequent reads cannot change this call's baselines. */
+function captureCharacterWrite(safety: PluginWriteSafety, char: any, options?: PluginWriteOptions) {
+    if (!char || typeof char !== "object") return;
+    const token = options?.readToken ?? char[PLUGIN_READ_TOKEN];
+    const read = capturePluginRead(safety.instance, token);
+    const captured: CharacterWriteRead = {
+        read,
+        tokenSupplied: token !== undefined,
+        chats: new Map(),
+        knownChatIds: new Set(read?.baseline.order ?? []),
+        invalidChatIdentity: false,
+    };
+    const seen = new Set<string>();
+    for (const chat of Array.isArray(char.chats) ? char.chats : []) {
+        if (!chat || typeof chat !== "object") continue;
+        const token = chat[PLUGIN_READ_TOKEN] ?? read?.baseline.chatTokens?.[chat.id];
+        const chatRead = capturePluginRead(safety.instance, token);
+        if (token !== undefined && typeof chat.id === "string") captured.knownChatIds.add(chat.id);
+        if (chatRead) {
+            if (
+                chatRead.baseline.kind !== "chat" ||
+                chatRead.baseline.resourceId !== chat.id ||
+                chatRead.baseline.chaId !== char.chaId
+            )
+                captured.invalidChatIdentity = true;
+            else captured.chats.set(chat.id, chatRead);
+        }
+        if (typeof chat.id === "string" && chat.id !== "") {
+            if (seen.has(chat.id)) captured.invalidChatIdentity = true;
+            seen.add(chat.id);
+        } else if (token !== undefined) captured.invalidChatIdentity = true;
     }
-    return (ref: ChatRef) => takeChatRead(owner, ref, reads.get(`${ref.chaId}\u0000${ref.chatId}`));
+    safety.characters.set(char.chaId, captured);
 }
 
 /**
@@ -2182,7 +2290,7 @@ const getChar = async (target: () => PluginCallContext | undefined, owner: objec
 const setChar = async (
     context: PluginCallContext | undefined,
     char: any,
-    takeBaseline: (ref: ChatRef) => ChatBaseline | undefined,
+    safety: PluginWriteSafety,
     chaId: string | undefined,
     owners: ReadonlyMap<string, string>,
     reportedHookChatPage: boolean,
@@ -2206,7 +2314,7 @@ const setChar = async (
                 if (context) contextTarget(context);
                 if (chaId === undefined) return;
                 const at = characterList().findIndex((entry) => entry?.chaId === chaId);
-                if (at !== -1) applyPluginCharacter(at, char, undefined, takeBaseline);
+                if (at !== -1) applyPluginCharacter(at, char, undefined, safety);
             },
             undefined,
             owners,
@@ -2276,44 +2384,29 @@ function withoutPluginPreservedChatKeys(fields: Record<string, unknown>) {
     return { ...fields, chats };
 }
 
-/**
- * Applies a whole character a plugin hands back. The same `chaId` as the
- * character at `index`: its own fields replace the character's (`replaceCharacterFields`), and its
- * chats are reconciled by id through the chat module (diffed against the retained read captured at
- * setter entry when supplied, else the current chat; new ones created,
- * omitted ones kept, the order and a given `chatPage` followed). Database setters can mark
- * chats unchanged after checking the whole list or when chats are omitted: only a numeric
- * `chatPage` is then applied. Read-only `chatSummaries` never enter a character record.
- * Another `chaId` (or none):
- * the character replaces the one at the index (`replaceCharacterAt`), unless that one is generating
- * a reply or the `chaId` is already another character's. A refusal is warned about.
- */
+/** Applies character fields and chat diffs only to the captured identity; no structural replacements. */
 function applyPluginCharacter(
     index: number,
     char: any,
     unchangedChats: ReadonlySet<string> = new Set(),
-    takeBaseline?: (ref: ChatRef) => ChatBaseline | undefined,
+    safety: PluginWriteSafety,
 ) {
     warnRefused("a character", () => {
+        if (!safety.active() || safety.epoch !== getResourceEpoch()) return;
         const current = characterList()[index];
         if (!current || !char || typeof char !== "object" || char.chaId !== current.chaId) {
-            // The two ordinary skips keep the warnings plugins have seen.
-            if (current && isCharacterGenerating(current.chaId)) {
-                console.warn("[Plugin] Kept a character that is generating a reply; the replacement was skipped");
-                return;
-            }
-            const chaId = char && typeof char === "object" ? char.chaId : undefined;
-            if (
-                typeof chaId === "string" &&
-                characterList().some((other, i) => i !== index && other?.chaId === chaId)
-            ) {
-                console.warn("[Plugin] Skipped a character whose chaId another character already has");
-                return;
-            }
-            checkCharacterInput(char);
-            const { chatSummaries: _summaries, ...fields } = char;
-            replaceCharacterAt(index, withoutPluginPreservedChatKeys(fields));
-            return;
+            throw new MutationValidationError("character", "the supplied chaId does not match the captured target");
+        }
+        const captured = safety.characters.get(current.chaId);
+        if (captured?.invalidChatIdentity) {
+            throw new MutationValidationError("chats", "a supplied chat identity does not match its read");
+        }
+        const read = currentPluginRead(safety, captured?.read, "character", current.chaId, current.chaId);
+        const legacy = safety.legacy();
+        checkCharacterInput(char);
+        if (!read && !legacy) {
+            safety.blocked(`character ${current.chaId}: a valid, unused read token is required`);
+            if (!Array.isArray(char.chats)) return;
         }
         // Turning the character's memory on counts (`supaMemoryOnCount`): it voids every chat's
         // "don't ask again" answer to the no-memory trim question (the sidebar's per-chat toggle,
@@ -2330,15 +2423,40 @@ function applyPluginCharacter(
         } else if (current.supaMemoryOnCount !== undefined) {
             fields.supaMemoryOnCount = current.supaMemoryOnCount;
         }
-        replaceCharacterFields(fields, index);
+        const fieldResult = read
+            ? reconcileCharacterFields(read.baseline.snapshot, fields, index)
+            : { applied: legacy && replaceCharacterFields(fields, index), conflicts: [] as string[] };
+        safety.result.applied ||= fieldResult.applied;
+        for (const field of fieldResult.conflicts)
+            safety.blocked(`character ${current.chaId}.${field}: concurrent edit`);
+        let chatConflict = false;
         const { chats, chatPage } = char;
-        if (Array.isArray(chats) && !unchangedChats.has(current.chaId)) {
+        if (read?.baseline.summaries && Array.isArray(chats) && !legacy) {
+            chatConflict = true;
+            safety.blocked(`character ${current.chaId}: summary reads do not authorize chat writes`);
+        } else if (Array.isArray(chats) && !unchangedChats.has(current.chaId)) {
             reconcileCharacterChats(
                 current.chaId,
                 chats,
                 typeof chatPage === "number" ? chatPage : undefined,
-                takeBaseline,
+                (ref) =>
+                    currentPluginRead(safety, captured?.chats.get(ref.chatId), "chat", ref.chaId, ref.chatId)?.baseline
+                        .chat,
                 pluginPreservedChatKeys,
+                {
+                    strict: !legacy,
+                    membershipVersion: read?.baseline.summaries ? undefined : read?.baseline.membershipVersion,
+                    knownChatIds: captured?.knownChatIds,
+                    onConflict: (field) => {
+                        chatConflict = true;
+                        safety.blocked(`chat ${current.chaId}.${field}`);
+                    },
+                    onSettled: (ref) => {
+                        safety.result.applied = true;
+                        const settled = captured?.chats.get(ref.chatId);
+                        if (settled) consumePluginRead(settled);
+                    },
+                },
             );
         } else if (typeof chatPage === "number" && Number.isInteger(chatPage) && chatPage >= 0) {
             // An unchanged list names the chat by its own entry: a chat trashed in another tab while the
@@ -2351,6 +2469,11 @@ function applyPluginCharacter(
                     : undefined
                 : chatMemberPage(current.chaId, chatPage, chatPage + 1)[0]?.id;
             if (id !== undefined) selectChat(current.chaId, id, index);
+        }
+        if (read && fieldResult.applied && fieldResult.conflicts.length === 0 && !chatConflict) {
+            consumePluginRead(read);
+            if (unchangedChats.has(current.chaId))
+                for (const chatRead of captured?.chats.values() ?? []) consumePluginRead(chatRead);
         }
     });
 }
@@ -2371,6 +2494,7 @@ function applyPluginCharacters(
     incoming: unknown,
     vanished: ReadonlySet<string> = new Set(),
     unchangedChats: ReadonlySet<string> = new Set(),
+    safety: PluginWriteSafety,
 ) {
     requireArray("characters", incoming);
     const groups = archivedGroupIds();
@@ -2392,7 +2516,20 @@ function applyPluginCharacters(
     if ([...vanished].some((chaId) => checkedIdSet.has(chaId))) {
         console.warn("[Plugin] Skipped characters that were deleted while their chats loaded");
     }
-    const entries = checked.filter((char) => !(typeof char.chaId === "string" && vanished.has(char.chaId)));
+    const presentIds = new Set(characterList().map((char) => char.chaId));
+    const entries = checked.filter((char) => {
+        const id = char.chaId as string;
+        if (vanished.has(id)) return false;
+        if (presentIds.has(id) && safety.entryOwners && !safety.entryOwners.has(id)) {
+            safety.blocked(`character ${id}: its identity appeared after the write started`);
+            return false;
+        }
+        if (!presentIds.has(id) && safety.characters.get(id)?.tokenSupplied) {
+            safety.blocked(`character ${id}: a deleted read target cannot be recreated`);
+            return false;
+        }
+        return true;
+    });
     const ids = checkedIds.filter((chaId) => !vanished.has(chaId));
     const kept = new Set(ids);
     const characters = characterList();
@@ -2416,10 +2553,12 @@ function applyPluginCharacters(
     );
     for (const char of entries) {
         if (!prepared.has(char)) {
-            applyPluginCharacter(positions.get(char.chaId as string) ?? -1, char, unchangedChats);
+            applyPluginCharacter(positions.get(char.chaId as string) ?? -1, char, unchangedChats, safety);
         }
     }
     addPreparedCharacters([...prepared.values()]);
+    safety.result.applied ||= prepared.size > 0;
+    const removals: string[] = [];
     for (const chaId of existing) {
         if (typeof chaId !== "string" || groups.has(chaId) || kept.has(chaId)) {
             continue;
@@ -2428,8 +2567,14 @@ function applyPluginCharacters(
             console.warn("[Plugin] Kept a character that is generating a reply; its removal was skipped");
             continue;
         }
-        removeCharacter(chaId);
+        if (!safety.legacy()) {
+            safety.blocked(`omitted character ${chaId}: implicit deletion is disabled`);
+            continue;
+        }
+        if (safety.entryOwners?.get(chaId) !== chatOwnerToken(chaId)) continue;
+        removals.push(chaId);
     }
+    if (removeCharacters(removals).length) safety.result.applied = true;
 }
 
 const getArg = (arg: string) => {
@@ -2545,10 +2690,11 @@ function applyPluginKey(
     scope: PresetScope,
     vanished: ReadonlySet<string> = new Set(),
     unchangedChats: ReadonlySet<string> = new Set(),
+    safety: PluginWriteSafety,
 ) {
     switch (key) {
         case "characters":
-            return applyPluginCharacters(value, vanished, unchangedChats);
+            return applyPluginCharacters(value, vanished, unchangedChats, safety);
         case "personas":
             return setPersonas(value);
         case "modules":
@@ -2559,7 +2705,16 @@ function applyPluginKey(
             return setCharacterOrder(pluginCharacterOrder(value));
         case "plugins":
             for (const plugin of value as RisuPlugin[]) {
-                upsertPlugin(plugin);
+                const { allowLegacyUnsafeWrites: _untrusted, ...incoming } = plugin;
+                const existing = settings.plugins?.find((entry) => entry.name === incoming.name);
+                upsertPlugin(
+                    existing?.allowLegacyUnsafeWrites === undefined
+                        ? incoming
+                        : {
+                              ...incoming,
+                              allowLegacyUnsafeWrites: existing.allowLegacyUnsafeWrites,
+                          },
+                );
             }
             return;
         case "pluginCustomStorage":
@@ -2591,7 +2746,9 @@ function applyPluginDatabase(
     scope: PresetScope,
     vanished: ReadonlySet<string> = new Set(),
     unchangedChats: ReadonlySet<string> = new Set(),
+    safety: PluginWriteSafety,
 ) {
+    if (!safety.active() || safety.epoch !== getResourceEpoch()) return;
     const missing = missingPresetTarget(
         scope,
         Object.keys(newDb).filter((key) => allowedDbKeys.includes(key) && isForwardedPresetRoot(key)),
@@ -2605,9 +2762,10 @@ function applyPluginDatabase(
     // One queued write per settings record the call changed (`records.svelte.ts`).
     batchRecordWrites(() => {
         for (const key of pluginKeyOrder(newDb)) {
-            warnRefused(`the database key ${key}`, () =>
-                applyPluginKey(key, newDb[key], scope, vanished, unchangedChats),
-            );
+            warnRefused(`the database key ${key}`, () => {
+                applyPluginKey(key, newDb[key], scope, vanished, unchangedChats, safety);
+                if (key !== "characters") safety.result.applied = true;
+            });
         }
     });
 }
@@ -2697,9 +2855,10 @@ async function applyPluginDatabaseWithChats(
     targets: readonly string[],
     owners: ReadonlyMap<string, string>,
     unchangedChats: ReadonlySet<string>,
+    safety: PluginWriteSafety,
 ) {
     if (!Object.hasOwn(newDb, "characters")) {
-        applyPluginDatabase(newDb, context, scope);
+        applyPluginDatabase(newDb, context, scope, undefined, undefined, safety);
         return;
     }
     const releases: (() => void)[] = [];
@@ -2743,7 +2902,7 @@ async function applyPluginDatabaseWithChats(
                 for (const [chaId, { chats, hits }] of matches) {
                     if (!vanished.has(chaId) && !pluginChatsMatch(chaId, chats, hits, true)) return false;
                 }
-                applyPluginDatabase(newDb, context, scope, vanished, new Set([...omitted, ...matches.keys()]));
+                applyPluginDatabase(newDb, context, scope, vanished, new Set([...omitted, ...matches.keys()]), safety);
                 return true;
             },
             undefined,
@@ -2754,7 +2913,7 @@ async function applyPluginDatabaseWithChats(
             await withChatsLoaded(
                 chatTargets,
                 () => {
-                    applyPluginDatabase(newDb, context, scope, vanishedOf(targets), omitted);
+                    applyPluginDatabase(newDb, context, scope, vanishedOf(targets), omitted, safety);
                 },
                 undefined,
                 owners,
@@ -2765,7 +2924,7 @@ async function applyPluginDatabaseWithChats(
         if (!(error instanceof ArchivedPluginCharacterError)) throw error;
         warnMutationRefused("the database key characters", error);
         const { characters: _refused, ...otherKeys } = newDb;
-        applyPluginDatabase(otherKeys, context, scope);
+        applyPluginDatabase(otherKeys, context, scope, undefined, undefined, safety);
     } finally {
         for (const release of releases) release();
     }
@@ -2786,12 +2945,13 @@ const setPluginDatabaseLite = async (
     targets: readonly string[],
     owners: ReadonlyMap<string, string>,
     unchangedChats: ReadonlySet<string>,
+    safety: PluginWriteSafety,
 ) => {
     if (newDb && typeof newDb === "object" && Object.hasOwn(newDb, "plugins")) {
         newDb = { ...newDb };
         delete newDb.plugins;
     }
-    await applyPluginDatabaseWithChats(newDb, context, scope, targets, owners, unchangedChats);
+    await applyPluginDatabaseWithChats(newDb, context, scope, targets, owners, unchangedChats, safety);
 };
 
 /**
@@ -2813,6 +2973,7 @@ const setPluginDatabase = async (
     owners: ReadonlyMap<string, string>,
     unchangedChats: ReadonlySet<string>,
     confirmInstalls: typeof handlePluginInstallViaPlugin,
+    safety: PluginWriteSafety,
 ) => {
     if (Object.hasOwn(newDb, "plugins")) {
         console.warn(
@@ -2822,6 +2983,8 @@ const setPluginDatabase = async (
         warnRefused("the database key plugins", () => {
             requireArray("plugins", newDb.plugins);
             plugins = Array.from(newDb.plugins, (plugin, i) => {
+                if (plugin && typeof plugin === "object")
+                    delete (plugin as Partial<RisuPlugin>).allowLegacyUnsafeWrites;
                 checkPluginInput(plugin, `plugins[${i}]`);
                 return plugin as unknown as RisuPlugin;
             });
@@ -2830,7 +2993,7 @@ const setPluginDatabase = async (
         newDb = { ...newDb, plugins: await confirmInstalls(plugins) };
     }
     // After chats load, no await: preflight the captured scope and apply every key synchronously.
-    await applyPluginDatabaseWithChats(newDb, context, scope, targets, owners, unchangedChats);
+    await applyPluginDatabaseWithChats(newDb, context, scope, targets, owners, unchangedChats, safety);
 };
 
 /**
@@ -2914,8 +3077,39 @@ export const makeRisuaiAPIV3 = (
     // Keyed by the original callback so removal finds its registered wrapper.
     const hookWrappers = new WeakMap<Function, Function>();
     const { contextOwner } = instance;
-    pluginChatBaselines.set(contextOwner, new Map());
-    addPluginUnloadCallback(instance, () => pluginChatBaselines.delete(contextOwner));
+    const readOwner = {};
+    openPluginReads(readOwner);
+    addPluginUnloadCallback(instance, () => revokePluginReads(readOwner));
+    const legacyUnsafeWrites = () =>
+        pluginAllowsLegacyUnsafeWrites(settings.plugins?.find((entry) => entry.name === plugin.name) ?? plugin);
+    const blockedUnsafeWrite = (what: string) => {
+        console.warn(`[RisuAI Plugin: ${identity.name}] Blocked ${what}`);
+        if (unsafeWriteNotices.has(identity.name)) return;
+        unsafeWriteNotices.add(identity.name);
+        // Some embedded hosts mock the alert module without the optional toast helper.
+        try {
+            pluginAlerts.alertToast?.(
+                `Plugin "${identity.name}" had an unsafe write blocked. You can allow legacy unsafe writes in Plugin Settings if you accept the risk of data loss.`,
+            );
+        } catch {
+            /* A missing notification host must never turn a refusal into a write. */
+        }
+    };
+    const writeSafety = (): PluginWriteSafety => {
+        const result: PluginWriteResult = { applied: false, conflicts: [] };
+        return {
+            instance: readOwner,
+            legacy: legacyUnsafeWrites,
+            characters: new Map(),
+            epoch: getResourceEpoch(),
+            active: () => !unloading,
+            result,
+            blocked: (what) => {
+                result.conflicts.push(what);
+                blockedUnsafeWrite(what);
+            },
+        };
+    };
     /** Every permission check of this API: a chat instance's are silent. */
     const permission = (permissionDesc: PluginPermission, reconfirm: boolean | "periodically" = false) =>
         getPluginPermission(identity, permissionDesc, reconfirm, chat !== undefined);
@@ -2945,6 +3139,7 @@ export const makeRisuaiAPIV3 = (
     // Check synchronously at host entry, before validation, permission prompts or chat loading.
     // Refusal must not throw: a failed transform would show raw text and schedule recovery retries.
     const refuseTransformWrite = (api: string): boolean => {
+        if (refuseRegistration(api)) return true;
         if (!hasReadOnlyContext(contextOwner)) return false;
         console.warn(`[RisuAI Plugin: ${identity.name}] Refused ${api} during a read-only transform continuation`);
         return true;
@@ -2956,7 +3151,7 @@ export const makeRisuaiAPIV3 = (
         return true;
     };
     /** Capture the visible index or hook/selection target, and the hook chatPage match, before consent. */
-    const setCharacterWithPermission = async (api: string, char: any, index?: number) => {
+    const setCharacterWithPermission = async (api: string, char: any, index?: number, options?: PluginWriteOptions) => {
         if (refuseTransformWrite(api)) return;
         const indexed = api === "setCharacterToIndex";
         const context = indexed ? undefined : targetContext();
@@ -2965,7 +3160,15 @@ export const makeRisuaiAPIV3 = (
             : (context?.chatRef.chaId ?? selectedCharacter()?.chaId);
         const archivedAtEntry = archivedCharacterWrite(char, chaId);
         const owners = new Map(chaId === undefined ? [] : [[chaId, chatOwnerToken(chaId)]]);
-        const takeBaseline = captureCharacterChatReads(contextOwner, chaId);
+        const safety = writeSafety();
+        captureCharacterWrite(safety, char, options);
+        const suppliedId = char?.chaId;
+        let detachFailed = false;
+        try {
+            char = stripPluginReadTokens(structuredClone(char));
+        } catch {
+            detachFailed = true;
+        }
         // Membership lookup cannot throw for a gone hook target; validation follows consent.
         const hookChatIndex =
             context && !archivedAtEntry
@@ -2974,17 +3177,61 @@ export const makeRisuaiAPIV3 = (
         const reportedHookChatPage =
             hookChatIndex >= 0 && char && typeof char === "object" && char.chatPage === hookChatIndex;
         if (await refuseDbWrite(api)) return;
-        return setChar(context, char, takeBaseline, chaId, owners, !!reportedHookChatPage, archivedAtEntry);
+        if (unloading) return;
+        if (detachFailed) {
+            warnMutationRefused("a character", new MutationValidationError("character", "expected cloneable data"));
+            return;
+        }
+        if (chaId === undefined || !char || typeof char !== "object") return;
+        if (typeof suppliedId !== "string" || suppliedId !== chaId) {
+            console.warn(
+                `[RisuAI Plugin: ${identity.name}] Refused ${api}: the supplied chaId does not match the captured target`,
+            );
+            return options ? { applied: false, conflicts: ["chaId"] } : undefined;
+        }
+        await setChar(context, char, safety, chaId, owners, !!reportedHookChatPage, archivedAtEntry);
+        return options ? safety.result : undefined;
     };
-    const setDatabaseWithPermission = async (api: "setDatabase" | "setDatabaseLite", newDb: any) => {
+    const setDatabaseWithPermission = async (
+        api: "setDatabase" | "setDatabaseLite",
+        newDb: any,
+        options?: PluginWriteOptions,
+    ) => {
         if (refuseTransformWrite(api)) return;
         const context = targetContext();
         const scope = context ?? settingsWriteScope();
+        const safety = writeSafety();
+        for (const char of Array.isArray(newDb?.characters) ? newDb.characters : [])
+            captureCharacterWrite(safety, char, options);
+        safety.entryOwners = new Map(pluginCharacterList().map((char) => [char.chaId, chatOwnerToken(char.chaId)]));
+        const refusedKeys: string[] = [];
+        const validDatabase = newDb && typeof newDb === "object" && !Array.isArray(newDb);
+        if (validDatabase) {
+            newDb = Object.fromEntries(
+                Object.entries(newDb).flatMap(([key, value]) => {
+                    try {
+                        return [[key, stripPluginReadTokens(structuredClone(value))]];
+                    } catch {
+                        refusedKeys.push(key);
+                        return [];
+                    }
+                }),
+            );
+        }
         const archivedAtEntry = archivedEntryIndex(newDb?.characters);
         const targets = archivedAtEntry === -1 ? charactersReconciled(newDb) : [];
         const owners = new Map(targets.map((chaId) => [chaId, chatOwnerToken(chaId)]));
         const unchangedChats = archivedAtEntry === -1 ? captureUnchangedPluginChats(newDb, owners) : new Set<string>();
         if (await refuseDbWrite(api)) return;
+        if (unloading) return;
+        if (!validDatabase) {
+            warnMutationRefused("the database", new MutationValidationError("database", "expected an object"));
+            return;
+        }
+        for (const key of refusedKeys) {
+            warnMutationRefused(`the database key ${key}`, new MutationValidationError(key, "expected cloneable data"));
+            safety.result.conflicts.push(key);
+        }
         const archived = archivedAtEntry === -1 ? archivedEntryIndex(newDb?.characters) : archivedAtEntry;
         if (archived !== -1) {
             warnMutationRefused(
@@ -2997,10 +3244,12 @@ export const makeRisuaiAPIV3 = (
             checkPluginOwners(owners);
         }
         if (api === "setDatabaseLite") {
-            return setPluginDatabaseLite(newDb, context, scope, targets, owners, unchangedChats);
+            await setPluginDatabaseLite(newDb, context, scope, targets, owners, unchangedChats, safety);
+        } else {
+            const confirmInstalls = chat ? declinePluginInstalls : handlePluginInstallViaPlugin;
+            await setPluginDatabase(newDb, context, scope, targets, owners, unchangedChats, confirmInstalls, safety);
         }
-        const confirmInstalls = chat ? declinePluginInstalls : handlePluginInstallViaPlugin;
-        return setPluginDatabase(newDb, context, scope, targets, owners, unchangedChats, confirmInstalls);
+        return options ? safety.result : undefined;
     };
     const withContext = <F extends Function>(hook: F): F => {
         const cached = hookWrappers.get(hook);
@@ -3090,9 +3339,10 @@ export const makeRisuaiAPIV3 = (
             // RequestInit is public; internal routing, logging and interceptor options are not.
             return fetchNative(url, { method, headers, body, signal: options.signal ?? callSignal });
         },
-        getChar: () => getChar(targetContext, contextOwner),
+        getChar: () => getChar(targetContext, readOwner),
         /** Requires dbWrite and keeps the character captured at entry; see `setChar`. */
-        setChar: (char: any) => setCharacterWithPermission("setChar", char),
+        setChar: (char: any, options?: PluginWriteOptions) =>
+            setCharacterWithPermission("setChar", char, undefined, options),
         /**
          * Replaces registrations by name: the latest callback, options, and model metadata win,
          * with one entry in each provider list. Invalid model descriptors throw before any registry
@@ -3224,8 +3474,10 @@ export const makeRisuaiAPIV3 = (
         },
         removeRisuChatListener: (mode: string, func: ChatOutputListener) =>
             removeRisuChatListener(instance.hooks, mode, registered(func)),
-        setDatabaseLite: (newDb: any) => setDatabaseWithPermission("setDatabaseLite", newDb),
-        setDatabase: (newDb: any) => setDatabaseWithPermission("setDatabase", newDb),
+        setDatabaseLite: (newDb: any, options?: PluginWriteOptions) =>
+            setDatabaseWithPermission("setDatabaseLite", newDb, options),
+        setDatabase: (newDb: any, options?: PluginWriteOptions) =>
+            setDatabaseWithPermission("setDatabase", newDb, options),
         // A reload restarts every plugin's main instance: not for a chat instance to ask.
         loadPlugins: chat ? async () => {} : loadPlugins,
         readImage: readAssetImage,
@@ -3291,6 +3543,10 @@ export const makeRisuaiAPIV3 = (
                         );
                     }
                 }
+                if (Array.isArray(result.characters))
+                    for (const character of result.characters) {
+                        rememberCharacterReads(readOwner, character, options?.chats === "summaries");
+                    }
                 return result;
             };
             if (options?.chats === "summaries") return read();
@@ -3345,8 +3601,9 @@ export const makeRisuaiAPIV3 = (
                     if (held) return plainClone($state.snapshot(held)) as Chat;
                     const copy = detached?.get(chaId)?.get(id);
                     if (!copy) throw new Error(`The chat ${id} of ${chaId} is not loaded`);
-                    return copy;
+                    return plainClone(copy);
                 });
+                for (const chat of chats) rememberChatRead(readOwner, { chaId, chatId: chat.id! }, chat);
                 return { chats, total: activeChatCount(chaId) };
             };
             touchDetachedChatCache();
@@ -3477,14 +3734,14 @@ export const makeRisuaiAPIV3 = (
                     const character = pluginCharacter(chaId);
                     return character === undefined
                         ? null
-                        : rememberCharacterReads(contextOwner, withChatsCopy($state.snapshot(character)));
+                        : rememberCharacterReads(readOwner, withChatsCopy($state.snapshot(character)));
                 },
                 () => chatsOfRead([chaId], about),
             );
         },
         /** Captures the indexed character and owner before dbWrite consent, then loads and writes it. */
-        setCharacterToIndex: (index: number, char: any) =>
-            setCharacterWithPermission("setCharacterToIndex", char, index),
+        setCharacterToIndex: (index: number, char: any, options?: PluginWriteOptions) =>
+            setCharacterWithPermission("setCharacterToIndex", char, index, options),
         /** Captures one member's id before loading; a non-integer or negative chat index returns null. */
         getChatFromIndex: async (characterIndex: number, chatIndex: number) => {
             if (!Number.isInteger(chatIndex) || chatIndex < 0) return null;
@@ -3503,7 +3760,7 @@ export const makeRisuaiAPIV3 = (
                 const chat = findChat(ref);
                 if (!pluginCharacter(chaId) || !chat || !isActiveChat(ref)) return null;
                 const copy = $state.snapshot(chat) as Chat;
-                rememberChatRead(contextOwner, ref, copy);
+                rememberChatRead(readOwner, ref, copy);
                 return copy;
             } finally {
                 release();
@@ -3602,7 +3859,7 @@ export const makeRisuaiAPIV3 = (
          * Captures the indexed chat and owner before dbWrite consent and loading. Invalid indexes and
          * deleted or replaced owners write nothing; even invalid indexes require consent first.
          */
-        setChatToIndex: async (characterIndex: number, chatIndex: number, chat: any) => {
+        setChatToIndex: async (characterIndex: number, chatIndex: number, chat: any, options?: PluginWriteOptions) => {
             if (refuseTransformWrite("setChatToIndex")) return;
             const chaId = pluginCharacterList()[characterIndex]?.chaId;
             const chatId =
@@ -3610,13 +3867,30 @@ export const makeRisuaiAPIV3 = (
                     ? chatMemberPage(chaId, chatIndex, chatIndex + 1)[0]?.id
                     : undefined;
             const owner = chaId === undefined ? undefined : chatOwnerToken(chaId);
-            const baseline =
-                chaId !== undefined && chatId !== undefined ? peekChatRead(contextOwner, { chaId, chatId }) : undefined;
+            const baseline = capturePluginRead(readOwner, options?.readToken ?? chat?.[PLUGIN_READ_TOKEN]);
+            const suppliedId = chat?.id;
+            const safety = writeSafety();
+            let detachFailed = false;
+            try {
+                chat = stripPluginReadTokens(structuredClone(chat));
+            } catch {
+                detachFailed = true;
+            }
             if (await refuseDbWrite("setChatToIndex")) return;
+            if (detachFailed) {
+                warnMutationRefused("a chat", new MutationValidationError("chat", "expected cloneable data"));
+                return;
+            }
             if (chaId === undefined || chatId === undefined || !chat || typeof chat !== "object") {
                 return;
             }
-            if (!pluginCharacter(chaId) || chatOwnerToken(chaId) !== owner) return;
+            if (typeof suppliedId !== "string" || suppliedId !== chatId) {
+                console.warn(
+                    `[RisuAI Plugin: ${identity.name}] Refused setChatToIndex: the supplied chat.id does not match the captured target`,
+                );
+                return options ? { applied: false, conflicts: ["id"] } : undefined;
+            }
+            if (unloading || !pluginCharacter(chaId) || chatOwnerToken(chaId) !== owner) return;
             const ref = { chaId, chatId };
             const release = pinChat(ref);
             try {
@@ -3628,13 +3902,24 @@ export const makeRisuaiAPIV3 = (
                     chatOwnerToken(chaId) !== owner
                 )
                     return;
-                // Consume the entry read once; writes without one diff against the current chat.
+                if (unloading || safety.epoch !== getResourceEpoch()) return;
+                const read = currentPluginRead(safety, baseline, "chat", chaId, chatId);
+                if (!read && !legacyUnsafeWrites()) {
+                    blockedUnsafeWrite(`chat ${chatId}: a valid, unused read token is required`);
+                    return;
+                }
                 try {
-                    applyChatResult(
-                        takeChatRead(contextOwner, ref, baseline) ?? captureChatBaseline(ref),
-                        { ...chat, id: chatId },
+                    const result = applyChatResult(
+                        read?.baseline.chat ?? captureChatBaseline(ref),
+                        chat,
                         pluginPreservedChatKeys,
+                        {
+                            strict: !!read || !legacyUnsafeWrites(),
+                            onConflict: (field) => blockedUnsafeWrite(`chat ${chatId}.${field}: concurrent edit`),
+                        },
                     );
+                    if (read && result.applied && result.conflicts.length === 0) consumePluginRead(read);
+                    return options ? result : undefined;
                 } catch (error) {
                     console.warn(
                         "[Plugin] Skipped a chat change (a message being generated, or a refused field)",
@@ -3696,9 +3981,10 @@ export const makeRisuaiAPIV3 = (
             }
         },
         //New names for character APIs, to match API naming conventions
-        getCharacter: () => getChar(targetContext, contextOwner),
+        getCharacter: () => getChar(targetContext, readOwner),
         /** Requires dbWrite and keeps the character captured at entry; see `setChar`. */
-        setCharacter: (char: any) => setCharacterWithPermission("setCharacter", char),
+        setCharacter: (char: any, options?: PluginWriteOptions) =>
+            setCharacterWithPermission("setCharacter", char, undefined, options),
 
         showContainer: (
             //more types may be added in future

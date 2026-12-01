@@ -185,9 +185,12 @@ function liveDatabase(fields: Record<string, unknown> = {}) {
     installFlatDatabaseWithChats(raw);
 }
 
-async function makeApi(name = `routing-test-${Math.random().toString(36).slice(2)}`): Promise<CapturedApi> {
+async function makeApi(
+    name = `routing-test-${Math.random().toString(36).slice(2)}`,
+    allowLegacyUnsafeWrites = false,
+): Promise<CapturedApi> {
     captured.api = null;
-    await executePluginV3({ name, script: "", version: "3.0" } as any);
+    await executePluginV3({ name, script: "", version: "3.0", allowLegacyUnsafeWrites } as any);
     expect(captured.api).not.toBeNull();
     return captured.api!;
 }
@@ -448,17 +451,25 @@ describe("characters through the character mutations", () => {
         });
     });
 
-    it("a reordered list keeps the mirror order, appends a new character, and removes an omitted one (both setters)", async () => {
+    it("a reordered list keeps the mirror order, appends a new character, keeps omitted ones by default, and removes omitted ones when opted in (both setters)", async () => {
         const api = await makeApi();
-        await api.setDatabaseLite({ characters: [character("d", "D"), character("c", "C2"), incoming("e", "E")] });
+        const [c, d] = (await api.getDatabase(["characters"], { chats: "summaries" })).characters;
+        await api.setDatabaseLite({ characters: [d, { ...c, name: "C2" }, incoming("e", "E")] });
         expect(ids()).toEqual(["c", "d", "e"]);
         expect(characterList()[0].name).toBe("C2");
         expect((characterList()[2] as any).chats).toHaveLength(1);
         expect(plain(settings.characterOrder)).toEqual(["c", "d", "e"]);
 
-        // An omission removes; the selection follows its character (`d` at index 1 stays selected at 0).
+        // By default, omitting `c` keeps it intact.
         selectCharacterAt(1);
-        await api.setDatabase({ characters: [character("e", "E"), character("d", "D")] });
+        const [, d2, e2] = (await api.getDatabase(["characters"], { chats: "summaries" })).characters;
+        await api.setDatabase({ characters: [e2, d2] });
+        expect(ids()).toEqual(["c", "d", "e"]);
+
+        // With legacy unsafe writes opted in, an omission removes and selection follows `d`.
+        const legacy = await makeApi(undefined, true);
+        vi.mocked(console.warn).mockClear();
+        await legacy.setDatabase({ characters: [character("e", "E"), character("d", "D")] });
         expect(ids()).toEqual(["d", "e"]);
         expect(selectedIndex()).toBe(0);
         expect(plain(settings.characterOrder)).toEqual(["d", "e"]);
@@ -502,10 +513,12 @@ describe("characters through the character mutations", () => {
         expect(warnings().every((text) => /Refused the database key characters;.*characters\[2\]/.test(text))).toBe(
             true,
         );
-        // A valid list then lands with its new entry created once (its creation steps done).
-        await api.setDatabaseLite({ characters: [character("c", "renamed"), incoming("e", "E")] });
-        expect(ids()).toEqual(["c", "e"]);
-        const e = characterList()[1] as any;
+        // A valid list then lands with its new entry created once (its creation steps done) while keeping omitted `d`.
+        const [c, d] = (await api.getDatabase(["characters"], { chats: "summaries" })).characters;
+        await api.setDatabaseLite({ characters: [{ ...c, name: "renamed" }, d, incoming("e", "E")] });
+        expect(ids()).toEqual(["c", "d", "e"]);
+        expect(characterList()[0].name).toBe("renamed");
+        const e = characterList()[2] as any;
         expect(e).toMatchObject({ type: "character", desc: "", firstMsgIndex: -1, creation_date: expect.any(Number) });
         expect(plain(e.chats)).toEqual([
             { id: expect.any(String), message: [], note: "", name: "Chat 1", localLore: [], fmIndex: -1 },
@@ -531,7 +544,7 @@ describe("characterOrder is applied after characters", () => {
         expect(ids()).toEqual(["a", "b"]);
         expect(plain(settings.characterOrder)).toEqual(["b", "a"]);
 
-        const [a, b] = plain(characterList());
+        const [a, b] = (await api.getDatabase(["characters"], { chats: "summaries" })).characters;
         await api.setDatabase({
             characters: [incoming("d", "D"), a, incoming("c", "C"), b],
             characterOrder: ["d", "c", "b", "a"],
@@ -556,12 +569,12 @@ describe("characterOrder is applied after characters", () => {
         expect(ids()).toEqual(["a", "b", "c"]);
     });
 
-    it("additions and omissions in one call: the persisted order is the explicit one, the mirror keeps its order", async () => {
+    it("additions and omissions in one call (legacy opt-in): the persisted order is the explicit one, the mirror keeps its order", async () => {
         liveDatabase({
             characters: [character("c", "C"), character("d", "D")],
             characterOrder: ["c", "d"],
         });
-        const api = await makeApi();
+        const api = await makeApi(undefined, true);
         await api.setDatabaseLite({
             characterOrder: ["e", "d"],
             characters: [character("d", "D"), incoming("e", "E")],

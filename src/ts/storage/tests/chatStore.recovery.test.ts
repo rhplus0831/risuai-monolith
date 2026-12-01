@@ -881,3 +881,78 @@ describe("a lost delete with the chat created again under its id, and a lost cre
         expect(chat.hasChatWork()).toBe(false);
     });
 });
+
+describe("strict plugin chat reconciliation", () => {
+    it("refuses a missing baseline while applying a separately read chat", async () => {
+        const { chat, ref, server, commit } = await boot();
+        chat.createChat("c", { id: "j", name: "J", message: [m("j-a", "original")] } as any);
+        commit();
+        const other = { chaId: "c", chatId: "j" };
+        const baseline = chat.captureChatBaseline(ref);
+        const result = { ...clone(baseline.chat), note: "read edit" };
+        const unread = clone(chat.findChat(other)!);
+        chat.setMessageText(other, "j-a", "remote");
+        const conflict = vi.fn();
+        chat.reconcileCharacterChats(
+            "c",
+            [result, unread],
+            0,
+            (target) => (target.chatId === "k" ? baseline : undefined),
+            [],
+            { strict: true, membershipVersion: chat.chatMembershipVersion("c"), onConflict: conflict },
+        );
+        commit();
+        expect(server.texts("c", "j")).toEqual(["remote"]);
+        expect(server.chat("c", "k")!.data).toMatchObject({ note: "read edit" });
+        expect(conflict).toHaveBeenCalledExactlyOnceWith("chat.j.baseline");
+    });
+
+    it("retains conflicting text and changed removals while allowing independent edits and baseline removals", async () => {
+        const { chat, ref, server, commit } = await boot();
+        const baseline = chat.captureChatBaseline(ref);
+        chat.setMessageText(ref, "a", "remote A");
+        chat.setMessageText(ref, "b", "remote B");
+        chat.appendMessage(ref, m("new", "append"));
+        const result = clone(baseline.chat);
+        result.message = [{ ...result.message[0], data: "plugin A", saying: "plugin speaker" }];
+        result.note = "plugin note";
+        expect(chat.applyChatResult(baseline, result, [], { strict: true })).toEqual({
+            applied: true,
+            conflicts: ["message.b.remove", "message.a.data"],
+        });
+        commit();
+        expect(server.chat("c", "k")!.data).toMatchObject({
+            note: "plugin note",
+            message: [
+                { chatId: "a", data: "remote A", saying: "plugin speaker" },
+                { chatId: "b", data: "remote B" },
+                { chatId: "new", data: "append" },
+            ],
+        });
+    });
+
+    it("never recreates a deleted chat through a result or a character's stale chat list", async () => {
+        const { chat, ref } = await boot();
+        const baseline = chat.captureChatBaseline(ref);
+        chat.acceptRemoteCollection({
+            characterId: "c",
+            order: { characterId: "c", revision: "epoch:1:2", ids: [] },
+            chats: [],
+        });
+        const copy = { ...clone(baseline.chat), note: "stale" };
+        expect(chat.applyChatResult(baseline, copy, [], { strict: true })).toEqual({
+            applied: false,
+            conflicts: ["target"],
+        });
+        const conflict = vi.fn();
+        chat.reconcileCharacterChats("c", [copy], undefined, () => baseline, [], {
+            strict: true,
+            knownChatIds: new Set(["k"]),
+            membershipVersion: chat.chatMembershipVersion("c"),
+            onConflict: conflict,
+        });
+        expect(chat.findChat(ref)).toBeUndefined();
+        expect(chat.takeChatWork(new Set()).groups.filter(({ chatId }) => chatId === "k")).toEqual([]);
+        expect(conflict).toHaveBeenCalledExactlyOnceWith("chat.k.deleted");
+    });
+});

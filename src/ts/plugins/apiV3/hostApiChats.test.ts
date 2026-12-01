@@ -105,9 +105,9 @@ import { selectCharacter, selectModelPreset, selectPreset } from "src/ts/storage
 import { reconcileSelection, settings } from "src/ts/storage/settingsViews.svelte";
 import * as chatStore from "src/ts/storage/chatStore.svelte";
 import { editChatSync } from "src/ts/storage/chatEdits";
-import { characterList, removeCharacter } from "src/ts/storage/characterStore.svelte";
+import { addCharacter, characterList, removeCharacter, updateCharacter } from "src/ts/storage/characterStore.svelte";
 import { executePluginV3, resetPluginPermissions } from "./v3.svelte";
-import { alertConfirm } from "src/ts/alert";
+import { alertConfirm, alertToast } from "src/ts/alert";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import * as permissionStore from "./permissionStore";
 import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
@@ -178,10 +178,15 @@ function installDatabase(fields: Record<string, unknown>, unloaded: readonly str
     chatStore.assembleChats(characters, chats, orders);
 }
 
-async function makeApi(name = `hostApiChats-test-${Math.random().toString(36).slice(2)}`): Promise<CapturedApi> {
+let apiSequence = 0;
+async function makeApi(
+    name = `hostApiChats-test-${++apiSequence}`,
+    allowLegacyUnsafeWrites = false,
+): Promise<CapturedApi> {
     captured.api = null;
     await executePluginV3({
         name,
+        allowLegacyUnsafeWrites,
         script: "",
         version: "3.0",
     } as any);
@@ -277,7 +282,7 @@ describe("the getters", () => {
         }
 
         expect(await api.getChatFromIndex(0, 1)).toMatchObject(chat("j", "J"));
-        await api.setChatToIndex(0, 1, replacement);
+        await api.setChatToIndex(0, 1, { ...(await api.getChatFromIndex(0, 1)), ...replacement });
         expect(chatStore.findChat(refJ)).toMatchObject(replacement);
         expect(await api.getChatFromIndex(0, 1)).toMatchObject(replacement);
         expect(chatStore.findChat(refK)).toEqual(before[0]);
@@ -417,7 +422,7 @@ describe("retained plugin chat reads", () => {
         { getter: "getCharacter", setter: "setCharacter" },
         { getter: "getChar", setter: "setChar" },
     ])(
-        "$getter/$setter preserves concurrent message, chat, map and append changes while plugin changes win their fields",
+        "$getter/$setter merges independent changes and reports conflicting message and map edits",
         async ({ getter, setter }) => {
             const api = await makeApi();
             chatStore.setChatMeta(refK, { scriptstate: { $plugin: "old", $user: "old", $remove: "old" } });
@@ -438,19 +443,33 @@ describe("retained plugin chat reads", () => {
             copy.note = "plugin note";
             copy.scriptstate!.$plugin = "plugin value";
             delete copy.scriptstate!.$remove;
-            await api[setter](...(indexedChat ? [0, 0, got] : indexedCharacter ? [0, got] : [got]));
+            const result = await api[setter](...(indexedChat ? [0, 0, got] : indexedCharacter ? [0, got] : [got]), {});
+            expect(result.applied).toBe(true);
+            expect(result.conflicts).toEqual(
+                expect.arrayContaining([
+                    expect.stringContaining("message.a.data"),
+                    expect.stringContaining("scriptstate.$remove"),
+                ]),
+            );
             expect(chatStore.findChat(refK)).toMatchObject({
                 name: "User name",
                 note: "plugin note",
-                scriptstate: { $plugin: "plugin value", $user: "user value", $added: "user added" },
+                scriptstate: {
+                    $plugin: "plugin value",
+                    $user: "user value",
+                    $added: "user added",
+                    $remove: "user collision",
+                },
                 message: [
-                    { chatId: "a", data: "plugin A", saying: "user speaker" },
+                    { chatId: "a", data: "user collision", saying: "user speaker" },
                     { chatId: "b", data: "user B" },
                     { chatId: "new", data: "user append" },
                 ],
             });
-            expect(chatStore.findChat(refK)!.scriptstate).not.toHaveProperty("$remove");
-            expect(warnings()).toEqual([]);
+            expect(warnings()).toEqual([
+                expect.stringContaining("message.a.data"),
+                expect.stringContaining("scriptstate.$remove"),
+            ]);
         },
     );
 
@@ -466,7 +485,7 @@ describe("retained plugin chat reads", () => {
         ]);
     });
 
-    it("consumes a read once and uses the current chat for subsequent writes without reads", async () => {
+    it("refuses consumed and foreign tokens instead of overwriting current data", async () => {
         const api = await makeApi();
         const got: Chat = await api.getChatFromIndex(0, 0);
         chatStore.setMessageText(refK, "b", "first user edit");
@@ -476,15 +495,22 @@ describe("retained plugin chat reads", () => {
         chatStore.setMessageText(refK, "b", "second user edit");
         got.note = "second plugin edit";
         await api.setChatToIndex(0, 0, got);
-        expect(chatStore.findChat(refK)!.message[1].data).toBe("B");
-        // A fresh instance has no read: it also compares the supplied object at write time.
+        expect(chatStore.findChat(refK)).toMatchObject({
+            note: "first plugin edit",
+            message: [{ data: "A" }, { data: "second user edit" }],
+        });
+        // A fresh instance cannot borrow another instance's token.
         const unread = await makeApi();
         chatStore.setMessageText(refK, "b", "third user edit");
         await unread.setChatToIndex(0, 0, got);
-        expect(chatStore.findChat(refK)!.message[1].data).toBe("B");
+        expect(chatStore.findChat(refK)!.message[1].data).toBe("third user edit");
+        expect(warnings()).toEqual([
+            expect.stringMatching(/unused read token/),
+            expect.stringMatching(/unused read token/),
+        ]);
     });
 
-    it("keeps the latest repeated read isolated from nested changes to either returned copy", async () => {
+    it("keeps repeated reads detached and reconciles each object against its own token", async () => {
         const api = await makeApi();
         chatStore.setChatMeta(refK, { scriptstate: { $value: "original" } });
         const first: Chat = await api.getChatFromIndex(0, 0);
@@ -500,12 +526,18 @@ describe("retained plugin chat reads", () => {
         await api.setChatToIndex(0, 0, latest);
         expect(chatStore.findChat(refK)!.message.map((entry) => entry.data)).toEqual(["plugin A", "concurrent B"]);
         expect(chatStore.findChat(refK)!.scriptstate).toEqual({ $value: "plugin map" });
-        // Re-reading changed the baseline: writing the earlier B is now an explicit plugin edit.
-        await api.getChatFromIndex(0, 0);
-        latest.message[1].data = "latest read B";
-        chatStore.setMessageText(refK, "b", "newer B");
-        await api.setChatToIndex(0, 0, latest);
-        expect(chatStore.findChat(refK)!.message[1].data).toBe("latest read B");
+        // The earlier object's token still refers to its own read, despite later reads and writes.
+        first.note = "earlier read note";
+        await api.setChatToIndex(0, 0, first, {});
+        expect(chatStore.findChat(refK)).toMatchObject({
+            note: "earlier read note",
+            scriptstate: { $value: "plugin map" },
+        });
+        expect(chatStore.findChat(refK)!.message.map((entry) => entry.data)).toEqual(["plugin A", "concurrent B"]);
+        expect(warnings()).toEqual([
+            expect.stringContaining("message.a.data"),
+            expect.stringContaining("scriptstate.$value"),
+        ]);
     });
 
     it("does not share or consume retained reads between plugin instances", async () => {
@@ -517,33 +549,27 @@ describe("retained plugin chat reads", () => {
         chatStore.setMessageText(refK, "b", "concurrent B");
         old.message[1].data = "second baseline B";
         await first.setChatToIndex(0, 0, old);
-        expect(chatStore.findChat(refK)!.message[1].data).toBe("second baseline B");
+        expect(chatStore.findChat(refK)!.message[1].data).toBe("concurrent B");
         chatStore.setMessageText(refK, "b", "after first setter");
         newer.note = "second plugin note";
         await second.setChatToIndex(0, 0, newer);
         expect(chatStore.findChat(refK)!.message[1].data).toBe("after first setter");
     });
 
-    it("refreshes a reread in the sixteen-chat LRU and falls back for the evicted read", async () => {
-        const chats = Array.from({ length: 17 }, (_, i) =>
-            chat(`lru-${i}`, `Chat ${i}`, [message(`m-${i}`, "original")]),
-        );
-        installDatabase({ characters: [{ ...liveCharacters()[0], chats }] });
-        chatStore.initializeChats();
-        selectCharacter("c");
+    it("refuses an evicted read instead of restoring stale text", async () => {
         const api = await makeApi();
-        const copies: Chat[] = [];
-        for (let i = 0; i < 16; i++) copies[i] = await api.getChatFromIndex(0, i);
-        copies[0] = await api.getChatFromIndex(0, 0);
-        copies[16] = await api.getChatFromIndex(0, 16);
-        for (const i of [0, 1, 2, 16]) {
-            const ref = { chaId: "c", chatId: `lru-${i}` };
-            chatStore.setMessageText(ref, `m-${i}`, "concurrent");
-            copies[i].note = "plugin note";
-            await api.setChatToIndex(0, i, copies[i]);
-            expect(chatStore.findChat(ref)!.message[0].data).toBe(i === 1 ? "original" : "concurrent");
-            expect(chatStore.findChat(ref)!.note).toBe("plugin note");
-        }
+        const copy = await api.getChatFromIndex(0, 0);
+        // Exercise the byte budget without allocating a giant chat fixture.
+        const size = vi
+            .spyOn(TextEncoder.prototype, "encode")
+            .mockReturnValueOnce({ byteLength: 32 * 1024 * 1024 - 256 } as ReturnType<TextEncoder["encode"]>);
+        await api.getChatFromIndex(0, 1);
+        size.mockRestore();
+        chatStore.setMessageText(refK, "a", "concurrent");
+        copy.note = "stale note";
+        await api.setChatToIndex(0, 0, copy);
+        expect(warnings()).toEqual([expect.stringMatching(/unused read token/)]);
+        expect(chatStore.findChat(refK)).toMatchObject({ note: "", message: [{ data: "concurrent" }, { data: "B" }] });
     });
 
     it("drops a stale message reorder with a warning while applying the plugin's field changes", async () => {
@@ -557,7 +583,12 @@ describe("retained plugin chat reads", () => {
             ["a", "plugin A"],
             ["b", "concurrent B"],
         ]);
-        expect(warnings()).toEqual([expect.stringMatching(/order change is dropped/)]);
+        expect(warnings()).toEqual(
+            expect.arrayContaining([
+                expect.stringMatching(/order change is dropped/),
+                expect.stringContaining("message.order"),
+            ]),
+        );
     });
 
     it("refuses a retained read after the character's chats are replaced under the same ids", async () => {
@@ -573,7 +604,7 @@ describe("retained plugin chat reads", () => {
             note: "",
             message: [{ data: "Replacement A" }],
         });
-        expect(warnings()).toEqual([expect.stringMatching(/chats were replaced meanwhile/)]);
+        expect(warnings()).toEqual([expect.stringMatching(/unused read token/)]);
     });
 
     it("preserves a reply locked after the read while allowing an unrelated note, and refuses an explicit reply edit", async () => {
@@ -726,7 +757,7 @@ describe("the setters", () => {
 
     it.each([
         { setter: "setChar", chaId: "c" },
-        { setter: "setCharacterToIndex", chaId: "replacement" },
+        { setter: "setCharacterToIndex", chaId: "c" },
         { setter: "setDatabase", chaId: "added" },
     ])("$setter creates chats without plugin-supplied memos", async ({ setter, chaId }) => {
         fakeSaveClock();
@@ -738,7 +769,7 @@ describe("the setters", () => {
             note: "Plugin note",
             memos: { note: { text: "Plugin memo", createdAt: 0, updatedAt: 1 } },
         };
-        const incoming = { ...characters[0], chaId };
+        const incoming = { ...(chaId === "c" ? await api.getChar() : characters[0]), chaId };
         if (setter === "setChar") await api.setChar({ ...incoming, chats: [...incoming.chats, created] });
         else if (setter === "setCharacterToIndex") await api.setCharacterToIndex(0, { ...incoming, chats: [created] });
         else await api.setDatabase({ characters: [...characters, { ...incoming, chats: [created] }] });
@@ -784,8 +815,8 @@ describe("the setters", () => {
 
     it("the pins taken for a setter's load are released after a refusal too", async () => {
         const api = await makeApi();
-        await api.setCharacterToIndex(0, "not a character");
-        expect(warnings()).toEqual([expect.stringMatching(/Refused a character/)]);
+        await api.setCharacterToIndex(0, { chaId: "c", name: 7 });
+        expect(warnings()).toEqual([expect.stringMatching(/unused read token/)]);
         expect(ids()).toEqual(["c", "d"]);
         expect(chatStore.isChatPinned("c")).toBe(false);
         await api.setDatabaseLite({ characters: [{ ...liveCharacters()[0], chaId: 5 }] });
@@ -803,11 +834,12 @@ describe("the setters", () => {
         // `d`'s chat is held as its summary: the list names `d`, so its chats load first; the read
         // is held until the test releases it.
         unloadD();
-        const { release } = holdReads();
+        const copy = await api.getChar();
+        const { started, release } = holdReads();
         const later = api.setDatabaseLite({
-            characters: [{ ...liveCharacters()[0], name: "Later" }, liveCharacters()[1]],
+            characters: [{ ...copy, name: "Later" }, liveCharacters()[1]],
         });
-        await vi.waitFor(() => expect(reads.count).toBe(1));
+        await started;
         expect(characterList()[0].name).toBe("C");
         release();
         await later;
@@ -821,8 +853,9 @@ describe("the setters", () => {
         const api = await makeApi();
         // `d`'s chat is held as its summary: its load is in flight when `d` is deleted.
         unloadD();
-        const { release } = holdReads();
-        const [c, d] = liveCharacters();
+        const c = await api.getChar();
+        const d = liveCharacters()[1];
+        const { started, release } = holdReads();
         const running = api.setDatabaseLite({
             characters: [
                 { ...c, name: "C2" },
@@ -830,7 +863,7 @@ describe("the setters", () => {
                 { name: "new one", chats: [] },
             ],
         });
-        await vi.waitFor(() => expect(reads.count).toBe(1));
+        await started;
         removeCharacter("d");
         release();
         await running;
@@ -965,10 +998,10 @@ describe("lazy loading", () => {
     it("a setter or getter whose character's chats were replaced under the same ids while they loaded is refused: nothing is applied, the pins are released", async () => {
         const api = await makeApi();
         unloadD();
-        const { release } = holdReads();
+        const { started, release } = holdReads();
         const [, d] = liveCharacters();
         const setting = api.setCharacterToIndex(1, { ...d, name: "Later" });
-        await vi.waitFor(() => expect(reads.count).toBe(1));
+        await started;
         // A re-import of `d` under the same ids while the setter's load is out.
         chatStore.installCharacterChats("d", [chat("kd", "KD again")] as any, { firstMsgIndex: -1 });
         release();
@@ -1060,7 +1093,7 @@ describe("setter targets across dbWrite consent", () => {
     const refJ = { chaId: "c", chatId: "j" };
 
     it.each(retainedReadSetters)(
-        "$setter uses its entry read across consent and retains a consent-time read for the next write",
+        "$setter keeps separate consent-time baselines and refuses a same-field collision",
         async ({ getter, setter, indexes }) => {
             const api = await makeApi();
             const indexedChat = setter === "setChatToIndex";
@@ -1083,9 +1116,9 @@ describe("setter targets across dbWrite consent", () => {
             const newerChat: Chat = indexedChat ? newer : newer.chats[0];
             newerChat.message[0].data = "plugin A2";
             await api[setter](...indexes, newer);
-            expect(chatStore.findChat(refK)!.message.map(({ data }) => data)).toEqual(["plugin A2", "remote B2"]);
+            expect(chatStore.findChat(refK)!.message.map(({ data }) => data)).toEqual(["plugin A1", "remote B2"]);
             if (!indexedChat) expect(chatStore.findChat(refJ)?.note).toBe("remote J2");
-            expect(warnings()).toEqual([]);
+            expect(warnings()).toEqual([expect.stringContaining("message.a.data")]);
         },
     );
 
@@ -1127,8 +1160,9 @@ describe("setter targets across dbWrite consent", () => {
             const indexed = setter === "setCharacterToIndex";
             const target = liveCharacters()[indexed ? 1 : 0];
             selectCharacter(target.chaId);
+            const copy = await api.getCharacterFromIndex(indexed ? 1 : 0);
             const consent = holdConsent();
-            const changed = { ...target, name: "Written to the original character" };
+            const changed = { ...copy, name: "Written to the original character" };
             const pending = api[setter](...(indexed ? [1, changed] : [changed]));
             await consent.shown();
             expect(characterList().map(({ name }) => name)).toEqual(["C", "D"]);
@@ -1150,8 +1184,9 @@ describe("setter targets across dbWrite consent", () => {
 
     it("setChatToIndex keeps the chat chosen before consent when chats reorder", async () => {
         const api = await makeApi();
+        const copy = await api.getChatFromIndex(0, 0);
         const consent = holdConsent();
-        const pending = api.setChatToIndex(0, 0, { note: "Written to K" });
+        const pending = api.setChatToIndex(0, 0, { ...copy, note: "Written to K" });
         await consent.shown();
         expect(chatStore.findChat(refK)?.note).toBe("");
         chatStore.reorderChats("c", ["j", "k"]);
@@ -1176,11 +1211,12 @@ describe("setter targets across dbWrite consent", () => {
             selectPreset("a");
             selectModelPreset("a");
             const api = await makeApi();
+            const characters = [await api.getCharacterFromIndex(0), await api.getCharacterFromIndex(1)];
             const consent = holdConsent();
             const pending = api[setter]({
                 temperature: 33,
                 maxContext: 3333,
-                characters: liveCharacters().map((character) => ({ ...character, name: `${character.name} written` })),
+                characters: characters.map((character) => ({ ...character, name: `${character.name} written` })),
             });
             await consent.shown();
             expect(settings.presets.map(({ temperature }) => temperature)).toEqual([10, 20]);
@@ -1233,11 +1269,11 @@ describe("whole-character plugin writes of chat memory", () => {
     };
 
     it.each([false, true])(
-        "keeps omitted memory fields without a retained read, including reordered chats (%s)",
+        "legacy opt-in keeps omitted memory fields without a read, including reordered chats (%s)",
         async (reorder) => {
             chatStore.setChatMeta(refK, memory);
-            const api = await makeApi();
-            // An old plugin supplies its own whole character without first reading through this host.
+            const api = await makeApi(undefined, true);
+            // This compatibility behavior requires a host-controlled opt-in.
             const incoming = liveCharacters()[0];
             incoming.chats[0].name = "Plugin edit";
             if (reorder) {
@@ -1320,7 +1356,7 @@ describe("plugin writes of chat bindings", () => {
         async (setter) => {
             chatStore.setChatMeta(refK, binding);
             const api = await makeApi();
-            const characters = liveCharacters();
+            const characters = [await api.getCharacterFromIndex(0), await api.getCharacterFromIndex(1)];
             const incoming = characters[0];
             const copy = Object.assign(incoming.chats[0], pluginBinding, { note: "plugin note after reorder" });
             copy.message.reverse();
@@ -1341,13 +1377,13 @@ describe("plugin writes of chat bindings", () => {
 
     it.each([
         { setter: "setChar", chaId: "c" },
-        { setter: "setCharacterToIndex", chaId: "replacement" },
+        { setter: "setCharacterToIndex", chaId: "c" },
         { setter: "setDatabase", chaId: "added" },
     ])("$setter creates an unbound chat", async ({ setter, chaId }) => {
         const api = await makeApi();
         const characters = liveCharacters();
         const created = { ...chat("new", "New chat"), ...pluginBinding, note: "plugin note" };
-        const incoming = { ...characters[0], chaId };
+        const incoming = { ...(chaId === "c" ? await api.getChar() : characters[0]), chaId };
 
         if (setter === "setChar") {
             await api.setChar({ ...incoming, chats: [...incoming.chats, created] });
@@ -1387,6 +1423,11 @@ describe("plugin access to active chats", () => {
         chatStore.installChatTrashState({ chaId: "c", chatId: "hidden" }, REVISION, 80);
         // The incoming copy predates the mark. It can neither edit nor reorder that member.
         await api.setChar({ ...copy, chats: [right, { ...hidden, note: "stale edit" }, left], chatPage: 0 });
+        expect(chatIds("c")).toEqual(["omitted", "hidden", "left", "right"]);
+        expect(warnings()).toEqual(expect.arrayContaining([expect.stringContaining("chats.order")]));
+        // A fresh active-membership read authorizes the same uncontended reorder.
+        const fresh = await api.getChar();
+        await api.setChar({ ...fresh, chats: [fresh.chats[2], fresh.chats[1]], chatPage: 0 });
         expect(chatIds("c")).toEqual(["omitted", "hidden", "right", "left"]);
         expect(chatStore.findChat({ chaId: "c", chatId: "hidden" })?.note).toBe("");
         expect(chatStore.selectedChatId("c")).toBe("right");
@@ -1421,5 +1462,150 @@ describe("plugin access to active chats", () => {
         await write;
         expect(chatStore.findChat(refK)?.note).toBe("");
         expect(chatStore.findChat({ chaId: "c", chatId: "j" })?.note).toBe("");
+    });
+});
+
+describe("plugin write safety", () => {
+    it.each([false, true])(
+        "refuses a chat identity shifted before invocation with legacy opt-in %s",
+        async (legacy) => {
+            const api = await makeApi(undefined, legacy);
+            const copy = await api.getChatFromIndex(0, 0);
+            const before = [chatStore.findChat(refK), chatStore.findChat({ chaId: "c", chatId: "j" })].map((row) =>
+                JSON.parse(JSON.stringify(row)),
+            );
+            chatStore.reorderChats("c", ["j", "k"]);
+            copy.note = "wrong target";
+            expect(await api.setChatToIndex(0, 0, copy, {})).toEqual({ applied: false, conflicts: ["id"] });
+            expect([chatStore.findChat(refK), chatStore.findChat({ chaId: "c", chatId: "j" })]).toEqual(before);
+        },
+    );
+
+    it.each([false, true])(
+        "rejects a mismatched nested chat token before character fields with legacy opt-in %s",
+        async (legacy) => {
+            const api = await makeApi(undefined, legacy);
+            const copy = await api.getChar();
+            copy.name = "must not land";
+            copy.chats[0].__risuReadToken = copy.chats[1].__risuReadToken;
+            copy.chats[0].note = "must not land";
+            await api.setChar(copy);
+            expect(characterList()[0].name).toBe("C");
+            expect(chatStore.findChat(refK)?.note).toBe("");
+            expect(warnings()).toEqual([expect.stringMatching(/chat identity does not match its read/)]);
+        },
+    );
+
+    it.each(["setDatabase", "setDatabaseLite"])(
+        "%s preserves concurrent character and message additions after a bulk read",
+        async (setter) => {
+            const api = await makeApi();
+            const copy = await pastSaveWait(() => api.getDatabase(["characters"]));
+            addCharacter({ chaId: "new-character", name: "Concurrent", chats: [] });
+            chatStore.appendMessage(refK, message("new-message", "Concurrent append"));
+            copy.characters[0].name = "Renamed";
+            await api[setter](copy);
+            expect(ids()).toEqual(["c", "d", "new-character"]);
+            expect(characterList()[0].name).toBe("Renamed");
+            expect(chatStore.findChat(refK)!.message.map(({ data }) => data)).toEqual(["A", "B", "Concurrent append"]);
+        },
+    );
+
+    it.each(["missing", "consumed", "evicted"])(
+        "blocks bulk writes with a %s baseline and deduplicates the notice",
+        async (state) => {
+            const api = await makeApi();
+            const copy = await pastSaveWait(() => api.getDatabase(["characters"]));
+            if (state === "consumed") await api.setDatabaseLite(copy);
+            if (state === "missing") {
+                for (const char of copy.characters) {
+                    delete char.__risuReadToken;
+                    for (const chat of char.chats) delete chat.__risuReadToken;
+                }
+            }
+            if (state === "evicted") {
+                const size = vi
+                    .spyOn(TextEncoder.prototype, "encode")
+                    .mockReturnValueOnce({ byteLength: 32 * 1024 * 1024 - 256 } as ReturnType<TextEncoder["encode"]>);
+                await api.getChatFromIndex(0, 0);
+                size.mockRestore();
+            }
+            addCharacter({ chaId: "new-character", name: "Concurrent", chats: [] });
+            chatStore.appendMessage(refK, message("new-message", "Concurrent append"));
+            copy.characters[0].name = "Stale rename";
+            copy.characters[0].chats[0].message[0].data = "Stale text";
+            vi.mocked(alertToast).mockClear();
+            vi.mocked(console.warn).mockClear();
+            for (const setter of ["setDatabase", "setDatabaseLite"]) {
+                const result = await api[setter](copy, {});
+                expect(result.applied).toBe(false);
+                expect(result.conflicts).toEqual(expect.arrayContaining([expect.stringMatching(/unused read token/)]));
+            }
+            expect(ids()).toEqual(["c", "d", "new-character"]);
+            expect(characterList()[0].name).toBe("C");
+            expect(chatStore.findChat(refK)!.message.map(({ data }) => data)).toEqual(["A", "B", "Concurrent append"]);
+            expect(warnings()).toEqual(expect.arrayContaining([expect.stringMatching(/unused read token/)]));
+            expect(alertToast).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    it.each(["setChar", "setCharacter", "setCharacterToIndex", "setDatabase", "setDatabaseLite"])(
+        "%s merges independent character fields and reports a description conflict",
+        async (setter) => {
+            const api = await makeApi();
+            const read = async () => [await api.getCharacterFromIndex(0), await api.getCharacterFromIndex(1)];
+            const write = (characters: any[]) =>
+                setter.startsWith("setDatabase")
+                    ? api[setter]({ characters }, {})
+                    : setter === "setCharacterToIndex"
+                      ? api[setter](0, characters[0], {})
+                      : api[setter](characters[0], {});
+            updateCharacter("c", { globalLore: [], triggerscript: [] });
+            const copy = await read();
+            const remote = {
+                desc: "Remote description",
+                globalLore: [{ key: "remote", content: "Remote lore" }],
+                triggerscript: [{ comment: "Remote script", type: "manual", conditions: [], effect: [] }],
+            };
+            updateCharacter("c", remote);
+            copy[0].name = "Plugin name";
+            expect(await write(copy)).toEqual({ applied: true, conflicts: [] });
+            expect(characterList()[0]).toMatchObject({ ...remote, name: "Plugin name" });
+            const conflict = await read();
+            updateCharacter("c", { desc: "Newer description" });
+            conflict[0].desc = "Plugin description";
+            expect((await write(conflict)).conflicts).toEqual([expect.stringContaining("character c.desc")]);
+            expect(characterList()[0]).toMatchObject({ desc: "Newer description" });
+        },
+    );
+
+    it("summary reads authorize character fields but refuse fabricated chat writes", async () => {
+        const api = await makeApi();
+        const copy = await api.getDatabase(["characters"], { chats: "summaries" });
+        copy.characters[0].name = "Summary edit";
+        copy.characters[0].chats = [{ ...chat("k", "Fabricated"), note: "unsafe" }, chat("fabricated", "New")];
+        const result = await api.setDatabaseLite(copy, {});
+        expect(characterList()[0].name).toBe("Summary edit");
+        expect(chatIds("c")).toEqual(["k", "j"]);
+        expect(chatStore.findChat(refK)).toMatchObject({ name: "K", note: "" });
+        expect(result.conflicts).toEqual([expect.stringMatching(/summary reads do not authorize chat writes/)]);
+    });
+
+    it("limits baseline-less overwrites and omitted-character deletion to the opted-in plugin", async () => {
+        const legacy = await makeApi(undefined, true);
+        const safe = await makeApi();
+        const [copy] = liveCharacters();
+        copy.name = "Legacy rename";
+        copy.chats[0].note = "Legacy note";
+        await safe.setDatabaseLite({ characters: [copy] });
+        expect(ids()).toEqual(["c", "d"]);
+        expect(characterList()[0].name).toBe("C");
+        expect(chatStore.findChat(refK)?.note).toBe("");
+        await legacy.setDatabaseLite({ characters: [copy] });
+        expect(ids()).toEqual(["c"]);
+        expect(characterList()[0].name).toBe("Legacy rename");
+        expect(chatStore.findChat(refK)?.note).toBe("Legacy note");
+        await safe.setChatToIndex(0, 0, { ...copy.chats[0], note: "Other plugin" });
+        expect(chatStore.findChat(refK)?.note).toBe("Legacy note");
     });
 });

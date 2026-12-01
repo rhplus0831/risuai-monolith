@@ -49,6 +49,41 @@ describe("concurrent lore effects", () => {
         expect(result?.chat.scriptstate?.$after).toBe("from-trigger");
     });
 
+    it.each(["set", "remove"])(
+        "refuses a same-entry %s conflict without changing the trigger's local lore",
+        async (operation) => {
+            const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+            const target = entry("target", "target-id");
+            const other = entry("other", "other-id");
+            const h = harness({
+                char: { globalLore: [target, other] },
+                triggers: [
+                    trig([
+                        pause(),
+                        operation === "set"
+                            ? ef("v2ModifyLorebook", { targetType: "value", target: "target", ...v("stale") })
+                            : ef("v2DeleteLorebookByIndex", { index: "0", indexType: "value" }),
+                        out("v2GetLorebook", "after", { targetType: "value", target: "target" }),
+                        out("v2GetLorebookCountNew", "count"),
+                        // A distinct field and a distinct entry still have unchanged baselines.
+                        ef("v2SetLorebookActivation", { index: "0", indexType: "value", value: true }),
+                        ef("v2DeleteLorebookByIndex", { index: "1", indexType: "value" }),
+                    ]),
+                ],
+            });
+            h.answers.push(async () => {
+                h.stored.globalLore = [{ ...target, content: "remote" }, other];
+                return "continue";
+            });
+            const result = await h.run();
+            expect(result?.chat.scriptstate).toMatchObject({ $after: "before-target", $count: "2" });
+            expect(h.stored.globalLore).toEqual([{ ...target, content: "remote", alwaysActive: true }]);
+            expect(warn).toHaveBeenCalledExactlyOnceWith(
+                "[Trigger] The character or lore entry is gone or changed; the lore change was not saved",
+            );
+        },
+    );
+
     it("leaves both stored lore entries alone when a duplicate id appears during a pause", async () => {
         vi.spyOn(console, "warn").mockImplementation(() => {});
         const target = entry("target", "target-id");

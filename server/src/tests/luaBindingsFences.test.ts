@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { ChatOp } from "../../../shared/chats.ts";
 import type { character, Chat } from "../../../shared/database.ts";
 import { type GenerationQuestion, NO_GENERATION_HOOKS, type QuestionResult } from "../../../shared/jobs.ts";
 import { RESOURCE_KIND } from "../../../shared/resources.ts";
@@ -10,7 +11,7 @@ import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore, type ResourceStore } from "../data/resourceStore.ts";
 import type { RunningJob } from "../jobs/generationJobs.ts";
 import { createGenerationLock, type MessageGuard } from "../jobs/generationLock.ts";
-import { loadJobScope, scopeChat } from "../jobs/jobScope.ts";
+import { loadJobScope, refreshChat, scopeChat } from "../jobs/jobScope.ts";
 import { createJobRunState, createRunSetup } from "../jobs/runSetup.ts";
 import { createLuaBindings, LuaJobFatalError, type OptionalQuestionResult } from "../lua/bindings.ts";
 import { createScriptWorkerPool, type HostContext } from "../scripts/workerPool.ts";
@@ -291,8 +292,8 @@ describe("Lua and command history during a reroll", () => {
         ]);
     });
 
-    async function command(h: ReturnType<typeof history>, line: string) {
-        const run = createRunSetup(
+    function runSetupFor(h: ReturnType<typeof history>) {
+        return createRunSetup(
             h.job,
             {
                 store: h.store,
@@ -312,6 +313,10 @@ describe("Lua and command history during a reroll", () => {
             h.scope,
             { runCharacterId: "c", engineCharacterId: "c" },
         );
+    }
+
+    async function command(h: ReturnType<typeof history>, line: string) {
+        const run = runSetupFor(h);
         await run.runOnCopy(
             {
                 ...(h.scope.db.characters[0] as character),
@@ -331,6 +336,205 @@ describe("Lua and command history during a reroll", () => {
             { manualName: "history" },
         );
     }
+
+    function writeStored(h: ReturnType<typeof history>, ops: ChatOp[]) {
+        h.store.applyChanges({
+            chats: [{ characterId: "c", chatId: "k", baseRevision: h.store.chatRevision("c", "k"), ops }],
+        });
+    }
+
+    async function pausedInvocation(h: ReturnType<typeof history>, body: string, mutate: () => void) {
+        const answer = gate<QuestionResult>();
+        let entered!: () => void;
+        const waiting = new Promise<void>((resolve) => {
+            entered = resolve;
+        });
+        h.channel.ask = () => {
+            entered();
+            return answer.wait();
+        };
+        const run = runSetupFor(h).runLua(
+            `listenEdit("editRequest", function(id, data)
+            local before = getFullChat(id)
+            alertInput(id, "pause"):await()
+            ${body}
+            return data
+        end)`,
+            { mode: "editRequest", lowLevelAccess: true, data: "[]" },
+        );
+        await Promise.race([
+            waiting,
+            run.then((result) => {
+                throw new Error(result.error?.message ?? "Lua ended before the pause");
+            }),
+        ]);
+        try {
+            mutate();
+            // Simulate a callback/storage refresh updating the job scope during the pause.
+            refreshChat(h.store, h.scope);
+        } finally {
+            answer.release({ outcome: "answered", value: "continue" });
+        }
+        expect((await run).error).toBeUndefined();
+    }
+
+    it("refuses a stale full-chat replacement after an alert while keeping an external append", async () => {
+        const h = history(false);
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            await pausedInvocation(h, 'before[1].data = "stale"; setFullChat(id, before)', () =>
+                writeStored(h, [
+                    {
+                        op: "append",
+                        anchor: { end: true },
+                        messages: [{ chatId: "new", role: "user", data: "external" }],
+                    },
+                ]),
+            );
+            expect(h.chat().message).toEqual([...messages, { chatId: "new", role: "user", data: "external" }]);
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining("full chat replacement was refused"));
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it.each([
+        {
+            call: 'setChat(id, 0, "edited")',
+            expected: [
+                ["c2", "Second comment."],
+                ["u", "edited"],
+                ["r", "Previous reply."],
+                ["c1", "First comment."],
+                ["new", "external"],
+            ],
+        },
+        {
+            call: "removeChat(id, 1)",
+            expected: [
+                ["c2", "Second comment."],
+                ["u", "Question."],
+                ["c1", "First comment."],
+                ["new", "external"],
+            ],
+        },
+        {
+            call: "cutChat(id, 1, 2)",
+            expected: [
+                ["r", "Previous reply."],
+                ["new", "external"],
+            ],
+        },
+    ])("$call targets captured IDs after a reorder and preserves external appends", async ({ call, expected }) => {
+        const h = history(false);
+        await pausedInvocation(h, call, () =>
+            writeStored(h, [
+                {
+                    op: "replace",
+                    chat: {
+                        ...h.chat(),
+                        message: [
+                            messages[3],
+                            ...messages.slice(0, 3),
+                            { chatId: "new", role: "user", data: "external" },
+                        ],
+                    },
+                },
+            ]),
+        );
+        expect(h.chat().message.map(({ chatId, data }) => [chatId, data])).toEqual(expected);
+    });
+
+    it("refuses a same-field setChat conflict after an alert", async () => {
+        const h = history(false);
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            await pausedInvocation(h, 'setChat(id, 0, "stale")', () =>
+                writeStored(h, [{ op: "setText", id: "u", text: "remote" }]),
+            );
+            expect(h.chat().message).toEqual([{ ...messages[0], data: "remote" }, ...messages.slice(1)]);
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining("text change was refused"));
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it("setChatRole keeps its visible ID across a shifted index and preserves concurrent text beside a hidden carrier", async () => {
+        const h = history();
+        const external = { chatId: "new", role: "user" as const, data: "external" };
+        await pausedInvocation(h, 'setChatRole(id, 1, "user")', () =>
+            writeStored(h, [
+                { op: "append", anchor: { start: true }, messages: [external] },
+                { op: "setText", id: "c1", text: "remote" },
+            ]),
+        );
+        expect(h.chat().message).toEqual([
+            external,
+            messages[0],
+            messages[1],
+            { ...messages[2], data: "remote", role: "user" },
+            messages[3],
+        ]);
+    });
+
+    it("insertChat retains its anchor beside a hidden carrier when an external prepend shifts indexes", async () => {
+        const h = history();
+        const external = { chatId: "new", role: "user" as const, data: "external" };
+        await pausedInvocation(h, 'insertChat(id, 1, "user", "inserted")', () =>
+            writeStored(h, [{ op: "append", anchor: { start: true }, messages: [external] }]),
+        );
+        expect(h.chat().message).toEqual([
+            external,
+            messages[0],
+            messages[1],
+            { chatId: expect.any(String), role: "user", data: "inserted" },
+            messages[2],
+            messages[3],
+        ]);
+    });
+
+    it("refuses insertChat when the captured anchor vanishes", async () => {
+        const h = history(false);
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            await pausedInvocation(h, 'insertChat(id, 1, "user", "stale")', () =>
+                writeStored(h, [{ op: "remove", ids: ["u"] }]),
+            );
+            expect(h.chat().message).toEqual(messages.slice(1));
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining("read anchor is gone"));
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it("upsertLocalLoreBook preserves an existing entry's identity, folder and version", async () => {
+        const h = history(false);
+        const entry = {
+            id: "lore-id",
+            folder: "folder-id",
+            bookVersion: 2,
+            comment: "target",
+            key: "old",
+            content: "before",
+            mode: "normal" as const,
+            insertorder: 100,
+            alwaysActive: false,
+            secondkey: "",
+            selective: false,
+        };
+        writeStored(h, [{ op: "meta", set: { localLore: [entry] } }]);
+        const result = await runSetupFor(h).runLua(
+            `listenEdit("editRequest", function(id, data)
+            upsertLocalLoreBook(id, "target", "updated", {key = "new", insertOrder = 7})
+            return data
+        end)`,
+            { mode: "editRequest", lowLevelAccess: true, data: "[]" },
+        );
+        expect(result.error).toBeUndefined();
+        expect(h.chat().localLore).toEqual([
+            { ...entry, key: "new", content: "updated", insertorder: 7, useRegex: false },
+        ]);
+    });
 
     it("appends a trigger's /comment to the last visible message while the carrier is locked", async () => {
         const h = history(true, [messages[0], messages[1]]);

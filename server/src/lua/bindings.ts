@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { CbsEvaluator, CbsHost } from "../../../shared/cbs/evaluator.ts";
 import { CbsLimitError, type CbsUsage } from "../../../shared/cbs/limits.ts";
 import type { GlobalLoreChange } from "../../../shared/triggers.ts";
@@ -176,6 +177,20 @@ export function applyGlobalLoreChange(entries: loreBook[], change: GlobalLoreCha
             : JSON.stringify(current) !== JSON.stringify(change.before))
     )
         return null;
+    if (id) {
+        if (change.type === "remove") {
+            if (!isDeepStrictEqual(current, change.before)) return null;
+        } else {
+            for (const [key, value] of Object.entries(change.set)) {
+                const field = key as keyof loreBook;
+                if (
+                    !isDeepStrictEqual(current[field], change.before[field]) &&
+                    !isDeepStrictEqual(current[field], value)
+                )
+                    return null;
+            }
+        }
+    }
     const next = [...entries];
     if (change.type === "remove") next.splice(index, 1);
     else next[index] = { ...current, ...change.set };
@@ -272,6 +287,8 @@ export type LuaBindings = {
     listTools(ctx: HostContext): Promise<JobToolSet | null>;
     /** Runs `fn` with the chat functions on `working` (a trigger's copy); the previous slot is restored after. */
     withWorking<T>(working: LuaWorkingCopy, fn: () => Promise<T>): Promise<T>;
+    /** Stable ordinal read view for one invocation, restored after nested invocations. */
+    withChatReadView<T>(run: () => Promise<T>): Promise<T>;
     /** Calls `listener` after every Lua setter that wrote the run's character; returns the unsubscribe. */
     observeCharacterPatches(listener: CharacterPatchListener): () => void;
     /**
@@ -449,7 +466,29 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
     /** A trigger's working copy while its Lua runs (`withWorking`), else none. */
     let working: LuaWorkingCopy | null = null;
     /** The run's chat: the trigger's working copy, else the live chat (the client's `engineChat`). */
-    const engineChat = (): Chat => working?.chat ?? liveChat();
+    let chatReadView: { chat: Chat; stored: Chat; revision: string } | null = null;
+    const engineChat = (): Chat =>
+        working?.chat ?? (chatReadView ? { ...liveChat(), message: chatReadView.chat.message } : liveChat());
+    // Only accepted operations advance the read view; external refreshes never rebind its indexes.
+    const acceptReadView = (ops: ChatOp[], before: Chat, revision: string) => {
+        if (!chatReadView || working) return;
+        const fresh = chatReadView.revision === revision && isDeepStrictEqual(chatReadView.stored, before);
+        const visibleOps = ops.map((op): ChatOp => {
+            if (op.op === "append" && "after" in op.anchor && op.anchor.after === scope.rerollHistoryMessageId) {
+                const after = op.anchor.after;
+                const at = before.message.findIndex((message) => message.chatId === after);
+                const visible = new Set(chatReadView!.chat.message.map((message) => message.chatId));
+                const previous = before.message.slice(0, at).findLast((message) => visible.has(message.chatId));
+                return { ...op, anchor: previous?.chatId ? { after: previous.chatId } : { start: true } };
+            }
+            if (op.op === "replace")
+                return { ...op, chat: { ...op.chat, message: scopeHistoryMessages(scope, op.chat) } };
+            return op;
+        });
+        chatReadView.chat = reduceChatOps(chatReadView.chat, visibleOps);
+        chatReadView.stored = reduceChatOps(chatReadView.stored, ops);
+        if (fresh) chatReadView.revision = scope.chatRevision;
+    };
     const characterListeners = new Set<CharacterPatchListener>();
     /** After a Lua setter wrote the run's character: the active triggers merge the fields into their copies. */
     const characterPatched = (patch: Record<string, unknown>) => {
@@ -488,7 +527,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
 
     /**
      * One write to the job's chat: the chat is read again first and `build` makes the ops from it
-     * (indexes resolved, messages and metadata copied from the stored state, never an older copy),
+     * (stable targets resolved by the caller and conflicts checked against current fields),
      * written with that revision; nothing when it returns null. A lone note setter joins the job's
      * pending metadata; every other group flushes that metadata as its own write first.
      * A detached scope instead reduces the ops into its copy without storing or publishing them.
@@ -499,11 +538,11 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             throw latch(new LuaJobFatalError("A render does not write the chat"));
         }
         refreshAll();
-        const current = scopeChat(scope);
+        let current = scopeChat(scope);
         if (!current) {
             return;
         }
-        const ops = build(current);
+        let ops = build(current);
         if (!ops || ops.length === 0) {
             return;
         }
@@ -522,22 +561,45 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         }
         if (scope.detached) {
             replaceScopeChat(scope, reduceChatOps(current, ops));
+            acceptReadView(ops, current, scope.chatRevision);
             lastChat = scopeChat(scope);
             return;
         }
-        // A refused message group must not discard a setter that already took effect.
+        // Flushing metadata may refresh the scope. Rebuild at the write boundary as well.
         flushChatMetadata(job);
+        fence(ctx);
+        refreshAll();
+        current = scopeChat(scope);
+        if (!current) return;
+        ops = build(current);
+        if (!ops?.length) return;
         if (deps.lock && touchesGenerating(ops, current)) {
             console.warn("[Lua] A chat change was refused: a message is being generated");
             return;
         }
+        let accepted: { ops: ChatOp[]; before: Chat; revision: string } | undefined;
         let applied;
         try {
-            applied = job.write(() => ({
-                chats: [
-                    { characterId: scope.characterId, chatId: scope.chatId, baseRevision: scope.chatRevision, ops },
-                ],
-            }));
+            applied = job.write(() => {
+                // A retry can refuse after an earlier attempt built operations but did not commit them.
+                accepted = undefined;
+                fence(ctx);
+                refreshAll();
+                current = scopeChat(scope);
+                if (!current) return {};
+                ops = build(current);
+                if (!ops?.length) return {};
+                if (deps.lock && touchesGenerating(ops, current)) {
+                    console.warn("[Lua] A chat change was refused: a message is being generated");
+                    return {};
+                }
+                accepted = { ops, before: current, revision: scope.chatRevision };
+                return {
+                    chats: [
+                        { characterId: scope.characterId, chatId: scope.chatId, baseRevision: scope.chatRevision, ops },
+                    ],
+                };
+            });
         } catch (error) {
             if (
                 error instanceof JobWriteConflictError &&
@@ -551,9 +613,11 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             }
             throw latch(error);
         }
+        if (!accepted) return;
         if (refreshChatAfterWrite(store, scope, applied.chats[0], applied.written?.chats[0])) {
             lastChat = scopeChat(scope);
         }
+        acceptReadView(accepted.ops, accepted.before, accepted.revision);
         refreshCharacters();
         job.emitRecords({ chats: [{ characterId: scope.characterId, id: scope.chatId }] });
     };
@@ -1473,9 +1537,16 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                 }
                 return undefined;
             }
+            const before = messages().at(index as number);
+            const data = luaText(value) ?? "";
             writeChat((chat) => {
-                const message = scopeHistoryMessages(scope, chat).at(index as number);
-                return message?.chatId ? [{ op: "setText", id: message.chatId, text: luaText(value) ?? "" }] : null;
+                const current = chat.message.find((message) => message.chatId === before?.chatId);
+                if (!before?.chatId || !current) return null;
+                if (current.data !== before.data && current.data !== data) {
+                    console.warn("[Lua] A text change was refused: the message changed since it was read");
+                    return null;
+                }
+                return [{ op: "patchMessage", id: before.chatId, set: { data } }];
             }, ctx);
             return undefined;
         },
@@ -1490,11 +1561,16 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                 }
                 return undefined;
             }
+            const before = messages().at(index as number);
+            const role = roleOf(value);
             writeChat((chat) => {
-                const message = scopeHistoryMessages(scope, chat).at(index as number);
-                return message?.chatId
-                    ? [{ op: "setMessage", message: { ...structuredClone(message), role: roleOf(value) } }]
-                    : null;
+                const current = chat.message.find((message) => message.chatId === before?.chatId);
+                if (!before?.chatId || !current) return null;
+                if (current.role !== before.role && current.role !== role) {
+                    console.warn("[Lua] A role change was refused: the message changed since it was read");
+                    return null;
+                }
+                return [{ op: "patchMessage", id: before.chatId, set: { role } }];
             }, ctx);
             return undefined;
         },
@@ -1506,11 +1582,13 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                 working.chat.message = working.chat.message.slice(start as number, end as number);
                 return undefined;
             }
+            const view = messages();
+            const kept = new Set(view.slice(start as number, end as number).map((message) => message.chatId!));
+            const removed = view.filter((message) => !kept.has(message.chatId!)).map((message) => message.chatId!);
             writeChat((chat) => {
-                const view = scopeHistoryMessages(scope, chat);
-                const kept = new Set(view.slice(start as number, end as number).map((message) => message.chatId!));
-                const removed = view.filter((message) => !kept.has(message.chatId!)).map((message) => message.chatId!);
-                return removed.length > 0 ? [{ op: "remove", ids: removed }] : null;
+                const present = new Set(chat.message.map((message) => message.chatId));
+                const ids = removed.filter((id) => present.has(id));
+                return ids.length ? [{ op: "remove", ids }] : null;
             }, ctx);
             return undefined;
         },
@@ -1522,10 +1600,14 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                 working.chat.message.splice(index as number, 1);
                 return undefined;
             }
-            writeChat((chat) => {
-                const message = scopeHistoryMessages(scope, chat).at(index as number);
-                return message?.chatId ? [{ op: "remove", ids: [message.chatId] }] : null;
-            }, ctx);
+            const message = messages().at(index as number);
+            writeChat(
+                (chat) =>
+                    message?.chatId && chat.message.some((current) => current.chatId === message.chatId)
+                        ? [{ op: "remove", ids: [message.chatId] }]
+                        : null,
+                ctx,
+            );
             return undefined;
         },
         addChat: ([, role, value], ctx) => {
@@ -1556,22 +1638,32 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                 working.chat.message.splice(index as number, 0, { role: roleOf(role), data: luaText(value) ?? "" });
                 return undefined;
             }
+            const all = messages();
+            const at = Math.trunc(index as number) || 0;
+            const position = at < 0 ? Math.max(all.length + at, 0) : Math.min(at, all.length);
+            const previous = position === 0 ? null : all[position - 1].chatId!;
+            const boundary = all[position]?.chatId;
+            const inserted: Message = { role: roleOf(role), data: luaText(value) ?? "", chatId: randomUUID() };
+            const anchor = historyInsertionAnchor(
+                (chatReadView?.stored ?? scopeChat(scope) ?? lastChat)!,
+                scope.rerollHistoryMessageId,
+                previous,
+                new Set(all.map((message) => message.chatId!)),
+            );
             writeChat((chat) => {
-                // Where `splice(index, 0, ...)` would insert.
-                const all = scopeHistoryMessages(scope, chat);
-                const at = Math.trunc(index as number) || 0;
-                const position = at < 0 ? Math.max(all.length + at, 0) : Math.min(at, all.length);
-                const previous = position === 0 ? null : all[position - 1].chatId!;
-                const anchor = historyInsertionAnchor(
-                    chat,
-                    scope.rerollHistoryMessageId,
-                    previous,
-                    new Set(all.map((message) => message.chatId!)),
-                );
+                const present = new Set(chat.message.map((message) => message.chatId!));
+                if (
+                    (previous !== null && !present.has(previous)) ||
+                    (boundary && !present.has(boundary)) ||
+                    ("after" in anchor && !present.has(anchor.after))
+                ) {
+                    console.warn("[Lua] An insertion was refused: its read anchor is gone");
+                    return null;
+                }
                 return [
                     {
                         op: "append",
-                        messages: [{ role: roleOf(role), data: luaText(value) ?? "", chatId: randomUUID() }],
+                        messages: [inserted],
                         anchor,
                     },
                 ];
@@ -1590,10 +1682,30 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                 working.chat.message = fullChatMessages(working.chat.message, realValue);
                 return undefined;
             }
-            writeChat(
-                (chat) => [{ op: "replace", chat: { ...chat, message: fullChatMessages(chat.message, realValue) } }],
-                ctx,
-            );
+            const stored = scopeChat(scope);
+            if (!chatReadView && !stored) return undefined;
+            const baseline = chatReadView ?? {
+                stored: structuredClone(stored),
+                revision: scope.chatRevision,
+            };
+            writeChat((chat) => {
+                if (baseline.revision !== scope.chatRevision || !isDeepStrictEqual(chat, baseline.stored)) {
+                    console.warn("[Lua] A full chat replacement was refused: the chat changed since it was read");
+                    return null;
+                }
+                const visible = fullChatMessages(scopeHistoryMessages(scope, chat), realValue);
+                const hidden = chat.message.find((message) => message.chatId === scope.rerollHistoryMessageId);
+                if (hidden) {
+                    const at = chat.message.indexOf(hidden);
+                    const ids = new Set(visible.map((message) => message.chatId));
+                    const previous = chat.message.slice(0, at).findLast((message) => ids.has(message.chatId));
+                    const position = previous
+                        ? visible.findIndex((message) => message.chatId === previous.chatId) + 1
+                        : 0;
+                    visible.splice(position, 0, hidden);
+                }
+                return [{ op: "replace", chat: { ...chat, message: visible } }];
+            }, ctx);
             return undefined;
         },
         reloadDisplay: (_args, ctx) => {
@@ -1606,8 +1718,8 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             if (!isSafe(ctx)) {
                 return undefined;
             }
-            // The displayed (live) chat's message at that position.
-            const live = liveChat().message;
+            // Resolve the invocation's visible position to the same message id after refreshes.
+            const live = messages();
             const message = Number.isInteger(index) && (index as number) >= 0 ? live[index as number] : undefined;
             if (message?.chatId) {
                 job.channel.notice({
@@ -1746,10 +1858,17 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             const loreName = luaText(name);
             const loreContent = luaText(content);
             const upserted = (localLore: loreBook[] | undefined): loreBook[] => {
+                const existing = localLore?.find((book) => book.comment === loreName);
                 const newLocalLoreBooks = (structuredClone(localLore ?? []) as loreBook[]).filter(
                     (book) => book.comment !== loreName,
                 );
                 newLocalLoreBooks.push({
+                    ...(existing &&
+                        Object.fromEntries(
+                            ["id", "folder", "bookVersion"]
+                                .filter((key) => existing[key as keyof loreBook] !== undefined)
+                                .map((key) => [key, existing[key as keyof loreBook]]),
+                        )),
                     alwaysActive,
                     comment: loreName,
                     content: loreContent,
@@ -2017,6 +2136,24 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         evaluator,
         services,
         listTools: (ctx) => (jobTools ? jobTools.list(ctx) : Promise.resolve(null)),
+        async withChatReadView(run) {
+            const previous = chatReadView;
+            fence();
+            refreshAll();
+            const stored = scopeChat(scope) ?? lastChat;
+            chatReadView = stored
+                ? {
+                      stored: structuredClone(stored),
+                      chat: structuredClone(working?.chat ?? liveChat()),
+                      revision: scope.chatRevision,
+                  }
+                : null;
+            try {
+                return await run();
+            } finally {
+                chatReadView = previous;
+            }
+        },
         async withWorking(next, fn) {
             const previous = working;
             working = next;

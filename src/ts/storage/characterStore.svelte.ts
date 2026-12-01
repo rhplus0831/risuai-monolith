@@ -1,9 +1,10 @@
+import isEqual from "lodash/isEqual";
 import { untrack } from "svelte";
 import { v4 } from "uuid";
 import type { character, groupChat } from "../../../shared/database.ts";
 import type { DeepReadonly } from "../../../shared/readonly.ts";
 import { selectCharacter, selection } from "./selection.svelte";
-import { CharacterShapeError, normalizeCharacter } from "../../../shared/characters.ts";
+import { CharacterShapeError, normalizeCharacter, supaMemoryOnCount } from "../../../shared/characters.ts";
 import { ModuleShapeError, upgradeLorebook } from "../../../shared/modules.ts";
 import type { Chat } from "../../../shared/database.ts";
 import {
@@ -68,7 +69,7 @@ export type AnyClientCharacter = ClientCharacter | ClientGroup;
 /** Fields a character patch may not set (`CHARACTER_FIXED_FIELDS`, shared with the server's RisuAccess host). */
 const FIXED_FIELDS = CHARACTER_FIXED_FIELDS;
 /** Fields of an input that never become record fields (the chats go to the chat module; the render key is client-only). */
-const INPUT_EXCLUDED = new Set(["chats", "chatPage", "reloadKeys"]);
+const INPUT_EXCLUDED = new Set(["chats", "chatPage", "reloadKeys", "__risuReadToken", "chatSummaries"]);
 
 function list(): AnyClientCharacter[] {
     return (trackedCharacters<AnyClientCharacter[]>() ?? []) as AnyClientCharacter[];
@@ -323,8 +324,52 @@ export function replaceCharacterFields(char: unknown, indexHint?: number): boole
 }
 
 /**
+ * Reconciles a plugin's returned fields against its read. Arrays are indivisible fields: a
+ * concurrent edit keeps the current field and reports a conflict. A deleted identity stays deleted.
+ */
+export function reconcileCharacterFields(
+    baseline: Readonly<Record<string, unknown>>,
+    char: unknown,
+    indexHint?: number,
+): { applied: boolean; conflicts: string[] } {
+    checkCharacterInput(char);
+    if (typeof char.chaId !== "string" || char.chaId !== baseline.chaId) {
+        throw new MutationValidationError("character", "the supplied chaId does not match its read");
+    }
+    const index = indexHint !== undefined && list()[indexHint]?.chaId === char.chaId ? indexHint : indexOf(char.chaId);
+    if (index === -1) return { applied: false, conflicts: ["chaId"] };
+    const fields = normalizedFields(
+        detach(Object.fromEntries(Object.entries(char).filter(([key]) => !INPUT_EXCLUDED.has(key)))),
+        "character",
+    );
+    const current = list()[index] as unknown as Record<string, unknown>;
+    const merged = { ...current };
+    const conflicts: string[] = [];
+    for (const key of new Set([...Object.keys(baseline), ...Object.keys(fields)])) {
+        if (INPUT_EXCLUDED.has(key) || key === "chaId" || key === "lastInteraction" || key === "supaMemoryOnCount")
+            continue;
+        const before = Object.hasOwn(baseline, key) ? baseline[key] : undefined;
+        const next = Object.hasOwn(fields, key) ? fields[key] : undefined;
+        const now = Object.hasOwn(current, key) ? current[key] : undefined;
+        if (isEqual(next, before) || isEqual(now, next)) continue;
+        if (!isEqual(now, before)) {
+            conflicts.push(key);
+            continue;
+        }
+        if (Object.hasOwn(fields, key)) {
+            Object.defineProperty(merged, key, { value: next, enumerable: true, writable: true, configurable: true });
+        } else delete merged[key];
+    }
+    if (merged.supaMemory && !current.supaMemory) {
+        merged.supaMemoryOnCount = supaMemoryOnCount(list()[index]) + 1;
+    }
+    if (!isEqual(current, merged)) writeCharacterFieldsAt(index, merged as unknown as AnyCharacter);
+    return { applied: true, conflicts };
+}
+
+/**
  * Puts a character with another `chaId` at `index` (an existing index, or the list's length to
- * append) in place of the one there: a plugin's `setCharacterToIndex` with a different character.
+ * append) in place of the one there, for internal structural replacements.
  * Refused when `char` has the id of the character there (that is `replaceCharacterFields` plus the
  * chat module's `reconcileCharacterChats`), when the character there is generating a reply, or when
  * another character already has the new `chaId`. Replaces the old id in the character order,
@@ -417,7 +462,9 @@ export function removeCharacter(chaId: string): boolean {
  * ones generating a reply are kept. The order is repaired once. Returns the ids it removed.
  */
 export function removeCharacters(ids: readonly string[]): string[] {
-    const removable = ids.filter((chaId) => indexOf(chaId) !== -1 && !isCharacterGenerating(chaId));
+    if (ids.length === 0) return [];
+    const existing = new Set(list().map((character) => character.chaId));
+    const removable = ids.filter((chaId) => existing.has(chaId) && !isCharacterGenerating(chaId));
     if (removable.length === 0) {
         return [];
     }

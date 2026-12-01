@@ -379,6 +379,13 @@ interface Persona {
  * Database subset with limited access to allowed keys only.
  * Plugins can only access these specific database properties for security.
  */
+/** Host-issued, enumerable token that survives RPC and object spreading. Never persist it yourself. */
+type PluginRead<T> = T & { __risuReadToken?: string };
+/** Supply the original token explicitly when constructing a new write object. */
+interface PluginWriteOptions { readToken?: string }
+/** Optional structured write outcome; legacy setters may still return undefined on refusal. */
+interface PluginWriteResult { applied: boolean; conflicts: string[] }
+
 interface DatabaseSubset {
     /**
      * Characters in storage order. Archived group chats stay stored and are hidden from plugins.
@@ -386,7 +393,7 @@ interface DatabaseSubset {
      * each has chatSummaries: { id: string; name: string; lastMessageAt?: number }[] in chat
      * order instead of chats and chatPage. Unknown times are omitted; there are no message counts.
      */
-    characters?: any[];
+    characters?: PluginRead<any>[];
     /** Risuai modules */
     modules?: RisuModule[];
     /** Enabled module IDs */
@@ -1348,7 +1355,7 @@ interface RisuaiPluginAPI {
     // ========== Character APIs ==========
 
     /**
-     * Gets the current character, retaining read baselines for its chats (up to 16 per plugin instance).
+     * Gets the current character, retaining instance-bound read tokens under a shared byte budget.
      * Chats include readable, read-only `memos`, the person's own notes (see getChatFromIndex).
      * @returns Current character object
      *
@@ -1358,7 +1365,7 @@ interface RisuaiPluginAPI {
      * console.log(`Current character: ${char.name}`);
      * ```
      */
-    getCharacter(): Promise<any>;
+    getCharacter(): Promise<PluginRead<any>>;
 
     /**
      * Sets the current character. Its chats use the same read-baseline rules as setChatToIndex.
@@ -1375,11 +1382,12 @@ interface RisuaiPluginAPI {
      * Requires the `dbWrite` permission; the write is skipped if the user declines.
      */
     setCharacter(character: any): Promise<void>;
+    setCharacter(character: any, options: PluginWriteOptions): Promise<PluginWriteResult | void>;
 
     /**
      * @deprecated Use getCharacter() instead
      */
-    getChar(): Promise<any>;
+    getChar(): Promise<PluginRead<any>>;
 
     /**
      * @deprecated Use setCharacter() instead
@@ -1387,22 +1395,23 @@ interface RisuaiPluginAPI {
      * Requires the `dbWrite` permission; the write is skipped if the user declines.
      */
     setChar(character: any): Promise<void>;
+    setChar(character: any, options: PluginWriteOptions): Promise<PluginWriteResult | void>;
 
     /**
-     * Gets a character by index, retaining read baselines for its chats (up to 16 per plugin instance).
+     * Gets a character by index, retaining instance-bound read tokens under a shared byte budget.
      * Chats include readable, read-only `memos`, the person's own notes (see getChatFromIndex).
      * Character indexes skip archived group chats. An index saved before groups were archived may
      * now name another character. Re-resolve it by chaId before use.
      * @param index - Character index
      * @returns Character object or null if not found
      */
-    getCharacterFromIndex(index: number): Promise<any|null>;
+    getCharacterFromIndex(index: number): Promise<PluginRead<any>|null>;
 
     /**
      * Saves a character at a specific index. Its `chats` use the same read-baseline rules as
      * setChatToIndex: new or missing ids create chats. Omitted chats keep their slots. Plugins cannot
      * delete chats. `chatPage` selects an active chat from the supplied list in this tab only. A
-     * character that is generating a reply is not replaced by one with another `chaId`.
+     * supplied chaId must match the captured character; these setters never replace identities.
      * Writes never change a chat's `memos`; chats a plugin creates start without memos.
      * @param index - Character index
      * @param character - Character object to save
@@ -1410,16 +1419,17 @@ interface RisuaiPluginAPI {
      * Requires the `dbWrite` permission; the write is skipped if the user declines.
      */
     setCharacterToIndex(index: number, character: any): Promise<void>;
+    setCharacterToIndex(index: number, character: any, options: PluginWriteOptions): Promise<PluginWriteResult | void>;
 
     /**
-     * Gets a chat by index, retaining its read baseline (up to 16 chats per plugin instance).
+     * Gets a chat by index, retaining an instance-bound read token under a shared byte budget.
      * `memos` holds the person's own notes: `{ [id]: { text, messageIds?, createdAt, updatedAt, pinned? } }`.
      * It is readable and read-only: writes never change it, and chats a plugin creates start without memos.
      * @param characterIndex - Character index
      * @param chatIndex - Chat index
      * @returns Chat object or null if not found
      */
-    getChatFromIndex(characterIndex: number, chatIndex: number): Promise<any|null>;
+    getChatFromIndex(characterIndex: number, chatIndex: number): Promise<PluginRead<any>|null>;
 
     /**
      * Parses Risu CBS macros using the currently selected character and active chat.
@@ -1464,10 +1474,11 @@ interface RisuaiPluginAPI {
     
 
     /**
-     * Saves a chat at a specific index. Changes are compared with this plugin instance's latest
-     * retained read (messages matched by `chatId`), preserving fields and messages changed by others
-     * that your copy left alone. The baseline is consumed once; without one, comparison uses the
-     * current chat. Reads retain at most 16 chats, evicting the least recently read; unload clears them.
+     * Saves the captured chat identity using its __risuReadToken (or options.readToken).
+     * Changed fields are compared with the immutable read; conflicts keep the current value.
+     * Successful writes consume their tokens. Missing, consumed, evicted, foreign, and unloaded
+     * tokens cannot authorize existing-record writes. Plugin Settings can allow legacy unsafe
+     * fallback for this plugin; a mismatched chat.id is always refused.
      * Reordering messages after the chat changed drops the reorder with a console warning.
      * Skipped (with a console warning) when it changes the message a reply is being generated into.
      * The chat's `memos` (the person's own notes) is read-only; writes never change or remove it.
@@ -1478,6 +1489,7 @@ interface RisuaiPluginAPI {
      * Requires the `dbWrite` permission; the write is skipped if the user declines.
      */
     setChatToIndex(characterIndex: number, chatIndex: number, chat: any): Promise<void>;
+    setChatToIndex(characterIndex: number, chatIndex: number, chat: any, options: PluginWriteOptions): Promise<PluginWriteResult | void>;
 
     /**
      * Gets the current character index
@@ -1600,10 +1612,12 @@ interface RisuaiPluginAPI {
      * chats are read normally; hooks and fallback reads load the character's chats first.
      * @throws Error for an invalid offset or limit.
      */
-    getChats(chaId: string, options?: { offset?: number; limit?: number }): Promise<{ chats: any[]; total: number }|null>;
+    getChats(chaId: string, options?: { offset?: number; limit?: number }): Promise<{ chats: PluginRead<any>[]; total: number }|null>;
 
     /**
-     * Sets the database (lightweight save)
+     * Sets the database (lightweight save). Existing characters and chats require their read tokens.
+     * Omitted characters remain intact unless the user enables legacy unsafe writes for this plugin.
+     * Summary read tokens authorize character fields only; chat/message writes require full reads.
      * `selectedPersona` is an index into `personas` (applied after `personas` when both are given)
      * and changes only this client's selection; `personas` is normalized (never empty, every entry
      * with an id and string name, icon, personaPrompt, and note).
@@ -1620,6 +1634,7 @@ interface RisuaiPluginAPI {
      * Requires the `dbWrite` permission; the write is skipped if the user declines.
      */
     setDatabaseLite(db: Omit<DatabaseSubset, "plugins">): Promise<void>;
+    setDatabaseLite(db: Omit<DatabaseSubset, "plugins">, options: PluginWriteOptions): Promise<PluginWriteResult | void>;
 
     /**
      * Sets the database (full save with sync)
@@ -1634,6 +1649,7 @@ interface RisuaiPluginAPI {
      * Requires the `dbWrite` permission; the write is skipped if the user declines.
      */
     setDatabase(db: DatabaseSubset): Promise<void>;
+    setDatabase(db: DatabaseSubset, options: PluginWriteOptions): Promise<PluginWriteResult | void>;
 
     // ========== Color Scheme APIs ==========
 

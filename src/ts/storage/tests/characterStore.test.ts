@@ -562,3 +562,48 @@ describe("the readers' API (selectedCharacter, characterList, characterSnapshot)
         expect(characterStore.characterSnapshot("nope")).toBeUndefined();
     });
 });
+
+describe("reconcileCharacterFields", () => {
+    it("merges independent fields, retains same-field conflicts, and treats lore and scripts as whole arrays", async () => {
+        const { characterStore: store, character, sync, record } = await boot();
+        const lore = [
+            { key: "one", content: "before" },
+            { key: "two", content: "before" },
+        ];
+        const scripts = [{ comment: "one", type: "manual", conditions: [], effect: [] }];
+        store.updateCharacter("c", { desc: "before", globalLore: lore, triggerscript: scripts });
+        const baseline = plain(character("c"));
+        const remote = {
+            desc: "remote",
+            globalLore: [{ ...lore[0], content: "remote" }, lore[1]],
+            triggerscript: [{ ...scripts[0], comment: "remote" }],
+        };
+        store.updateCharacter("c", remote);
+        const copy = {
+            ...baseline,
+            name: "plugin",
+            desc: "plugin",
+            globalLore: [lore[0], { ...lore[1], content: "plugin" }],
+            triggerscript: [...scripts, { ...scripts[0], comment: "plugin" }],
+        };
+        const result = store.reconcileCharacterFields(baseline, copy);
+        expect(result.applied).toBe(true);
+        expect(result.conflicts.sort()).toEqual(["desc", "globalLore", "triggerscript"]);
+        await sync.flushResources();
+        expect(record("characters", "c")).toMatchObject({ ...remote, name: "plugin" });
+    });
+
+    it("does not recreate a deleted character or apply its fields to the next index", async () => {
+        const { characterStore: store, character, sync, record } = await boot();
+        const baseline = plain(character("c"));
+        store.addCharacter({ chaId: "next", name: "Next", chats: [] });
+        store.removeCharacter("c");
+        expect(store.reconcileCharacterFields(baseline, { ...baseline, name: "stale" }, 0)).toEqual({
+            applied: false,
+            conflicts: ["chaId"],
+        });
+        await sync.flushResources();
+        expect(store.characterList().map(({ chaId, name }) => [chaId, name])).toEqual([["next", "Next"]]);
+        expect(record("characters", "c")).toBeUndefined();
+    });
+});

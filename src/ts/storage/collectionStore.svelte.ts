@@ -527,11 +527,12 @@ export function setPlugins(list: unknown) {
 
 /**
  * Installs a plugin, replacing the installed one with the same name. Only the predecessor's
- * completion-wait, chat instance and instance-local key settings carry over; an import or plugin
- * API replacement cannot set them.
+ * legacy-write opt-in, completion-wait, chat instance and instance-local key settings carry over;
+ * an import or plugin API replacement cannot set them.
  */
 export function upsertPlugin(plugin: unknown) {
     const entry = checkedPlugin("plugin", plugin);
+    delete entry.allowLegacyUnsafeWrites;
     delete entry.completionWait;
     delete entry.completionQuietSeconds;
     delete entry.chatInstances;
@@ -542,6 +543,9 @@ export function upsertPlugin(plugin: unknown) {
         settings.plugins.push(entry);
     } else {
         const previous = settings.plugins[index];
+        if (previous.allowLegacyUnsafeWrites !== undefined) {
+            entry.allowLegacyUnsafeWrites = previous.allowLegacyUnsafeWrites;
+        }
         if (previous.completionWait !== undefined) {
             entry.completionWait = previous.completionWait;
         }

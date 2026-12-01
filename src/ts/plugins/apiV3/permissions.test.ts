@@ -848,12 +848,39 @@ describe("dbWrite", () => {
     const ref = { chaId: "write-character", chatId: "write-chat" };
     const character = (name: string) => ({ chaId: ref.chaId, type: "character", name });
     const setters = [
-        { name: "setDatabase", args: (value: string) => [{ theme: value }], field: "theme" },
-        { name: "setDatabaseLite", args: (value: string) => [{ theme: value }], field: "theme" },
-        { name: "setChar", args: (value: string) => [character(value)], field: "name" },
-        { name: "setCharacter", args: (value: string) => [character(value)], field: "name" },
-        { name: "setCharacterToIndex", args: (value: string) => [0, character(value)], field: "name" },
-        { name: "setChatToIndex", args: (value: string) => [0, 0, { note: value }], field: "note" },
+        { name: "setDatabase", args: async (_api: CapturedApi, value: string) => [{ theme: value }], field: "theme" },
+        {
+            name: "setDatabaseLite",
+            args: async (_api: CapturedApi, value: string) => [{ theme: value }],
+            field: "theme",
+        },
+        {
+            name: "setChar",
+            args: async (api: CapturedApi, value: string) => [{ ...(await api.getChar()), name: value }],
+            field: "name",
+        },
+        {
+            name: "setCharacter",
+            args: async (api: CapturedApi, value: string) => [{ ...(await api.getCharacter()), name: value }],
+            field: "name",
+        },
+        {
+            name: "setCharacterToIndex",
+            args: async (api: CapturedApi, value: string) => [
+                0,
+                { ...(await api.getCharacterFromIndex(0)), name: value },
+            ],
+            field: "name",
+        },
+        {
+            name: "setChatToIndex",
+            args: async (api: CapturedApi, value: string) => [
+                0,
+                0,
+                { ...(await api.getChatFromIndex(0, 0)), note: value },
+            ],
+            field: "note",
+        },
     ];
     const stored = () => ({
         theme: settings.ui.theme,
@@ -888,9 +915,10 @@ describe("dbWrite", () => {
             expect(await api.requestPluginPermission("db")).toBe(true);
             expect(confirm).not.toHaveBeenCalled();
 
+            const firstArgs = await args(api, "granted");
             let answer!: (value: boolean) => void;
             confirm.mockReturnValueOnce(new Promise<boolean>((resolve) => (answer = resolve)));
-            const pending = api[name](...args("granted"));
+            const pending = api[name](...firstArgs);
             await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
             expect(confirm).toHaveBeenCalledWith(language.dbWriteConsent.replace("{}", plugin.name));
             expect(stored()).toEqual(original);
@@ -901,7 +929,7 @@ describe("dbWrite", () => {
                 { grants: ["h(script-a)_dbWrite"], lastGrantTime: { [`${plugin.name}_dbWrite_lastGrantTime`]: now } },
                 expect.any(Function),
             );
-            await api[name](...args("cached grant"));
+            await api[name](...(await args(api, "cached grant")));
             expect(stored()).toEqual({ ...original, [field]: "cached grant" });
             expect(confirm).toHaveBeenCalledTimes(1);
 
@@ -912,7 +940,7 @@ describe("dbWrite", () => {
             const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
             onTestFinished(() => warn.mockRestore());
             for (let call = 0; call < 2; call++) {
-                await expect(denied[name](...args("must not write"))).resolves.toBeUndefined();
+                await expect(denied[name](...(await args(api, "must not write")))).resolves.toBeUndefined();
                 expect(stored()).toEqual({ ...original, [field]: "cached grant" });
                 expect(warn).toHaveBeenNthCalledWith(
                     call + 1,
@@ -979,7 +1007,7 @@ describe("dbWrite", () => {
         const before = new Set(pluginHooks.chatOutput);
         await api.addRisuChatListener("output", async () => {
             for (const { name, args } of setters) {
-                await expect(api[name](...args("must not write"))).resolves.toBeUndefined();
+                await expect(api[name](...(await args(api, "must not write")))).resolves.toBeUndefined();
                 expect(stored()).toEqual(original);
             }
         });

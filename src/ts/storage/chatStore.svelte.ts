@@ -1,3 +1,4 @@
+import isEqual from "lodash/isEqual";
 // First: module effects elsewhere (`stores.svelte`) read `selectedChat()` while this module may still be loading.
 import {
     onCharacterSelectionChanged,
@@ -4833,7 +4834,23 @@ export function captureChatBaseline(ref: ChatRef, copy?: DeepReadonly<Chat>): Ch
     };
 }
 
-const nonMetaKeys = new Set(["message", "id", "isStreaming", "activeStreamingDisplayOptimizationMode"]);
+const nonMetaKeys = new Set([
+    "__risuReadToken",
+    "message",
+    "id",
+    "isStreaming",
+    "activeStreamingDisplayOptimizationMode",
+]);
+
+/** Explicit opt-in: ordinary hooks keep their existing merge policy. */
+export type PluginChatConflictPolicy = {
+    strict: boolean;
+    membershipVersion?: number;
+    knownChatIds?: ReadonlySet<string>;
+    onConflict?: (field: string) => void;
+    onSettled?: (ref: ChatRef) => void;
+};
+export type ChatResult = { applied: boolean; conflicts: string[] };
 
 /**
  * Applies what a hook changed in its copy of a chat (`result`) against the copy it started from
@@ -4853,22 +4870,35 @@ export function applyChatResult(
     baseline: ChatBaseline,
     result: DeepReadonly<Chat>,
     preserveFields: readonly (keyof ChatBindingFields | "memos")[] = [],
-) {
+    policy?: PluginChatConflictPolicy,
+): ChatResult {
+    const conflicts: string[] = [];
+    const conflict = (field: string) => {
+        conflicts.push(field);
+        policy?.onConflict?.(field);
+    };
+    const refuse = (field: string): ChatResult => {
+        conflict(field);
+        return { applied: false, conflicts };
+    };
     const { ref } = baseline;
+    if (policy?.strict && result.id !== ref.chatId) return refuse("id");
     const current = heldChat(ref);
     if (!current) {
-        return;
+        return refuse("target");
     }
     if (baseline.owner !== undefined && baseline.owner !== lifetimeOf(ref.chaId)) {
         console.warn("[Chat] A change to a chat whose character's chats were replaced meanwhile is dropped");
-        return;
+        return refuse("target");
     }
     const next = clone<Chat>(result);
+    delete (next as Chat & { __risuReadToken?: string }).__risuReadToken;
     // A result without the character-derived defaults gets them (it never unsets them).
     prepareChatInput(next, requireCharacter(ref.chaId));
     next.message ??= [];
     const baseMessages = new Map(baseline.chat.message.map((message) => [message.chatId!, message]));
-    const currentIds = new Set(current.message.map((message) => message.chatId!));
+    const currentMessages = new Map(current.message.map((message) => [message.chatId!, message]));
+    const currentIds = new Set(currentMessages.keys());
     prepareMessages(next.message, new Set());
     for (const message of next.message) {
         // A new message may not reuse an id the chat already has.
@@ -4879,7 +4909,12 @@ export function applyChatResult(
     const resultIds = new Set(next.message.map((message) => message.chatId!));
     const removed = baseline.chat.message
         .map((message) => message.chatId!)
-        .filter((id) => !resultIds.has(id) && currentIds.has(id));
+        .filter((id) => !resultIds.has(id) && currentIds.has(id))
+        .filter((id) => {
+            if (!policy?.strict || isEqual(currentMessages.get(id), baseMessages.get(id))) return true;
+            conflict(`message.${id}.remove`);
+            return false;
+        });
     const changedMessages = next.message.filter((message) => {
         const before = baseMessages.get(message.chatId!);
         return before !== undefined && JSON.stringify(before) !== JSON.stringify(message);
@@ -4894,6 +4929,7 @@ export function applyChatResult(
     for (const message of changedMessages) {
         const id = message.chatId!;
         if (!currentIds.has(id)) {
+            if (policy?.strict) conflict(`message.${id}.deleted`);
             continue;
         }
         const beforeFields = baseMessages.get(id)! as unknown as Record<string, unknown>;
@@ -4902,6 +4938,15 @@ export function applyChatResult(
         const unset: string[] = [];
         for (const key of new Set([...Object.keys(beforeFields), ...Object.keys(afterFields)])) {
             if (key === "chatId" || JSON.stringify(beforeFields[key]) === JSON.stringify(afterFields[key])) {
+                continue;
+            }
+            const currentValue = (currentMessages.get(id)! as unknown as Record<string, unknown>)[key];
+            if (
+                policy?.strict &&
+                !isEqual(currentValue, beforeFields[key]) &&
+                !isEqual(currentValue, afterFields[key])
+            ) {
+                conflict(`message.${id}.${key}`);
                 continue;
             }
             if (Object.hasOwn(afterFields, key)) {
@@ -4918,7 +4963,10 @@ export function applyChatResult(
 
     // After every refusal of the whole result, so the notice speaks of a write that goes on.
     const replaces =
-        reordered && baseline.version === (versions.get(keyOf(ref.chaId, ref.chatId)) ?? 0) && !isChatGenerating(ref);
+        reordered &&
+        conflicts.length === 0 &&
+        baseline.version === (versions.get(keyOf(ref.chaId, ref.chatId)) ?? 0) &&
+        !isChatGenerating(ref);
     const modeAfter =
         replaces || JSON.stringify(next.memoryMode) !== JSON.stringify(baseline.chat.memoryMode)
             ? next.memoryMode
@@ -4936,8 +4984,9 @@ export function applyChatResult(
                 }
             }
             replaceChat(ref, next);
-            return;
+            return { applied: true, conflicts };
         }
+        if (policy?.strict) conflict("message.order");
         console.warn(
             "[Chat] A script reordered messages of a chat that changed meanwhile; the order change is dropped",
         );
@@ -4994,15 +5043,29 @@ export function applyChatResult(
             // meanwhile are kept. A map the baseline lacked counts as an empty one.
             const was: Record<string, unknown> = isPlainRecord(before) ? before : {};
             const copy = isPlainRecord(after) ? after : {};
+            const currentMap = (current as unknown as Record<string, unknown>)[key];
+            const now = isPlainRecord(currentMap) ? currentMap : {};
+            const allowed = (id: string, intended: unknown) => {
+                if (!policy?.strict || isEqual(now[id], was[id]) || isEqual(now[id], intended)) return true;
+                conflict(`${key}.${id}`);
+                return false;
+            };
             merges.push({
                 key,
                 entries: Object.fromEntries(
                     Object.entries(copy).filter(
-                        ([id, value]) => !Object.hasOwn(was, id) || JSON.stringify(was[id]) !== JSON.stringify(value),
+                        ([id, value]) =>
+                            (!Object.hasOwn(was, id) || JSON.stringify(was[id]) !== JSON.stringify(value)) &&
+                            allowed(id, value),
                     ),
                 ),
-                removals: Object.keys(was).filter((id) => !Object.hasOwn(copy, id)),
+                removals: Object.keys(was).filter((id) => !Object.hasOwn(copy, id) && allowed(id, undefined)),
             });
+            continue;
+        }
+        const now = (current as unknown as Record<string, unknown>)[key];
+        if (policy?.strict && !isEqual(now, before) && !isEqual(now, after)) {
+            conflict(key);
             continue;
         }
         if (Object.hasOwn(nextFields, key) && after !== undefined) {
@@ -5017,6 +5080,7 @@ export function applyChatResult(
     for (const { key, entries, removals } of merges) {
         mergeChatMeta(ref, key, entries, removals);
     }
+    return { applied: true, conflicts };
 }
 
 /**
@@ -5032,6 +5096,7 @@ export function reconcileCharacterChats(
     chatPage?: number,
     takeBaseline?: (ref: ChatRef) => ChatBaseline | undefined,
     preserveFields: readonly (keyof ChatBindingFields | "memos")[] = [],
+    policy?: PluginChatConflictPolicy,
 ) {
     const character = findCharacter(chaId);
     if (!character || !Array.isArray(incoming)) {
@@ -5049,12 +5114,21 @@ export function reconcileCharacterChats(
         }
         seen.add(chat.id);
     }
+    const canReorder = !policy?.strict || policy.membershipVersion === chatMembershipVersion(chaId);
     for (const chat of chats) {
+        delete (chat as Chat & { __risuReadToken?: string }).__risuReadToken;
         const ref = { chaId, chatId: chat.id! };
         if (isMember(ref)) {
-            if (!isActiveChat(ref)) continue;
+            if (!isActiveChat(ref)) {
+                policy?.onConflict?.(`chat.${chat.id}.inactive`);
+                continue;
+            }
             try {
                 const retained = takeBaseline?.(ref);
+                if (!retained && policy?.strict) {
+                    policy.onConflict?.(`chat.${chat.id}.baseline`);
+                    continue;
+                }
                 const baseline = retained ?? captureChatBaseline(ref);
                 if (!retained) {
                     // A plugin without its read baseline cannot remove memory choices it never held.
@@ -5064,23 +5138,45 @@ export function reconcileCharacterChats(
                         }
                     }
                 }
-                applyChatResult(baseline, chat, preserveFields);
+                const result = applyChatResult(
+                    baseline,
+                    chat,
+                    preserveFields,
+                    policy ? { ...policy, strict: policy.strict || !!retained } : undefined,
+                );
+                if (result.applied && result.conflicts.length === 0) policy?.onSettled?.(ref);
             } catch (error) {
+                policy?.onConflict?.(`chat.${chat.id}.refused`);
                 console.warn(
                     "[Chat] Skipped a plugin change to a chat (a message being generated, or a refused field)",
                     error,
                 );
             }
         } else {
+            if (policy?.knownChatIds?.has(chat.id!) || takeBaseline?.(ref)) {
+                policy?.onConflict?.(`chat.${chat.id}.deleted`);
+                continue;
+            }
             for (const key of preserveFields) delete chat[key];
             createChat(chaId, chat);
+            policy?.onSettled?.(ref);
         }
     }
     const selectedId = typeof chatPage === "number" ? chats[chatPage]?.id : undefined;
-    reorderActiveChats(
-        chaId,
-        chats.map((chat) => chat.id!),
-    );
+    if (canReorder) {
+        reorderActiveChats(
+            chaId,
+            chats.map((chat) => chat.id!),
+        );
+    } else {
+        const supplied = new Set(chats.map((chat) => chat.id!));
+        const currentOrder = activeChatList(chaId)
+            .map((chat) => chat.id)
+            .filter((id) => supplied.has(id));
+        const currentIds = new Set(currentOrder);
+        const desired = chats.map((chat) => chat.id!).filter((id) => currentIds.has(id));
+        if (!isEqual(currentOrder, desired)) policy?.onConflict?.("chats.order");
+    }
     if (selectedId !== undefined) selectChat(chaId, selectedId);
 }
 

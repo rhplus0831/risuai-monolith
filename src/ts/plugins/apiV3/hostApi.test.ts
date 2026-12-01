@@ -92,10 +92,12 @@ function installDatabase(fields: Record<string, unknown>) {
 
 const selectedPresetOf = () => settings.presets.find((preset: { id: string }) => preset.id === "preset") as any;
 
-async function makeApi(): Promise<CapturedApi> {
+let apiSequence = 0;
+async function makeApi(allowLegacyUnsafeWrites = false): Promise<CapturedApi> {
     captured.api = null;
     await executePluginV3({
-        name: `hostApi-test-${Math.random().toString(36).slice(2)}`,
+        name: `hostApi-test-${++apiSequence}`,
+        allowLegacyUnsafeWrites,
         script: "",
         version: "3.0",
     } as any);
@@ -380,10 +382,10 @@ describe("v3 character setters and the generation lock", () => {
 
         await api.setCharacterToIndex(0, { chaId: "other", type: "character", name: "Other", chats: [], chatPage: 0 });
         expect(characterList().map((character: any) => character.chaId)).toEqual(["c", "d"]);
-        expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/replacement was skipped/));
-        // A character that is not generating can be replaced.
+        expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/chaId does not match/));
+        // Identity checks also apply when no generation is running.
         await api.setCharacterToIndex(1, { chaId: "other", type: "character", name: "Other", chats: [], chatPage: 0 });
-        expect(characterList().map((character: any) => character.chaId)).toEqual(["c", "other"]);
+        expect(characterList().map((character: any) => character.chaId)).toEqual(["c", "d"]);
     });
 
     it("refuses a character list with duplicate ids before changing anything", async () => {
@@ -506,43 +508,33 @@ describe("v3 character setters normalize new characters", () => {
         expect(characterList().map((character: any) => character.name)).toEqual(["C", "D", "alias"]);
     });
 
-    it("normalizes a replacement character in setCharacterToIndex, and skips one whose chaId another character has", async () => {
-        const api = await makeApi();
-        await api.setCharacterToIndex(1, {
-            name: "replacement",
-            chats: [{ message: [], note: "", name: "R", localLore: [] }],
-        });
-        const r = characterList()[1] as any;
-        expect(typeof r.chaId).toBe("string");
-        expect(r.chaId).not.toBe("d");
-        expect(typeof r.chats[0].id).toBe("string");
-        expect(r.chatPage).toBe(0);
-        expect(chatStore.findChat({ chaId: r.chaId, chatId: r.chats[0].id })).toBeDefined();
+    it.each([undefined, "new", "c"])(
+        "refuses an indexed replacement chaId %s without changing either character",
+        async (chaId) => {
+            const api = await makeApi();
+            const before = JSON.parse(JSON.stringify(characterList()));
+            await api.setCharacterToIndex(1, { chaId, name: "Replacement", chats: [] });
+            expect(JSON.parse(JSON.stringify(characterList()))).toEqual(before);
+            expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/chaId does not match/));
+        },
+    );
 
-        await api.setCharacterToIndex(1, {
-            chaId: "c",
-            type: "character",
-            name: "a copy of c",
-            chats: [],
-            chatPage: 0,
-        });
-        expect(characterList().map((character: any) => character.chaId)).toEqual(["c", r.chaId]);
-        expect((characterList()[1] as any).name).toBe("replacement");
-        expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/another character already has/));
-    });
-
-    it("setCharacterToIndex prepares a new character as a creation, and gives a same-id replacement the defaults only", async () => {
+    it("normalizes a new list character and reconciles a later same-id field edit", async () => {
         const api = await makeApi();
         const oldLore = { key: "k", content: "<char>", bookVersion: 1 };
-        await api.setCharacterToIndex(1, {
-            chaId: "n",
-            name: "new",
-            firstMsgIndex: 1,
-            postHistoryInstructions: "moved",
-            ttsMode: "none",
-            globalLore: [oldLore],
+        await api.setDatabaseLite({
+            characters: [
+                {
+                    chaId: "n",
+                    name: "new",
+                    firstMsgIndex: 1,
+                    postHistoryInstructions: "moved",
+                    ttsMode: "none",
+                    globalLore: [oldLore],
+                },
+            ],
         });
-        const created = characterList()[1] as any;
+        const created = characterList().find(({ chaId }) => chaId === "n") as any;
         expect(created).toMatchObject({
             chaId: "n",
             desc: "",
@@ -553,14 +545,20 @@ describe("v3 character setters normalize new characters", () => {
         });
         expect(created.chats).toHaveLength(1);
         expect(created.chats[0]).toMatchObject({ name: "Chat 1", note: "moved", fmIndex: 1, localLore: [] });
-
-        // The same id: a whole replacement of the character's fields, with the defaults, no creation step.
-        await api.setCharacterToIndex(1, { chaId: "n", name: "replaced", globalLore: [oldLore], ttsMode: "none" });
-        const replaced = characterList()[1] as any;
-        expect(replaced).toMatchObject({ chaId: "n", name: "replaced", desc: "", ttsMode: "none" });
-        expect(JSON.parse(JSON.stringify(replaced.globalLore))).toEqual([oldLore]);
-        expect(replaced).not.toHaveProperty("creation_date");
-        expect(replaced.chats[0]).toMatchObject({ note: "moved", fmIndex: 1 });
+        const index = characterList().findIndex(({ chaId }) => chaId === "n");
+        const copy = await api.getCharacterFromIndex(index);
+        await api.setCharacterToIndex(index, { ...copy, name: "edited", globalLore: [oldLore], ttsMode: "none" });
+        expect(characterList()[index]).toMatchObject({
+            chaId: "n",
+            name: "edited",
+            ttsMode: "none",
+            creation_date: created.creation_date,
+            globalLore: [oldLore],
+        });
+        expect(chatStore.findChat({ chaId: "n", chatId: created.chats[0].id })).toMatchObject({
+            note: "moved",
+            fmIndex: 1,
+        });
     });
 });
 
@@ -592,6 +590,26 @@ describe("v3 index APIs address the character list's position", () => {
     afterEach(() => {
         selectCharacter(null);
     });
+
+    it.each(["setCharacterToIndex", "setCharacter", "setChar"])(
+        "%s refuses a removed read identity even with a legacy opt-in",
+        async (setter) => {
+            for (const legacy of [false, true]) {
+                installDatabase({ characters: [character("a", "A"), character("b", "B")] });
+                selectCharacter("a");
+                const api = await makeApi(legacy);
+                const copy = await api.getCharacterFromIndex(0);
+                removeCharacter("a");
+                selectCharacter("b");
+                const before = JSON.parse(JSON.stringify(characterList()));
+                copy.name = "Stale A";
+                const result =
+                    setter === "setCharacterToIndex" ? await api[setter](0, copy, {}) : await api[setter](copy, {});
+                expect(result).toEqual({ applied: false, conflicts: ["chaId"] });
+                expect(JSON.parse(JSON.stringify(characterList()))).toEqual(before);
+            }
+        },
+    );
 
     it("read the list position, unchanged by a reorder of the sidebar's order, with detached results", async () => {
         const api = await makeApi();
@@ -666,11 +684,15 @@ describe("v3 character setters and the memory turn-on count", () => {
         await api.setCharacterToIndex(0, { ...copy, desc: "edited", supaMemoryOnCount: 99 });
         expect(stored().desc).toBe("edited");
         expect(stored().supaMemoryOnCount).toBe(2);
-        await api.setCharacterToIndex(0, { ...copy, supaMemory: false, supaMemoryOnCount: 7 });
+        await api.setCharacterToIndex(0, {
+            ...(await api.getCharacterFromIndex(0)),
+            supaMemory: false,
+            supaMemoryOnCount: 7,
+        });
         expect(stored().supaMemory).toBe(false);
         expect(stored().supaMemoryOnCount).toBe(2);
         // Turned on again: counted once more.
-        await api.setCharacterToIndex(0, { ...copy, supaMemory: true });
+        await api.setCharacterToIndex(0, { ...(await api.getCharacterFromIndex(0)), supaMemory: true });
         expect(stored().supaMemoryOnCount).toBe(3);
     });
 
@@ -681,7 +703,11 @@ describe("v3 character setters and the memory turn-on count", () => {
         await api.setCharacterToIndex(0, { ...copy, desc: "edited", supaMemoryOnCount: 5 });
         expect(stored().desc).toBe("edited");
         expect("supaMemoryOnCount" in stored()).toBe(false);
-        await api.setCharacterToIndex(0, { ...copy, supaMemory: true, supaMemoryOnCount: 5 });
+        await api.setCharacterToIndex(0, {
+            ...(await api.getCharacterFromIndex(0)),
+            supaMemory: true,
+            supaMemoryOnCount: 5,
+        });
         expect(stored().supaMemoryOnCount).toBe(1);
     });
 
@@ -1223,10 +1249,11 @@ it("setChatToIndex refuses a changed memory projection with a notice while apply
             },
         });
         const api = await makeApi();
-        const current = await api.getChatFromIndex(0, 0);
+        let current = await api.getChatFromIndex(0, 0);
         expect(current.hypaV3Data).toEqual(projection);
         await api.setChatToIndex(0, 0, current);
         expect(warn).not.toHaveBeenCalled();
+        current = await api.getChatFromIndex(0, 0);
         current.hypaV3Data.summaries[0].text = "Plugin overwrite";
         current.note = "Plugin note";
         current.message[0].data = "Plugin edit";

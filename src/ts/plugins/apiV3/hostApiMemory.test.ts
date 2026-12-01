@@ -46,6 +46,7 @@ import { initializeRecords, takeRecordFields } from "src/ts/storage/records.svel
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { reconcileSelection, settings } from "src/ts/storage/settingsViews.svelte";
 import * as chats from "src/ts/storage/chatStore.svelte";
+import { stripPluginReadTokens } from "./pluginReadBaselines";
 import { executePluginV3 } from "./v3.svelte";
 import { declineStructuredMemory, resetStructuredMemorySummaries } from "src/ts/process/structuredMemory.svelte";
 
@@ -293,7 +294,9 @@ it("fetches the moved projection beyond the per-read cap after the window", asyn
     );
 
     authFetch.mockClear();
-    expect((await host.getDatabase(["characters"])).characters).toEqual(first.characters);
+    expect(stripPluginReadTokens(structuredClone((await host.getDatabase(["characters"])).characters))).toEqual(
+        stripPluginReadTokens(structuredClone(first.characters)),
+    );
     expect(authFetch).not.toHaveBeenCalled();
     passRecheckWindow();
     const second = await host.getDatabase(["characters"]);

@@ -398,7 +398,9 @@ export function createRunSetup(
                     : {}),
             };
         };
-        return asScript(() => (options.working ? bindings.withWorking(options.working, run) : run()));
+        return asScript(() =>
+            options.working ? bindings.withWorking(options.working, run) : bindings.withChatReadView(run),
+        );
     };
 
     const storedCharacter = () => {

@@ -340,6 +340,35 @@ describe("the plugin setDatabase host setter", () => {
         ]);
     });
 
+    it("cannot grant legacy unsafe writes to itself or an install and preserves host flags on updates", async () => {
+        const plugin = (name: string) => ({ name, script: "old", version: "3.0" });
+        settings.plugins = [
+            plugin("host-setter-test"),
+            { ...plugin("host-approved"), allowLegacyUnsafeWrites: true },
+        ] as any;
+        const { alertConfirm } = await import("src/ts/alert");
+        vi.mocked(alertConfirm).mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+        await captured.api!.setDatabase({
+            plugins: [
+                { ...plugin("host-setter-test"), script: "new", allowLegacyUnsafeWrites: true },
+                { ...plugin("new-plugin"), allowLegacyUnsafeWrites: true },
+                { ...plugin("host-approved"), script: "new", allowLegacyUnsafeWrites: false },
+            ],
+        });
+        expect(settings.plugins.find(({ name }) => name === "host-setter-test")).toMatchObject({ script: "new" });
+        expect(settings.plugins.find(({ name }) => name === "new-plugin")).toMatchObject({ script: "old" });
+        expect(settings.plugins.find(({ name }) => name === "host-setter-test")).not.toHaveProperty(
+            "allowLegacyUnsafeWrites",
+        );
+        expect(settings.plugins.find(({ name }) => name === "new-plugin")).not.toHaveProperty(
+            "allowLegacyUnsafeWrites",
+        );
+        expect(settings.plugins.find(({ name }) => name === "host-approved")).toMatchObject({
+            script: "new",
+            allowLegacyUnsafeWrites: true,
+        });
+    });
+
     it("setDatabaseLite ignores a plugin list while applying ordinary settings", async () => {
         await captured.api!.setDatabaseLite({
             plugins: [{ name: "ignored-by-lite", script: "", version: "3.0" }],
@@ -390,8 +419,14 @@ describe("the plugin setDatabase host setter", () => {
             });
             assembleChats([character], summaries, orders);
             seedChats(summaries, orders);
+            seedGrants({
+                grants: { "host-setter-script_db": true },
+                lastGrantTime: { "host-setter-test_db_lastGrantTime": Number.MAX_SAFE_INTEGER },
+            });
+            const readCharacter = (await captured.api!.getDatabase(["characters"], { chats: "summaries" }))
+                .characters[0];
             pending = captured.api!.setDatabaseLite({
-                characters: [{ ...character, name: "Updated", chats: [chat] }],
+                characters: [{ ...readCharacter, name: "Updated", chats: [chat] }],
                 temperature: 91,
                 maxContext: 9100,
             });

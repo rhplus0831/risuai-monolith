@@ -323,9 +323,9 @@ function liveDatabase(includeGroup = false) {
 
 let counter = 0;
 
-async function makeApi(name = `context-test-${++counter}`): Promise<CapturedApi> {
+async function makeApi(name = `context-test-${++counter}`, allowLegacyUnsafeWrites = false): Promise<CapturedApi> {
     const before = captured.apis.length;
-    await executePluginV3({ name, script: `script of ${name}`, version: "3.0" } as any);
+    await executePluginV3({ name, script: `script of ${name}`, version: "3.0", allowLegacyUnsafeWrites } as any);
     expect(captured.apis.length).toBe(before + 1);
     return captured.apis[before];
 }
@@ -503,17 +503,17 @@ describe("plugin access to a library with an archived group", () => {
         expect(seen).toEqual([1]);
     });
 
-    it("replaces the indexed character while preserving the archived record, chat and order entry", async () => {
+    it("refuses an indexed replacement while preserving the archived record, chat and order entry", async () => {
         const api = await makeApi();
         const group = plain(characterOf("g"));
         const ref = { chaId: "g", chatId: "g0" };
         const groupChat = plain(chatStore.findChat(ref));
         await api.setCharacterToIndex(1, { chaId: "replacement", name: "Replacement", chats: [chat("new")] });
-        expect(characterList().map(({ chaId }) => chaId)).toEqual(["a", "g", "replacement"]);
+        expect(characterList().map(({ chaId }) => chaId)).toEqual(["a", "g", "b"]);
         expect(plain(characterOf("g"))).toEqual(group);
         expect(chatStore.chatList("g").map(({ id }) => id)).toEqual(["g0"]);
         expect(plain(chatStore.findChat(ref))).toEqual(groupChat);
-        expect(plain(settings.characterOrder)).toEqual(["a", "g", "replacement"]);
+        expect(plain(settings.characterOrder)).toEqual(["a", "g", "b"]);
     });
 
     it("filters group ids from stored and incoming character orders, including folder members", async () => {
@@ -567,7 +567,7 @@ describe("a chatOutput listener for a chat that is not selected", () => {
             expect(characterOf("b").chatPage).toBe(0);
             expect(characterOf("b").name).toBe("Beta 2");
             // An explicit other page is the plugin's selection change, as outside a hook.
-            await api.setCharacter({ ...got, chatPage: 2 });
+            await api.setCharacter({ ...(await api.getCharacter()), chatPage: 2 });
             expect(characterOf("b").chatPage).toBe(2);
             // The legacy name reports the same.
             expect((await api.getChar()).chatPage).toBe(1);
@@ -677,6 +677,28 @@ describe("attribution", () => {
         expect(where(api)).toEqual([0, 0]);
     });
 
+    it.each(["setCharacter", "setChar"])(
+        "%s refuses a deleted hook character with or without legacy opt-in",
+        async (setter) => {
+            for (const legacy of [false, true]) {
+                liveDatabase();
+                selectCharacter("a");
+                const api = await makeApi(undefined, legacy);
+                const listener = await listenerOf(api, async () => {
+                    const copy = await api.getCharacter();
+                    expect(copy.chaId).toBe("a");
+                    removeCharacter("a");
+                    selectCharacter("b");
+                    const before = plain(characterOf("b"));
+                    copy.name = "stale hook write";
+                    await expect(api[setter](copy)).rejects.toBeInstanceOf(PluginTargetGoneError);
+                    expect(plain(characterOf("b"))).toEqual(before);
+                });
+                await invokeHook(listener, capturePluginContext(refA1), listenerArg);
+            }
+        },
+    );
+
     it("a call after the hook settled resolves to the selection, and the handoff slot is restored", async () => {
         const api = await makeApi();
         const listener = await listenerOf(api, async () => where(api));
@@ -733,7 +755,7 @@ describe("a chat instance's target", () => {
         expect([legacy.chaId, legacy.chats[legacy.chatPage].id]).toEqual(["b", "b1"]);
         await api.setChar({ ...legacy, desc: "legacy write" });
         expect(characterOf("b").desc).toBe("legacy write");
-        await api.setCharacter({ ...character, desc: "from b1" });
+        await api.setCharacter({ ...(await api.getCharacter()), desc: "from b1" });
         expect(characterOf("b").desc).toBe("from b1");
         expect(characterOf("a").desc).toBe("alpha");
 

@@ -438,10 +438,12 @@ export function createTriggerRuntime(host: TriggerHost) {
         };
         const writeLore = (change: GlobalLoreChange) => {
             const next = applyGlobalLoreChange(char.globalLore, change);
-            if (next) char.globalLore = next;
+            if (!next) return;
             if (!arg.displayMode && !services.patchCharacter({}, ctx, change)) {
                 console.warn("[Trigger] The character or lore entry is gone or changed; the lore change was not saved");
+                return;
             }
+            char.globalLore = next;
         };
         let additonalSysPrompt: AdditionalSysPrompt = arg.additonalSysPrompt ?? {
             start: "",

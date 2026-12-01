@@ -13,6 +13,8 @@ interface ProviderPlugin {
     updateURL?: string;
     enabled?: boolean;
     allowedIPC?: string[];
+    /** Written by settings only; defaults to false. Plugins cannot grant themselves unsafe legacy writes. */
+    allowLegacyUnsafeWrites?: boolean;
     /** Wait before remote-host completion notifications; read through `pluginCompletionQuietMs`, written by settings only, kept by `upsertPlugin`. */
     completionWait?: boolean;
     /** Required quiet time in seconds; read through `pluginCompletionQuietMs`, written by settings only, kept by `upsertPlugin`. */
@@ -21,6 +23,13 @@ interface ProviderPlugin {
     chatInstances?: boolean;
     /** Plugin storage keys private to each loaded instance; read through `pluginInstanceLocalKeys`, written by settings only, kept by `upsertPlugin`. */
     instanceLocalKeys?: string[];
+}
+
+/** Reads the host-owned opt-in without treating truthy plugin data as consent. */
+export function pluginAllowsLegacyUnsafeWrites(
+    plugin: Pick<RisuPlugin, "allowLegacyUnsafeWrites"> | null | undefined,
+): boolean {
+    return plugin?.allowLegacyUnsafeWrites === true;
 }
 
 /** The range and default of a plugin's quiet time before a completion notification. */

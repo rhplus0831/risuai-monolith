@@ -14,6 +14,18 @@ import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
 
 type Api = Record<string, (...args: any[]) => any>;
 type Snapshot = Awaited<ReturnType<typeof import("src/ts/storage/resourceClient").readKinds>>;
+function withoutReadTokens<T>(value: T): T {
+    return JSON.parse(JSON.stringify(value, (key, entry) => (key === "__risuReadToken" ? undefined : entry)));
+}
+
+function expectReadTokens(value: { characters?: any[]; chats?: any[] }) {
+    for (const entry of [...(value.characters ?? []), ...(value.chats ?? [])]) {
+        expect(entry.__risuReadToken).toEqual(expect.any(String));
+        expect(entry.__risuReadToken.length).toBeGreaterThan(0);
+        if (entry.chats) expectReadTokens({ chats: entry.chats });
+    }
+}
+
 const { boundary } = vi.hoisted(() => ({
     boundary: {
         api: null as Api | null,
@@ -355,15 +367,21 @@ it.each(["outside a hook", "inside a hook"])(
         expect(b.chat.findChat(held)?.message[0].data).toBe("Unsaved");
 
         const full = await b.api.getDatabase(keys);
-        expect({
-            ...got,
-            characters: got.characters.map(({ chatSummaries: _summaries, ...fields }) => fields),
-        }).toEqual({
-            ...full,
-            characters: full.characters.map(
-                ({ chats: _chats, chatPage: _page, ...fields }: ReturnedCharacter) => fields,
-            ),
-        });
+        expectReadTokens(got);
+        expectReadTokens(full);
+        expect(
+            withoutReadTokens({
+                ...got,
+                characters: got.characters.map(({ chatSummaries: _summaries, ...fields }) => fields),
+            }),
+        ).toEqual(
+            withoutReadTokens({
+                ...full,
+                characters: full.characters.map(
+                    ({ chats: _chats, chatPage: _page, ...fields }: ReturnedCharacter) => fields,
+                ),
+            }),
+        );
         expect(await b.api.getDatabase(["username"], { chats: "summaries" })).toEqual(
             await b.api.getDatabase(["username"]),
         );
@@ -488,7 +506,7 @@ it.each([
         }
     }
     const full = await b.api.getDatabase(["characters"]);
-    expect(page.chats).toEqual(returnedCharacter(full, "c").chats.slice(1, 4));
+    expect(withoutReadTokens(page.chats)).toEqual(withoutReadTokens(returnedCharacter(full, "c").chats.slice(1, 4)));
 });
 
 it("defaults chat paging to the remaining chats and returns empty bounds or unknown characters without reads", async () => {
@@ -512,9 +530,11 @@ it("defaults chat paging to the remaining chats and returns empty bounds or unkn
     expect(first.total).toBe(2);
     expect(first.chats.map(({ id }: Chat) => id)).toEqual(["held"]);
     const all = await b.api.getChats("c");
-    expect(all).toEqual({ chats: [...first.chats, ...tail.chats], total: 2 });
-    expect(await b.api.getChats("c", { offset: 1, limit: 20 })).toEqual(tail);
-    expect(all.chats).toEqual(returnedCharacter(await b.api.getDatabase(["characters"]), "c").chats);
+    expect(withoutReadTokens(all)).toEqual(withoutReadTokens({ chats: [...first.chats, ...tail.chats], total: 2 }));
+    expect(withoutReadTokens(await b.api.getChats("c", { offset: 1, limit: 20 }))).toEqual(withoutReadTokens(tail));
+    expect(withoutReadTokens(all.chats)).toEqual(
+        withoutReadTokens(returnedCharacter(await b.api.getDatabase(["characters"]), "c").chats),
+    );
 });
 
 it("rejects chat offsets and limits that are not non-negative safe integers before reading chats", async () => {
@@ -582,7 +602,7 @@ it("matches a hook's loaded snapshot with local edits, structured memory and a c
     const fresh = await boot(fake, old.snapshot);
     await prepare(fresh);
     const got = await fresh.api.getDatabase(["characters"]);
-    expect(got).toEqual(expected);
+    expect(withoutReadTokens(got)).toEqual(withoutReadTokens(expected));
     expect(returnedCharacter(got, "c")).toMatchObject({
         chatPage: 1,
         lastInteraction: 900,
@@ -926,7 +946,7 @@ it("reuses unchanged unloaded chats on a current feed and returns the same datab
     ]);
     b.fake.requests.length = 0;
 
-    expect(await b.api.getDatabase(["characters"])).toEqual(first);
+    expect(withoutReadTokens(await b.api.getDatabase(["characters"]))).toEqual(withoutReadTokens(first));
     expect(b.fake.requests).toEqual([]);
     for (const target of [held, other, ref("d", "d")]) expect(b.chat.findChat(target)).toBeUndefined();
 });
@@ -961,7 +981,7 @@ it.each(["setDatabase", "setDatabaseLite"] as const)(
         expect(b.chat.findChat(other)).toBeUndefined();
         expect(b.chat.findChat(ref("d", "d"))).toBeUndefined();
         expect(b.fake.record("characters", "c")!.data.name).toBe("Renamed by plugin");
-        expect(await b.api.getDatabase(["characters"])).toEqual(incoming);
+        expect(withoutReadTokens(await b.api.getDatabase(["characters"]))).toEqual(withoutReadTokens(incoming));
         expect(resourceReads(b.fake)).toEqual([]);
     },
 );
@@ -1041,8 +1061,10 @@ it("loads the whole unloaded character and saves a changed chat", async () => {
     ]);
     expect(b.chat.chatsLoaded("c")).toBe(true);
     expect(b.fake.texts("c", "held")).toEqual(["Changed by plugin"]);
-    expect(b.fake.chat("c", "other")!.data).toEqual(returnedCharacter(incoming, "c").chats[1]);
-    expect(await b.api.getDatabase(["characters"])).toEqual(incoming);
+    expect(withoutReadTokens(b.fake.chat("c", "other")!.data)).toEqual(
+        withoutReadTokens(returnedCharacter(incoming, "c").chats[1]),
+    );
+    expect(withoutReadTokens(await b.api.getDatabase(["characters"]))).toEqual(withoutReadTokens(incoming));
 });
 
 it("loads the whole unloaded character and keeps a chat omitted by the plugin in its slot: no delete is sent", async () => {
@@ -1067,8 +1089,10 @@ it("loads the whole unloaded character and keeps a chat omitted by the plugin in
         { characterId: "c", id: "other" },
     ]);
     expect(b.chat.chatsLoaded("c")).toBe(true);
-    expect(b.fake.chat("c", "other")!.data).toEqual(omitted);
-    expect(b.fake.chat("c", "held")!.data).toEqual(returnedCharacter(incoming, "c").chats[0]);
+    expect(withoutReadTokens(b.fake.chat("c", "other")!.data)).toEqual(withoutReadTokens(omitted));
+    expect(withoutReadTokens(b.fake.chat("c", "held")!.data)).toEqual(
+        withoutReadTokens(returnedCharacter(incoming, "c").chats[0]),
+    );
     expect(b.fake.order("c")!.ids).toEqual(["held", "other"]);
     await vi.advanceTimersByTimeAsync(2000);
     expect(b.chat.chatList("c").map((entry) => entry.id)).toEqual(["held", "other"]);
@@ -1095,8 +1119,12 @@ it("loads the whole unloaded character and creates a chat added by the plugin", 
     ]);
     expect(b.chat.chatsLoaded("c")).toBe(true);
     expect(b.fake.chat("c", "new")?.data).toMatchObject(chatData("new"));
-    expect(b.fake.chat("c", "held")!.data).toEqual(returnedCharacter(incoming, "c").chats[0]);
-    expect(b.fake.chat("c", "other")!.data).toEqual(returnedCharacter(incoming, "c").chats[1]);
+    expect(withoutReadTokens(b.fake.chat("c", "held")!.data)).toEqual(
+        withoutReadTokens(returnedCharacter(incoming, "c").chats[0]),
+    );
+    expect(withoutReadTokens(b.fake.chat("c", "other")!.data)).toEqual(
+        withoutReadTokens(returnedCharacter(incoming, "c").chats[1]),
+    );
     expect(b.fake.order("c")!.ids).toEqual(["held", "other", "new"]);
     expect(returnedCharacter(await b.api.getDatabase(["characters"]), "c").chats).toMatchObject([
         chatData("held"),
@@ -1130,7 +1158,7 @@ it.each(["revision move", "notice"] as const)("re-reads a cached chat after a %s
     const second = await b.api.getDatabase(["characters"]);
     expect(requestedChats(b.fake)).toEqual([{ characterId: "c", id: "other" }]);
     expect(returnedCharacter(second, "c").chats[0].note).toBe("Changed on the server");
-    expect(returnedCharacter(second, "d")).toEqual(returnedCharacter(first, "d"));
+    expect(withoutReadTokens(returnedCharacter(second, "d"))).toEqual(withoutReadTokens(returnedCharacter(first, "d")));
 });
 
 it("re-reads every unloaded chat while the feed is not current", async () => {
@@ -1141,7 +1169,7 @@ it("re-reads every unloaded chat while the feed is not current", async () => {
 
     for (let call = 0; call < 2; call++) {
         b.fake.requests.length = 0;
-        expect(await b.api.getDatabase(["characters"])).toEqual(first);
+        expect(withoutReadTokens(await b.api.getDatabase(["characters"]))).toEqual(withoutReadTokens(first));
         expect(requestedChats(b.fake)).toEqual([
             { characterId: "c", id: "held" },
             { characterId: "c", id: "other" },
@@ -1158,7 +1186,7 @@ it("drops cached chats after five minutes without a characters read", async () =
 
     for (let call = 0; call < 2; call++) {
         await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
-        expect(await b.api.getDatabase(["characters"])).toEqual(first);
+        expect(withoutReadTokens(await b.api.getDatabase(["characters"]))).toEqual(withoutReadTokens(first));
         expect(resourceReads(b.fake)).toEqual([]);
     }
 
@@ -1167,7 +1195,7 @@ it("drops cached chats after five minutes without a characters read", async () =
     await b.api.getDatabase(["memoryAlgorithmType"]);
     expect(resourceReads(b.fake)).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
-    expect(await b.api.getDatabase(["characters"])).toEqual(first);
+    expect(withoutReadTokens(await b.api.getDatabase(["characters"]))).toEqual(withoutReadTokens(first));
     expect(requestedChats(b.fake)).toEqual([{ characterId: "c", id: "other" }]);
 });
 
@@ -1223,7 +1251,9 @@ it("under structured memory reuses only stored unsealed summaries and re-reads c
 
     const second = await b.api.getDatabase(["characters"]);
     expect(requestedChats(fake)).toEqual([{ characterId: "c", id: "projected" }]);
-    expect(returnedCharacter(second, "c").chats[0]).toEqual(returnedCharacter(first, "c").chats[0]);
+    expect(withoutReadTokens(returnedCharacter(second, "c").chats[0])).toEqual(
+        withoutReadTokens(returnedCharacter(first, "c").chats[0]),
+    );
     expect(returnedCharacter(second, "c").chats[1].hypaV3Data?.summaries).toEqual([
         { text: "The promise was fulfilled", chatMemos: ["message"], isImportant: false },
     ]);
@@ -1242,10 +1272,10 @@ it("re-reads cached summaries when the memory algorithm changes in either direct
     for (const algorithm of ["structuredMemory", "hypaV3"]) {
         b.settings.ui.memoryAlgorithmType = algorithm;
         fake.requests.length = 0;
-        expect(await b.api.getDatabase(["characters"])).toEqual(first);
+        expect(withoutReadTokens(await b.api.getDatabase(["characters"]))).toEqual(withoutReadTokens(first));
         expect(requestedChats(fake)).toEqual([{ characterId: "c", id: "other" }]);
         fake.requests.length = 0;
-        expect(await b.api.getDatabase(["characters"])).toEqual(first);
+        expect(withoutReadTokens(await b.api.getDatabase(["characters"]))).toEqual(withoutReadTokens(first));
         expect(resourceReads(fake)).toEqual([]);
     }
 });
@@ -1265,14 +1295,14 @@ it("reuses a 1 MiB structured chat and a no-memory chat, refreshing only a chang
         { text: "A remembered promise", chatMemos: ["message"], isImportant: false },
     ]);
     expect(isSealedHypaV3Data(firstChats[0].hypaV3Data)).toBe(true);
-    expect(firstChats[1]).toEqual(empty);
+    expect(withoutReadTokens(firstChats[1])).toEqual(withoutReadTokens(empty));
     expect(requestedChats(fake)).toEqual([
         { characterId: "c", id: "projected" },
         { characterId: "c", id: "empty" },
     ]);
     fake.requests.length = 0;
 
-    expect(await b.api.getDatabase(["characters"])).toEqual(first);
+    expect(withoutReadTokens(await b.api.getDatabase(["characters"]))).toEqual(withoutReadTokens(first));
     expect(fake.requests).toEqual([
         {
             method: "POST",
@@ -1300,7 +1330,7 @@ it("reuses a 1 MiB structured chat and a no-memory chat, refreshing only a chang
         { text: "The promise was fulfilled", chatMemos: ["message"], isImportant: false },
     ]);
     expect(isSealedHypaV3Data(changed[0].hypaV3Data)).toBe(true);
-    expect(changed[1]).toEqual(empty);
+    expect(withoutReadTokens(changed[1])).toEqual(withoutReadTokens(empty));
     expect(fake.requests.map(({ path }) => path)).toEqual([revisionPath, projectionPath]);
     expect(firstChats[0].hypaV3Data?.summaries[0].text).toBe("A remembered promise");
     for (const id of ["projected", "empty"]) expect(b.chat.findChat(ref("c", id))).toBeUndefined();
@@ -1473,7 +1503,9 @@ it("reads the whole chat when a sealed projection disappears to recover the unkn
     expect(fake.store.memory.readProjectionRevisions([{ characterId: "c", chatId: "projected" }])).toEqual([null]);
     fake.requests.length = 0;
 
-    expect(returnedCharacter(await b.api.getDatabase(["characters"]), "c").chats).toEqual([stored]);
+    expect(withoutReadTokens(returnedCharacter(await b.api.getDatabase(["characters"]), "c").chats)).toEqual(
+        withoutReadTokens([stored]),
+    );
     expect(fake.requests.map(({ path }) => path)).toEqual([revisionPath, readPath]);
     expect(requestedChats(fake)).toEqual([{ characterId: "c", id: "projected" }]);
     expect(b.chat.findChat(ref("c", "projected"))).toBeUndefined();
@@ -1514,10 +1546,12 @@ it("shares three cold chat refs between overlapping detached database reads", as
         await Promise.all(readings);
     }
     const [first, second] = await Promise.all(readings);
-    expect(second).toEqual(first);
+    expect(withoutReadTokens(second)).toEqual(withoutReadTokens(first));
     for (const got of [first, second]) {
-        expect(returnedCharacter(got, "c").chats).toEqual([chatData("held"), chatData("other")]);
-        expect(returnedCharacter(got, "d").chats).toEqual([chatData("d")]);
+        expect(withoutReadTokens(returnedCharacter(got, "c").chats)).toEqual(
+            withoutReadTokens([chatData("held"), chatData("other")]),
+        );
+        expect(withoutReadTokens(returnedCharacter(got, "d").chats)).toEqual(withoutReadTokens([chatData("d")]));
     }
     expect(requestedChats(b.fake)).toHaveLength(3);
     for (const target of [held, other, ref("d", "d")]) expect(b.chat.findChat(target)).toBeUndefined();
@@ -1553,8 +1587,10 @@ it("retries detached refs after a shared read and its loaded fallback reject", a
     b.fake.requests.length = 0;
 
     const retried = await b.api.getDatabase(["characters"]);
-    expect(returnedCharacter(retried, "c").chats).toEqual([chatData("held"), chatData("other")]);
-    expect(returnedCharacter(retried, "d").chats).toEqual([chatData("d")]);
+    expect(withoutReadTokens(returnedCharacter(retried, "c").chats)).toEqual(
+        withoutReadTokens([chatData("held"), chatData("other")]),
+    );
+    expect(withoutReadTokens(returnedCharacter(retried, "d").chats)).toEqual(withoutReadTokens([chatData("d")]));
     expect(resourceReads(b.fake)).toHaveLength(1);
     expect(requestedChats(b.fake)).toEqual([
         { characterId: "c", id: "held" },
@@ -1585,13 +1621,19 @@ it("does not refill the detached cache with a read that was pending at pagehide"
     } finally {
         release.resolve();
     }
-    expect(returnedCharacter(await pending, "c").chats).toEqual([chatData("other")]);
+    expect(withoutReadTokens(returnedCharacter(await pending, "c").chats)).toEqual(
+        withoutReadTokens([chatData("other")]),
+    );
     b.fake.requests.length = 0;
 
-    expect(returnedCharacter(await b.api.getDatabase(["characters"]), "c").chats).toEqual([chatData("other")]);
+    expect(withoutReadTokens(returnedCharacter(await b.api.getDatabase(["characters"]), "c").chats)).toEqual(
+        withoutReadTokens([chatData("other")]),
+    );
     expect(requestedChats(b.fake)).toEqual([{ characterId: "c", id: "other" }]);
     b.fake.requests.length = 0;
-    expect(returnedCharacter(await b.api.getDatabase(["characters"]), "c").chats).toEqual([chatData("other")]);
+    expect(withoutReadTokens(returnedCharacter(await b.api.getDatabase(["characters"]), "c").chats)).toEqual(
+        withoutReadTokens([chatData("other")]),
+    );
     expect(requestedChats(b.fake)).toEqual([]);
     expect(b.chat.findChat(other)).toBeUndefined();
 });
@@ -1614,7 +1656,8 @@ it.each([
     b.fake.requests.length = 0;
 
     const page = await b.api.getChats("c", { offset: 0, limit });
-    expect(page).toEqual({
+    expectReadTokens(page);
+    expect(withoutReadTokens(page)).toEqual({
         total: 5,
         chats: [
             {
@@ -1652,14 +1695,14 @@ it("keeps mixed-mode detached reads separate and invalidates only the chat whose
     expect(isSealedHypaV3Data(firstChats[0].hypaV3Data)).toBe(true);
     expect(firstChats[1]).not.toHaveProperty("hypaV3Data");
     fake.requests.length = 0;
-    expect(await b.api.getDatabase(["characters"])).toEqual(first);
+    expect(withoutReadTokens(await b.api.getDatabase(["characters"]))).toEqual(withoutReadTokens(first));
     expect(requestedChats(fake)).toEqual([]);
 
     b.chat.setChatMeta(ref("c", "hypa"), { memoryMode: "structuredMemory" });
     await b.sync.flushResources();
     fake.requests.length = 0;
     const second = returnedCharacter(await b.api.getDatabase(["characters"]), "c").chats;
-    expect(second[0]).toEqual(firstChats[0]);
+    expect(withoutReadTokens(second[0])).toEqual(withoutReadTokens(firstChats[0]));
     expect(second[1]).toMatchObject({
         memoryMode: "structuredMemory",
         hypaV3Data: { summaries: [{ text: "Dormant Structured event", chatMemos: ["message"], isImportant: false }] },
