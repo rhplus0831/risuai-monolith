@@ -1,0 +1,894 @@
+// @vitest-environment happy-dom
+
+import { flushSync } from "svelte";
+import { get } from "svelte/store";
+import { describe, expect, it, vi } from "vitest";
+import type { ContextReport } from "../../../shared/contextReport.ts";
+import type { MemoryTaskStatus } from "../../../shared/jobs.ts";
+
+const mocks = vi.hoisted(() => ({
+    authFetch: vi.fn<typeof import("src/ts/storage/serverAuth").authFetch>(),
+    healthFacts: vi.fn<typeof import("src/ts/process/chatStatus.svelte").memoryHealthFacts>(() => null),
+}));
+
+vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
+// The meter reads the facts the health reads hold; a test states them, since nothing here starts those reads.
+vi.mock("src/ts/process/chatStatus.svelte", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("src/ts/process/chatStatus.svelte")>()),
+    memoryHealthFacts: mocks.healthFacts,
+}));
+vi.mock("src/ts/storage/serverAuth", async () =>
+    (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({ authFetch: mocks.authFetch }),
+);
+
+import { language } from "src/lang";
+import { noteMemoryTaskFrame } from "src/ts/process/memoryTasks.svelte";
+import {
+    appendMessage,
+    findChat,
+    patchMessage,
+    removeMessages,
+    setChatMeta,
+    type ChatRef,
+} from "src/ts/storage/chatStore.svelte";
+import { settings } from "src/ts/storage/settingsViews.svelte";
+import { hypaV3ModalOpen, MEMORY_SETTINGS_MENU, SettingsMenuIndex, settingsOpen } from "src/ts/stores.svelte";
+import {
+    chip,
+    chipText,
+    install,
+    keydown,
+    memoryWord,
+    openPanel,
+    panel,
+    ref,
+    render,
+    reply,
+    report,
+    settle,
+    setupContextMeter,
+    target,
+    trimmed,
+    type ChatMemory,
+} from "./tests/contextMeterHarness";
+
+setupContextMeter();
+
+/** Sets the chat's memory mode and switch, as the sidebar's memory panel does. */
+function setMemory(memory: ChatMemory) {
+    setChatMeta(ref, memory);
+    flushSync();
+}
+const memoryBlock = () => panel()?.querySelector<HTMLElement>("[data-context-meter-memory-now]") ?? null;
+const memoryNotes = () =>
+    [...(memoryBlock()?.querySelectorAll<HTMLElement>("[data-context-meter-memory-note]") ?? [])].map((note) => [
+        note.dataset.contextMeterMemoryNote,
+        note.textContent?.trim(),
+        note.classList.contains("text-danger-500"),
+    ]);
+
+/** A live-update `memoryTask` frame for `chat` (the meter's chat by default); a terminal holds no revision fence. */
+function taskFrame(status: MemoryTaskStatus, chat: ChatRef = ref) {
+    noteMemoryTaskFrame({ type: "memoryTask", epoch: "e", characterId: chat.chaId, chatId: chat.chatId, status });
+    flushSync();
+}
+const live = (state: "queued" | "running", done = 0, total = 0): MemoryTaskStatus => ({
+    taskId: "t1",
+    state,
+    done,
+    total,
+});
+const ended = (
+    state: "done" | "failed" | "cancelled" | "skipped",
+    extra: Partial<Extract<MemoryTaskStatus, { terminalRevision: string | null }>> = {},
+): MemoryTaskStatus => ({ taskId: "t1", state, done: 8, total: 8, terminalRevision: null, ...extra });
+const taskBlock = () => panel()?.querySelector<HTMLElement>("[data-context-meter-task]") ?? null;
+
+describe("Structured Memory in the context meter", () => {
+    it("shows memory tokens and gives uncovered history priority over writer state, falling back to memory-on without a writer", () => {
+        install([reply("m1", { context: report() })], { memoryMode: "structuredMemory", memoryEnabled: true });
+        render();
+        for (const coverage of ["gap", "unknown", "covered"] as const) {
+            for (const state of ["recorded", "pending", "failed", "paused", "notAutomatic", undefined] as const) {
+                patchMessage(ref, "m1", {
+                    generationInfo: {
+                        context: report({
+                            memory: {
+                                kind: "structuredMemory",
+                                tokens: 137,
+                                coverage,
+                                ...(state ? { writer: { state } } : {}),
+                            },
+                        }),
+                    },
+                });
+                flushSync();
+                const word =
+                    coverage === "gap"
+                        ? language.contextUsage.gap
+                        : coverage === "unknown"
+                          ? language.structuredMemory.meter.status.unknown
+                          : state
+                            ? language.structuredMemory.meter.status[state]
+                            : language.contextUsage.memoryOn;
+                expect(chipText(), `${coverage}/${state}`).toBe(
+                    `3 turns · ${language.contextUsage.tokens("137")} · ${word} · 75%`,
+                );
+                // Only uncovered history warns: the health badge owns the writer's states.
+                expect(memoryWord()!.dataset.tone, `${coverage}/${state}`).toBe(coverage === "gap" ? "warn" : "plain");
+            }
+        }
+    });
+
+    it("reads titles once per structured popover opening and lists included, unverified and left-out items with lane spend and budget", async () => {
+        const memory: NonNullable<ContextReport["memory"]> = {
+            kind: "structuredMemory",
+            coverage: "covered",
+            tokens: 137,
+            budget: 500,
+            items: [
+                { id: "same", kind: "event", lane: "flow", tokens: 100, reason: "recent", verified: true },
+                { id: "same", kind: "thread", lane: "threads", tokens: 37, reason: "open", verified: false },
+            ],
+            excluded: [{ id: "omitted", kind: "event", lane: "events", reason: "budget" }],
+            excludedTotal: 1,
+            lanes: [
+                { lane: "flow", spent: 100, target: Number.MAX_SAFE_INTEGER },
+                { lane: "threads", spent: 37, target: 80 },
+            ],
+        };
+        mocks.authFetch
+            .mockReset()
+            .mockResolvedValueOnce(
+                Response.json({
+                    revision: "r1",
+                    pages: [],
+                    events: [
+                        { id: "same", title: "A promise" },
+                        { id: "omitted", title: "Left behind" },
+                    ],
+                    threads: [{ id: "same", title: "Find the key" }],
+                    runs: [],
+                }),
+            )
+            .mockResolvedValueOnce(new Response("unavailable", { status: 503 }));
+        install([reply("m1", { context: report({ memory }) })]);
+        render();
+        await settle();
+        expect(mocks.authFetch).not.toHaveBeenCalled();
+        const opened = await openPanel();
+        expect(mocks.authFetch.mock.calls.map(([url]) => url)).toEqual(["/api/memory/structured/c/k"]);
+        const rows = () => [...panel()!.querySelectorAll<HTMLElement>("[data-memory-manifest-item]")];
+        expect(
+            rows().map((row) => [
+                row.dataset.memoryManifestItem,
+                row.querySelector("[title]")?.getAttribute("title"),
+                row.querySelector("[data-memory-manifest-verified]")?.getAttribute("data-memory-manifest-verified"),
+            ]),
+        ).toEqual([
+            ["flow", "A promise", "true"],
+            ["threads", "Find the key", "false"],
+        ]);
+        expect(opened.querySelector('[data-memory-manifest-excluded="budget"]')?.textContent).toContain("Left behind");
+        expect(opened.querySelector('[data-memory-manifest-lane="flow"]')?.textContent).toContain("100");
+        expect(opened.querySelector('[data-memory-manifest-lane="threads"]')?.textContent).toContain("37 / 80");
+        expect(opened.querySelector("[data-context-meter-memory]")?.textContent).toContain("137 / 500");
+        patchMessage(ref, "m1", { generationInfo: { context: report({ memory: { ...memory, tokens: 138 } }) } });
+        await settle();
+        expect(mocks.authFetch).toHaveBeenCalledTimes(1);
+        keydown(opened, "Escape");
+        patchMessage(ref, "m1", { generationInfo: { context: report({ memory }) } });
+        await settle();
+        expect(mocks.authFetch).toHaveBeenCalledTimes(1);
+        await openPanel();
+        expect(mocks.authFetch).toHaveBeenCalledTimes(2);
+        expect(rows()).toHaveLength(2);
+        expect(rows().every((row) => row.querySelector("span")?.textContent === "")).toBe(true);
+        expect(panel()!.textContent).not.toContain("A promise");
+        keydown(panel()!, "Escape");
+        patchMessage(ref, "m1", {
+            generationInfo: { context: report({ memory: { kind: "hypaV3", tokens: 137, coverage: "covered" } }) },
+        });
+        await openPanel();
+        expect(mocks.authFetch).toHaveBeenCalledTimes(2);
+        expect(panel()!.querySelector("[data-memory-manifest]")).toBeNull();
+    });
+
+    it("shows the on-hold exclusion label in the memory manifest", async () => {
+        const memory: NonNullable<ContextReport["memory"]> = {
+            kind: "structuredMemory",
+            coverage: "covered",
+            tokens: 137,
+            excluded: [{ id: "promise", kind: "thread", lane: "threads", reason: "on-hold" }],
+            excludedTotal: 1,
+        };
+        mocks.authFetch.mockReset().mockResolvedValueOnce(
+            Response.json({
+                revision: "r1",
+                pages: [],
+                events: [],
+                threads: [{ id: "promise", title: "Keep the promise" }],
+                runs: [],
+            }),
+        );
+        install([reply("m1", { context: report({ memory }) })]);
+        render();
+        const opened = await openPanel();
+        const row = opened.querySelector('[data-memory-manifest-excluded="on-hold"]');
+        expect([...(row?.children ?? [])].map((cell) => cell.textContent?.trim())).toContain(
+            language.structuredMemory.manifest.exclusions["on-hold"],
+        );
+    });
+});
+
+describe("the chat's memory as it is now", () => {
+    const hypa = (on: boolean): ChatMemory => ({ memoryMode: "hypaV3", memoryEnabled: on });
+    const covered = () => trimmed({ memory: { kind: "hypaV3", tokens: 300, coverage: "covered" } });
+    const s = language.contextUsage;
+
+    it("names no memory while none is set up, whatever the last reply was sent with", () => {
+        install([reply("m1", { context: covered() })], null);
+        render();
+        expect(chipText()).toBe("2 turns · 75%");
+        expect(memoryWord()).toBeNull();
+        expect(chip()!.getAttribute("aria-label")).toBe(s.chipLabel(s.trimmedSummary("2 turns")));
+    });
+
+    it("follows the chat's switch at once: off drops the last reply's coverage, on brings it back", () => {
+        install([reply("m1", { context: covered() })]);
+        render();
+        expect(chipText()).toBe(`2 turns · ${s.summarized} · 75%`);
+        setMemory(hypa(false));
+        expect(chipText()).toBe(`2 turns · ${s.memoryOff} · 75%`);
+        expect(chip()!.getAttribute("aria-label")).toBe(
+            s.chipLabel(`${s.trimmedSummary("2 turns")}; ${s.memoryNowOffSummary("HypaV3")}`),
+        );
+        setMemory(hypa(true));
+        expect(chipText()).toBe(`2 turns · ${s.summarized} · 75%`);
+    });
+
+    it("says memory on, without the last reply's coverage, when that reply used no memory or another one", () => {
+        install([reply("m1", { context: report() })], hypa(true));
+        render();
+        expect(chipText()).toBe(`3 turns · ${s.memoryOn} · 75%`);
+        expect(memoryWord()!.dataset.tone).toBe("plain");
+        expect(chip()!.getAttribute("aria-label")).toBe(
+            s.chipLabel(`${s.fullSummary(75)}; ${s.memoryNowOnSummary("HypaV3")}`),
+        );
+        // A Structured Memory reply's tokens and writer word are not HypaV3's.
+        patchMessage(ref, "m1", {
+            generationInfo: {
+                context: report({
+                    memory: { kind: "structuredMemory", tokens: 137, coverage: "gap", writer: { state: "failed" } },
+                }),
+            },
+        });
+        flushSync();
+        expect(chipText()).toBe(`3 turns · ${s.memoryOn} · 75%`);
+        expect(memoryWord()!.dataset.tone).toBe("plain");
+    });
+
+    it("names the legacy algorithm of the settings and the owner's switch for a chat that chose neither", () => {
+        install([reply("m1", { inputTokens: 600, maxContext: 1000 })]);
+        settings.memoryTranslateMedia.supaModelType = "subModel";
+        render();
+        expect(chipText()).toBe(`${s.memoryOff} · 60%`);
+        expect(chip()!.getAttribute("aria-label")).toBe(
+            s.chipLabel(`${s.legacySummary(60)}; ${s.memoryNowOffSummary(s.memoryKinds.supa)}`),
+        );
+        setChatMeta(ref, { memoryEnabled: true });
+        flushSync();
+        expect(chipText()).toBe(`${s.memoryOn} · 60%`);
+    });
+
+    it("shows the line before the first reply once memory is set up, with a popover of the memory alone", async () => {
+        install([{ chatId: "u1", role: "user", data: "hello" }], hypa(true));
+        render();
+        expect(chipText()).toBe(s.memoryOn);
+        expect(chip()!.getAttribute("aria-label")).toBe(s.chipLabelNoReply(s.memoryNowOnSummary("HypaV3")));
+        const opened = await openPanel();
+        expect(opened.textContent).toContain(s.noReplyYet);
+        expect(opened.textContent).not.toContain(s.asOfLastReply);
+        expect(memoryBlock()!.dataset.contextMeterMemoryNow).toBe("on");
+        expect(memoryNotes()).toEqual([]);
+        expect(opened.querySelector("[data-context-meter-headline], [data-context-meter-history]")).toBeNull();
+        // Unsetting the mode leaves no memory and no report: the line and its popover go.
+        setChatMeta(ref, {}, ["memoryMode"]);
+        flushSync();
+        expect(chip()).toBeNull();
+        expect(panel()).toBeNull();
+    });
+
+    it("warns of memory off only while history is left out and the chat did not silence the trim question", () => {
+        install([reply("m1", { context: report() })], hypa(false));
+        render();
+        expect(memoryWord()!.textContent).toBe(s.memoryOff);
+        expect(memoryWord()!.dataset.tone).toBe("plain");
+        patchMessage(ref, "m1", { generationInfo: { context: trimmed() } });
+        flushSync();
+        expect(memoryWord()!.dataset.tone).toBe("warn");
+        expect(memoryWord()!.classList.contains("text-danger-500")).toBe(true);
+        // "Don't ask again" holds while it equals the owner's count (0 for a character that never counted).
+        setChatMeta(ref, { memoryTrimAck: 0 });
+        flushSync();
+        expect(memoryWord()!.dataset.tone).toBe("plain");
+        setChatMeta(ref, { memoryTrimAck: 1 });
+        flushSync();
+        expect(memoryWord()!.dataset.tone).toBe("warn");
+    });
+
+    it("states the memory in the popover and says how the last reply differed", async () => {
+        install([reply("m1", { context: covered() })]);
+        render();
+        await openPanel();
+        const state = () => memoryBlock()!.querySelector(".text-right")!.textContent?.trim();
+        expect(memoryBlock()!.dataset.contextMeterMemoryNow).toBe("on");
+        expect(state()).toBe(s.memoryNowOn("HypaV3"));
+        expect(memoryNotes()).toEqual([]);
+
+        // Off after a reply that used it: the history it left out goes unsummarized from now on.
+        setMemory(hypa(false));
+        expect(memoryBlock()!.dataset.contextMeterMemoryNow).toBe("off");
+        expect(state()).toBe(s.memoryNowOff("HypaV3"));
+        expect(memoryNotes()).toEqual([
+            ["leftOut", s.memoryOffLeftOut(2), true],
+            ["last", s.memoryLastUsed("HypaV3"), false],
+        ]);
+        setChatMeta(ref, { memoryTrimAck: 0 });
+        flushSync();
+        expect(memoryNotes()[0]).toEqual(["leftOut", s.memoryOffLeftOut(2), false]);
+
+        // On after a reply sent without it.
+        patchMessage(ref, "m1", { generationInfo: { context: trimmed() } });
+        setMemory(hypa(true));
+        expect(memoryNotes()).toEqual([["last", s.memoryLastWithout, false]]);
+
+        // No memory set up: only the way to the settings.
+        setChatMeta(ref, {}, ["memoryMode", "memoryEnabled"]);
+        flushSync();
+        expect(memoryBlock()!.dataset.contextMeterMemoryNow).toBe("none");
+        expect(state()).toBe(s.memoryNowNone);
+        expect(memoryNotes()).toEqual([["leftOut", s.memoryNoneLeftOut(2), false]]);
+        expect(memoryBlock()!.querySelector("[data-context-meter-memory-toggle]")).toBeNull();
+        expect(memoryBlock()!.querySelector("[data-context-meter-memory-panel]")).toBeNull();
+        memoryBlock()!.querySelector<HTMLButtonElement>("[data-context-meter-memory-now-settings]")!.click();
+        flushSync();
+        expect(get(SettingsMenuIndex)).toBe(MEMORY_SETTINGS_MENU);
+        expect(panel()).toBeNull();
+    });
+
+    it("switches the chat's memory from the popover, dropping the trim acknowledgement as it turns on", async () => {
+        install([reply("m1", { context: trimmed() })], hypa(false));
+        setChatMeta(ref, { memoryTrimAck: 0 });
+        render();
+        await openPanel();
+        const toggle = () => memoryBlock()!.querySelector<HTMLButtonElement>("[data-context-meter-memory-toggle]")!;
+        expect(toggle().textContent).toBe(s.memoryTurnOn);
+        toggle().click();
+        flushSync();
+        expect(findChat(ref)).toMatchObject({ memoryEnabled: true });
+        expect(findChat(ref)).not.toHaveProperty("memoryTrimAck");
+        expect(chipText()).toBe(`2 turns · ${s.memoryOn} · 75%`);
+        // The popover stays for the next press.
+        expect(toggle().textContent).toBe(s.memoryTurnOff);
+        toggle().click();
+        flushSync();
+        expect(findChat(ref)).toMatchObject({ memoryEnabled: false });
+        expect(memoryWord()!.textContent).toBe(s.memoryOff);
+    });
+
+    it("opens the chat's memory panel for HypaV3 and Structured Memory only", async () => {
+        install([reply("m1", { inputTokens: 600, maxContext: 1000 })]);
+        settings.memoryTranslateMedia.supaModelType = "subModel";
+        render();
+        await openPanel();
+        const button = () => memoryBlock()!.querySelector<HTMLButtonElement>("[data-context-meter-memory-panel]");
+        expect(button()).toBeNull();
+        setMemory({ memoryMode: "structuredMemory", memoryEnabled: false });
+        expect(button()!.textContent).toBe(language.structuredMemory.panel.title);
+        setMemory(hypa(true));
+        expect(button()!.textContent).toBe(language.hypaMemoryV3Modal);
+        button()!.click();
+        flushSync();
+        expect(get(hypaV3ModalOpen)).toBe(true);
+        expect(panel()).toBeNull();
+    });
+});
+
+describe("the popover", () => {
+    it("ends the composition with unused HypaV3 reserve and scales its warning tick to fit it", async () => {
+        const s = language.contextUsage;
+        const sections: ContextReport["sections"] = [
+            { kind: "history", tokens: 400 },
+            { kind: "main", tokens: 300 },
+            { kind: "memory", tokens: 100 },
+        ];
+        const memory = { kind: "hypaV3", tokens: 100, reserved: 500, summarizeIn: 100, coverage: "covered" } as const;
+        install([reply("m1", { context: report({ sections, input: 800, adjustment: 0, memory }) })]);
+        render();
+        const opened = await openPanel();
+        const bar = opened.querySelector("[data-context-meter-bar]")!;
+        const track = bar.querySelector<HTMLElement>(".h-3")!;
+        const reserve = bar.querySelector<HTMLElement>("[data-context-meter-reserve]")!;
+        // Scale = max(800, 700 + max(500, 100)) = 1,200; unused reserve = 400.
+        expect(
+            [...track.children].slice(0, 3).map((segment) => parseFloat((segment as HTMLElement).style.width)),
+        ).toEqual([25, (100 / 1200) * 100, (400 / 1200) * 100]);
+        expect(track.children).toHaveLength(5);
+        expect(parseFloat(reserve.style.width)).toBeCloseTo((400 / 1200) * 100);
+        expect(track.lastElementChild).toBe(reserve);
+        expect(reserve.previousElementSibling!.classList.contains("grow")).toBe(true);
+        expect(bar.nextElementSibling!.lastElementChild!.textContent?.replace(/\s+/g, " ").trim()).toBe(
+            `${s.legendReserveEmpty} 400`,
+        );
+        expect(bar.querySelector<HTMLElement>("[data-context-meter-fixed-warn]")!.style.left).toBe("40%");
+        expect(bar.querySelector("[data-context-meter-summarize], [data-context-meter-lookahead]")).toBeNull();
+
+        // Memory already larger than its reservation leaves no empty reserve and uses the sent amount in the scale.
+        patchMessage(ref, "m1", {
+            generationInfo: {
+                context: report({ sections, input: 800, adjustment: 0, memory: { ...memory, reserved: 50 } }),
+            },
+        });
+        flushSync();
+        expect(reserve.style.width).toBe("0%");
+        expect((track.firstElementChild as HTMLElement).style.width).toBe("37.5%");
+        expect(bar.querySelector<HTMLElement>("[data-context-meter-fixed-warn]")!.style.left).toBe("60%");
+        expect(bar.nextElementSibling!.textContent).not.toContain(s.legendReserveEmpty);
+
+        patchMessage(ref, "m1", {
+            generationInfo: {
+                context: report({
+                    sections,
+                    input: 800,
+                    adjustment: 0,
+                    memory: { kind: "hypaV2", tokens: 100, coverage: "covered" },
+                }),
+            },
+        });
+        flushSync();
+        expect(bar.querySelector("[data-context-meter-reserve]")).toBeNull();
+        expect(track.children).toHaveLength(3);
+    });
+
+    it("shows the HypaV3 budget row only with a budget, else the memory line, with the coverage text", async () => {
+        install([reply("m1", { context: trimmed({ memory: { kind: "hypaV3", tokens: 300, coverage: "gap" } }) })]);
+        render();
+        let opened = await openPanel();
+        let memory = opened.querySelector("[data-context-meter-memory]")!;
+        expect(memory.textContent).toContain(language.contextUsage.memoryLine("HypaV3", "300"));
+        expect(opened.querySelector("[data-context-meter-coverage]")!.textContent).toBe(
+            language.contextUsage.coverageGap,
+        );
+        chip()!.click();
+        flushSync();
+        expect(panel()).toBeNull();
+
+        patchMessage(ref, "m1", {
+            generationInfo: {
+                context: trimmed({ memory: { kind: "hypaV3", tokens: 300, budget: 500, coverage: "covered" } }),
+            },
+        });
+        flushSync();
+        opened = await openPanel();
+        memory = opened.querySelector("[data-context-meter-memory]")!;
+        expect(memory.textContent).toContain(language.contextUsage.memoryBudget("HypaV3"));
+        expect(memory.textContent).toContain("300 / 500");
+        expect(memory.textContent).not.toContain(language.contextUsage.memoryLine("HypaV3", "300"));
+        expect(opened.querySelector("[data-context-meter-coverage]")!.textContent).toBe(
+            language.contextUsage.coverageCovered,
+        );
+        // What was left out is a fact about the past: it sits under the totals, before the memory.
+        const omittedLine = opened.querySelector("[data-context-meter-omitted]")!;
+        expect(omittedLine.compareDocumentPosition(memory) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it("leaves out the coverage text when no history was left out", async () => {
+        install([reply("m1", { context: report({ memory: { kind: "hypaV3", tokens: 0, coverage: "covered" } }) })]);
+        render();
+        const opened = await openPanel();
+        expect(opened.querySelector("[data-context-meter-memory]")).not.toBeNull();
+        expect(opened.querySelector("[data-context-meter-coverage]")).toBeNull();
+        expect(opened.textContent).not.toContain(language.contextUsage.coverageCovered);
+    });
+
+    it("shows the reported budget reductions in the chip, summary and memory breakdown only while present", async () => {
+        const s = language.contextUsage;
+        const memory = { kind: "hypaV3", tokens: 50, budget: 400, coverage: "covered" } as const;
+        const budgetReduced = [
+            { field: "memory", configured: 6000, applied: 400 },
+            { field: "headroom", configured: 2000, applied: 0 },
+            { field: "extra", configured: 1000, applied: 400 },
+        ] satisfies NonNullable<ContextReport["memory"]>["budgetReduced"];
+        const lines = budgetReduced.map(({ field, configured, applied }) =>
+            s.budgetReducedValue(s.budgetReducedFields[field], configured.toLocaleString(), applied.toLocaleString()),
+        );
+        install([reply("m1", { context: trimmed({ memory }) })]);
+        render();
+        const opened = await openPanel();
+        const absent = () => {
+            expect(chip()!.querySelector("[data-context-meter-memory-reduced]")).toBeNull();
+            expect(chipText()).not.toContain(s.memoryReduced);
+            for (const attribute of ["aria-label", "title"]) {
+                expect(chip()!.getAttribute(attribute)).not.toContain(s.memoryReducedSummary);
+            }
+            expect(opened.querySelector("[data-context-meter-budget-reduced]")).toBeNull();
+            expect(opened.textContent).not.toContain(s.budgetReducedNote);
+            for (const line of lines) {
+                expect(opened.textContent).not.toContain(line);
+            }
+        };
+        absent();
+
+        patchMessage(ref, "m1", {
+            generationInfo: { context: trimmed({ memory: { ...memory, budgetReduced } }) },
+        });
+        flushSync();
+        const mark = chip()!.querySelector("[data-context-meter-memory-reduced]")!;
+        expect(mark).not.toBeNull();
+        expect(mark.textContent?.trim()).toBe(s.memoryReduced);
+        expect(mark.classList.contains("text-danger-500")).toBe(true);
+        for (const attribute of ["aria-label", "title"]) {
+            expect(chip()!.getAttribute(attribute)).toContain(s.memoryReducedSummary);
+        }
+        const block = opened.querySelector("[data-context-meter-memory] [data-context-meter-budget-reduced]")!;
+        expect(block).not.toBeNull();
+        expect(block.classList.contains("text-danger-500")).toBe(true);
+        expect([...block.children].map((line) => line.textContent?.trim())).toEqual([s.budgetReducedNote, ...lines]);
+
+        patchMessage(ref, "m1", { generationInfo: { context: trimmed({ memory }) } });
+        flushSync();
+        absent();
+    });
+
+    it("splits the history left out into summarized and unsummarized tags, replacing the coverage sentence", async () => {
+        const memory = {
+            kind: "hypaV3" as const,
+            tokens: 50,
+            budget: 200,
+            coverage: "gap" as const,
+            summarized: 1,
+            reserved: 200,
+            summarizeIn: 70,
+            lookaheadIn: 20,
+        };
+        const sections: ContextReport["sections"] = [
+            { kind: "main", tokens: 100 },
+            { kind: "history", tokens: 400 },
+            { kind: "description", tokens: 30 },
+            { kind: "memory", tokens: 50 },
+        ];
+        install([reply("m1", { context: trimmed({ sections, memory }) })]);
+        render();
+        let opened = await openPanel();
+        const tags = () =>
+            [...opened.querySelectorAll("[data-context-meter-omitted-tags] [data-tone]")].map((tag) => [
+                tag.getAttribute("data-tone"),
+                tag.textContent,
+            ]);
+        // One of the two messages left out is summarized, the other is not.
+        expect(opened.querySelector("[data-context-meter-omitted]")!.textContent).toBe(
+            language.contextUsage.historyOmitted(2, "300"),
+        );
+        expect(tags()).toEqual([
+            ["memory", language.contextUsage.omittedSummarized(1)],
+            ["warn", language.contextUsage.omittedUnsummarized(1)],
+        ]);
+        // The split replaces the coverage sentence.
+        expect(opened.querySelector("[data-context-meter-coverage]")).toBeNull();
+        expect(opened.textContent).not.toContain(language.contextUsage.coverageGap);
+        chip()!.click();
+        flushSync();
+
+        // Every message left out is summarized: one tag.
+        patchMessage(ref, "m1", {
+            generationInfo: { context: trimmed({ sections, memory: { ...memory, summarized: 2 } }) },
+        });
+        flushSync();
+        opened = await openPanel();
+        expect(tags()).toEqual([["memory", language.contextUsage.omittedSummarized(2)]]);
+    });
+});
+
+/** The chip's text with a live task's mark after the memory word, just before the percentage that ends `plain`. */
+const withTask = (plain: string, word: string) => {
+    const at = plain.lastIndexOf(" · ");
+    return at < 0 ? `${word} · ${plain}` : `${plain.slice(0, at)} · ${word}${plain.slice(at)}`;
+};
+
+describe("the background summary task", () => {
+    const hypaReport = () => trimmed({ memory: { kind: "hypaV3", tokens: 300, coverage: "gap" } });
+
+    it("puts a running writer in place of a pending, recorded, or failed memory word, and after any other word", () => {
+        install([reply("m1", { context: report() })], { memoryMode: "structuredMemory", memoryEnabled: true });
+        render();
+        const s = language.contextUsage;
+        const tokens = s.tokens("137");
+        const running = s.writerTask.running(4, 23);
+        taskFrame({ ...live("running", 4, 23), kind: "structuredMemory" });
+        for (const state of ["recorded", "pending", "failed", "paused", "notAutomatic"] as const) {
+            patchMessage(ref, "m1", {
+                generationInfo: {
+                    context: report({
+                        memory: { kind: "structuredMemory", tokens: 137, coverage: "covered", writer: { state } },
+                    }),
+                },
+            });
+            flushSync();
+            const word = language.structuredMemory.meter.status[state];
+            expect(chipText(), state).toBe(
+                state === "recorded" || state === "pending" || state === "failed"
+                    ? `3 turns · ${tokens} · ${running} · 75%`
+                    : `3 turns · ${tokens} · ${word} · ${running} · 75%`,
+            );
+            // The running task retries what the failed run left unrecorded, so the label drops that word too.
+            const label = chip()!.getAttribute("aria-label")!;
+            if (state === "failed") {
+                expect(label).not.toContain(word);
+                expect(label).toBe(
+                    s.chipLabel(
+                        `${s.memorySummary("3 turns", s.memoryKinds.structuredMemory, tokens)}; ${s.taskSummary(running)}`,
+                    ),
+                );
+            } else {
+                expect(label, state).toContain(word);
+            }
+        }
+    });
+
+    it("words a writer task's chip, label, and popover as recording", async () => {
+        install([reply("m1", { context: hypaReport() })]);
+        render();
+        const plain = chipText();
+        const s = language.contextUsage;
+        const writer = s.writerTask;
+        const expectWriterBlock = (tone: string, ...notes: string[]) => {
+            const block = taskBlock()!;
+            expect(block.dataset.tone).toBe(tone);
+            for (const text of [writer.title, ...notes]) {
+                expect(block.textContent).toContain(text);
+            }
+            for (const text of [
+                s.taskTitle,
+                s.taskQueued,
+                s.taskRunning(3, 8),
+                s.taskRunningUnknown,
+                s.taskLiveNote,
+                s.taskDone,
+                s.taskFailed,
+            ]) {
+                expect(block.textContent).not.toContain(text);
+            }
+        };
+
+        for (const [status, word, summaryWord] of [
+            [live("queued"), writer.queued, s.taskQueued],
+            [live("running"), writer.runningUnknown, s.taskRunningUnknown],
+            [live("running", 3, 8), writer.running(3, 8), s.taskRunning(3, 8)],
+        ] as const) {
+            taskFrame({ ...status, kind: "structuredMemory" });
+            expect(chipText()).toBe(withTask(plain!, word));
+            expect(chip()!.getAttribute("aria-label")).toContain(s.taskSummary(word));
+            expect(chip()!.getAttribute("aria-label")).not.toContain(s.taskSummary(summaryWord));
+            if (!panel()) await openPanel();
+            expectWriterBlock("live", word, writer.liveNote);
+        }
+
+        taskFrame(ended("done", { kind: "structuredMemory", lastCommittedRevision: "r2" }));
+        expect(chipText()).toBe(plain);
+        expectWriterBlock("done", writer.done);
+
+        taskFrame({ ...live("running", 3, 8), kind: "structuredMemory", taskId: "t2" });
+        taskFrame({ ...ended("failed", { kind: "structuredMemory", error: "upstream 429" }), taskId: "t2" });
+        expect(chipText()).toBe(withTask(plain!, writer.failedMark));
+        expect(chip()!.getAttribute("aria-label")).toContain(s.taskSummary(writer.failedMark));
+        expectWriterBlock("failed", writer.failed);
+    });
+
+    it("marks the line while the chat's task is queued or runs, with its count once the total is known", () => {
+        install([reply("m1", { context: hypaReport() })]);
+        render();
+        const plain = chipText();
+        expect(target.querySelector("[data-context-meter-task-mark]")).toBeNull();
+
+        taskFrame(live("queued"));
+        expect(chipText()).toBe(withTask(plain!, language.contextUsage.taskQueued));
+        expect(chip()!.getAttribute("aria-label")).toContain(
+            `; ${language.contextUsage.taskSummary(language.contextUsage.taskQueued)}`,
+        );
+        taskFrame(live("running"));
+        expect(chipText()).toBe(withTask(plain!, language.contextUsage.taskRunningUnknown));
+        taskFrame(live("running", 3, 8));
+        expect(chipText()).toBe(withTask(plain!, language.contextUsage.taskRunning(3, 8)));
+        expect(chip()!.getAttribute("aria-label")).toContain(
+            language.contextUsage.taskSummary(language.contextUsage.taskRunning(3, 8)),
+        );
+
+        taskFrame(ended("cancelled"));
+        expect(chipText()).toBe(plain);
+        expect(chip()!.getAttribute("aria-label")).not.toContain(language.contextUsage.taskSummary(""));
+    });
+
+    it("ignores another chat's task", () => {
+        install([reply("m1", { context: hypaReport() })]);
+        render();
+        const plain = chipText();
+        taskFrame(live("running", 1, 4), { chaId: "c", chatId: "other" });
+        expect(chipText()).toBe(plain);
+    });
+
+    it("shows the running task in the popover, above the last reply's breakdown", async () => {
+        install([reply("m1", { context: hypaReport() })]);
+        render();
+        taskFrame(live("running", 3, 8));
+        const opened = await openPanel();
+        const block = taskBlock()!;
+        expect(block.dataset.tone).toBe("live");
+        expect(block.textContent).toContain(language.contextUsage.taskRunning(3, 8));
+        expect(block.textContent).toContain(language.contextUsage.taskLiveNote);
+        // Before the headline, so it does not read as part of the report.
+        expect(
+            block.compareDocumentPosition(opened.querySelector("[data-context-meter-headline]")!) &
+                Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+        taskFrame(live("running", 4, 8));
+        expect(taskBlock()!.textContent).toContain(language.contextUsage.taskRunning(4, 8));
+    });
+
+    it("after a task it saw run commits, says the summaries are stored until the report changes", async () => {
+        install([reply("m1", { context: hypaReport() })]);
+        render();
+        taskFrame(live("running", 3, 8));
+        taskFrame(ended("done", { terminalRevision: null, lastCommittedRevision: "r2" }));
+        expect(target.querySelector("[data-context-meter-task-mark]")).toBeNull();
+        await openPanel();
+        expect(taskBlock()!.dataset.tone).toBe("done");
+        expect(taskBlock()!.textContent).toContain(language.contextUsage.taskDone);
+
+        appendMessage(ref, reply("m2", { context: hypaReport() }) as any);
+        flushSync();
+        expect(taskBlock()).toBeNull();
+        // The newer reply ended the notice: removing it does not bring the notice back.
+        removeMessages(ref, ["m2"]);
+        flushSync();
+        expect(taskBlock()).toBeNull();
+    });
+
+    it("ends the notice when a continue rewrites the same reply's report", async () => {
+        install([reply("m1", { context: hypaReport() })]);
+        render();
+        taskFrame(live("running", 3, 8));
+        taskFrame(ended("done", { lastCommittedRevision: "r2" }));
+        await openPanel();
+        expect(taskBlock()!.dataset.tone).toBe("done");
+        patchMessage(ref, "m1", { generationInfo: { context: hypaReport() } });
+        flushSync();
+        expect(taskBlock()!.dataset.tone).toBe("done");
+        patchMessage(ref, "m1", {
+            generationInfo: {
+                context: trimmed({ input: 700, memory: { kind: "hypaV3", tokens: 300, coverage: "gap" } }),
+            },
+        });
+        flushSync();
+        expect(taskBlock()).toBeNull();
+    });
+
+    it("says nothing of a finished task it did not see run, or one that committed nothing", async () => {
+        install([reply("m1", { context: hypaReport() })]);
+        render();
+        taskFrame(ended("done", { lastCommittedRevision: "r2" }));
+        await openPanel();
+        expect(taskBlock()).toBeNull();
+
+        taskFrame({ ...live("running", 0, 2), taskId: "t2" });
+        taskFrame({ ...ended("done"), taskId: "t2" });
+        expect(taskBlock()).toBeNull();
+    });
+
+    it("reports a failed task with its error and a way to the memory settings", async () => {
+        install([reply("m1", { context: hypaReport() })]);
+        render();
+        const plain = chipText();
+        taskFrame(ended("failed", { error: "upstream 429" }));
+        // The line says so too: nothing else on it tells that the summaries stopped.
+        expect(target.querySelector("[data-context-meter-task-mark]")).toBeNull();
+        const failed = target.querySelector<HTMLElement>("[data-context-meter-task-failed]")!;
+        expect(failed.textContent?.trim()).toBe(language.contextUsage.taskFailedMark);
+        expect(failed.classList.contains("text-danger-500")).toBe(true);
+        expect(chipText()).toBe(withTask(plain!, language.contextUsage.taskFailedMark));
+        expect(chip()!.getAttribute("aria-label")).toContain(
+            `; ${language.contextUsage.taskSummary(language.contextUsage.taskFailedMark)}`,
+        );
+        await openPanel();
+        const block = taskBlock()!;
+        expect(block.dataset.tone).toBe("failed");
+        expect(block.textContent).toContain(language.contextUsage.taskFailed);
+        expect(block.querySelector("[data-context-meter-task-error]")!.textContent).toBe("upstream 429");
+        block.querySelector<HTMLButtonElement>("[data-context-meter-task-settings]")!.click();
+        flushSync();
+        expect(get(settingsOpen)).toBe(true);
+        expect(get(SettingsMenuIndex)).toBe(MEMORY_SETTINGS_MENU);
+        expect(panel()).toBeNull();
+    });
+
+    it("puts a failed writer in place of the report's failed word, and after any other word", () => {
+        install([reply("m1", { context: report() })], { memoryMode: "structuredMemory", memoryEnabled: true });
+        render();
+        const tokens = language.contextUsage.tokens("137");
+        const failedMark = language.contextUsage.writerTask.failedMark;
+        taskFrame(ended("failed", { kind: "structuredMemory", error: "upstream 429" }));
+        for (const state of ["failed", "pending", "paused"] as const) {
+            patchMessage(ref, "m1", {
+                generationInfo: {
+                    context: report({
+                        memory: { kind: "structuredMemory", tokens: 137, coverage: "covered", writer: { state } },
+                    }),
+                },
+            });
+            flushSync();
+            expect(chipText(), state).toBe(
+                state === "failed"
+                    ? `3 turns · ${tokens} · ${failedMark} · 75%`
+                    : `3 turns · ${tokens} · ${language.structuredMemory.meter.status[state]} · ${failedMark} · 75%`,
+            );
+        }
+    });
+
+    it("stops repeating a report's failed writer once the chat's runs no longer end in a failure, even with waiting page updates", async () => {
+        // The mocked facts are not reactive, so each step stores a report that differs where no line shows it.
+        let budget = 500;
+        const failed = () => ({
+            context: report({
+                memory: {
+                    kind: "structuredMemory",
+                    tokens: 137,
+                    budget: budget++,
+                    coverage: "covered",
+                    writer: { state: "failed" },
+                },
+            }),
+        });
+        const facts = {
+            paused: false,
+            lastRunFailed: true,
+            storedStale: 0,
+            pendingRepairs: 0,
+            pendingPatches: 3,
+            unsupportedSections: 0,
+            overBudgetSections: 0,
+        };
+        const chip = (word: string) => `3 turns · ${language.contextUsage.tokens("137")} · ${word} · 75%`;
+        install([reply("m1", failed())], { memoryMode: "structuredMemory", memoryEnabled: true });
+        render();
+        // The report alone, and facts that confirm it, leave the word as the send wrote it.
+        expect(chipText()).toBe(chip(language.structuredMemory.meter.status.failed));
+        mocks.healthFacts.mockReturnValue(facts);
+        patchMessage(ref, "m1", { generationInfo: failed() });
+        flushSync();
+        expect(chipText()).toBe(chip(language.structuredMemory.meter.status.failed));
+        // A fill gaps made the failure good and wrote no receipt: the line stops saying failed and claims no more.
+        mocks.healthFacts.mockReturnValue({ ...facts, lastRunFailed: false });
+        patchMessage(ref, "m1", { generationInfo: failed() });
+        flushSync();
+        expect(chipText()).toBe(chip(language.contextUsage.memoryOn));
+        await openPanel();
+        expect(panel()!.querySelector("[data-memory-manifest]")).not.toBeNull();
+        expect(panel()!.querySelector("[data-memory-manifest-writer]")).toBeNull();
+        // A recording that reached the newest reply left its receipt there.
+        patchMessage(ref, "m1", { generationInfo: { ...failed(), memory: { state: "recorded", eventId: "e" } } });
+        flushSync();
+        expect(chipText()).toBe(chip(language.structuredMemory.meter.status.recorded));
+        expect(panel()!.querySelector<HTMLElement>("[data-memory-manifest-writer]")?.dataset.memoryManifestWriter).toBe(
+            "recorded",
+        );
+    });
+
+    it("shows on a legacy fallback too", async () => {
+        install([reply("m1", { inputTokens: 600, maxContext: 1000 })]);
+        render();
+        taskFrame(live("queued"));
+        expect(chipText()).toBe(`${language.contextUsage.taskQueued} · 60%`);
+        await openPanel();
+        expect(taskBlock()!.dataset.tone).toBe("live");
+    });
+});

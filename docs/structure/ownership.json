@@ -246,7 +246,7 @@
       "guide": "chat-pipeline"
     },
     {
-      "match": "server/src/tests/{diagnostics,diagnosticsCrash,logEvent,push,requestCapture,requestHistory,requestHistoryJobs,requestHistoryRoutes,requestShare}.test.ts",
+      "match": "server/src/tests/{{diagnostics{,.?*},diagnosticsCrash,logEvent,push,requestCapture,requestHistory,requestHistoryJobs,requestHistoryRoutes,requestShare}.test,diagnosticsHarness}.ts",
       "guide": "diagnostics"
     },
     {
@@ -286,7 +286,7 @@
       "part": "span, meter, and dropped-stage output consumed by request history"
     },
     {
-      "match": "server/src/tests/{{chatBinding,completionHolds,dynamicAssets,generation*,jobChannel,jobMetadataScope,jobModules,jobRequestModelPreflight,jobScope*,outputMeter,promptRunner{,.?*},thoughts,tokenRoutes,transform,transformService,translate}.test,{generationJobs,promptRunner}Harness}.ts",
+      "match": "server/src/tests/{{chatBinding,completionHolds,dynamicAssets,generation*,jobChannel{,.?*},jobMetadataScope,jobModules,jobRequestModelPreflight,jobScope*,outputMeter,promptRunner{,.?*},thoughts,tokenRoutes,transform,transformService,translate}.test,{generationJobs,jobChannel,promptRunner}Harness}.ts",
       "guide": "server-generation"
     },
     { "match": "server/src/tests/chatHistory*.test.ts", "guide": "chat-history" },
@@ -300,7 +300,7 @@
       "guide": "server-backups"
     },
     {
-      "match": "server/src/tests/{{memoryStore,normalizeCollections,restoreStage,structuredMemoryRoutes{,.?*}}.test,structuredMemoryRoutesHarness}.ts",
+      "match": "server/src/tests/{{memoryStore{,.?*},normalizeCollections,restoreStage,structuredMemoryRoutes{,.?*}}.test,{memoryStore,structuredMemoryRoutes}Harness}.ts",
       "guide": "structured-memory"
     },
     { "match": "server/src/tests/testSupport.ts", "guide": "test-harness" },
@@ -487,13 +487,13 @@
       "part": "memory health observations and standing report"
     },
     {
-      "match": "src/lib/ChatScreens/ContextMeter.svelte{,.test.ts}",
+      "match": "src/lib/ChatScreens/ContextMeter{,.memory}.svelte{,.test.ts}",
       "guide": "ui-theming",
       "shared": true,
       "part": "composer context line, popover, and draft estimates"
     },
     {
-      "match": "src/lib/ChatScreens/ContextMeter.svelte{,.test.ts}",
+      "match": "src/lib/ChatScreens/ContextMeter{,.memory}.svelte{,.test.ts}",
       "guide": "structured-memory/read",
       "shared": true,
       "part": "standing memory report, task status, and manifest"
