@@ -162,6 +162,15 @@ describe("the budget", () => {
         expect(limitError(() => bounded(60).risuChatParser(func)).reason).toBe("work");
     });
 
+    it("refuses a nested description before reading variables when its text exceeds the remaining work", () => {
+        sel.desc = "{{getvar::probe}}" + "d".repeat(20);
+        const getChatVar = vi.fn(() => "");
+        const { risuChatParser } = evaluator({ maxWork: 50, maxMs: 1_000_000, now: () => 0 }, { getChatVar });
+
+        expect(limitError(() => risuChatParser("x".repeat(20) + "{{description}}")).reason).toBe("work");
+        expect(getChatVar).not.toHaveBeenCalled();
+    });
+
     it("lets the matcher's catch pass the limit error instead of leaving the function's literal text", () => {
         sel.desc = "{{range::[0,1e18]}}";
         const ev = bounded(5000);
@@ -472,6 +481,19 @@ describe("the registry's charges", () => {
         const growing = `{{#each ${JSON.stringify(Array(50).fill("x"))} as x}}${"y".repeat(100)}{{/each}}`;
         expect(limitError(() => bounded(2000).risuChatParser(growing)).reason).toBe("work");
         expect(bounded(50_000).risuChatParser(growing)).toBe("y".repeat(5000));
+    });
+
+    it("stops copying #each bodies when slot expansion runs out of work", () => {
+        const items = Array<string>(50).fill("x");
+        const slot = "{{slot::item}}";
+        const body = slot.padEnd(100, "y");
+        const input = `{{#each ${JSON.stringify(items)} as item}}${body}{{/each}}`;
+        const replaceAll = vi.spyOn(String.prototype, "replaceAll");
+
+        expect(limitError(() => bounded(2000).risuChatParser(input)).reason).toBe("work");
+        const copies = replaceAll.mock.calls.filter(([search]) => search === slot).length;
+        expect(copies).toBeGreaterThan(0);
+        expect(copies).toBeLessThan(items.length);
     });
 
     it("#pure_display: the escaped block is charged, and a result longer than the limit is refused", () => {

@@ -704,6 +704,32 @@ describe("the transform snapshot's memory budget", () => {
         }
     });
 
+    it("permanently refuses an editDisplay result over the UTF-8 byte limit before handing it to handlers", async () => {
+        const h = open();
+        vi.spyOn(h.deps.scriptWorkers, "runLua").mockResolvedValue({
+            res: "한".repeat(174763),
+            stopSending: false,
+            cpuMs: 0,
+            memory: { used: 0, max: 0 },
+        });
+        const request = h.request("large", { mode: "editdisplay", handlers: "display" }, "short");
+        const service = createTransformService(h.deps);
+        try {
+            const response = await service.transform(request, signal());
+            expect(response.results).toEqual([
+                {
+                    id: "large",
+                    ok: false,
+                    error: "The text before the plugin handlers is over 524288 bytes",
+                    permanent: true,
+                },
+            ]);
+            expect(response.pending).toBeUndefined();
+        } finally {
+            await service.close();
+        }
+    });
+
     it("a tiny Lua head result still pays for its large source, with the loaded character charged once", async () => {
         const h = open();
         h.setHold(false);
@@ -849,6 +875,14 @@ describe("the transform cache", () => {
         expect(cache.get("empty")).toEqual(entry(""));
     });
 
+    it("counts the emotion name and image path toward the entry limit", () => {
+        const cache = createTransformCache({ entries: 2, bytes: 100, entryBytes: 10 });
+        const result = { text: "x", emotions: [{ name: "e", image: "/face.png" }] };
+
+        expect(cache.set("t", result, cache.generation("t"))).toBe(false);
+        expect(cache.get("t")).toBeUndefined();
+    });
+
     it("refuses a fill begun before the key's invalidation, also once its generation was forgotten or the cache cleared", () => {
         const cache = createTransformCache();
         const before = cache.generation("t");
@@ -908,6 +942,31 @@ describe("the transform cache probe", () => {
             stored.revision,
         );
     };
+
+    it("returns a new role and key in full when the CBS chatRole changes", async () => {
+        const h = open();
+        const request = h.request("role", { mode: "editdisplay" }, "{{role}}");
+        const [target] = request.targets;
+        const service = createTransformService(h.deps);
+        try {
+            const first = await service.transform(
+                { ...request, targets: [{ ...target, cbsConditions: { chatRole: "user" } }] },
+                signal(),
+            );
+            expect(first.results).toMatchObject([{ id: "role", ok: true, text: "user", cached: false }]);
+            const knownKey = keyOf(first);
+            const second = await service.transform(
+                { ...request, targets: [{ ...target, cbsConditions: { chatRole: "char" }, knownKey }] },
+                signal(),
+            );
+            expect(second).toEqual({
+                results: [{ id: "role", ok: true, text: "char", emotions: [], key: expect.any(String), cached: false }],
+            });
+            expect(keyOf(second)).not.toBe(knownKey);
+        } finally {
+            await service.close();
+        }
+    });
 
     it("answers an evicted knownKey in full even when recomputing the same key", async () => {
         const h = open();

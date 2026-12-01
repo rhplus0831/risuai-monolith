@@ -31,6 +31,7 @@ afterEach(() => {
 });
 
 const parse = (html: string) => new DOMParser().parseFromString(html, "text/html").body;
+const trimPaths = [trimMarkdown, (html: string) => trimMarkdownSharingStyles(html).html];
 
 /**
  * Every rendered style rule must stay scoped to the chat text container.
@@ -117,28 +118,96 @@ describe("sanitized links", () => {
 });
 
 describe("sanitized embeds", () => {
-    it("keeps only YouTube embed iframes in both trim paths", () => {
-        const browserSettings = (window as unknown as HappyDOMWindow).happyDOM.settings;
-        const previous = browserSettings.disableIframePageLoading;
+    const browserSettings = (window as unknown as HappyDOMWindow).happyDOM.settings;
+    let previous: boolean;
+    beforeEach(() => {
+        previous = browserSettings.disableIframePageLoading;
         // The sanitizer parses iframe elements; these URL examples must stay inert.
         browserSettings.disableIframePageLoading = true;
-        try {
-            const input = `<iframe src="https://www.youtube.com/embed/example"></iframe>
-                <iframe src="https://player.vimeo.com/video/1"></iframe>`;
-            for (const html of [trimMarkdown(input), trimMarkdownSharingStyles(input).html]) {
-                const body = parse(html);
+    });
+    afterEach(() => {
+        browserSettings.disableIframePageLoading = previous;
+    });
 
-                expect([...body.querySelectorAll("iframe")].map((frame) => frame.getAttribute("src"))).toEqual([
-                    "https://www.youtube.com/embed/example",
-                ]);
-            }
-        } finally {
-            browserSettings.disableIframePageLoading = previous;
+    it("keeps only YouTube embed iframes in both trim paths", () => {
+        const input = `<iframe src="https://www.youtube.com/embed/example"></iframe>
+            <iframe src="https://player.vimeo.com/video/1"></iframe>`;
+        for (const trim of trimPaths) {
+            const frames = parse(trim(input)).querySelectorAll("iframe");
+            expect([...frames].map((frame) => frame.getAttribute("src"))).toEqual([
+                "https://www.youtube.com/embed/example",
+            ]);
+        }
+    });
+
+    it("drops YouTube watch iframes while keeping embeds from the same host", () => {
+        const embed = "https://www.youtube.com/embed/example";
+        const input = `<iframe src="https://www.youtube.com/watch?v=example"></iframe><iframe src="${embed}"></iframe>`;
+        for (const trim of trimPaths) {
+            const frames = parse(trim(input)).querySelectorAll("iframe");
+            expect([...frames].map((frame) => frame.getAttribute("src"))).toEqual([embed]);
         }
     });
 });
 
+describe("sanitized images", () => {
+    it("preserves an image's blob source in both trim paths", () => {
+        const src = "blob:https://example.test/synthetic-image";
+        for (const trim of trimPaths) {
+            const image = parse(trim(`<img src="${src}">`)).querySelector("img");
+            expect(image?.getAttribute("src")).toBe(src);
+        }
+    });
+
+    describe("with hideAllImages enabled", () => {
+        let previous: boolean | undefined;
+        beforeEach(() => {
+            previous = settings.ui.hideAllImages;
+            settings.ui.hideAllImages = true;
+        });
+        afterEach(() => {
+            settings.ui.hideAllImages = previous;
+        });
+
+        it("replaces the image source with the placeholder", () => {
+            for (const trim of trimPaths) {
+                const image = parse(trim('<img src="/picture.webp">')).querySelector("img");
+                expect(image?.getAttribute("src")).toBe("/none.webp");
+            }
+        });
+
+        it("removes background shorthand with an image URL and preserves color", () => {
+            const input = `<p style="background: center / cover url('/picture.webp') no-repeat; color: red">text</p>`;
+            for (const trim of trimPaths) {
+                const paragraph = parse(trim(input)).querySelector("p");
+                expect(paragraph?.getAttribute("style")?.trim()).toBe("color: red");
+            }
+        });
+    });
+});
+
 describe("trimMarkdown style handling", () => {
+    it("scopes a child selector starting with a chattext class across two trims", () => {
+        const first = trimMarkdown("<style>.chattext > .notice{color:red}</style><p>text</p>");
+        const second = trimMarkdown(first);
+        for (const html of [first, second]) {
+            expect(parse(html).querySelector("style")?.textContent).toBe(
+                ".chattext .x-risu-chattext > .x-risu-notice{color:red;}",
+            );
+        }
+    });
+
+    it("scopes every selector in a comma-separated list", () => {
+        const html = trimMarkdown("<style>.notice, body{color:red}</style><p>text</p>");
+        const css = parse(html).querySelector("style")?.textContent;
+        expect(
+            css
+                ?.split("{")[0]
+                .split(",")
+                .map((selector) => selector.trim()),
+        ).toEqual([".chattext .x-risu-notice", ".chattext body"]);
+    });
+
     it("keeps risu-form and its inputs while stripping submit handlers and javascript actions", () => {
         const body = parse(
             trimMarkdown(`<form risu-form="survey" onsubmit="alert(1)" action="javascript:alert(2)">

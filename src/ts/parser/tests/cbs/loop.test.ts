@@ -47,6 +47,10 @@ describe("#each", () => {
         expect(quickParse("#each [1, 2, 3] as n", "{{slot::n}} ")).toBe("123");
     });
 
+    test('uses the final "as" to bind the loop slot', () => {
+        expect(quickParse('#each ["ice as water","steam"] as item', "{{slot::item}}|")).toBe("ice as water|steam|");
+    });
+
     test("can loop over a simple array in a variable", () => {
         setChatVar("arr", JSON.stringify([1, 2, 3]));
         expect(quickParse("#each {{getvar::arr}} as n", "{{slot::n}} ")).toBe("123");

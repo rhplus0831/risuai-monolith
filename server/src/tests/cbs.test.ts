@@ -182,6 +182,28 @@ describe("host parity (cbs-parity.json) from a Node host", () => {
 });
 
 describe("evaluators", () => {
+    it("skips variable writes inside a false #if", () => {
+        const setChatVar = vi.fn();
+        const { risuChatParser } = createCbsEvaluator({
+            ...createNodeCbsHost(parity.database, { selectedCharID: 0 }),
+            setChatVar,
+        });
+
+        expect(risuChatParser("{{#if 0}}{{setvar::v::new}}{{/if}}", { runVar: true })).toBe("");
+        expect(setChatVar).not.toHaveBeenCalled();
+    });
+
+    it("strips setvar without writing when both rmVar and runVar are enabled", () => {
+        const setChatVar = vi.fn();
+        const { risuChatParser } = createCbsEvaluator({
+            ...createNodeCbsHost(parity.database, { selectedCharID: 0 }),
+            setChatVar,
+        });
+
+        expect(risuChatParser("{{setvar::v::new}}", { rmVar: true, runVar: true })).toBe("");
+        expect(setChatVar).not.toHaveBeenCalled();
+    });
+
     it("lorebook and worldinfo merge the chat's owner overrides before local and module lore", () => {
         const entry = (id: string, content: string): loreBook => ({
             id,

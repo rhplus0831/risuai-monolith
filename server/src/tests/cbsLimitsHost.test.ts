@@ -155,6 +155,43 @@ describe("the server host", () => {
         expect(ev.risuChatParser("{{getvar::b}}-{{getvar::d}}-{{getvar::zz}}", { chara: char })).toBe("3-40-null");
     });
 
+    it("writes the default value once for an empty chat variable", () => {
+        const { scope } = plainScope({ scriptstate: { $v: "" } });
+        const setChatVar = vi.fn(() => true);
+        const host = createJobCbsHost(scope, { rootDir: REPO_ROOT, setChatVar });
+
+        expect(createCbsEvaluator(host).risuChatParser("{{setdefaultvar::v::fallback}}", { runVar: true })).toBe("");
+        expect(setChatVar.mock.calls).toEqual([["v", "fallback"]]);
+    });
+
+    it("forwards writes only for the job's chat", () => {
+        const { scope, char, chat } = plainScope({});
+        char.chats.push({ ...chat, id: "sibling" });
+        const setChatVar = vi.fn(() => true);
+        const host = createJobCbsHost(scope, { rootDir: REPO_ROOT, setChatVar });
+
+        host.setChatVar("v", "sibling value", { chaId: char.chaId, chatId: "sibling" });
+        host.setChatVar("v", "job value", { chaId: char.chaId, chatId: chat.id! });
+
+        expect(setChatVar.mock.calls).toEqual([["v", "job value"]]);
+    });
+
+    it("keeps visible message text and omits variable checkpoints from history", () => {
+        const { scope, chat } = plainScope({});
+        chat.message.push({
+            role: "user",
+            data: "Visible message",
+            chatId: "message",
+            scriptstateCheckpoint: { before: { $v: "saved value" } },
+        });
+        const { risuChatParser } = createCbsEvaluator(hostOf(scope));
+        const history: string[] = JSON.parse(risuChatParser("{{history}}"));
+        const message = history.map((entry): Message => JSON.parse(entry)).find((entry) => entry.chatId === "message");
+
+        expect(message).toMatchObject({ data: "Visible message" });
+        expect(message).not.toHaveProperty("scriptstateCheckpoint");
+    });
+
     it("calculates as the plain calculator over the same variables, odd texts included, reading each variable once per calculation", () => {
         const values: Record<string, string> = {
             x: "7",
