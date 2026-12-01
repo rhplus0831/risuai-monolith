@@ -1224,7 +1224,7 @@ async function writeRecoveryDraft(
                 }
             } else replaceRecord(kind as RecordKind, value);
             reconcileSelection();
-            changeLanguage(settings.ui.language);
+            void changeLanguage(settings.ui.language);
             if (kind === SECTION_KIND.ui) applyDisplaySettings();
             attempt.content = watchRecoverySave({ kind, id });
         } else if (entry.scope === "order") {
@@ -1688,7 +1688,7 @@ export async function recoverJournal(
             }
         }
         reconcileSelection();
-        changeLanguage(settings.ui.language);
+        void changeLanguage(settings.ui.language);
         recoveryDrafts.replace(drafts, epoch);
         if (released.length > 0) {
             const layers = await journal.release(released);

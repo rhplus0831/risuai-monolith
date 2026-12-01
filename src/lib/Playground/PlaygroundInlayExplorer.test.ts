@@ -63,7 +63,7 @@ afterEach(async () => {
     if (instance) await destroyExplorer();
     target.remove();
     vi.restoreAllMocks();
-    changeLanguage("en");
+    await changeLanguage("en");
 });
 
 async function openExplorer() {
@@ -105,7 +105,7 @@ describe("inlay preview object URLs", () => {
     });
 
     it("uses the localized delete button and leaves no object URL when a pending preview resolves after confirmed deletion", async () => {
-        changeLanguage("ko");
+        await changeLanguage("ko");
         const deletion = deferred<void>();
         deps.removeInlayAsset.mockReturnValue(deletion.promise);
         await openExplorer();

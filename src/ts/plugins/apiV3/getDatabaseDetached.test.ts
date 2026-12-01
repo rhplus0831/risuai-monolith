@@ -461,7 +461,7 @@ it.each([
         inHook: false,
     },
     {
-        title: "loads the character's chats inside a hook and matches the ordered full database page",
+        title: "loads only a chat page's missing members inside a hook and matches the ordered full database page",
         inHook: true,
     },
 ])("$title", async ({ inHook }) => {
@@ -490,23 +490,79 @@ it.each([
     expect(page.total).toBe(5);
     expect(page.chats.map(({ id }) => id)).toEqual(["held", "a-middle", "z-middle"]);
     expect(page.chats[0].message[0].data).toBe("Local page edit");
+    expectReadTokens(page);
+    expect(requestedChats(b.fake)).toEqual([
+        { characterId: "c", id: "a-middle" },
+        { characterId: "c", id: "z-middle" },
+    ]);
+    for (const { body } of resourceReads(b.fake)) {
+        expect(body.refs ?? []).toEqual([]);
+        expect(body.chatCollections ?? []).toEqual([]);
+    }
+    for (const target of [ref("c", "z-before"), ref("c", "a-after"), ref("d", "d")]) {
+        expect(b.chat.findChat(target)).toBeUndefined();
+    }
+    expect(b.chat.chatsLoaded("c")).toBe(false);
     if (inHook) {
-        expect(b.chat.chatsLoaded("c")).toBe(true);
-    } else {
-        expect(requestedChats(b.fake)).toEqual([
-            { characterId: "c", id: "a-middle" },
-            { characterId: "c", id: "z-middle" },
-        ]);
-        for (const { body } of resourceReads(b.fake)) {
-            expect(body.refs ?? []).toEqual([]);
-            expect(body.chatCollections ?? []).toEqual([]);
-        }
-        for (const target of [ref("c", "z-before"), ref("c", "a-after"), ref("d", "d")]) {
-            expect(b.chat.findChat(target)).toBeUndefined();
-        }
+        for (const id of ["held", "a-middle", "z-middle"]) expect(b.chat.findChat(ref("c", id))?.id).toBe(id);
     }
     const full = await b.api.getDatabase(["characters"]);
     expect(withoutReadTokens(page.chats)).toEqual(withoutReadTokens(returnedCharacter(full, "c").chats.slice(1, 4)));
+});
+
+it.each([
+    { path: "inside a hook", limit: 10, inHook: true },
+    { path: "inside a hook", limit: 35, inHook: true },
+    { path: "after a generation-blocked flush", limit: 35, inHook: false },
+])("loads only the $limit missing page chats $path with at most four reads in flight", async ({ limit, inHook }) => {
+    const offset = 5;
+    const ids = Array.from({ length: limit + 10 }, (_, index) => (index === 0 ? "held" : `chat-${index}`));
+    const chats = ids.map((id) => chatData(id));
+    const pageIds = ids.slice(offset, offset + limit);
+    const generating = ref("d", "generating");
+    const generationChat = chatData(generating.chatId);
+    generationChat.message.push({ chatId: "editable", role: "user", data: "Before generation" });
+    const b = await boot(await fixture({ c: chats, d: [generationChat] }));
+    if (!inHook) {
+        await b.chat.ensureChatLoaded(generating);
+        b.fake.lock!.addToken("token");
+        b.fake.lock!.acquire(
+            { characterId: generating.chaId, chatId: generating.chatId, messageId: "message" },
+            { jobId: "job", generationId: "generation", token: "token" },
+        );
+        b.chat.setMessageText(generating, "message", "Local edit of the generating message");
+        b.chat.setMessageText(generating, "editable", "Local edit during generation");
+    }
+    b.fake.requests.length = 0;
+    let inFlight = 0;
+    let peak = 0;
+    boundary.fetch = async (path, init) => {
+        if (path !== readPath) return b.fake.fetch(path, init);
+        peak = Math.max(peak, ++inFlight);
+        try {
+            return await b.fake.fetch(path, init);
+        } finally {
+            inFlight -= 1;
+        }
+    };
+
+    let page!: { chats: Chat[]; total: number };
+    const read = async () => {
+        page = await b.api.getChats("c", { offset, limit });
+    };
+    if (inHook) await b.runHook(read);
+    else await read();
+
+    expectReadTokens(page);
+    expect(withoutReadTokens(page)).toEqual({ chats: chats.slice(offset, offset + limit), total: ids.length });
+    expect(resourceReads(b.fake).map(({ body }) => body.chats)).toEqual(
+        pageIds.map((id) => [{ characterId: "c", id }]),
+    );
+    for (const { body } of resourceReads(b.fake)) expect(body.chatCollections ?? []).toEqual([]);
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(b.chat.chatsLoaded("c")).toBe(false);
+    for (const id of ids.filter((id) => !pageIds.includes(id))) expect(b.chat.findChat(ref("c", id))).toBeUndefined();
+    if (!inHook) await expect(b.sync.flushResources()).rejects.toBeInstanceOf(b.sync.GenerationBlockedError);
 });
 
 it("defaults chat paging to the remaining chats and returns empty bounds or unknown characters without reads", async () => {

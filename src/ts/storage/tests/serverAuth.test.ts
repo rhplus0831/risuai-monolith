@@ -58,7 +58,7 @@ beforeEach(async () => {
     vi.resetModules();
     vi.stubGlobal("safeStructuredClone", safeStructuredClone);
     lang$ = await import("src/lang");
-    lang$.changeLanguage("en");
+    await lang$.changeLanguage("en");
     auth$ = await import("../serverAuth");
     auth = {
         password: null,
@@ -422,7 +422,7 @@ describe("localized failures", () => {
     it("uses the selected English or Korean serverAuth message and HTTP status for empty failure bodies", async () => {
         const serverFetch = vi.mocked(fetch).getMockImplementation()!;
         for (const locale of ["en", "ko"]) {
-            lang$.changeLanguage(locale);
+            await lang$.changeLanguage(locale);
             for (const [route, key, status] of [
                 ["/api/login", "loginFailed", 401],
                 ["/api/set_password", "passwordSetupFailed", 409],

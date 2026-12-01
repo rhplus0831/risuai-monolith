@@ -193,8 +193,8 @@ describe("NovelAI image models", () => {
 describe("ComfyUI workflow upload", () => {
     const originalWorkflow = '{\n  "1": { "class_type": "SaveImage" }\n}';
 
-    beforeEach(() => {
-        changeLanguage("ko");
+    beforeEach(async () => {
+        await changeLanguage("ko");
         vi.mocked(alertError).mockClear();
         installFlatDatabase({
             characters: [],
@@ -203,7 +203,9 @@ describe("ComfyUI workflow upload", () => {
         });
     });
 
-    afterEach(() => changeLanguage("en"));
+    afterEach(async () => {
+        await changeLanguage("en");
+    });
 
     async function uploadWorkflow(text: string | null) {
         const target = mountPage();

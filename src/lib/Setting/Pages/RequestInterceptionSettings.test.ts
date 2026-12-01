@@ -353,7 +353,9 @@ describe("Response checks", () => {
         initialRules = providersRecord().requestInterceptions;
     });
 
-    afterEach(() => changeLanguage("en"));
+    afterEach(async () => {
+        await changeLanguage("en");
+    });
 
     function labeledNumberInputs(scope: ParentNode) {
         return [...scope.querySelectorAll<HTMLInputElement>('input[type="number"]')].map((input) => ({
@@ -416,8 +418,8 @@ describe("Response checks", () => {
         }
     });
 
-    it("shows the Korean page title and edits a minimum by its Korean request kind label", () => {
-        changeLanguage("ko");
+    it("shows the Korean page title and edits a minimum by its Korean request kind label", async () => {
+        await changeLanguage("ko");
         render();
         expect(target.querySelector("h2")?.textContent).toBe("요청 규칙");
 

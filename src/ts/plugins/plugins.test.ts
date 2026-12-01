@@ -478,8 +478,12 @@ describe("handlePluginInstallViaPlugin", () => {
     });
 
     describe.each(["en", "ko", "zh-Hant"])("%s confirmations", (locale) => {
-        beforeEach(() => changeLanguage(locale));
-        afterEach(() => changeLanguage("en"));
+        beforeEach(async () => {
+            await changeLanguage(locale);
+        });
+        afterEach(async () => {
+            await changeLanguage("en");
+        });
 
         it("names a new plugin using install wording", async () => {
             await handlePluginInstallViaPlugin([{ ...plugin }]);

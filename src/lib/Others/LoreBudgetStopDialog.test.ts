@@ -62,9 +62,9 @@ function renderShown() {
 }
 
 beforeAll(() => initHotkey());
-beforeEach(() => {
+beforeEach(async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-    changeLanguage("en");
+    await changeLanguage("en");
     seed();
     settingsOpen.set(true);
     gridOpenStore.set(true);

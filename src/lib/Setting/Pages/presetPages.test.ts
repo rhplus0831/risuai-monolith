@@ -99,8 +99,8 @@ function chooseOption(element: HTMLSelectElement, value: string) {
     element.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
-beforeEach(() => {
-    changeLanguage("en");
+beforeEach(async () => {
+    await changeLanguage("en");
     setMaskedSecrets(maskLlmSecrets({}), "all");
     vi.spyOn(hordeModels, "getHordeModels").mockResolvedValue([]);
     installFlatDatabase({
@@ -126,7 +126,7 @@ beforeEach(() => {
     openModelPresetList.set(false);
 });
 
-afterEach(() => {
+afterEach(async () => {
     for (const instance of mounted.splice(0)) {
         unmount(instance);
     }
@@ -135,7 +135,7 @@ afterEach(() => {
     customV3ProviderMetaStore.length = 0;
     vi.clearAllMocks();
     vi.restoreAllMocks();
-    changeLanguage("en");
+    await changeLanguage("en");
 });
 
 describe("the Model page", () => {
@@ -277,7 +277,7 @@ describe("the Connections tab", () => {
     ])(
         "shows the %s fallback notice without rewriting the stored id and removes it after a model pick",
         async (locale, modelId, notice) => {
-            changeLanguage(locale);
+            await changeLanguage(locale);
             settings.modelProfiles[1].modelId = modelId;
             const before = settings.modelProfiles.map(({ id, modelId }) => ({ id, modelId }));
             const page = render(ModelProfilesSettings);

@@ -106,7 +106,9 @@ export async function loadData() {
             loadSelection();
             installBootRecords(snapshot);
             applyFirstBootDefaults();
+            await changeLanguage(settings.ui.language);
             await recoverJournal();
+            await changeLanguage(settings.ui.language);
 
             LoadingStatusState.text = "Checking Service Worker...";
             if (navigator.serviceWorker) {
@@ -272,7 +274,7 @@ export function installBootRecords(snapshot: ResourceReadKindsResult) {
     assembleChats(characters, snapshot.chatSummaries ?? snapshot.chats ?? [], snapshot.chatOrders ?? []);
     initializeRecords(fields);
     reconcileSelection();
-    changeLanguage(settings.ui.language);
+    void changeLanguage(settings.ui.language);
 }
 
 // Only browser base segments belong here; other UI codes need entries in the map below.
@@ -304,7 +306,7 @@ function applyFirstBootDefaults() {
         (BROWSER_UI_LANGUAGES.includes(browserBase) ? browserBase : undefined);
     if (uiLanguage) {
         settings.ui.language = uiLanguage;
-        changeLanguage(uiLanguage);
+        void changeLanguage(uiLanguage);
     }
     settings.ui.didFirstSetup = true;
 }
@@ -332,7 +334,7 @@ export function watchRemoteRecords() {
             queueRemoteCharOrderRepair((chaId) => heldRecordRevision(RESOURCE_KIND.characters, chaId));
         }
         if (kind === SECTION_KIND.ui) {
-            changeLanguage(settings.ui.language);
+            void changeLanguage(settings.ui.language);
             applyDisplaySettings();
         }
     });

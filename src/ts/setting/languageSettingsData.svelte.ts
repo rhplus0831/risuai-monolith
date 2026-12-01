@@ -55,7 +55,8 @@ export const languageSettingsItems: SettingItem[] = [
                 requestedLanguage = undefined;
                 await sleep(10);
                 if (!current()) return;
-                changeLanguage(val);
+                await changeLanguage(val);
+                if (!current()) return;
                 langState.changed = true;
                 return;
             }
@@ -75,8 +76,11 @@ export const languageSettingsItems: SettingItem[] = [
 
                 await sleep(10);
                 if (!current()) return;
+                if (exportLanguage !== undefined) {
+                    await changeLanguage(exportLanguage);
+                    if (!current()) return;
+                }
                 ctx.settings.ui.language = "en";
-                if (exportLanguage !== undefined) changeLanguage(exportLanguage);
                 downloadFile(
                     "lang.json",
                     new TextEncoder().encode(
@@ -86,7 +90,8 @@ export const languageSettingsItems: SettingItem[] = [
                 alertNormal(
                     "Downloaded JSON, translate it, and send it to the dev by discord DM and email. I will add it to the next version.",
                 );
-                changeLanguage("en");
+                await changeLanguage("en");
+                if (!current()) return;
                 langState.changed = true;
             } finally {
                 if (current()) requestedLanguage = undefined;

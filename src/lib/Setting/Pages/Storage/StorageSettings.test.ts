@@ -942,7 +942,9 @@ describe("StorageSettings", () => {
 });
 
 describe("StorageSettings usage summary", () => {
-    afterEach(() => changeLanguage("en"));
+    afterEach(async () => {
+        await changeLanguage("en");
+    });
 
     function section(id: string) {
         const found = target.querySelector<HTMLElement>(`[data-settings-section="storage.${id}"]`);
@@ -970,7 +972,7 @@ describe("StorageSettings usage summary", () => {
     ])(
         "renders the overview legend, bar, cards, and header scan time for $scenario",
         async ({ locale, disk, unmanaged }) => {
-            changeLanguage(locale);
+            await changeLanguage(locale);
             deps.readStorageReport.mockResolvedValue(report({ disk }));
             await open();
 

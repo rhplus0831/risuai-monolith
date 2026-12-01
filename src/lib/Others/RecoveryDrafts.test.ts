@@ -939,7 +939,7 @@ describe("recovery drafts", () => {
         "exports and reapplies an ops-only remainder against its recreated chat (%s)",
         async (locale) => {
             const lang = await import("src/lang");
-            lang.changeLanguage(locale);
+            await lang.changeLanguage(locale);
             language = lang.language;
             const notice = language.recoveryDrafts.skippedKept;
             const missing = { op: "setText", id: "missing", text: "Recovered missing reply" } satisfies ChatOp;

@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({
     alertNormal: vi.fn(),
     alertSelect: vi.fn<() => Promise<string>>(),
     downloadFile: vi.fn(),
-    changeLanguage: vi.fn(),
+    changeLanguage: vi.fn<(typeof import("src/lang"))["changeLanguage"]>(),
     language: { marker: "current" } as Record<string, unknown>,
 }));
 
@@ -51,7 +51,7 @@ beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
     langState.changed = false;
-    mocks.changeLanguage.mockImplementation((lang: string) => {
+    mocks.changeLanguage.mockImplementation(async (lang) => {
         mocks.language = { locale: lang };
     });
 });
@@ -107,7 +107,12 @@ describe("languageSettingsData translang selector", () => {
         const ctx = makeContext("es");
         const first = deferred<string>();
         const second = deferred<string>();
+        const load = deferred<void>();
         mocks.alertSelect.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+        mocks.changeLanguage.mockImplementationOnce(async (lang) => {
+            await load.promise;
+            mocks.language = { locale: lang };
+        });
 
         setSettingValue(uiLanguageItem, "translang", ctx);
         expect(ctx.settings.ui.language).toBe("es");
@@ -117,6 +122,12 @@ describe("languageSettingsData translang selector", () => {
         expect(ctx.settings.ui.language).toBe("es");
 
         second.resolve("1"); // "ko"
+        await vi.runAllTimersAsync();
+        expect(mocks.changeLanguage).toHaveBeenCalledExactlyOnceWith("ko");
+        expect(ctx.settings.ui.language).toBe("es");
+        expect(mocks.downloadFile).not.toHaveBeenCalled();
+
+        load.resolve();
         await vi.runAllTimersAsync();
 
         expect(ctx.settings.ui.language).toBe("en");
@@ -167,4 +178,58 @@ describe("languageSettingsData translang selector", () => {
         expect(mocks.changeLanguage).not.toHaveBeenCalled();
         expect(mocks.alertNormal).not.toHaveBeenCalled();
     });
+
+    it("discards an export whose locale load is superseded by a newer language choice", async () => {
+        const ctx = makeContext("de");
+        const load = deferred<void>();
+        mocks.alertSelect.mockResolvedValueOnce("0").mockResolvedValueOnce("1");
+        mocks.changeLanguage.mockReturnValueOnce(load.promise);
+
+        setSettingValue(uiLanguageItem, "translang", ctx);
+        await vi.runAllTimersAsync();
+        expect(mocks.changeLanguage).toHaveBeenCalledExactlyOnceWith("ko");
+        expect(ctx.settings.ui.language).toBe("de");
+
+        setSettingValue(uiLanguageItem, "es", ctx);
+        await vi.runAllTimersAsync();
+        load.resolve();
+        await vi.runAllTimersAsync();
+
+        expect(ctx.settings.ui.language).toBe("es");
+        expect(mocks.changeLanguage.mock.calls).toEqual([["ko"], ["es"]]);
+        expect(mocks.downloadFile).not.toHaveBeenCalled();
+    });
+});
+
+describe("UI language changes", () => {
+    it.each([false, true])(
+        "marks the language changed only after the latest load settles (superseded: %s)",
+        async (superseded) => {
+            const ctx = makeContext("en");
+            const korean = deferred<void>();
+            const spanish = deferred<void>();
+            mocks.changeLanguage.mockReturnValueOnce(korean.promise);
+
+            setSettingValue(uiLanguageItem, "ko", ctx);
+            await vi.runAllTimersAsync();
+            expect(mocks.changeLanguage).toHaveBeenCalledExactlyOnceWith("ko");
+            expect(langState.changed).toBe(false);
+
+            if (superseded) {
+                mocks.changeLanguage.mockReturnValueOnce(spanish.promise);
+                setSettingValue(uiLanguageItem, "es", ctx);
+                await vi.runAllTimersAsync();
+                expect(mocks.changeLanguage).toHaveBeenLastCalledWith("es");
+            }
+            korean.resolve();
+            await vi.runAllTimersAsync();
+            expect(langState.changed).toBe(!superseded);
+
+            if (superseded) {
+                spanish.resolve();
+                await vi.runAllTimersAsync();
+                expect(langState.changed).toBe(true);
+            }
+        },
+    );
 });

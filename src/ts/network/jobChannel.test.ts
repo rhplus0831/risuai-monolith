@@ -68,7 +68,7 @@ describe("notices and questions", () => {
 
     it("localizes candidate notices in Korean and keeps the server message for unknown codes", async () => {
         const locale = await import("../../lang");
-        locale.changeLanguage("ko");
+        await locale.changeLanguage("ko");
         try {
             for (const [code, expected] of [
                 ["rerollCandidateDropped", "메시지의 저장 한도를 지키기 위해 오래된 응답 후보를 삭제했습니다."],
@@ -85,7 +85,7 @@ describe("notices and questions", () => {
             send(notice("alertToast", { code: "futureCode", message: "Future server message" }));
             expect(alert()).toMatchObject({ type: "toast", msg: "Future server message" });
         } finally {
-            locale.changeLanguage("en");
+            await locale.changeLanguage("en");
         }
     });
 

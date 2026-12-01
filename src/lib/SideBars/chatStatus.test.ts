@@ -15,7 +15,9 @@ import {
     type MemoryCount,
 } from "./chatStatus";
 
-afterEach(() => changeLanguage("en"));
+afterEach(async () => {
+    await changeLanguage("en");
+});
 
 describe("sidebar chat statuses", () => {
     it("resolves refused above generating, memory and unseen, but below recovery for the requested chat", () => {
@@ -162,9 +164,9 @@ describe("sidebar chat statuses", () => {
         expect(folderStatus(statuses, [])).toBeNull();
     });
 
-    it("gets each status label and its supplied name from the current language", () => {
+    it("gets each status label and its supplied name from the current language", async () => {
         for (const locale of ["en", "ko"]) {
-            changeLanguage(locale);
+            await changeLanguage(locale);
             for (const status of ["recovery", "generating", "memory", "unseen"] as const) {
                 expect(chatStatusLabel(status, "새벽's chat")).toBe(language.chatStatus[status]("새벽's chat"));
             }

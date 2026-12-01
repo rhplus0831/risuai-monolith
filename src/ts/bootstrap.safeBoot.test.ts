@@ -1,6 +1,7 @@
 import { Buffer } from "buffer";
 import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "./storage/tests/fakeResourceServer";
 import { warmModules } from "./storage/tests/mutationStoresHarness";
 import { StoreBackedServer } from "./storage/tests/storeBackedServer";
 import { SAFE_BOOT_KEY, SAFE_BOOT_SETTLE_MS } from "./safeBoot";
@@ -79,6 +80,7 @@ vi.mock("./process/serverCommands", async () => (await import("./tests/bootMocks
 
 let originalServiceWorker: PropertyDescriptor | undefined;
 let listeners: [string, EventListenerOrEventListenerObject][];
+const foreignLocales = ["cn", "de", "es", "ko", "vi", "zh-Hant"];
 
 // The client graph `app` boots and the server store behind it (its modules and `node:sqlite`), once.
 beforeAll(
@@ -115,6 +117,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    for (const code of foreignLocales) vi.doUnmock(`src/lang/${code}`);
     for (const [type, listener] of listeners) window.removeEventListener(type, listener);
     if (originalServiceWorker) Object.defineProperty(navigator, "serviceWorker", originalServiceWorker);
     else delete (navigator as { serviceWorker?: unknown }).serviceWorker;
@@ -128,10 +131,10 @@ afterEach(() => {
 });
 
 /** A page at `http://local/` with a working service worker, ready to `loadData`. */
-async function app(options: { search?: string } = {}) {
+async function app(options: { search?: string; language?: string } = {}) {
     mocks.server = await StoreBackedServer.create();
     const ui = mocks.server.record("ui", "main")!.data;
-    mocks.server.set("ui", "main", { ...ui, didFirstSetup: true });
+    mocks.server.set("ui", "main", { ...ui, language: options.language ?? ui.language, didFirstSetup: true });
     const stores = await import("./stores.svelte");
     const { loadData } = await import("./bootstrap");
     const { language } = await import("src/lang");
@@ -169,6 +172,51 @@ async function app(options: { search?: string } = {}) {
 
 const record = () => JSON.parse(localStorage.getItem(SAFE_BOOT_KEY) ?? "null");
 const settleWindow = () => vi.advanceTimersByTime(SAFE_BOOT_SETTLE_MS);
+
+describe("loadData locale loading", () => {
+    it("waits for the saved locale before starting theme and plugins or marking the app loaded", async () => {
+        const started = deferred();
+        const load = deferred<{ languageKorean: { settings: string } }>();
+        vi.doMock("src/lang/ko", () => {
+            started.resolve();
+            return load.promise;
+        });
+        const current = await app({ language: "ko" });
+        const locale = await import("src/lang");
+        const atStartup: string[] = [];
+        mocks.updateTextThemeAndCSS.mockImplementationOnce(() => atStartup.push(locale.language.settings));
+        mocks.loadPluginsForBoot.mockImplementationOnce(async () => {
+            atStartup.push(locale.language.settings);
+            return { guestsStarted: Promise.resolve(true), stopFollowingGuests: vi.fn() };
+        });
+
+        const boot = current.loadData();
+        await started.promise;
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(mocks.updateTextThemeAndCSS).not.toHaveBeenCalled();
+            expect(mocks.loadPluginsForBoot).not.toHaveBeenCalled();
+            expect(get(current.stores.loadedStore)).toBe(false);
+        } finally {
+            load.resolve({ languageKorean: { settings: "설정" } });
+            await boot;
+        }
+        expect(atStartup).toEqual(["설정", "설정"]);
+        expect(get(current.stores.loadedStore)).toBe(true);
+    });
+
+    it("boots in English without importing any foreign locale", async () => {
+        const loadForeignLocale = vi.fn(() => ({}));
+        for (const code of foreignLocales) vi.doMock(`src/lang/${code}`, loadForeignLocale);
+        const current = await app({ language: "en" });
+
+        await current.loadData();
+        await vi.dynamicImportSettled();
+
+        expect(get(current.stores.loadedStore)).toBe(true);
+        expect(loadForeignLocale).not.toHaveBeenCalled();
+    });
+});
 
 describe("loadData with safe boot", () => {
     it("counts the attempt before the theme runs and clears it once the loaded page stayed up 10 s", async () => {

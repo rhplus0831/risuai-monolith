@@ -264,9 +264,13 @@ describe("remote UI language replacements", () => {
         const locale = await vi.importActual<typeof import("src/lang")>("src/lang");
         const change = vi.mocked((await import("src/lang")).changeLanguage);
         change.mockImplementation(locale.changeLanguage);
-        locale.changeLanguage("en");
+        await locale.changeLanguage("en");
         (await import("../../bootstrap")).watchRemoteRecords();
-        return { ...h, locale, change };
+        const finishRemoteKoreanLoad = async () => {
+            expect(change).toHaveBeenLastCalledWith("ko");
+            await change.mock.results.at(-1)!.value;
+        };
+        return { ...h, locale, change, finishRemoteKoreanLoad };
     }
 
     it("applies a live UI language, ignores other records, and reapplies the same remote language after a local switch", async () => {
@@ -274,11 +278,12 @@ describe("remote UI language replacements", () => {
         try {
             editUi(h.fake, { language: "ko" });
             await settle(h.fake);
+            await h.finishRemoteKoreanLoad();
             expect(h.settings.ui.language).toBe("ko");
             expect(h.locale.language.settings).toBe("설정");
 
             h.settings.ui.language = "es";
-            h.locale.changeLanguage("es");
+            await h.locale.changeLanguage("es");
             await h.sync.flushResources();
             expect(h.locale.language.settings).toBe("Configuración");
             h.change.mockClear();
@@ -292,10 +297,11 @@ describe("remote UI language replacements", () => {
 
             editUi(h.fake, { language: "ko" });
             await settle(h.fake);
+            await h.finishRemoteKoreanLoad();
             expect(h.settings.ui.language).toBe("ko");
             expect(h.locale.language.settings).toBe("설정");
         } finally {
-            h.locale.changeLanguage("en");
+            await h.locale.changeLanguage("en");
             h.change.mockReset();
         }
     });
@@ -304,13 +310,14 @@ describe("remote UI language replacements", () => {
         const h = await languageBoot();
         try {
             h.settings.ui.language = "es";
-            h.locale.changeLanguage("es");
+            await h.locale.changeLanguage("es");
             editUi(h.fake, { language: "ko" });
             expect((await h.sync.flushResources()).discarded).toContain("ui/main");
+            await h.finishRemoteKoreanLoad();
             expect(h.settings.ui.language).toBe("ko");
             expect(h.locale.language.settings).toBe("설정");
         } finally {
-            h.locale.changeLanguage("en");
+            await h.locale.changeLanguage("en");
             h.change.mockReset();
         }
     });

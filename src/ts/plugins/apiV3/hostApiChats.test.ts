@@ -107,9 +107,12 @@ import * as chatStore from "src/ts/storage/chatStore.svelte";
 import { editChatSync } from "src/ts/storage/chatEdits";
 import { addCharacter, characterList, removeCharacter, updateCharacter } from "src/ts/storage/characterStore.svelte";
 import { executePluginV3, resetPluginPermissions } from "./v3.svelte";
+import { capturePluginContext, invokeHook, PluginTargetGoneError } from "./pluginContext";
+import { pluginHooks } from "../pluginHooks";
 import { alertConfirm, alertToast } from "src/ts/alert";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import * as permissionStore from "./permissionStore";
+import { deferred } from "src/ts/storage/tests/fakeResourceServer";
 import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
 import { advanceUntil, settleFlush } from "src/ts/storage/tests/flushRetry";
 import { applyBatchText } from "src/ts/storage/resourceClient";
@@ -192,6 +195,22 @@ async function makeApi(
     } as any);
     expect(captured.api).not.toBeNull();
     return captured.api!;
+}
+
+async function hookedChatPage(options: { offset?: number; limit: number }) {
+    const api = await makeApi();
+    let page: { chats: Chat[]; total: number } | null = null;
+    const read = async () => {
+        page = await api.getChats("c", options);
+    };
+    await api.addRisuChatListener("output", read);
+    onTestFinished(() => api.removeRisuChatListener("output", read));
+    const listener = [...pluginHooks.chatOutput].at(-1)!;
+    const context = capturePluginContext({ chaId: "d", chatId: "kd" });
+    return async () => {
+        await invokeHook(listener, context, { char: {}, chat: {}, characterIndex: 1, chatIndex: 0, messageIndex: 0 });
+        return page;
+    };
 }
 
 const ids = () => characterList().map((entry) => entry?.chaId);
@@ -412,6 +431,100 @@ describe("the getters", () => {
         expect(await deleted).toBeNull();
         // The index named `k` when the call came, not `j` (now at index 0).
         expect(chatIds("c")).toEqual(["j"]);
+    });
+});
+
+describe("getChats inside a hook", () => {
+    beforeEach(() => {
+        const characters = liveCharacters();
+        characters[0].chats.push(chat("last", "Last"), chat("tail", "Tail"));
+        installDatabase({ characters }, ["c"]);
+        selectCharacter(null);
+        fakeSaveClock();
+    });
+
+    it.each([
+        { change: "reorder", expectedId: "k", total: 4 },
+        { change: "deletion", expectedId: "last", total: 3 },
+    ])("assembles the updated page when a $change occurs during a load", async ({ change, expectedId, total }) => {
+        const read = await hookedChatPage({ offset: 1, limit: 1 });
+        const { started, release } = holdReads();
+        const pending = read();
+        await started;
+        try {
+            if (change === "reorder") chatStore.reorderChats("c", ["j", "k", "last", "tail"]);
+            else chatStore.acceptRemoteChat({ characterId: "c", id: "j", revision: null, data: null });
+        } finally {
+            release();
+        }
+
+        expect(await pending).toMatchObject({ total, chats: [{ id: expectedId }] });
+        expect(reads.count).toBe(2);
+    });
+
+    it("refuses after three attempts when the page keeps changing during each load", async () => {
+        const read = await hookedChatPage({ limit: 1 });
+        reads.onRead = () => {
+            const [first, ...rest] = chatIds("c");
+            chatStore.reorderChats("c", [...rest, first]);
+        };
+
+        await expect(read()).rejects.toThrow("The chats could not be loaded");
+        expect(reads.count).toBe(3);
+    });
+
+    it("refuses a page if its character is replaced during the load", async () => {
+        const read = await hookedChatPage({ limit: 1 });
+        const { started, release } = holdReads();
+        const pending = read();
+        await started;
+        try {
+            removeCharacter("c");
+            expect(addCharacter({ ...liveCharacters()[0], name: "Replacement C" })).toBe("c");
+        } finally {
+            release();
+        }
+
+        await expect(pending).rejects.toBeInstanceOf(PluginTargetGoneError);
+    });
+
+    it("keeps page pins until the sibling load settles after a batch failure", async () => {
+        const read = await hookedChatPage({ limit: 2 });
+        const failure = new Error("Chat read failed");
+        const started = deferred();
+        const failed = deferred();
+        const sibling = deferred<undefined>();
+        vi.spyOn(chatStore, "ensureChatLoaded")
+            .mockImplementationOnce(async () => {
+                await failed.promise;
+                throw failure;
+            })
+            .mockImplementationOnce(() => {
+                started.resolve();
+                return sibling.promise;
+            });
+
+        const released: string[] = [];
+        const pinChat = chatStore.pinChat;
+        vi.spyOn(chatStore, "pinChat").mockImplementation((target) => {
+            const release = pinChat(target);
+            return () => {
+                released.push(target.chatId);
+                release();
+            };
+        });
+
+        const rejected = expect(read()).rejects.toBe(failure);
+        await started.promise;
+        try {
+            failed.resolve();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(released).toEqual([]);
+        } finally {
+            sibling.resolve(undefined);
+            await rejected;
+        }
+        expect(released.sort()).toEqual(["j", "k"]);
     });
 });
 

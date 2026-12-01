@@ -108,7 +108,9 @@ function hit(query: string, id: string, context = ctx()): SettingHit | undefined
 }
 
 beforeEach(boot);
-afterEach(() => changeLanguage("en"));
+afterEach(async () => {
+    await changeLanguage("en");
+});
 
 describe("SETTING_LOCATIONS", () => {
     it("gives every non-header, non-accordion item exactly one location, and names only real items", () => {
@@ -140,16 +142,16 @@ describe("SETTING_LOCATIONS", () => {
 });
 
 describe("searchSettings", () => {
-    it("finds the plugin completion wait time limit by its label words", () => {
-        changeLanguage("en");
+    it("finds the plugin completion wait time limit by its label words", async () => {
+        await changeLanguage("en");
         expect(hit("plugin wait time limit", "display.completionWaitMaxSeconds")).toMatchObject({
             kind: "item",
             available: true,
         });
     });
 
-    it("finds Input Hooks by its page title", () => {
-        changeLanguage("en");
+    it("finds Input Hooks by its page title", async () => {
+        await changeLanguage("en");
         expect(searchSettings("Input Hooks", ctx())).toContainEqual(
             expect.objectContaining({
                 kind: "page",
@@ -160,8 +162,8 @@ describe("searchSettings", () => {
         );
     });
 
-    it("finds Request Rules by its page title at menu 26", () => {
-        changeLanguage("en");
+    it("finds Request Rules by its page title at menu 26", async () => {
+        await changeLanguage("en");
         expect(searchSettings("Request Rules", ctx())).toContainEqual(
             expect.objectContaining({
                 kind: "page",
@@ -172,8 +174,8 @@ describe("searchSettings", () => {
         );
     });
 
-    it("routes storage and snapshot searches to Storage instead of Advanced", () => {
-        changeLanguage("ko");
+    it("routes storage and snapshot searches to Storage instead of Advanced", async () => {
+        await changeLanguage("ko");
         for (const query of ["snapshot", "스냅샷"]) {
             const hits = searchSettings(query, ctx());
             expect(hits).toContainEqual(
@@ -189,14 +191,14 @@ describe("searchSettings", () => {
         expect(hits.filter((entry) => entry.target.menu === 6)).toEqual([]);
     });
 
-    it("finds the chat history panel in Storage's Chat history section in English and Korean", () => {
+    it("finds the chat history panel in Storage's Chat history section in English and Korean", async () => {
         for (const [locale, query] of [
             ["en", "chat history"],
             ["ko", "자동 백업"],
             ["ko", "백업본"],
             ["ko", "사본"],
         ] as const) {
-            changeLanguage(locale);
+            await changeLanguage(locale);
             expect(hit(query, "storage.chatHistoryPanel")).toMatchObject({
                 kind: "item",
                 available: true,
@@ -209,8 +211,8 @@ describe("searchSettings", () => {
         });
     });
 
-    it("resolves dotted section titles in Korean and matches their English titles too", () => {
-        changeLanguage("ko");
+    it("resolves dotted section titles in Korean and matches their English titles too", async () => {
+        await changeLanguage("ko");
         for (const query of ["소유자별 사용량", "Usage by owner"]) {
             expect(searchSettings(query, ctx())).toContainEqual(
                 expect.objectContaining({
@@ -230,8 +232,8 @@ describe("searchSettings", () => {
         });
     });
 
-    it("matches a Korean label and its initial consonants under Korean, and still the English label", () => {
-        changeLanguage("ko");
+    it("matches a Korean label and its initial consonants under Korean, and still the English label", async () => {
+        await changeLanguage("ko");
         expect(hit("최대 컨텍스트", "params.maxContext")?.label).toBe("최대 컨텍스트 크기");
         expect(hit("ㅊㄷㅋㅌㅅㅌ", "params.maxContext")).toBeDefined();
         expect(hit("Max Context Size", "params.maxContext")?.label).toBe("최대 컨텍스트 크기");

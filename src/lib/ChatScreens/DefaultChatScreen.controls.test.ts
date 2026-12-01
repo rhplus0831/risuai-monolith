@@ -309,7 +309,7 @@ it.each([
     async ({ locale, role, label }) => {
         const { target, click } = await mountComposer();
         const { changeLanguage } = await import("src/lang");
-        changeLanguage(locale);
+        await changeLanguage(locale);
         const { language: strings } = await import("src/lang");
         const chat = await import("src/ts/storage/chatStore.svelte");
         const commands = await import("src/ts/process/serverCommands");
@@ -377,7 +377,7 @@ it("shows the selected participant job's retry label beside the Stop spinner in 
     const epoch = io.server!.epoch;
     const stop = () => target.querySelector('[aria-labelledby="cancel"]');
     try {
-        changeLanguage("en");
+        await changeLanguage("en");
         followedJobs.set(
             new Map([
                 ["retry-job", a],
@@ -393,7 +393,7 @@ it("shows the selected participant job's retry label beside the Stop spinner in 
         applyGenerationEvent("retry-job", ref, { type: "retry", epoch, retry: 1 });
         flushSync();
         expect(stop()?.querySelector(".loadmove")?.nextElementSibling?.textContent).toBe("Retry 1");
-        changeLanguage("ko");
+        await changeLanguage("ko");
         applyGenerationEvent("retry-job", ref, { type: "retry", epoch, retry: 2 });
         flushSync();
         expect(stop()?.querySelector(".loadmove")?.nextElementSibling?.textContent).toBe("재시도 2회");
@@ -404,7 +404,7 @@ it("shows the selected participant job's retry label beside the Stop spinner in 
         expect(stop()?.querySelector('[role="status"]')).toBeNull();
     } finally {
         followedJobs.set(new Map());
-        changeLanguage("en");
+        await changeLanguage("en");
     }
 });
 

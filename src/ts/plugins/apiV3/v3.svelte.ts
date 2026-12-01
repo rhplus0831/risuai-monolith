@@ -1625,8 +1625,6 @@ function detachedPluginChat(chat: Chat): Chat {
     return chat;
 }
 
-/** Small page fallbacks use individual loads; larger ones use the character loader's batched read. */
-const PAGE_SINGLE_LOAD_MAX = 32;
 const PAGE_LOAD_CONCURRENCY = 4;
 const PAGE_ASSEMBLY_ATTEMPTS = 3;
 
@@ -1637,9 +1635,9 @@ const sameChatMembers = (before: readonly { id: string }[], after: readonly { id
  * Copies a page synchronously while its selected chats are pinned. The fast path requires every
  * member held and current, so it never flushes global resource work. Fallback mode accepts held
  * state (including behind/protected chats) and loads only missing page members, at most four at
- * once. More than 32 missing members use the existing batched character loader. Owner and page
- * order are rechecked after loading and projection refresh, with three attempts for moving pages.
- * A fast-path miss returns undefined; fallback exhaustion refuses the read. `about` orders the
+ * once. Hooks use the same loading mode. Owner and page order are rechecked after loading and
+ * projection refresh, with three attempts for moving pages.
+ * A fast-path miss returns undefined. Exhausting the loading attempts refuses the read. `about` orders the
  * projection refresh (`chatsOfRead`).
  */
 async function withHeldChatPage<T>(
@@ -1664,19 +1662,15 @@ async function withHeldChatPage<T>(
         const releases = refs.map(pinChat);
         try {
             const missing = refs.filter((ref) => !findChat(ref));
-            if (missing.length > PAGE_SINGLE_LOAD_MAX) {
-                await withChatsLoaded([chaId], () => {});
-            } else {
-                for (let start = 0; start < missing.length; start += PAGE_LOAD_CONCURRENCY) {
-                    // Settle the group before releasing any pins, including when one load rejects.
-                    const results = await Promise.allSettled(
-                        missing.slice(start, start + PAGE_LOAD_CONCURRENCY).map(ensureChatLoaded),
-                    );
-                    checkOwner();
-                    const failure = results.find((result) => result.status === "rejected");
-                    if (failure?.status === "rejected") throw failure.reason;
-                    if (!sameChatMembers(selected, page())) break;
-                }
+            for (let start = 0; start < missing.length; start += PAGE_LOAD_CONCURRENCY) {
+                // Settle the group before releasing any pins, including when one load rejects.
+                const results = await Promise.allSettled(
+                    missing.slice(start, start + PAGE_LOAD_CONCURRENCY).map(ensureChatLoaded),
+                );
+                checkOwner();
+                const failure = results.find((result) => result.status === "rejected");
+                if (failure?.status === "rejected") throw failure.reason;
+                if (!sameChatMembers(selected, page())) break;
             }
             checkOwner();
             if (!sameChatMembers(selected, page()) || refs.some((ref) => !findChat(ref))) continue;
@@ -1800,7 +1794,7 @@ async function readSharedDetachedChats(
  * unloaded server copies. Cold reads are shared across callers, keeping
  * server copies outside the chat store. Cached bodies check their separate projection on every
  * structured-memory reuse. Loaded members stay pinned and are copied in `run`'s synchronous pass.
- * Unsafe copies use held-state loading; a page loads only its members within the single-load budget.
+ * Unsafe copies use held-state loading. A page loads only its members, in batches of up to four.
  * Each caller rechecks owners, local work, cache hits and membership after awaits, with a few assembly
  * attempts before held-state fallback. The optional selector names one character's page and limits
  * its reads and refreshes to those members.
@@ -3564,6 +3558,7 @@ export const makeRisuaiAPIV3 = (
         /**
          * A page in current member order, with the same copies and cache as full database reads.
          * Selects only its ids and reuses them until membership changes, including across awaits.
+         * Inside hooks, only the selected page's chats are loaded and pinned.
          */
         getChats: async (chaId: string, { offset = 0, limit }: { offset?: number; limit?: number } = {}) => {
             // The character is named by the caller: a hook in flight only selects the loading path.
@@ -3607,9 +3602,9 @@ export const makeRisuaiAPIV3 = (
             touchDetachedChatCache();
             try {
                 if (members(chaId).length === 0) return read();
-                const result = await (inHook
-                    ? withChatsLoaded([chaId], read, () => chatsOfRead([chaId], about, members))
-                    : withDetachedDatabaseChats([chaId], read, members, about));
+                const result = inHook
+                    ? (await withHeldChatPage(chaId, read, members, true, about))!.value
+                    : await withDetachedDatabaseChats([chaId], read, members, about);
                 return pluginCharacter(chaId) ? result : null;
             } catch (error) {
                 if (!pluginCharacter(chaId)) return null;

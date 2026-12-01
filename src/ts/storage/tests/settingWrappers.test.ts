@@ -168,8 +168,8 @@ function boot() {
     } as unknown as Database);
 }
 
-beforeEach(() => {
-    changeLanguage("en");
+beforeEach(async () => {
+    await changeLanguage("en");
     sessionStorage.clear();
     localStorage.clear();
     selectPreset("");
@@ -184,7 +184,7 @@ afterEach(async () => {
     const instances = mounted.splice(0);
     await Promise.all(instances.map((instance) => unmount(instance)));
     document.body.replaceChildren();
-    changeLanguage("en");
+    await changeLanguage("en");
     langState.changed = false;
 });
 
@@ -456,6 +456,7 @@ describe("SettingSelect", () => {
             expect([...select.options].find((option) => option.value === "es")?.textContent.trim()).toBe("Español");
             chooseOption(select, "es");
             await vi.advanceTimersByTimeAsync(10);
+            await vi.waitFor(() => expect(langState.changed).toBe(true));
             expect(settings.ui.language).toBe("es");
             expect(select.value).toBe("es");
             expect(language.settings).toBe("Configuración");
@@ -465,9 +466,9 @@ describe("SettingSelect", () => {
         }
     });
 
-    it("retains a saved Spanish language when the real language page mounts", () => {
+    it("retains a saved Spanish language when the real language page mounts", async () => {
         settings.ui.language = "es";
-        changeLanguage("es");
+        await changeLanguage("es");
         const { query } = render(LanguageSettings, {});
         expect(query<HTMLSelectElement>("select").value).toBe("es");
         expect(settings.ui.language).toBe("es");
@@ -475,14 +476,14 @@ describe("SettingSelect", () => {
         expect(langState.changed).toBe(false);
     });
 
-    it("resolves all six message-button style labels in the language selected after the data import", () => {
+    it("resolves all six message-button style labels in the language selected after the data import", async () => {
         const style = accessibilitySettingsItems.find((entry) => entry.id === "acc.newMessageButtonStyle")!;
         settings.ui.newMessageButtonStyle = "bottom-center";
         const english = render(SettingSelect, { item: style, ctx: ctx() });
         expect(english.query<HTMLSelectElement>("select").options[0].textContent.trim()).toBe(
             "Bottom Center (Default)",
         );
-        changeLanguage("ko");
+        await changeLanguage("ko");
         const reopened = render(SettingSelect, { item: style, ctx: ctx() });
         expect(
             [...reopened.query<HTMLSelectElement>("select").options].map((option) => [

@@ -924,7 +924,7 @@ describe("localized failure details", () => {
         // `afterEach` unstubs the setup's clone as well; `changeLanguage` needs it.
         vi.stubGlobal("safeStructuredClone", (value: unknown) => JSON.parse(JSON.stringify(value)));
         const lang = await import("../../lang");
-        lang.changeLanguage("ko");
+        await lang.changeLanguage("ko");
         try {
             FakeNotification.permission = "granted";
             server.put = 400;
@@ -937,7 +937,7 @@ describe("localized failure details", () => {
             expect(state(module).error).toBe(lang.language.pushNotifications.unsubscribeFailed);
             expect(state(module).error).toContain("푸시 구독을 해제하지 못했습니다");
         } finally {
-            lang.changeLanguage("en");
+            await lang.changeLanguage("en");
         }
     });
 });
