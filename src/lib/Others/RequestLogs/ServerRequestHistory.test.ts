@@ -388,6 +388,26 @@ describe("ServerRequestHistory: the filtered job's timeline", () => {
         expect(view.text()).not.toContain("Preparing");
     });
 
+    it("keeps the newer timed snapshot when an earlier lookup of the reselected job resolves", async () => {
+        const pending = deferred<RequestHistoryJob>();
+        deps.readRequestHistoryJob.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(timed);
+        const view = await open(JOB);
+        target
+            .querySelector<HTMLButtonElement>(`button[title="${language.requestHistoryLabels.clearFilter}"]`)!
+            .click();
+        await settle();
+        await view.expand(REQ(1));
+        view.button(language.requestHistoryShowJob)!.click();
+        await settle();
+        expect(stages()).toEqual(["Preparing", "Generating", "Total"]);
+
+        pending.resolve({ ...timed, timing: null });
+        await settle();
+
+        expect(deps.readRequestHistoryJob.mock.calls).toEqual([[JOB], [JOB]]);
+        expect(stages()).toEqual(["Preparing", "Generating", "Total"]);
+    });
+
     it("shows none without a filter, for a job the server did not time, or when the read failed", async () => {
         await open();
         expect(deps.readRequestHistoryJob).not.toHaveBeenCalled();

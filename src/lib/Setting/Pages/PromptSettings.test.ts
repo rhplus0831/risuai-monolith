@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { installBootRecords } from "src/ts/bootstrap";
 import type { PromptItem } from "src/ts/process/prompt";
 import { initializeChats, seedChats, selectChat } from "src/ts/storage/chatStore.svelte";
+import { applyRaw } from "src/ts/storage/records.svelte";
 import { readKinds } from "src/ts/storage/resourceClient";
 import {
     flushResources,
@@ -41,6 +42,50 @@ function render(props: { subMenu?: number } = {}) {
     flushSync();
     return target;
 }
+
+const promptHandles = (page: HTMLElement) => [
+    ...page.querySelectorAll<HTMLElement>('[draggable="true"][style*="cursor"]'),
+];
+
+function startDrag(source: HTMLElement) {
+    const dataTransfer = new DataTransfer();
+    // happy-dom's DragEvent lacks mouse coordinates and data transfer.
+    dataTransfer.setDragImage = () => {};
+    const dispatch = (target: HTMLElement, type: string) => {
+        const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientY: 20 });
+        Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+        target.dispatchEvent(event);
+        flushSync();
+    };
+    dispatch(source, "dragstart");
+    return dispatch;
+}
+
+it("keeps the remaining prompt rows when the server removes the dragged row", () => {
+    vi.useFakeTimers();
+    const template = ["First prompt", "Last prompt"].map((name): PromptItem => ({
+        type: "plain",
+        type2: "normal",
+        role: "system",
+        name,
+        text: name,
+    }));
+    const id = installFlatDatabase({ characters: [], promptTemplate: template });
+    const page = render();
+    const [first, last] = promptHandles(page);
+    vi.spyOn(first.parentElement!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 60));
+    const drag = startDrag(last);
+    drag(first, "dragover");
+    expect(promptHandles(page)[0].textContent).toContain("Last prompt");
+
+    applyRaw("presets", [{ id, name: id, promptTemplate: [template[0]] }]);
+    flushSync();
+    drag(promptHandles(page)[0], "drop");
+    vi.advanceTimersByTime(0);
+
+    expect(promptHandles(page).map((row) => row.querySelector("span")?.textContent)).toEqual(["First prompt"]);
+    expect(editedPreset.promptTemplate).toEqual([template[0]]);
+});
 
 it("recounts both displayed totals after changing the main model with the prompt template unchanged", async () => {
     vi.useFakeTimers();
@@ -219,7 +264,7 @@ it("reorders within a preset and discards a drag when its source preset is delet
         selectPreset("Y");
 
         const target = render();
-        const handles = () => [...target.querySelectorAll<HTMLElement>('[draggable="true"][style*="cursor"]')];
+        const handles = () => promptHandles(target);
         const displayedOrder = () => handles().map((handle) => handle.querySelector("span")?.textContent);
         const draggingRows = () => handles().filter((handle) => handle.parentElement?.classList.contains("opacity-50"));
         const savedPresets = () => server.record("presets", "main")!.data as botPreset[];
@@ -227,20 +272,6 @@ it("reorders within a preset and discards a drag when its source preset is delet
             savedPresets()
                 .find((preset) => preset.id === id)
                 ?.promptTemplate?.map((row) => row.name);
-
-        function startDrag(source: HTMLElement) {
-            const dataTransfer = new DataTransfer();
-            // happy-dom does not render the native drag image or install the event's data transfer.
-            dataTransfer.setDragImage = () => {};
-            const dispatch = (target: HTMLElement, type: string) => {
-                const event = new DragEvent(type, { bubbles: true, cancelable: true, clientY: 20 });
-                Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
-                target.dispatchEvent(event);
-                flushSync();
-            };
-            dispatch(source, "dragstart");
-            return dispatch;
-        }
 
         expect(activePreset.id).toBe("X");
         expect(displayedOrder()).toEqual(["Y1", "Y2", "Y3"]);

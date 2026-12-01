@@ -283,12 +283,21 @@
             signal?.throwIfAborted();
             return result;
         };
-        const translate = async (text: string) => {
+        const translate = async (text: string, cacheOnly: boolean) => {
             signal?.throwIfAborted();
             translatingRun = run;
             translating = true;
             try {
-                const result = await translateHTML(text, false, charArg, chatID, retranslate, transform, signal);
+                const result = await translateHTML(
+                    text,
+                    false,
+                    charArg,
+                    chatID,
+                    retranslate,
+                    transform,
+                    signal,
+                    cacheOnly,
+                );
                 signal?.throwIfAborted();
                 return result;
             } finally {
@@ -330,8 +339,9 @@
                 auto &&
                 settings.memoryTranslateMedia.autoTranslateCachedOnly &&
                 settings.memoryTranslateMedia.translatorType === "llm";
+            const cacheOnly = cachedOnly && !userOwnsTranslation;
             // Read synchronously so configuration changes invalidate this render, including after a miss.
-            const cachePrefix = cachedOnly && !userOwnsTranslation ? llmTranslationCacheKey("") : undefined;
+            const cachePrefix = cacheOnly ? llmTranslationCacheKey("") : undefined;
             const translateBeforeFormatting =
                 settings.memoryTranslateMedia.translatorType === "llm" &&
                 settings.memoryTranslateMedia.translateBeforeHTMLFormatting;
@@ -340,8 +350,7 @@
             let translationSource: string | undefined;
             if (
                 restartAuto ||
-                (cachedOnly &&
-                    !userOwnsTranslation &&
+                (cacheOnly &&
                     // A miss uses cheap triggers; a translated row already needs the effective source.
                     (translated ||
                         !lastCacheProbe ||
@@ -358,10 +367,9 @@
                     lastChatId = chatID;
                     lastAutoTranslate = auto;
                     lastAutoDecision = userOwnsTranslation ? undefined : translateText;
-                    lastCacheProbe =
-                        cachedOnly && !userOwnsTranslation
-                            ? { key: probeKey, data, prefix: cachePrefix, mode: translationMode }
-                            : undefined;
+                    lastCacheProbe = cacheOnly
+                        ? { key: probeKey, data, prefix: cachePrefix, mode: translationMode }
+                        : undefined;
                 };
                 try {
                     signal?.throwIfAborted();
@@ -429,14 +437,14 @@
 
                 if (translateBeforeFormatting) {
                     await sleepAbortable(100, signal);
-                    const translatedText = await translate(data);
+                    const translatedText = await translate(data, cacheOnly);
                     const marked = await parse(translatedText);
                     lastParsedQueue = marked;
                     lastCharArg = charArg;
                     transResult = marked;
                 } else if (!legacyTranslation) {
                     const marked = translationSource ?? (await parse(data, "pretranslate"));
-                    const translatedText = await translate(marked);
+                    const translatedText = await translate(marked, cacheOnly);
                     signal?.throwIfAborted();
                     const translated = await postTranslationParse(translatedText, signal);
                     signal?.throwIfAborted();
@@ -445,7 +453,7 @@
                     transResult = translated;
                 } else {
                     const marked = translationSource ?? (await parse(data));
-                    const translated = await translate(marked);
+                    const translated = await translate(marked, cacheOnly);
                     lastParsedQueue = translated;
                     lastCharArg = charArg;
                     transResult = translated;

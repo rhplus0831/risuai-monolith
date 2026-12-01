@@ -208,14 +208,18 @@
         if (id === null) {
             return;
         }
+        let active = true;
         readRequestHistoryJob(id).then(
             (job) => {
-                if (jobId === id) {
+                if (active && jobId === id) {
                     filteredJob = job;
                 }
             },
             () => {},
         );
+        return () => {
+            active = false;
+        };
     });
 
     async function loadDetail(id: string) {

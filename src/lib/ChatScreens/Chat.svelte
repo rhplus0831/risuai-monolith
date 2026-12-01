@@ -134,7 +134,7 @@
     import ChatBody from "./ChatBody.svelte";
     import MemoryReceiptLine from "./MemoryReceiptLine.svelte";
     import { waitForSettledRender } from "./settledRender.svelte";
-    import { takeMessageSelection, trackMessageSelection } from "./messageSelection";
+    import { messageSelectionSource, takeMessageSelection, trackMessageSelection } from "./messageSelection";
     import { openMemoPanelWithSource } from "../Others/MemoPanel.svelte";
     import PopupButton from "../UI/PopupButton.svelte";
     import PartialEditController from "./PartialEditController.svelte";
@@ -1625,7 +1625,7 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <span
             class="text chat-width chattext prose minw-0"
-            data-memo-source={messageId}
+            data-memo-source={displayedChat && messageId ? messageSelectionSource(displayedChat, messageId) : undefined}
             class:hidden={editTranslationMode}
             class:prose-invert={$ColorSchemeTypeStore !== "light"}
             bind:this={bodyRoot}
@@ -2156,7 +2156,11 @@
                 const target = messageTarget();
                 const current = currentChatRef();
                 if (!target || current?.chaId !== target.ref.chaId || current?.chatId !== target.ref.chatId) return;
-                openMemoPanelWithSource(target.ref, target.id, takeMessageSelection(target.id));
+                openMemoPanelWithSource(
+                    target.ref,
+                    target.id,
+                    takeMessageSelection(messageSelectionSource(target.ref, target.id)),
+                );
             }}
         >
             <StickyNoteIcon size={20} />

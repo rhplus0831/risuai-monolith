@@ -32,6 +32,7 @@
     import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
     import { topBindingLayer } from "src/ts/gui/dialogLayers";
     import { requestMessageJump } from "src/ts/messageSearch.svelte";
+    import { hostMode } from "src/ts/network/remoteHost";
     import { parseMarkdownSafe } from "src/ts/parser/parser.svelte";
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
     import { currentChatRef } from "src/ts/storage/chatStore.svelte";
@@ -170,6 +171,7 @@
 
     function closeOnEscape(event: KeyboardEvent) {
         if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+        if (get(hostMode)) return;
         if (doingAlert() || get(terminalNotice) !== null || topBindingLayer() !== null) return;
         event.stopPropagation();
         event.preventDefault();

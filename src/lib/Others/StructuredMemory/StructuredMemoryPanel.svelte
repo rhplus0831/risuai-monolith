@@ -34,6 +34,7 @@
     import { characterList, findCharacter, type AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
     import {
         chatInstallVersion,
+        chatOwnerToken,
         currentChatRef,
         findChat,
         markChatStale,
@@ -137,6 +138,10 @@
     const chatRef = $derived(currentChatRef());
     const chatKey = $derived(chatRef ? chatStatusKey(chatRef) : null);
     const installVersion = $derived(chatRef ? chatInstallVersion(chatRef) : 0);
+    const chatIdentity = $derived.by(() => {
+        installVersion;
+        return chatRef ? `${chatKey}\u0000${chatOwnerToken(chatRef.chaId)}` : null;
+    });
 
     // A held revision catching up notifies nothing: while the fence only waits for it, check again
     // every second so the read-only state follows.
@@ -156,7 +161,7 @@
 
     /** What the chat's contents say and which chat they were read for; a read that failed says nothing. */
     let contentsFacts = $state.raw<{
-        chatKey: string | null;
+        chatIdentity: string | null;
         paused: boolean;
         pendingRepairs: number;
         pendingPatches: number;
@@ -169,8 +174,9 @@
         recordedLanguage: string | null;
         writerBlockingReason?: "pluginModel" | "requestTrigger" | null;
     } | null>(null);
+    let contentsFailure = $state.raw<Exclude<StructuredMemoryResult<never>, { outcome: "ok" }> | null>(null);
     let contentsRead = 0;
-    const heldFacts = $derived(contentsFacts?.chatKey === chatKey ? contentsFacts : null);
+    const heldFacts = $derived(contentsFacts?.chatIdentity === chatIdentity ? contentsFacts : null);
     const unsupportedSections = $derived(heldFacts?.unsupportedSections ?? 0);
     const unresolvedThreads = $derived(heldFacts?.unresolvedThreads ?? 0);
     const heldCount = $derived(heldFacts?.heldCount ?? 0);
@@ -235,8 +241,9 @@
             return;
         }
         contentsRead += 1;
+        contentsFailure = null;
         contentsFacts = {
-            chatKey: key,
+            chatIdentity,
             paused: value.health === "unavailable" ? writerPaused(value.runs) : value.health.paused,
             pendingRepairs: value.health === "unavailable" ? 0 : value.health.pendingRepairs,
             pendingPatches:
@@ -257,20 +264,28 @@
 
     async function readContents() {
         const ref = chatRef;
+        const identity = chatIdentity;
         const number = ++contentsRead;
         const result = ref ? await readStructuredMemoryContents(ref) : null;
-        if (number === contentsRead) {
+        if (number === contentsRead && identity === chatIdentity) {
             if (result?.outcome === "ok") {
                 keepContents(result.value, ref!);
             } else {
-                contentsFacts = null;
+                // A failed refresh cannot establish that a durable rebuild has ended.
+                contentsFailure = result;
             }
         }
     }
 
+    let contentsIdentity: string | null = null;
     $effect(() => {
         refresh;
-        chatKey;
+        const identity = chatIdentity;
+        if (contentsIdentity !== identity) {
+            contentsIdentity = identity;
+            contentsFacts = null;
+            contentsFailure = null;
+        }
         untrack(() => void readContents());
     });
 
@@ -588,6 +603,13 @@
                 />
             </div>
 
+            {#if contentsFailure}
+                <div class="flex items-center gap-2 text-sm text-textcolor2" data-memory-panel-read-failure>
+                    <span role="status">{memoryReadFailureText(contentsFailure)}</span>
+                    <Button size="sm" styled="outlined" onclick={() => (refresh += 1)}>{text.refresh}</Button>
+                </div>
+            {/if}
+
             {#if readOnly || taskLine || awaitingSync}
                 <div class="flex flex-col gap-1 text-sm text-textcolor2">
                     {#if readOnly}
@@ -768,7 +790,7 @@
 
             <div class="flex flex-col flex-1 min-h-0 overflow-y-auto" tabindex="-1">
                 {#if chatRef}
-                    {#key chatKey}
+                    {#key chatIdentity}
                         <activeTab.component
                             {chatRef}
                             {readOnly}

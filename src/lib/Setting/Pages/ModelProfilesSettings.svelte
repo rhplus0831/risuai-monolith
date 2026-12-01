@@ -8,6 +8,7 @@
     import { language } from "src/lang";
     import { alertConfirm } from "src/ts/alert";
     import { getModelInfo } from "src/ts/model/modellist";
+    import { countChatEntries } from "src/ts/storage/chatStore.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import {
         addModelProfile,
@@ -22,6 +23,7 @@
     import Button from "src/lib/UI/GUI/Button.svelte";
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
     import { currentJump } from "src/ts/setting/settingJump.svelte";
+    import { normalizeStructuredMemorySettings } from "../../../../shared/structuredMemory.ts";
 
     /**
      * Connections (`MODEL_PROFILES_SETTINGS_MENU` in `src/ts/settingsMenu.ts`): editor selection is
@@ -55,7 +57,18 @@
         const translatorUses = translatorPresetsUsingModelProfile(id)
             .map((preset) => preset.name)
             .join("\n");
-        if (await alertConfirm(language.modelProfiles.deleteConfirm(name, uses, translatorUses))) {
+        const memoryChatCount = countChatEntries((chat) => chat.memoryProfileId === id);
+        const memoryPresetUses = (settings.hypaV3Presets.items ?? [])
+            .filter((preset) =>
+                Object.values(normalizeStructuredMemorySettings(preset.settings.structured).stageProfiles).includes(id),
+            )
+            .map((preset) => preset.name)
+            .join("\n");
+        if (
+            await alertConfirm(
+                language.modelProfiles.deleteConfirm(name, uses, translatorUses, memoryChatCount, memoryPresetUses),
+            )
+        ) {
             deleteModelProfile(id);
         }
     }

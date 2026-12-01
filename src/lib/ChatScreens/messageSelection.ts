@@ -1,4 +1,10 @@
 import { MAX_CHAT_MEMO_TEXT } from "../../../shared/chatMemos.ts";
+import type { ChatRef } from "src/ts/storage/chatStore.svelte";
+
+/** Branches retain their source's message IDs, so the selection belongs to the displayed chat too. */
+export function messageSelectionSource(ref: ChatRef, messageId: string): string {
+    return JSON.stringify([ref.chaId, ref.chatId, messageId]);
+}
 
 // Minor message buttons live in a popup at every width. Opening it or pressing on touch screens can collapse
 // the selection before the click arrives, so keep the last usable selection for a short window.
@@ -11,7 +17,7 @@ export function createMessageSelectionTracker({
     now: () => number;
     windowMs?: number;
 }) {
-    let record: { messageId: string; text: string; seenAt: number } | null = null;
+    let record: { source: string; text: string; seenAt: number } | null = null;
 
     function bodyOf(node: Node | null): Element | null {
         const element = node?.nodeType === 1 ? (node as Element) : node?.parentElement;
@@ -24,20 +30,20 @@ export function createMessageSelectionTracker({
         const text = selection.toString();
         if (!text) return;
         const body = bodyOf(selection.anchorNode);
-        const messageId = body?.getAttribute("data-memo-source");
-        record = body && body === bodyOf(selection.focusNode) && messageId ? { messageId, text, seenAt: now() } : null;
+        const source = body?.getAttribute("data-memo-source");
+        record = body && body === bodyOf(selection.focusNode) && source ? { source, text, seenAt: now() } : null;
     }
 
     document.addEventListener("selectionchange", selectionChanged);
 
     return {
-        take(messageId: string): string {
+        take(source: string): string {
             if (!record) return "";
             if (now() - record.seenAt > windowMs) {
                 record = null;
                 return "";
             }
-            if (record.messageId !== messageId) return "";
+            if (record.source !== source) return "";
             const text = record.text.slice(0, MAX_CHAT_MEMO_TEXT);
             record = null;
             return text;
@@ -56,6 +62,6 @@ export function trackMessageSelection(): void {
     tracker ??= createMessageSelectionTracker({ document, now: () => Date.now() });
 }
 
-export function takeMessageSelection(messageId: string): string {
-    return tracker?.take(messageId) ?? "";
+export function takeMessageSelection(source: string): string {
+    return tracker?.take(source) ?? "";
 }

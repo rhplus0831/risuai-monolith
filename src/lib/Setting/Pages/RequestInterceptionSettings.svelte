@@ -44,6 +44,16 @@
         return settings.providers.requestInterceptions ?? [];
     }
 
+    function clearDrag() {
+        draggedIndex = -1;
+        dragOverIndex = -1;
+    }
+
+    // A feed update can remove the source row while the list is being reordered.
+    $effect.pre(() => {
+        if (draggedIndex !== -1 && !rules[draggedIndex]) clearDrag();
+    });
+
     const liveRule = (id: string) => currentRules().find((rule) => rule.id === id);
 
     /** The row's prompt binding: field edits land in place; only a whole new prompt object replaces the rule. */
@@ -125,8 +135,7 @@
         });
         openedItemIndices = newOpenedIndices;
 
-        draggedIndex = -1;
-        dragOverIndex = -1;
+        clearDrag();
     }
 
     /** Swaps the rule at `index` with its neighbour at `index + step`, keeping each opened row opened. */
@@ -155,7 +164,7 @@
     /** The rows in display order (the drag preview included), as plain ids: a row never holds an element wrapper. */
     function displayRules() {
         const items = rules.map((rule, i) => ({ id: rule.id, originalIndex: i, displayIndex: i }));
-        if (draggedIndex === -1 || dragOverIndex === -1 || draggedIndex === dragOverIndex) {
+        if (!items[draggedIndex] || dragOverIndex === -1 || draggedIndex === dragOverIndex) {
             return items;
         }
         const [movedItem] = items.splice(draggedIndex, 1);
@@ -165,11 +174,16 @@
     }
 
     function handleDrop() {
-        if (draggedIndex === -1 || dragOverIndex === -1 || draggedIndex === dragOverIndex) {
+        const current = currentRules();
+        if (!current[draggedIndex]) {
+            clearDrag();
+            return;
+        }
+        if (dragOverIndex === -1 || draggedIndex === dragOverIndex) {
             return;
         }
 
-        const next = [...currentRules()];
+        const next = [...current];
         const [movedItem] = next.splice(draggedIndex, 1);
 
         const adjustedDropIndex = draggedIndex < dragOverIndex ? dragOverIndex - 1 : dragOverIndex;
@@ -196,8 +210,7 @@
         openedItemIndices = newOpenedIndices;
 
         settings.providers.requestInterceptions = next;
-        draggedIndex = -1;
-        dragOverIndex = -1;
+        clearDrag();
     }
 </script>
 

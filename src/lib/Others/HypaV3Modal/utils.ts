@@ -5,6 +5,7 @@ import { captureTransform, serverProcessScript } from "src/ts/parser/transformCl
 import { type DeepReadonly, type Message } from "src/ts/storage/database.svelte";
 import { alertConfirm } from "src/ts/alert";
 import { language } from "src/lang";
+import { greetingText } from "../../../../shared/greetings.ts";
 
 /**
  * Helpers of the HypaV3 modal and its children: confirmations, the click/double-tap action, the
@@ -88,7 +89,7 @@ export function handleDualAction(element: HTMLElement, params: DualActionParams 
     };
 }
 
-/** The selected chat's greeting (`fmIndex`), or null while the chat loads or when it has none. */
+/** The selected chat's greeting (`fmIndex`), or null while the chat loads. */
 export function getFirstMessage(): string | null {
     const char = selectedCharacter();
     const chat = selectedChat();
@@ -97,11 +98,7 @@ export function getFirstMessage(): string | null {
         return null;
     }
 
-    return chat.fmIndex === -1
-        ? char.firstMessage
-        : char.alternateGreetings?.[chat.fmIndex]
-          ? char.alternateGreetings[chat.fmIndex]
-          : null;
+    return greetingText(char, chat.fmIndex);
 }
 
 /**

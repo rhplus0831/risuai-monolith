@@ -546,7 +546,7 @@ it("explains a busy chat or unavailable review result and releases the reservati
     release();
     await settle();
     const outcomes: [Awaited<ReturnType<typeof io.runServerJob>>, string][] = [
-        [{ outcome: "followed", terminal: null }, text.reviewBusy],
+        [{ outcome: "followed", terminal: null }, language.structuredMemory.receipt.busy],
         [{ outcome: "started", terminal: "lost" }, text.reviewLost],
         [{ outcome: "started", terminal: { type: "done", epoch: "e", revision: null } }, text.reviewLost],
         [previewAnswer({ reviews: [{ threadId: "gate", verdict: "done", reason: 42 }] }), text.reviewLost],

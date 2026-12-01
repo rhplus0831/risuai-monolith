@@ -20,10 +20,10 @@
     let hasEnteredText = false;
 
     const tokenField = createTokenCountField<{ text: string; tokenizer: string }, { ids: number[]; time: number }>({
-        count: async ({ text, tokenizer }) => {
+        count: async ({ text, tokenizer }, signal) => {
             if (text === "") return { ids: [], time: 0 };
             const start = performance.now();
-            const ids = await encodeWithTokenizer(text, tokenizer);
+            const ids = await encodeWithTokenizer(text, tokenizer, signal);
             return { ids: Array.from(ids), time: performance.now() - start };
         },
         apply: (result) => {

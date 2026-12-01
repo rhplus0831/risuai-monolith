@@ -232,6 +232,9 @@
                     case "groupArchived":
                         alertError(language.serverJob.groupArchived);
                         return;
+                    case "chatTrashed":
+                        alertError(language.memoryTasks.chatTrashed);
+                        return;
                     case "queueFull":
                         alertError(language.memoryTasks.queueFull);
                         return;

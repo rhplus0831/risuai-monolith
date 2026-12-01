@@ -7,6 +7,7 @@ import type { Chat, ChatMemo } from "../../../shared/database.ts";
 import { language } from "src/lang";
 import { alertConfirm, alertError, doingAlert, terminalNotice } from "src/ts/alert";
 import * as jumps from "src/ts/messageSearch.svelte";
+import { hostMode } from "src/ts/network/remoteHost";
 import * as chatStore from "src/ts/storage/chatStore.svelte";
 import * as selection from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
@@ -373,6 +374,25 @@ it.each(["Close button", "scrim", "Escape"])("asks before discarding an unsaved 
     expect(get(memoPanelOpen)).toBe(false);
     expect(dialog()).toBeNull();
     expect(merge).not.toHaveBeenCalled();
+});
+
+it("leaves a dirty memo open without prompting on Escape in host mode", async () => {
+    const previous = get(hostMode);
+    hostMode.set(true);
+    vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+    try {
+        open();
+        click(button(labels.add));
+        await type("Keep this draft");
+
+        expect(escape().defaultPrevented).toBe(false);
+        await settle();
+        expect(alertConfirm).not.toHaveBeenCalled();
+        expect(get(memoPanelOpen)).toBe(true);
+        expect(editor()?.value).toBe("Keep this draft");
+    } finally {
+        hostMode.set(previous);
+    }
 });
 
 it("yields Escape to alerts, terminal notices and binding layers, then closes before document handlers", () => {

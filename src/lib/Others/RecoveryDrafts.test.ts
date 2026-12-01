@@ -342,6 +342,20 @@ describe("recovery drafts", () => {
         expect(actions).toContain(language.recoveryDrafts.discard);
     });
 
+    it("requires restoring a trashed source chat before applying its draft", async () => {
+        const entry = await put(chatInput([{ op: "setText", id: "a", text: "Keep this edit" }]));
+        h.chat.installChatTrashState(refK, h.fake.chat("c", "k")!.revision, Date.now());
+
+        await render();
+
+        expect(recovery.recoveryDraftDetails(entry).canApply).toBe(false);
+        expect(row().textContent).toContain(language.recoveryDrafts.chatTrashed);
+        const enabled = [...row().querySelectorAll("button:enabled")].map((node) => node.textContent?.trim());
+        expect(enabled).not.toContain(language.apply);
+        expect(button(language.export, row()).disabled).toBe(false);
+        expect(button(language.recoveryDrafts.discard, row()).disabled).toBe(false);
+    });
+
     it("allows Apply up to the exact trash deadline and retains the draft one millisecond beyond it", async () => {
         const now = Date.now();
         const age = 3 * 24 * 60 * 60 * 1000;

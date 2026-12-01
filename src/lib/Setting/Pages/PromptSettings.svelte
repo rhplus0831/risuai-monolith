@@ -35,6 +35,18 @@
     function templateItems(): PromptItem[] {
         return editedPreset.promptTemplate ?? [];
     }
+
+    function clearDrag() {
+        draggedIndex = -1;
+        dragOverIndex = -1;
+        draggedPresetId = undefined;
+    }
+
+    // A feed update can switch the preset or remove the source row during a drag.
+    $effect.pre(() => {
+        if (draggedIndex !== -1 && (!dragMatchesPreset || !templateItems()[draggedIndex])) clearDrag();
+    });
+
     interface Props {
         onGoBack?: () => void;
         mode?: "independent" | "inline";
@@ -85,11 +97,11 @@
     }
 
     function getReorderedTemplate() {
-        if (!dragMatchesPreset || draggedIndex === -1 || dragOverIndex === -1 || draggedIndex === dragOverIndex) {
-            return getDisplayTemplate();
+        const items = getDisplayTemplate();
+        if (!dragMatchesPreset || !items[draggedIndex] || dragOverIndex === -1 || draggedIndex === dragOverIndex) {
+            return items;
         }
 
-        const items = getDisplayTemplate();
         const [movedItem] = items.splice(draggedIndex, 1);
 
         const adjustedDropIndex = draggedIndex < dragOverIndex ? dragOverIndex - 1 : dragOverIndex;
@@ -102,17 +114,16 @@
     }
 
     function handlePromptDrop() {
-        // A feed update can switch the preset under the mounted rows during a drag.
-        if (!dragMatchesPreset) {
-            draggedIndex = -1;
-            dragOverIndex = -1;
+        const current = templateItems();
+        if (!dragMatchesPreset || !current[draggedIndex]) {
+            clearDrag();
             return;
         }
-        if (draggedIndex === -1 || dragOverIndex === -1 || draggedIndex === dragOverIndex) {
+        if (dragOverIndex === -1 || draggedIndex === dragOverIndex) {
             return;
         }
 
-        const templates = [...templateItems()];
+        const templates = [...current];
         const [movedItem] = templates.splice(draggedIndex, 1);
 
         const adjustedDropIndex = draggedIndex < dragOverIndex ? dragOverIndex - 1 : dragOverIndex;
@@ -139,8 +150,7 @@
         openedItemIndices = newOpenedIndices;
 
         editedPreset.promptTemplate = templates;
-        draggedIndex = -1;
-        dragOverIndex = -1;
+        clearDrag();
     }
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -238,8 +248,7 @@
                         });
                         openedItemIndices = newOpenedIndices;
 
-                        draggedIndex = -1;
-                        dragOverIndex = -1;
+                        clearDrag();
                     }}
                     moveDown={() => {
                         if (originalIndex === editedPreset.promptTemplate.length - 1) {

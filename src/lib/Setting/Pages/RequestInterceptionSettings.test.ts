@@ -19,7 +19,7 @@ import { changeLanguage, language } from "src/lang";
 import PopupEditor from "src/lib/Others/PopupEditor.svelte";
 import PromptDataItem from "src/lib/UI/PromptDataItem.svelte";
 import { writePopupEditorMonaco } from "src/ts/gui/popupEditorMode";
-import { recordData } from "src/ts/storage/records.svelte";
+import { applyRaw, recordData } from "src/ts/storage/records.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { disableHighlight } from "src/ts/stores.svelte";
@@ -308,6 +308,31 @@ describe("RequestInterceptionSettings", () => {
         rowAction("second", "x");
         assertStored([first()]);
         expect(ids()).toEqual(["first"]);
+    });
+
+    it("keeps the remaining rules when the server removes the dragged rule", () => {
+        render();
+        const dataTransfer = new DataTransfer();
+        dataTransfer.setDragImage = () => {};
+        const handle = (id: string) => row(id).querySelector<HTMLElement>('[draggable="true"][style*="cursor"]')!;
+        vi.spyOn(handle("first").parentElement!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 60));
+        const drag = (id: string, type: string) => {
+            const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientY: 20 });
+            Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+            handle(id).dispatchEvent(event);
+            flushSync();
+        };
+        drag("second", "dragstart");
+        drag("first", "dragover");
+        expect(target.querySelector("[data-request-interception]")).toBe(row("second"));
+
+        applyRaw("providers", { requestInterceptions: [first()] });
+        flushSync();
+        drag("first", "drop");
+        vi.advanceTimersByTime(0);
+
+        expect([...target.querySelectorAll("[data-request-interception]")]).toEqual([row("first")]);
+        assertStored([first()]);
     });
 });
 

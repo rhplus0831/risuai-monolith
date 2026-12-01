@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createMessageSelectionTracker } from "./messageSelection";
+import { createMessageSelectionTracker, messageSelectionSource } from "./messageSelection";
 
 describe("message selection for memos", () => {
     let doc: Document;
@@ -82,6 +82,17 @@ describe("message selection for memos", () => {
         select(start, end, "Remember this");
         expect(tracker.take("second")).toBe("");
         expect(tracker.take("first")).toBe("Remember this");
+    });
+
+    it("keeps a selection for its chat when a branch shares the message ID", () => {
+        const source = messageSelectionSource({ chaId: "c", chatId: "original" }, "first");
+        const branch = messageSelectionSource({ chaId: "c", chatId: "branch" }, "first");
+        doc.querySelector('[data-memo-source="first"]')!.setAttribute("data-memo-source", source);
+        select(start, end, "Remember this");
+
+        expect(tracker.take(branch)).toBe("");
+        expect(tracker.take(source)).toBe("Remember this");
+        expect(tracker.take(source)).toBe("");
     });
 
     it("cuts memo text to 10,000 UTF-16 code units", () => {

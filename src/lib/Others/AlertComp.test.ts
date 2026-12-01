@@ -212,6 +212,20 @@ describe("dialogs keep their requested character and chat", () => {
         },
     );
 
+    it("shares the main greeting branch when an alternate greeting index is out of range", async () => {
+        installChats(true);
+        setChatMeta(ref("a"), { fmIndex: 99 });
+        setChatMeta({ chaId: "a", chatId: "chat-a-other" }, { fmIndex: -1 });
+        open({ type: "branches", msg: "", chaId: "a" });
+        await showAlert();
+
+        const nodes = target.querySelectorAll<HTMLElement>('[role="table"]');
+        expect(nodes).toHaveLength(3); // One greeting with a reply in each branch.
+        nodes[2].dispatchEvent(new MouseEvent("mouseenter"));
+        flushSync();
+        expect(target.textContent).toContain("Branch a-other");
+    });
+
     it("shows the requested character's branches after selection changes while queued and while open", async () => {
         installChats();
         const blocker = open({ type: "normal", msg: "Before branches" });
