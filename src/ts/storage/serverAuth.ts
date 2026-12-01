@@ -153,11 +153,15 @@ async function runAuthCheck() {
 
     if (status === "unset" || status === "incorrect") {
         const prompt = status === "unset" ? language.setNodePassword : language.inputNodePassword;
-        const input = await digestPassword(await alertInput(prompt, undefined, undefined, { secret: true }));
-        if (status === "unset") {
-            await setPassword(input);
+        const rawPassword = await alertInput(prompt, undefined, undefined, { secret: true });
+        if (status === "unset" && rawPassword === "") {
+            throw language.serverAuth.passwordSetupCancelled;
         }
-        await login(input, publicKey);
+        const passwordDigest = await digestPassword(rawPassword);
+        if (status === "unset") {
+            await setPassword(passwordDigest);
+        }
+        await login(passwordDigest, publicKey);
     }
     authChecked = true;
 }

@@ -14,9 +14,9 @@ import { limitedBody } from "./limitedBody.ts";
  * /api/crypto use auth; POST /api/login and POST /api/set_password share login. All three POSTs cap
  * bodies at 16 KiB before parsing, without requiring an existing JWT. Login registers a public-key
  * hash after checking the stored password digest; the browser signs its own tokens. Initial setup
- * stores a nonempty supplied password string only while no password file exists. Crypto hashes the
- * supplied data as UTF-8; test_auth is an unauthenticated status check returning unset, incorrect,
- * or success.
+ * rejects blank strings and the SHA-256 digest of an empty password. It stores a password only
+ * while no password file exists. Crypto hashes the supplied data as UTF-8. The unauthenticated
+ * test_auth route returns unset, incorrect, or success.
  *
  * JWT failures normally answer 400; server/src/routes/storage.ts maps asset failures to 401.
  * checkAuth (including proxy routes) and isAuthorizedToken require a registered ES256 JWT with a
@@ -40,6 +40,7 @@ export const MAX_AUTH_BODY_BYTES = 16 * 1024;
 
 const KNOWN_KEYS_KEY = "auth:keys";
 const PASSWORD_KEY = "auth:password";
+const EMPTY_STRING_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 // exp is stamped by the browser's clock, so tolerate a clock running ahead. This generous bound
 // only limits how long a token minted by a registered key can remain valid on this server.
 const MAX_JWT_FUTURE_SECONDS = 24 * 60 * 60;
@@ -304,7 +305,11 @@ export function createAuthStore(
                     return c.text("already set", 400);
                 }
                 const nextPassword = parsed.body.password;
-                if (typeof nextPassword !== "string" || !nextPassword.trim()) {
+                if (
+                    typeof nextPassword !== "string" ||
+                    !nextPassword.trim() ||
+                    nextPassword.trim().toLowerCase() === EMPTY_STRING_SHA256
+                ) {
                     return c.json({ error: "Password must be a non-empty string" }, 400);
                 }
                 try {

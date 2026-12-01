@@ -701,6 +701,31 @@ describe("auth routes", () => {
         expect(await success.json()).toEqual({ status: "success" });
     });
 
+    it("rejects the empty-string SHA-256 digest during initial password setup while keeping status unset", async () => {
+        const { app, savePath } = freshServer();
+        const passwordPath = path.join(savePath, "server", "password");
+        const emptyDigest = createHash("sha256").update("").digest("hex");
+
+        const cryptoEmpty = await app.request("/api/crypto", json({ data: "" }));
+        expect(cryptoEmpty.status).toBe(200);
+        expect(await cryptoEmpty.text()).toBe(emptyDigest);
+
+        for (const candidate of [emptyDigest, emptyDigest.toUpperCase(), `  ${emptyDigest.toUpperCase()}\n `]) {
+            const rejected = await app.request("/api/set_password", json({ password: candidate }));
+            expect(rejected.status).toBe(400);
+            expect(await rejected.json()).toEqual({ error: "Password must be a non-empty string" });
+            expect(existsSync(passwordPath)).toBe(false);
+            expect(await (await app.request("/api/test_auth")).json()).toEqual({ status: "unset" });
+        }
+
+        const validDigest = createHash("sha256").update("pw").digest("hex");
+        const accepted = await app.request("/api/set_password", json({ password: validDigest }));
+        expect(accepted.status).toBe(200);
+        expect(await accepted.json()).toEqual({ status: "success" });
+        expect(readFileSync(passwordPath, "utf-8")).toBe(validDigest);
+        expect(await (await app.request("/api/test_auth")).json()).toEqual({ status: "incorrect" });
+    });
+
     it("refuses login without a public key before persisting any key hash", async () => {
         const { app, savePath } = freshServer({ password: "pw" });
         const keysPath = path.join(savePath, "server", "known_public_key_hashes.json");

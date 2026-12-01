@@ -1321,12 +1321,13 @@ export const languageEnglish = {
     inputNodePassword:
         "Input your password. if you can't remember, remove save/server/password in your server files and restart the server.",
     /**
-     * HTTP-status fallbacks for `src/ts/storage/serverAuth.ts`, where server error text takes precedence.
-     * `src/lang/ko.ts` overrides these functions; the other bundled locales inherit English.
+     * HTTP-status fallbacks and the message for cancelled or empty password setup in `src/ts/storage/serverAuth.ts`.
+     * Server error text takes precedence over the fallbacks. `src/lang/ko.ts` overrides the fallback functions.
      */
     serverAuth: {
         loginFailed: (status: number) => `Login failed (${status})`,
         passwordSetupFailed: (status: number) => `Password setup failed (${status})`,
+        passwordSetupCancelled: "Password setup was cancelled or the password was empty.",
         authenticationFailed: (status: number) => `Authentication failed (${status})`,
         passwordCryptoFailed: (status: number) => `Password crypto failed (${status})`,
     },

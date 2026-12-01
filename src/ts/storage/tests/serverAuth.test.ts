@@ -190,6 +190,38 @@ describe("first run", () => {
         expect(paths().filter((path) => path === "/api/login")).toHaveLength(1);
         expect(await response.json()).toEqual({ ok: true });
     });
+
+    it("rejects empty or cancelled initial password setup before hashing and allows a subsequent retry", async () => {
+        prompts.answers = [""];
+        const settled = await Promise.allSettled([auth$.ensureAuth(), auth$.authFetch("/api/ping")]);
+        expect(settled).toEqual([
+            { status: "rejected", reason: lang$.language.serverAuth.passwordSetupCancelled },
+            { status: "rejected", reason: lang$.language.serverAuth.passwordSetupCancelled },
+        ]);
+        expect(paths()).toEqual(["/api/test_auth"]);
+        expect(auth.password).toBeNull();
+        expect(alerts.alertError).not.toHaveBeenCalled();
+
+        prompts.answers = ["pw"];
+        const response = await auth$.authFetch("/api/ping");
+        expect(await response.json()).toEqual({ ok: true });
+        expect(paths()).toEqual([
+            "/api/test_auth",
+            "/api/test_auth",
+            "/api/crypto",
+            "/api/set_password",
+            "/api/login",
+            "/api/ping",
+        ]);
+        expect(auth.password).toBe("digest(pw)");
+        expect(await checkedState()).toBe(true);
+    });
+
+    it("hashes non-empty initial password bytes verbatim without trimming", async () => {
+        prompts.answers = [" pw "];
+        await auth$.ensureAuth();
+        expect(auth.password).toBe("digest( pw )");
+    });
 });
 
 describe("existing server", () => {
@@ -249,6 +281,14 @@ describe("existing server", () => {
         expect(prompts.asked).toEqual([lang$.language.inputNodePassword]);
         expect(paths().filter((path) => path === "/api/test_auth")).toHaveLength(1);
         expect(paths().filter((path) => path === "/api/login")).toHaveLength(1);
+    });
+
+    it("keeps login compatible with an existing empty-password digest on incorrect status", async () => {
+        auth.password = "digest()";
+        prompts.answers = [""];
+        await auth$.ensureAuth();
+        expect(paths()).toEqual(["/api/test_auth", "/api/crypto", "/api/login"]);
+        expect(await checkedState()).toBe(true);
     });
 });
 
