@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,6 +23,24 @@ function tree(files: Record<string, string>) {
 }
 
 describe("docs:contracts", () => {
+    it("reports malformed scripts on stderr and still prints valid sibling contracts", () => {
+        const root = tree({
+            "a-broken.ts": "export const broken: = 1;",
+            "b-broken.js": "export const broken = ;",
+            "c-valid.ts": "/** Reads a record. */\nexport const read = () => 1;",
+        });
+        const result = spawnSync(process.execPath, [path.join(import.meta.dirname, "docsContracts.mjs"), "."], {
+            cwd: root,
+            encoding: "utf8",
+        });
+
+        expect(result.status).toBe(1);
+        expect(result.stderr).toMatch(/a-broken\.ts: does not parse: 1:\d+: Type expected/);
+        expect(result.stderr).toMatch(/b-broken\.js: does not parse: 1:\d+: Expression expected/);
+        expect(result.stdout).toContain("c-valid.ts");
+        expect(result.stdout).toContain("Reads a record.");
+    });
+
     it("skips typedef and callback blocks without prose and finds a later module header", () => {
         for (const tag of ["@typedef {object} Record", "@callback Reader"]) {
             const typeOnly = `/** ${tag} */`;

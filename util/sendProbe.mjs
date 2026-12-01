@@ -10,9 +10,9 @@
 //
 // What it does:
 // 1. Copies `data/resources.sqlite` and `data/vectors.sqlite` with SQLite's online backup (safe while
-//    the server runs and writes its WAL) into a temporary save, and symlinks `assets/` and `models/`
-//    (read only on this path; `models/` is the local embedding model's download cache). Nothing else
-//    of the save is read: no password, keys, request history, or backups.
+//    the server runs and writes its WAL) into a temporary save, symlinks `assets/`, and seeds a private
+//    `models/transformers/` cache from the source cache. Nothing else of the save is read: no password,
+//    keys, request history, or backups.
 // 2. Reads the copy directly for the chat's size, its Structured Memory record counts, a few settings
 //    flags, and the stage timings (`generationInfo.stageTiming`) the server stored with recent replies.
 // 3. Starts the server in this process on the copy (`createServerContext`, authentication bypassed, no
@@ -22,7 +22,7 @@
 //    copy's chat and is aborted at its first model request, so the time to that request is measured.
 // 4. Times what can be timed from outside: the job's wall time and stages, token counting
 //    (`ChatTokenCounter`, which waits on the tokenizer worker), the embedding methods of
-//    `HypaProcesser` (cache reads, local or remote embedding), every outbound `fetch`, the script
+//    `HypaProcesser` (cache reads, local or remote embedding), outbound `fetch` in this process, the script
 //    worker pool (regex, Lua), and the event loop's longest stall. Then one more run under the V8
 //    CPU profiler reconstructs the main thread's timeline: self time by function and file, and the span
 //    and inclusive time of the named steps (`assemblePrompt`, `structuredMemoryStep`, `selectMemory`...).
@@ -30,9 +30,9 @@
 // Model requests never leave this process: any `fetch` that carries the provider dispatcher
 // (`server/src/llm/providerFetch.ts`) or targets a completion endpoint is refused and counted. With
 // `--network embeddings` (the default) embedding and remote token-count requests go out as they do on
-// the server, with the server's credentials; `--network none` refuses every request to another host
-// (loopback, such as a local embedding server, still goes), which shows the local cost alone
-// (similarity then fails, and the send continues without it, as on the server).
+// the server, with the server's credentials. `--network none` restricts probe fetches and local model
+// worker downloads to loopback. A missing model or remote embedding can cause similarity to fail,
+// and the send continues without it, as on the server.
 //
 // `--tokenizer-caching on|off` sets the copy's `useTokenizerCaching` (Settings, Tokenizer Caching) before the
 // server opens it. Since the persistent token count cache (`save/data/tokenCounts.sqlite`, not copied, so the
@@ -259,9 +259,14 @@ async function prepareCopy() {
         await snapshotDatabase(from, path.join(savePath, file));
         copied[file] = statSync(path.join(savePath, file)).size;
     }
-    for (const dir of ["assets", "models"]) {
-        const from = path.join(SOURCE, dir);
-        if (existsSync(from) && statSync(from).isDirectory()) linkDir(from, path.join(savePath, dir));
+    const assets = path.join(SOURCE, "assets");
+    if (existsSync(assets) && statSync(assets).isDirectory()) linkDir(assets, path.join(savePath, "assets"));
+    const modelCache = path.join(savePath, "models", "transformers");
+    const sourceCache = path.join(SOURCE, "models", "transformers");
+    mkdirSync(modelCache, { recursive: true });
+    if (existsSync(sourceCache) && statSync(sourceCache).isDirectory()) {
+        // Copy the targets of cache symlinks so worker writes stay inside the probe save.
+        cpSync(sourceCache, modelCache, { recursive: true, dereference: true });
     }
     return { ms: performance.now() - started, copied };
 }
@@ -810,7 +815,12 @@ try {
     phase = "building the server context";
     silenceServer();
     const bootStarted = performance.now();
-    context = createServerContext({ rootDir, savePath, authBypass: true });
+    context = createServerContext({
+        rootDir,
+        savePath,
+        authBypass: true,
+        transformersNetwork: args.network === "none" ? "none" : "allow",
+    });
     report.bootMs = performance.now() - bootStarted;
     const pool = context.scriptWorkers;
     installed.runScripts = wrap(pool, "runScripts", meters.runScripts);

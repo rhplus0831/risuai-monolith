@@ -577,8 +577,8 @@ async function waitSettled(
 }
 
 async function screenshot(page, cdp, browserCdp, rendererPid, timeoutMs, rows) {
-    // Import and resolve labels before resetting memory and starting the export clock.
-    await page.evaluate(async () => {
+    // Open selection before resetting memory and starting the export clock.
+    const captureAllLabel = await page.evaluate(async () => {
         const stores = await import("/src/ts/stores.svelte.ts");
         const { language } = await import("/src/lang/index.ts");
         window.__renderExport = { outcome: null, alert: null, screenshot: language.screenshot };
@@ -589,6 +589,7 @@ async function screenshot(page, cdp, browserCdp, rendererPid, timeoutMs, rows) {
                 window.__renderExport.finishedAt = Date.now();
             }
         });
+        return language.screenshotCaptureAll;
     });
     await page.locator("button.rounded-r-md:has(svg.lucide-menu)").click();
     const item = await page.evaluateHandle(() => {
@@ -598,6 +599,11 @@ async function screenshot(page, cdp, browserCdp, rendererPid, timeoutMs, rows) {
         if (!label) throw new Error("Screenshot menu item not found");
         return label.parentElement;
     });
+    await item.evaluate((element) => element.click()).finally(() => item.dispose());
+    const captureAll = page
+        .locator("[data-screenshot-selection-bar]")
+        .getByRole("button", { name: captureAllLabel, exact: true });
+    await captureAll.waitFor({ state: "visible" });
     const processInfo = (await browserCdp.send("SystemInfo.getProcessInfo")).processInfo;
     const gpuCandidates = processInfo.filter((p) => p.type === "GPU").map((p) => p.id);
     const gpuPid = gpuCandidates.length === 1 ? gpuCandidates[0] : null;
@@ -627,7 +633,7 @@ async function screenshot(page, cdp, browserCdp, rendererPid, timeoutMs, rows) {
     const startedAt = Date.now();
     let outcome;
     try {
-        await item.evaluate((element) => element.click());
+        await captureAll.click();
         try {
             await page.waitForFunction(() => window.__renderExport.outcome !== null, null, {
                 polling: 250,
@@ -723,7 +729,6 @@ async function screenshot(page, cdp, browserCdp, rendererPid, timeoutMs, rows) {
         };
     } finally {
         page.off("download", onDownload);
-        await item.dispose();
         await page.evaluate(() => window.__renderExportUnsubscribe());
     }
 }

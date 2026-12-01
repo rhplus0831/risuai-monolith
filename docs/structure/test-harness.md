@@ -3,7 +3,7 @@
 ## Scope
 
 - Owns the `test:agent` wrapper, its reporter, the human gate, the overload runner, the Vitest config and setup, the
-  test inventory (`check:tests`), test rules, mock factories, the network guard, timeouts, and the slow-test table.
+  test inventory (`check:tests`), test rules, mock factories, the network guard, timeouts, and the slow-test tables.
 - Not here:
   - Build scripts, Vite, TypeScript, CI, the `dev:agent` runner, and the service worker's harness →
     [build-test-platforms](build-test-platforms.md).
@@ -46,9 +46,9 @@ codes; the entries name the role and the identifiers to look up.
 ### Test inventory
 
 - `pnpm check:tests` (`util/testInventory.mjs`, plain Node: no test run, so no human gate): runner patterns, the
-  [slow-test table](#slow-test-table) against the tags (`readSlowTable`, `checkSlowTable`), test imports from product
-  code, and the [line budget](#test-file-size) of Vitest files (`checkFileBudgets`). Run it after adding, moving, or
-  tagging a test; teach the script a config shape before using one.
+  [slow-test tables](#slow-tests) against the tags (`readSlowTable`, `checkSlowTable`), test imports from product code,
+  and the [line budget](#test-file-size) of Vitest files (`checkFileBudgets`). Run it after adding, moving, or tagging a
+  test; teach the script a config shape before using one.
 - `util/testFileBudgets.json`: the line ceilings of files over the budget. A file may shrink under its ceiling but not
   grow over it. An entry whose file is gone or within the budget fails the check, so delete it with the split.
 - `pnpm check:tests --report` prints runner and line totals, the size bands, the files over the target, and the small
@@ -106,7 +106,7 @@ overrides it. The runner needs Linux `taskset` from util-linux.
 ## Coupling
 
 - `util/testInventory.mjs` `SLOW_TABLE_DOC` names this file and `readSlowTable` reads the
-  [slow-test table](#slow-test-table).
+  [slow-test tables](#slow-tests).
 - Domain guides hold their focused test paths and browser gaps: use
   [STRUCTURE's task router](../../STRUCTURE.md#choose-by-task).
 
@@ -114,8 +114,8 @@ overrides it. The runner needs Linux `taskset` from util-linux.
 
 - [STRUCTURE](../../STRUCTURE.md#repository-wide-invariants) V1, V2, V3, V6, V7, V8, and V9 apply to every test; this
   guide holds their detail.
-- The slow-test table stays one contiguous table with its header cell unchanged: `readSlowTable` stops at the first line
-  that does not start with `|`.
+- Keep each slow-test table contiguous with its `Test (file in ...)` header. `readSlowTable` takes the directory from
+  each header and reads its rows until the first line that does not start with `|`.
 
 ## Recipes
 
@@ -136,7 +136,7 @@ See [Human gate](#human-gate) for direct runner access. `--force` bypasses repla
 - Before tagging a [slow test](#slow-tests), try a test-specific limit such as `createScriptWorkerPool`'s
   `syncHostTimeoutMs` or `sleepCaps`.
   - Tag a test with `{ tags: ["slow"] }` (the timeout goes in the same object) and a whole file with a
-    `/** @module-tag slow */` comment, then update the [slow-test table](#slow-test-table).
+    `/** @module-tag slow */` comment, then update the relevant [slow-test table](#slow-tests).
   - The tag is defined in `vitest.config.ts`; an undefined tag fails the run. Run `pnpm check:tests`: it fails while the
     table and the tags disagree.
 
@@ -259,55 +259,61 @@ Vitest guard routing is in `vitest.setup.ts` and `vitest.testNetwork.ts`. For br
 ### Slow tests
 
 Slow tests cover real wall-clock or production limits, performance measurements, cold tokenizers, or fresh Node
-processes. Select them when touching the last column of the [slow-test table](#slow-test-table). Discover current tags
-with `rg -n 'module-tag slow|tags:.*slow' server/src shared src` rather than relying on a count or timing estimate. To
-tag a test, follow [Recipes](#recipes). `readSlowTable` in `util/testInventory.mjs` has the row format. The fast
-effect-limit case stays in `triggerRuntime.test.ts` ("ends an endless loop with the limit").
+processes. Select them when touching paths in the last column of the [server](#slow-test-table) or
+[client](#client-slow-test-table) table. Discover current tags with
+`rg -n 'module-tag slow|tags:.*slow' server/src shared src` rather than relying on a count or timing estimate. To tag a
+test, follow [Recipes](#recipes). `readSlowTable` in `util/testInventory.mjs` has the row format. The fast effect-limit
+case stays in `triggerRuntime.test.ts` ("ends an endless loop with the limit").
 
 ### Slow-test table
 
-| Test (file in `server/src/tests/`)                                    | Why slow           | Run after changing                                                   |
-| --------------------------------------------------------------------- | ------------------ | -------------------------------------------------------------------- |
-| `generationReceipts.test.ts` "measures receipt admission..."          | timed SQLite       | `server/src/data/generationReceipts.ts`                              |
-| `tokenPlainNode.test.ts` (the whole file)                             | cold tokenizers    | `server/{src/prompt/tokenizers,assets/token}/`                       |
-| `tokenParity.test.ts` "counts the smoke strings..."                   | cold tokenizers    | `server/{src/prompt/tokenizers,assets/token}/`                       |
-| `importPngCaps.test.ts` (the whole file)                              | production cap     | `server/src/routes/importPng.ts`, `shared/charxImport.ts`            |
-| `restoreWorker.test.ts` (the whole file)                              | real worker boot   | `server/src/{data/restore/,routes/backups.ts}`                       |
-| `upstreamImportWorker.test.ts` (the whole file)                       | cold worker boot   | `server/src/{data/upstream/import*,routes/backupsUpstream}.ts`       |
-| `upstreamExportWorker.test.ts` (the whole file)                       | cold worker boot   | `server/src/{data/upstream/export*,routes/backupsUpstreamExport}.ts` |
-| `diagnosticsCrash.test.ts` (the whole file)                           | fresh Node process | `server/src/{diagnostics/journal,main}.ts`                           |
-| `scriptWorker.test.ts` "caps sleep at 2 s..."                         | production caps    | `server/src/{lua/runtime.ts,scripts/}`                               |
-| `scriptWorker.test.ts` "...10 s give-up", "...shortened give-up..."   | 10 s / 1 s limits  | `server/src/scripts/`                                                |
-| `luaRuntime.test.ts` "pins the address..."                            | real 10 s deadline | `server/src/lua/egress.ts`                                           |
-| `manualTriggers.test.ts` "ends the job with an error past..."         | production limit   | `server/src/{prompt/triggers.ts,jobs/}`                              |
-| `triggerRuntime.test.ts` "ends a privileged self-recursion..."        | production limit   | `server/src/prompt/triggers.ts`                                      |
-| `triggerRuntime.test.ts` "ends `/trigger` recursion..."               | production limit   | `server/src/prompt/{triggers,commands}.ts`                           |
-| `promptRunner.test.ts` "writes the checkpoint 3 s..."                 | real 3 s timer     | `server/src/prompt/runner.ts` (`CHECKPOINT_INTERVAL_MS`)             |
-| `cbsLimits.test.ts` "the stuck...", "a non-adv...", "an ordinary..."  | fresh Node process | `shared/cbs/`, `server/src/jobs/cbsHost.ts`                          |
-| `shutdown.test.ts` (the whole file)                                   | fresh Node process | `server/src/main.ts`, `server/src/app.ts` (`beginShutdown`)          |
-| `sharedImports.test.ts` "imports every shared/..."                    | fresh Node process | `shared/`                                                            |
-| `hypaV3Limits.test.ts` "the %s loop..."                               | fresh Node process | `server/src/prompt/memory/hypav3.ts`                                 |
-| `hypaV3Limits.test.ts` "ends a catastrophic pattern..."               | real 100 ms limit  | `server/src/{prompt/memory/hypav3.ts,scripts/}`                      |
-| `lore.test.ts` "a worker timeout during activation..."                | real 200 ms limit  | `server/src/scripts/`, `shared/lore/`                                |
-| `scriptWorker.test.ts` "terminates a ReDoS regex..."                  | real 1 s deadline  | `server/src/scripts/`                                                |
-| `scriptWorker.test.ts` "lets a plain Node process..."                 | fresh Node process | `server/src/scripts/workerPool.ts`                                   |
-| `scriptWorker.test.ts` "does not charge an asynchronous..."           | real 1 s wait      | `server/src/{lua/runtime.ts,scripts/}`                               |
-| `scriptWorker.test.ts` "charges a coroutine..."                       | real 350 ms wait   | `server/src/lua/runtime.ts`                                          |
-| `scriptWorker.test.ts` "does not charge a synchronous wait,..."       | real 1.5 s wait    | `server/src/{lua/runtime,scripts/workerPool}.ts`                     |
-| `scriptWorker.test.ts` "runs every task the full queue..."            | 1,000 round trips  | `server/src/scripts/workerPool.ts`                                   |
-| `llmCharsetRetries.test.ts` "ends with...", "observes a stop..."      | fresh Node process | `server/src/{llm/outer.ts,jobs/}`                                    |
-| `luaRuntime.test.ts` "keeps the wasm function table..."               | fresh Node process | `server/src/lua/runtime.ts`                                          |
-| `transformers.test.ts` "forks transformersWorker.ts..."               | real fork          | `server/src/prompt/transformers{,Worker}.ts`                         |
-| `upstreamImportCharacters.test.ts` "reports every repair..."          | 150,000 messages   | `server/src/data/upstream/import{Characters,Records}.ts`             |
-| `src/ts/storage/tests/projectionBindings.test.ts` "1,000...$state..." | timed comparison   | `src/ts/storage/tests/projectionHarness.svelte.ts`                   |
-| `src/ts/storage/tests/projectionBindings.test.ts` "bulk...$state"     | timed comparison   | `src/ts/storage/tests/projectionHarness.svelte.ts`                   |
-| `assets.test.ts` "rejects record 2001..."                             | production cap     | `server/src/routes/storage.ts`, `shared/assetBatch.ts`               |
-| `backups.test.ts` "refuses an archive with more records..."           | production cap     | `server/src/{data/archive,routes/backups}.ts`                        |
-| `importCharx.test.ts` "excludes...entries in file..."                 | production cap     | `server/src/routes/importCharx.ts`, `shared/charxImport.ts`          |
-| `resourcePatchParts.test.ts` "charges four...text: evicts..."         | production budget  | `server/src/data/resourceStore.ts`                                   |
-| `assetLifecycle.test.ts` "rejects 20,000 unterminated..."             | elapsed bound      | `server/src/data/assetLifecycle.ts` (`recognize`)                    |
-| `src/ts/storage/tests/resourceSyncHydration.test.ts` "applies the..." | 150,000 messages   | `src/ts/storage/chatStore.svelte.ts`                                 |
-| `src/ts/storage/tests/chatStore.test.ts` "keeps chat-create work..."  | timed comparison   | `src/ts/storage/chatStore.svelte.ts`                                 |
+| Test (file in `server/src/tests/`)                                   | Why slow           | Run after changing                                                   |
+| -------------------------------------------------------------------- | ------------------ | -------------------------------------------------------------------- |
+| `generationReceipts.test.ts` "measures receipt admission..."         | timed SQLite       | `server/src/data/generationReceipts.ts`                              |
+| `tokenPlainNode.test.ts` (the whole file)                            | cold tokenizers    | `server/{src/prompt/tokenizers,assets/token}/`                       |
+| `tokenParity.test.ts` "counts the smoke strings..."                  | cold tokenizers    | `server/{src/prompt/tokenizers,assets/token}/`                       |
+| `importPngCaps.test.ts` (the whole file)                             | production cap     | `server/src/routes/importPng.ts`, `shared/charxImport.ts`            |
+| `restoreWorker.test.ts` (the whole file)                             | real worker boot   | `server/src/{data/restore/,routes/backups.ts}`                       |
+| `upstreamImportWorker.test.ts` (the whole file)                      | cold worker boot   | `server/src/{data/upstream/import*,routes/backupsUpstream}.ts`       |
+| `upstreamExportWorker.test.ts` (the whole file)                      | cold worker boot   | `server/src/{data/upstream/export*,routes/backupsUpstreamExport}.ts` |
+| `diagnosticsCrash.test.ts` (the whole file)                          | fresh Node process | `server/src/{diagnostics/journal,main}.ts`                           |
+| `scriptWorker.test.ts` "caps sleep at 2 s..."                        | production caps    | `server/src/{lua/runtime.ts,scripts/}`                               |
+| `scriptWorker.test.ts` "...10 s give-up", "...shortened give-up..."  | 10 s / 1 s limits  | `server/src/scripts/`                                                |
+| `luaRuntime.test.ts` "pins the address..."                           | real 10 s deadline | `server/src/lua/egress.ts`                                           |
+| `manualTriggers.test.ts` "ends the job with an error past..."        | production limit   | `server/src/{prompt/triggers.ts,jobs/}`                              |
+| `triggerRuntime.test.ts` "ends a privileged self-recursion..."       | production limit   | `server/src/prompt/triggers.ts`                                      |
+| `triggerRuntime.test.ts` "ends `/trigger` recursion..."              | production limit   | `server/src/prompt/{triggers,commands}.ts`                           |
+| `promptRunner.test.ts` "writes the checkpoint 3 s..."                | real 3 s timer     | `server/src/prompt/runner.ts` (`CHECKPOINT_INTERVAL_MS`)             |
+| `cbsLimits.test.ts` "the stuck...", "a non-adv...", "an ordinary..." | fresh Node process | `shared/cbs/`, `server/src/jobs/cbsHost.ts`                          |
+| `shutdown.test.ts` (the whole file)                                  | fresh Node process | `server/src/main.ts`, `server/src/app.ts` (`beginShutdown`)          |
+| `sharedImports.test.ts` "imports every shared/..."                   | fresh Node process | `shared/`                                                            |
+| `hypaV3Limits.test.ts` "the %s loop..."                              | fresh Node process | `server/src/prompt/memory/hypav3.ts`                                 |
+| `hypaV3Limits.test.ts` "ends a catastrophic pattern..."              | real 100 ms limit  | `server/src/{prompt/memory/hypav3.ts,scripts/}`                      |
+| `lore.test.ts` "a worker timeout during activation..."               | real 200 ms limit  | `server/src/scripts/`, `shared/lore/`                                |
+| `scriptWorker.test.ts` "terminates a ReDoS regex..."                 | real 1 s deadline  | `server/src/scripts/`                                                |
+| `scriptWorker.test.ts` "lets a plain Node process..."                | fresh Node process | `server/src/scripts/workerPool.ts`                                   |
+| `scriptWorker.test.ts` "does not charge an asynchronous..."          | real 1 s wait      | `server/src/{lua/runtime.ts,scripts/}`                               |
+| `scriptWorker.test.ts` "charges a coroutine..."                      | real 350 ms wait   | `server/src/lua/runtime.ts`                                          |
+| `scriptWorker.test.ts` "does not charge a synchronous wait,..."      | real 1.5 s wait    | `server/src/{lua/runtime,scripts/workerPool}.ts`                     |
+| `scriptWorker.test.ts` "runs every task the full queue..."           | 1,000 round trips  | `server/src/scripts/workerPool.ts`                                   |
+| `llmCharsetRetries.test.ts` "ends with...", "observes a stop..."     | fresh Node process | `server/src/{llm/outer.ts,jobs/}`                                    |
+| `luaRuntime.test.ts` "keeps the wasm function table..."              | fresh Node process | `server/src/lua/runtime.ts`                                          |
+| `transformers.test.ts` "forks transformersWorker.ts..."              | real fork          | `server/src/prompt/transformers{,Worker}.ts`                         |
+| `upstreamImportCharacters.test.ts` "reports every repair..."         | 150,000 messages   | `server/src/data/upstream/import{Characters,Records}.ts`             |
+| `assets.test.ts` "rejects record 2001..."                            | production cap     | `server/src/routes/storage.ts`, `shared/assetBatch.ts`               |
+| `backups.test.ts` "refuses an archive with more records..."          | production cap     | `server/src/{data/archive,routes/backups}.ts`                        |
+| `importCharx.test.ts` "excludes...entries in file..."                | production cap     | `server/src/routes/importCharx.ts`, `shared/charxImport.ts`          |
+| `resourcePatchParts.test.ts` "charges four...text: evicts..."        | production budget  | `server/src/data/resourceStore.ts`                                   |
+| `assetLifecycle.test.ts` "rejects 20,000 unterminated..."            | elapsed bound      | `server/src/data/assetLifecycle.ts` (`recognize`)                    |
+
+### Client slow-test table
+
+| Test (file in `src/ts/storage/tests/`)           | Why slow         | Run after changing                                 |
+| ------------------------------------------------ | ---------------- | -------------------------------------------------- |
+| `projectionBindings.test.ts` "1,000...$state..." | timed comparison | `src/ts/storage/tests/projectionHarness.svelte.ts` |
+| `projectionBindings.test.ts` "bulk...$state"     | timed comparison | `src/ts/storage/tests/projectionHarness.svelte.ts` |
+| `resourceSyncHydration.test.ts` "applies the..." | 150,000 messages | `src/ts/storage/chatStore.svelte.ts`               |
+| `chatStore.test.ts` "keeps chat-create work..."  | timed comparison | `src/ts/storage/chatStore.svelte.ts`               |
 
 ## Known Hazards
 

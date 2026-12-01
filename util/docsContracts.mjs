@@ -189,6 +189,13 @@ function localDeclarations(source) {
  */
 export function scriptContracts(text, { fileName = "source.ts", lineOffset = 0, instance = false } = {}) {
     const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, scriptKind(fileName));
+    const diagnostic = source.parseDiagnostics[0];
+    if (diagnostic) {
+        const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, " ");
+        if (diagnostic.start === undefined) throw new Error(message);
+        const { line, character } = source.getLineAndCharacterOfPosition(diagnostic.start);
+        throw new Error(`${line + lineOffset + 1}:${character + 1}: ${message}`);
+    }
     const lineOf = (pos) => lineAt(text, pos) + lineOffset;
     const header = headerBlock(source, instance ? isPropsStatement : undefined);
     // The header, separated from the first statement by a blank line, is no comment of that statement.
@@ -276,7 +283,7 @@ function scriptKind(fileName) {
 /**
  * The contracts of one file's text, by its name: `{ scripts }`, one entry per script, each a `scriptContracts`
  * result plus `{ label }` (`module` for a TypeScript or JavaScript file and a `<script module>`, `instance` for a
- * Svelte instance script, whose header is the component contract). Throws when a `.svelte` file does not parse.
+ * Svelte instance script, whose header is the component contract). Throws on a parse error.
  */
 export function fileContracts(fileName, text) {
     if (!fileName.endsWith(".svelte")) {

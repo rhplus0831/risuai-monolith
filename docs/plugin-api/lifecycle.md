@@ -26,20 +26,19 @@ await Risuai.loadPlugins();
 ## Chat Instances
 
 A plugin written for "one page, one instance, one visible chat" can misbehave when one tab generates several chats at
-once, or when a headless host generates for a chat it does not show. For such a plugin the user can turn on
-**chat instances** in Settings > Plugins: the tab then runs one extra copy of the plugin, a chat instance, for each
-chat it generates, beside the plugin's usual **main instance**. Nothing changes for your plugin unless the user turns
-this on.
+once, or when a headless host generates for a chat it does not show. For such a plugin the user can enable the tab to
+spawn **chat instances** in Settings > Plugins. A chat instance is an extra copy of the plugin for a chat the tab
+generates, beside the plugin's usual **main instance**.
 
-**What the user sets.** Two settings per plugin, which only the user can change (an update, a re-import or
-`setDatabase` keeps them): the switch "Run a separate instance of this plugin for each chat", and a list of
-**instance-local storage keys**. Chat instances start only while the list holds at least one key. For a listed key,
-every loaded instance of the plugin, the main instance included, keeps its own value in memory: it starts empty, is
-never saved or synced, and hides the saved value of the same key. `keys()`, `key(i)` and `length()` list the saved
-keys without the listed ones, then the instance's own keys. This applies to `pluginStorage` only;
-`getLocalPluginStorage()` and `safeLocalStorage` stay shared. A plugin that writes a "this instance is the active one"
-guard key at startup needs that key listed, or each new instance takes the guard from the others. A plugin known to
-have such a key gets it offered as a suggestion.
+**What the user sets.** The user controls the switch "Run a separate instance of this plugin for each chat" and a
+list of **instance-local storage keys**. Updates, re-imports and `setDatabase` keep both settings. Starting a chat
+instance requires the switch to be on and the list to hold at least one key. Every loaded instance keeps its own
+in-memory value for each listed key. The main instance uses these keys even with the switch off. Each value starts
+empty, is never saved or synced, and hides the saved value of the same key. `keys()`, `key(i)` and `length()` list
+the saved keys without the listed ones, then the instance's own keys. The list applies to `pluginStorage`.
+`getLocalPluginStorage()` and `safeLocalStorage` stay shared. A plugin that writes a "this instance is the active
+one" guard key at startup needs that key listed, or each new instance takes the guard from the others. A plugin
+known to have such a key gets it offered as a suggestion.
 
 **When a chat instance runs your hooks.** When this tab sends a chat and creates its server job, it first starts (or
 reuses) that chat's instance and waits until it is ready, at most 15 seconds. Ready means its top-level script has
@@ -61,30 +60,34 @@ instance. The tab's own requests and display rendering outside a job keep using 
   already gave on this page, else from a saved grant, else `false`. Give the plugin standing grants (Settings >
   Plugins > Permissions) for the work it does in hooks. `installPlugin` and plugin entries in `setDatabase` are
   declined without a dialog, and `loadPlugins` does nothing.
-- Only script handlers, replacers and chat listeners are registered. `addProvider`, `registerMCP`,
-  `registerBodyIntercepter`, `addTTSPreprocessor`, `addTTSPostprocessor`, plugin channel listeners, `registerSetting`,
-  `registerButton` and `setChatPanel` register nothing but return what they normally return, and
+- Chat instances register script handlers, replacers and chat listeners in their own hook sets. `onUnload` and
+  `onStorageDiscarded` are available in both roles and cleaned up with the instance that registered them.
+  `addProvider`, `registerMCP`, `registerBodyIntercepter`, `addTTSPreprocessor`, `addTTSPostprocessor`, plugin
+  channel listeners, `registerSetting`, `registerButton` and `setChatPanel` register nothing but return what they
+  normally return, and
   `unregisterUIPart`, `unregisterMCP` and `unregisterBodyIntercepter` remove nothing, so a chat instance's cleanup
   never removes the main instance's UI.
 - `getRuntimeInfo()` does not say which kind of instance is running.
 
-**How long it lives.** One chat instance serves every job of its chat. It is ended with the main instance (a disable, a
-reload of plugins, a change of its script or of the two settings above), when its chat or character is deleted, and after 5 minutes in which
-no job uses it and its iframe has no call in flight, counted from the last time a send asked for it or used it. At
-most 4 chat instances of a plugin are alive; another chat first ends the unused one used longest ago, and is served by
-the main instance if none is unused. Your `onUnload` callbacks run in each instance when it ends.
+**How long it lives.** A chat instance can serve several jobs for its chat. It ends with the main instance (on disable,
+reload, or a change to its script or either setting above), when its chat or character is deleted, or after 5
+continuous minutes with no job bound and no sandbox work in flight. The cap of 4 chat instances per plugin counts
+starting and ready instances. An instance stops counting as soon as disposal begins, so its teardown can overlap a
+replacement. At capacity the tab disposes the least recently used idle, unbound instance with no send waiting for
+it. If none is eligible, the new job uses the main instance. Your `onUnload` callbacks run in each instance when it
+ends.
 
 **What it cannot do.**
 
 - Its memory is its own: nothing moves between instances, to another tab that takes the job over, or across a reload.
   A job this tab did not create (taken over, resumed after a reload) runs in the main instance.
-- A hook registered only later (for example after the user presses a button) means a fresh instance is never ready:
-  that plugin's sends keep the main instance, after one 15-second wait per load. Register your hooks at startup, even
-  from a detached initializer.
+- A hook registered only later (for example after the user presses a button) can leave a fresh instance waiting for
+  readiness until the deadline. Register your hooks at startup, even from a detached initializer.
 - A hook kind that only a chat instance registers is never called. A hook kind the main instance has not registered yet
   when a job starts (the first seconds after a page load, with a detached initializer) is not called for that job.
-- If one chat instance fails to start or is not ready in 15 seconds, the main instance serves every chat until the
-  plugin reloads.
+- If a chat instance fails to start or misses the 15-second readiness deadline, new jobs use the main instance until
+  the plugin reloads. Unbound chat instances are disposed. Bound instances finish their jobs and are disposed when
+  their last binding ends.
 - A timer your plugin waits on with no call in flight does not keep an idle instance alive.
 - A callback that runs before the tab has recorded the job's chat instance (another send of the same chat that
   answers the job's first callback before the job's creation answered), and a job found again after an uncertain

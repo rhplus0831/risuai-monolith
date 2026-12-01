@@ -489,32 +489,34 @@ export function formatReport({ vitest, playwright, problems }) {
 }
 
 /**
- * The rows of the slow-test table: `{ file, whole, titles }`. A cell names its file in backticks
+ * The rows of the slow-test tables: `{ file, whole, titles }`. A cell names its file in backticks
  * (bare names are relative to the header's directory, a name with a `/` to the repository), then
  * either "(the whole file)" or one or more double-quoted titles, where `...` stands for any text.
- * Keep the header cell's format and the rows contiguous: reading stops at the first non-`|` line.
+ * Keep each table's header format and rows contiguous: the first non-`|` line ends its rows.
  */
 export function readSlowTable(markdown) {
     const lines = markdown.split("\n");
-    const start = lines.findIndex((line) => {
-        const cell = line.split("|")[1]?.trim();
-        return cell !== undefined && SLOW_TABLE_HEADER.test(cell);
-    });
-    if (start < 0) throw new Error(`${SLOW_TABLE_DOC}: no slow-test table (header "Test (file in \`...\`)")`);
-    const dir = SLOW_TABLE_HEADER.exec(lines[start].split("|")[1].trim())[1].replace(/\/$/, "");
     const rows = [];
-    for (let i = start + 2; i < lines.length && lines[i].startsWith("|"); i++) {
-        const cell = lines[i].split("|")[1].trim();
-        const name = /`([^`]+)`/.exec(cell)?.[1];
-        const titles = [...cell.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-        rows.push({
-            line: i + 1,
-            cell,
-            file: name === undefined ? null : name.includes("/") ? name : `${dir}/${name}`,
-            whole: cell.includes("(the whole file)"),
-            titles,
-        });
+    let foundTable = false;
+    for (const [start, line] of lines.entries()) {
+        const header = SLOW_TABLE_HEADER.exec(line.split("|")[1]?.trim() ?? "");
+        if (!header) continue;
+        foundTable = true;
+        const dir = header[1].replace(/\/$/, "");
+        for (let i = start + 2; i < lines.length && lines[i].startsWith("|"); i++) {
+            const cell = lines[i].split("|")[1].trim();
+            const name = /`([^`]+)`/.exec(cell)?.[1];
+            const titles = [...cell.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+            rows.push({
+                line: i + 1,
+                cell,
+                file: name === undefined ? null : name.includes("/") ? name : `${dir}/${name}`,
+                whole: cell.includes("(the whole file)"),
+                titles,
+            });
+        }
     }
+    if (!foundTable) throw new Error(`${SLOW_TABLE_DOC}: no slow-test table (header "Test (file in \`...\`)")`);
     return rows;
 }
 

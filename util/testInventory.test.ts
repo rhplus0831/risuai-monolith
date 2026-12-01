@@ -11,6 +11,7 @@ import {
     measureFileBudgets,
     nearTarget,
     readPlaywrightConfig,
+    readSlowTable,
     readVitestConfig,
 } from "./testInventory.mjs";
 
@@ -166,6 +167,18 @@ describe("checkInventory", () => {
             'shared/codec.ts: product code imports test code "../src/ts/tests/fixture.ts"',
         ]);
     });
+});
+
+it("reads slow-test rows from every directory table in document order", () => {
+    const first = table(["`z.test.ts` (the whole file)", '`util/timing.test.ts` "waits for exit"']);
+    const second = table(['`a.test.ts` "loads once"']).replace("server/src/tests/", "shared/");
+    const rows = readSlowTable(first + second);
+
+    expect(rows.map(({ file, whole, titles }) => ({ file, whole, titles }))).toEqual([
+        { file: "server/src/tests/z.test.ts", whole: true, titles: [] },
+        { file: "util/timing.test.ts", whole: false, titles: ["waits for exit"] },
+        { file: "shared/a.test.ts", whole: false, titles: ["loads once"] },
+    ]);
 });
 
 describe("test file budgets", () => {

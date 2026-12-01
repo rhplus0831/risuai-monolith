@@ -412,7 +412,7 @@ export function repositoryFiles(root) {
     return git(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]);
 }
 
-/** The specs in `e2e/`, in Playwright's run order (file names sorted), with their text and imports. */
+/** The specs under `e2e/`, sorted by repository path, with their text and imports. */
 export function loadSpecs(root) {
     const read = (file) => {
         try {
@@ -421,11 +421,14 @@ export function loadSpecs(root) {
             return null;
         }
     };
-    return readdirSync(posix.join(root, "e2e"))
-        .filter((name) => name.endsWith(".spec.ts"))
-        .sort()
-        .map((name) => {
-            const file = `e2e/${name}`;
-            return { file, text: read(file) ?? "", imports: staticImports(file, read) };
-        });
+    const files = [];
+    const visit = (dir) => {
+        for (const entry of readdirSync(posix.join(root, dir), { withFileTypes: true })) {
+            const file = posix.join(dir, entry.name);
+            if (entry.isDirectory() && entry.name !== "node_modules") visit(file);
+            else if (entry.isFile() && file.endsWith(".spec.ts")) files.push(file);
+        }
+    };
+    visit("e2e");
+    return files.sort().map((file) => ({ file, text: read(file) ?? "", imports: staticImports(file, read) }));
 }

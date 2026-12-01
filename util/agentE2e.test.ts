@@ -1,6 +1,10 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, expect, it, onTestFinished } from "vitest";
 import {
+    loadSpecs,
     mentions,
     pageImportUses,
     reachesBrowser,
@@ -76,6 +80,23 @@ describe("selectSpecs", () => {
             tracked,
         });
         expect(result.selected.map(({ file }) => file)).toEqual(["e2e/a.spec.ts", "e2e/c.spec.ts"]);
+    });
+
+    it("discovers a nested spec and selects it when the spec or its relative import changes", () => {
+        const root = mkdtempSync(path.join(tmpdir(), "risu-e2e-specs-"));
+        onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+        const file = "e2e/flows/chat.spec.ts";
+        const helper = "e2e/chatSetup.ts";
+        mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
+        writeFileSync(path.join(root, file), 'import "../chatSetup";');
+        writeFileSync(path.join(root, helper), "export {};");
+
+        const specs = loadSpecs(root);
+        expect(specs.map(({ file }) => file)).toEqual([file]);
+        for (const changed of [file, helper]) {
+            const result = selectSpecs({ specs, changed: [changed], tracked: [file, helper] });
+            expect(result.selected).toEqual([{ file, because: [changed] }]);
+        }
     });
 
     it("reports a changed file no spec names, and leaves guides and unit tests out", () => {
