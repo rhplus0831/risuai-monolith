@@ -105,6 +105,13 @@ describe("buildUpstreamDatabase: round trip through the import converter", () =>
         expect(excluded(imported.report as never, "unknown-setting")).toBeUndefined();
     });
 
+    it("round-trips a disabled Hide API Keys preference through an upstream backup", async () => {
+        const original = await snapshotOf((writer) => writer.put(SECTION_KIND.ui, "main", { hideApiKey: false }));
+        const { decoded, imported } = roundTrip(original);
+        expect(decoded.hideApiKey, "upstream backup").toBe(false);
+        expect(record<Root>(imported, SECTION_KIND.ui).hideApiKey, "imported UI section").toBe(false);
+    });
+
     it("brings the prompt presets, the chosen model preset, and the selection back (semantic equivalence)", async () => {
         const { imported } = roundTrip(await snapshotOf(), { promptPresetId: "ppB", includeSecrets: true });
         const presets = record<botPreset[]>(imported, RESOURCE_KIND.presets);

@@ -461,6 +461,7 @@ export interface Database {
     comfyUiUrl: string;
     useLegacyGUI: boolean;
     claudeCachingExperimental: boolean;
+    // Unused preference kept so stored records and upstream backups still load.
     hideApiKey: boolean;
     unformatQuotes: boolean;
     enableDevTools: boolean;

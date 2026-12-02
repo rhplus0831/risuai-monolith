@@ -302,6 +302,22 @@ describe("settings page sections", () => {
         }
     });
 
+    it("omits Hide API Keys from Advanced settings and the search catalog", () => {
+        const removedId = "display.hideApiKey";
+        expect(
+            advancedSettingsItems.map((item) => item.id),
+            "Advanced items",
+        ).not.toContain(removedId);
+        expect(
+            advancedSettingsSections.flatMap((section) => section.items.map((item) => item.id)),
+            "Advanced sections",
+        ).not.toContain(removedId);
+        expect(
+            getFullSettingsData().map((item) => item.id),
+            "Settings search catalog",
+        ).not.toContain(removedId);
+    });
+
     it("keeps the memory limit thickness directly under the toggle its condition reads", () => {
         const ids = displaySettingsSections.flatMap((section) => section.items.map((item) => item.id));
         expect(ids[ids.indexOf("display.showMemoryLimit") + 1]).toBe("display.memoryLimitThickness");

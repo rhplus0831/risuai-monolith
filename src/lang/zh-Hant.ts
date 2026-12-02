@@ -1013,7 +1013,6 @@ export const languageChineseTraditional = {
     useLegacyGUI: "使用舊版 GUI",
     claudeCachingExperimental: "Claude 快取",
     openClose: "開啟／關閉",
-    hideApiKeys: "隱藏 API 金鑰",
     unformatQuotes: "停用引號格式化",
     enableDevTools: "啟用開發者工具",
     selectFile: "選擇檔案",

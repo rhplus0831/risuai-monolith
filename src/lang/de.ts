@@ -982,7 +982,6 @@ export const languageGerman = {
     useLegacyGUI: "Alte GUI verwenden",
     claudeCachingExperimental: "Claude-Caching",
     openClose: "Öffnen/Schließen",
-    hideApiKeys: "API-Schlüssel ausblenden",
     unformatQuotes: "Zitatformatierung deaktivieren",
     enableDevTools: "Entwicklertools aktivieren",
     selectFile: "Datei auswählen",

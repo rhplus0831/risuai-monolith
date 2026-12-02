@@ -974,7 +974,6 @@ export const languageSpanish = {
     useLegacyGUI: "Usar Interfaz Legacy",
     claudeCachingExperimental: "Claude Caching",
     openClose: "Abrir/Cerrar",
-    hideApiKeys: "Ocultar Claves API",
     unformatQuotes: "Desactivar Formato de Citas",
     enableDevTools: "Habilitar Herramientas de Desarrollo",
     selectFile: "Seleccionar Archivo",

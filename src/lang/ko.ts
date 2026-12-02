@@ -824,8 +824,7 @@ export const languageKorean = {
     advancedSettings: "고급 설정",
     advancedSettingsWarn: "잘 모르는 설정은 변경하지 않는 것을 권장합니다.",
     settingsSectionFeatureAccess: "기능 표시",
-    settingsSectionFeatureAccessDesc:
-        "앱 전반의 숨겨진 설정 및 실험적 기능 표시 여부와 API 키 마스킹 여부를 설정합니다.",
+    settingsSectionFeatureAccessDesc: "앱 전반에서 숨겨진 설정과 실험적 설정을 표시합니다.",
     settingsSectionPerformanceMedia: "성능 및 미디어",
     settingsSectionRequestsTools: "요청 및 도구",
     settingsSectionDeveloperDiagnostics: "개발자 도구 및 진단",
@@ -2497,7 +2496,6 @@ export const languageKorean = {
     useLegacyGUI: "레거시 GUI 사용",
     claudeCachingExperimental: "Claude 캐싱",
     openClose: "열기 / 닫기",
-    hideApiKeys: "API 키 가리기",
     unformatQuotes: "따옴표 자동 서식 끄기",
     enableDevTools: "개발자 도구 활성화",
     selectFile: "파일 선택",

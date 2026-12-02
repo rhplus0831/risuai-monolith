@@ -874,8 +874,7 @@ export const languageEnglish = {
     advancedSettingsWarn: "Warn: If you don't know what the option does, don't change it!",
     // Settings page sections (`SettingSection`)
     settingsSectionFeatureAccess: "Feature access",
-    settingsSectionFeatureAccessDesc:
-        "These reveal hidden and experimental settings across the app, and choose whether API keys are masked.",
+    settingsSectionFeatureAccessDesc: "Show hidden and experimental settings across the app.",
     settingsSectionPerformanceMedia: "Performance & media",
     settingsSectionRequestsTools: "Requests & tools",
     // The Advanced page's developer and diagnostics section.
@@ -2589,7 +2588,6 @@ export const languageEnglish = {
     useLegacyGUI: "Use Legacy GUI",
     claudeCachingExperimental: "Claude Caching",
     openClose: "Open/Close",
-    hideApiKeys: "Hide API Keys",
     unformatQuotes: "Disable Quote Formatting",
     enableDevTools: "Enable Dev Tools",
     selectFile: "Select File",

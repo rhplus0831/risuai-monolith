@@ -966,7 +966,6 @@ export const languageVietnamese = {
     useLegacyGUI: "Sử dụng GUI cũ",
     claudeCachingExperimental: "Lưu trữ đệm Claude",
     openClose: "Mở/Đóng",
-    hideApiKeys: "Ẩn khóa API",
     unformatQuotes: "Tắt định dạng trích dẫn",
     enableDevTools: "Bật công cụ phát triển",
     selectFile: "Chọn tập tin",

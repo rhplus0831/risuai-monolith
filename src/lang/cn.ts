@@ -920,7 +920,6 @@ export const languageChinese = {
     useLegacyGUI: "使用旧版接口",
     claudeCachingExperimental: "Claude 缓存",
     openClose: "开启／关闭",
-    hideApiKeys: "隐藏 API 密钥",
     unformatQuotes: "禁用引号格式",
     enableDevTools: "激活开发者工具",
     selectFile: "选择文件",

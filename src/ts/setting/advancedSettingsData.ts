@@ -62,14 +62,6 @@ export const advancedSettingsItems: SettingItem[] = [
         bindKey: "useExperimental",
         helpKey: "useExperimental",
     },
-    // From Display.
-    {
-        id: "display.hideApiKey",
-        type: "check",
-        labelKey: "hideApiKeys",
-        bindKey: "hideApiKey",
-        keywords: ["api", "key", "hide"],
-    },
     {
         id: "adv.legacyMedia",
         type: "check",
@@ -287,12 +279,7 @@ export const advancedSettingsSections: SettingSection[] = [
         id: "advanced.featureAccess",
         labelKey: "settingsSectionFeatureAccess",
         descriptionKey: "settingsSectionFeatureAccessDesc",
-        items: itemsById(advancedSettingsItems, [
-            "adv.recoveredChanges",
-            "adv.showUnrec",
-            "adv.useExp",
-            "display.hideApiKey",
-        ]),
+        items: itemsById(advancedSettingsItems, ["adv.recoveredChanges", "adv.showUnrec", "adv.useExp"]),
     },
     {
         id: "advanced.performance",
