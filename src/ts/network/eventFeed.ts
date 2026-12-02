@@ -26,7 +26,7 @@ import {
     ResourceEpochMismatchError,
 } from "../storage/resourceClient";
 import { getNodeServerProxyAuth } from "../storage/serverAuth";
-import { noteRemoteChanges, reconcileRemote } from "../storage/resourceSync.svelte";
+import { noteRemoteChanges, reconcileRemote, takeBootEventFeedSeed } from "../storage/resourceSync.svelte";
 import { noteRemoteStreaming, replaceFeedLocks } from "../storage/chatStore.svelte";
 import { recordClientEvent } from "../diagnostics/collector";
 import { meterFeedFrame, meterSocketFrame } from "../diagnostics/trafficMeter";
@@ -668,6 +668,11 @@ async function connect() {
 export function startEventFeed() {
     if (started) {
         return;
+    }
+    const bootSeed = typeof takeBootEventFeedSeed === "function" ? takeBootEventFeedSeed() : null;
+    if (!advertised && bootSeed) {
+        seedAdvertised(bootSeed.listing, emptyRevisionMap());
+        heldCursor = isCursor(bootSeed.cursor) ? bootSeed.cursor : null;
     }
     started = true;
     stopResume = watchResume(resumeReconnect);

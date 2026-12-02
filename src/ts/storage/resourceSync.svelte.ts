@@ -1,4 +1,3 @@
-import { seedEventFeedFromBoot } from "../network/eventFeed";
 import isEqual from "lodash/isEqual";
 import {
     ABSENT,
@@ -1313,9 +1312,35 @@ async function waitForCreateJournal(flush: Promise<void>) {
     }
 }
 
+let bootFeedSeed: { listing: ResourceRevisionListing; cursor?: number } | null = null;
+
+/** Consumes the revision listing captured at boot so `eventFeed` avoids a circular import. */
+export function takeBootEventFeedSeed(): { listing: ResourceRevisionListing; cursor?: number } | null {
+    const seed = bootFeedSeed;
+    bootFeedSeed = null;
+    return seed;
+}
+
 /** Records what the server holds, from the boot read. Call before the boot installs the records. */
 export function seedResources(result: ResourceReadKindsResult) {
-    seedEventFeedFromBoot(result);
+    bootFeedSeed = {
+        cursor: result.cursor,
+        listing: {
+            epoch: result.epoch,
+            resources: Object.entries(result.kinds).flatMap(([kind, records]) =>
+                records.map(({ id, revision }) => ({ kind, id, revision })),
+            ),
+            chats: ([...(result.chats ?? result.chatSummaries ?? [])] as ResourceRevisionListing["chats"]).map(
+                ({ characterId, id, revision, trashedAt }) => ({
+                    characterId,
+                    id,
+                    revision,
+                    trashedAt: trashedAt ?? null,
+                }),
+            ),
+            chatOrders: (result.chatOrders ?? []).map(({ characterId, revision }) => ({ characterId, revision })),
+        },
+    };
     setResourceEpoch(result.epoch);
     persisted.clear();
     inDoubt.clear();
