@@ -90,7 +90,14 @@ browser to start the send and provide those callbacks.
 - `auxFetch` waits for the stored profile's resource flush first, bounded by `waitForResourceFlush`, then calls
   `awaitSecretWrites` for [queued credential writes](resource-sync.md#credential-writes) before dispatch. See its
   contract for profile routing and cancellation, and [transport](resource-sync.md#transport) for the shared auth check.
-- `AuxOpName` in `server/src/llm/auxOps.ts` names the credentialed operations and their tab callers.
+- `AuxOpName` in `server/src/llm/auxOps.ts` names the credentialed operations and their tab callers. Rows read the
+  stored `llmSecrets`, `secrets`, and `memoryTranslateMedia` records (`server/src/app.ts` `auxRecords`) and inject the
+  key as row data: a header with a prefix (`Authorization`, `x-api-key`, `xi-api-key`) or the `key` query parameter. The
+  `secrets` rows (ElevenLabs, NovelAI, Hugging Face, Fish Speech, Stability, fal.ai, WaveSpeed, Voyage, DeepL, Google
+  Custom Search) have no tab caller yet: those callers still send the key from the tab.
+- Stored-target rows (`novelai-image`, `openai-compat-image`, `custom-embeddings`, `deeplx-translate`) build the
+  endpoint from the stored URL with the `shared/auxTargets.ts` resolvers, which repeat the tab callers' URL building.
+  The request URL must equal that endpoint after URL parsing; the stored endpoint is sent as stored, `http:` included.
 - OpenAI TTS with a custom URL, a stored key, and no key of its own alerts `ttsCustomUrlNeedsKey` in
   `src/ts/process/tts.ts`.
 

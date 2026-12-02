@@ -65,6 +65,8 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
 - `server/src/llm/auxOps.ts` `AUX_OPS`, `planAuxOp`: the `/proxy2` auxiliary operation and credential-slot table.
   `server/src/routes/proxy.ts` reads the `risu-aux-profile` header, and `server/src/app.ts` `auxCredential` resolves
   that profile with `resolveCredential` over the merged records (`server/src/llm/settings.ts` `mergeCredentials`).
+  `server/src/app.ts` `auxRecords` hands the rows the stored records; `shared/auxTargets.ts` resolves the endpoints of
+  the stored-target rows from their stored URLs, for the server and the tab callers alike.
 
 ### Tab request layer
 
@@ -379,6 +381,11 @@ and `credentialId` stay on the profile record.
 - The `/proxy2` media, memory, and count rows (`AUX_OPS` rows without a `slot`) use their flat default keys and accept
   no profile; discovery and NanoGPT account rows accept a matching profile. See `server/src/llm/auxOps.ts` `planAuxOp`.
   Decision: owner, 2026-11-10 (known-issues review): the profile editor's model list was the case that mattered.
+- A stored-target `/proxy2` row (`novelai-image`, `openai-compat-image`, `custom-embeddings`, `deeplx-translate`) sends
+  the stored key to the endpoint resolved from the stored URL, from the server's network: `localhost` there is the
+  server host, and an address only the browser's machine reaches fails with the provider error. A stored `http:` URL is
+  trusted as the owner's configuration, as a custom model URL with a named credential is; URL userinfo is refused.
+  Decision: Auxiliary Secrets Write-Only plan D3 and D5, 2026-12-02.
 
 - An overload error event inside an Anthropic stream becomes redacted `Error:<message>` answer text (an OpenAI Responses
   error event becomes the answer too; an OpenAI Chat `error` event fails the stream). There is no in-stream retry;

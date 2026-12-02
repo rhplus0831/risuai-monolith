@@ -2,18 +2,20 @@
 import http from "node:http";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeSecretPath, type SecretPath } from "../../../shared/llmSecrets.ts";
-import { AUX_OPS, planAuxOp, type AuxOpName } from "../llm/auxOps.ts";
+import { AUX_OPS, planAuxOp, type AuxOpName, type AuxRecords } from "../llm/auxOps.ts";
 import { allowListenerOrigin, createResourceTestClient, type ResourceTestClient } from "./testSupport.ts";
 
-// The twelve auxiliary operations added for the browser's model discovery, account, and count calls
+// Auxiliary operations for model discovery, account, token counts, speech, images, embeddings,
+// translation, and search, including endpoints resolved from the stored settings
 // (`server/src/llm/auxOps.ts`, the `risu-aux-op` branch of `/proxy2` in
 // `server/src/routes/proxy.ts`), table-driven against a local recording upstream: each row's origin,
-// method, path, query allowlist, injection (bearer, `x-api-key`, or the `key` query), a GET without a
+// method, path, query allowlist, credential injection, a GET without a
 // body, a missing key, no redirect followed; and the response policy: a successful JSON answer is
 // checked as the tab would read it (text and decoded, values and property names) and refused with 502
 // when it carries the stored credential (as stored or as injected, trimmed); a JSON error carrying it
 // is refused as a whole; a non-JSON body passes; a body that fails mid-read or is not JSON is a 502,
-// never an empty success. The six original rows are covered in `llmRoutes.test.ts`.
+// never an empty success. Stored endpoint queries and multipart/binary bytes survive forwarding.
+// The six original rows are covered in `llmRoutes.test.ts`.
 
 const SECRET = {
     openai: "sk-openai-SENTINEL-2222",
@@ -42,22 +44,27 @@ type Mode =
     | "error-json-escaped"
     | "broken"
     | "not-json"
+    | "audio"
+    | "image"
+    | "zip"
     | "vtt"
     | "redirect";
 const upstreamRequests: Seen[] = [];
+const forwardedUrls: string[] = [];
+const BINARY = Buffer.from([0x50, 0x4b, 0x00, 0xff, 0x80, 0x0d, 0x0a, 0x7f]);
 let upstreamMode: Mode = "json";
 let upstream: { url: string; close(): void };
 const realFetch = globalThis.fetch;
 
-/** The credential the upstream received: the bearer, the `x-api-key` header, or the `key` query. */
+/** Extract the credential received by the recording provider so it can try to echo it back. */
 function credentialOf(seen: Seen): string {
     const auth = seen.headers.authorization;
-    if (typeof auth === "string" && auth.startsWith("Bearer ")) {
-        return auth.slice("Bearer ".length);
+    for (const prefix of ["Bearer ", "Key ", "DeepL-Auth-Key "]) {
+        if (typeof auth === "string" && auth.startsWith(prefix)) return auth.slice(prefix.length);
     }
-    const key = seen.headers["x-api-key"];
-    if (typeof key === "string") {
-        return key;
+    for (const header of ["x-api-key", "xi-api-key"]) {
+        const key = seen.headers[header];
+        if (typeof key === "string") return key;
     }
     return new URL(seen.url, "http://x").searchParams.get("key") ?? "";
 }
@@ -82,6 +89,15 @@ async function startUpstream() {
         const credential = credentialOf(seen);
         const json = { "content-type": "application/json", "x-upstream": "aux" };
         switch (upstreamMode) {
+            case "audio":
+            case "image":
+            case "zip":
+                res.writeHead(200, {
+                    "content-type": { audio: "audio/mpeg", image: "image/png", zip: "application/zip" }[upstreamMode],
+                });
+                res.write(BINARY.subarray(0, 3));
+                res.end(BINARY.subarray(3));
+                return;
             case "redirect":
                 res.writeHead(302, { location: "/elsewhere" });
                 res.end("moved");
@@ -170,7 +186,7 @@ const aux = (
     init: {
         method?: "GET" | "POST";
         headers?: Record<string, string>;
-        body?: string;
+        body?: string | Uint8Array<ArrayBuffer>;
         profileId?: string;
         rawHeaders?: boolean;
     } = {},
@@ -200,10 +216,10 @@ beforeAll(async () => {
     upstream = await startUpstream();
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-        for (const origin of ORIGINS) {
-            if (url.startsWith(origin)) {
-                return realFetch(upstream.url + url.slice(origin.length), init);
-            }
+        const parsed = new URL(url);
+        if ([...ORIGINS, ...PROVIDER_ROWS.map((row) => new URL(row.url).origin)].includes(parsed.origin)) {
+            forwardedUrls.push(url);
+            return realFetch(upstream.url + parsed.pathname + parsed.search, init);
         }
         return realFetch(input, init);
     }) as typeof fetch;
@@ -215,6 +231,7 @@ afterAll(() => {
 });
 beforeEach(() => {
     upstreamRequests.length = 0;
+    forwardedUrls.length = 0;
     upstreamMode = "json";
 });
 afterEach(async () => {
@@ -484,7 +501,11 @@ describe("the response policy", () => {
 
 describe("planAuxOp", () => {
     it("answers both forms of the credential for the redactor, the injected one trimmed for a header and as stored for a query", () => {
-        const secrets = { openAIKey: " sk-1 ", google: { accessToken: " g-1 " }, claudeAPIKey: "\tc-1\n" };
+        const secrets: AuxRecords = {
+            llmSecrets: { openAIKey: " sk-1 ", google: { accessToken: " g-1 " }, claudeAPIKey: "\tc-1\n" },
+            secrets: {},
+            memoryTranslateMedia: {},
+        };
         const bearer = planAuxOp("openai-models", "https://api.openai.com/v1/models", "GET", new Headers(), secrets);
         expect(bearer).toMatchObject({ ok: true, secrets: [" sk-1 ", "sk-1"] });
         expect((bearer as { headers: Headers }).headers.get("authorization")).toBe("Bearer sk-1");
@@ -509,9 +530,9 @@ describe("planAuxOp", () => {
             secrets: [" g-1 ", " g-1 "],
             url: expect.stringContaining("key=+g-1+"),
         });
-        // Every row names a fixed HTTPS origin and a method.
+        // Every row names a fixed HTTPS origin or an endpoint resolved from stored settings, and a method.
         for (const [name, op] of Object.entries(AUX_OPS)) {
-            expect(op.origin, name).toMatch(/^https:\/\/[^/]+$/);
+            if (!op.target) expect(op.origin, name).toMatch(/^https:\/\/[^/]+$/);
             expect(["GET", "POST"], name).toContain(op.method);
         }
     });
@@ -650,7 +671,7 @@ describe("auxiliary profile credentials", () => {
                 DISCOVERY_ROWS[0][2],
                 "GET",
                 new Headers(),
-                { google: { accessToken: SECRET.google } },
+                { llmSecrets: { google: { accessToken: SECRET.google } }, secrets: {}, memoryTranslateMedia: {} },
                 {
                     slot: "google",
                     credential: { kind: "vertex", clientEmail: "service@example.test", privateKey: NAMED },
@@ -769,12 +790,380 @@ describe("auxiliary profile credentials", () => {
             PROFILE_ROWS[0][2],
             "GET",
             new Headers({ "risu-aux-profile": "embedded" }),
-            { nanogptKey: SECRET.nanogpt },
+            { llmSecrets: { nanogptKey: SECRET.nanogpt }, secrets: {}, memoryTranslateMedia: {} },
             { slot: "nanogpt", credential: { kind: "key", key: `  ${NAMED}  ` } },
         );
         expect(plan).toMatchObject({ ok: true, secrets: [`  ${NAMED}  `, NAMED] });
         if (!plan.ok) throw new Error(plan.error);
         expect(plan.headers.get("authorization")).toBe(`Bearer ${NAMED}`);
         expect(plan.headers.has("risu-aux-profile")).toBe(false);
+    });
+});
+
+type ProviderRow = {
+    name: AuxOpName;
+    method: "GET" | "POST";
+    url: string;
+    keyPath: string[];
+    header: "authorization" | "xi-api-key" | "query";
+    prefix: string;
+    stored?: { record: "secrets" | "memoryTranslateMedia"; path: string[]; url: string };
+};
+// Endpoints, fields and prefixes from the provider contract, independent of AUX_OPS/resolvers.
+const PROVIDER_ROWS: ProviderRow[] = [
+    {
+        name: "elevenlabs-tts",
+        method: "POST",
+        url: "https://api.elevenlabs.io/v1/text-to-speech/voice-1",
+        keyPath: ["elevenLabKey"],
+        header: "xi-api-key",
+        prefix: "",
+    },
+    {
+        name: "elevenlabs-voices",
+        method: "GET",
+        url: "https://api.elevenlabs.io/v1/voices",
+        keyPath: ["elevenLabKey"],
+        header: "xi-api-key",
+        prefix: "",
+    },
+    {
+        name: "novelai-tts",
+        method: "GET",
+        url: "https://api.novelai.net/ai/generate-voice?text=hello+world&voice=seedmix&seed=42&opus=true&version=v2",
+        keyPath: ["NAIApiKey"],
+        header: "authorization",
+        prefix: "Bearer ",
+    },
+    {
+        name: "huggingface-tts",
+        method: "POST",
+        url: "https://api-inference.huggingface.co/models/namespace/model-1",
+        keyPath: ["huggingfaceKey"],
+        header: "authorization",
+        prefix: "Bearer ",
+    },
+    {
+        name: "fishspeech-tts",
+        method: "POST",
+        url: "https://api.fish.audio/v1/tts",
+        keyPath: ["fishSpeechKey"],
+        header: "authorization",
+        prefix: "Bearer ",
+    },
+    {
+        name: "fishspeech-models",
+        method: "GET",
+        url: "https://api.fish.audio/model?self=true",
+        keyPath: ["fishSpeechKey"],
+        header: "authorization",
+        prefix: "Bearer ",
+    },
+    {
+        name: "stability-image",
+        method: "POST",
+        url: "https://api.stability.ai/v2beta/stable-image/generate/core",
+        keyPath: ["stabilityKey"],
+        header: "authorization",
+        prefix: "Bearer ",
+    },
+    {
+        name: "fal-image",
+        method: "POST",
+        url: "https://fal.run/fal-ai/flux/dev/image-to-image",
+        keyPath: ["falToken"],
+        header: "authorization",
+        prefix: "Key ",
+    },
+    {
+        name: "wavespeed-models",
+        method: "GET",
+        url: "https://api.wavespeed.ai/api/v3/models",
+        keyPath: ["wavespeedImage", "key"],
+        header: "authorization",
+        prefix: "Bearer ",
+    },
+    {
+        name: "wavespeed-submit",
+        method: "POST",
+        url: "https://api.wavespeed.ai/api/v3/vendor/model/edit",
+        keyPath: ["wavespeedImage", "key"],
+        header: "authorization",
+        prefix: "Bearer ",
+    },
+    {
+        name: "wavespeed-result",
+        method: "GET",
+        url: "https://api.wavespeed.ai/api/v3/predictions/job-1/result",
+        keyPath: ["wavespeedImage", "key"],
+        header: "authorization",
+        prefix: "Bearer ",
+    },
+    {
+        name: "voyage-embeddings",
+        method: "POST",
+        url: "https://api.voyageai.com/v1/embeddings",
+        keyPath: ["voyageApiKey"],
+        header: "authorization",
+        prefix: "Bearer ",
+    },
+    {
+        name: "voyage-contextual-embeddings",
+        method: "POST",
+        url: "https://api.voyageai.com/v1/contextualizedembeddings",
+        keyPath: ["voyageApiKey"],
+        header: "authorization",
+        prefix: "Bearer ",
+    },
+    {
+        name: "deepl-translate",
+        method: "POST",
+        url: "https://api.deepl.com/v2/translate",
+        keyPath: ["deeplOptions", "key"],
+        header: "authorization",
+        prefix: "DeepL-Auth-Key ",
+    },
+    {
+        name: "deepl-free-translate",
+        method: "POST",
+        url: "https://api-free.deepl.com/v2/translate",
+        keyPath: ["deeplOptions", "key"],
+        header: "authorization",
+        prefix: "DeepL-Auth-Key ",
+    },
+    {
+        name: "google-search",
+        method: "GET",
+        url: "https://customsearch.googleapis.com/customsearch/v1?cx=engine&q=hello+world&num=3&start=2&safe=active&dateRestrict=d7&siteSearch=example.com&fileType=pdf&hl=en&searchType=image&imgSize=large&imgType=photo&imgColorType=color",
+        keyPath: ["googleSearchCredentials", "apiKey"],
+        header: "query",
+        prefix: "",
+    },
+    {
+        name: "novelai-image",
+        method: "POST",
+        url: "https://image.example/ai/generate-image?signature=a%20b~%2f&key=route&api_key=tenant&token=job",
+        keyPath: ["NAIApiKey"],
+        header: "authorization",
+        prefix: "Bearer ",
+        stored: {
+            record: "memoryTranslateMedia",
+            path: ["NAIImgUrl"],
+            url: "https://IMAGE.EXAMPLE:443/ai/generate-image?signature=a%20b~%2f&key=route&api_key=tenant&token=job",
+        },
+    },
+    {
+        name: "openai-compat-image",
+        method: "POST",
+        url: "https://compat.example/generate?signature=a%20b~%2f&key=route",
+        keyPath: ["openaiCompatImage", "key"],
+        header: "authorization",
+        prefix: "Bearer ",
+        stored: {
+            record: "secrets",
+            path: ["openaiCompatImage", "url"],
+            url: "https://COMPAT.EXAMPLE:443/generate?signature=a%20b~%2f&key=route",
+        },
+    },
+    {
+        name: "custom-embeddings",
+        method: "POST",
+        url: "https://embeddings.example/v1/embeddings",
+        keyPath: ["hypaCustomSettings", "key"],
+        header: "authorization",
+        prefix: "Bearer ",
+        stored: { record: "secrets", path: ["hypaCustomSettings", "url"], url: "  https://embeddings.example/v1/  " },
+    },
+    {
+        name: "deeplx-translate",
+        method: "POST",
+        url: "http://localhost:1188/gateway/translate",
+        keyPath: ["deeplXOptions", "token"],
+        header: "authorization",
+        prefix: "Bearer ",
+        stored: { record: "secrets", path: ["deeplXOptions", "url"], url: "http://localhost:1188/gateway/translate/" },
+    },
+];
+const callerCredentials = {
+    Authorization: "Bearer caller-authorization",
+    "x-api-key": "caller-x-api-key",
+    "xi-api-key": "caller-xi-api-key",
+    "x-goog-api-key": "caller-x-goog-api-key",
+    "api-key": "caller-api-key",
+};
+const providerKey = (row: ProviderRow) => `SENTINEL-${row.name}-987654321`;
+
+function setField(record: Record<string, unknown>, path: string[], value: string) {
+    const [parent, leaf] = path;
+    if (leaf) record[parent] = { ...(record[parent] as Record<string, unknown>), [leaf]: value };
+    else record[parent] = value;
+}
+function providerRecords(row: ProviderRow, key = providerKey(row), storedUrl = row.stored?.url): AuxRecords {
+    const records: AuxRecords = { llmSecrets: {}, secrets: {}, memoryTranslateMedia: {} };
+    setField(records.secrets, row.keyPath, key);
+    if (row.stored) setField(records[row.stored.record], row.stored.path, storedUrl!);
+    return records;
+}
+async function storeProvider(row: ProviderRow, key = providerKey(row), storedUrl = row.stored?.url) {
+    const records = providerRecords(row, key, storedUrl);
+    await putCollection("secrets", records.secrets);
+    await putCollection("memoryTranslateMedia", records.memoryTranslateMedia);
+}
+
+// Only the test's contract table supplies methods, URLs, credential placements and expected values.
+describe("auxiliary provider secrets", () => {
+    it.each(PROVIDER_ROWS)("injects and protects the stored key for $name", async (row) => {
+        client = await createResourceTestClient();
+        await storeProvider(row);
+        const secret = providerKey(row);
+        const target = new URL(row.url);
+        const expected = new URL(row.url);
+        if (!row.stored) {
+            for (const field of ["key", "api_key", "token"]) {
+                target.searchParams.append(field, `caller-${field}`);
+                target.searchParams.append(field, `duplicate-${field}`);
+            }
+        }
+        if (row.header === "query") expected.searchParams.set("key", secret);
+        for (const [mode, status] of [
+            ["json", 200],
+            ["echo-escaped", 502],
+            ["error-json-escaped", 401],
+            ["echo-header", 200],
+        ] as const) {
+            upstreamMode = mode;
+            const response = await aux(row.name, target.href, {
+                method: row.method,
+                headers: { ...callerCredentials, "content-type": "application/json", "x-request-label": "kept" },
+            });
+            expect(response.status, `${row.name} ${mode}`).toBe(status);
+            expect(forwardedUrls.at(-1)).toBe(expected.href);
+            const seen = upstreamRequests.at(-1)!;
+            expect(seen.method).toBe(row.method);
+            expect(seen.url).toBe(expected.pathname + expected.search);
+            for (const header of Object.keys(callerCredentials).map((header) => header.toLowerCase())) {
+                expect(seen.headers[header], header).toBe(header === row.header ? row.prefix + secret : undefined);
+            }
+            if (row.header === "query")
+                expect(new URL(seen.url, "http://x").searchParams.getAll("key")).toEqual([secret]);
+            expect(seen.headers["x-request-label"]).toBe("kept");
+            expect(seen.body.toString()).toBe(row.method === "GET" ? "" : JSON.stringify({ input: row.name }));
+            const text = await response.text();
+            expect(text).not.toContain(secret);
+            expect(text).not.toContain(escaped(secret));
+            expect(JSON.stringify([...response.headers])).not.toContain(secret);
+            if (mode === "echo-escaped" || mode === "error-json-escaped") {
+                expect(JSON.parse(text)).toHaveProperty("error");
+            }
+            if (mode === "echo-header") expect(response.headers.get("x-provider-debug")).toBe("key was [redacted]");
+        }
+        expect(upstreamRequests).toHaveLength(4);
+    });
+
+    it("refuses wrong origins, methods, paths, queries, and empty keys before forwarding", async () => {
+        client = await createResourceTestClient();
+        for (const row of PROVIDER_ROWS) {
+            await storeProvider(row);
+            const wrongOrigin = new URL(row.url);
+            wrongOrigin.host = "api.openai.com";
+            const wrongPath = new URL(row.url);
+            wrongPath.pathname =
+                row.name === "fal-image"
+                    ? "/"
+                    : row.name === "wavespeed-submit"
+                      ? "/api/v2/vendor/model"
+                      : `${wrongPath.pathname}/extra`;
+            const extraQuery = new URL(row.url);
+            extraQuery.searchParams.append("unexpected", "1");
+            const localhost = new URL(row.url);
+            localhost.host = "localhost:1188";
+            const attempts: [string, string, "GET" | "POST"][] = [
+                ["origin", wrongOrigin.href, row.method],
+                ["path", wrongPath.href, row.method],
+                ["query", extraQuery.href, row.method],
+                ["method", row.url, row.method === "GET" ? "POST" : "GET"],
+                ...(!row.stored ? [["localhost", localhost.href, row.method] as [string, string, "GET" | "POST"]] : []),
+            ];
+            for (const [reason, url, method] of attempts) {
+                const response = await aux(row.name, url, { method });
+                expect(response.status, `${row.name}: ${reason}`).toBe(400);
+                expect(upstreamRequests, `${row.name}: ${reason}`).toHaveLength(0);
+            }
+            await storeProvider(row, "");
+            expect((await aux(row.name, row.url, { method: row.method })).status, `${row.name}: empty key`).toBe(400);
+            if (row.stored) {
+                await storeProvider(row, providerKey(row), "");
+                expect((await aux(row.name, row.url, { method: row.method })).status, `${row.name}: empty URL`).toBe(
+                    400,
+                );
+            }
+            expect(upstreamRequests, row.name).toHaveLength(0);
+        }
+    });
+
+    it("admits the remaining Hugging Face and Stability path variants", async () => {
+        client = await createResourceTestClient();
+        for (const [name, url] of [
+            ["huggingface-tts", "https://api-inference.huggingface.co/models/model-1"],
+            ["stability-image", "https://api.stability.ai/v2beta/stable-image/generate/ultra"],
+            ["stability-image", "https://api.stability.ai/v2beta/stable-image/generate/sd3"],
+        ]) {
+            const row = PROVIDER_ROWS.find((row) => row.name === name)!;
+            await storeProvider(row);
+            const response = await aux(name, url, { method: "POST" });
+            expect(response.status, url).toBe(200);
+            expect(forwardedUrls.at(-1)).toBe(url);
+            expect(upstreamRequests.at(-1)!.headers.authorization).toBe(`Bearer ${providerKey(row)}`);
+            await response.text();
+        }
+    });
+
+    it("refuses WaveSpeed media and predictions namespaces for submission", async () => {
+        client = await createResourceTestClient();
+        const row = PROVIDER_ROWS.find((row) => row.name === "wavespeed-submit")!;
+        await storeProvider(row);
+        for (const path of ["media/uploads", "predictions/scroll", "media", "predictions", "vendor/../media/uploads"]) {
+            const response = await aux(row.name, `https://api.wavespeed.ai/api/v3/${path}`, { method: "POST" });
+            expect(response.status, path).toBe(400);
+            expect(upstreamRequests, path).toHaveLength(0);
+        }
+    });
+
+    it("forwards Stability multipart bytes and streams audio, image, and zip answers unchanged", async () => {
+        client = await createResourceTestClient();
+        const multipart = Buffer.concat([
+            Buffer.from(
+                '--aux-boundary\r\nContent-Disposition: form-data; name="prompt"\r\n\r\n눈\r\n--aux-boundary\r\nContent-Disposition: form-data; name="image"; filename="input.png"\r\nContent-Type: image/png\r\n\r\n',
+            ),
+            BINARY,
+            Buffer.from("\r\n--aux-boundary--\r\n"),
+        ]);
+        for (const [name, mode, contentType] of [
+            ["elevenlabs-tts", "audio", "audio/mpeg"],
+            ["stability-image", "image", "image/png"],
+            ["novelai-image", "zip", "application/zip"],
+        ] as const) {
+            const row = PROVIDER_ROWS.find((row) => row.name === name)!;
+            await storeProvider(row);
+            upstreamMode = mode;
+            const response = await aux(name, row.url, {
+                method: "POST",
+                ...(name === "stability-image"
+                    ? {
+                          headers: { "content-type": "multipart/form-data; boundary=aux-boundary" },
+                          body: multipart,
+                      }
+                    : {}),
+            });
+            expect(response.status, name).toBe(200);
+            expect(response.headers.get("content-type"), name).toBe(contentType);
+            expect(Buffer.from(await response.arrayBuffer()), name).toEqual(BINARY);
+            if (name === "stability-image") {
+                expect(upstreamRequests.at(-1)!.headers["content-type"]).toBe(
+                    "multipart/form-data; boundary=aux-boundary",
+                );
+                expect(upstreamRequests.at(-1)!.body).toEqual(multipart);
+            }
+        }
     });
 });

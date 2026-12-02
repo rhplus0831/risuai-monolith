@@ -538,7 +538,7 @@
     { "match": "src/lib/Playground/PlaygroundEmbedding.svelte", "guide": "memory" },
     { "match": "src/ts/process/request/**", "guide": "llm-requests" },
     { "match": "src/ts/model/**", "guide": "llm-requests" },
-    { "match": "shared/{llm,llmSecrets}.ts", "guide": "llm-requests" },
+    { "match": "shared/{llm,llmSecrets,auxTargets}.ts", "guide": "llm-requests" },
     { "match": "shared/tokenizerChoice.ts", "guide": "tokenizers" },
     { "match": "shared/llm/**", "guide": "llm-requests" },
     { "match": "shared/prompt/{chatTokens,imageTokens}.ts", "guide": "tokenizers" },

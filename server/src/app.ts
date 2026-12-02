@@ -1068,11 +1068,18 @@ export function createServerContext(options: {
         limiter: authenticatedRouteLimiter.middleware,
         clientIp,
         hubURL: options.realm?.hubURL,
-        llmSecrets: () =>
-            llmSecretsKind
-                ? ((resources.get(llmSecretsKind, SINGLETON_RESOURCE_ID)?.data as
-                      Record<string, unknown> | undefined) ?? null)
-                : null,
+        auxRecords: () => {
+            const read = resources.readRefs(
+                [RESOURCE_KIND.llmSecrets, RESOURCE_KIND.secrets, RESOURCE_KIND.memoryTranslateMedia].map((name) => ({
+                    kind: resourceKinds.get(name)!,
+                    id: SINGLETON_RESOURCE_ID,
+                })),
+            );
+            const [llmSecrets, secrets, memoryTranslateMedia] = read.items.map(
+                (item) => (item.data ?? {}) as Record<string, unknown>,
+            );
+            return { llmSecrets, secrets, memoryTranslateMedia };
+        },
         auxCredential: (profileId) => {
             const read = resources.readRefs(
                 [

@@ -1,7 +1,7 @@
 import { isRecordId } from "../../../shared/ids.ts";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { UNTRUSTED_CONTENT_CSP } from "../http/securityHeaders.ts";
-import { planAuxOp, type AuxCredential } from "../llm/auxOps.ts";
+import { planAuxOp, type AuxCredential, type AuxRecords } from "../llm/auxOps.ts";
 import { createRedactor } from "../llm/redact.ts";
 import type { AppEnv } from "../types.ts";
 import type { AuthStore } from "./auth.ts";
@@ -183,15 +183,15 @@ export function registerProxyRoutes(
         auth: AuthStore;
         limiter: MiddlewareHandler<AppEnv>;
         clientIp: (c: Context<AppEnv>) => string | undefined;
-        /** The stored `llmSecrets` record, for the auxiliary operations (`risu-aux-op`). */
-        llmSecrets: () => Record<string, unknown> | null;
+        /** Current `llmSecrets`, `secrets`, and `memoryTranslateMedia` records for auxiliary keys/targets. */
+        auxRecords: () => AuxRecords;
         /** Resolve a stored profile's credential binding; no store reads belong in this route. */
         auxCredential?: (profileId: string) => AuxCredential;
         /** The `/hub-proxy` target (tests replace it); default `https://sv.risuai.xyz`. */
         hubURL?: string;
     },
 ) {
-    const { auth, limiter, clientIp, llmSecrets } = arg;
+    const { auth, limiter, clientIp, auxRecords } = arg;
     const hubURL = arg.hubURL ?? DEFAULT_HUB_URL;
 
     /**
@@ -222,7 +222,7 @@ export function registerProxyRoutes(
             profileId === undefined
                 ? undefined
                 : (arg.auxCredential?.(profileId) ?? { error: "The model profile no longer exists" });
-        const plan = planAuxOp(name, urlParam, c.req.method, header, llmSecrets() ?? {}, profile);
+        const plan = planAuxOp(name, urlParam, c.req.method, header, auxRecords(), profile);
         if (!plan.ok) {
             return c.json({ error: plan.error }, plan.status);
         }
@@ -240,7 +240,7 @@ export function registerProxyRoutes(
             upstream = await fetch(plan.url, {
                 method,
                 headers: plan.headers,
-                // A GET (the discovery and account rows) sends no body.
+                // GET rows (discovery, account, speech, search, and prediction polls) send no body.
                 body: method === "GET" || method === "HEAD" ? undefined : await c.req.arrayBuffer(),
                 redirect: "manual",
                 signal: AbortSignal.any([timeout.signal, downstreamSignal]),
