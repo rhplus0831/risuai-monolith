@@ -37,13 +37,13 @@ Sources the entries name (drop a line when no entry names it any more):
 
 - [Assets](#assets): 2
 - [Diagnostics](#diagnostics): 2
-- [Models and tools](#models-and-tools): 3
+- [Models and tools](#models-and-tools): 5
 - [Plugins](#plugins): 2
 - [Scripts and triggers](#scripts-and-triggers): 1
 - [Structured Memory](#structured-memory): 2
 - [Server backups](#server-backups): 2
 - [Sync and live updates](#sync-and-live-updates): 1
-- [Docs, comments and tests](#docs-comments-and-tests): 5
+- [Docs, comments and tests](#docs-comments-and-tests): 6
 
 ## Assets
 
@@ -187,6 +187,34 @@ hook is registered, and on the server path a transient provider error ends the a
 **Suggested handling:** owner decision: run the server answer through `requestChatDataOuter` (or apply
 `responseRejection` and the retry count in the route), or record the exclusion as a Limitation in the llm-requests
 guide.
+
+### A very short stored auxiliary key makes `/proxy2` refuse harmless JSON answers
+
+An auxiliary operation refuses a successful JSON answer with 502 when the redactor finds the stored key in the raw text
+or in any decoded key or value (`carriesDecoded` in `server/src/routes/proxy.ts:286-300`, `carries` and `contains` in
+`server/src/llm/redact.ts:119-135`). A user-chosen short key, such as `1` or `a` as the password of a local DeepLX or
+custom embedding server, matches ordinary JSON (`0.1`, the property name `data`), so the request fails with "answer
+carried the stored credential". Reproduced with a mocked upstream by the challenger of the Auxiliary Secrets
+Write-Only slice 1; not run against a real server.
+
+**Why it matters:** the `custom-embeddings` and `deeplx-translate` rows now carry every keyed request to a
+user-configured server, so a short local password breaks translation or embeddings with a misleading error.
+
+**Suggested handling:** skip the carried-key check (or require a whole-token match) for keys under a minimum length,
+and say so where the stored-target rows are described.
+
+### Keyed Hugging Face TTS refuses a model id with a trailing slash or query
+
+The `huggingface-tts` row admits `/models/<segment>(/<segment>)?` only (`server/src/llm/auxOps.ts:310-316`), while
+the character's `hfTTS.model` is free text (`src/lib/SideBars/CharConfig.svelte:1312`) put into the URL as typed
+(`src/ts/process/tts.ts:704`). A value such as `facebook/mms-tts-eng/` or `facebook/mms-tts-eng?wait_for_model=true`
+now gets a 400 from `/proxy2` when a key is set, where the old browser request forwarded it. Read, and probed by the
+challenger of the Auxiliary Secrets Write-Only slice 2; whether the provider ever accepted such URLs is not known.
+
+**Why it matters:** a character whose model id carries a stray slash stops speaking after the upgrade, with a
+refusal that does not name the model id.
+
+**Suggested handling:** trim the model id in the tab (or reject it in the input) rather than widening the row.
 
 ## Plugins
 
@@ -355,6 +383,19 @@ exercise a second copy of the listing conversion that could drift from `seedReso
 or keep it as a named test hook and say so in its comment.
 
 ## Docs, comments and tests
+
+### `remoteHost.test.ts` "passes Continue and in-place reroll fields" fails under load
+
+`src/ts/network/remoteHost.test.ts:221` ("remote host sends > passes Continue and in-place reroll fields from a
+command frame to the local send unchanged") failed in loaded whole-suite runs on 2026-12-02 and 2026-12-03 (`expected
+"vi.fn()" to be called once`, number of calls 0) and passed each time its file ran alone; the runner logs it as
+flaky. The changes under test touched nothing it imports.
+
+**Why it matters:** a gate test that depends on scheduling under load makes whole-suite runs look red for unrelated
+changes (STRUCTURE V3).
+
+**Suggested handling:** reproduce it beside a whole-suite run, then look for an un-awaited microtask or a real-time
+wait before the assertion.
 
 ### Four pieces of code have no reader
 
