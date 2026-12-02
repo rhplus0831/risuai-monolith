@@ -1,3 +1,11 @@
+import {
+    initializeAutoVacuum,
+    storageMetrics,
+    checkpointWal,
+    incrementalVacuum,
+    type VacuumOptions,
+    type StorageMetrics,
+} from "./sqliteMaintenance.ts";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -221,6 +229,11 @@ export type RequestHistory = {
     clearShared(target: RequestHistoryShareTarget): string[] | null;
     /** Removes the oldest rows until both caps hold (`limit` defaults to the `limit` option). */
     prune(limit?: number): void;
+    pruneNow(): void;
+    setLimits(limits: { limit?: number; maxBytes?: number }): void;
+    storageMetrics(): StorageMetrics | null;
+    checkpointWal(): void;
+    incrementalVacuum(options?: VacuumOptions): Promise<{ pagesFreed: number }>;
     /** Logical stored bytes and rows, both zero when the store is unavailable. */
     stats(): { rows: number; bytes: number };
     /** Whether the database is open (false when it failed to open, after a failed rollback, or once closed). */
@@ -477,10 +490,11 @@ export function createRequestHistory(options: {
     /** The count cap, read at every prune (the `requestHistoryLimit` setting). */
     limit?: () => number;
 }): RequestHistory {
-    const maxBytes =
+    let maxBytes =
         Number.isSafeInteger(options.maxBytes) && options.maxBytes! > 0 ? options.maxBytes! : REQUEST_HISTORY_MAX_BYTES;
     const now = options.now ?? Date.now;
-    const limitOf = options.limit ?? (() => REQUEST_HISTORY_DEFAULT_LIMIT);
+    let explicitLimit: number | undefined;
+    const limitOf = () => explicitLimit ?? options.limit?.() ?? REQUEST_HISTORY_DEFAULT_LIMIT;
     let db: DatabaseSync | null = null;
     let statements: ReturnType<typeof prepare> | null = null;
     let totalRows = 0;
@@ -666,6 +680,7 @@ export function createRequestHistory(options: {
         if (early) {
             throw early;
         }
+        initializeAutoVacuum(open);
         open.exec("PRAGMA journal_mode = WAL");
         open.exec("PRAGMA synchronous = NORMAL");
         // Outside a transaction: the pragma has no effect inside one.
@@ -763,10 +778,23 @@ export function createRequestHistory(options: {
 
     /** Removes the oldest rows until both caps hold; the totals change only once it committed. */
     function pruneTo(limit: number): void {
-        if (!db || (totalRows <= limit && totalBytes <= maxBytes)) {
+        if (!db) {
             return;
         }
         const after = transaction((s) => {
+            s.pruneJobs.run(limit);
+            // Include text-heavy timing and reason fields in the jobs' independent byte budget.
+            db!
+                .prepare(
+                    `DELETE FROM jobs WHERE seq IN (
+                SELECT seq FROM (SELECT seq, SUM(256 + COALESCE(octet_length(id),0) +
+                    COALESCE(octet_length(kind),0) + COALESCE(octet_length(cha_id),0) +
+                    COALESCE(octet_length(chat_id),0) + COALESCE(octet_length(reason),0) +
+                    COALESCE(octet_length(error_stage),0) + COALESCE(octet_length(timing),0))
+                    OVER (ORDER BY seq DESC) AS bytes FROM jobs) WHERE bytes > ?
+            )`,
+                )
+                .run(maxBytes);
             let rows = totalRows;
             let bytes = totalBytes;
             while (rows > limit || bytes > maxBytes) {
@@ -850,6 +878,8 @@ export function createRequestHistory(options: {
             truncation: parseTruncation(row.truncation),
         };
     }
+
+    pruneAfterWrite();
 
     return {
         begin(summary) {
@@ -1178,7 +1208,7 @@ export function createRequestHistory(options: {
                     startedAt: int(job.startedAt) ?? now(),
                 });
                 if (Number(inserted.changes) === 1) {
-                    statements!.pruneJobs.run(clampRequestHistoryLimit(limitOf()));
+                    pruneAfterWrite();
                 }
             });
         },
@@ -1197,6 +1227,7 @@ export function createRequestHistory(options: {
                     reason: short(end.reason, "reason", cuts),
                     timing: timing ? JSON.stringify(timing) : null,
                 });
+                pruneAfterWrite();
             });
         },
         listJobs(query = {}) {
@@ -1316,6 +1347,16 @@ export function createRequestHistory(options: {
                     return rows.map((row) => row.id);
                 }),
             );
+        },
+        storageMetrics: () => guard(null, () => storageMetrics(db!, options.file)),
+        checkpointWal: () => guard(undefined, () => checkpointWal(db!)),
+        incrementalVacuum: (vacuumOptions) => incrementalVacuum(() => db, vacuumOptions),
+        pruneNow: () => guard(undefined, () => pruneTo(clampRequestHistoryLimit(limitOf()))),
+        setLimits(limits) {
+            if (limits.limit !== undefined) explicitLimit = clampRequestHistoryLimit(limits.limit);
+            if (limits.maxBytes !== undefined && Number.isSafeInteger(limits.maxBytes) && limits.maxBytes > 0)
+                maxBytes = limits.maxBytes;
+            guard(undefined, () => pruneTo(clampRequestHistoryLimit(limitOf())));
         },
         prune(limit) {
             guard(undefined, () => pruneTo(clampRequestHistoryLimit(limit ?? limitOf())));

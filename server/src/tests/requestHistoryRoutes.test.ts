@@ -557,16 +557,17 @@ describe("the settings", () => {
         expect(warn).not.toHaveBeenCalled();
     });
 
-    it("requestHistoryLimit is read at every prune: a cap of 10 prunes at the next write, a value under 10 reads as 10, a record written without it reads as 1,000", async () => {
+    it("requestHistoryLimit prunes immediately when lowered, clamps values under 10 to 10, and defaults to 1,000", async () => {
         const s = await server();
         const history = s.context.requestHistory;
         const named = (count: number, from = 1) => Array.from({ length: count }, (_, i) => `r${from + i}`);
         begin(s, named(12));
         expect(history.stats().rows).toBe(12);
 
-        // The setting alone prunes nothing; the next write does.
+        // Lowering the limit prunes existing rows immediately without waiting for the next write.
         await setProviders(s, { requestHistoryLimit: REQUEST_HISTORY_MIN_LIMIT });
-        expect(history.stats().rows).toBe(12);
+        expect(history.stats().rows).toBe(REQUEST_HISTORY_MIN_LIMIT);
+        expect(await ids(s)).toEqual(named(10, 3).reverse());
         begin(s, ["r13"]);
         expect(history.stats().rows).toBe(REQUEST_HISTORY_MIN_LIMIT);
         expect(await ids(s)).toEqual(named(10, 4).reverse());

@@ -361,7 +361,7 @@ it("a branch copies whole chapters with their original marks after event edits a
     expect([whole.id, cut.id]).not.toContain(listed.chapters[0].id);
 });
 
-it("skips populated chats and copies only unclaimed chapters after an empty checkpoint is loaded", async () => {
+it("skips populated chats, prunes orphaned chapters on empty checkpoint load, and copies current chapters on re-inherit", async () => {
     const s = await inheritanceServer(false);
     const [early, late] = s.events;
     const original = chapter(early);
@@ -375,7 +375,6 @@ it("skips populated chats and copies only unclaimed chapters after an empty chec
     const first = await inherit();
     const listed = await list();
     expect(listed).toEqual({ revision: first.revision, chapters: [{ ...original, id: expect.any(String) }] });
-    const [kept] = listed.chapters;
 
     chapters.add(characterId, "other", s.epoch, later);
     expect(await inherit()).toEqual({ revision: first.revision, inherited: false });
@@ -389,16 +388,21 @@ it("skips populated chats and copies only unclaimed chapters after an empty chec
             chatBaseRevision: s.store.chatRevision(characterId, chatId),
         }),
     );
+    expect((await list()).chapters).toEqual([]);
     const extra = { ...event("extra"), sources: early.sources };
     writeMemory(s.store, characterId, "other", { events: [extra] });
-    chapters.replace(characterId, "other", s.epoch, original.id, chapter(extra, early));
+    const expanded = chapter(extra, early);
+    chapters.replace(characterId, "other", s.epoch, original.id, expanded);
     const restored = await inherit();
     expect(restored.inherited).toBe(true);
     const afterLoad = await list();
     expect(afterLoad.chapters).toHaveLength(2);
     expect(afterLoad).toEqual({
         revision: restored.revision,
-        chapters: expect.arrayContaining([kept, { ...later, id: expect.any(String) }]),
+        chapters: expect.arrayContaining([
+            { ...expanded, id: expect.any(String) },
+            { ...later, id: expect.any(String) },
+        ]),
     });
 });
 

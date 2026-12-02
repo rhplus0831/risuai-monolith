@@ -157,6 +157,7 @@ export type DiagnosticsJournal = DiagnosticsRecorder & {
     /** Removes every copy and temp file in `shared/`. Whether every one is gone. */
     removeAllShares(): boolean;
     /** The targets with a copy, newest first (the newest copy's time), or null when `shared/` could not be read. */
+    reconcileShares?(): boolean;
     listShares(): RequestHistoryShareEntry[] | null;
 };
 
@@ -750,6 +751,8 @@ export function createDiagnosticsJournal(options: {
         pruneReports(null);
         // A share cut short (the process ended while it wrote) leaves its temp file.
         removeShareEntries(() => false, true);
+        reconcileShares();
+        sweepTemps(dir);
     }
 
     /**
@@ -827,10 +830,26 @@ export function createDiagnosticsJournal(options: {
      * `keep` (the report just saved, whatever the clock did). Only `REPORT_FILE_PATTERN` regular files
      * count; nothing is opened. Stops at a deletion that fails (one already gone counts as deleted).
      */
+    function sweepTemps(folder: string) {
+        try {
+            for (const entry of readdirSync(folder, { withFileTypes: true })) {
+                if (entry.isFile() && /^\.(report|state)-[0-9a-f]+\.tmp$/.test(entry.name)) {
+                    try {
+                        unlinkSync(path.join(folder, entry.name));
+                    } catch (error) {
+                        if (!isMissing(error)) fail(error);
+                    }
+                }
+            }
+        } catch (error) {
+            if (!isMissing(error)) fail(error);
+        }
+    }
     function pruneReports(keep: string | null) {
         if (!folderReady(reportsDir, false)) {
             return;
         }
+        if (keep === null) sweepTemps(reportsDir);
         let names: string[];
         try {
             names = readdirSync(reportsDir, { withFileTypes: true })
@@ -1099,6 +1118,17 @@ export function createDiagnosticsJournal(options: {
         }
         void writeState();
         return ok;
+    }
+
+    function reconcileShares(): boolean {
+        const listing = shareEntries();
+        if (!listing) return false;
+        const newest = new Map<string, { name: string; at: number }>();
+        for (const file of listing.files) {
+            const key = shareKey(file.target)!;
+            if (!newest.has(key) || newest.get(key)!.at < file.at) newest.set(key, file);
+        }
+        return removeShareEntries((file) => newest.get(shareKey(file.target)!)?.name !== file.name, false);
     }
 
     function listShares(): RequestHistoryShareEntry[] | null {
@@ -1535,6 +1565,7 @@ export function createDiagnosticsJournal(options: {
             return removal(() => removeShareEntries(() => true, true));
         },
         listShares,
+        reconcileShares,
     };
 }
 

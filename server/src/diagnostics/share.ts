@@ -143,6 +143,7 @@ export function createRequestShares(options: {
                 REQUEST_HISTORY_SHARE_OLDER_COPIES_REMAIN,
             );
         }
+        journal.reconcileShares?.();
         return { ok: true, result: { ...target, shared: true, sharedAt: at, ids } };
     }
 

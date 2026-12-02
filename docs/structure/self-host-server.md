@@ -177,6 +177,12 @@ admission, wire keys, body caps, and response policy.
 - `createAssetLifecycle` starts scanning an hour after `startBackgroundTasks`, then daily. `POST /api/assets/scan` can
   start a scan on demand. The retention roots and complete-scan rules are in `server/src/data/assetLifecycle.ts`. Boot
   reads `RISU_ASSET_GRACE_DAYS` and `RISU_AGENT_DEV_ASSET_CLOCK_OFFSET_MS`.
+- Scheduled ticks also reclaim past-grace assets and orphan inlays after a complete, current scan, using the same
+  deletion-time checks as manual sweeps. `autoSweep: false` disables automatic deletion; `autoReclaimGraceMs` overrides
+  its default seven-day grace. Failed import publications are tracked for reference-checked reclamation.
+- The context runs storage maintenance every fifteen minutes, serialized with snapshots and skipped during restore or
+  shutdown. `data/sqliteMaintenance.ts` bounds incremental vacuum steps and uses non-waiting WAL checkpoints. New
+  resource and request-history databases use incremental auto-vacuum; existing databases retain their mode.
 - The mark reads live and [snapshot](server-backups.md#snapshots-and-archives) chat rows, including trash, and links
   snapshots with `snapshots.stageCopy`. Both the mark and `sweep` consult `createExportHolds` from
   `server/src/routes/backupsUpstreamExport.ts`. A pending export key set can make a mark incomplete or stall a batch
@@ -258,7 +264,11 @@ has no reader or migration.
 
 Derived WebP entries and deterministic original-image decisions survive restart under `cache/thumbnails/`, outside asset
 listing, exports, snapshots and restore. See `server/src/http/assetThumbnails.ts` `createThumbnailService` for cache
-identity and source-handle ownership, and `removeKey` and `sweep` for cleanup.
+identity and source-handle ownership, and `removeKey` and `sweep` for cleanup. The default LRU limits are 256 MiB and
+4,000 entries, including original-image markers; `maxBytes` and `maxEntries` override them. Mutable storage writes
+invalidate that key's entries. Maintenance repeats stale cleanup after startup. Local model weights have a separate 2
+GiB budget (`RISU_TRANSFORMERS_MAX_CACHE_BYTES`); loaded and in-flight models remain protected. Failed staging removals
+are retried by the same maintenance lifecycle and subsequent imports.
 
 ### Process memory
 
@@ -389,9 +399,6 @@ for runner and timing rules.
   encode, with no caller signal: a second write to the same path or a request for the same thumbnail waits as long as
   the first, and two encodes that never finish hold every thumbnail. Other paths proceed. Decision: owner, 2026-11-24
   (reproduction round): a stalled file step or encode is not bounded.
-- The thumbnail cache has no byte cap and serves two sizes per asset. Server deletion attempts to remove that key's
-  entries. Publication prunes entries for stale source stats, and the startup sweep also prunes old versions and missing
-  sources. Decision: owner, 2026-11-10 (known-issues review).
 - JWT validation checks the registered key, ES256, the signature, and `exp`, not issuer, audience, `typ`, or `iat`: the
   browser signs its own tokens and the server issues none. Decision: owner, 2026-11-10 (known-issues review).
 - `/hub-proxy` is unauthenticated: the Realm icons load it from `<img>`, which cannot carry `risu-auth`, so anyone who

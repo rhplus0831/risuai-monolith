@@ -220,7 +220,17 @@ export function createCheckpointService({
                 if (writableRevision(request.epoch, characterId, chatId) === null) {
                     return notFound();
                 }
-                store.checkpoints.writePolicy(characterId, chatId, policy);
+                store.applyChanges(
+                    {},
+                    {
+                        inTransaction: {
+                            before(tx) {
+                                tx.writePolicy(characterId, chatId, policy);
+                                if (policy !== null) tx.prune(characterId, chatId, "auto", policy.autoKeep);
+                            },
+                        },
+                    },
+                );
                 return { status: 200, body: { epoch: store.epoch(), policy } };
             });
         },

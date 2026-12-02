@@ -1,3 +1,4 @@
+import { cleanupStaging } from "../http/spool.ts";
 import type { Dirent } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
@@ -105,6 +106,7 @@ export function registerBackupRoutes(
         auth: AuthStore;
         limiter: MiddlewareHandler<AppEnv>;
         maxImportBytes: number;
+        trackUncommittedAssets?: (keys: Iterable<string>) => void;
         /** Shared roots for exports from their database copy through stream finalization. */
         exportHolds?: ExportHolds;
         /** The diagnostics journal: a `lifecycle` event after a restore or an import replaced the data. */
@@ -279,7 +281,7 @@ export function registerBackupRoutes(
                 };
             });
         } finally {
-            if (staging) await fs.rm(staging, { recursive: true, force: true }).catch(() => {});
+            if (staging) await cleanupStaging(staging);
             release();
         }
     }
@@ -355,7 +357,7 @@ export function registerBackupRoutes(
                 output: databaseFile,
                 partial: partial === true,
             });
-            await fs.rm(copyFile);
+            await cleanupStaging(copyFile);
             if ((await fs.stat(databaseFile)).size > MAX_ARCHIVE_RECORD_BYTES) {
                 throw new ArchiveRejectedError("The resource database is too large for the archive format");
             }
@@ -404,7 +406,7 @@ export function registerBackupRoutes(
             (finalized ??= (async () => {
                 await prepared.catch(() => {});
                 if (staging) {
-                    await fs.rm(staging, { recursive: true, force: true }).catch(() => {});
+                    await cleanupStaging(staging);
                 }
                 assetHold?.release();
                 release();
@@ -566,6 +568,7 @@ export function registerBackupRoutes(
                 // is the guarantee; this one avoids the side effects).
                 store.assertEpoch(expectedEpoch);
                 return restoreValidated({
+                    trackUncommittedAssets: arg.trackUncommittedAssets,
                     store,
                     assetsPath,
                     expectedEpoch,
@@ -601,7 +604,7 @@ export function registerBackupRoutes(
         } finally {
             await handle?.close().catch(() => {});
             if (staging) {
-                await fs.rm(staging, { recursive: true, force: true }).catch(() => {});
+                await cleanupStaging(staging);
             }
         }
     }
@@ -636,6 +639,7 @@ async function assetCopyDecision(target: string): Promise<{
  * snapshot restore, the version-2 import, and the upstream commit.
  */
 export async function restoreValidated(arg: {
+    trackUncommittedAssets?: (keys: Iterable<string>) => void;
     store: ResourceStore;
     assetsPath: string;
     expectedEpoch: string | undefined;
@@ -651,60 +655,69 @@ export async function restoreValidated(arg: {
     await mkdirDurable(arg.assetsPath);
     let written = 0;
     let skipped = 0;
-    for (const asset of arg.assets) {
-        const { action, expectedHex } = await assetCopyDecision(asset.target);
-        if (action === "keep") {
-            skipped += 1;
-            continue;
-        }
-        const staged = await asset.stage();
-        try {
-            const verification = expectedHex === null ? null : await hashAssetFile(staged);
-            if (action === "repair" && verification?.hashHex !== expectedHex) {
-                // The archive's copy is no better than the file in place.
+    const published = new Set<string>();
+    let committed = false;
+    try {
+        for (const asset of arg.assets) {
+            const { action, expectedHex } = await assetCopyDecision(asset.target);
+            if (action === "keep") {
                 skipped += 1;
                 continue;
             }
-            await syncFile(staged);
-            if (action === "repair") {
-                await fs.rename(staged, asset.target);
-            } else {
-                // A hard link never replaces an existing file, unlike a rename.
-                try {
-                    await fs.link(staged, asset.target);
-                } catch (error) {
-                    if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
-                        throw error;
-                    }
+            const staged = await asset.stage();
+            try {
+                const verification = expectedHex === null ? null : await hashAssetFile(staged);
+                if (action === "repair" && verification?.hashHex !== expectedHex) {
+                    // The archive's copy is no better than the file in place.
                     skipped += 1;
                     continue;
                 }
+                await syncFile(staged);
+                if (action === "repair") {
+                    await fs.rename(staged, asset.target);
+                } else {
+                    // A hard link never replaces an existing file, unlike a rename.
+                    try {
+                        await fs.link(staged, asset.target);
+                    } catch (error) {
+                        if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+                            throw error;
+                        }
+                        skipped += 1;
+                        continue;
+                    }
+                }
+                const name = decodeFileName(path.basename(asset.target));
+                if (name !== null) published.add(`assets/${name}`);
+                if (verification) {
+                    assetVerification.recordVerification(
+                        asset.target,
+                        verification.stat,
+                        verification.hashHex === expectedHex,
+                    );
+                }
+                written += 1;
+            } finally {
+                await cleanupStaging(staged);
             }
-            if (verification) {
-                assetVerification.recordVerification(
-                    asset.target,
-                    verification.stat,
-                    verification.hashHex === expectedHex,
-                );
-            }
-            written += 1;
-        } finally {
-            await fs.rm(staged, { force: true });
         }
+        if (written > 0) {
+            await syncDir(arg.assetsPath);
+        }
+        arg.signal?.throwIfAborted();
+        store.assertEpoch(expectedEpoch);
+        const omitted = omittedStagedRebuilds(arg.stagedFile);
+        const epoch = store.replaceAll(arg.stagedFile, arg.stagedReport);
+        committed = true;
+        return {
+            epoch,
+            assetsWritten: written,
+            assetsSkipped: skipped,
+            ...(omitted > 0 ? { omittedStagedRebuilds: omitted } : {}),
+        };
+    } finally {
+        if (!committed && published.size > 0) arg.trackUncommittedAssets?.(published);
     }
-    if (written > 0) {
-        await syncDir(arg.assetsPath);
-    }
-    arg.signal?.throwIfAborted();
-    store.assertEpoch(expectedEpoch);
-    const omitted = omittedStagedRebuilds(arg.stagedFile);
-    const epoch = store.replaceAll(arg.stagedFile, arg.stagedReport);
-    return {
-        epoch,
-        assetsWritten: written,
-        assetsSkipped: skipped,
-        ...(omitted > 0 ? { omittedStagedRebuilds: omitted } : {}),
-    };
 }
 
 /** Every logical key of the `assets` namespace, sorted (also the upstream export's inventory). */

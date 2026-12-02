@@ -1,3 +1,4 @@
+import { checkpointWal, storageMetrics, type StorageMetrics } from "./sqliteMaintenance.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, statSync } from "node:fs";
 import path from "node:path";
@@ -407,6 +408,8 @@ export type ChatHistoryStore = {
      * answer is kept for `status`.
      */
     cleanup(options: { days: number; maxMb: number }): ChatHistoryCleanupResult;
+    checkpointWal?(): void;
+    storageMetrics?(): StorageMetrics | null;
     /**
      * Returns the file's free pages to the file system in steps of `stepPages` (default 256), each in
      * one synchronous turn, awaiting `yieldTurn` (default: the next `setImmediate`) between steps. It
@@ -414,6 +417,7 @@ export type ChatHistoryStore = {
      */
     incrementalVacuum(options?: {
         stepPages?: number;
+        maxSteps?: number;
         shouldStop?: () => boolean;
         yieldTurn?: () => Promise<void>;
     }): Promise<ChatHistoryVacuumResult>;
@@ -852,8 +856,9 @@ function prepareHistory(db: DatabaseSync) {
         unpinnedBefore: db.prepare("SELECT seq FROM historyCaptures WHERE createdAt < ? AND pinned = 0"),
         // Keyset pages in `(createdAt, seq)` order, so deleting rows between pages skips none.
         oldestUnpinned: db.prepare(
-            "SELECT seq, lineageSeq, createdAt FROM historyCaptures WHERE pinned = 0 AND (createdAt, seq) > (?, ?) " +
-                "ORDER BY createdAt, seq LIMIT ?",
+            "SELECT seq, lineageSeq, createdAt, (reason = 'beforeLoss') AS priority FROM historyCaptures " +
+                "WHERE pinned = 0 AND ((reason = 'beforeLoss'), createdAt, seq) > (?, ?, ?) " +
+                "ORDER BY (reason = 'beforeLoss'), createdAt, seq LIMIT ?",
         ),
         emptyOrphans: db.prepare(
             "SELECT l.seq FROM historyChats l WHERE l.orphanedAt IS NOT NULL AND " +
@@ -1882,6 +1887,24 @@ export function createChatHistoryStore(options: {
             return guard((s) => ({ outcome: "ok" as const, ...readReplacementState(s) }));
         },
 
+        checkpointWal() {
+            if (db) {
+                try {
+                    checkpointWal(db);
+                } catch (error) {
+                    failed(error);
+                }
+            }
+        },
+        storageMetrics() {
+            if (!db) return null;
+            try {
+                return storageMetrics(db, options.file);
+            } catch (error) {
+                failed(error);
+                return null;
+            }
+        },
         cleanup(cleanupOptions) {
             return guard((s): ChatHistoryCleanupResult => {
                 const days = cleanupOptions?.days;
@@ -1950,11 +1973,12 @@ export function createChatHistoryStore(options: {
                     let trimmed = 0;
                     let overCap = false;
                     if (cap !== null && countedBytes(s) > cap) {
-                        let after: [number, number] = [Number.MIN_SAFE_INTEGER, 0];
+                        let after: [number, number, number] = [-1, Number.MIN_SAFE_INTEGER, 0];
                         trim: for (;;) {
-                            const batch = s.oldestUnpinned.all(after[0], after[1], TRIM_BATCH) as {
+                            const batch = s.oldestUnpinned.all(...after, TRIM_BATCH) as {
                                 seq: number;
                                 lineageSeq: number;
+                                priority: number;
                                 createdAt: number;
                             }[];
                             if (batch.length === 0) {
@@ -1962,7 +1986,7 @@ export function createChatHistoryStore(options: {
                                 break;
                             }
                             for (const row of batch) {
-                                after = [row.createdAt, row.seq];
+                                after = [row.priority, row.createdAt, row.seq];
                                 if (protectedSeqs.has(row.seq)) {
                                     continue;
                                 }
@@ -2020,13 +2044,14 @@ export function createChatHistoryStore(options: {
                 return UNAVAILABLE;
             }
             let pagesFreed = 0;
+            let steps = 0;
             const freePages = (open: DatabaseSync) =>
                 Number((open.prepare("PRAGMA freelist_count").get() as { freelist_count: number }).freelist_count);
             try {
                 for (;;) {
                     // Read again each step: the store may have closed during the yield.
                     const open = db as DatabaseSync | null;
-                    if (!open || shouldStop()) {
+                    if (!open || shouldStop() || steps++ >= (vacuumOptions.maxSteps ?? 16)) {
                         return { outcome: "ok", pagesFreed, complete: false };
                     }
                     const before = freePages(open);

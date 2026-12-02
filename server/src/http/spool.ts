@@ -12,6 +12,8 @@ const SPACE_CHECK_BYTES = 4 * 1024 * 1024;
 
 /** A unique staging folder `<prefix>-<uuid>` under `tmpPath` (`save/.tmp`, which the storage routes empty at startup). */
 export async function makeStaging(tmpPath: string, prefix: string): Promise<string> {
+    await retryStagingCleanup();
+    if (failedStaging.size >= 1024) throw new Error("Staging cleanup backlog is full");
     const dir = path.join(tmpPath, `${prefix}-${randomUUID()}`);
     await fs.mkdir(dir, { recursive: true });
     return dir;
@@ -35,8 +37,11 @@ export async function spool(
         writeAllowance = Math.min(limit, SPACE_CHECK_BYTES);
         await checkSpace(writeAllowance);
     }
-    const out = await fs.open(file, "wx");
     const reader = body.getReader();
+    const out = await fs.open(file, "wx").catch((error) => {
+        reader.releaseLock();
+        throw error;
+    });
     const onAbort = () => void reader.cancel().catch(() => {});
     let total = 0;
     try {
@@ -79,4 +84,39 @@ export async function spool(
 /** One NDJSON line: `value` as JSON, then `\n`, in UTF-8. */
 export function ndjsonLine(value: unknown): Uint8Array {
     return Buffer.from(`${JSON.stringify(value)}\n`, "utf-8");
+}
+
+const failedStaging = new Map<string, number>();
+let retrying: Promise<void> | undefined;
+async function stagingBytes(file: string): Promise<number> {
+    try {
+        const stat = await fs.lstat(file);
+        if (!stat.isDirectory()) return stat.size;
+        let bytes = 0;
+        for (const name of await fs.readdir(file)) bytes += await stagingBytes(path.join(file, name));
+        return bytes;
+    } catch {
+        return 0;
+    }
+}
+/** Best effort immediate removal; a transient failure stays eligible for periodic retry. */
+export async function cleanupStaging(file: string): Promise<void> {
+    try {
+        await fs.rm(file, { recursive: true, force: true });
+        failedStaging.delete(file);
+    } catch (error) {
+        if (!failedStaging.has(file)) console.error("Staging cleanup deferred:", file, error);
+        if (failedStaging.size < 1024 || failedStaging.has(file)) failedStaging.set(file, await stagingBytes(file));
+    }
+}
+export function stagingCleanupStats() {
+    return { paths: failedStaging.size, failedStagingBytes: [...failedStaging.values()].reduce((a, b) => a + b, 0) };
+}
+export function retryStagingCleanup(): Promise<void> {
+    retrying ??= (async () => {
+        for (const file of [...failedStaging.keys()]) await cleanupStaging(file);
+    })().finally(() => {
+        retrying = undefined;
+    });
+    return retrying;
 }

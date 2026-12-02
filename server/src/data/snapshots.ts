@@ -1,3 +1,5 @@
+import { DatabaseSync } from "node:sqlite";
+import { incrementalVacuum, storageMetrics } from "./sqliteMaintenance.ts";
 import { randomBytes } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import fs from "node:fs/promises";
@@ -345,6 +347,20 @@ export function createSnapshotManager(options: {
         const temporary = path.join(dir, `.${name}.tmp`);
         try {
             await store.backupTo(temporary);
+            // This private copy has no readers. Bound compaction instead of a full VACUUM copy.
+            const copy = new DatabaseSync(temporary);
+            try {
+                const metrics = storageMetrics(copy, temporary);
+                if (
+                    metrics.autoVacuum === 2 &&
+                    metrics.freelistCount >= 256 &&
+                    metrics.freelistCount >= metrics.pageCount / 10
+                ) {
+                    await incrementalVacuum(() => copy, { stepPages: 128, maxSteps: 8 });
+                }
+            } finally {
+                copy.close();
+            }
             await syncFile(temporary);
             await fs.rename(temporary, path.join(dir, name));
             await syncDir(dir);

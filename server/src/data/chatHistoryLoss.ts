@@ -1,3 +1,5 @@
+import { statfsSync, statSync } from "node:fs";
+import path from "node:path";
 import type { ChatHistoryStore } from "./chatHistoryStore.ts";
 
 /**
@@ -19,9 +21,13 @@ import type { ChatHistoryStore } from "./chatHistoryStore.ts";
  */
 
 export type ChatLossCaptureOptions = {
-    history: Pick<ChatHistoryStore, "available" | "examine">;
+    history: Pick<ChatHistoryStore, "available" | "examine"> & Partial<Pick<ChatHistoryStore, "databaseFile">>;
     /** Whether `chatHistoryEnabled` is on, read where the write reads; its throw fails the write. */
     enabled: () => boolean;
+    databaseFile?: string;
+    /** Synchronous admission because the destructive resource transaction is already open. */
+    admit?: () => boolean;
+    afterCapture?: () => void;
     /** Takes the one log line of the first error (default `console.error`). */
     log?: (message: string) => void;
 };
@@ -63,6 +69,22 @@ export function createChatLossCapture(options: ChatLossCaptureOptions): ChatLoss
         } catch {}
     }
 
+    function hasHeadroom(): boolean {
+        const databaseFile = options.databaseFile ?? history.databaseFile;
+        if (!databaseFile) return true;
+        const disk = statfsSync(path.dirname(databaseFile));
+        let databaseBytes = 0;
+        for (const file of [databaseFile, `${databaseFile}-wal`]) {
+            try {
+                databaseBytes += statSync(file).size;
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+            }
+        }
+        // Allow the capture and its WAL plus a resource write of the same size and reserve slack.
+        const estimate = Math.max(256 * 1024 ** 2, 3 * databaseBytes);
+        return Number(disk.bavail) * Number(disk.bsize) >= estimate + Math.max(estimate * 0.05, 64 * 1024 ** 2);
+    }
     return {
         beforeChatLoss(characterId, chatId) {
             try {
@@ -78,7 +100,9 @@ export function createChatLossCapture(options: ChatLossCaptureOptions): ChatLoss
             }
             let failure: { error: unknown } | undefined;
             try {
+                if (options.admit ? !options.admit() : !hasHeadroom()) return;
                 const answer = history.examine(characterId, chatId, "beforeLoss");
+                if (answer.outcome !== "failed" && answer.outcome !== "unavailable") options.afterCapture?.();
                 if (answer.outcome === "failed") {
                     failure = { error: answer.error };
                 }

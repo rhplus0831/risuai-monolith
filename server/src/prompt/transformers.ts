@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { fork } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -37,11 +39,15 @@ export type TransformersTask =
 
 export type TransformersRequest = { id: number; task: TransformersTask };
 
-export type TransformersResponse =
-    { id: number; ok: true; vectors?: Float32Array[]; text?: string } | { id: number; ok: false; error: string };
+export type TransformersResponse = (
+    { id: number; ok: true; vectors?: Float32Array[]; text?: string } | { id: number; ok: false; error: string }
+) & { loadedModels?: string[] };
 
 /** The local models as the server's embeddings, memory, captions, and generation use them. */
+export type ModelCacheStats = { bytes: number; models: { model: string; bytes: number; lastUsed: number }[] };
 export type TransformersService = {
+    cacheStats?(): Promise<ModelCacheStats>;
+    evictModelCache?(): Promise<{ bytes: number; evicted: string[] }>;
     /** `runEmbedding`: one normalized, mean-pooled vector per text. */
     runEmbedding(texts: string[], model: string, signal?: AbortSignal): Promise<Float32Array[]>;
     /** `runSummarizer` (`Xenova/distilbart-cnn-6-6`). */
@@ -238,6 +244,7 @@ const abortReason = (signal: AbortSignal) => signal.reason ?? new Error("request
 /** The service over one worker process at a time; `spawn` replaces the forked process (tests). */
 export function createTransformers(options: {
     cacheDir: string;
+    maxCacheBytes?: number;
     network?: TransformersNetworkMode;
     idleMs?: number;
     taskTimeoutMs?: number;
@@ -245,7 +252,104 @@ export function createTransformers(options: {
     maxQueuedBytes?: number;
     queueWaitMs?: number;
     spawn?: (cacheDir: string) => TransformersWorkerLike;
-}): TransformersService {
+}): TransformersService & {
+    cacheStats(): Promise<ModelCacheStats>;
+    evictModelCache(): Promise<{ bytes: number; evicted: string[] }>;
+} {
+    const maxCacheBytes = queueLimit(
+        "RISU_TRANSFORMERS_MAX_CACHE_BYTES",
+        options.maxCacheBytes ?? process.env.RISU_TRANSFORMERS_MAX_CACHE_BYTES,
+        2 * 1024 ** 3,
+    );
+    const loadedModels = new Set<string>();
+    const lastUsed = new Map<string, number>();
+    let cacheDeleting = false;
+    let cacheWork: Promise<{ bytes: number; evicted: string[] }> | undefined;
+    const modelOf = (task: TransformersTask) =>
+        "model" in task
+            ? task.model
+            : task.kind === "summarize"
+              ? "Xenova/distilbart-cnn-6-6"
+              : "Xenova/vit-gpt2-image-captioning";
+    async function entries(directory: string) {
+        try {
+            return await fs.readdir(directory, { withFileTypes: true });
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+            throw error;
+        }
+    }
+    async function size(directory: string): Promise<number> {
+        let bytes = 0;
+        for (const entry of await entries(directory)) {
+            const file = path.join(directory, entry.name);
+            if (entry.isDirectory()) bytes += await size(file);
+            else if (entry.isFile()) {
+                try {
+                    bytes += (await fs.stat(file)).size;
+                } catch (error) {
+                    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+                }
+            }
+        }
+        return bytes;
+    }
+    async function cacheStats(): Promise<ModelCacheStats> {
+        const models: ModelCacheStats["models"] = [];
+        for (const owner of await entries(options.cacheDir)) {
+            if (!owner.isDirectory()) continue;
+            const children = await entries(path.join(options.cacheDir, owner.name));
+            const candidates = children.some((child) => child.isFile() || child.name === "onnx")
+                ? [owner.name]
+                : children.filter((child) => child.isDirectory()).map((child) => `${owner.name}/${child.name}`);
+            for (const model of candidates) {
+                const directory = path.join(options.cacheDir, model);
+                models.push({
+                    model,
+                    bytes: await size(directory),
+                    lastUsed: lastUsed.get(model) ?? (await fs.stat(directory)).mtimeMs,
+                });
+            }
+        }
+        return { bytes: models.reduce((sum, model) => sum + model.bytes, 0), models };
+    }
+    function evictModelCache() {
+        cacheWork ??= (async () => {
+            const stats = await cacheStats();
+            let bytes = stats.bytes;
+            const evicted: string[] = [];
+            for (const entry of stats.models.sort((a, b) => a.lastUsed - b.lastUsed)) {
+                if (bytes <= maxCacheBytes || disposed || broken || stopping) break;
+                if (
+                    [...loadedModels].some(
+                        (model) =>
+                            model === entry.model ||
+                            model.startsWith(`${entry.model}/`) ||
+                            entry.model.startsWith(`${model}/`),
+                    ) ||
+                    (active && modelOf(active.pending.task) === entry.model) ||
+                    queue.some((pending) => modelOf(pending.task) === entry.model)
+                )
+                    continue;
+                // Dispatch waits for this pass; a newly queued model cannot start loading during rm.
+                cacheDeleting = true;
+                try {
+                    await fs.rm(path.join(options.cacheDir, entry.model), { recursive: true, force: true });
+                } finally {
+                    cacheDeleting = false;
+                    pump();
+                }
+                lastUsed.delete(entry.model);
+                bytes -= entry.bytes;
+                evicted.push(entry.model);
+            }
+            return { bytes, evicted };
+        })().finally(() => {
+            cacheWork = undefined;
+            pump();
+        });
+        return cacheWork;
+    }
     const idleMs = options.idleMs ?? TRANSFORMERS_IDLE_MS;
     const taskTimeoutMs = options.taskTimeoutMs ?? TRANSFORMERS_TASK_TIMEOUT_MS;
     const maxQueuedTasks = queueLimit(
@@ -328,6 +432,7 @@ export function createTransformers(options: {
         const done: Promise<void> = Promise.all([stopping, killed]).then(() => {
             if (stopping === done) {
                 stopping = null;
+                if (!broken) loadedModels.clear();
                 pump();
             }
         });
@@ -355,7 +460,17 @@ export function createTransformers(options: {
             if (worker !== created || !active || active.id !== message.id) {
                 return;
             }
+            const used = modelOf(active.pending.task);
+            lastUsed.set(used, Date.now());
+            if (used.split("/").every((part) => /^[A-Za-z0-9_.-]+$/.test(part) && part !== "." && part !== "..")) {
+                void fs.utimes(path.join(options.cacheDir, used), new Date(), new Date()).catch(() => {});
+            }
+            if (message.loadedModels) {
+                loadedModels.clear();
+                for (const model of message.loadedModels) loadedModels.add(model);
+            }
             settle((pending) => (message.ok ? pending.resolve(message) : pending.reject(new Error(message.error))));
+            void evictModelCache().catch((error) => console.error("Model cache cleanup failed:", error));
             pump();
         });
         created.onEnd((reason) => {
@@ -363,6 +478,7 @@ export function createTransformers(options: {
                 return;
             }
             worker = null;
+            loadedModels.clear();
             settle((pending) => pending.reject(new Error(reason)));
             pump();
         });
@@ -378,7 +494,7 @@ export function createTransformers(options: {
     };
 
     function pump(): void {
-        if (active || disposed || stopping || broken) {
+        if (active || disposed || stopping || broken || cacheDeleting) {
             return;
         }
         let pending = queue[0];
@@ -424,6 +540,7 @@ export function createTransformers(options: {
         try {
             worker ??= start();
             worker.hold?.(true);
+            loadedModels.add(modelOf(pending.task));
             worker.send({ id, task: pending.task });
         } catch (error) {
             stop(error);
@@ -477,6 +594,8 @@ export function createTransformers(options: {
         });
 
     return {
+        cacheStats,
+        evictModelCache,
         runEmbedding: async (texts, model, signal) =>
             (await run({ kind: "embed", texts, model }, signal)).vectors ?? [],
         runSummarizer: async (text, signal) => (await run({ kind: "summarize", text }, signal)).text ?? "",
@@ -493,6 +612,7 @@ export function createTransformers(options: {
             }
             settle((pending) => pending.reject(error));
             await endWorker();
+            await cacheWork?.catch(() => {});
         },
     };
 }

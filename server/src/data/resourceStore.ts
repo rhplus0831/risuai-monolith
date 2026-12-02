@@ -1,3 +1,10 @@
+import {
+    initializeAutoVacuum,
+    storageMetrics,
+    checkpointWal,
+    incrementalVacuum,
+    type VacuumOptions,
+} from "./sqliteMaintenance.ts";
 import { chatHypaV3Preset, chatMemoryAlgorithm } from "../../../shared/chatMemory.ts";
 import type { RerollAttemptWrite } from "./chatStore.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -937,6 +944,8 @@ export function createResourceStore(options: {
     now?: () => number;
     /** Where committed changes are published (the live updates). */
     feed?: ChangeFeed;
+    /** Most settled memory receipts per chat; pending and retryable runs are exempt (default 500). */
+    maxRunReceipts?: number;
     /** The `patchBases` cache's budget in estimated units (default `PATCH_BASES_MAX_UNITS`; tests lower it). */
     patchBaseMaxUnits?: number;
     /** Retained change-log rows (default 20,000; tests lower it). */
@@ -1268,7 +1277,9 @@ export function createResourceStore(options: {
      * replacement also marks the run in the transaction itself. Final refs and retention pruning commit with the
      * write; only after COMMIT succeeds may the publication carry their newest cursor.
      */
+    let reconcilePluginDeletions: (() => number) | undefined;
     function commitTransaction() {
+        reconcilePluginDeletions?.();
         for (const { characterId, id, sourceReplaced } of transactionInvalidations?.values() ?? []) {
             if (sourceReplaced) memoryTables.rebuild.noteSourceReplaced(characterId, id);
         }
@@ -1564,7 +1575,11 @@ export function createResourceStore(options: {
         return Number.isSafeInteger(seq) && Number.isSafeInteger(revision) ? { seq, revision } : null;
     }
 
-    const memoryTables = createMemoryTables(db, { token, parse: parseToken });
+    const memoryTables = createMemoryTables(
+        db,
+        { token, parse: parseToken },
+        { maxRunReceipts: options.maxRunReceipts },
+    );
     const checkpointTables = createCheckpointTables(db, { token, parse: parseToken }, memoryTables.rows);
     const chatTables = createChatTables(db, { token, parse: parseToken }, guard, {
         projectsChat: (chatSeq, modeAfter) =>
@@ -2223,7 +2238,118 @@ export function createResourceStore(options: {
         }
     }
 
+    db.exec("CREATE TABLE IF NOT EXISTS pendingPluginStorageDeletion (name TEXT PRIMARY KEY)");
+    function pluginName(name: string) {
+        if (!name || name.includes("\u0000")) throw new ResourceValidationError("Invalid plugin name");
+    }
+    function pruneOwnedStorage(names?: readonly string[]): number {
+        const pluginsKind = kinds.get(RESOURCE_KIND.plugins);
+        const storageKind = kinds.get(RESOURCE_KIND.pluginStorage);
+        // Missing kinds or malformed installed data must never be interpreted as an empty installation.
+        if (!pluginsKind || !storageKind) return 0;
+        const plugins = store.get(pluginsKind, SINGLETON_RESOURCE_ID);
+        if (plugins && !Array.isArray(plugins.data)) return 0;
+        const installed = new Set(
+            (plugins?.data as { name: string }[] | undefined)?.map((plugin) => plugin.name) ?? [],
+        );
+        const record = store.get(storageKind, SINGLETON_RESOURCE_ID);
+        if (!record) return 0;
+        const data = record.data as Record<string, unknown>;
+        const owned = data._ownedPluginStorage;
+        if (!owned || typeof owned !== "object" || Array.isArray(owned)) return 0;
+        const selected = names && new Set(names);
+        const entries = Object.entries(owned);
+        const kept = entries.filter(([key, value]) => {
+            // Only delimited owned keys and legacy per-plugin dictionaries are namespaces.
+            if (!key.includes("\u0000") && (!value || typeof value !== "object" || Array.isArray(value))) return true;
+            const name = key.split("\u0000", 1)[0];
+            return installed.has(name) || (selected !== undefined && !selected.has(name));
+        });
+        if (entries.length === kept.length) return 0;
+        const next = { ...data, _ownedPluginStorage: Object.fromEntries(kept) };
+        // Join the caller's transaction, including its change-feed publication and revision fence.
+        const row = selectRevision.get(storageKind.name, SINGLETON_RESOURCE_ID) as { seq: number; revision: number };
+        const revision = nextRevision(row.revision, 1);
+        rewrite.run(revision, storageKind.schemaVersion, serialize(next).text, row.seq);
+        patchBases.delete(`${storageKind.name}\u0000${SINGLETON_RESOURCE_ID}`);
+        countWrite();
+        recordResource(storageKind.name, SINGLETON_RESOURCE_ID, token(row.seq, revision));
+        return entries.length - kept.length;
+    }
+    function reconcilePluginStorageInTransaction(): number {
+        const pending = db.prepare("SELECT name FROM pendingPluginStorageDeletion").all() as { name: string }[];
+        if (!pending.length || !kinds.has(RESOURCE_KIND.plugins) || !kinds.has(RESOURCE_KIND.pluginStorage)) return 0;
+        const plugins = store.get(kinds.get(RESOURCE_KIND.plugins)!, SINGLETON_RESOURCE_ID)?.data;
+        if (plugins !== undefined && !Array.isArray(plugins)) return 0;
+        const installed = new Set((plugins as { name: string }[] | undefined)?.map((plugin) => plugin.name) ?? []);
+        const names = pending.map((row) => row.name).filter((name) => !installed.has(name));
+        const removed = pruneOwnedStorage(names);
+        for (const name of names) db.prepare("DELETE FROM pendingPluginStorageDeletion WHERE name = ?").run(name);
+        return removed;
+    }
+
     const store = {
+        /** Durable consent only for owned data; installed namespaces wait until removal. */
+        requestPluginStorageDeletion(name: string): void {
+            pluginName(name);
+            assertWritable();
+            store.transaction(() => {
+                db.prepare("INSERT OR IGNORE INTO pendingPluginStorageDeletion VALUES (?)").run(name);
+                countWrite();
+            });
+        },
+        cancelPluginStorageDeletion(name: string): void {
+            pluginName(name);
+            assertWritable();
+            store.transaction(() => {
+                if (db.prepare("DELETE FROM pendingPluginStorageDeletion WHERE name = ?").run(name).changes)
+                    countWrite();
+            });
+        },
+        reconcilePendingPluginStorageDeletions(): number {
+            assertWritable();
+            return store.transaction(() => reconcilePluginStorageInTransaction());
+        },
+        pruneOrphanedPluginStorage({ pluginNames }: { pluginNames?: readonly string[] } = {}): number {
+            pluginNames?.forEach(pluginName);
+            assertWritable();
+            return store.transaction(() => pruneOwnedStorage(pluginNames));
+        },
+        deletePluginAndOwnedStorage(name: string): void {
+            pluginName(name);
+            assertWritable();
+            store.transaction(() => {
+                const kind = kinds.get(RESOURCE_KIND.plugins);
+                if (!kind) throw new ResourceValidationError("Plugins are unavailable");
+                const record = store.get(kind, SINGLETON_RESOURCE_ID);
+                db.prepare("INSERT OR IGNORE INTO pendingPluginStorageDeletion VALUES (?)").run(name);
+                if (record)
+                    store.put(
+                        kind,
+                        SINGLETON_RESOURCE_ID,
+                        (record.data as { name: string }[]).filter((plugin) => plugin.name !== name),
+                        record.revision,
+                    );
+                countWrite();
+            });
+        },
+        storageMetrics: () => {
+            assertOpen();
+            return storageMetrics(db, options.file);
+        },
+        checkpointWal: () => {
+            assertOpen();
+            if (!db.isTransaction) checkpointWal(db);
+        },
+        incrementalVacuum: (vacuumOptions?: VacuumOptions) =>
+            incrementalVacuum(() => {
+                try {
+                    assertOpen();
+                    return db;
+                } catch {
+                    return null;
+                }
+            }, vacuumOptions),
         /** The current database epoch. A restore replaces it. */
         epoch(): string {
             return epoch;
@@ -2387,6 +2513,18 @@ export function createResourceStore(options: {
          * the chat's own revision and the change feed do not move.
          */
         memory: {
+            trashStats(...args: Parameters<typeof memoryTables.trashStats>) {
+                assertOpen();
+                return memoryTables.trashStats(...args);
+            },
+            pruneTrashedPages(...args: Parameters<typeof memoryTables.pruneTrashedPages>) {
+                assertWritable();
+                return transactionInScope(() => {
+                    const removed = memoryTables.pruneTrashedPages(...args);
+                    if (removed) countWrite();
+                    return removed;
+                });
+            },
             /**
              * Commits `changes` whole (`memoryTables.write`, which owns the revision check) and returns
              * the memory revision token; another epoch, or none, is a `ResourceEpochError`. Anything
@@ -3745,6 +3883,7 @@ export function createResourceStore(options: {
                 // Deleting the chats cascades to messages, receipts, floors, projections, memory records,
                 // checkpoints, their refs, and policies. Pages have no foreign key.
                 db.exec(`
+                    DELETE FROM main.pendingPluginStorageDeletion;
                     DELETE FROM main.resources;
                     DELETE FROM main.chatOrders;
                     DELETE FROM main.chats;
@@ -3839,6 +3978,8 @@ export function createResourceStore(options: {
             db.close();
         },
     };
+    reconcilePluginDeletions = reconcilePluginStorageInTransaction;
+    store.reconcilePendingPluginStorageDeletions();
     return store;
 }
 
@@ -4414,6 +4555,7 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
  * compatibility rule in `docs/structure/persistence.md`).
  */
 function initialize(db: DatabaseSync, file: string, synchronous: "full" | "normal"): string {
+    initializeAutoVacuum(db);
     const synchronousPragma = synchronous === "normal" ? "NORMAL" : "FULL";
     db.exec(
         `PRAGMA journal_mode = WAL; PRAGMA synchronous = ${synchronousPragma}; PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}; PRAGMA foreign_keys = ON;`,

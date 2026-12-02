@@ -41,6 +41,8 @@ export type ThumbnailOptions = {
     maxRunning?: number;
     /** Waiting generations (default 32); callers sharing one entry occupy only one place. */
     maxQueued?: number;
+    maxBytes?: number;
+    maxEntries?: number;
 };
 
 type ThumbnailRequest = {
@@ -188,6 +190,21 @@ async function sourceBytes({ handle, stat }: ThumbnailRequest["source"]): Promis
 export function createThumbnailService(options: ThumbnailOptions & { savePath: string; assetsPath: string }) {
     const cachePath = path.join(options.savePath, "cache", "thumbnails");
     const tmpPath = path.join(options.savePath, ".tmp");
+    const maxBytes = options.maxBytes ?? 256 * 1024 ** 2;
+    const maxEntries = options.maxEntries ?? 4000;
+    if (![maxBytes, maxEntries].every((value) => Number.isSafeInteger(value) && value > 0))
+        throw new RangeError("Invalid thumbnail cache limits");
+    let eviction: Promise<void> | undefined;
+    const knownEntries = new Map<string, number>();
+    let knownBytes = 0;
+    function remember(file: string, bytes: number | null) {
+        knownBytes -= knownEntries.get(file) ?? 0;
+        if (bytes === null) knownEntries.delete(file);
+        else {
+            knownEntries.set(file, bytes);
+            knownBytes += bytes;
+        }
+    }
     const maxRunning = options.maxRunning ?? 2;
     const maxQueued = options.maxQueued ?? 32;
     if (!Number.isSafeInteger(maxRunning) || maxRunning < 1 || !Number.isSafeInteger(maxQueued) || maxQueued < 0) {
@@ -199,6 +216,44 @@ export function createThumbnailService(options: ThumbnailOptions & { savePath: s
     const locks = new Map<string, Promise<void>>();
     const waiting: Array<() => void> = [];
     let running = 0;
+
+    async function touch(file: string) {
+        const now = new Date();
+        await fs.utimes(file, now, now).catch(() => {});
+    }
+    function evictCache(signal?: AbortSignal): Promise<void> {
+        eviction ??= (async () => {
+            const files: { hash: string; name: string; bytes: number; used: bigint }[] = [];
+            for (const hash of await directoryEntries(cachePath)) {
+                if (!/^[0-9a-f]{64}$/.test(hash)) continue;
+                for (const name of await directoryEntries(keyDirectory(hash))) {
+                    if (!ENTRY_NAME.test(name)) continue;
+                    const stat = await fileStat(path.join(keyDirectory(hash), name));
+                    if (stat?.isFile()) files.push({ hash, name, bytes: Number(stat.size), used: stat.mtimeNs });
+                }
+            }
+            for (const file of files) remember(path.join(keyDirectory(file.hash), file.name), file.bytes);
+            let bytes = files.reduce((sum, file) => sum + file.bytes, 0);
+            let count = files.length;
+            for (const file of files.sort((a, b) => (a.used < b.used ? -1 : a.used > b.used ? 1 : 0))) {
+                if (signal?.aborted || (bytes <= maxBytes && count <= maxEntries)) break;
+                await withKeyLock(file.hash, async () => {
+                    if (flights.has(file.name.replace(/\.(webp|orig)$/, ""))) return;
+                    const target = path.join(keyDirectory(file.hash), file.name);
+                    const stat = await fileStat(target);
+                    if (!stat || stat.mtimeNs !== file.used) return;
+                    await fs.rm(target, { force: true });
+                    remember(target, null);
+                    bytes -= file.bytes;
+                    count--;
+                    await removeDirectoryIfEmpty(keyDirectory(file.hash));
+                });
+            }
+        })().finally(() => {
+            eviction = undefined;
+        });
+        return eviction;
+    }
 
     function keyDirectory(hash: string): string {
         return path.join(cachePath, hash);
@@ -268,6 +323,7 @@ export function createThumbnailService(options: ThumbnailOptions & { savePath: s
                 await fs.writeFile(staged, bytes ?? Buffer.alloc(0), { flag: "wx", flush: true });
                 await fs.rename(staged, target);
                 published = true;
+                remember(target, bytes?.length ?? 0);
                 // A replace or removal during encoding may make even the just-published entry stale.
                 const sourcePath = resolveStorageKey(options.savePath, key);
                 const current = sourcePath === null ? null : await fileStat(sourcePath);
@@ -275,6 +331,7 @@ export function createThumbnailService(options: ThumbnailOptions & { savePath: s
                 for (const name of await directoryEntries(directory)) {
                     if (!currentIdentity || ENTRY_NAME.exec(name)?.[4] !== currentIdentity) {
                         await fs.rm(path.join(directory, name), { force: true });
+                        remember(path.join(directory, name), null);
                     }
                 }
                 await removeDirectoryIfEmpty(directory);
@@ -287,6 +344,7 @@ export function createThumbnailService(options: ThumbnailOptions & { savePath: s
                 throw error;
             }
         });
+        if (knownBytes > maxBytes || knownEntries.size > maxEntries) await evictCache();
         return bytes === null ? { kind: "original" } : { kind: "webp", path: target };
     }
 
@@ -336,6 +394,9 @@ export function createThumbnailService(options: ThumbnailOptions & { savePath: s
     }
 
     return {
+        /** Accounting is hydrated by startup sweep and updated as this process publishes entries. */
+        cacheStats: () => ({ bytes: knownBytes, entries: knownEntries.size }),
+        evictCache,
         /** A cache hit needs no encoder or generation slot; concurrent misses share one generation. */
         async get(request: ThumbnailRequest): Promise<ThumbnailResult> {
             if (!request.source.stat.isFile()) {
@@ -353,9 +414,11 @@ export function createThumbnailService(options: ThumbnailOptions & { savePath: s
                     const directory = keyDirectory(hash);
                     const webpPath = path.join(directory, `${base}.webp`);
                     if ((await fileStat(webpPath))?.isFile()) {
+                        await touch(webpPath);
                         return { kind: "webp", path: webpPath };
                     }
                     if ((await fileStat(path.join(directory, `${base}.orig`)))?.isFile()) {
+                        await touch(path.join(directory, `${base}.orig`));
                         return { kind: "original" };
                     }
                     await acquire();
@@ -374,6 +437,8 @@ export function createThumbnailService(options: ThumbnailOptions & { savePath: s
             const hash = keyHash(key);
             await withKeyLock(hash, async () => {
                 await fs.rm(keyDirectory(hash), { recursive: true, force: true });
+                for (const file of knownEntries.keys())
+                    if (file.startsWith(`${keyDirectory(hash)}${path.sep}`)) remember(file, null);
             });
         },
         /** Drops stale entries after listen, leaving files created during this sweep for the next run. */
@@ -436,6 +501,7 @@ export function createThumbnailService(options: ThumbnailOptions & { savePath: s
                             sources.get(name) !== parsed[4]
                         ) {
                             await fs.rm(file, { recursive: true, force: true });
+                            remember(file, null);
                         }
                     }
                     if (!signal.aborted) {
@@ -443,6 +509,7 @@ export function createThumbnailService(options: ThumbnailOptions & { savePath: s
                     }
                 });
             }
+            await evictCache(signal);
         },
     };
 }

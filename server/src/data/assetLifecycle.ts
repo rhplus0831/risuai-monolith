@@ -362,6 +362,9 @@ export type AssetLifecycleOptions = {
     clockOffsetMs?: number;
     graceDays?: number;
     graceMs?: number;
+    /** Scheduled ticks reclaim only after a complete scan and deletion-time reference checks. */
+    autoSweep?: boolean;
+    autoReclaimGraceMs?: number;
     firstScanDelayMs?: number;
     intervalMs?: number;
     statfs?: DiskStatfs;
@@ -375,7 +378,7 @@ export type AssetLifecycle = ReturnType<typeof createAssetLifecycle>;
 
 /**
  * Opens the retention ledger and builds a scan/sweep service for one live store and its snapshots.
- * start schedules read-only scans; deletion requires an explicit sweep. beginShutdown aborts current
+ * start schedules scans and reference-checked reclamation after grace. beginShutdown aborts current
  * work and stops scheduling; close waits for scan/sweep settlement before closing the ledger.
  */
 export function createAssetLifecycle(
@@ -395,7 +398,11 @@ export function createAssetLifecycle(
     const offset = options.clockOffsetMs ?? 0;
     const wallNow = () => (options.wallClock ?? Date.now)() + offset;
     const monoNow = () => (options.monoClock ?? (() => performance.now()))() + offset;
-    const grace = options.graceMs ?? (options.graceDays ?? ASSET_GRACE_DEFAULT_DAYS) * DAY_MS;
+    const grace =
+        options.graceMs ?? options.autoReclaimGraceMs ?? (options.graceDays ?? ASSET_GRACE_DEFAULT_DAYS) * DAY_MS;
+    const autoGrace = options.autoReclaimGraceMs ?? grace;
+    if (!Number.isFinite(autoGrace) || autoGrace < 0) throw new Error("Invalid automatic reclamation grace");
+    let lastAutoSweep: AssetSweepResult | null = null;
     const chunkSize = options.chunkSize ?? 200;
     const sweepBatchSize = options.sweepBatchSize ?? 50;
     if (!Number.isSafeInteger(sweepBatchSize) || sweepBatchSize < 1 || sweepBatchSize > 50)
@@ -412,6 +419,7 @@ export function createAssetLifecycle(
         CREATE TABLE IF NOT EXISTS snapshotIndexed (snapshotId TEXT PRIMARY KEY, indexedAt REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS snapshotRefs (snapshotId TEXT NOT NULL, tail TEXT NOT NULL, PRIMARY KEY (snapshotId, tail));
         CREATE TABLE IF NOT EXISTS snapshotInlays (snapshotId TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (snapshotId, id));
+        CREATE TABLE IF NOT EXISTS failedImports (key TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS runs (startedAt REAL NOT NULL, complete INTEGER NOT NULL, reasons TEXT NOT NULL, counts TEXT NOT NULL);`);
     if (
         !ledger
@@ -1029,6 +1037,8 @@ export function createAssetLifecycle(
         startedAt: number,
     ): Promise<AssetLifecycleReport> {
         const start = monoNow();
+        // Intents arriving after this scan starts belong to the next complete inventory.
+        const failedImportsThrough = ledger.prepare("SELECT MAX(rowid) AS last FROM failedImports").get()!.last;
         const reasons: string[] = [];
         const stats: AssetScanMetrics = {
             tables: {},
@@ -1208,6 +1218,9 @@ export function createAssetLifecycle(
                         }
                     }
                     latest = classify(root, listed, inventory.files, held, wallNow(), reasons, usage, disk);
+                    if (latest.complete && failedImportsThrough !== null) {
+                        ledger.prepare("DELETE FROM failedImports WHERE rowid <= ?").run(failedImportsThrough);
+                    }
                     reportVersion++;
                     stats.totalMs = monoNow() - start;
                     record(latest);
@@ -1293,7 +1306,9 @@ export function createAssetLifecycle(
      * new snapshots are indexed under exclusive each batch. The visible candidate prefix refreshes once per
      * batch that deletes a file.
      */
-    function sweep(request: AssetSweepRequest & { signal?: AbortSignal }): Promise<AssetSweepResult> {
+    function sweep(
+        request: AssetSweepRequest & { signal?: AbortSignal; minimumAgeMs?: number },
+    ): Promise<AssetSweepResult> {
         const refuse = (message: string): never => {
             throw new AssetSweepConflict(message);
         };
@@ -1476,7 +1491,8 @@ export function createAssetLifecycle(
                                     try {
                                         const stat = statSync(file);
                                         if (!stat.isFile()) reason = "not a regular file";
-                                        else if (stat.mtimeMs > wallNow() - grace) reason = "young";
+                                        else if (stat.mtimeMs > wallNow() - Math.max(grace, request.minimumAgeMs ?? 0))
+                                            reason = "young";
                                         else {
                                             if (!request.dryRun) unlinkSync(file);
                                             deleted.push({ key, fullPath: file, bytes: stat.size });
@@ -1619,6 +1635,25 @@ export function createAssetLifecycle(
         }
         try {
             await scan();
+            if (
+                options.autoSweep !== false &&
+                latest.complete &&
+                !closed &&
+                !snapshots.gate.active &&
+                monoNow() >= ASSET_LEASE_MS
+            ) {
+                const cutoff = wallNow() - autoGrace;
+                const dueKeys = [...candidates.values()].filter((item) => item.since <= cutoff).map((item) => item.key);
+                const dueInlays = [...orphanCandidates].filter(([, item]) => item.since <= cutoff).map(([id]) => id);
+                if (dueKeys.length > 0 || dueInlays.length > 0) {
+                    lastAutoSweep = await sweep({
+                        dryRun: false,
+                        minimumAgeMs: autoGrace,
+                        keys: dueKeys,
+                        inlays: dueInlays,
+                    });
+                }
+            }
         } catch (error) {
             console.error("[Server] Asset scan failed:", error);
         }
@@ -1643,6 +1678,18 @@ export function createAssetLifecycle(
         controller?.abort();
     }
     return {
+        /** Failed publication is only an intent; a complete scan starts its ordinary grace. */
+        trackUncommittedAssets(keys: Iterable<string>) {
+            if (closed) return;
+            const insert = ledger.prepare("INSERT OR IGNORE INTO failedImports (key) VALUES (?)");
+            transaction(() => {
+                for (const key of keys) if (key.startsWith("assets/")) insert.run(key);
+            });
+        },
+        get lastAutoSweep() {
+            return lastAutoSweep;
+        },
+        tick,
         wallNow,
         monoNow,
         get clockOffsetMs() {

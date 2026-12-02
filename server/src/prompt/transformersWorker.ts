@@ -140,7 +140,7 @@ async function handle(task: TransformersTask): Promise<Omit<TransformersResponse
 const send = (response: TransformersResponse) => {
     // The server went away between the task and its answer: nothing to tell.
     if (process.connected) {
-        process.send!(response);
+        process.send!({ ...response, loadedModels: extractorModel ? [extractorModel] : [] });
     }
 };
 

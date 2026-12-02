@@ -155,6 +155,7 @@ export type MemorySnapshotSink = {
     state(row: { chatSeq: number; revision: number; adoptionDeclined: number; heldCandidates: string }): void;
     record(kind: MemoryRecordKind, chatSeq: number, row: readonly (string | number)[]): void;
     /** Optional for validation-only consumers; staging always supplies it. */
+    rollup?(chatSeq: number, data: string): void;
     chapter?(chatSeq: number, id: string, data: string): void;
 };
 
@@ -489,7 +490,7 @@ function listedRunKind(kind: unknown): Exclude<MemoryRunKind, "record"> | undefi
 }
 
 /** One bounded SQL aggregation; record bodies never leave SQLite. */
-function prepareRunSummary(db: DatabaseSync) {
+function prepareRunSummary(db: DatabaseSync, filter = "") {
     const number = (path: string) => `CASE WHEN json_type(data, '${path}') IN ('integer', 'real')
         AND json_extract(data, '${path}') BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}
         THEN json_extract(data, '${path}') ELSE 0 END`;
@@ -498,7 +499,7 @@ function prepareRunSummary(db: DatabaseSync) {
     return db.prepare(`
         WITH bodies AS MATERIALIZED (
             SELECT result, CASE WHEN json_valid(data) THEN data ELSE '{}' END AS data
-            FROM memory_runs WHERE chatSeq = ?
+            FROM memory_runs WHERE chatSeq = ? ${filter}
         ), normalized AS MATERIALIZED (
             SELECT result,
                 CASE WHEN json_extract(data, '$.kind') IN (${kinds})
@@ -535,6 +536,38 @@ function prepareRunSummary(db: DatabaseSync) {
     `);
 }
 
+/** Fixed-size aggregate groups survive receipt eviction and database restores. */
+export function openMemoryRollups(db: DatabaseSync): void {
+    db.exec(`CREATE TABLE IF NOT EXISTS memory_run_rollups (
+        chatSeq INTEGER PRIMARY KEY REFERENCES chats(seq) ON DELETE CASCADE, data TEXT NOT NULL)`);
+}
+type RunAggregate = Record<string, string | number> & { category: string; name: string };
+function mergeRunAggregates(rows: RunAggregate[]): RunAggregate[] {
+    const merged = new Map<string, RunAggregate>();
+    for (const row of rows) {
+        const key = JSON.stringify([row.category, row.name]);
+        const previous = merged.get(key);
+        if (!previous) merged.set(key, { ...row });
+        else
+            for (const [field, value] of Object.entries(row)) {
+                if (typeof value === "number") previous[field] = Number(previous[field] ?? 0) + value;
+            }
+    }
+    return [...merged.values()];
+}
+function reconcileChapters(db: DatabaseSync, seq: number): number {
+    return Number(
+        db
+            .prepare(
+                `DELETE FROM memory_chapters WHERE chatSeq = ? AND NOT EXISTS (
+        SELECT 1 FROM json_each(memory_chapters.data, '$.events') member
+        JOIN memory_events e ON e.chatSeq = memory_chapters.chatSeq AND e.id = json_extract(member.value, '$.id')
+    )`,
+            )
+            .run(seq).changes,
+    );
+}
+
 /**
  * The runs of a chat's history, `rows` in storage order, that keep their prompts: every `pending` run,
  * whose prompt is in flight, and the newest run that settled without recording (`failed` or `skipped`),
@@ -560,7 +593,7 @@ export function keptPromptRunIds(rows: readonly Pick<MemoryRun, "id" | "result" 
  * staged ones are two of these, so the two cannot differ in a rule. Every statement is built from
  * `descriptions`, and the caller owns the counter the revision moves in.
  */
-function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind, MemoryTable>) {
+function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind, MemoryTable>, maxRunReceipts = 500) {
     // The run rows that may still hold a prompt, outside the ids `json_each` lists: a key spelled as
     // JSON writes it. A prompt quoting the key inside a string is escaped (`\"input\"`) and does not
     // match; a key spelled with unicode escapes in a crafted record slips by and only leaves bytes.
@@ -686,6 +719,58 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
         return rows;
     }
 
+    /** Keep recent settled receipts and roll older usage into bounded persistent aggregates. */
+    function pruneRunReceipts(seq: number): void {
+        if (descriptions !== MEMORY_TABLES) return;
+        const rows = tables.runs.selectContents.all(seq) as Pick<MemoryRun, "id" | "result" | "kind">[];
+        if (rows.length <= maxRunReceipts) return;
+        // A damaged cursor cannot safely authorize eviction; ordinary small writes read no chat metadata.
+        if (db.prepare("SELECT 1 FROM chats WHERE seq = ? AND NOT json_valid(meta)").get(seq)) return;
+        const protectedIds = keptPromptRunIds(rows);
+        for (const row of rows) if (row.result === "pending") protectedIds.add(row.id);
+        // Cursor, active and retry references in chat metadata remain usable even beyond the cap.
+        for (const row of db
+            .prepare(
+                `SELECT value FROM chats, json_tree(chats.meta)
+            WHERE chats.seq = ? AND json_tree.type = 'text'`,
+            )
+            .all(seq))
+            protectedIds.add(String(row.value));
+        for (const row of db
+            .prepare(
+                `SELECT id FROM memory_runs WHERE chatSeq = ? AND
+            (json_extract(data, '$.retryable') = 1 OR json_extract(data, '$.active') = 1)`,
+            )
+            .all(seq))
+            protectedIds.add(String(row.id));
+        for (const row of db
+            .prepare(
+                `SELECT json_extract(data, '$.pendingPatch.runId') AS id FROM memory_events
+            WHERE chatSeq = ? AND json_type(data, '$.pendingPatch.runId') = 'text'`,
+            )
+            .all(seq))
+            protectedIds.add(String(row.id));
+        const settled = rows.filter((row) => !protectedIds.has(row.id));
+        const evicted = settled.slice(0, Math.max(0, settled.length - maxRunReceipts)).map((row) => row.id);
+        if (!evicted.length) return;
+        const encoded = JSON.stringify(evicted);
+        openMemoryRollups(db);
+        const previous = db.prepare("SELECT data FROM memory_run_rollups WHERE chatSeq = ?").get(seq);
+        const aggregate = mergeRunAggregates([
+            ...(previous ? (JSON.parse(String(previous.data)) as RunAggregate[]) : []),
+            ...(prepareRunSummary(db, "AND id IN (SELECT value FROM json_each(?))").all(
+                seq,
+                encoded,
+            ) as RunAggregate[]),
+        ]);
+        db.prepare(
+            "INSERT INTO memory_run_rollups VALUES (?, ?) ON CONFLICT(chatSeq) DO UPDATE SET data = excluded.data",
+        ).run(seq, JSON.stringify(aggregate));
+        db.prepare("DELETE FROM memory_runs WHERE chatSeq = ? AND id IN (SELECT value FROM json_each(?))").run(
+            seq,
+            encoded,
+        );
+    }
     /**
      * Strips `input` and `patchInput` from every run of chat `seq` that `keptPromptRunIds` does not keep,
      * over the whole stored history. The keep set comes from the listing, including each run's kind;
@@ -708,12 +793,14 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
             }
             updateRunData.run(serialize(record).text, seq, id);
         }
+        pruneRunReceipts(seq);
     }
 
     return {
         tables,
 
         pruneRunPrompts,
+        pruneRunReceipts,
 
         /**
          * Each kind's table of contents, returning no record's body. SQLite reads event JSON for the
@@ -805,6 +892,8 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
             }
             if (options.pruneRunPrompts === true) {
                 pruneRunPrompts(seq);
+            } else if (kinds.some((change) => change.kind === "runs")) {
+                pruneRunReceipts(seq);
             }
             return revision;
         },
@@ -899,6 +988,7 @@ function createChapterTables(db: DatabaseSync, selectChat: StatementSync, revisi
         }
         if (oldId !== null) deleteChapter.run(seq, oldId);
         addChapter.run(seq, stored.id, text);
+        reconcileChapters(db, seq);
     }
 
     return {
@@ -937,7 +1027,7 @@ function createChapterTables(db: DatabaseSync, selectChat: StatementSync, revisi
             if (!chat) return null;
             let removed = 0;
             for (const id of ids) removed += Number(deleteChapter.run(chat.seq, id).changes);
-            return removed;
+            return removed + reconcileChapters(db, chat.seq);
         },
         /** Prepare changed memberships while old events exist; apply only after the live write succeeds. */
         planRemap(seq: number, changes: MemoryChanges): () => void {
@@ -1014,6 +1104,7 @@ function createChapterTables(db: DatabaseSync, selectChat: StatementSync, revisi
 
                 const { stored, text } = serializeChapter({ ...chapter, id: randomUUID() });
                 addChapter.run(seq, stored.id, text);
+                reconcileChapters(db, seq);
                 for (const { id } of stored.events) owned.add(id);
                 copied++;
             }
@@ -1027,7 +1118,13 @@ function createChapterTables(db: DatabaseSync, selectChat: StatementSync, revisi
  * (`openChatSchema` runs first). `write`, `replace`, and the writers of `chapters` and `rebuild` join
  * the caller's open transaction.
  */
-export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
+export function createMemoryTables(
+    db: DatabaseSync,
+    tokens: TokenFunctions,
+    options: { maxRunReceipts?: number } = {},
+) {
+    const maxRunReceipts = options.maxRunReceipts ?? 500;
+    if (!Number.isSafeInteger(maxRunReceipts) || maxRunReceipts < 0) throw new Error("Invalid memory receipt limit");
     const selectChat = db.prepare("SELECT seq FROM chats WHERE characterId = ? AND id = ?");
     const selectState = db.prepare(
         "SELECT revision, adoptionDeclined, heldCandidates FROM memory_state WHERE chatSeq = ?",
@@ -1140,7 +1237,7 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
     );
     const stopRun = db.prepare("UPDATE memory_rebuilds SET reason = ?, error = ? WHERE chatSeq = ?");
     const markRunSourceReplaced = db.prepare(
-        "UPDATE memory_rebuilds SET sourceReplaced = 1 " +
+        "UPDATE memory_rebuilds SET sourceReplaced = 1, plan = '[]', heldCandidates = '[]' " +
             "WHERE chatSeq = (SELECT seq FROM chats WHERE characterId = ? AND id = ?)",
     );
     const deleteRun = db.prepare("DELETE FROM memory_rebuilds WHERE chatSeq = ?");
@@ -1151,7 +1248,7 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
         `INSERT INTO ${MEMORY_TABLES.runs.table} (chatSeq, ${stagedRunColumns}) ` +
             `SELECT chatSeq, ${stagedRunColumns} FROM ${MEMORY_STAGED_TABLES.runs.table} WHERE chatSeq = ? ORDER BY seq`,
     );
-    const live = createRecordSet(db, MEMORY_TABLES);
+    const live = createRecordSet(db, MEMORY_TABLES, maxRunReceipts);
     const staged = createRecordSet(db, MEMORY_STAGED_TABLES);
     const { tables } = live;
 
@@ -1186,6 +1283,12 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
         return currentToken;
     }
 
+    /** Restored or explicitly cleared run history owns its totals; legacy stores may have no rollups. */
+    function clearRunRollup(seq: number): boolean {
+        if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'memory_run_rollups'").get()) return false;
+        return db.prepare("DELETE FROM memory_run_rollups WHERE chatSeq = ?").run(seq).changes > 0;
+    }
+
     /**
      * Applies `changes` at exactly `baseRevision`: removals, then upserts, then the revision moves up
      * by one, however much changed. A missing chat is a `ResourceConflictError` with no current
@@ -1210,7 +1313,12 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
         chatId: string,
         baseRevision: string,
         changes: MemoryChanges,
-        options: { pruneRunPrompts?: boolean; dropChapters?: boolean; allowSceneRemoval?: boolean } = {},
+        options: {
+            pruneRunPrompts?: boolean;
+            dropChapters?: boolean;
+            allowSceneRemoval?: boolean;
+            remappingChapters?: boolean;
+        } = {},
     ): MemoryWriteResult {
         const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
         if (!chat) {
@@ -1221,10 +1329,16 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
         const kinds = changedKinds(changes);
         const declines = changes.adoptionDeclined === true && adoptionDeclined !== 1;
         const held = changes.heldCandidates === undefined ? heldCandidates : heldTextOf(changes.heldCandidates);
-        if (!declines && held === heldCandidates && namesNothing(kinds)) {
+        const clearingRuns =
+            !changes.runs?.length &&
+            ((options.dropChapters && options.allowSceneRemoval) || (changes.remove?.runs?.length ?? 0) > 0);
+        const runsEmpty = () => (tables.runs.count.get(chat.seq) as { count: number }).count === 0;
+        const clearedEmptyHistory = clearingRuns && namesNothing(kinds) && runsEmpty() && clearRunRollup(chat.seq);
+        if (!declines && held === heldCandidates && namesNothing(kinds) && !clearedEmptyHistory) {
             return { revision: currentToken, wrote: false };
         }
         const revision = live.write(chat.seq, current, kinds, options);
+        if (clearingRuns && runsEmpty()) clearRunRollup(chat.seq);
         upsertRevision.run(chat.seq, revision);
         if (declines) {
             setDeclined.run(chat.seq);
@@ -1232,6 +1346,7 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
         if (held !== heldCandidates) {
             setHeld.run(held, chat.seq);
         }
+        if ((changes.events || changes.remove?.events) && !options.remappingChapters) reconcileChapters(db, chat.seq);
         if (options.dropChapters) {
             deleteChapters.run(chat.seq);
         }
@@ -1461,6 +1576,49 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
         },
 
         write,
+        /** Page Trash has no automatic expiry. Bytes include each complete stored page. */
+        trashStats(characterId: string, chatId: string) {
+            const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
+            if (!chat) return null;
+            return db
+                .prepare(
+                    `SELECT COUNT(*) AS count, COALESCE(SUM(octet_length(data)), 0) AS trashBytes
+                FROM memory_pages WHERE chatSeq = ? AND type = ?`,
+                )
+                .get(chat.seq, TRASHED_PAGE_COLUMN) as { count: number; trashBytes: number };
+        },
+        /** Only explicit positive limits prune trash; an omitted policy preserves every page. */
+        pruneTrashedPages(
+            characterId: string,
+            chatId: string,
+            policy: { maxAgeMs?: number; maxBytes?: number; now?: number } = {},
+        ) {
+            const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
+            if (!chat) return 0;
+            for (const limit of [policy.maxAgeMs, policy.maxBytes])
+                if (limit !== undefined && (!Number.isFinite(limit) || limit <= 0))
+                    throw new ResourceValidationError("Trash retention limits must be positive");
+            if (policy.maxAgeMs === undefined && policy.maxBytes === undefined) return 0;
+            const rows = db
+                .prepare(
+                    `SELECT id, octet_length(data) AS bytes, json_extract(data, '$.trashedAt') AS at
+                FROM memory_pages WHERE chatSeq = ? AND type = ? ORDER BY at, seq`,
+                )
+                .all(chat.seq, TRASHED_PAGE_COLUMN) as { id: string; bytes: number; at: number }[];
+            let bytes = rows.reduce((sum, row) => sum + row.bytes, 0);
+            let removed = 0;
+            for (const row of rows)
+                if (
+                    (policy.maxAgeMs !== undefined && row.at <= (policy.now ?? Date.now()) - policy.maxAgeMs) ||
+                    (policy.maxBytes !== undefined && bytes > policy.maxBytes)
+                ) {
+                    tables.pages.remove.run(chat.seq, row.id);
+                    bytes -= row.bytes;
+                    removed++;
+                }
+            if (removed) upsertRevision.run(chat.seq, nextRevision(revisionOf(chat.seq), 1));
+            return removed;
+        },
 
         /** Adds a settled auxiliary run without invalidating existing memory readers. */
         appendRun(characterId: string, chatId: string, run: MemoryRun): void {
@@ -1480,6 +1638,7 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
             }
             ensureState.run(chat.seq);
             live.tables.runs.insert.run(chat.seq, ...row);
+            live.pruneRunReceipts(chat.seq);
         },
 
         /** All stored runs within the byte cap, or unavailable without inspecting their bodies. */
@@ -1492,7 +1651,13 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
             if (!chat) return null;
             const { bytes } = sumRunBytes.get(chat.seq) as { bytes: number };
             if (bytes > budgetBytes) return "unavailable";
-            const [total, ...groups] = selectRunSummary.all(chat.seq) as {
+            const rolled = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'memory_run_rollups'").get()
+                ? db.prepare("SELECT data FROM memory_run_rollups WHERE chatSeq = ?").get(chat.seq)
+                : undefined;
+            const [total, ...groups] = mergeRunAggregates([
+                ...(selectRunSummary.all(chat.seq) as RunAggregate[]),
+                ...(rolled ? (JSON.parse(String(rolled.data)) as RunAggregate[]) : []),
+            ]) as {
                 category: string;
                 name: string;
                 runs: number;
@@ -1545,12 +1710,15 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
                 );
                 return { kind, rows };
             });
+            clearRunRollup(chat.seq);
             for (const { kind, rows } of prepared) {
                 tables[kind].removeAll.run(chat.seq);
                 for (const row of rows) {
                     tables[kind].insert.run(chat.seq, ...row);
                 }
             }
+            reconcileChapters(db, chat.seq);
+            live.pruneRunReceipts(chat.seq);
             upsertRevision.run(chat.seq, revision);
         },
 
@@ -1695,6 +1863,8 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
             /** Marks the chat's run, if it holds one, as outliving a whole-chat replace, which is for good. */
             noteSourceReplaced(characterId: string, chatId: string): void {
                 markRunSourceReplaced.run(characterId, chatId);
+                const found = runOf(characterId, chatId);
+                if (found) for (const kind of MEMORY_RECORD_KINDS) staged.tables[kind].removeAll.run(found.seq);
             },
 
             /**
@@ -1713,8 +1883,9 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
                 }
                 const applyChapterRemap =
                     found.run.mode === "rebuild" ? chapters.planRemap(found.seq, changes) : undefined;
-                const written = write(characterId, chatId, baseRevision, changes);
+                const written = write(characterId, chatId, baseRevision, changes, { remappingChapters: true });
                 applyChapterRemap?.();
+                reconcileChapters(db, found.seq);
                 if (found.run.mode === "fresh") deleteChapters.run(found.seq);
                 copyStagedRuns.run(found.seq);
                 live.pruneRunPrompts(found.seq);
@@ -1830,6 +2001,52 @@ export function walkMemorySnapshot(
     sink: MemorySnapshotSink,
     signal?: AbortSignal,
 ): void {
+    if (snapshotTableGroup(source, "memory run rollups", { memory_run_rollups: [["chatSeq", "data"]] })) {
+        for (const row of source.prepare("SELECT chatSeq, data FROM memory_run_rollups").iterate()) {
+            if (
+                typeof row.chatSeq !== "number" ||
+                !chatIds.has(row.chatSeq) ||
+                typeof row.data !== "string" ||
+                row.data.length > 65536
+            )
+                throw new ResourceValidationError("Invalid memory run rollup");
+            let rows: unknown;
+            try {
+                rows = JSON.parse(row.data);
+            } catch {
+                throw new ResourceValidationError("Invalid memory run rollup");
+            }
+            const fields = [
+                "runs",
+                "inputTokens",
+                "outputTokens",
+                "durationMs",
+                "failedRuns",
+                "deferredRuns",
+                "detailedRuns",
+                "calls",
+            ];
+            if (
+                !Array.isArray(rows) ||
+                rows.length > 64 ||
+                rows.some(
+                    (r) =>
+                        !isPlainObject(r) ||
+                        !["total", "kind", "stage"].includes(String(r.category)) ||
+                        typeof r.name !== "string" ||
+                        !(r.category === "total"
+                            ? r.name === ""
+                            : r.category === "kind"
+                              ? (MEMORY_RUN_KINDS as readonly string[]).includes(r.name)
+                              : (MEMORY_USAGE_STAGES as readonly string[]).includes(r.name)) ||
+                        !fields.every((f) => typeof r[f] === "number" && Number.isFinite(r[f]) && r[f] >= 0) ||
+                        Object.keys(r).some((f) => !["category", "name", ...fields].includes(f)),
+                )
+            )
+                throw new ResourceValidationError("Invalid memory run rollup");
+            sink.rollup?.(row.chatSeq, row.data);
+        }
+    }
     const stateColumns = memoryStateLayout(source);
     walkMemoryChapters(source, chatIds, sink, signal);
     if (!stateColumns) {
@@ -1903,6 +2120,7 @@ export function walkMemorySnapshot(
  * stale, and no record holds a token or a chat seq.
  */
 export function createMemoryStagingSink(db: DatabaseSync): MemorySnapshotSink {
+    openMemoryRollups(db);
     const insertState = db.prepare(
         "INSERT INTO memory_state (chatSeq, revision, adoptionDeclined, heldCandidates) VALUES (?, ?, ?, ?)",
     );
@@ -1914,6 +2132,9 @@ export function createMemoryStagingSink(db: DatabaseSync): MemorySnapshotSink {
         runs: db.prepare(insertRecordSql(MEMORY_TABLES.runs)),
     };
     return {
+        rollup(chatSeq, data) {
+            db.prepare("INSERT INTO memory_run_rollups VALUES (?, ?)").run(chatSeq, data);
+        },
         state(row) {
             insertState.run(row.chatSeq, row.revision, row.adoptionDeclined, row.heldCandidates);
         },
@@ -1935,6 +2156,7 @@ export function createMemoryStagingSink(db: DatabaseSync): MemorySnapshotSink {
  * copied into the live tables.
  */
 export function copyStagedMemory(db: DatabaseSync): void {
+    openMemoryRollups(db);
     const records = Object.values(MEMORY_TABLES).map((description) => {
         const columns = writtenColumns(description);
         return `
@@ -1944,6 +2166,8 @@ export function copyStagedMemory(db: DatabaseSync): void {
                     ORDER BY r.seq;`;
     });
     db.exec(`
+        INSERT INTO main.memory_run_rollups (chatSeq, data)
+            SELECT seqs.liveSeq, r.data FROM staged.memory_run_rollups r JOIN ${STAGED_CHAT_SEQS} seqs ON seqs.stagedSeq = r.chatSeq;
         INSERT INTO main.memory_state (chatSeq, revision, adoptionDeclined, heldCandidates)
             SELECT seqs.liveSeq, s.revision, s.adoptionDeclined, s.heldCandidates
                 FROM staged.memory_state s JOIN ${STAGED_CHAT_SEQS} seqs ON seqs.stagedSeq = s.chatSeq;

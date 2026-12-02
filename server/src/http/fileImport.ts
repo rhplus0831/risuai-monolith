@@ -1,3 +1,4 @@
+import { cleanupStaging } from "./spool.ts";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import type { Context } from "hono";
@@ -304,7 +305,7 @@ function admit(
                 }
                 await lifetime.handle?.close().catch(() => {});
                 if (lifetime.staging && !lifetime.kept) {
-                    await fs.rm(lifetime.staging, { recursive: true, force: true }).catch(() => {});
+                    await cleanupStaging(lifetime.staging);
                 }
                 slot.busy = false;
                 release();

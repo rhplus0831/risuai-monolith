@@ -120,6 +120,7 @@ export function registerCharxImportRoutes(
         /** The import slot shared with the module import (`createServerContext`); a slot of its own without one. */
         slot?: ImportSlot;
         /** Most decoded bytes of one entry, and the declared-size rules made from it (default `MAX_CHARX_ENTRY_BYTES`; tests lower it). */
+        trackUncommittedAssets?: (keys: Iterable<string>) => void;
         maxEntryBytes?: number;
     },
 ) {
@@ -140,13 +141,20 @@ export function registerCharxImportRoutes(
             },
             prepare: (handle) => planCharxFile(handle, maxEntryBytes),
             refusal,
-            lines: (plan, stream) => charxLines({ savePath, snapshots, diagnostics }, plan, stream, { maxEntryBytes }),
+            lines: (plan, stream) =>
+                charxLines(
+                    { savePath, snapshots, diagnostics, trackUncommittedAssets: arg.trackUncommittedAssets },
+                    plan,
+                    stream,
+                    { maxEntryBytes },
+                ),
         }),
     );
 }
 
 /** What a CharX read needs beyond its file: the storage, its maintenance gate, and the journal. */
 export type CharxLinesDeps = {
+    trackUncommittedAssets?: (keys: Iterable<string>) => void;
     savePath: string;
     snapshots: SnapshotManager;
     diagnostics?: DiagnosticsRecorder;
@@ -161,11 +169,13 @@ export type CharxLinesDeps = {
  * as the module import does. `maxEntryBytes` is the decoded cap (default `MAX_CHARX_ENTRY_BYTES`).
  */
 export async function* charxLines(
-    { savePath, snapshots, diagnostics }: CharxLinesDeps,
+    { savePath, snapshots, diagnostics, trackUncommittedAssets }: CharxLinesDeps,
     { entries, total }: CharxFilePlan,
     { handle, signal, finalize }: FileImportStream,
     options: { realm?: boolean; maxEntryBytes?: number } = {},
 ): AsyncGenerator<Uint8Array> {
+    const published = new Set<string>();
+    let committed = false;
     try {
         let card: string | null = null;
         let moduleData: string | null = null;
@@ -218,6 +228,7 @@ export async function* charxLines(
                 }
                 writtenSinceCheck += Math.ceil(Math.max(1, bytes.byteLength) / allocationUnit) * allocationUnit;
                 assets[entry.name] = key;
+                published.add(key);
             }
             if (entry.kind === "asset") {
                 done += 1;
@@ -235,6 +246,8 @@ export async function* charxLines(
         );
         recordSafely(diagnostics, { kind: "lifecycle", phase: options.realm ? "realmImport" : "charxImport" });
         await finalize();
+        if (signal.aborted) return;
+        committed = true;
         yield result;
     } catch (error) {
         const known =
@@ -255,7 +268,11 @@ export async function* charxLines(
                     : "Import failed";
         yield ndjsonLine({ error: message } satisfies CharxImportFailure);
     } finally {
-        await finalize();
+        try {
+            if (!committed && published.size > 0) trackUncommittedAssets?.(published);
+        } finally {
+            await finalize();
+        }
     }
 }
 

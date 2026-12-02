@@ -1,3 +1,4 @@
+import { retryStagingCleanup } from "./http/spool.ts";
 import type { Credential, Database, ModelProfile } from "../../shared/database.ts";
 import { credentialSlotOf } from "../../shared/llm/credentialSlots.ts";
 import { resolveModelInfo } from "../../shared/llm/models.ts";
@@ -314,6 +315,8 @@ export function createServerContext(options: {
     remoteCommandOptions?: { now?: () => number; limits?: Partial<RemoteCommandLimits> };
     /** The thumbnail encoder loader and generation limits (default 2 running, 32 queued). */
     thumbnailOptions?: ThumbnailOptions;
+    maintenanceIntervalMs?: number;
+    transformersMaxCacheBytes?: number;
     /** Retention scan clocks, grace, chunk yield, disk probe, and timer delays (tests). */
     assetLifecycle?: AssetLifecycleOptions;
     /** The chat trash purge's clock and timer delays (tests). */
@@ -414,7 +417,12 @@ export function createServerContext(options: {
         return ui?.chatHistoryEnabled !== false;
     };
     // The setting is read inside the write it precedes, so its failure fails that write.
-    chatLossCapture = createChatLossCapture({ history: chatHistory, enabled: chatHistoryEnabled });
+    chatLossCapture = createChatLossCapture({
+        history: chatHistory,
+        enabled: chatHistoryEnabled,
+        databaseFile: path.join(savePath, "data", "resources.sqlite"),
+        afterCapture: () => chatHistoryPass.requestCleanup(),
+    });
     const eventSockets = createEventSockets({
         feed: changeFeed,
         epoch: () => resources.epoch(),
@@ -551,9 +559,23 @@ export function createServerContext(options: {
         maxBytes: parseRequestHistoryMaxBytes(process.env.RISU_REQUEST_HISTORY_MAX_BYTES),
         limit: () => clampRequestHistoryLimit(readProviders()?.requestHistoryLimit),
     });
+    changeFeed.subscribe((event) => {
+        if (event.type === "epoch") {
+            // Restore installs validated rows without reading their bodies on its commit path.
+            setTimeout(() => {
+                if (!shuttingDown) requestHistory.pruneNow();
+            }, 0).unref?.();
+        } else if (
+            event.type === "change" &&
+            event.changes.resources.some((change) => change.kind === RESOURCE_KIND.providers)
+        ) {
+            requestHistory.pruneNow();
+        }
+    });
     const transformers = createTransformers({
         cacheDir: path.join(savePath, "models", "transformers"),
         network: options.transformersNetwork,
+        maxCacheBytes: options.transformersMaxCacheBytes,
     });
     const thumbnails = createThumbnailService({
         ...options.thumbnailOptions,
@@ -576,6 +598,32 @@ export function createServerContext(options: {
     let assetOffsetLogged = false;
     const thumbnailSweepController = new AbortController();
     let thumbnailSweep: Promise<void> | undefined;
+    let maintenanceTimer: ReturnType<typeof setInterval> | undefined;
+    let storageMaintenance: Promise<void> | undefined;
+    function maintainStorage() {
+        if (shuttingDown || snapshots.gate.active || storageMaintenance) return;
+        storageMaintenance = snapshots
+            .exclusive(async () => {
+                const shouldStop = () => shuttingDown || snapshots.gate.active;
+                if (shouldStop()) return;
+                await resources.incrementalVacuum({ shouldStop });
+                if (shouldStop()) return;
+                resources.checkpointWal();
+                requestHistory.pruneNow();
+                await requestHistory.incrementalVacuum({ shouldStop });
+                if (shouldStop()) return;
+                requestHistory.checkpointWal();
+                resources.reconcilePendingPluginStorageDeletions();
+                await thumbnails.sweep(thumbnailSweepController.signal);
+                if (shouldStop()) return;
+                await transformers.evictModelCache?.();
+                await retryStagingCleanup();
+            })
+            .catch((error) => console.error("Storage maintenance failed:", error))
+            .finally(() => {
+                storageMaintenance = undefined;
+            });
+    }
     const embeddings = createEmbeddings({ cache: vectorCache, transformers });
     const llmRequests = createLlmRequests({
         store: resources,
@@ -756,6 +804,7 @@ export function createServerContext(options: {
         shuttingDown = true;
         oocShutdown.abort();
         thumbnailSweepController.abort();
+        clearInterval(maintenanceTimer);
         assetLifecycle.beginShutdown();
         chatTrashPurge.beginShutdown();
         characterTrashPurge.beginShutdown();
@@ -1284,6 +1333,7 @@ export function createServerContext(options: {
         thumbnails,
     });
     registerBackupRoutes(app, {
+        trackUncommittedAssets: assetLifecycle.trackUncommittedAssets,
         statfs: options.assetLifecycle?.statfs,
         exportHolds: upstreamExportStaging,
         savePath,
@@ -1347,6 +1397,7 @@ export function createServerContext(options: {
         slot: importSlot,
     });
     registerCharxImportRoutes(app, {
+        trackUncommittedAssets: assetLifecycle.trackUncommittedAssets,
         savePath,
         snapshots,
         auth,
@@ -1419,7 +1470,7 @@ export function createServerContext(options: {
         },
         /**
          * Starts job garbage collection, the snapshot and diagnostics timers, the thumbnail cache
-         * sweep, the daily read-only asset scan, the hourly chat trash purge, and the chat history
+         * sweep, the daily asset scan and reclamation, the hourly chat trash purge, and the chat history
          * pass (two minutes after this call, then at the interval its setting names after each run).
          * The sweep, scan, purge, and pass start once per context and stop at shutdown. `main.ts`
          * calls this after `serve()`.
@@ -1430,6 +1481,8 @@ export function createServerContext(options: {
             diagnostics.start();
             if (!shuttingDown) {
                 assetLifecycle.start();
+                maintenanceTimer ??= setInterval(maintainStorage, options.maintenanceIntervalMs ?? 15 * 60_000);
+                maintenanceTimer.unref?.();
                 chatTrashPurge.start();
                 characterTrashPurge.start();
                 chatHistoryPass.start();
@@ -1467,6 +1520,7 @@ export function createServerContext(options: {
                 chatHistoryPass.close(),
                 transforms.close(),
                 thumbnailSweep,
+                storageMaintenance,
             ])
                 .then(() => generationJobs.dispose())
                 // An admitted scene-budget read can return its saved page once its queued count rejects.

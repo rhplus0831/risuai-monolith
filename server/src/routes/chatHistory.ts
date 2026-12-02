@@ -1,3 +1,4 @@
+import { cleanupStaging } from "../http/spool.ts";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import type { Context, Hono, MiddlewareHandler } from "hono";
@@ -619,7 +620,7 @@ export function registerChatHistoryRoutes(
                     await prepared?.catch(() => {});
                     await staged.handle?.close().catch(() => {});
                     if (staged.dir) {
-                        await fs.rm(staged.dir, { recursive: true, force: true }).catch(() => {});
+                        await cleanupStaging(staged.dir);
                     }
                 } finally {
                     exporting = false;
@@ -742,7 +743,7 @@ export function registerChatHistoryRoutes(
             }
         } finally {
             if (staging) {
-                await fs.rm(staging, { recursive: true, force: true }).catch(() => {});
+                await cleanupStaging(staging);
             }
         }
     }

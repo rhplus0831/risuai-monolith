@@ -1,3 +1,4 @@
+import { cleanupStaging } from "../http/spool.ts";
 import { createHash, type Hash, randomUUID } from "node:crypto";
 import { type BigIntStats, type Dirent, mkdirSync, rmSync } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
@@ -293,7 +294,7 @@ async function stageStorageFile(savePath: string, key: string, bytes: Uint8Array
     const tmpPath = path.join(savePath, TMP_DIR);
     await fs.mkdir(tmpPath, { recursive: true });
     const stagedPath = path.join(tmpPath, `${randomUUID()}.tmp`);
-    const discard = () => fs.rm(stagedPath, { force: true }).catch(() => {});
+    const discard = () => cleanupStaging(stagedPath);
     const expectedHex = contentNameHash(key);
     const hash = expectedHex !== null && hashHex === undefined ? createHash("sha256") : null;
     try {
@@ -875,6 +876,7 @@ export function registerStorageRoutes(
             // Flush the staged file before renaming, then sync its directory before acknowledging
             // the write. Directory-sync refusals (EINVAL/EPERM) are tolerated on unsupported mounts.
             await writeStorageFile(savePath, key, fileContent, hashHex);
+            await thumbnails.removeKey(key);
         } finally {
             admitted.leave();
         }
@@ -921,7 +923,7 @@ export function registerStorageRoutes(
             staged = null;
             if (current) {
                 await current.out.close().catch(() => {});
-                await fs.rm(current.file, { force: true }).catch(() => {});
+                await cleanupStaging(current.file);
             }
         };
         /** Applies one parser event; an answer when it refuses the batch. */
@@ -965,6 +967,7 @@ export function registerStorageRoutes(
                     signal: c.req.raw.signal,
                     publish: async (fullPath) => {
                         await fs.rename(current.file, fullPath);
+                        await thumbnails.removeKey(current.key);
                         if (stat) assetVerification.recordVerification(fullPath, stat, ok);
                     },
                 });

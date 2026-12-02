@@ -116,6 +116,7 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
     let closed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let active: Promise<ChatHistoryRunAnswer> | undefined;
+    let cleanupQueued = false;
     const logged = new Set<string>();
 
     // Never throws: it runs where the pass must not throw.
@@ -287,6 +288,7 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
                 return;
             }
             const vacuum = await history.incrementalVacuum({ shouldStop: interrupted, yieldTurn });
+            if (!interrupted()) history.checkpointWal?.();
             if (vacuum.outcome !== "ok") {
                 fail("Vacuum", vacuum);
             }
@@ -390,6 +392,27 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
     }
 
     return {
+        /** Coalesce captures made inside resource writes; run only after those writes return. */
+        requestCleanup() {
+            if (cleanupQueued || closed) return;
+            cleanupQueued = true;
+            const epoch = store.epoch();
+            setImmediate(() => {
+                cleanupQueued = false;
+                if (closed || suspended || gate.active || active || store.epoch() !== epoch) return;
+                try {
+                    const ui = readUi();
+                    history.markOrphans();
+                    if (ui)
+                        history.cleanup({
+                            days: normalizeChatHistoryDays(ui.chatHistoryDays),
+                            maxMb: normalizeChatHistoryMaxMb(ui.chatHistoryMaxMb),
+                        });
+                } catch (error) {
+                    logOnce("cleanup", `History cleanup failed: ${errorText(error)}`);
+                }
+            }).unref?.();
+        },
         /** Starts the timer once; a closed pass does not start. */
         start() {
             if (started || closed) {
