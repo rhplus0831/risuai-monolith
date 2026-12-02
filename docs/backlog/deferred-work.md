@@ -316,3 +316,9 @@ Not planned (the plan's Outside this plan list).
 - `SRV1-14` full background pre-maintenance restore swap: `H1` added the bounded pre-maintenance validation check; a full background swap remains deferred.
 - `SRV2-14` client-side plugin uninstall wiring: `H2` landed server-side `pendingPluginStorageDeletion` and `deletePluginAndOwnedStorage` in `resourceStore.ts`; wiring the client uninstall path to invoke it remains follow-up. Until then nothing enqueues a deletion, yet every transaction commit still prepares and runs `SELECT name FROM pendingPluginStorageDeletion` on the empty queue (`reconcilePluginStorageInTransaction` in `server/src/data/resourceStore.ts`, called from `commitTransaction`).
 - Q14 conservatively retained external/persistence compatibility contracts (verified in `H3`): `GET /proxy` and `POST /proxy` (`server/src/routes/proxy.ts`), `GET /api/remove` and `GET /api/list` (`server/src/routes/storage.ts`), `openai-completions` auxiliary proxy op (`server/src/llm/auxOps.ts`), `isGroupChat` strict LLM wire field (`server/src/routes/llm.ts`, `shared/llm/request.ts`), `generationReceipts.progress` nullable legacy SQLite column (`server/src/data/generationReceipts.ts`), `keepSessionAlive: "pip"` persisted UI value (`shared/database.ts`, `server/src/data/normalize/ui.ts`), and legacy backup/card/archived-group deserialization fields (`shared/sections.ts`, `server/src/data/upstream/importDatabase.ts`, `shared/database.ts`, `src/ts/characterCards.ts`, `server/src/data/normalize/characters.ts`).
+
+## Auxiliary Secrets Write-Only
+
+- MCP OAuth refresh tokens and client secrets (`authRefreshes`) stay readable: the OAuth flow runs in the tab (`src/ts/process/mcp/mcplib.ts`).
+- Plugin argument values and plugin storage hold arbitrary strings and are not managed keys; plugin `setDatabase` with a credential name lands in plugin storage.
+- Credentials typed into `additionalParams` or `customModels.params` header lines stay readable.
