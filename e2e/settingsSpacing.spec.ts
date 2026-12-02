@@ -78,7 +78,6 @@ const pages: SettingsView[] = [
         row: [
             "adv.showUnrec",
             "adv.useExp",
-            "display.hideApiKey",
             "adv.imgComp",
             "adv.legacyMedia",
             "adv.allowExt",
