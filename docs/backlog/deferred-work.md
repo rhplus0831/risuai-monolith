@@ -310,3 +310,11 @@ Not planned (the plan's Outside this plan list).
 - Server-side filters for `/runs` pagination in long chats.
 - Separate input buckets for preset `instructions` and character `ownerInstructions`.
 - Per-run timeline charts and multi-chat analytics outside the open chat's memory panel.
+
+## Audit Remediation — Phase 2 (2026-12-02)
+
+- `NET1-7` disabled-plugin boot script/storage omission in `resourceBoot.ts`: deferred because `plugins` and `pluginStorage` remain synchronous write-through records editable in safe boot (`F3` already skips `v3.svelte.ts` runtime load and defers TypeScript transpilation for disabled plugins).
+- `TOK1-14` CoT prose instruction trimming: skipped because golden prompt fixtures pin the exact instruction wording.
+- `SRV1-14` full background pre-maintenance restore swap: `H1` added the bounded pre-maintenance validation check; a full background swap remains deferred.
+- `SRV2-14` client-side plugin uninstall wiring: `H2` landed server-side `pendingPluginStorageDeletion` and `deletePluginAndOwnedStorage` in `resourceStore.ts`; wiring the client uninstall path to invoke it remains follow-up.
+- Q14 conservatively retained external/persistence compatibility contracts (verified in `H3`): `GET /proxy` and `POST /proxy` (`server/src/routes/proxy.ts`), `GET /api/remove` and `GET /api/list` (`server/src/routes/storage.ts`), `openai-completions` auxiliary proxy op (`server/src/llm/auxOps.ts`), `isGroupChat` strict LLM wire field (`server/src/routes/llm.ts`, `shared/llm/request.ts`), `generationReceipts.progress` nullable legacy SQLite column (`server/src/data/generationReceipts.ts`), `keepSessionAlive: "pip"` persisted UI value (`shared/database.ts`, `server/src/data/normalize/ui.ts`), and legacy backup/card/archived-group deserialization fields (`shared/sections.ts`, `server/src/data/upstream/importDatabase.ts`, `shared/database.ts`, `src/ts/characterCards.ts`, `server/src/data/normalize/characters.ts`).
