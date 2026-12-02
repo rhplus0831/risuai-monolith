@@ -37,10 +37,11 @@ Sources the entries name (drop a line when no entry names it any more):
 
 - [Assets](#assets): 2
 - [Diagnostics](#diagnostics): 2
-- [Models and tools](#models-and-tools): 5
+- [Models and tools](#models-and-tools): 6
 - [Plugins](#plugins): 2
 - [Scripts and triggers](#scripts-and-triggers): 1
 - [Server backups](#server-backups): 2
+- [Structured Memory](#structured-memory): 3
 - [Sync and live updates](#sync-and-live-updates): 1
 - [Docs, comments and tests](#docs-comments-and-tests): 6
 
@@ -215,6 +216,19 @@ refusal that does not name the model id.
 
 **Suggested handling:** trim the model id in the tab (or reject it in the input) rather than widening the row.
 
+### A job's chat token counts take no abort signal
+
+`jobChatTokenCounter` (`server/src/prompt/runner.ts:905`) calls `deps.tokens.count(text, tokenScopeFor(requestDb))`
+with no abort signal, and `Promise.all` never cancels siblings, so a stopped or failed send leaves its submitted counts
+queued: remote Google counts (`server/src/prompt/tokens.ts`) and local worker-lane counts
+(`server/src/prompt/tokenizers/workerHost.ts`) run to completion. `buildMemoryCard` submits every lane's lines and plain
+forms at once, which makes that leftover batch larger. Read only.
+
+**Why it matters:** a stopped send still spends remote count requests and worker time that delay the next send's
+counts.
+
+**Suggested handling:** thread the job signal into `count` and drop queued, not yet dispatched entries on abort.
+
 ## Plugins
 
 ### `setChatToIndex` reports nothing for a blocked write even when asked to
@@ -322,6 +336,48 @@ upstream commit's failed publications would be missing from it.
 
 **Suggested handling:** decide together with the ledger: pass `trackUncommittedAssets` to the upstream routes too, or
 remove the ledger and the option from all three paths.
+
+## Structured Memory
+
+### Held pending events ride in every patch prompt
+
+`settlePendingTargets` (`server/src/prompt/memory/structured/writer.ts:428`) keeps a target whose page still exists and
+was not shown, so an event whose targets are all on trashed or `allLocked` pages stays pending. When a window flushes,
+`earlier` is the whole `pending` list (`writer.ts:1356`, kept so permanently deleted targets settle), and `patchSlots`
+(`server/src/prompt/memory/structured/prompts.ts:563`) puts every `earlier` event's text into the patch prompt; the
+manual flush does the same. Held events no longer count toward `patchBatchEvents`, but nothing caps them in the prompt.
+Read only.
+
+**Why it matters:** each flush pays input tokens for the whole held backlog, and a large one can push the patch call to
+`inputTooLarge` and stall recording until the person restores or unlocks the pages.
+
+**Suggested handling:** pass only events with a shown target as prompt `earlier` while still settling all of them, or
+cap held events in the prompt.
+
+### A multi-line CBS comment does not hide a name
+
+`pageNamedInTexts` (`server/src/prompt/memory/structured/pages.ts:235`) removes CBS comments with the same regexes as
+lore's `searchMatch` (`shared/lore/activation.ts:272`), `/\{\{\/\/(.+?)\}\}/g` and `/\{\{comment:(.+?)\}\}/g`. `.`
+does not match a newline, so a comment spanning lines stays in the text and a name inside it still names a page (writer
+cast, retrieval) and still activates lorebook entries. Read only.
+
+**Why it matters:** an author who hides a name in a multi-line comment gets an extra cast row or lore activation.
+
+**Suggested handling:** `[\s\S]+?` (or the `s` flag) in both places; it changes lore activation for existing cards, so
+it is the owner's call.
+
+### Restore accepts unknown and duplicate headings on character pages
+
+`isSection` (`server/src/prompt/memory/structured/restore.ts:117`) checks `heading: isText` and `isPage` (`:136`) does
+not reject duplicate headings, so a restored or imported character page can hold `["custom", "inventory",
+"inventory"]` (an Astra probe). Retrieval, compaction, the writer's slot rules, and the send manifest's `slots` address
+a character section by its `CHARACTER_SECTION_SLOTS` key. Reproduced by a probe, not in the app.
+
+**Why it matters:** an unknown heading renders on `always` character pages but never in the pages lane, and duplicates
+make "the" slot ambiguous for deltas and compaction; per-slot code has to defend against both.
+
+**Suggested handling:** validate character headings against `CHARACTER_SECTION_SLOTS` and refuse duplicates in
+`parseRestoredRecords`; refusing hand-edited packages is the owner's call.
 
 ## Sync and live updates
 
