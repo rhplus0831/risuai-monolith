@@ -277,10 +277,10 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
 - See `REQUEST_HISTORY_JOB_METERS` for what the wall-time meters include. Embeddings, vector cache reads and CBS on the
   main thread have no meter. Formatting between the memory step and the request is part of the second `preparing` span.
   Decision: owner, 2026-11-26: the four stages first, with only the meters that are cheap to take.
-- Both sockets' protocol number reaches only the server console (`[Live-update socket] proto=…`,
-  `[Generation socket] proto=…`): the Diagnostics events (`DIAGNOSTIC_EVENT_KINDS`, `shared/diagnostics.ts`) and
-  `logEvent` carry none, so a protocol floor decision would read console logs. Decision: Found Issues Clearance Q8
-  (owner, 2026-11-09): no floor is planned.
+- Both sockets' protocol number reaches only the server console at the debug level (`RISU_LOG_LEVEL=debug`;
+  `[Live-update socket] proto=…`, `[Generation socket] proto=…`): the Diagnostics events (`DIAGNOSTIC_EVENT_KINDS`,
+  `shared/diagnostics.ts`) and `logEvent` carry none, so a protocol floor decision would read console logs. Decision:
+  Found Issues Clearance Q8 (owner, 2026-11-09): no floor is planned.
 - Daily event appends are unsynced, so a power loss can lose recent events. See `publishState` and `writeAtomic` in
   `server/src/diagnostics/journal.ts` for staged-file durability. Decision: owner, 2026-11-10 (known-issues review):
   events are diagnostics, not user data.

@@ -1046,9 +1046,10 @@ export function createServerContext(options: {
     // it. Without the first the client shows only a "self-host server required" notice, so
     // `/index.html` must not fall through to the raw static file.
     const serveIndex = async (c: Context<AppEnv>) => {
-        const clientIP =
-            c.req.header("x-forwarded-for") || clientIp(c) || c.env?.incoming?.socket?.remoteAddress || "Unknown IP";
-        console.log(`[Server] ${new Date().toISOString()} | Connection from: ${clientIP}`);
+        // A debug line (`RISU_LOG_LEVEL=debug`). The address follows `TRUST_PROXY` like the rate limits:
+        // a client's own `X-Forwarded-For` is not believed unless a trusted proxy is configured.
+        const clientIP = clientIp(c) || c.env?.incoming?.socket?.remoteAddress || "Unknown IP";
+        console.debug(`[Server] ${new Date().toISOString()} | Connection from: ${clientIP}`);
 
         return serveCachedIndex(c, path.join(distPath, "index.html"), aiDisclosure);
     };

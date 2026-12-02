@@ -10,7 +10,9 @@ import path from "node:path";
 
 /**
  * Where `main.ts` listens and stores, from its environment. `PORT` (default 6001) and `RISU_HOST`
- * (unset: every interface, Node's default) pick the listener; `RISU_SAVE_DIR` (relative to the root)
+ * (unset: every interface, Node's default) pick the listener. `localOnly` (`--local-only`, which
+ * `pnpm run server:local-only` passes) listens on `127.0.0.1` so no other device can connect; a
+ * `RISU_HOST` that is not a numeric loopback address then throws instead of being ignored; `RISU_SAVE_DIR` (relative to the root)
  * replaces `cwd/save`. `RISU_AGENT_DEV_AUTH_BYPASS=TRUE` (or `1`, any case) lets every protected route
  * through without a login (`pnpm dev:agent`, `util/agentDev.mjs`); it is refused unless `RISU_HOST` is
  * a loopback address, so the bypass can never answer another machine. A flag value other than true,
@@ -26,9 +28,24 @@ export type ListenConfig = {
     authBypass: boolean;
 };
 
+/** The address `localOnly` listens on when `RISU_HOST` names none. */
+export const LOCAL_ONLY_HOST = "127.0.0.1";
+
 /** Resolves port, host, save directory, and the loopback-restricted authentication bypass. */
-export function readListenConfig(env: NodeJS.ProcessEnv, rootDir: string): ListenConfig {
-    const hostname = env.RISU_HOST?.trim() || undefined;
+export function readListenConfig(
+    env: NodeJS.ProcessEnv,
+    rootDir: string,
+    options: { localOnly?: boolean } = {},
+): ListenConfig {
+    let hostname = env.RISU_HOST?.trim() || undefined;
+    if (options.localOnly) {
+        if (hostname && !isLoopbackHost(hostname)) {
+            throw new Error(
+                `--local-only listens only on a loopback address, but RISU_HOST is ${hostname}; unset RISU_HOST or set it to 127.0.0.1`,
+            );
+        }
+        hostname ??= LOCAL_ONLY_HOST;
+    }
     const authBypass = parseFlag(env.RISU_AGENT_DEV_AUTH_BYPASS, "RISU_AGENT_DEV_AUTH_BYPASS");
     if (authBypass && !(hostname && isLoopbackHost(hostname))) {
         throw new Error(

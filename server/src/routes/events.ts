@@ -174,7 +174,7 @@ export function createEventSockets(options: {
 
     function attach(ws: WebSocket, proto: number | null) {
         protocols.set(ws, proto);
-        console.info(`[Live-update socket] proto=${proto ?? "none"}`);
+        console.debug(`[Live-update socket] proto=${proto ?? "none"}`);
         let ping: ReturnType<typeof setInterval> | undefined;
         const drop = () => {
             clearInterval(ping);

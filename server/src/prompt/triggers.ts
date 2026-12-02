@@ -40,7 +40,8 @@ export { displayAllowList, requestAllowList };
  * `v2RunTrigger` keeps the display mode, display data, and temporary variables; `v2Command` always
  * targets the job's chat; Lua character setters reach the native getters of the running triggers;
  * `v2CheckSimilarity` searches with the server's embeddings (a failure of the search is the run's
- * error, as on the client); `v2ConsoleLog` goes to the server log. Lore effects write only their target
+ * error, as on the client); `v2ConsoleLog` goes to the server log at the debug level (`RISU_LOG_LEVEL=debug`), since its value
+ * can be chat text. Lore effects write only their target
  * entry in the current record (by id, or a checked index for legacy entries); their working copy follows
  * each effect.
  */
@@ -922,7 +923,7 @@ export function createTriggerRuntime(host: TriggerHost) {
                     }
                     case "v2ConsoleLog": {
                         const sourceValue = operand(effect.sourceType, effect.source);
-                        console.log("[Trigger]", sourceValue);
+                        console.debug("[Trigger]", sourceValue);
                         break;
                     }
                     case "v2StopTrigger": {

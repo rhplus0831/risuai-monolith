@@ -62,7 +62,17 @@ pnpm run server
 
 Then open `http://localhost:6001/`. The server listens on `PORT` (default 6001) and switches to HTTPS when `server/ssl/certificate/server.key` and `server.crt` exist.
 
-The first browser to open the server sets its password. To choose the password before the first start, set `RISU_PASSWORD_SHA256` to its SHA-256 hex digest (`printf '%s' '<password>' | sha256sum`). The server listens on every network interface unless `RISU_HOST` names an address, and keeps its data in `save/` unless `RISU_SAVE_DIR` names another directory.
+The first browser to open the server sets its password. To choose the password before the first start, set `RISU_PASSWORD_SHA256` to its SHA-256 hex digest (`printf '%s' '<password>' | sha256sum`). The server keeps its data in `save/` unless `RISU_SAVE_DIR` names another directory.
+
+The server listens on every network interface, so other devices on your network can open it (and set its password if you have not). If only this computer should reach it, start it with:
+
+```
+pnpm run server:local-only
+```
+
+It then listens on `127.0.0.1` only (`./server.sh --local-only` and `server.bat --local-only` do the same). To pick another address, set `RISU_HOST`.
+
+The server console prints startup, shutdown, and failures. Set `RISU_LOG_LEVEL=debug` to also print each page load's address, failed logins, and trigger console output, or `warn`/`error` for less. In the app, Settings → Advanced → Developer & diagnostics → Print debug output does the same for this browser's console.
 
 To use the server from another device, serve it over HTTPS, either with the certificate files above or behind a reverse proxy (set `TRUST_PROXY` for the proxy). Signing in and notifications use browser features that work only on HTTPS or `localhost`.
 

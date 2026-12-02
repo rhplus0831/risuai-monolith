@@ -102,6 +102,20 @@ describe("GET / and /index.html", () => {
         }
     });
 
+    it("logs each page load only at the debug level, with an address that ignores an untrusted X-Forwarded-For", async () => {
+        const { app } = freshServer();
+        const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+        const log = vi.spyOn(console, "log").mockImplementation(() => {});
+        const res = await app.request("/", { headers: { "x-forwarded-for": "6.6.6.6" } });
+        expect(res.status).toBe(200);
+        const lines = debug.mock.calls
+            .map((args) => String(args[0]))
+            .filter((line) => line.includes("Connection from"));
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).not.toContain("6.6.6.6");
+        expect(log.mock.calls.flat().join(" ")).not.toContain("Connection from");
+    });
+
     describe("AI disclosure", () => {
         const entryUrls = ["/", "/index.html", "/settings/model"];
         const indexWithDisclosure = (enabled: boolean) =>

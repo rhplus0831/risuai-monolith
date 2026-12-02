@@ -17,4 +17,13 @@ pnpm run build
 # Nginx, Caddy, Cloudflare Tunnel, or a managed platform that forwards client IPs.
 # export TRUST_PROXY="${TRUST_PROXY:-1}"
 
-pnpm run server
+# Console detail: error, warn, info (default), or debug (adds each page load's address, failed logins,
+# and trigger console output).
+# export RISU_LOG_LEVEL="${RISU_LOG_LEVEL:-info}"
+
+# `./server.sh --local-only` lets only this computer connect (it listens on 127.0.0.1).
+if [ "${1:-}" = "--local-only" ]; then
+    pnpm run server:local-only
+else
+    pnpm run server
+fi

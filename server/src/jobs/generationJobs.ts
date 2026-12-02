@@ -2905,7 +2905,7 @@ export function createGenerationJobs(options: {
         if (metaFields) fieldMetadata.add(ws);
         if (receipts) recordReceipts.add(ws);
         socketFlags.set(ws, { proto });
-        console.info(`[Generation socket] proto=${proto ?? "none"}`);
+        console.debug(`[Generation socket] proto=${proto ?? "none"}`);
         const owner = (!!ticket || !viewer) && clientId === job.ownerClientId;
         (owner ? job.sockets : job.viewers).add(ws);
         if (owner) {

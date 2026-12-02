@@ -405,7 +405,8 @@ describe("chat, character, persona, and UI effects", () => {
                 ]),
             ],
         });
-        const log = vi.spyOn(console, "log").mockImplementation(() => {});
+        // `v2ConsoleLog` prints at the debug level (`RISU_LOG_LEVEL=debug`).
+        const log = vi.spyOn(console, "debug").mockImplementation(() => {});
         h.answers.push("Ada", "b");
         const result = await h.run();
         expect(result?.chat.scriptstate).toEqual({ $name: "Ada", $pick: "b" });

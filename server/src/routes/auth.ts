@@ -210,7 +210,8 @@ export function createAuthStore(
         }
         const body = failureBodies[failure];
         if (body.log) {
-            console.log(body.log);
+            // Per request under repeated unauthorized calls: a debug line (`RISU_LOG_LEVEL=debug`).
+            console.debug(body.log);
         }
         return c.json({ error: body.error }, body.status);
     }

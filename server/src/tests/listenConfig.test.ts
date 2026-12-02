@@ -62,6 +62,26 @@ describe("readListenConfig", () => {
     );
 });
 
+describe("readListenConfig localOnly (pnpm run server:local-only)", () => {
+    it("listens on 127.0.0.1 when RISU_HOST is unset or blank", () => {
+        expect(readListenConfig({}, ROOT, { localOnly: true }).hostname).toBe("127.0.0.1");
+        expect(readListenConfig({ RISU_HOST: "  " }, ROOT, { localOnly: true }).hostname).toBe("127.0.0.1");
+    });
+
+    it("keeps a numeric loopback RISU_HOST", () => {
+        expect(readListenConfig({ RISU_HOST: "::1" }, ROOT, { localOnly: true }).hostname).toBe("::1");
+        expect(readListenConfig({ RISU_HOST: "127.0.0.2" }, ROOT, { localOnly: true }).hostname).toBe("127.0.0.2");
+    });
+
+    it.each(["0.0.0.0", "::", "192.168.1.10", "localhost"])("refuses RISU_HOST %j instead of ignoring it", (host) => {
+        expect(() => readListenConfig({ RISU_HOST: host }, ROOT, { localOnly: true })).toThrow(/--local-only/);
+    });
+
+    it("allows the loopback-only bypass without RISU_HOST", () => {
+        expect(readListenConfig({ RISU_AGENT_DEV_AUTH_BYPASS: "1" }, ROOT, { localOnly: true }).authBypass).toBe(true);
+    });
+});
+
 describe("isLoopbackHost", () => {
     it.each(["127.0.0.1", "127.42.3.4", "127.255.255.255", "::1", "0:0:0:0:0:0:0:1"])("accepts %j", (host) => {
         expect(isLoopbackHost(host)).toBe(true);

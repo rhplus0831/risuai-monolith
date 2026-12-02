@@ -5,11 +5,12 @@ import path from "node:path";
 import { serve } from "@hono/node-server";
 import { createServerContext } from "./app.ts";
 import { errorFields } from "./diagnostics/log.ts";
-import { readListenConfig } from "./listenConfig.ts";
+import { isLoopbackHost, readListenConfig } from "./listenConfig.ts";
+import { applyLogLevel, parseLogLevel } from "./logLevel.ts";
 
 /**
  * The process entry (`pnpm run server`): the working directory is the root (`dist/`, `save/`,
- * `server/ssl/`). It listens with HTTPS when both `server/ssl/certificate/server.key` and
+ * `server/ssl/`). `--local-only` listens on `127.0.0.1` only (`readListenConfig`). `RISU_LOG_LEVEL` (`server/src/logLevel.ts`) is applied before anything else logs. It listens with HTTPS when both `server/ssl/certificate/server.key` and
  * `server.crt` can be read, else with HTTP (the read error is logged, never fatal), and hands
  * `TRUST_PROXY` to `createServerContext` (`server/src/http/clientIp.ts` parses it). WebSocket
  * upgrades and the background tasks (`attachWebSocket`, `startBackgroundTasks` in
@@ -47,7 +48,8 @@ async function getHttpsOptions(): Promise<{ key: Buffer; cert: Buffer } | null> 
 }
 
 async function startServer() {
-    const listen = readListenConfig(process.env, rootDir);
+    applyLogLevel(parseLogLevel(process.env.RISU_LOG_LEVEL), console);
+    const listen = readListenConfig(process.env, rootDir, { localOnly: process.argv.includes("--local-only") });
     const context = createServerContext({
         rootDir,
         savePath: listen.savePath,
@@ -83,6 +85,13 @@ async function startServer() {
             console.log(`[Server] ${protocol.toUpperCase()} server is running.`);
             const host = listen.hostname ?? "localhost";
             console.log(`[Server] ${protocol}://${host.includes(":") ? `[${host}]` : host}:${info.port}/`);
+            if (listen.hostname === undefined) {
+                console.log(
+                    "[Server] Other devices on your network can connect. To allow only this computer, start it with: pnpm run server:local-only",
+                );
+            } else if (isLoopbackHost(listen.hostname)) {
+                console.log("[Server] Only this computer can connect.");
+            }
             if (listen.savePath !== path.join(rootDir, "save")) {
                 console.log(`[Server] Storage: ${listen.savePath}`);
             }

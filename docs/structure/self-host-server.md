@@ -25,7 +25,12 @@ strictly checks the server and `shared/`.
   `SHUTDOWN_GRACE_MS`, `TRUST_PROXY`.
 - `server/src/listenConfig.ts` bind, storage, and development-auth settings: `readListenConfig`, `ListenConfig` (`PORT`,
   `RISU_HOST`, `RISU_SAVE_DIR`, `RISU_AGENT_DEV_AUTH_BYPASS`), `isLoopbackHost`, `parsePasswordSeed`,
-  `parseAssetClockOffset`. See `parsePasswordSeed` for `RISU_PASSWORD_SHA256`.
+  `parseAssetClockOffset`. See `parsePasswordSeed` for `RISU_PASSWORD_SHA256`. `--local-only`
+  (`pnpm run server:local-only`, `server.sh --local-only`, `server.bat --local-only`) binds `LOCAL_ONLY_HOST`.
+- `server/src/logLevel.ts` `parseLogLevel`, `applyLogLevel`: `RISU_LOG_LEVEL` (`error`, `warn`, `info` by default,
+  `debug`). `startServer` applies it first by silencing the console methods below the level. Per-request and
+  per-connection lines (each page load's address, failed JWT checks, socket protocols, rate-limit waits) and the
+  `v2ConsoleLog` trigger effect use `console.debug`, so they print only at `debug`.
 - `server/src/app.ts` the assembly of state, routes, and lifecycle: `createServerContext`, `RouteLimits`,
   `attachWebSocket`, `startBackgroundTasks`, `beginShutdown`, `dispose`.
 - `server/src/app.ts` `parseAiDisclosure` reads `RISU_AI_DISCLOSURE` once per context. The flag enables the empty-chat
