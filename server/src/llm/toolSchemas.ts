@@ -3,6 +3,34 @@ import type { ToolDescriptor } from "../../../shared/llm/request.ts";
 import type { ResolvedRequestModel } from "./request.ts";
 import { simplifySchema } from "./util.ts";
 
+/** Compare simplified schemas without changing caller-owned objects or array order. */
+function canonicalSchema(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(canonicalSchema);
+    if (value !== null && typeof value === "object") {
+        return Object.fromEntries(
+            Object.entries(value)
+                .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+                .map(([key, child]) => [key, canonicalSchema(child)]),
+        );
+    }
+    return value;
+}
+
+/** Keep the first identical declaration; conflicting declarations remain visible. */
+export function dedupeToolDescriptors(descriptors: readonly ToolDescriptor[]): ToolDescriptor[] {
+    const seen = new Set<string>();
+    return descriptors.filter((tool) => {
+        const key = JSON.stringify([
+            tool.name,
+            tool.description,
+            canonicalSchema(simplifySchema(structuredClone(tool.inputSchema))),
+        ]);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    });
+}
+
 /**
  * The offered MCP schemas in the resolved adapter's tools value, for a token estimate. Formats
  * that send no descriptors and empty lists have no charge. Responses' built-in search is separate.
@@ -14,6 +42,7 @@ export function serializeToolSchemas(
     if (resolved.kind !== "resolved" || descriptors.length === 0) {
         return null;
     }
+    descriptors = dedupeToolDescriptors(descriptors);
     let format = resolved.modelInfo.format;
     // Native Bedrock returns before anthropic.ts assigns body.tools; its proxy does not.
     if (format === LLMFormat.AWSBedrockClaude && resolved.aiModel !== "reverse_proxy") {

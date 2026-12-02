@@ -979,7 +979,9 @@ async function hypaV3Step(
         if (!outcome.ok) {
             return { ok: false as const, error: outcome.result.error };
         }
-        const prepared = outcome.prepared;
+        const prepared = job?.preview
+            ? { ...outcome.prepared, settings: { ...outcome.prepared.settings, enableSimilarityCorrection: false } }
+            : outcome.prepared;
         const execution = emptyHypaV3Execution(prepared);
         const selection = await select(prepared, execution, {
             trimUncovered: { tooMuchToken: TOO_MUCH_TOKEN },
@@ -1403,6 +1405,8 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         return result;
     };
 
+    // Injected lore is counted with its destination by positionParser in both template passes.
+    // Only standalone lore belongs in this bucket; charging injected text here would count it twice.
     const normalActives = lorepmt.actives.filter((v) => v.pos === "" && v.inject === null);
     for (const lorebook of normalActives) {
         unformated.lorebook.push({
@@ -1570,8 +1574,24 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         return { role: convertPromptRole[card.role], content };
     };
 
+    const chatTokenCache = new Map<string, Promise<number>>();
     const tokenizeChat = async (chat: OpenAIChat) => {
-        const tokens = await tokenizer.tokenizeChat(chat);
+        // Counts use content, name and multimodal type/dimensions; thoughts are not requested here.
+        const key = JSON.stringify([
+            chat.role,
+            chat.content,
+            chat.name,
+            chat.multimodals?.map(({ type, width, height }) => [type, width, height]),
+        ]);
+        let counted = chatTokenCache.get(key);
+        if (!counted) {
+            counted = tokenizer.tokenizeChat(chat).catch((error) => {
+                chatTokenCache.delete(key);
+                throw error;
+            });
+            chatTokenCache.set(key, counted);
+        }
+        const tokens = await counted;
         host.fence();
         return tokens;
     };
@@ -1693,16 +1713,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     break;
                 }
                 case "chat": {
-                    // The history is not built yet: this counts nothing (history is counted as it is pushed).
-                    const { start, end } = chatRange(card);
-                    if (start >= end) {
-                        break;
-                    }
-                    let chats = unformated.chats.slice(start, end);
-                    if (usingPromptTemplate && db.promptSettings.sendChatAsSystem && !card.chatAsOriginalOnSystem) {
-                        chats = systemizeChat(chats);
-                    }
-                    await tokenizeChatArray(chats);
+                    // History is counted as it is built below; no entries exist in this pass.
                     break;
                 }
                 case "memory": {
@@ -2088,24 +2099,47 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 currentTokens = hn.tokens;
                 memoryRun = { kind: "hanurai", coverage: "unknown" };
             } else if (memoryAlgorithm === "hypaMemoryV2") {
-                const room = detachedChat();
-                // The value the algorithm reads: its result is placed onto the value stored at the write.
-                const baseline = structuredClone(room.hypaV2Data);
-                const sp = await hypaMemoryV2(
-                    memory,
-                    chats,
-                    currentTokens,
-                    maxContextTokens,
-                    room,
-                    nowChatroom,
-                    memoryTokenizer,
-                );
-                host.fence();
-                if (sp.error) {
-                    return { type: "error", error: sp.error };
+                if (host.memoryJob?.preview) {
+                    // A preview keeps local history and never creates summaries or embeddings.
+                    const latestUser = chats.findLast((chat) => sourceOf.get(chat)?.user && !blankEntry(chat));
+                    while (currentTokens > maxContextTokens && chats.length > 2 && chats[0] !== latestUser) {
+                        currentTokens -= await tokenizeChat(chats[0]);
+                        chats.shift();
+                    }
+                } else {
+                    const room = detachedChat();
+                    // The value the algorithm reads: its result is placed onto the value stored at the write.
+                    const baseline = structuredClone(room.hypaV2Data);
+                    const sp = await hypaMemoryV2(
+                        memory,
+                        chats,
+                        currentTokens,
+                        maxContextTokens,
+                        room,
+                        nowChatroom,
+                        memoryTokenizer,
+                    );
+                    host.fence();
+                    if (sp.error) {
+                        return { type: "error", error: sp.error };
+                    }
+                    chats = sp.chats;
+                    currentTokens = sp.currentTokens;
+                    if (sp.memory) {
+                        const data = sp.memory;
+                        host.writeMemory((stored) => {
+                            const merged = mergeHypaV2Write(baseline, data, stored.hypaV2Data);
+                            if (!merged) {
+                                console.warn(
+                                    "[HypaV2] The memory data changed during the summary; this summary is not saved",
+                                );
+                            }
+                            return merged ? { hypaV2Data: merged } : null;
+                        });
+                    }
+
+                    currentChat = host.chat();
                 }
-                chats = sp.chats;
-                currentTokens = sp.currentTokens;
                 // HypaV2 plans with its legacy count, so the final recheck frees the response budget;
                 // the last two chats it always keeps stay: the recheck errors before dropping them.
                 for (const entry of chats.slice(-2)) {
@@ -2114,20 +2148,6 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     }
                 }
                 memoryRun = { kind: "hypaV2", coverage: "unknown" };
-                if (sp.memory) {
-                    const data = sp.memory;
-                    host.writeMemory((stored) => {
-                        const merged = mergeHypaV2Write(baseline, data, stored.hypaV2Data);
-                        if (!merged) {
-                            console.warn(
-                                "[HypaV2] The memory data changed during the summary; this summary is not saved",
-                            );
-                        }
-                        return merged ? { hypaV2Data: merged } : null;
-                    });
-                }
-
-                currentChat = host.chat();
             } else if (memoryAlgorithm === "hypaMemoryV3") {
                 const sources = hypaV3Sources(chats, historyStart, greetingSource, ms);
                 const step = await hypaV3Step(host, {
@@ -2410,6 +2430,8 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
 
     if (promptTemplate) {
         const template = promptTemplate;
+        const historySlices = new Map<string, OpenAIChat[]>();
+        const systemizedEntries = new Map<OpenAIChat, OpenAIChat>();
         for (const card of template) {
             switch (card.type) {
                 case "persona": {
@@ -2469,9 +2491,30 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     if (start >= end) {
                         break;
                     }
-                    let chats = unformated.chats.slice(start, end);
-                    if (usingPromptTemplate && db.promptSettings.sendChatAsSystem && !card.chatAsOriginalOnSystem) {
-                        chats = systemizeChat(chats);
+                    const asSystem = !!(
+                        usingPromptTemplate &&
+                        db.promptSettings.sendChatAsSystem &&
+                        !card.chatAsOriginalOnSystem
+                    );
+                    const key = JSON.stringify([start, end, asSystem]);
+                    let chats = historySlices.get(key);
+                    if (!chats) {
+                        chats = unformated.chats.slice(start, end);
+                        if (asSystem) {
+                            // Conversion mutates entries. Keep originals for cards that request original roles.
+                            chats = chats.map((original) => {
+                                const cached = systemizedEntries.get(original);
+                                if (cached) return cached;
+                                const [copy] = systemizeChat([clone(original)]);
+                                systemizedEntries.set(original, copy);
+                                const source = sourceOf.get(original);
+                                if (source) sourceOf.set(copy, source);
+                                if (memoryEntries.has(original)) memoryEntries.add(copy);
+                                if (protectedEntries.has(original)) protectedEntries.add(copy);
+                                return copy;
+                            });
+                        }
+                        historySlices.set(key, chats);
                     }
                     pushPrompts(chats);
                     if (db.automaticCachePoint && !hasCachePoint) {
@@ -2627,9 +2670,13 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     const promptBudget = maxContextTokens - db.maxResponse - reservedTokens;
     if (inputTokens > promptBudget) {
         // Overlapping ranges can share an entry: clearing it removes every occurrence from the prompt.
-        const keptTokens = () =>
-            formated.reduce((sum, chat) => sum + (keptEntry(chat) ? recheckTokens.get(chat)! : 0), 0);
-        inputTokens = keptTokens();
+        const occurrences = new Map<OpenAIChat, number>();
+        inputTokens = 0;
+        for (const chat of formated) {
+            if (!keptEntry(chat)) continue;
+            occurrences.set(chat, (occurrences.get(chat) ?? 0) + 1);
+            inputTokens += recheckTokens.get(chat)!;
+        }
         let pointer = 0;
         while (inputTokens > promptBudget) {
             if (pointer >= formated.length) {
@@ -2659,7 +2706,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             recheckCleared.add(chat);
             chat.content = "";
             delete chat.multimodals;
-            inputTokens = keptTokens();
+            inputTokens -= recheckTokens.get(chat)! * occurrences.get(chat)!;
         }
         formated = formated.filter((v) => v.content !== "" || (v.multimodals && v.multimodals.length > 0));
     }

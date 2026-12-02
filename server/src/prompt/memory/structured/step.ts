@@ -312,11 +312,7 @@ export async function selectMemory(
         maximum,
         lanes: prepared.lanes,
         storyDate: prepared.storyDate,
-        // Until ranking, an eligible undated event can still use the cheaper frame.
-        volatileEventsNeedAnchor:
-            structured.volatileBeforeLastUser &&
-            prepared.eligible.length > 0 &&
-            prepared.eligible.every(({ label }) => label !== undefined),
+        volatileBeforeLastUser: structured.volatileBeforeLastUser,
     });
     host.fence();
     if (preflight.type === "requiredOverLimit") return requiredAlert(preflight);

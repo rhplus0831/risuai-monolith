@@ -41,7 +41,7 @@ vi.mock("src/lang", () => ({
     language: { ttsCustomUrlNeedsKey: "custom-url-needs-key", errors: { httpError: "HTTP error: " } },
 }));
 
-import { sayTTS } from "./tts";
+import { clearTTSCache, sayTTS } from "./tts";
 
 const OFFICIAL = "https://api.openai.com/v1";
 const CUSTOM = "https://tts.example.test/v1";
@@ -65,6 +65,7 @@ function character(config: { baseURL?: string; apiKey?: string } = {}) {
 const refused = (body: unknown) => ({ ok: false, data: body });
 
 beforeEach(() => {
+    clearTTSCache();
     deps.db = {};
     deps.isSecretSet.mockReturnValue(true);
     deps.auxFetch.mockResolvedValue(Response.json({ error: { message: "nope" } }, { status: 401 }));

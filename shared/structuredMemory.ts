@@ -2493,7 +2493,7 @@ export function normalizeStructuredMemorySettings(input: unknown): StructuredMem
             review: profileId("review"),
         },
         writerTemperature: hundredthsIn(source.writerTemperature, 0, limits.writerTemperatureMax),
-        patchBatchEvents: integerIn(source.patchBatchEvents, 1, 1, 10),
+        patchBatchEvents: integerIn(source.patchBatchEvents, 3, 1, 10),
         patchFlushImportant: typeof source.patchFlushImportant === "boolean" ? source.patchFlushImportant : true,
         createConfidence: hundredthsIn(source.createConfidence, limits.createConfidence, 1),
         pageCandidates: integerIn(
@@ -2556,7 +2556,7 @@ export function normalizeStructuredMemorySettings(input: unknown): StructuredMem
         ),
         chapterAuto: typeof source.chapterAuto === "boolean" ? source.chapterAuto : false,
         volatileBeforeLastUser:
-            typeof source.volatileBeforeLastUser === "boolean" ? source.volatileBeforeLastUser : false,
+            typeof source.volatileBeforeLastUser === "boolean" ? source.volatileBeforeLastUser : true,
     };
 }
 

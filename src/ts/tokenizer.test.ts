@@ -74,6 +74,31 @@ afterEach(async () => {
 });
 
 describe("server token counts", () => {
+    it("sends identical signal-less text once per macrotask and fans its count out to all callers", async () => {
+        serveCounts((text) => (text === "shared cold text" ? 17 : 3));
+        const pending = Promise.all([
+            countTokens("shared cold text"),
+            countTokens("other"),
+            countTokens("shared cold text"),
+            countTokens("shared cold text"),
+        ]);
+        await vi.runAllTimersAsync();
+        expect(await pending).toEqual([17, 3, 17, 17]);
+        expect(countBodies().map(({ texts }) => texts)).toEqual([["shared cold text", "other"]]);
+    });
+
+    it("resolves cached hits before chunking so 250 hits and ten misses need one request", async () => {
+        settings.providers.useTokenizerCaching = true;
+        const scope = tabTokenScope();
+        const signal = new AbortController().signal;
+        const texts = Array.from({ length: 260 }, (_, i) => `batch-cache-${i}`);
+        serveCounts((text) => Number(text.slice("batch-cache-".length)) + 1);
+        await countTokensBatchInScope(texts.slice(0, 250), scope, signal);
+        mocks.authFetch.mockClear();
+        expect(await countTokensBatchInScope(texts, scope, signal)).toEqual(texts.map((_, i) => i + 1));
+        expect(countBodies().map(({ texts }) => texts)).toEqual([texts.slice(250)]);
+    });
+
     it("coalesces same-tick calls by scope and returns each text's server count", async () => {
         const answers: Record<string, number> = { alpha: 7, beta: 2, GAMMA: 11, delta: 5 };
         serveCounts((text) => answers[text]);
@@ -109,8 +134,8 @@ describe("server token counts", () => {
     it("splits at one MiB of serialized UTF-8 text, including JSON escaping", async () => {
         // Each quoted JSON string is 524,288 bytes: 3 bytes per Korean character, 2 per newline,
         // and 2 quotes. Two fit exactly; the final text must start a new request.
-        const half = "한\n".repeat(104_857) + "a";
-        const texts = [half, half, "tail"];
+        const half = "한\n".repeat(104_857);
+        const texts = [half + "a", half + "b", "tail"];
         serveCounts((text) => (text === "tail" ? 3 : 17));
         const counts = Promise.all(texts.map((text) => countTokens(text)));
         await vi.runAllTimersAsync();

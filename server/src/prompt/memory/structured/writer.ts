@@ -1504,7 +1504,11 @@ export function createStructuredWriter(
         if (arg.dryRun) {
             return { outcome: "recorded" };
         }
-        const warmingError = await warmRecords(host, event!, sectionTexts);
+        const warmingError = await warmRecords(
+            host,
+            event!,
+            arg.trigger === "rebuild" || arg.trigger === "backfill" ? [] : sectionTexts,
+        );
         return warmingError === undefined ? { outcome: "recorded" } : { outcome: "recorded", warmingError };
     };
 }

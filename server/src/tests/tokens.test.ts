@@ -1,9 +1,12 @@
 // @vitest-environment node
 import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { Tiktoken } from "@dqbd/tiktoken";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createWorkerTokenizers, LONG_TEXT_UNITS, type TokenizerWorkerPort } from "../prompt/tokenizers/workerHost.ts";
+import type { TokenizerWorkerCall } from "../prompt/tokenizers/worker.ts";
 import {
     createTokenizers,
     TOKENIZER_FAMILIES,
@@ -30,6 +33,93 @@ import { fixture, makeTempRoot, materialize, removeTempRoots, REPO_ROOT, scope, 
  * `tokenPlainNode.test.ts`.
  */
 afterAll(removeTempRoots);
+
+describe("shared cold worker calls", () => {
+    function heldWorker() {
+        class Port extends EventEmitter implements TokenizerWorkerPort {
+            postMessage = vi.fn<(call: TokenizerWorkerCall) => void>();
+            ref() {}
+            unref() {}
+            terminate = vi.fn(async () => {});
+        }
+        const port = new Port();
+        const tokenizers = createWorkerTokenizers({
+            rootDir: REPO_ROOT,
+            startWorker: () => port,
+            idleTimer: () => () => {},
+        });
+        onTestFinished(() => tokenizers.dispose());
+        const answer = (value: number | Uint32Array) =>
+            port.emit("message", { id: port.postMessage.mock.calls[0][0].id, value });
+        return { port, tokenizers, answer };
+    }
+
+    it.each(["count", "encode"] as const)(
+        "coalesces identical cold %s calls and gives encode waiters independent arrays",
+        async (op) => {
+            const { port, tokenizers, answer } = heldWorker();
+            const first = tokenizers[op]("cl100k_base", "shared text");
+            const second = tokenizers[op]("cl100k_base", "shared text");
+            expect(port.postMessage.mock.calls).toEqual([
+                [{ id: expect.any(Number), op, family: "cl100k_base", text: "shared text" }],
+            ]);
+            const value = op === "count" ? 3 : new Uint32Array([7, 11, 13]);
+            answer(value);
+            const [a, b] = await Promise.all([first, second]);
+            expect(a).toEqual(value);
+            expect(b).toEqual(value);
+            if (a instanceof Uint32Array && b instanceof Uint32Array) {
+                expect(a.buffer).not.toBe(b.buffer);
+                expect(a.buffer).not.toBe((value as Uint32Array).buffer);
+                a[0] = 99;
+                expect([...b]).toEqual([7, 11, 13]);
+            }
+            expect(port.postMessage).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    it.each(["count", "encode"] as const)(
+        "cancels only the departing %s waiter while the other receives the worker answer",
+        async (op) => {
+            const { port, tokenizers, answer } = heldWorker();
+            const left = new AbortController();
+            const right = new AbortController();
+            const text = "x".repeat(LONG_TEXT_UNITS + 1);
+            const first = tokenizers[op]("llama", text, left.signal);
+            const second = tokenizers[op]("llama", text, right.signal);
+            const reason = new Error("first caller left");
+            const rejected = expect(first).rejects.toBe(reason);
+            left.abort(reason);
+            await rejected;
+            expect(port.terminate).not.toHaveBeenCalled();
+            expect(right.signal.aborted).toBe(false);
+            answer(op === "count" ? 7 : new Uint32Array([7]));
+            expect(await second).toEqual(op === "count" ? 7 : new Uint32Array([7]));
+            expect(port.postMessage).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    it.each(["count", "encode"] as const)(
+        "aborts the shared long %s worker only after every waiter cancels",
+        async (op) => {
+            const { port, tokenizers } = heldWorker();
+            const left = new AbortController();
+            const right = new AbortController();
+            const text = "x".repeat(LONG_TEXT_UNITS + 1);
+            const settled = Promise.allSettled([
+                tokenizers[op]("llama", text, left.signal),
+                tokenizers[op]("llama", text, right.signal),
+            ]);
+            const reasons = [new Error("left"), new Error("right")];
+            left.abort(reasons[0]);
+            expect(port.terminate).not.toHaveBeenCalled();
+            right.abort(reasons[1]);
+            expect(await settled).toEqual(reasons.map((reason) => ({ status: "rejected", reason })));
+            expect(port.terminate).toHaveBeenCalledTimes(1);
+            expect(port.postMessage).toHaveBeenCalledTimes(1);
+        },
+    );
+});
 
 describe("the fixture", () => {
     it("covers exactly the server's families and the smoke strings", () => {

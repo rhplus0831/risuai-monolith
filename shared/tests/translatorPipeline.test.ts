@@ -343,12 +343,15 @@ describe("translateProtectingLines", () => {
     const upper = vi.fn(async (chunk: string) => chunk.toUpperCase());
     const identity = async (chunk: string) => chunk;
 
-    it("translates each run of lines between protected lines as one trimmed chunk, keeps the protected lines, trims each result and the whole", async () => {
+    const marked = (parts: string[], tag = "SEG") =>
+        parts.map((text, i) => `<<${tag}_${i}>>\n${text}\n<</${tag}_${i}>>`).join("\n\n");
+
+    it("batches trimmed paragraphs with indexed anchors and keeps protected lines out of the request", async () => {
         upper.mockClear();
         await expect(
             translateProtectingLines("  first line\nsecond  \n{{img::x}}\nthird\n{{audio::a}}\nfourth \n", upper),
         ).resolves.toBe("FIRST LINE\nSECOND\n{{img::x}}\nTHIRD\n{{audio::a}}\nFOURTH");
-        expect(upper.mock.calls.map(([chunk]) => chunk)).toEqual(["first line\nsecond", "third", "fourth"]);
+        expect(upper.mock.calls.map(([chunk]) => chunk)).toEqual([marked(["first line\nsecond", "third", "fourth"])]);
         // A chunk's result is trimmed, and so is the whole.
         await expect(translateProtectingLines("a\n\nb", async (chunk) => `  ${chunk}!\n`)).resolves.toBe("a!\n\nb!");
     });
@@ -388,35 +391,70 @@ describe("translateProtectingLines", () => {
         expect(upper.mock.calls.map(([chunk]) => chunk)).toEqual([
             "a\n \nb",
             "a\r\n\r\nb",
-            "a",
-            "b",
+            marked(["a", "b"]),
             "a\r\n{{audio::x}}\r\nb",
         ]);
     });
 
-    it("runs the chunks one after another, and the first error ends the run before the later chunks are requested", async () => {
-        const order: string[] = [];
-        let inFlight = 0;
-        const sequential = async (chunk: string) => {
-            expect(inFlight).toBe(0);
-            inFlight++;
-            order.push(`start ${chunk}`);
-            await new Promise((resolve) => setTimeout(resolve, 1));
-            order.push(`end ${chunk}`);
-            inFlight--;
-            return chunk;
-        };
-        await expect(translateProtectingLines("a\n\nb\n\nc", sequential)).resolves.toBe("a\n\nb\n\nc");
-        expect(order).toEqual(["start a", "end a", "start b", "end b", "start c", "end c"]);
+    it("translates eight paragraphs in one call and reconstructs every protected separator exactly", async () => {
+        const parts = Array.from({ length: 8 }, (_, i) => `paragraph ${i}`);
+        const translate = vi.fn(async (text: string) => text.replaceAll("paragraph", "translated"));
+        const source = parts.join("\n\n{{img::pic}}\n");
+        expect(await translateProtectingLines(source, translate)).toBe(
+            parts.map((p) => p.replace("paragraph", "translated")).join("\n\n\n{{img::pic}}\n"),
+        );
+        expect(translate.mock.calls).toEqual([[marked(parts)]]);
+    });
 
-        const failing = vi.fn(async (chunk: string) => {
-            if (chunk === "b") {
-                throw new Error("provider down");
-            }
-            return chunk;
+    it("chooses a non-colliding anchor tag so literal source anchors round-trip verbatim", async () => {
+        const parts = ["literal <<SEG_0>> stays", "second"];
+        const translate = vi.fn(identity);
+        expect(await translateProtectingLines(parts.join("\n\n"), translate)).toBe(parts.join("\n\n"));
+        expect(translate.mock.calls).toEqual([[marked(parts, "SEG1")]]);
+    });
+
+    it.each([
+        ["corrupted", "<<SEG_0>\nA\n<</SEG_0>>"],
+        ["missing", marked(["A"])],
+        ["reordered", "<<SEG_1>>\nB\n<</SEG_1>>\n<<SEG_0>>\nA\n<</SEG_0>>"],
+        ["empty", marked(["", "B"])],
+        ["empty output", ""],
+        ["stray prefix", "preface\n" + marked(["A", "B"])],
+        ["stray suffix", marked(["A", "B"]) + "\nepilogue"],
+        ["nested anchor", marked(["A <<SEG_9>>", "B"])],
+    ])("falls back to individual paragraphs for %s framing without losing protected lines", async (_label, output) => {
+        const translate = vi.fn(async (text: string) => text.toUpperCase()).mockResolvedValueOnce(output);
+        expect(await translateProtectingLines("a\n{{img::pic}}\nb", translate)).toBe("A\n{{img::pic}}\nB");
+        expect(translate.mock.calls).toEqual([[marked(["a", "b"])], ["a"], ["b"]]);
+    });
+
+    it("propagates transport errors without spending requests on fallback paragraphs", async () => {
+        const error = new Error("provider down");
+        const translate = vi.fn(async (_text: string): Promise<string> => {
+            throw error;
         });
-        await expect(translateProtectingLines("a\n\nb\n\nc", failing)).rejects.toThrow("provider down");
-        expect(failing.mock.calls.map(([chunk]) => chunk)).toEqual(["a", "b"]);
+        await expect(translateProtectingLines("a\n\nb", translate)).rejects.toBe(error);
+        expect(translate.mock.calls).toEqual([[marked(["a", "b"])]]);
+    });
+
+    it("bounds batches to 6000 source characters and sends an oversized paragraph alone", async () => {
+        const parts = [
+            "a".repeat(3000),
+            "b".repeat(3000),
+            "c".repeat(3000),
+            "d".repeat(3000),
+            "e".repeat(6001),
+            "tail",
+        ];
+        const translate = vi.fn(identity);
+        const source = parts.join("\n\n");
+        expect(await translateProtectingLines(source, translate)).toBe(source);
+        expect(translate.mock.calls).toEqual([
+            [marked(parts.slice(0, 2))],
+            [marked(parts.slice(2, 4))],
+            [parts[4]],
+            ["tail"],
+        ]);
     });
 });
 

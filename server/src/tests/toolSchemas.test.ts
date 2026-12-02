@@ -5,9 +5,53 @@ import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import type { ToolDescriptor } from "../../../shared/llm/request.ts";
 import { resolveRequestModel, type ResolvedRequestModel } from "../llm/request.ts";
 import type { RequestDb } from "../llm/settings.ts";
-import { serializeToolSchemas } from "../llm/toolSchemas.ts";
+import { dedupeToolDescriptors, serializeToolSchemas } from "../llm/toolSchemas.ts";
 import { chat, createAdapterRuns, prompt, ROLL_DICE } from "./llmProviderAdaptersHarness.ts";
 import { jobSpec, makeRecords } from "./llmRequestsHarness.ts";
+
+it("deduplicates equivalent schemas regardless of object key order, preserving first declarations and conflicts", () => {
+    const first: ToolDescriptor = {
+        name: "lookup",
+        description: "Look up a term",
+        inputSchema: {
+            type: "object",
+            properties: { term: { type: "string", description: "Search" } },
+            required: ["term"],
+        },
+    };
+    const reordered: ToolDescriptor = {
+        name: "lookup",
+        description: "Look up a term",
+        inputSchema: {
+            required: ["term"],
+            properties: { term: { description: "Search", type: "string" } },
+            type: "object",
+        },
+    };
+    const other = { ...first, name: "other" };
+    const descriptionConflict = { ...first, description: "Different purpose" };
+    const schemaConflict = { ...first, inputSchema: { type: "object", properties: { term: { type: "number" } } } };
+    const descriptors = [first, other, structuredClone(first), reordered, descriptionConflict, schemaConflict];
+    const before = JSON.stringify(descriptors);
+    const expected = [first, other, descriptionConflict, schemaConflict];
+    const deduped = dedupeToolDescriptors(descriptors);
+    expect(deduped).toEqual(expected);
+    deduped.forEach((tool, index) => expect(tool).toBe(expected[index]));
+    const resolved: ResolvedRequestModel = {
+        kind: "resolved",
+        aiModel: "gpt4o",
+        profile: undefined,
+        db: {} as RequestDb,
+        modelInfo: { ...resolveModelInfo("gpt4o"), format: LLMFormat.OpenAICompatible },
+    };
+    expect(JSON.parse(serializeToolSchemas(resolved, descriptors)!)).toEqual(
+        expected.map((tool) => ({
+            type: "function",
+            function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
+        })),
+    );
+    expect(JSON.stringify(descriptors)).toBe(before);
+});
 
 it("serializes the offered schemas in the resolved adapter's tools form and charges nothing when no tools are sent", () => {
     const descriptors: ToolDescriptor[] = [

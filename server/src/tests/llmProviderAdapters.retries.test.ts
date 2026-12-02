@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LLMFormat } from "../../../shared/llm.ts";
 import type { RequestArgs } from "../../../shared/llm/request.ts";
 import type { RequestContext } from "../llm/context.ts";
+import { requestChatDataOuter as runOuterRequest } from "../llm/outer.ts";
+import type { requestDataResponse } from "../llm/request.ts";
+import { normalizeProviders } from "../data/normalize/providers.ts";
 import {
     ANTHROPIC_MESSAGES,
     chat,
@@ -463,128 +466,67 @@ describe("the OpenAI and Responses retries after a tool call (crosscheck side fi
     }
 });
 
-describe("the Gemini overload re-request (crosscheck side finding)", () => {
-    // `antiServerOverloads` re-sends a request Gemini answered `RESOURCE_EXHAUSTED`: at most
-    // `requestRetrys` times, each after the backoff, and Stop ends it; before, without a wait or a bound.
-    const settle = async (done: () => boolean) => {
-        while (!done()) {
-            await new Promise((resolve) => setImmediate(resolve));
-        }
-    };
+describe("Gemini overload retries", () => {
     const busy = () => json({ error: { code: 429, message: "Resource exhausted", status: "RESOURCE_EXHAUSTED" } }, 429);
-
     beforeEach(() => {
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    });
-    afterEach(() => {
-        vi.useRealTimers();
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setImmediate", "clearImmediate"] });
     });
 
-    /** A request Gemini answers busy `failures` times, then with text. */
-    function overloaded(options: {
-        failures: number;
-        retries?: number;
-        anti?: boolean;
-        streaming?: boolean;
-        controller?: AbortController;
-        reportRetry?: RequestContext["reportRetry"];
-    }) {
-        const { failures, retries = 2, anti = true, streaming = false, controller } = options;
-        const state = { sent: 0, ended: false };
-        const pending = run({
-            settings: {
-                preset: { aiModel: "gemini-2.5-flash" },
-                providers: {
-                    requestRetrys: retries,
-                    antiServerOverloads: anti,
-                    ...(streaming ? { useStreaming: true } : {}),
+    it.each([false, true])(
+        "returns RESOURCE_EXHAUSTED immediately to the outer retry owner with streaming=%s",
+        async (streaming) => {
+            const reportRetry = vi.fn();
+            const recorded = await run({
+                settings: {
+                    preset: { aiModel: "gemini-2.5-flash" },
+                    providers: { requestRetrys: 2, antiServerOverloads: true, useStreaming: streaming },
                 },
-            },
-            arg: { ...prompt(), useStreaming: streaming },
-            controller,
-            reportRetry: options.reportRetry,
-            upstream: () => {
-                state.sent += 1;
-                if (state.sent <= failures) {
-                    return busy();
-                }
-                const answer = { candidates: [{ content: { parts: [{ text: "ok now" }] } }] };
-                return streaming ? sse([answer]) : json(answer);
-            },
-        }).finally(() => {
-            state.ended = true;
-        });
-        const waiting = async () => {
-            await settle(() => state.ended || vi.getTimerCount() > 0);
-            return state.sent;
-        };
-        return { state, pending, waiting };
-    }
-
-    for (const streaming of [false, true]) {
-        const label = streaming ? "streaming" : "buffered";
-
-        it(`re-sends after 1 s, then 2 s, and gives up as the original failure once requestRetrys is used (${label})`, async () => {
-            const { pending, waiting } = overloaded({ failures: 10, retries: 2, streaming });
-            expect(await waiting()).toBe(1);
-            await vi.advanceTimersByTimeAsync(999);
-            expect(await waiting()).toBe(1);
-            await vi.advanceTimersByTimeAsync(1);
-            expect(await waiting()).toBe(2);
-            await vi.advanceTimersByTimeAsync(1999);
-            expect(await waiting()).toBe(2);
-            await vi.advanceTimersByTimeAsync(1);
-            const recorded = await pending;
-            expect(recorded.calls).toHaveLength(3);
+                arg: { ...prompt(), useStreaming: streaming },
+                reportRetry,
+                upstream: busy,
+            });
+            expect(recorded.calls).toHaveLength(1);
             expect(recorded.result).toMatchObject({ type: "fail", failByServerError: true });
             expect(JSON.stringify(recorded.result)).toContain("RESOURCE_EXHAUSTED");
+            expect(reportRetry).not.toHaveBeenCalled();
             expect(vi.getTimerCount()).toBe(0);
-        });
-    }
+        },
+    );
 
-    it("reports one overload resend when its delay ends, before the second provider request", async () => {
-        const reportRetry = vi.fn(() => {
-            expect(state.sent).toBe(1);
-        });
-        const { state, pending, waiting } = overloaded({ failures: 1, reportRetry });
-        expect(await waiting()).toBe(1);
-        expect(reportRetry).not.toHaveBeenCalled();
-        await vi.advanceTimersByTimeAsync(999);
-        expect(reportRetry).not.toHaveBeenCalled();
-        await vi.advanceTimersByTimeAsync(1);
-        const recorded = await pending;
-        expect(recorded.calls).toHaveLength(2);
-        expect(recorded.result).toEqual({ type: "success", result: "ok now" });
-        expect(reportRetry).toHaveBeenCalledTimes(1);
-    });
-
-    it("answers from the re-request that gets through", async () => {
-        const { pending, waiting } = overloaded({ failures: 1, retries: 2 });
-        expect(await waiting()).toBe(1);
-        await vi.advanceTimersByTimeAsync(1000);
-        const recorded = await pending;
-        expect(recorded.calls).toHaveLength(2);
-        expect(recorded.result).toEqual({ type: "success", result: "ok now" });
-    });
-
-    it("sends once with the setting off, or with no retries", async () => {
-        const off = await overloaded({ failures: 10, retries: 2, anti: false }).pending;
-        expect(off.calls).toHaveLength(1);
-        expect(off.result).toMatchObject({ type: "fail", failByServerError: true });
-        const none = await overloaded({ failures: 10, retries: 0 }).pending;
-        expect(none.calls).toHaveLength(1);
-        expect(none.result).toMatchObject({ type: "fail", failByServerError: true });
-        expect(vi.getTimerCount()).toBe(0);
-    });
-
-    it("sends nothing more once Stop ends the wait", async () => {
-        const controller = new AbortController();
-        const { pending, waiting } = overloaded({ failures: 10, retries: 2, controller });
-        expect(await waiting()).toBe(1);
-        controller.abort();
-        const recorded = await pending;
-        expect(recorded.calls).toHaveLength(1);
-        expect(recorded.result).toMatchObject({ type: "fail", failByServerError: true });
-        expect(vi.getTimerCount()).toBe(0);
-    });
+    it.each([
+        { anti: true, retries: 2, attempts: 5 },
+        { anti: false, retries: 2, attempts: 3 },
+        { anti: true, retries: 0, attempts: 1 },
+        { anti: false, retries: 0, attempts: 1 },
+    ])(
+        "uses only the outer overload budget: anti=$anti, retries=$retries gives $attempts POSTs",
+        async ({ anti, retries, attempts }) => {
+            const posts: string[] = [];
+            const reportRetry = vi.fn();
+            const pending = runOuterRequest(prompt(), "model", {
+                db: normalizeProviders({ requestRetrys: retries, antiServerOverloads: anti }),
+                signal: new AbortController().signal,
+                reportRetry,
+                attempt: async (arg) => {
+                    const recorded = await run({
+                        settings: {
+                            preset: { aiModel: "gemini-2.5-flash" },
+                            providers: { requestRetrys: retries, antiServerOverloads: anti },
+                        },
+                        arg,
+                        upstream: (call) => {
+                            posts.push(call.method);
+                            return busy();
+                        },
+                    });
+                    return recorded.result as requestDataResponse;
+                },
+            });
+            await vi.runAllTimersAsync();
+            expect(await pending).toMatchObject({ type: "fail", failByServerError: true });
+            expect(posts).toEqual(Array(attempts).fill("POST"));
+            expect(reportRetry).toHaveBeenCalledTimes(attempts - 1);
+            expect(vi.getTimerCount()).toBe(0);
+        },
+    );
 });

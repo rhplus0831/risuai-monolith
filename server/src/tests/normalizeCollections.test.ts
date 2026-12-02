@@ -551,7 +551,7 @@ describe("translatorPresets", () => {
 const structuredDefaults = {
     stageProfiles: { patch: "", compact: "", chapter: "", review: "" },
     writerTemperature: 0,
-    patchBatchEvents: 1,
+    patchBatchEvents: 3,
     patchFlushImportant: true,
     createConfidence: 0.75,
     pageCandidates: 8,
@@ -581,7 +581,7 @@ const structuredDefaults = {
     eventsPerGroup: 10,
     threadReminderTurns: 10,
     chapterAuto: false,
-    volatileBeforeLastUser: false,
+    volatileBeforeLastUser: true,
 };
 
 const structuredCustom = {
@@ -621,12 +621,12 @@ const structuredCustom = {
 };
 
 describe("Structured Memory settings", () => {
-    it("defaults patch batching to one and preserves other settings when its value is invalid", () => {
-        expect(normalizeStructuredMemorySettings(undefined).patchBatchEvents).toBe(1);
+    it("defaults patch batching to three and preserves other settings when its value is invalid", () => {
+        expect(normalizeStructuredMemorySettings(undefined).patchBatchEvents).toBe(3);
         for (const patchBatchEvents of [undefined, 0, 11, 1.5, "4"]) {
             expect(
                 normalizeStructuredMemorySettings({ patchBatchEvents, patchFlushImportant: false, language: "ko" }),
-            ).toMatchObject({ patchBatchEvents: 1, patchFlushImportant: false, language: "ko" });
+            ).toMatchObject({ patchBatchEvents: 3, patchFlushImportant: false, language: "ko" });
         }
         for (const patchBatchEvents of [1, 4, 10]) {
             expect(normalizeStructuredMemorySettings({ patchBatchEvents }).patchBatchEvents).toBe(patchBatchEvents);
@@ -691,21 +691,21 @@ describe("Structured Memory settings", () => {
         }
     });
 
-    it("keeps volatile placement opt-in and normalizes it independently of other settings", () => {
+    it("defaults volatile placement on with an explicit opt-out and normalizes it independently of other settings", () => {
         for (const [value, expected] of [
             [true, true],
             [false, false],
-            [undefined, false],
-            [null, false],
-            [1, false],
-            ["true", false],
+            [undefined, true],
+            [null, true],
+            [1, true],
+            ["true", true],
         ] as const) {
             expect(normalizeStructuredMemorySettings({ volatileBeforeLastUser: value, windowTurns: 2 })).toMatchObject({
                 volatileBeforeLastUser: expected,
                 windowTurns: 2,
             });
         }
-        expect(normalizeStructuredMemorySettings(undefined).volatileBeforeLastUser).toBe(false);
+        expect(normalizeStructuredMemorySettings(undefined).volatileBeforeLastUser).toBe(true);
     });
 
     it("keeps valid stage connections and clears only invalid fields", () => {
@@ -1058,7 +1058,12 @@ describe.each([
 describe("hypaV3Presets", () => {
     it("materializes the fresh-boot preset with the first item selected", () => {
         const out = normalizeHypaV3Presets(undefined);
-        expect(withoutIds(out.items)).toEqual(bootSnapshot.hypaV3Presets);
+        // The captured boot fixture predates batching and the default volatile placement.
+        const expected = structuredClone(bootSnapshot.hypaV3Presets) as {
+            settings: { structured: Record<string, unknown> };
+        }[];
+        Object.assign(expected[0].settings.structured, { patchBatchEvents: 3, volatileBeforeLastUser: true });
+        expect(withoutIds(out.items)).toEqual(expected);
         expect(out.items[0].id).toMatch(UUID_V4);
         expect(out.selectedId).toBe(out.items[0].id);
         expect(normalizeHypaV3Presets({ items: [] })).toMatchObject({ items: [{ name: "Default" }] });

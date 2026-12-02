@@ -637,7 +637,14 @@ const structuredHarness = (options: HarnessOptions = {}) => {
     const t = harness({
         ...options,
         memorySection: { hypaV3: false, ...options.memorySection },
-        hypaSettings: { structured: { cadence: "everyTurn" }, ...options.hypaSettings },
+        hypaSettings: {
+            ...options.hypaSettings,
+            structured: {
+                cadence: "everyTurn",
+                patchBatchEvents: 1,
+                ...(options.hypaSettings?.structured as Record<string, unknown> | undefined),
+            },
+        },
     });
     t.replace("ui", (data) => ({ ...data, memoryAlgorithmType: "structuredMemory" }));
     return t;

@@ -256,11 +256,72 @@ export function createWorkerTokenizers({
     const ordinary = createLane("ordinary", data, startWorker, idleTimer);
     const long = createLane("long", data, startWorker, idleTimer);
     const lane = (text: string) => (text.length > LONG_TEXT_UNITS ? long : ordinary);
+    let disposed = false;
+    const inFlight = new Map<
+        string,
+        { controller: AbortController; promise: Promise<number | Uint32Array>; waiters: number }
+    >();
+    function sharedCall(
+        request: Exclude<TokenizerRequest, { op: "load" }>,
+        signal?: AbortSignal,
+    ): Promise<number | Uint32Array> {
+        if (disposed) return Promise.reject(new Error("The tokenizers are disposed"));
+        if (signal?.aborted) return Promise.reject(signal.reason);
+        const key = JSON.stringify([request.op, request.family, request.text]);
+        let shared = inFlight.get(key);
+        if (!shared) {
+            const controller = new AbortController();
+            const promise =
+                request.op === "count"
+                    ? lane(request.text).call({ ...request, op: "count" }, controller.signal)
+                    : lane(request.text).call({ ...request, op: "encode" }, controller.signal);
+            shared = { controller, promise, waiters: 0 };
+            inFlight.set(key, shared);
+            const current = shared;
+            const clean = () => {
+                if (inFlight.get(key) === current) inFlight.delete(key);
+            };
+            void promise.then(clean, clean);
+        }
+        const current = shared;
+        current.waiters++;
+        return new Promise((resolve, reject) => {
+            let settled = false;
+            const finish = () => {
+                if (settled) return false;
+                settled = true;
+                signal?.removeEventListener("abort", onAbort);
+                current.waiters--;
+                return true;
+            };
+            const onAbort = () => {
+                if (!finish()) return;
+                reject(signal?.reason);
+                if (current.waiters === 0) {
+                    if (inFlight.get(key) === current) inFlight.delete(key);
+                    current.controller.abort(signal?.reason);
+                }
+            };
+            signal?.addEventListener("abort", onAbort, { once: true });
+            void current.promise.then(
+                (value) => {
+                    if (finish()) resolve(value instanceof Uint32Array ? value.slice() : value);
+                },
+                (error) => {
+                    if (finish()) reject(error);
+                },
+            );
+            if (signal?.aborted) onAbort();
+        });
+    }
     let disposal: Promise<void> | undefined;
     return {
         load: (family) => ordinary.call({ op: "load", family }),
-        count: (family, text, signal) => lane(text).call({ op: "count", family, text }, signal),
-        encode: (family, text, signal) => lane(text).call({ op: "encode", family, text }, signal),
-        dispose: () => (disposal ??= Promise.all([ordinary.dispose(), long.dispose()]).then(() => {})),
+        count: (family, text, signal) => sharedCall({ op: "count", family, text }, signal) as Promise<number>,
+        encode: (family, text, signal) => sharedCall({ op: "encode", family, text }, signal) as Promise<Uint32Array>,
+        dispose: () => {
+            disposed = true;
+            return (disposal ??= Promise.all([ordinary.dispose(), long.dispose()]).then(() => {}));
+        },
     };
 }

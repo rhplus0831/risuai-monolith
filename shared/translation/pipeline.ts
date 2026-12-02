@@ -257,7 +257,8 @@ export function isProtectedTranslationLine(line: string): boolean {
  * each one is followed by an empty chunk, so the parts joined with `\n` put an extra blank line
  * between two protected lines in a row (`{{img::a}}\n{{img::b}}` gets one, three newlines become
  * four). A blank or whitespace-only chunk is kept without a call. The whole result is trimmed.
- * Chunks run one after another; an error from `translateChunk` ends the run.
+ * Bounded groups use indexed anchors to share a request. Invalid framing falls back to individual
+ * chunks; transport errors end the run.
  */
 export async function translateProtectingLines(
     text: string,
@@ -273,19 +274,71 @@ export async function translateProtectingLines(
         current.text += current.text.length === 0 ? line : `\n${line}`;
     }
 
-    const translated: string[] = [];
-    for (const chunk of chunks) {
-        if (!chunk.translatable) {
-            translated.push(chunk.text);
-            continue;
-        }
+    const translated = chunks.map((chunk) => chunk.text);
+    const pending = chunks.flatMap((chunk, index) => {
         const trimmed = chunk.text.trim();
-        if (trimmed.length === 0) {
-            translated.push(chunk.text);
-            continue;
+        return chunk.translatable && trimmed ? [{ index, trimmed }] : [];
+    });
+    const translateBatch = async (batch: typeof pending) => {
+        let segments: string[] | undefined;
+        if (batch.length >= 2) {
+            let tag = "SEG";
+            for (
+                let suffix = 1;
+                batch.some(({ trimmed }) => trimmed.includes(`<<${tag}_`) || trimmed.includes(`<</${tag}_`));
+                suffix++
+            ) {
+                tag = `SEG${suffix}`;
+            }
+            const marked = batch.map(({ trimmed }, i) => `<<${tag}_${i}>>\n${trimmed}\n<</${tag}_${i}>>`).join("\n\n");
+            try {
+                const output = await translateChunk(marked);
+                const anchors = [...output.matchAll(new RegExp(`^<<(/?)${tag}_(\\d+)>>[ \t]*\\r?$`, "gm"))];
+                let end = 0;
+                const parsed: string[] = [];
+                if (anchors.length === batch.length * 2) {
+                    for (let i = 0; i < batch.length; i++) {
+                        const open = anchors[i * 2];
+                        const close = anchors[i * 2 + 1];
+                        if (
+                            open[1] !== "" ||
+                            close[1] !== "/" ||
+                            open[2] !== String(i) ||
+                            close[2] !== String(i) ||
+                            output.slice(end, open.index).trim()
+                        )
+                            break;
+                        const segment = output.slice(open.index! + open[0].length, close.index).trim();
+                        if (!segment || segment.includes(`<<${tag}_`) || segment.includes(`<</${tag}_`)) break;
+                        parsed.push(segment);
+                        end = close.index! + close[0].length;
+                    }
+                    if (parsed.length === batch.length && !output.slice(end).trim()) segments = parsed;
+                }
+            } catch (error) {
+                if (!(error instanceof EmptyTranslationError)) throw error;
+            }
         }
-        translated.push((await translateChunk(trimmed)).trim());
+        for (let i = 0; i < batch.length; i++) {
+            translated[batch[i].index] = segments ? segments[i] : (await translateChunk(batch[i].trimmed)).trim();
+        }
+    };
+    let batch: typeof pending = [];
+    let size = 0;
+    for (const chunk of pending) {
+        if (size + chunk.trimmed.length > 6000 && batch.length) {
+            await translateBatch(batch);
+            batch = [];
+            size = 0;
+        }
+        if (chunk.trimmed.length > 6000) {
+            await translateBatch([chunk]);
+        } else {
+            batch.push(chunk);
+            size += chunk.trimmed.length;
+        }
     }
+    if (batch.length) await translateBatch(batch);
     return translated.join("\n").trim();
 }
 

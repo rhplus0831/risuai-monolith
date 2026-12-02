@@ -21,8 +21,9 @@ import {
 
 /**
  * Character TTS, dispatched by the literal `character.ttsMode` values. Each `sayTTS` run
- * registers its own AbortController in `activeSpeechControllers`; HTTP provider requests
- * receive its signal as `signal` for fetch/auxFetch and `abortSignal` for globalFetch.
+ * registers its own AbortController in `activeSpeechControllers`. Identical buffered synthesis
+ * shares a provider controller until its last waiter leaves; completed raw bytes use a bounded LRU.
+ * HTTP requests receive that controller as `signal` for fetch/auxFetch and `abortSignal` for globalFetch.
  * `src/ts/globalApi.svelte.ts` returns `ok: false` on abort rather than throwing, so the
  * provider branches check cancellation after requests and body reads before alerts or
  * further work. Translation and the unabortable `loadAsset` and `runVITS` awaits also
@@ -35,12 +36,220 @@ import {
  */
 
 type SpeechPlayback = { source: AudioBufferSourceNode; context: AudioContext };
-type TTSPlaybackContext = { ttsMode: string; characterId: string; generation: number };
+type TTSPlaybackContext = { ttsMode: string; characterId: string; generation: number; signal?: AbortSignal };
 const activeSpeech = new Set<SpeechPlayback>();
 /** Contexts still decoding: Stop closes them too, so none stays open after it. */
 const pendingContexts = new Set<AudioContext>();
 const activeSpeechControllers = new Set<AbortController>();
 let stopGeneration = 0;
+
+type SynthesizedAudio = { bytes: Uint8Array; mimeType: string };
+type SynthesisCharacter = Pick<
+    ClientCharacter,
+    | "ttsMode"
+    | "ttsSpeech"
+    | "oaiVoice"
+    | "oaiTTSConfig"
+    | "voicevoxConfig"
+    | "naittsConfig"
+    | "hfTTS"
+    | "gptSoVitsConfig"
+    | "fishSpeechConfig"
+>;
+const synthesisCache = new Map<string, SynthesizedAudio>();
+const synthesisInFlight = new Map<
+    string,
+    { controller: AbortController; promise: Promise<SynthesizedAudio | undefined>; waiters: number }
+>();
+const MAX_SYNTHESIS_ENTRIES = 32;
+const MAX_SYNTHESIS_BYTES = 32 * 1024 * 1024;
+let synthesisBytes = 0;
+let synthesisCacheGeneration = 0;
+
+/** Clear stored audio without cancelling listeners or allowing older synthesis to refill the cache. */
+export function clearTTSCache() {
+    synthesisCache.clear();
+    synthesisBytes = 0;
+    synthesisCacheGeneration++;
+}
+
+function rawAudio(data: Uint8Array | ArrayBuffer, mimeType: string): SynthesizedAudio {
+    const bytes = data instanceof Uint8Array ? data.slice() : new Uint8Array(data).slice();
+    return { bytes, mimeType };
+}
+
+/** Endpoint credentials are excluded just like the provider's authorization headers. */
+function cacheEndpoint(endpoint: string): string {
+    try {
+        const url = new URL(endpoint);
+        url.username = "";
+        url.password = "";
+        for (const key of [...url.searchParams.keys()]) {
+            if (/key|token|secret|auth|password|signature/i.test(key)) url.searchParams.delete(key);
+        }
+        return url.toString();
+    } catch {
+        return endpoint;
+    }
+}
+
+function synthesisCacheKey(character: SynthesisCharacter, text: string, voicevoxUrl: string): string | undefined {
+    const key = (endpoint: string, ...parameters: unknown[]) =>
+        JSON.stringify([character.ttsMode, text, cacheEndpoint(endpoint), ...parameters]);
+    switch (character.ttsMode) {
+        case "elevenlab":
+            return key(
+                `https://api.elevenlabs.io/v1/text-to-speech/${character.ttsSpeech}`,
+                character.ttsSpeech,
+                "eleven_multilingual_v2",
+            );
+        case "VOICEVOX": {
+            const cfg = character.voicevoxConfig;
+            return key(
+                voicevoxUrl.replace(/\/+$/, "") + "/synthesis",
+                character.ttsSpeech,
+                cfg?.SPEED_SCALE,
+                cfg?.PITCH_SCALE,
+                cfg?.VOLUME_SCALE,
+                cfg?.INTONATION_SCALE,
+            );
+        }
+        case "openai": {
+            const cfg = character.oaiTTSConfig?.enabled ? character.oaiTTSConfig : null;
+            return key(
+                (cfg?.baseURL?.trim() || "https://api.openai.com/v1").replace(/\/+$/, "") + "/audio/speech",
+                cfg?.model || "tts-1",
+                cfg?.voice || character.oaiVoice || "alloy",
+                cfg?.format || "mp3",
+            );
+        }
+        case "novelai":
+            return key(
+                "https://api.novelai.net/ai/generate-voice",
+                -1,
+                character.naittsConfig.voice,
+                false,
+                character.naittsConfig.version,
+            );
+        case "huggingface":
+            return key(
+                `https://api-inference.huggingface.co/models/${character.hfTTS.model}`,
+                character.hfTTS.language,
+            );
+        case "gptsovits": {
+            const cfg = character.gptSoVitsConfig;
+            return key(
+                `${cfg.url}/tts`,
+                cfg.text_lang,
+                cfg.ref_audio_data.assetId,
+                cfg.ref_audio_data.fileName,
+                cfg.ref_audio_path,
+                cfg.use_auto_path,
+                cfg.use_prompt,
+                cfg.use_prompt ? cfg.prompt : undefined,
+                cfg.prompt_lang,
+                cfg.top_p,
+                cfg.temperature,
+                cfg.speed,
+                cfg.top_k,
+                cfg.text_split_method,
+                cfg.use_long_audio,
+                true,
+                "audio/wav",
+            );
+        }
+        case "fishspeech":
+            return key(
+                "https://api.fish.audio/v1/tts",
+                character.fishSpeechConfig.model._id,
+                character.fishSpeechConfig.chunk_length,
+                character.fishSpeechConfig.normalize,
+                "mp3",
+                192,
+            );
+    }
+}
+
+function sharedSynthesis(
+    key: string,
+    signal: AbortSignal,
+    synthesize: (signal: AbortSignal) => Promise<SynthesizedAudio | undefined>,
+): Promise<SynthesizedAudio | undefined> {
+    if (signal.aborted) return Promise.reject(signal.reason);
+    const cached = synthesisCache.get(key);
+    if (cached) {
+        synthesisCache.delete(key);
+        synthesisCache.set(key, cached);
+        return Promise.resolve(cached);
+    }
+    let shared = synthesisInFlight.get(key);
+    if (!shared) {
+        const controller = new AbortController();
+        const cacheGeneration = synthesisCacheGeneration;
+        const promise = Promise.resolve()
+            .then(() => synthesize(controller.signal))
+            .then((audio) => {
+                controller.signal.throwIfAborted();
+                if (
+                    cacheGeneration === synthesisCacheGeneration &&
+                    audio &&
+                    audio.bytes.byteLength > 0 &&
+                    audio.bytes.byteLength <= MAX_SYNTHESIS_BYTES
+                ) {
+                    const previous = synthesisCache.get(key);
+                    if (previous) {
+                        synthesisBytes -= previous.bytes.byteLength;
+                        synthesisCache.delete(key);
+                    }
+                    synthesisCache.set(key, audio);
+                    synthesisBytes += audio.bytes.byteLength;
+                    while (synthesisCache.size > MAX_SYNTHESIS_ENTRIES || synthesisBytes > MAX_SYNTHESIS_BYTES) {
+                        const oldest = synthesisCache.keys().next().value!;
+                        synthesisBytes -= synthesisCache.get(oldest)!.bytes.byteLength;
+                        synthesisCache.delete(oldest);
+                    }
+                }
+                return audio;
+            });
+        shared = { controller, promise, waiters: 0 };
+        synthesisInFlight.set(key, shared);
+        const current = shared;
+        const clean = () => {
+            if (synthesisInFlight.get(key) === current) synthesisInFlight.delete(key);
+        };
+        void promise.then(clean, clean);
+    }
+    const current = shared;
+    current.waiters++;
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const finish = () => {
+            if (settled) return false;
+            settled = true;
+            signal.removeEventListener("abort", onAbort);
+            current.waiters--;
+            return true;
+        };
+        const onAbort = () => {
+            if (!finish()) return;
+            reject(signal.reason);
+            if (current.waiters === 0) {
+                if (synthesisInFlight.get(key) === current) synthesisInFlight.delete(key);
+                current.controller.abort(signal.reason);
+            }
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        void current.promise.then(
+            (audio) => {
+                if (finish()) resolve(audio);
+            },
+            (error) => {
+                if (finish()) reject(error);
+            },
+        );
+        if (signal.aborted) onAbort();
+    });
+}
 
 /** Waits before retrying, releasing the timer and listener on completion or cancellation. */
 function retryDelay(ms: number, signal: AbortSignal): Promise<void> {
@@ -85,7 +294,7 @@ function retireSpeech(playback: SpeechPlayback) {
  * the decoding context is suppressed so cancellation produces no alert.
  */
 async function playProcessedAudio(audio: ArrayBuffer, ctx: TTSPlaybackContext, volume = 1) {
-    if (ctx.generation !== stopGeneration) return;
+    if (ctx.generation !== stopGeneration || ctx.signal?.aborted) return;
     const context = new AudioContext();
     pendingContexts.add(context);
     try {
@@ -101,7 +310,7 @@ async function playProcessedAudio(audio: ArrayBuffer, ctx: TTSPlaybackContext, v
             source.connect(context.destination);
         }
         // Stop may have run during a fetch, hook, or decode belonging to this speech.
-        if (ctx.generation !== stopGeneration) {
+        if (ctx.generation !== stopGeneration || ctx.signal?.aborted) {
             closePending(context);
             return;
         }
@@ -113,7 +322,7 @@ async function playProcessedAudio(audio: ArrayBuffer, ctx: TTSPlaybackContext, v
     } catch (error) {
         closePending(context);
         // Stop closes a decoding context, which may reject the decode.
-        if (ctx.generation !== stopGeneration) return;
+        if (ctx.generation !== stopGeneration || ctx.signal?.aborted) return;
         throw error;
     }
 }
@@ -197,12 +406,16 @@ async function playAudio(audio: ArrayBuffer, mimeType: string, ctx: TTSPlaybackC
  * GPT-SoVITS with non-default gain runs `runPostprocessorPipeline` explicitly before
  * `playProcessedAudio`, preserving audio hooks while adding its GainNode.
  */
-export async function sayTTS(character: ClientCharacter, text: string) {
+export async function sayTTS(character: ClientCharacter, text: string, abortSignal?: AbortSignal) {
     const generation = stopGeneration;
     const controller = new AbortController();
     const signal = controller.signal;
     activeSpeechControllers.add(controller);
+    const onAbort = () => controller.abort(abortSignal?.reason);
+    abortSignal?.addEventListener("abort", onAbort, { once: true });
+    if (abortSignal?.aborted) onAbort();
     try {
+        signal.throwIfAborted();
         if (!character) {
             const v = selectedCharacter();
             if (v.type === "group") {
@@ -235,377 +448,408 @@ export async function sayTTS(character: ClientCharacter, text: string) {
             },
             LLM_CALLBACK_TIMEOUT_MS,
         );
-        if (beforeResult.skip || generation !== stopGeneration) {
+        if (beforeResult.skip || generation !== stopGeneration || signal.aborted) {
             return;
         }
         text = beforeResult.ctx.text;
-        const hookCtx = { ttsMode: character.ttsMode ?? "", characterId: character.chaId, generation };
+        const hookCtx = { ttsMode: character.ttsMode ?? "", characterId: character.chaId, generation, signal };
 
-        switch (character.ttsMode) {
-            case "webspeech": {
-                if (speechSynthesis && SpeechSynthesisUtterance) {
-                    const utterThis = new SpeechSynthesisUtterance(text);
-                    const voices = speechSynthesis.getVoices();
-                    let voiceIndex = 0;
-                    for (let i = 0; i < voices.length; i++) {
-                        if (voices[i].name === character.ttsSpeech) {
-                            voiceIndex = i;
-                        }
-                    }
-                    utterThis.voice = voices[voiceIndex];
-                    const speak = speechSynthesis.speak(utterThis);
-                }
-                break;
-            }
-            case "elevenlab": {
-                const da = await globalFetch(`https://api.elevenlabs.io/v1/text-to-speech/${character.ttsSpeech}`, {
-                    abortSignal: signal,
-                    body: {
-                        text: text,
-                        model_id: "eleven_multilingual_v2",
-                    },
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json",
-                        "xi-api-key": settings.secrets.elevenLabKey || undefined,
-                    },
-                    rawResponse: true,
-                });
-                signal.throwIfAborted();
-                if (da.ok) {
-                    const mimeType = da.headers["content-type"] || "audio/mpeg";
-                    await playAudio(da.data.buffer, mimeType, hookCtx);
-                } else {
-                    alertError(Buffer.from(da.data).toString());
-                }
-                break;
-            }
-            case "VOICEVOX": {
-                const jpText = await translateVox(text, signal);
-                signal.throwIfAborted();
-                const base = settings.memoryTranslateMedia.voicevoxUrl.replace(/\/+$/, "");
-                const queryUrl = new URL(base + "/audio_query");
-                queryUrl.searchParams.set("text", jpText);
-                queryUrl.searchParams.set("speaker", String(character.ttsSpeech));
-                const query = await fetch(queryUrl, {
-                    signal,
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                });
-                signal.throwIfAborted();
-                if (query.status == 200) {
-                    const queryJson = await query.json();
-                    signal.throwIfAborted();
-                    const bodyData = {
-                        accent_phrases: queryJson.accent_phrases,
-                        speedScale: character.voicevoxConfig.SPEED_SCALE,
-                        pitchScale: character.voicevoxConfig.PITCH_SCALE,
-                        volumeScale: character.voicevoxConfig.VOLUME_SCALE,
-                        intonationScale: character.voicevoxConfig.INTONATION_SCALE,
-                        prePhonemeLength: queryJson.prePhonemeLength,
-                        postPhonemeLength: queryJson.postPhonemeLength,
-                        outputSamplingRate: queryJson.outputSamplingRate,
-                        outputStereo: queryJson.outputStereo,
-                        kana: queryJson.kana,
-                    };
-                    const synthesisUrl = new URL(base + "/synthesis");
-                    synthesisUrl.searchParams.set("speaker", String(character.ttsSpeech));
-                    const getVoice = await fetch(synthesisUrl, {
-                        signal,
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify(bodyData),
-                    });
-                    signal.throwIfAborted();
-                    if (getVoice.status == 200 && getVoice.headers.get("content-type") === "audio/wav") {
-                        const buffer = await getVoice.arrayBuffer();
-                        signal.throwIfAborted();
-                        await playAudio(buffer, "audio/wav", hookCtx);
+        if (character.ttsMode === "webspeech") {
+            if (speechSynthesis && SpeechSynthesisUtterance) {
+                const utterThis = new SpeechSynthesisUtterance(text);
+                const voices = speechSynthesis.getVoices();
+                let voiceIndex = 0;
+                for (let i = 0; i < voices.length; i++) {
+                    if (voices[i].name === character.ttsSpeech) {
+                        voiceIndex = i;
                     }
                 }
-                break;
+                utterThis.voice = voices[voiceIndex];
+                const speak = speechSynthesis.speak(utterThis);
             }
-            case "openai": {
-                const cfg = character.oaiTTSConfig?.enabled ? character.oaiTTSConfig : null;
-                const baseURL = (cfg?.baseURL?.trim() || "https://api.openai.com/v1").replace(/\/+$/, "");
-                // The per-character key is the character's; the stored OpenAI key is write-only and
-                // only reaches api.openai.com, through the server.
-                const ownKey = (cfg?.apiKey || "").trim();
-                const official = baseURL === "https://api.openai.com/v1";
-                const storedKey = isSecretSet({ kind: "flat", field: "openAIKey" });
-                const model = cfg?.model || "tts-1";
-                const voice = cfg?.voice || character.oaiVoice || "alloy";
-                const format = cfg?.format || "mp3";
-                const body = {
-                    model,
-                    input: text,
-                    voice,
-                    response_format: format,
-                };
-
-                let res: { ok: boolean; data: any };
-                if (!ownKey && official && storedKey) {
-                    const response = await auxFetch("openai-tts", `${baseURL}/audio/speech`, {
-                        signal,
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body,
-                    });
-                    res = { ok: response.ok, data: new Uint8Array(await response.arrayBuffer()) };
-                } else if (!ownKey && !official && storedKey) {
-                    alertError(language.ttsCustomUrlNeedsKey);
-                    break;
-                } else {
-                    res = await globalFetch(`${baseURL}/audio/speech`, {
-                        abortSignal: signal,
-                        method: "POST",
-                        headers: {
-                            "Content-Type": "application/json",
-                            ...(ownKey ? { Authorization: "Bearer " + ownKey } : {}),
-                        },
-                        body,
-                        rawResponse: true,
-                    });
-                }
-                signal.throwIfAborted();
-                const dat = res.data;
-
-                if (res.ok) {
-                    try {
-                        const audio = Buffer.from(dat).buffer;
-                        await playAudio(audio, "audio/mpeg", hookCtx);
-                    } catch (error) {
-                        alertError(language.errors.httpError + `${error}`);
-                    }
-                } else {
-                    if (dat.error && dat.error.message) {
-                        alertError(language.errors.httpError + `${dat.error.message}`);
-                    } else {
-                        alertError(language.errors.httpError + `${Buffer.from(res.data).toString()}`);
-                    }
-                }
-                break;
-            }
-            case "novelai": {
-                if (text === "") {
-                    break;
-                }
-                const encodedText = encodeURIComponent(text);
-                const encodedSeed = encodeURIComponent(character.naittsConfig.voice);
-
-                const url = `https://api.novelai.net/ai/generate-voice?text=${encodedText}&voice=-1&seed=${encodedSeed}&opus=false&version=${character.naittsConfig.version}`;
-
-                const response = await globalFetch(url, {
-                    abortSignal: signal,
-                    method: "GET",
-                    headers: {
-                        Authorization: "Bearer " + settings.secrets.NAIApiKey,
-                    },
-                    rawResponse: true,
-                });
-                signal.throwIfAborted();
-
-                if (response.ok) {
-                    await playAudio(response.data.buffer, "audio/wav", hookCtx);
-                } else {
-                    alertError("Error fetching or decoding audio data");
-                }
-                break;
-            }
-            case "huggingface": {
-                signal.throwIfAborted();
-                if (character.hfTTS.language !== "en") {
-                    text = await runTranslator(text, false, "en", character.hfTTS.language, { signal });
-                }
-                while (true) {
-                    signal.throwIfAborted();
-                    const response = await globalFetch(
-                        `https://api-inference.huggingface.co/models/${character.hfTTS.model}`,
-                        {
-                            abortSignal: signal,
-                            method: "POST",
-                            headers: {
-                                Authorization: "Bearer " + settings.secrets.huggingfaceKey,
-                                "Content-Type": "application/json",
-                            },
-                            body: {
-                                inputs: text,
-                            },
-                            rawResponse: true,
-                        },
-                    );
-                    signal.throwIfAborted();
-
-                    if (response.status >= 400) {
-                        const body = Buffer.from(response.data).toString();
-                        const mediaType = response.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase();
-                        if (response.status === 503 && mediaType === "application/json") {
-                            let estimate: unknown;
-                            try {
-                                estimate = JSON.parse(body)?.estimated_time;
-                            } catch {
-                                // A malformed JSON body can still contain the provider's error.
-                            }
-                            if (typeof estimate === "number" || typeof estimate === "string") {
-                                const delay = Number(estimate) * 1000;
-                                if (delay > 0 && delay <= 2 ** 31 - 1) {
-                                    await retryDelay(delay, signal);
-                                    continue;
-                                }
-                            }
-                        }
-                        alertError(language.errors.httpError + body);
-                        return;
-                    } else if (response.status === 200) {
-                        const mimeType = response.headers["content-type"] || "audio/wav";
-                        await playAudio(response.data.buffer, mimeType, hookCtx);
-                    } else {
-                        alertError("Error fetching or decoding audio data");
-                    }
-                    return;
-                }
-            }
-            case "vits": {
-                const audio = await runVITS(text, character.vits);
-                signal.throwIfAborted();
-                // VITS bypasses the postprocessor hooks but shares the Stop registry.
-                if (audio) await playProcessedAudio(audio, hookCtx);
-                break;
-            }
-            case "gptsovits": {
-                const audio: Uint8Array = await loadAsset(character.gptSoVitsConfig.ref_audio_data.assetId);
-                signal.throwIfAborted();
-                const base64Audio = btoa(
-                    new Uint8Array(audio).reduce((data, byte) => data + String.fromCharCode(byte), ""),
-                );
-
-                const body = {
-                    text: text,
-                    text_lang: character.gptSoVitsConfig.text_lang,
-                    ref_audio_path: undefined,
-                    ref_audio_name: character.gptSoVitsConfig.ref_audio_data.fileName,
-                    ref_audio_data: base64Audio,
-                    prompt_text: undefined,
-                    prompt_lang: character.gptSoVitsConfig.prompt_lang,
-                    top_p: character.gptSoVitsConfig.top_p,
-                    temperature: character.gptSoVitsConfig.temperature,
-                    speed_factor: character.gptSoVitsConfig.speed,
-                    top_k: character.gptSoVitsConfig.top_k,
-                    text_split_method: character.gptSoVitsConfig.text_split_method,
-                    parallel_infer: true,
-                    // media_type: character.gptSoVitsConfig.ref_audio_data.fileName.split('.')[1],
-                    ref_free: character.gptSoVitsConfig.use_long_audio || !character.gptSoVitsConfig.use_prompt,
-                };
-
-                if (character.gptSoVitsConfig.use_prompt) {
-                    body.prompt_text = character.gptSoVitsConfig.prompt;
-                }
-
-                if (character.gptSoVitsConfig.use_auto_path) {
-                    console.log("auto");
-                    const path = await globalFetch(`${character.gptSoVitsConfig.url}/get_path`, {
-                        abortSignal: signal,
-                        method: "GET",
-                        headers: {
-                            "Content-Type": "application/json",
-                        },
-                        rawResponse: false,
-                        plainFetchDeforce: true,
-                    });
-                    signal.throwIfAborted();
-                    console.log(path);
-                    if (path.ok) {
-                        body.ref_audio_path =
-                            path.data.message + "/public/audio/" + character.gptSoVitsConfig.ref_audio_data.fileName;
-                    } else {
-                        throw new Error("Failed to Auto get path");
-                    }
-                } else {
-                    body.ref_audio_path =
-                        character.gptSoVitsConfig.ref_audio_path +
-                        "/public/audio/" +
-                        character.gptSoVitsConfig.ref_audio_data.fileName;
-                }
-                console.log(body);
-
-                const response = await globalFetch(`${character.gptSoVitsConfig.url}/tts`, {
-                    abortSignal: signal,
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json",
-                    },
-                    body: body,
-                    rawResponse: true,
-                });
-                signal.throwIfAborted();
-                console.log(response);
-
-                if (response.ok) {
-                    const mimeType = "audio/wav";
-                    const volume = character.gptSoVitsConfig.volume;
-                    if (volume !== undefined && volume !== 1.0) {
-                        // Volume != 1.0 requires a GainNode in the graph, so we can't
-                        // route through playAudio directly. Run the postprocessor
-                        // pipeline first to honor plugin hooks consistently, then
-                        // build the gain-enabled graph with the final bytes.
-                        const processed = await runPostprocessorPipeline(response.data.buffer, mimeType, hookCtx);
-                        if (!processed.skip) {
-                            await playProcessedAudio(processed.audio, hookCtx, volume);
-                        }
-                    } else {
-                        await playAudio(response.data.buffer, mimeType, hookCtx);
-                    }
-                } else {
-                    const textBuffer: Uint8Array = response.data.buffer;
-                    const text = Buffer.from(textBuffer).toString("utf-8");
-                    throw new Error(text);
-                }
-                break;
-            }
-            case "fishspeech": {
-                if (character.fishSpeechConfig.model._id === "") {
-                    throw new Error("FishSpeech Model is not selected");
-                }
-
-                const body = {
-                    text: text,
-                    reference_id: character.fishSpeechConfig.model._id,
-                    chunk_length: character.fishSpeechConfig.chunk_length,
-                    normalize: character.fishSpeechConfig.normalize,
-                    format: "mp3",
-                    mp3_bitrate: 192,
-                };
-
-                console.log(body);
-
-                const response = await globalFetch(`https://api.fish.audio/v1/tts`, {
-                    abortSignal: signal,
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json",
-                        Authorization: `Bearer ${settings.secrets.fishSpeechKey}`,
-                    },
-                    body: body,
-                    rawResponse: true,
-                });
-                signal.throwIfAborted();
-                console.log(response);
-
-                if (response.ok) {
-                    await playAudio(response.data.buffer, "audio/mpeg", hookCtx);
-                } else {
-                    const textBuffer: Uint8Array = response.data.buffer;
-                    const text = Buffer.from(textBuffer).toString("utf-8");
-                    throw new Error(text);
-                }
-                break;
-            }
+            return;
+        }
+        if (character.ttsMode === "vits") {
+            const audio = await runVITS(text, character.vits);
+            signal.throwIfAborted();
+            if (audio) await playProcessedAudio(new Uint8Array(audio).slice().buffer, hookCtx);
+            return;
+        }
+        // Capture synthesis parameters before any provider await; credentials never enter the key.
+        const synthesisCharacter: SynthesisCharacter = JSON.parse(
+            JSON.stringify({
+                ttsMode: character.ttsMode,
+                ttsSpeech: character.ttsSpeech,
+                oaiVoice: character.oaiVoice,
+                oaiTTSConfig: character.oaiTTSConfig,
+                voicevoxConfig: character.voicevoxConfig,
+                naittsConfig: character.naittsConfig,
+                hfTTS: character.hfTTS,
+                gptSoVitsConfig: character.gptSoVitsConfig,
+                fishSpeechConfig: character.fishSpeechConfig,
+            }),
+        );
+        const voicevoxUrl = settings.memoryTranslateMedia.voicevoxUrl ?? "";
+        const key = synthesisCacheKey(synthesisCharacter, text, voicevoxUrl);
+        if (key === undefined) return;
+        const audio = await sharedSynthesis(key, signal, (providerSignal) =>
+            synthesize(synthesisCharacter, text, voicevoxUrl, providerSignal),
+        );
+        signal.throwIfAborted();
+        if (!audio) return;
+        const volume =
+            synthesisCharacter.ttsMode === "gptsovits" ? synthesisCharacter.gptSoVitsConfig.volume : undefined;
+        if (volume !== undefined && volume !== 1) {
+            const processed = await runPostprocessorPipeline(audio.bytes.slice().buffer, audio.mimeType, hookCtx);
+            if (!processed.skip) await playProcessedAudio(processed.audio, hookCtx, volume);
+        } else {
+            await playAudio(audio.bytes.slice().buffer, audio.mimeType, hookCtx);
         }
     } catch (error) {
         if (signal.aborted) return;
         alertError(`TTS Error: ${error}`);
     } finally {
+        abortSignal?.removeEventListener("abort", onAbort);
         activeSpeechControllers.delete(controller);
+    }
+}
+
+/** Buffered providers synthesize raw bytes; every caller applies its own playback hooks later. */
+async function synthesize(
+    character: SynthesisCharacter,
+    text: string,
+    voicevoxUrl: string,
+    signal: AbortSignal,
+): Promise<SynthesizedAudio | undefined> {
+    signal.throwIfAborted();
+    switch (character.ttsMode) {
+        case "elevenlab": {
+            const da = await globalFetch(`https://api.elevenlabs.io/v1/text-to-speech/${character.ttsSpeech}`, {
+                abortSignal: signal,
+                body: {
+                    text: text,
+                    model_id: "eleven_multilingual_v2",
+                },
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "xi-api-key": settings.secrets.elevenLabKey || undefined,
+                },
+                rawResponse: true,
+            });
+            signal.throwIfAborted();
+            if (da.ok) {
+                const mimeType = da.headers["content-type"] || "audio/mpeg";
+                return rawAudio(da.data, mimeType);
+            } else {
+                alertError(Buffer.from(da.data).toString());
+            }
+            break;
+        }
+        case "VOICEVOX": {
+            const jpText = await translateVox(text, signal);
+            signal.throwIfAborted();
+            const base = voicevoxUrl.replace(/\/+$/, "");
+            const queryUrl = new URL(base + "/audio_query");
+            queryUrl.searchParams.set("text", jpText);
+            queryUrl.searchParams.set("speaker", String(character.ttsSpeech));
+            const query = await fetch(queryUrl, {
+                signal,
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+            });
+            signal.throwIfAborted();
+            if (query.status == 200) {
+                const queryJson = await query.json();
+                signal.throwIfAborted();
+                const bodyData = {
+                    accent_phrases: queryJson.accent_phrases,
+                    speedScale: character.voicevoxConfig.SPEED_SCALE,
+                    pitchScale: character.voicevoxConfig.PITCH_SCALE,
+                    volumeScale: character.voicevoxConfig.VOLUME_SCALE,
+                    intonationScale: character.voicevoxConfig.INTONATION_SCALE,
+                    prePhonemeLength: queryJson.prePhonemeLength,
+                    postPhonemeLength: queryJson.postPhonemeLength,
+                    outputSamplingRate: queryJson.outputSamplingRate,
+                    outputStereo: queryJson.outputStereo,
+                    kana: queryJson.kana,
+                };
+                const synthesisUrl = new URL(base + "/synthesis");
+                synthesisUrl.searchParams.set("speaker", String(character.ttsSpeech));
+                const getVoice = await fetch(synthesisUrl, {
+                    signal,
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(bodyData),
+                });
+                signal.throwIfAborted();
+                if (getVoice.status == 200 && getVoice.headers.get("content-type") === "audio/wav") {
+                    const buffer = await getVoice.arrayBuffer();
+                    signal.throwIfAborted();
+                    return rawAudio(buffer, "audio/wav");
+                }
+            }
+            break;
+        }
+        case "openai": {
+            const cfg = character.oaiTTSConfig?.enabled ? character.oaiTTSConfig : null;
+            const baseURL = (cfg?.baseURL?.trim() || "https://api.openai.com/v1").replace(/\/+$/, "");
+            // The per-character key is the character's; the stored OpenAI key is write-only and
+            // only reaches api.openai.com, through the server.
+            const ownKey = (cfg?.apiKey || "").trim();
+            const official = baseURL === "https://api.openai.com/v1";
+            const storedKey = isSecretSet({ kind: "flat", field: "openAIKey" });
+            const model = cfg?.model || "tts-1";
+            const voice = cfg?.voice || character.oaiVoice || "alloy";
+            const format = cfg?.format || "mp3";
+            const body = {
+                model,
+                input: text,
+                voice,
+                response_format: format,
+            };
+
+            let res: { ok: boolean; data: any };
+            if (!ownKey && official && storedKey) {
+                const response = await auxFetch("openai-tts", `${baseURL}/audio/speech`, {
+                    signal,
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body,
+                });
+                res = { ok: response.ok, data: new Uint8Array(await response.arrayBuffer()) };
+            } else if (!ownKey && !official && storedKey) {
+                alertError(language.ttsCustomUrlNeedsKey);
+                break;
+            } else {
+                res = await globalFetch(`${baseURL}/audio/speech`, {
+                    abortSignal: signal,
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        ...(ownKey ? { Authorization: "Bearer " + ownKey } : {}),
+                    },
+                    body,
+                    rawResponse: true,
+                });
+            }
+            signal.throwIfAborted();
+            const dat = res.data;
+
+            if (res.ok) {
+                const mimeType =
+                    {
+                        mp3: "audio/mpeg",
+                        opus: "audio/ogg",
+                        aac: "audio/aac",
+                        flac: "audio/flac",
+                        wav: "audio/wav",
+                        pcm: "audio/pcm",
+                    }[format] ?? "audio/mpeg";
+                return rawAudio(new Uint8Array(Buffer.from(dat)), mimeType);
+            } else {
+                if (dat.error && dat.error.message) {
+                    alertError(language.errors.httpError + `${dat.error.message}`);
+                } else {
+                    alertError(language.errors.httpError + `${Buffer.from(res.data).toString()}`);
+                }
+            }
+            break;
+        }
+        case "novelai": {
+            if (text === "") {
+                break;
+            }
+            const encodedText = encodeURIComponent(text);
+            const encodedSeed = encodeURIComponent(character.naittsConfig.voice);
+
+            const url = `https://api.novelai.net/ai/generate-voice?text=${encodedText}&voice=-1&seed=${encodedSeed}&opus=false&version=${character.naittsConfig.version}`;
+
+            const response = await globalFetch(url, {
+                abortSignal: signal,
+                method: "GET",
+                headers: {
+                    Authorization: "Bearer " + settings.secrets.NAIApiKey,
+                },
+                rawResponse: true,
+            });
+            signal.throwIfAborted();
+
+            if (response.ok) {
+                return rawAudio(response.data, "audio/wav");
+            } else {
+                alertError("Error fetching or decoding audio data");
+            }
+            break;
+        }
+        case "huggingface": {
+            signal.throwIfAborted();
+            if (character.hfTTS.language !== "en") {
+                text = await runTranslator(text, false, "en", character.hfTTS.language, { signal });
+            }
+            while (true) {
+                signal.throwIfAborted();
+                const response = await globalFetch(
+                    `https://api-inference.huggingface.co/models/${character.hfTTS.model}`,
+                    {
+                        abortSignal: signal,
+                        method: "POST",
+                        headers: {
+                            Authorization: "Bearer " + settings.secrets.huggingfaceKey,
+                            "Content-Type": "application/json",
+                        },
+                        body: {
+                            inputs: text,
+                        },
+                        rawResponse: true,
+                    },
+                );
+                signal.throwIfAborted();
+
+                if (response.status >= 400) {
+                    const body = Buffer.from(response.data).toString();
+                    const mediaType = response.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase();
+                    if (response.status === 503 && mediaType === "application/json") {
+                        let estimate: unknown;
+                        try {
+                            estimate = JSON.parse(body)?.estimated_time;
+                        } catch {
+                            // A malformed JSON body can still contain the provider's error.
+                        }
+                        if (typeof estimate === "number" || typeof estimate === "string") {
+                            const delay = Number(estimate) * 1000;
+                            if (delay > 0 && delay <= 2 ** 31 - 1) {
+                                await retryDelay(delay, signal);
+                                continue;
+                            }
+                        }
+                    }
+                    alertError(language.errors.httpError + body);
+                    return;
+                } else if (response.status === 200) {
+                    const mimeType = response.headers["content-type"] || "audio/wav";
+                    return rawAudio(response.data, mimeType);
+                } else {
+                    alertError("Error fetching or decoding audio data");
+                }
+                return;
+            }
+        }
+        case "gptsovits": {
+            const audio: Uint8Array = await loadAsset(character.gptSoVitsConfig.ref_audio_data.assetId);
+            signal.throwIfAborted();
+            const base64Audio = btoa(
+                new Uint8Array(audio).reduce((data, byte) => data + String.fromCharCode(byte), ""),
+            );
+
+            const body = {
+                text: text,
+                text_lang: character.gptSoVitsConfig.text_lang,
+                ref_audio_path: undefined,
+                ref_audio_name: character.gptSoVitsConfig.ref_audio_data.fileName,
+                ref_audio_data: base64Audio,
+                prompt_text: undefined,
+                prompt_lang: character.gptSoVitsConfig.prompt_lang,
+                top_p: character.gptSoVitsConfig.top_p,
+                temperature: character.gptSoVitsConfig.temperature,
+                speed_factor: character.gptSoVitsConfig.speed,
+                top_k: character.gptSoVitsConfig.top_k,
+                text_split_method: character.gptSoVitsConfig.text_split_method,
+                parallel_infer: true,
+                // media_type: character.gptSoVitsConfig.ref_audio_data.fileName.split('.')[1],
+                ref_free: character.gptSoVitsConfig.use_long_audio || !character.gptSoVitsConfig.use_prompt,
+            };
+
+            if (character.gptSoVitsConfig.use_prompt) {
+                body.prompt_text = character.gptSoVitsConfig.prompt;
+            }
+
+            if (character.gptSoVitsConfig.use_auto_path) {
+                console.log("auto");
+                const path = await globalFetch(`${character.gptSoVitsConfig.url}/get_path`, {
+                    abortSignal: signal,
+                    method: "GET",
+                    headers: {
+                        "Content-Type": "application/json",
+                    },
+                    rawResponse: false,
+                    plainFetchDeforce: true,
+                });
+                signal.throwIfAborted();
+                console.log(path);
+                if (path.ok) {
+                    body.ref_audio_path =
+                        path.data.message + "/public/audio/" + character.gptSoVitsConfig.ref_audio_data.fileName;
+                } else {
+                    throw new Error("Failed to Auto get path");
+                }
+            } else {
+                body.ref_audio_path =
+                    character.gptSoVitsConfig.ref_audio_path +
+                    "/public/audio/" +
+                    character.gptSoVitsConfig.ref_audio_data.fileName;
+            }
+            console.log(body);
+
+            const response = await globalFetch(`${character.gptSoVitsConfig.url}/tts`, {
+                abortSignal: signal,
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                },
+                body: body,
+                rawResponse: true,
+            });
+            signal.throwIfAborted();
+            console.log(response);
+
+            if (response.ok) {
+                return rawAudio(response.data, "audio/wav");
+            } else {
+                const textBuffer: Uint8Array = response.data.buffer;
+                const text = Buffer.from(textBuffer).toString("utf-8");
+                throw new Error(text);
+            }
+            break;
+        }
+        case "fishspeech": {
+            if (character.fishSpeechConfig.model._id === "") {
+                throw new Error("FishSpeech Model is not selected");
+            }
+
+            const body = {
+                text: text,
+                reference_id: character.fishSpeechConfig.model._id,
+                chunk_length: character.fishSpeechConfig.chunk_length,
+                normalize: character.fishSpeechConfig.normalize,
+                format: "mp3",
+                mp3_bitrate: 192,
+            };
+
+            console.log(body);
+
+            const response = await globalFetch(`https://api.fish.audio/v1/tts`, {
+                abortSignal: signal,
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    Authorization: `Bearer ${settings.secrets.fishSpeechKey}`,
+                },
+                body: body,
+                rawResponse: true,
+            });
+            signal.throwIfAborted();
+            console.log(response);
+
+            if (response.ok) {
+                return rawAudio(response.data, "audio/mpeg");
+            } else {
+                const textBuffer: Uint8Array = response.data.buffer;
+                const text = Buffer.from(textBuffer).toString("utf-8");
+                throw new Error(text);
+            }
+            break;
+        }
     }
 }
 

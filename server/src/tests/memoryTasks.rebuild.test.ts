@@ -2,7 +2,8 @@
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { coveredMessages, memoryChapterMark } from "../../../shared/structuredMemory.ts";
-import { commitWindow } from "../prompt/memory/structured/writer.ts";
+import { commitWindow, createStructuredWriter, flushPendingPatches } from "../prompt/memory/structured/writer.ts";
+import { createMemoryTaskHost } from "../prompt/memory/memoryTaskHost.ts";
 import { writerGreeting } from "../prompt/memory/structured/window.ts";
 import { readRecordSet, rebuildPlan } from "../prompt/memory/structured/rebuild.ts";
 import { adoptedEvents } from "../prompt/memory/structured/adopt.ts";
@@ -27,6 +28,7 @@ import {
     runRecord,
     eventRecord,
     beginAnalysis,
+    beginPagePatch,
     pageRecords,
     nextPatch,
     finishRecording,
@@ -39,6 +41,80 @@ import {
 describe("structured memory tasks", () => {
     beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
     afterEach(() => vi.useRealTimers());
+
+    it.each(["rebuild", "backfill"] as const)(
+        "defers changed section embeddings in %s writer windows while still warming recorded events",
+        async (trigger) => {
+            // Use the service's real host and commit path, with the historical window trigger supplied to the writer.
+            const t: Harness = structuredHarness({
+                structuredWriter: (arg) =>
+                    createStructuredWriter(t.store, { now: () => t.clock.now })({ ...arg, trigger }),
+            });
+            const { terminal, patchRequest } = await beginPagePatch(t, memoryRecords(["harbor"], "Harbor").pages);
+            patchRequest.answer(
+                JSON.stringify({
+                    patches: [{ pageId: "harbor", heading: "Gate", op: "upsert", body: "Intermediate gate state" }],
+                }),
+            );
+            await finishRecording(t, terminal);
+            expect(pageRecords(t)[0].sections[0].body).toBe("Intermediate gate state");
+            expect(runRecord(t)).toMatchObject({ trigger, result: "recorded" });
+            expect(t.embeddings.bodies.flatMap(({ input }) => input)).toEqual(["Cara promises to return."]);
+        },
+    );
+
+    it("embeds final section text after a pending rebuild patch flush commits", async () => {
+        const t = structuredHarness({
+            hypaSettings: { structured: { patchBatchEvents: 3, patchFlushImportant: false } },
+        });
+        writeMemory(t.store, "c", "k1", { pages: memoryRecords(["harbor"], "Harbor").pages });
+        await recordOnly(t, {
+            ...analysis(),
+            pageCandidates: [{ targetId: "harbor", reason: "Gate opens", confidence: 1 }],
+        });
+        expect(t.embeddings.bodies.flatMap(({ input }) => input)).toEqual(["Cara promises to return."]);
+        const scope = t.jobScope("k1");
+        const input = writerInput(t);
+        const signal = new AbortController().signal;
+        const { host, tokenizer } = createMemoryTaskHost({ scope, input, deps: t.hostDeps, signal, fence: () => {} });
+        const index = t.provider.requests.length;
+        const finished = flushPendingPatches(
+            t.store,
+            {
+                scope,
+                input,
+                host,
+                tokenizer,
+                tokenPolicy: input.tokenPolicy,
+                signal,
+                trigger: "rebuild",
+                commit: (baseRevision, changes) => ({
+                    outcome: "committed",
+                    revision: t.store.memory.write("c", "k1", { epoch: input.epoch, baseRevision }, changes),
+                }),
+            },
+            { now: () => t.clock.now },
+        );
+        const request = await Promise.race([
+            t.provider.request(index),
+            finished.then((result) => {
+                throw new Error(`Patch did not run: ${JSON.stringify(result)}`);
+            }),
+        ]);
+        expect(t.embeddings.bodies.flatMap(({ input }) => input)).toEqual(["Cara promises to return."]);
+        request.answer(
+            JSON.stringify({
+                patches: [{ pageId: "harbor", heading: "Gate", op: "upsert", body: "Final gate state" }],
+            }),
+        );
+        expect(await finished).toMatchObject({ outcome: "flushed" });
+        expect(pageRecords(t)[0].sections[0].body).toBe("Final gate state");
+        expect(eventRecord(t).pendingPatch).toBeUndefined();
+        expect(t.embeddings.bodies.flatMap(({ input }) => input)).toEqual([
+            "Cara promises to return.",
+            "Harbor: Gate\nFinal gate state",
+        ]);
+    });
 
     it.each([
         ["rebuild", "remaps"],

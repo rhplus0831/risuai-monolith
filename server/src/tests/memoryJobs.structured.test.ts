@@ -754,7 +754,8 @@ describe("structured memory job hand-offs", () => {
                 if (terminal?.type !== "done") throw new Error("Preview failed");
                 const { context, messages, memoryBlock } = terminal.result as GenerationPreviewResult;
                 const entries = messages.map(({ content }) => content);
-                expect(entries).toContainEqual(expect.stringContaining(`${rule}\n${anchor}`));
+                expect(entries).toContainEqual(`<Previous Conversation>${rule}</Previous Conversation>`);
+                expect(entries.join("\n").split(anchor)).toHaveLength(2);
                 expect(memoryBlock?.map((index) => entries[index])).toEqual([datedEvent]);
                 expect(parseContextReport(context)?.memory?.items?.map(({ lane }) => lane)).toEqual(["events"]);
                 expect(upstream).toEqual([]);

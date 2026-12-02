@@ -841,7 +841,7 @@ describe("Structured Memory export", () => {
                 items: [
                     createHypaV3Preset("Default", {}, "default"),
                     createHypaV3Preset("Korean", { structured: { language: "ko" } }, "korean"),
-                    createHypaV3Preset("Batch pages", { structured: { patchBatchEvents: 3 } }, "batch"),
+                    createHypaV3Preset("Batch pages", { structured: { patchBatchEvents: 5 } }, "batch"),
                 ],
                 selectedId: "default",
             });

@@ -12,6 +12,7 @@ import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import type { PromptItem } from "../../../shared/prompt.ts";
 import { ChatTokenCounter } from "../../../shared/prompt/chatTokens.ts";
 import { assemblePrompt, type AssemblyHost } from "../prompt/assemble.ts";
+import * as hypaV2 from "../prompt/memory/hypav2.ts";
 import {
     normalizePreset,
     PERSONA_ROOT_ALIASES,
@@ -378,6 +379,39 @@ describe("the prompt golden (the browser capture)", () => {
 });
 
 describe("assemblePrompt final token recheck", () => {
+    it("allows a memory step to retry a rejected token count within the same assembly", async () => {
+        const { host, run, counts } = contextAssembly({
+            messages: [{ chatId: "latest", data: "Keep this question" }],
+            character: { supaMemory: true },
+            db: { hypav2: true },
+        });
+        const failure = new Error("temporary tokenizer failure");
+        let failed = false;
+        counts.mockImplementation(async (entry) => {
+            if (entry.content === "Memory candidate" && !failed) {
+                failed = true;
+                throw failure;
+            }
+            return entry.content.length + 3;
+        });
+        // The memory boundary retries its candidate after a transient tokenizer failure.
+        const memory = vi
+            .spyOn(hypaV2, "hypaMemoryV2")
+            .mockImplementation(async (_host, chats, currentTokens, _max, _room, _character, tokenizer) => {
+                const candidate: OpenAIChat = { role: "system", content: "Memory candidate" };
+                await expect(tokenizer.tokenizeChat(candidate)).rejects.toBe(failure);
+                expect(await tokenizer.tokenizeChat({ ...candidate })).toBe(19);
+                expect(await tokenizer.tokenizeChat({ ...candidate })).toBe(19);
+                return { chats, currentTokens };
+            });
+        try {
+            expect((await run()).texts).toContain("Keep this question");
+            expect(memory).toHaveBeenCalledTimes(1);
+            expect(counts.mock.calls.filter(([entry]) => entry.content === "Memory candidate")).toHaveLength(2);
+        } finally {
+            memory.mockRestore();
+        }
+    });
     // Keep the public assembler real; only its I/O services and text encoder are deterministic.
     // One character is one text token, three tokens of overhead per message, and real image rules.
     function assembly(messages: { chatId: string; data: string }[], depthText: string) {
@@ -883,8 +917,8 @@ describe("the context report", () => {
             },
         };
         expect(report).toEqual(expected);
-        // No new token work: the three cards, the greeting, three messages, and the six-entry recheck.
-        expect(counts).toHaveBeenCalledTimes(3 + 1 + 3 + 6);
+        // Rechecks reuse history counts; only the merged system entry and marker are new.
+        expect(counts).toHaveBeenCalledTimes(3 + 1 + 3 + 2);
     });
 
     it("keeps the trim loop's order in the queue (examples, the marker, then messages) and counts what it dropped", async () => {
@@ -927,9 +961,8 @@ describe("the context report", () => {
                 perMessage: 3,
             },
         });
-        // Three examples, the greeting, three messages, one trim drop, and the seven-entry recheck:
-        // the marker's queue count comes from that recheck, not from a count of its own.
-        expect(partial.counts).toHaveBeenCalledTimes(3 + 1 + 3 + 1 + 7);
+        // Trimming and rechecking reuse the three example, greeting and three history counts.
+        expect(partial.counts).toHaveBeenCalledTimes(3 + 1 + 3);
 
         // 151 → drop the example marker, both examples, the marker (21), and the greeting: 89 ≤ 92.
         const deep = contextAssembly({
@@ -957,7 +990,9 @@ describe("the context report", () => {
                 perMessage: 3,
             },
         });
-        expect(deep.counts).toHaveBeenCalledTimes(3 + 1 + 3 + 5 + 3);
+        expect(deep.counts).toHaveBeenCalledTimes(3 + 1 + 3);
+        const counted = deep.counts.mock.calls.map(([entry]) => `${entry.role}:${entry.content}`);
+        expect(new Set(counted).size).toBe(counted.length);
 
         // The queue holds at most eight entries, the greeting first.
         const long = contextAssembly({
@@ -1020,13 +1055,33 @@ describe("the context report", () => {
         expect(texts).toEqual([range, "--", range]);
     });
 
-    it.each([760, 720, 660])(
+    it("preserves original roles on an overlapping chat card when the other card sends history as system", async () => {
+        const { run, chat } = contextAssembly({
+            greeting: "",
+            messages: [
+                { chatId: "u", data: "hello" },
+                { chatId: "a", data: "reply", role: "char" },
+            ],
+            promptSettings: { sendChatAsSystem: true },
+            template: [CHAT_CARD, { type: "chat", rangeStart: 0, rangeEnd: "end", chatAsOriginalOnSystem: true }],
+        });
+        const before = structuredClone(chat.message);
+        const { formated } = await run();
+        expect(formated.map(({ role, content }) => ({ role, content }))).toEqual([
+            { role: "system", content: "user: hello\n\nassistant: reply" },
+            { role: "user", content: "hello" },
+            { role: "assistant", content: "reply" },
+        ]);
+        expect(chat.message).toEqual(before);
+    });
+
+    it.each([772, 766, 760, 720, 660])(
         "counts every removed occurrence of overlapping history and keeps the entries that fit in %i tokens",
         async (promptBudget) => {
             // The recheck keeps the response budget (`maxResponse` 10) free.
             const maxContext = promptBudget + 10;
             const depth = "d".repeat(650);
-            const { run, host } = contextAssembly({
+            const { run, host, counts } = contextAssembly({
                 template: [CHAT_CARD, { type: "chat", rangeStart: 1, rangeEnd: 2 }],
                 messages: [
                     { chatId: "old", data: "x".repeat(50) },
@@ -1038,8 +1093,15 @@ describe("the context report", () => {
             // Before rechecking: greeting 6 + old 53 + kept 7 + depth 653 + old again 53 = 772.
             // Clearing the greeting and shared old entry removes 6 + 2 * 53, leaving exactly 660.
             const { generationInfo, formated, texts } = await run();
-            expect(texts).toEqual(["keep", depth]);
-            expect(generationInfo.inputTokens).toBe(660);
+            expect(texts).toEqual(
+                promptBudget === 772
+                    ? ["Hi!", "x".repeat(50), "keep", "x".repeat(50), depth]
+                    : promptBudget === 766
+                      ? ["x".repeat(50), "keep", "x".repeat(50), depth]
+                      : ["keep", depth],
+            );
+            expect(generationInfo.inputTokens).toBe(promptBudget >= 766 ? promptBudget : 660);
+            expect(counts.mock.calls.filter(([entry]) => entry.memo === "old")).toHaveLength(1);
             expect(generationInfo.inputTokens).toBe(await host.tokenizer.tokenizeChats(formated));
         },
     );

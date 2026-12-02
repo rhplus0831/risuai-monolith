@@ -132,10 +132,10 @@ describe("structured memory card", () => {
         relativeDate: true,
     });
 
-    it("admits two dated events at exact fit by charging the separate anchor once", async () => {
+    it("admits two dated events at exact fit with one anchor in the volatile card", async () => {
         const earlier = datedEvent("old", "(2 days ago) Bridge crossing");
         const newer = datedEvent("new", "(same day) Lantern lit", 1);
-        const stable = `${rule}\n${anchor}`;
+        const stable = rule;
         const volatile = `${anchor}\n\nEarlier events:\n${earlier.line}\n${newer.line}`;
         const maximum = stable.length + volatile.length;
         const options = {
@@ -152,11 +152,11 @@ describe("structured memory card", () => {
         expect(tight.volatile).toBe(`${anchor}\n\nEarlier events:\n${earlier.line}`);
     });
 
-    it("admits an undated event when the preceding dated event cannot fit with its separate anchor", async () => {
-        const dated = datedEvent("old", "(2 days ago) At the bridge");
+    it("admits a smaller undated event while retaining the single volatile story anchor", async () => {
+        const dated = datedEvent("old", "(2 days ago) At the bridge, the party waited for the next crossing");
         const undated = candidate("events", "undated", "[m:undated] The path to the east gate was clear.", 1);
-        const stable = `${rule}\n${anchor}`;
-        const volatile = `Earlier events:\n${undated.line}`;
+        const stable = rule;
+        const volatile = `${anchor}\n\nEarlier events:\n${undated.line}`;
         const maximum = stable.length + volatile.length;
         const card = await spentCard(characters, {
             maximum,
@@ -183,29 +183,61 @@ describe("structured memory card", () => {
         expect(card.volatile).toBe(`Earlier events:\n${event.line}`);
     });
 
-    it("counts the anchor in the required-alone refusal in both build and preflight", async () => {
-        const line = "[m:scene] At the gate";
-        const lanes: Lane<LaneCandidate>[] = [
-            {
-                lane: "required",
-                target: line.length,
-                items: [{ ...candidate("required", "scene", line), kind: "page" }],
-            },
-        ];
-        const stable = `${rule}\n${anchor}\n\nCurrent facts:\n${line}`;
-        const maximum = stable.length - 1;
-        const refusal = {
-            type: "requiredOverLimit",
-            tokens: stable.length,
-            limit: maximum,
-            pages: [{ id: "scene", tokens: line.length }],
-        };
-        expect(await buildMemoryCard(characters, { maximum, lanes, storyDate })).toEqual(refusal);
-        expect(await preflightMemoryCard(characters, { maximum, lanes, storyDate })).toEqual(refusal);
-        const exact = await spentCard(characters, { maximum: stable.length, lanes, storyDate });
-        expect(exact.stable).toBe(stable);
-        expect(exact.tokens).toBe(stable.length);
-        expect((await buildMemoryCard(characters, { maximum, lanes })).type).toBe("card");
+    it.each([false, true])(
+        "agrees with preflight on required overflow and exact fit with volatile placement=%s",
+        async (volatileBeforeLastUser) => {
+            const line = "[m:scene] At the gate";
+            const lanes: Lane<LaneCandidate>[] = [
+                {
+                    lane: "required",
+                    target: line.length,
+                    items: [{ ...candidate("required", "scene", line), kind: "page" }],
+                },
+            ];
+            const stable = volatileBeforeLastUser ? rule : `${rule}\n${anchor}\n\nCurrent facts:\n${line}`;
+            const volatile = volatileBeforeLastUser ? `${anchor}\n\nCurrent facts:\n${line}` : "";
+            const tokens = stable.length + volatile.length;
+            const maximum = tokens - 1;
+            const refusal = {
+                type: "requiredOverLimit",
+                tokens,
+                limit: maximum,
+                pages: [{ id: "scene", tokens: line.length }],
+            };
+            const options = { lanes, storyDate, volatileBeforeLastUser };
+            expect(await buildMemoryCard(characters, { ...options, maximum })).toEqual(refusal);
+            expect(await preflightMemoryCard(characters, { ...options, maximum })).toEqual(refusal);
+            const exact = await spentCard(characters, { ...options, maximum: tokens });
+            expect(exact.stable).toBe(stable);
+            expect(exact.volatile).toBe(volatile);
+            expect(exact.tokens).toBe(tokens);
+            expect(await preflightMemoryCard(characters, { ...options, maximum: tokens })).toEqual({
+                type: "ready",
+                embeddings: false,
+            });
+            expect((await buildMemoryCard(characters, { maximum, lanes })).type).toBe("card");
+        },
+    );
+
+    it("keeps only the invariant rule stable as the scene, date and every active lane change", async () => {
+        const lanes = ["required", "flow", "pages", "events", "evidence", "threads"] as const;
+        for (const turn of [1, 2]) {
+            const card = await spentCard(characters, {
+                maximum: 10000,
+                volatileBeforeLastUser: true,
+                storyDate: { year: 2025, month: 4, day: turn },
+                lanes: lanes.map((lane) => ({
+                    lane,
+                    target: 1000,
+                    items: [candidate(lane, lane, `[m:${lane}] ${lane} turn ${turn}`)],
+                })),
+            });
+            expect(card.stable).toBe(rule);
+            expect(card.volatile).toContain(`Story date at the newest record: 2025-04-0${turn}.`);
+            expect(card.volatile.match(/Story date at the newest record:/g)).toHaveLength(1);
+            for (const lane of lanes) expect(card.volatile).toContain(`${lane} turn ${turn}`);
+            expect(card.tokens).toBe(card.stable.length + card.volatile.length);
+        }
     });
 
     it("keeps a dated card empty and free when no item is admitted", async () => {

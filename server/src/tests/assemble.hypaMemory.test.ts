@@ -10,6 +10,7 @@ import { tokenizerIdentityKey } from "../../../shared/tokenizerChoice.ts";
 import { type RequestDb, tokenScopeFor } from "../llm/settings.ts";
 import { assemblePrompt, type AssemblyMemoryJob } from "../prompt/assemble.ts";
 import type { CachedVector } from "../data/vectorCache.ts";
+import { createVectorCache } from "../data/vectorCache.ts";
 import { createEmbeddings } from "../prompt/embeddings.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
@@ -31,6 +32,87 @@ import {
 
 afterEach(() => {
     vi.restoreAllMocks();
+});
+
+function previewEmbeddings() {
+    const cache = createVectorCache({ file: ":memory:", now: () => 0 });
+    onTestFinished(() => cache.close());
+    const runEmbedding = vi.fn(async (texts: string[]) => texts.map(() => new Float32Array([1, 0])));
+    const fetchImpl = vi.fn<typeof fetch>();
+    const embeddings = createEmbeddings({
+        cache,
+        fetchImpl,
+        transformers: {
+            runEmbedding,
+            runSummarizer: async () => "",
+            runImageCaption: async () => "",
+            runTextGeneration: async () => "",
+            dispose: async () => {},
+        },
+    }).forJob({ db: { hypaModel: "MiniLM" } as never, supaMemoryKey: "", signal: new AbortController().signal });
+    return { embeddings, runEmbedding, fetchImpl };
+}
+
+it("HypaV2 preview trims oldest history without generating summaries, embeddings or memory writes", async () => {
+    const { embeddings, runEmbedding, fetchImpl } = previewEmbeddings();
+    const assembly = contextAssembly({
+        messages: fiveMessages,
+        maxContext: 150,
+        embeddings,
+        storeMemory: true,
+        character: { supaMemory: true },
+        memoryJob: { ...selectOnlyJob, preview: true },
+        db: { memoryAlgorithmType: "hypaMemoryV2", hypav2: true, hypaModel: "MiniLM" },
+    });
+    const request = vi.spyOn(assembly.host.memory, "request");
+    const completions = vi.spyOn(assembly.host.memory, "completions");
+    const summarizer = vi.spyOn(assembly.host.memory, "summarizer");
+    const write = vi.spyOn(assembly.host, "writeMemory");
+    const before = structuredClone(assembly.chat);
+    const result = await assembly.run();
+    expect(result.texts).toEqual(fiveMessages.slice(2).map(({ data }) => data));
+    expect(result.generationInfo.inputTokens).toBe(69);
+    expect(result.report.history).toMatchObject({ kept: 3, droppedTokens: 52 });
+    for (const call of [request, completions, summarizer, runEmbedding, fetchImpl, write])
+        expect(call).not.toHaveBeenCalled();
+    expect(assembly.chat).toEqual(before);
+});
+
+it("HypaV3 preview retrieves similar stored summaries without the enabled similarity-correction LLM call", async () => {
+    const { embeddings, runEmbedding } = previewEmbeddings();
+    const preset = createHypaV3Preset(
+        "Similarity",
+        {
+            memoryTokensRatio: 0.5,
+            recentMemoryRatio: 0,
+            similarMemoryRatio: 1,
+            enableSimilarityCorrection: true,
+            queryChatCount: 3,
+        },
+        "similarity",
+    );
+    const assembly = contextAssembly({
+        messages: fiveMessages,
+        maxContext: 200,
+        embeddings,
+        hypaV3: true,
+        memoryJob: { ...selectOnlyJob, preview: true },
+        template: [{ type: "memory" }, CHAT_CARD],
+        db: { hypaModel: "MiniLM", hypaV3Presets: [preset], hypaV3PresetId: preset.id },
+    });
+    assembly.chat.hypaV3Data = {
+        summaries: [{ text: "The gate is open.", chatMemos: [null as never, "m1", "m2"], isImportant: false }],
+    };
+    assembly.host.memory.regex = async (op) => {
+        if (op.op !== "split") throw new Error("Only summary splitting is expected");
+        return { value: op.input.split(new RegExp(op.pattern, op.flags)) };
+    };
+    const request = vi.spyOn(assembly.host.memory, "request");
+    const result = await assembly.run();
+    expect(result.texts.join("\n")).toContain("The gate is open.");
+    expect(runEmbedding).toHaveBeenCalled(); // Retrieval actually ran, so the correction guard was reached.
+    expect(request).not.toHaveBeenCalled();
+    expect(preset.settings.enableSimilarityCorrection).toBe(true);
 });
 
 it.each([

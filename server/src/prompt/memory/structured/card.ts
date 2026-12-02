@@ -24,10 +24,10 @@ import {
 
 /**
  * The memory card: a stable part and a volatile part, in that order, each one text the prompt can place
- * on its own. The stable part (required pages, recent flow) opens with the rule header; the volatile
- * part (pages, events, evidence, threads) stands alone, and is empty when no lane of it has an item.
+ * on its own. When placed before the last user, all lanes and the date belong to the volatile part,
+ * leaving only the rule header stable. Otherwise required pages and recent flow stay in the stable part.
  *
- * - With a story date, the date of the newest dated record, the anchor line follows the rule header and
+ * - With a story date, the date of the newest dated record, the anchor line precedes the lanes and
  *   names it, and a dated event's line says how long before it the event was. Without one the card has
  *   neither.
  * - One line per item, led by a tag a send finds its final entries by, then takes out before the request.
@@ -47,8 +47,13 @@ export { itemTag } from "../../../../../shared/structuredMemory.ts";
 type CardParts = { stable: string; volatile: string };
 
 /** What the text around the lines depends on: the flow lane's heading and the story date's anchor line. */
-type CardFrame = { timeline?: boolean; storyDate?: MemoryStoryDate; volatileAnchor?: boolean };
-type CardInput = { maximum: number; lanes: readonly Lane<LaneCandidate>[]; storyDate?: MemoryStoryDate };
+type CardFrame = { timeline?: boolean; storyDate?: MemoryStoryDate; volatileBeforeLastUser?: boolean };
+type CardInput = {
+    maximum: number;
+    lanes: readonly Lane<LaneCandidate>[];
+    storyDate?: MemoryStoryDate;
+    volatileBeforeLastUser?: boolean;
+};
 
 /** The card's answer. `items` are in admission order, none verified yet. */
 export type MemoryCard = CardParts & {
@@ -183,21 +188,23 @@ export function pageLine(
 }
 
 /**
- * The card's text around `lines`, the lanes with an entry there under their headings. The stable part's
- * header is the rule header and, with a story date, the anchor line under it.
+ * Render each populated lane under its heading, keeping changing records together when placed near the user.
  */
 function renderParts(
     lines: ReadonlyMap<MemoryManifestLane, readonly string[]>,
-    { timeline = false, storyDate, volatileAnchor }: CardFrame = {},
+    { timeline = false, storyDate, volatileBeforeLastUser }: CardFrame = {},
 ): CardParts {
     const anchor = storyDate && anchorLine(storyDate);
-    const header = anchor ? `${RULE_HEADER}\n${anchor}` : RULE_HEADER;
+    const header = anchor && !volatileBeforeLastUser ? `${RULE_HEADER}\n${anchor}` : RULE_HEADER;
     const blocks = (part: keyof CardParts) =>
-        MEMORY_MANIFEST_LANES.filter((lane) => CARD_LANES[lane].part === part && lines.has(lane)).map((lane) =>
+        MEMORY_MANIFEST_LANES.filter(
+            (lane) =>
+                (volatileBeforeLastUser ? part === "volatile" : CARD_LANES[lane].part === part) && lines.has(lane),
+        ).map((lane) =>
             [lane === "flow" && timeline ? TIMELINE_HEADING : CARD_LANES[lane].heading, ...lines.get(lane)!].join("\n"),
         );
     const volatile = blocks("volatile");
-    if (volatileAnchor && anchor && lines.has("events")) volatile.unshift(anchor);
+    if (volatileBeforeLastUser && anchor) volatile.unshift(anchor);
     return { stable: [header, ...blocks("stable")].join("\n\n"), volatile: volatile.join("\n\n") };
 }
 
@@ -235,16 +242,16 @@ async function frameTokens(
 
 /**
  * Checks both required-page refusal rules through the card builder before retrieval embeds anything.
- * Even the cheapest enabled optional lane needs its heading and the required frame, whose header holds
+ * Even the cheapest enabled optional lane needs its heading and the required frame, which includes
  * the anchor line when there is a `storyDate`. If that frame exhausts the budget, no optional item can
  * enter. This is sufficient, not an exact item-fit test.
  */
 export async function preflightMemoryCard(
     tokenizer: MemoryTokenizer,
-    { maximum, lanes, storyDate, volatileEventsNeedAnchor }: CardInput & { volatileEventsNeedAnchor?: boolean },
+    { maximum, lanes, storyDate, volatileBeforeLastUser }: CardInput,
 ): Promise<RequiredOverLimit | { type: "ready"; embeddings: boolean }> {
     const required = lanes.filter(({ lane }) => lane === "required");
-    const card = await buildMemoryCard(tokenizer, { maximum, lanes: required, storyDate });
+    const card = await buildMemoryCard(tokenizer, { maximum, lanes: required, storyDate, volatileBeforeLastUser });
     if (card.type === "requiredOverLimit") return card;
     const frames = await Promise.all(
         lanes
@@ -256,7 +263,7 @@ export async function preflightMemoryCard(
                 frameTokens(tokenizer, required[0]?.items ?? [], [lane], {
                     timeline: flow?.timeline,
                     storyDate,
-                    volatileAnchor: volatileEventsNeedAnchor,
+                    volatileBeforeLastUser,
                 }),
             ),
     );
@@ -284,14 +291,18 @@ export async function preflightMemoryCard(
  */
 export async function buildMemoryCard(
     tokenizer: MemoryTokenizer,
-    { maximum, lanes, storyDate, volatileBeforeLastUser }: CardInput & { volatileBeforeLastUser?: boolean },
+    { maximum, lanes, storyDate, volatileBeforeLastUser }: CardInput,
 ): Promise<MemoryCard | RequiredOverLimit> {
     const count = (content: string) => cardTextTokens(tokenizer, content);
     const partTokens = async ({ stable, volatile }: CardParts) =>
         (await count(stable)) + (volatile === "" ? 0 : await count(volatile));
 
     const counted: Lane[] = [];
-    const frame: CardFrame = { timeline: lanes.some(({ lane, flow }) => lane === "flow" && flow?.timeline), storyDate };
+    const frame: CardFrame = {
+        timeline: lanes.some(({ lane, flow }) => lane === "flow" && flow?.timeline),
+        storyDate,
+        volatileBeforeLastUser,
+    };
     const countItems = (items: readonly LaneCandidate[]) =>
         Promise.all(
             items.map(async ({ plain, ...item }) => ({
@@ -320,7 +331,7 @@ export async function buildMemoryCard(
     }
     const reservedLines = linesOf(reserved);
     if (reserved.length > 0) {
-        const alone = await partTokens(renderParts(reservedLines, { storyDate }));
+        const alone = await partTokens(renderParts(reservedLines, frame));
         if (alone > maximum) {
             return overLimit(alone, maximum);
         }
@@ -330,11 +341,6 @@ export async function buildMemoryCard(
     const active = spending.filter(({ target, items }) => target > 0 && items.length > 0);
     const headings = active.map(({ lane }) => lane);
     const frameCost = await frameTokens(tokenizer, reserved, headings, frame);
-    let volatileAnchorTokens = 0;
-    if (volatileBeforeLastUser && storyDate && active.some(({ items }) => items.some((item) => item.relativeDate))) {
-        const anchored = await frameTokens(tokenizer, reserved, headings, { ...frame, volatileAnchor: true });
-        volatileAnchorTokens = anchored - frameCost;
-    }
     const {
         included: admitted,
         excluded,
@@ -342,17 +348,13 @@ export async function buildMemoryCard(
     } = spendLanes({
         maximum: maximum - frameCost,
         lanes: spending,
-        volatileAnchorTokens,
     });
     const included = [...reserved, ...admitted];
     if (required) {
         spend.unshift({ lane: "required", target: required.target, spent: reservedTokens });
     }
     while (included.length > 0) {
-        const parts = renderParts(linesOf(included), {
-            ...frame,
-            volatileAnchor: volatileBeforeLastUser && included.some((item) => item.relativeDate),
-        });
+        const parts = renderParts(linesOf(included), frame);
         const whole = await partTokens(parts);
         if (whole <= maximum) {
             const items = included.map(({ id, kind, lane, reason, tokens }) => {

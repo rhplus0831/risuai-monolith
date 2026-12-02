@@ -213,11 +213,9 @@ describe("createTranslationRunner over a fake request layer", () => {
         expect(calls).toHaveLength(3);
     });
 
-    // Without Send Text As-Is (every preset from before the option) the runner protects lines as the
-    // Fastify fork's server did (`translateProtectingLines`): one pipeline run per part between the
-    // empty and asset lines, one after another, under the message's one job id, controller, deadline,
-    // and write; with it, one run over the whole source, the reply stored as it is. The automatic
-    // hand-off is the same run.
+    // Protected paragraphs share indexed anchors in one pipeline run. The source hash and
+    // stored protected lines still describe the original message.
+    const marked = (parts: string[]) => parts.map((text, i) => `<<SEG_${i}>>\n${text}\n<</SEG_${i}>>`).join("\n\n");
     const PARTS = "  one\ntwo \n\n{{img::pic}}\n{{raw::x}}\nthree\n";
     const partsPreset = (sendTextAsIs?: boolean) =>
         createTranslatorPreset("Parts", {
@@ -235,10 +233,10 @@ describe("createTranslationRunner over a fake request layer", () => {
     }
     const contents = () => calls.map((call) => call.arg.formated[0].content);
 
-    it("protects lines by default: one pipeline run per part between the empty and asset lines, in order, each part's named outputs its own, the parts trimmed and joined around the kept lines, under one job id", async () => {
+    it("batches protected paragraphs through both pipeline steps under one job id and reconstructs exact asset lines", async () => {
         const { runner } = build({ now: () => 7 });
         usePartsPreset();
-        const outputs = ["d1", "<think>plan</think>\n f1 ", "d2", "f2"];
+        const outputs = [marked(["d1", "d2"]), `<think>reasoning</think>\n${marked([" f1 ", "f2"])}`];
         fake.answer = async () => ({ type: "success", result: outputs[calls.length - 1] });
         const text = "f1\n\n\n{{img::pic}}\n\n{{raw::x}}\nf2";
         expect(await runner.translate(req("p"))).toEqual({
@@ -252,9 +250,8 @@ describe("createTranslationRunner over a fake request layer", () => {
                 translatedAt: 7,
             },
         });
-        // Part by part, each part through both steps before the next; the second part's step 2 reads
-        // the second part's draft, never the first's.
-        expect(contents()).toEqual(["A one\ntwo", "B d1 [d1]", "A three", "B d2 [d2]"]);
+        // Step two receives the whole indexed draft in both output slots.
+        expect(contents()).toEqual([`A ${marked(["one\ntwo", "three"])}`, `B ${outputs[0]} [${outputs[0]}]`]);
         expect(new Set(calls.map((call) => call.jobId)).size).toBe(1);
         expect(message("p").translation?.text).toBe(text);
         expect(runner.workingCount()).toBe(0);
@@ -268,7 +265,7 @@ describe("createTranslationRunner over a fake request layer", () => {
                 sourceHash: translationSourceHash("\n{{img::a}}\n{{img::b}}\n"),
             },
         });
-        expect(calls).toHaveLength(4);
+        expect(calls).toHaveLength(2);
     });
 
     it("sends the whole source in one run with Send Text As-Is and stores the reply as it is, untrimmed", async () => {
@@ -283,25 +280,25 @@ describe("createTranslationRunner over a fake request layer", () => {
         });
         expect(contents()).toEqual([`A ${PARTS}`, "B d [d]"]);
         expect(message("p").translation?.text).toBe(reply);
-        // The flag is read from the stored preset: off again, the next run goes part by part.
+        // The flag is read from the stored preset: off again, the next run uses indexed paragraphs.
         patch("translatorPresets", { items: [partsPreset()], selectedId: "parts" });
-        fake.answer = async () => ({ type: "success", result: "x" });
+        fake.answer = async () => ({ type: "success", result: marked(["x", "x"]) });
         expect(await runner.translate(req("p", { force: true }))).toMatchObject({
             outcome: "applied",
             translation: { text: "x\n\n\n{{img::pic}}\n\n{{raw::x}}\nx" },
         });
-        expect(calls).toHaveLength(6);
+        expect(calls).toHaveLength(4);
     });
 
-    it("a later part's failure ends the run (502), and the deadline during a later part ends it (504): the earlier parts' answers are discarded and nothing is stored", async () => {
+    it("a fallback paragraph failure or expired deadline discards the invalid batch and stores nothing", async () => {
         vi.useFakeTimers({ toFake: ["Date"] });
         const { runner } = build();
         usePartsPreset();
         fake.answer = async () =>
             calls.length === 3
-                ? { type: "fail", result: "second part failed", noRetry: true }
+                ? { type: "fail", result: "fallback failed", noRetry: true }
                 : { type: "success", result: "ok" };
-        expect(await runner.translate(req("p"))).toEqual({ ok: false, status: 502, error: "second part failed" });
+        expect(await runner.translate(req("p"))).toEqual({ ok: false, status: 502, error: "fallback failed" });
         expect(calls).toHaveLength(3);
         expect(message("p").translation).toBeUndefined();
         expect(runner.workingCount()).toBe(0);
@@ -315,7 +312,7 @@ describe("createTranslationRunner over a fake request layer", () => {
         await until(() => pending.length === 2);
         pending[1].resolve({ type: "success", result: "f1" });
         await until(() => pending.length === 3);
-        // The first part is done when the message's one deadline passes during the second part's request.
+        // The invalid batch is done; the shared deadline expires during the first fallback paragraph.
         vi.setSystemTime(start + TRANSLATION_DEADLINE_MS);
         pending[2].resolve({ type: "success", result: "d2" });
         expect(await result).toEqual({ ok: false, status: 504, error: "The translation took too long" });
@@ -325,7 +322,7 @@ describe("createTranslationRunner over a fake request layer", () => {
         expect(message("p").translation).toBeUndefined();
     });
 
-    it("the automatic hand-off translates in the preset's mode too: part by part by default, the whole reply as it is with Send Text As-Is", async () => {
+    it("the automatic hand-off translates in the preset's mode too: indexed paragraphs by default, the whole reply as it is with Send Text As-Is", async () => {
         const { runner } = build();
         enableAutoTranslation();
         chatBatch([
@@ -335,11 +332,8 @@ describe("createTranslationRunner over a fake request layer", () => {
         const pending = pendingAnswers();
         expect(runner.handOff(target(), ["r1"])).toEqual(["r1"]);
         await until(() => pending.length === 1);
-        expect(calls[0].arg.formated.at(-1)).toEqual({ role: "user", content: "reply one" });
-        pending[0].resolve({ type: "success", result: "하나" });
-        await until(() => pending.length === 2);
-        expect(calls[1].arg.formated.at(-1)).toEqual({ role: "user", content: "more" });
-        pending[1].resolve({ type: "success", result: " 더 " });
+        expect(calls[0].arg.formated.at(-1)).toEqual({ role: "user", content: marked(["reply one", "more"]) });
+        pending[0].resolve({ type: "success", result: marked(["하나", " 더 "]) });
         await until(() => runner.runningCount() === 0);
         expect(message("r1").translation).toMatchObject({
             text: "하나\n\n더",
@@ -349,12 +343,12 @@ describe("createTranslationRunner over a fake request layer", () => {
         const asIs = createTranslatorPreset("As-Is", { id: "asis", prompt: "T {{slot::content}}", sendTextAsIs: true });
         patch("translatorPresets", { items: [asIs], selectedId: "asis" });
         expect(runner.handOff(target(), ["r2"])).toEqual(["r2"]);
-        await until(() => pending.length === 3);
-        expect(calls[2].arg.formated).toEqual([{ role: "system", content: "T reply two\n\nmore" }]);
-        pending[2].resolve({ type: "success", result: " 둘 " });
+        await until(() => pending.length === 2);
+        expect(calls[1].arg.formated).toEqual([{ role: "system", content: "T reply two\n\nmore" }]);
+        pending[1].resolve({ type: "success", result: " 둘 " });
         await until(() => runner.runningCount() === 0);
         expect(message("r2").translation).toMatchObject({ text: " 둘 ", presetId: "asis" });
-        expect(calls).toHaveLength(3);
+        expect(calls).toHaveLength(2);
         await until(() => runner.workingCount() === 0);
     });
 
@@ -384,7 +378,10 @@ describe("createTranslationRunner over a fake request layer", () => {
         useExcludePreset(EX_STEPS);
         const raw = `${NONIDEM}\n<Thoughts>\nhidden\n\n{{img::h}}\n</Thoughts>\nfirst\nsecond\n\n{{img::pic}}\nthird`;
         chatBatch([{ op: "append", messages: [m("x", raw, "char")], anchor: { end: true } }]);
-        fake.answer = async () => ({ type: "success", result: `o${calls.length}` });
+        fake.answer = async () => ({
+            type: "success",
+            result: calls.length === 1 ? marked(["d1", "d2", "d3"]) : marked(["o2", "o4", "o6"]),
+        });
         expect(await runner.translate(req("x"))).toEqual({
             ok: true,
             outcome: "applied",
@@ -396,13 +393,10 @@ describe("createTranslationRunner over a fake request layer", () => {
                 translatedAt: 9,
             },
         });
+        const draft = marked(["d1", "d2", "d3"]);
         expect(contents()).toEqual([
-            "A <think>secret</think>visible",
-            "B o1 [o1]",
-            "A first\nsecond",
-            "B o3 [o3]",
-            "A third",
-            "B o5 [o5]",
+            `A ${marked(["<think>secret</think>visible", "first\nsecond", "third"])}`,
+            `B ${draft} [${draft}]`,
         ]);
         expect(new Set(calls.map((call) => call.jobId)).size).toBe(1);
         expect(message("x").translation?.text).toBe("o2\n\no4\n\n\n{{img::pic}}\no6");
@@ -415,9 +409,10 @@ describe("createTranslationRunner over a fake request layer", () => {
         });
         calls.length = 0;
         expect(await runner.translate(req("x", { force: true }))).toMatchObject({ ok: true, outcome: "applied" });
-        expect(contents()).toHaveLength(6);
-        expect(contents()[0]).toBe(`A ${NONIDEM}\n<Thoughts>\nhidden`);
-        expect(contents()[2]).toBe("A </Thoughts>\nfirst\nsecond");
+        expect(contents()).toHaveLength(2);
+        expect(contents()[0]).toBe(
+            `A ${marked([`${NONIDEM}\n<Thoughts>\nhidden`, "</Thoughts>\nfirst\nsecond", "third"])}`,
+        );
     });
 
     it("with Send Text As-Is sends the stripped source whole and trimmed in one run and stores the reply as it is; a source without an opening tag goes as it is", async () => {
@@ -506,7 +501,10 @@ describe("createTranslationRunner over a fake request layer", () => {
                 anchor: { end: true },
             },
         ]);
-        fake.answer = async () => ({ type: "success", result: `o${calls.length}` });
+        fake.answer = async () => ({
+            type: "success",
+            result: calls.length === 1 ? marked(["o1", "o3"]) : marked(["o2", "o4"]),
+        });
         expect(await runner.translate(req("t"))).toMatchObject({
             ok: true,
             outcome: "applied",
@@ -515,10 +513,8 @@ describe("createTranslationRunner over a fake request layer", () => {
         const history = "user: hello\n\n---\n\nchar: \n\n---\n\nuser: stale\n\n---\n\n";
         const historyTrans = "user: 안녕\n\n---\n\nchar: \n\n---\n\nuser: \n\n---\n\n";
         expect(contents()).toEqual([
-            `A[${history}] target`,
-            `B[${historyTrans}] o1`,
-            `A[${history}] second`,
-            `B[${historyTrans}] o3`,
+            `A[${history}] ${marked(["target", "second"])}`,
+            `B[${historyTrans}] ${marked(["o1", "o3"])}`,
         ]);
         expect(counts.map((entry) => entry.text)).toEqual([
             "user: hello\n\n---\n\n",
@@ -615,7 +611,10 @@ describe("createTranslationRunner over a fake request layer", () => {
                 },
             ],
         });
-        fake.answer = async () => ({ type: "success", result: `out${calls.length}` });
+        fake.answer = async () => ({
+            type: "success",
+            result: calls.length === 1 ? marked(["out1", "out3"]) : marked(["out2", "out4"]),
+        });
 
         expect(await runner.translate(req("t"))).toEqual({
             ok: true,
@@ -628,12 +627,10 @@ describe("createTranslationRunner over a fake request layer", () => {
                 translatedAt: 5,
             },
         });
-        // The same history in every part's steps: the sources in step A, the translations in step B.
+        // Both batched steps share the same history: sources in A, translations in B.
         expect(contents()).toEqual([
-            `A[${HISTORY}] target`,
-            `B[${HISTORY_TRANS}] out1`,
-            `A[${HISTORY}] second`,
-            `B[${HISTORY_TRANS}] out3`,
+            `A[${HISTORY}] ${marked(["target", "second"])}`,
+            `B[${HISTORY_TRANS}] ${marked(["out1", "out3"])}`,
         ]);
         // Two entries, two blocks each, counted once for the whole run, in the main model's scope,
         // although step B runs on another profile.
@@ -651,6 +648,7 @@ describe("createTranslationRunner over a fake request layer", () => {
         calls.length = 0;
         counts.length = 0;
         useHistoryPreset(HISTORY_STEPS, true);
+        fake.answer = async () => ({ type: "success", result: `out${calls.length}` });
         expect(await runner.translate(req("t", { force: true }))).toMatchObject({
             ok: true,
             outcome: "applied",
@@ -664,11 +662,12 @@ describe("createTranslationRunner over a fake request layer", () => {
     it("counts nothing for a prompt without a valid history slot (an invalid count fills in empty), for a protected-only text, or for a disabled step's slot", async () => {
         const { runner } = build();
         appendHistoryRows();
+        fake.answer = async () => ({ type: "success", result: marked(["target", "second"]) });
         useHistoryPreset([
             { prompt: "X[{{slot::history::0}}][{{slot::history}}][{{slot::historytrans::51}}] {{slot::content}}" },
         ]);
         expect(await runner.translate(req("t"))).toMatchObject({ ok: true, outcome: "applied" });
-        expect(contents()).toEqual(["X[][{{slot::history}}][] target", "X[][{{slot::history}}][] second"]);
+        expect(contents()).toEqual([`X[][{{slot::history}}][] ${marked(["target", "second"])}`]);
         expect(counts).toEqual([]);
 
         // A protected-only text with a history prompt: no part is sent, so nothing is counted.
@@ -680,12 +679,12 @@ describe("createTranslationRunner over a fake request layer", () => {
             translation: { text: "{{img::a}}" },
         });
         expect(counts).toEqual([]);
-        expect(calls).toHaveLength(2);
+        expect(calls).toHaveLength(1);
 
         // A history slot in a step that does not run is not counted.
         useHistoryPreset([{ prompt: "Y {{slot::content}}" }, { prompt: "{{slot::history::3}}", enabled: false }]);
         expect(await runner.translate(req("t", { force: true }))).toMatchObject({ ok: true, outcome: "applied" });
-        expect(contents().at(-1)).toBe("Y second");
+        expect(contents().at(-1)).toBe(`Y ${marked(["target", "second"])}`);
         expect(counts).toEqual([]);
     });
 
@@ -842,6 +841,6 @@ describe("createTranslationRunner over a fake request layer", () => {
         fake.count = async (text) => text.length;
         expect(await runner.translate(req("t"))).toMatchObject({ ok: true, outcome: "applied" });
         expect(counts).toHaveLength(5);
-        expect(contents()[0]).toBe(`A[${HISTORY}] target`);
+        expect(contents()[0]).toBe(`A[${HISTORY}] ${marked(["target", "second"])}`);
     });
 });

@@ -33,6 +33,9 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
+const rule =
+    "These records are authoritative for the past, and the scene for the present; recent messages win over both.";
+
 describe("the context report", () => {
     describe("structured memory selection", () => {
         /** Storage and job I/O only; the selector, card builder and report writer stay real. */
@@ -149,6 +152,112 @@ describe("the context report", () => {
         });
         const rawIds = (formated: OpenAIChat[]) =>
             formated.flatMap(({ memo }) => (memo && memo !== "supaMemory" ? [memo] : []));
+
+        it("keeps the static prefix and older history byte-identical when default volatile memory changes", async () => {
+            const [scene, related] = memoryRecords(["scene", "related"]).pages;
+            Object.assign(scene, { type: "scene", title: "Scene one", contextMode: "always", participants: [] });
+            scene.sections[0].heading = "place";
+            scene.sections[0].body = "The first courtyard";
+            const records = anchored(
+                stored(
+                    [
+                        event("past", ["m1", "m2"], {
+                            storyTime: { text: "Dawn", date: { year: 2025, month: 4, day: 1 } },
+                        }),
+                    ],
+                    [{ id: "open", title: "First task", who: [], state: "open" }],
+                ),
+                fiveMessages,
+            );
+            records.pages = [scene, related];
+            const assembly = structuredAssembly({
+                records,
+                messages: fiveMessages,
+                maxContext: 10000,
+                embeddings: modeTestEmbeddings(),
+                character: { desc: "Unchanging description" },
+                db: { hypaModel: "MiniLM", mainPrompt: "Unchanging system" },
+                settings: {
+                    requiredCap: 1200,
+                    laneTargets: { flow: 1500, pages: 1000, events: 0, evidence: 0, threads: 500 },
+                },
+                template: [
+                    { type: "plain", type2: "main", role: "system", text: "Unchanging system" },
+                    { type: "description" },
+                    { type: "memory" },
+                    CHAT_CARD,
+                ],
+            });
+            const first = await assembly.run();
+            scene.title = "Scene two";
+            scene.sections[0].body = "The second courtyard";
+            related.sections[0].body = "Related fact changed";
+            records.events[0].summary = "A different event summary";
+            records.events[0].storyTime.date = { year: 2025, month: 4, day: 2 };
+            records.threads[0].title = "Second task";
+            const second = await assembly.run();
+            // The changing card is the suffix immediately before the latest user. Everything before it is cacheable.
+            const prefix = (result: typeof first) => JSON.stringify(result.formated.slice(0, -2));
+            expect(prefix(second)).toBe(prefix(first));
+            expect(prefix(first)).toContain("Unchanging system");
+            expect(prefix(first)).toContain("Unchanging description");
+            expect(prefix(first)).toContain(rule);
+            expect(prefix(first)).toContain(fiveMessages[3].data);
+            expect(first.texts.at(-1)).toBe(fiveMessages[4].data);
+            expect(second.texts.at(-1)).toBe(first.texts.at(-1));
+            for (const text of ["Scene one", "2025-04-01", "First task"]) expect(first.texts.at(-2)).toContain(text);
+            for (const text of [
+                "Scene two",
+                "2025-04-02",
+                "A different event summary",
+                "Related fact changed",
+                "Second task",
+            ])
+                expect(second.texts.at(-2)).toContain(text);
+            expect(second.texts.at(-2)).not.toBe(first.texts.at(-2));
+            expect(second.report.memory?.items).toEqual(
+                expect.arrayContaining([
+                    expect.objectContaining({ lane: "required", verified: true }),
+                    expect.objectContaining({ lane: "flow", verified: true }),
+                    expect.objectContaining({ lane: "pages", verified: true }),
+                    expect.objectContaining({ lane: "threads", verified: true }),
+                ]),
+            );
+        });
+
+        it("keeps the complete joined card at the memory template slot when volatile placement is explicitly disabled", async () => {
+            const [scene] = memoryRecords(["scene"], "The courtyard").pages;
+            Object.assign(scene, { type: "scene", contextMode: "always", participants: [] });
+            const records = anchored(
+                stored(
+                    [
+                        event("past", ["m1", "m2"], {
+                            storyTime: { text: "Dawn", date: { year: 2025, month: 4, day: 3 } },
+                        }),
+                    ],
+                    [{ id: "open", title: "Find the key", who: [], state: "open" }],
+                ),
+                fiveMessages,
+            );
+            records.pages = [scene];
+            const result = await structuredAssembly({
+                records,
+                messages: fiveMessages,
+                maxContext: 4000,
+                settings: { volatileBeforeLastUser: false },
+                template: [
+                    { type: "memory" },
+                    { type: "plain", type2: "normal", role: "user", text: "After memory" },
+                    CHAT_CARD,
+                ],
+            }).run();
+            for (const text of [rule, "2025-04-03", "The courtyard", "turns ago", "Find the key"])
+                expect(result.texts[0]).toContain(text);
+            expect(result.texts[1]).toBe("After memory");
+            expect(result.texts.at(-2)).toBe(fiveMessages[3].data);
+            expect(result.texts.at(-1)).toBe(fiveMessages[4].data);
+            expect(result.memoryBlock).toEqual([0]);
+        });
 
         it("omits the recorded greeting from the assembled prompt before and after a greeting swipe", async () => {
             const greeting = "ORIGINAL_GREETING_SENTINEL";
@@ -497,7 +606,7 @@ describe("the context report", () => {
                 settings: { flowEvents: 1, laneTargets: { flow: 1500, pages: 0, events: 0, evidence: 0, threads: 0 } },
             }).run();
             expect(rawIds(result.formated)).toEqual(["u3", "a3", "u4"]);
-            const card = result.formated.find(({ memo }) => memo === "supaMemory")!.content;
+            const card = result.texts.at(-2)!;
             expect(card).toContain(
                 "Recent events (oldest first; the last ones may already be in the messages below):\n3 turns ago: (Dawn) Gate opened: Ada entered the courtyard.\n2 turns ago: (Noon) Promise: Ben agreed to return by sunset.\n1 turn ago: Waiting",
             );
@@ -645,8 +754,9 @@ describe("the context report", () => {
                 });
                 const result = await assembly.run();
                 const stable = result.formated.find(({ memo }) => memo === "supaMemory")!.content;
-                expect(stable).toContain("\nAt the gate | present: Ada");
-                expect(stable).toContain("\nCharter");
+                expect(stable).toBe(rule);
+                expect(result.texts.at(-2)).toContain("\nAt the gate | present: Ada");
+                expect(result.texts.at(-2)).toContain("\nCharter");
                 expect(result.texts.join("\n")).not.toContain("[m:");
                 expect(stable).not.toContain("Waiting patiently");
                 expect(result.texts.at(-2)).toContain("Ada | currentState: Waiting patiently");
@@ -756,7 +866,9 @@ describe("the context report", () => {
                     "u7",
                 ]);
                 expect(result.formated[0]).toMatchObject({ role: "system", memo: "supaMemory" });
-                expect(result.formated[0].content).toContain("turns ago: (Morning) active: active");
+                expect(result.texts.find((text) => text.includes("Recent events"))).toContain(
+                    "turns ago: (Morning) active: active",
+                );
                 expect(result.formated[0].content).not.toContain("[m:");
                 expect(result.report.memory).toMatchObject({ kind: "structuredMemory", coverage: "covered" });
                 expect(assembly.confirmGap).not.toHaveBeenCalled();
@@ -1065,12 +1177,13 @@ describe("the context report", () => {
                 const result = await assembly.run();
                 expect(result.texts.at(-1)).toBe(fiveMessages[4].data);
                 expect(result.formated[0].memo).toBe("supaMemory");
-                expect(result.texts[0]).toContain("\n2 turns ago: (Morning) past: past");
+                expect(result.texts[apart ? 1 : 0]).toContain("\n2 turns ago: (Morning) past: past");
                 expect(result.formated).toHaveLength(apart ? 3 : 2);
                 expect(result.texts[apart ? 1 : 0]).toContain("\nFind the key (open)");
                 if (apart) {
                     expect(result.texts[0]).not.toContain("Find the key");
-                    expect(result.texts[1]).not.toContain("turns ago");
+                    expect(result.texts[0]).toBe(rule);
+                    expect(result.texts[1]).toContain("turns ago");
                 }
                 expect(result.texts.join("\n")).not.toContain("[m:");
                 expect(result.report.memory!.items).toEqual(
@@ -1103,7 +1216,7 @@ describe("the context report", () => {
                 expect(result.generationInfo.inputTokens).toBe(
                     await assembly.host.tokenizer.tokenizeChats(result.formated),
                 );
-                expect(result.memoryBlock).toEqual(apart ? [0, 1] : [0]);
+                expect(result.memoryBlock).toEqual(apart ? [1] : [0]);
                 expect(result.report.memory!.items!.map(({ verified }) => verified)).toEqual([true, true]);
             }
             const legacy = await contextAssembly({ messages: fiveMessages, maxContext: 4000 }).run();

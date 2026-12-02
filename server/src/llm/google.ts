@@ -32,8 +32,9 @@ import {
  * EOF flushes an unterminated final line and emits an empty state if the parser never emitted a snapshot.
  *
  * `server/src/llm/messages.ts` supplies dispatch/credential refusals and the failure for a buffered success whose
- * body is empty or not JSON; this adapter's other failures use provider bodies/status or its own literals. Missing Vertex auth both alerts and fails. `RESOURCE_EXHAUSTED` may retry up to `requestRetrys`
- * with `antiServerOverloads`, except on Vertex. Exhausted tool follow-ups alert and return the answer collected so far
+ * body is empty or not JSON; this adapter's other failures use provider bodies/status or its own literals.
+ * Missing Vertex auth both alerts and fails. `RESOURCE_EXHAUSTED` returns a server failure so the caller
+ * owns the retry budget. Exhausted tool follow-ups alert and return the answer collected so far
  * (buffered success or stream close), while body read failures propagate to the reader.
  */
 
@@ -623,40 +624,8 @@ async function requestGoogle(
     body: any,
     headers: { [key: string]: string },
     arg: RequestDataArgumentExtended,
-    overloadRetry = 0,
 ): Promise<requestDataResponse> {
     const db = arg.ctx.db;
-
-    /**
-     * The `antiServerOverloads` re-request of a `RESOURCE_EXHAUSTED` answer (not for Vertex), bounded like a
-     * tool-call retry: at most `requestRetrys` re-requests, each after `toolRetryDelay` waited with the abort signal,
-     * then the original failure.
-     */
-    const fallBackGemini = async (originalError: string): Promise<requestDataResponse> => {
-        const failure: requestDataResponse = {
-            type: "fail",
-            result: originalError,
-            failByServerError: true,
-        };
-        const retry = overloadRetry + 1;
-        const retryLimit = Number.isFinite(db.requestRetrys) ? db.requestRetrys : 0;
-        if (
-            !db.antiServerOverloads ||
-            arg.abortSignal?.aborted ||
-            arg.modelInfo.format === LLMFormat.VertexAIGemini ||
-            retry > retryLimit
-        ) {
-            return failure;
-        }
-
-        await sleep(toolRetryDelay(retry), arg.abortSignal);
-        if (arg.abortSignal?.aborted) {
-            return failure;
-        }
-
-        arg.ctx.reportRetry?.();
-        return requestGoogle(url, body, headers, arg, retry);
-    };
 
     // process the text parts into a single text response
     const processTextResponse = async (rDatas: { text: string; thought?: boolean }[]) => {
@@ -707,7 +676,7 @@ async function requestGoogle(
         if (f.status !== 200) {
             const text = await textifyReadableStream(f.body!);
             if (text.includes("RESOURCE_EXHAUSTED")) {
-                return fallBackGemini(text);
+                return { type: "fail", result: text, failByServerError: true };
             }
             return {
                 type: "fail",
@@ -740,7 +709,7 @@ async function requestGoogle(
         const data = await res.text();
         const text = JSON.stringify(data);
         if (text.includes("RESOURCE_EXHAUSTED")) {
-            return fallBackGemini(text);
+            return { type: "fail", result: text, failByServerError: true };
         }
         return {
             type: "fail",

@@ -34,7 +34,7 @@ vi.mock("../util", () => ({ sleep: vi.fn() }));
 vi.mock("./transformers", () => ({ runVITS: vi.fn() }));
 vi.mock("src/lang", () => ({ language: { errors: { httpError: "HTTP error: " } } }));
 
-import { sayTTS, stopTTS } from "./tts";
+import { clearTTSCache, sayTTS, stopTTS } from "./tts";
 import { runVITS } from "./transformers";
 import { runTranslator } from "../translator/translator";
 import {
@@ -123,6 +123,8 @@ const globalSignal = (urlPart: string): AbortSignal =>
     deps.globalFetch.mock.calls.findLast(([url]) => String(url).includes(urlPart))![1].abortSignal;
 
 beforeEach(() => {
+    clearTTSCache();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     vi.clearAllMocks();
     contexts.length = 0;
     sources.length = 0;
@@ -153,6 +155,7 @@ beforeEach(() => {
 });
 afterEach(() => {
     stopTTS();
+    vi.useRealTimers();
     for (const [key, descriptor] of originalGlobals) {
         if (descriptor) Object.defineProperty(globalThis, key, descriptor);
         else Reflect.deleteProperty(globalThis, key);
@@ -161,6 +164,86 @@ afterEach(() => {
 });
 
 describe("sayTTS and stopTTS", () => {
+    it("reuses synthesis while running hooks and decoding fresh, detachable buffers on every playback", async () => {
+        const seen: number[][] = [];
+        const post: TTSHookFn<AfterTTSContext, AfterTTSResult> = (ctx) => {
+            seen.push([...new Uint8Array(ctx.audio)]);
+        };
+        registerTTSPostprocessor(post);
+        const buffers: ArrayBuffer[] = [];
+        decode.mockImplementation(async (buffer: ArrayBuffer) => {
+            expect([...new Uint8Array(buffer)]).toEqual([1, 2, 3]);
+            buffers.push(buffer);
+            structuredClone(buffer, { transfer: [buffer] });
+            return { decoded: true };
+        });
+        try {
+            const speaker = character("elevenlab");
+            await sayTTS(speaker, "Hello");
+            await sayTTS(speaker, "Hello");
+            expect(deps.globalFetch).toHaveBeenCalledTimes(1);
+            expect(seen).toEqual([
+                [1, 2, 3],
+                [1, 2, 3],
+            ]);
+            expect(buffers).toHaveLength(2);
+            expect(buffers[0]).not.toBe(buffers[1]);
+            expect(buffers.map((buffer) => buffer.byteLength)).toEqual([0, 0]);
+            expect(sources).toHaveLength(2);
+            await sayTTS({ ...speaker, ttsSpeech: "another voice" }, "Hello");
+            expect(deps.globalFetch).toHaveBeenCalledTimes(2);
+        } finally {
+            unregisterTTSPostprocessor(post);
+        }
+    });
+
+    it.each(["neither", "one", "all"] as const)(
+        "coalesces concurrent synthesis and cancels the provider when %s waiters leave",
+        async (cancelled) => {
+            const response = deferred<ReturnType<typeof globalResponse>>();
+            const started = deferred<AbortSignal>();
+            deps.globalFetch.mockImplementation((_url, init) => {
+                const signal = init.abortSignal as AbortSignal;
+                signal.addEventListener("abort", () => response.reject(signal.reason), { once: true });
+                started.resolve(signal);
+                return response.promise;
+            });
+            const left = new AbortController();
+            const right = new AbortController();
+            const first = sayTTS(character("elevenlab"), "Shared", left.signal);
+            const second = sayTTS(character("elevenlab"), "Shared", right.signal);
+            const providerSignal = await started.promise;
+            expect(deps.globalFetch).toHaveBeenCalledTimes(1);
+            if (cancelled !== "neither") {
+                left.abort(new Error("first listener left"));
+                await first;
+                expect(providerSignal.aborted).toBe(false);
+            }
+            if (cancelled === "all") right.abort(new Error("last listener left"));
+            else response.resolve(globalResponse());
+            await Promise.all([first, second]);
+            expect(providerSignal.aborted).toBe(cancelled === "all");
+            expect(sources).toHaveLength(cancelled === "all" ? 0 : cancelled === "one" ? 1 : 2);
+            expect(deps.globalFetch).toHaveBeenCalledTimes(1);
+            expect(deps.alert).not.toHaveBeenCalled();
+        },
+    );
+
+    it("evicts the least recently used synthesis after 32 entries and clears cached bytes explicitly", async () => {
+        const speaker = character("elevenlab");
+        for (let i = 0; i < 32; i++) await sayTTS(speaker, `entry ${i}`);
+        await sayTTS(speaker, "entry 0"); // Refresh the oldest entry so entry 1 must leave next.
+        expect(deps.globalFetch).toHaveBeenCalledTimes(32);
+        await sayTTS(speaker, "entry 32");
+        await sayTTS(speaker, "entry 0");
+        expect(deps.globalFetch).toHaveBeenCalledTimes(33);
+        await sayTTS(speaker, "entry 1");
+        expect(deps.globalFetch).toHaveBeenCalledTimes(34);
+        clearTTSCache();
+        await sayTTS(speaker, "entry 0");
+        expect(deps.globalFetch).toHaveBeenCalledTimes(35);
+    });
+
     it.each([false, true])(
         "times out a real preprocessor, continues with its original text, and honors the next hook's skip=%s",
         async (skip) => {

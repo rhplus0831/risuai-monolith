@@ -32,11 +32,10 @@ const textEncoder = new TextEncoder();
 type PendingCount = {
     text: string;
     cacheKey: string;
-    resolve: (count: number) => void;
-    reject: (error: unknown) => void;
+    waiters: Array<{ resolve: (count: number) => void; reject: (error: unknown) => void }>;
 };
 
-type PendingBatch = { scope: TabTokenScope; entries: PendingCount[] };
+type PendingBatch = { scope: TabTokenScope; entries: Map<string, PendingCount> };
 const pendingBatches = new Map<string, PendingBatch>();
 
 /** The main model's tokenizer scope, captured before any request or queued count yields. */
@@ -134,6 +133,7 @@ async function requestTokenCounts(scope: TabTokenScope, texts: string[], signal?
 
 /** Each request settles its own entries, including when another chunk fails. */
 async function dispatchCounts(scope: TabTokenScope, entries: PendingCount[], signal?: AbortSignal) {
+    if (!entries.length) return;
     try {
         signal?.throwIfAborted();
         const counts = await requestTokenCounts(
@@ -145,17 +145,18 @@ async function dispatchCounts(scope: TabTokenScope, entries: PendingCount[], sig
         entries.forEach((entry, index) => {
             const count = counts[index];
             if (count === null) {
-                entry.reject(new Error("The server tokenizer refused the text"));
+                const error = new Error("The server tokenizer refused the text");
+                entry.waiters.forEach((waiter) => waiter.reject(error));
                 return;
             }
             if (scope.useTokenizerCaching) {
                 countCache.set(entry.cacheKey, count);
             }
-            entry.resolve(count);
+            entry.waiters.forEach((waiter) => waiter.resolve(count));
         });
     } catch (error) {
         const reason = signal?.aborted ? signal.reason : error;
-        entries.forEach((entry) => entry.reject(reason));
+        entries.forEach((entry) => entry.waiters.forEach((waiter) => waiter.reject(reason)));
     }
 }
 
@@ -179,17 +180,19 @@ function* tokenCountChunks<T extends { text: string }>(counts: Iterable<T>): Gen
 
 function flushCounts(key: string, batch: PendingBatch) {
     pendingBatches.delete(key);
-    for (const entries of tokenCountChunks(batch.entries)) void dispatchCounts(batch.scope, entries);
+    for (const entries of tokenCountChunks(batch.entries.values())) void dispatchCounts(batch.scope, entries);
 }
 
 /**
- * Counts with the captured main model's scope. Signal-less calls in one macrotask share batches;
- * a signal owns its request. Only the captured caching flag controls cache reads and writes.
+ * Counts with the captured main model's scope. Signal-less calls in one macrotask share batches and
+ * deduplicate identical texts before dispatch; a signal owns its request. Only the captured caching
+ * flag controls cache reads and writes.
  *
- * A batch splits at 256 texts or 1 MiB of JSON-escaped UTF-8; an oversized text is sent alone. The 1500-entry LRU is
- * keyed by the text and the tokenizer identity (`tokenScopeKey`). A `null` count rejects that text only; a failed or
- * malformed batch rejects every text in it. An abort ends the request, so the server stops its remaining work (a
- * shared Google count is cancelled only after its last waiter leaves).
+ * A batch splits at 256 unique texts or 1 MiB of JSON-escaped UTF-8; an oversized text is sent alone.
+ * The 1500-entry LRU is keyed by the text and the tokenizer identity (`tokenScopeKey`). A `null` count
+ * rejects that text only; a failed or malformed batch rejects every text in it. An abort ends the
+ * request, so the server stops its remaining work (a shared count is cancelled only after its last
+ * waiter leaves).
  */
 export async function countTokens(text: string, scope?: PresetScope, signal?: AbortSignal): Promise<number> {
     if (signal?.aborted) {
@@ -211,20 +214,24 @@ export async function countTokensInScope(text: string, captured: TabTokenScope, 
         }
     }
     return new Promise<number>((resolve, reject) => {
-        const entry: PendingCount = { text, cacheKey, resolve, reject };
         if (signal) {
-            void dispatchCounts(captured, [entry], signal);
+            void dispatchCounts(captured, [{ text, cacheKey, waiters: [{ resolve, reject }] }], signal);
             return;
         }
         const key = JSON.stringify(captured);
         let batch = pendingBatches.get(key);
         if (!batch) {
-            batch = { scope: captured, entries: [] };
+            batch = { scope: captured, entries: new Map() };
             pendingBatches.set(key, batch);
             const pending = batch;
             setTimeout(() => flushCounts(key, pending), 0);
         }
-        batch.entries.push(entry);
+        let entry = batch.entries.get(text);
+        if (!entry) {
+            entry = { text, cacheKey, waiters: [] };
+            batch.entries.set(text, entry);
+        }
+        entry.waiters.push({ resolve, reject });
     });
 }
 
@@ -235,27 +242,28 @@ export async function countTokensBatchInScope(
     signal: AbortSignal,
 ): Promise<number[]> {
     signal.throwIfAborted();
-    const scopeKey = captured.useTokenizerCaching ? tokenScopeKey(captured) : undefined;
     const counts = new Map<string, number>();
-    const missing: Pick<PendingCount, "text" | "cacheKey">[] = [];
+    const scopeKey = captured.useTokenizerCaching ? tokenScopeKey(captured) : undefined;
+    const missing: { text: string; cacheKey: string }[] = [];
     for (const text of new Set(texts)) {
         const cacheKey = scopeKey !== undefined ? tokenCountCacheKey(text, scopeKey) : "";
         const cached = scopeKey !== undefined ? countCache.get(cacheKey) : undefined;
         if (cached === undefined) missing.push({ text, cacheKey });
         else counts.set(text, cached);
     }
-
     for (const chunk of tokenCountChunks(missing)) {
         signal.throwIfAborted();
         const entries: PendingCount[] = [];
         const results = chunk.map(
-            (entry) => new Promise<number>((resolve, reject) => entries.push({ ...entry, resolve, reject })),
+            ({ text, cacheKey }) =>
+                new Promise<number>((resolve, reject) =>
+                    entries.push({ text, cacheKey, waiters: [{ resolve, reject }] }),
+                ),
         );
         void dispatchCounts(captured, entries, signal);
-        const chunkCounts = await Promise.all(results);
-        chunk.forEach(({ text }, index) => counts.set(text, chunkCounts[index]));
+        const values = await Promise.all(results);
+        chunk.forEach(({ text }, index) => counts.set(text, values[index]));
     }
-
     signal.throwIfAborted();
     return texts.map((text) => counts.get(text)!);
 }
