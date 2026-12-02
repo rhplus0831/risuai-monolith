@@ -122,6 +122,11 @@ Timeline sends `eventText` or `eventRelease`, both of which read only the event.
 `applyEventRelease` for the stored fields they change. [Re-records](lifecycle.md#reconciliation-and-repairs) and
 [rebuilds](rebuild.md#what-a-rebuild-keeps) consult the mark when replacing an event.
 
+`sectionCompact` applies a [compaction preview](page-updates.md#compaction) as a person's body edit that leaves
+`userCorrected` as it stood. It rechecks eligibility, refuses 409 `changed` when `bodyHash` of the stored body is not
+the preview's, and needs a strictly shorter body, which skips the `sectionBodyChars` cap so an oversized imported
+section can shrink. The panel sends the preview's memory revision.
+
 `sectionKeep` also reads event statuses so it can drop retracted provenance when clearing `unsupported`. See
 `parseMemoryEdit` and `applyPageEdit` for the page and section edit rules, and [Limitations](#limitations) for what a
 rebuild or compaction keeps.
@@ -243,7 +248,7 @@ write when rows change and leaves the memory revision unchanged. See `createChap
 - `MemoryRun` and `MemoryRunUsage` define the optional run fields, among them `kind` (`MEMORY_RUN_KINDS`), `trigger`,
   `usage.stages` and the auxiliary `subject`. `isWriterRun` accepts an absent kind or `record` for replay, prompt
   pruning, pause and health, coverage, recorded language, and rebuild progress. Listings attach a kind only for known
-  auxiliary rows.
+  auxiliary rows. A `compact` run's subject names the page id and title, the heading and both lengths.
 - `store.memory.appendRun` appends a settled auxiliary run under the current epoch, refusing writer or pending runs,
   retained prompts, duplicate ids, missing chats, and rebuild-held chats. It counts a snapshot write without moving an
   existing memory revision, chat revision, or feed. The first append creates `memory_state` at revision 1 so native
@@ -283,7 +288,8 @@ of the group: no walk reads them.
 - `seq` is storage order, not message order; an update keeps it, because upserts never use `INSERT OR REPLACE`. The four
   live record tables have a `(chatSeq, seq)` index (`MEMORY_ROUND_INDEXES_SQL`), made at open and outside the snapshot
   layout, so a cursor round sorts nothing. Staged tables lack them. `createRecordSet` adds partial run indexes for
-  prompt pruning and writer status.
+  prompt pruning and writer status. The writer indexes' names end in a hash of the auxiliary kinds their predicate
+  excludes, and opening drops other `_writer_` indexes, so a new kind rebuilds them once.
 - A native restore keeps the memory revisions and stored `data`. `walkMemorySnapshot` derives listed columns from the
   record, even if a source column differs. `createMemoryStagingSink` and `copyStagedMemory` preserve storage order while
   assigning fresh record sequences and mapping chats to their live incarnations.

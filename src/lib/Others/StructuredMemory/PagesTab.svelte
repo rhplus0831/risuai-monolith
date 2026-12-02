@@ -42,7 +42,7 @@
     import { getModelInfoForMode } from "src/ts/model/modellist";
     import { pluginHooks } from "src/ts/plugins/pluginHooks";
     import { chatDisplayIds } from "src/ts/storage/chatBinding.svelte";
-    import { findCharacter } from "src/ts/storage/characterStore.svelte";
+    import { characterList, findCharacter } from "src/ts/storage/characterStore.svelte";
     import { findChat, setChatMeta, type ChatRef } from "src/ts/storage/chatStore.svelte";
     import { selectSingleFileHandle } from "src/ts/util";
     import Button from "src/lib/UI/GUI/Button.svelte";
@@ -67,12 +67,14 @@
         type MemoryPage,
         type MemorySection,
         type StructuredMemoryContentsAnswer,
+        type StructuredMemoryCompactPreviewResult,
         type StructuredMemoryEdit,
         type StructuredMemoryEditAnswer,
         type StructuredMemoryImportAnswer,
         type StructuredMemoryPageTool,
         type StructuredMemoryRecordAnswer,
     } from "../../../../shared/structuredMemory.ts";
+    import { pressMemoryCompactPreview } from "./memoryRecordPress";
     import GreetingCitation from "./GreetingCitation.svelte";
     import MemoryLinkButton from "./MemoryLinkButton.svelte";
     import { codeText, memoryReadFailureText } from "./memoryText";
@@ -163,6 +165,7 @@
 
     const text = language.structuredMemory.pages;
     const toolText = text.tools;
+    const compactText = text.compact;
     const panelText = language.structuredMemory.panel;
     const threadText = language.structuredMemory.threads;
     const revertText = language.structuredMemory.revert;
@@ -194,6 +197,23 @@
     let recordController: AbortController | undefined;
     /** One edit at a time: while one is out the controls are off and no read replaces the copy. */
     let sending = $state(false);
+    let compacting = $state<string | null>(null);
+    let compactPreview = $state.raw<{
+        result: StructuredMemoryCompactPreviewResult;
+        allowUserCorrected: boolean;
+    } | null>(null);
+    let previewSelection = 0;
+
+    // A late result cannot cross a page/chat change, including leaving and returning to the same page.
+    $effect(() => {
+        chatRef.chaId;
+        chatRef.chatId;
+        selectedId;
+        untrack(() => {
+            previewSelection++;
+            compactPreview = null;
+        });
+    });
 
     /** The open section editor, with the body it opened on. */
     let editor = $state.raw<{ heading: string; base: string } | null>(null);
@@ -432,7 +452,7 @@
         }
         return rows;
     });
-    const controlsOff = $derived(readOnly || sending);
+    const controlsOff = $derived(readOnly || sending || compacting !== null);
     const canCreateNote = $derived(only !== "unsupported" && contents !== null && contents.adoption.adoptable === 0);
     const sectionTextFits = (heading: string, body: string) =>
         heading.trim() !== "" &&
@@ -894,7 +914,7 @@
         refusedText?: (error: string) => string,
         ref = chatRef,
     ) {
-        if (sending || readOnly || !copy) {
+        if (controlsOff || !copy) {
             return;
         }
         const before = copy;
@@ -943,6 +963,92 @@
                 if (contents) {
                     contents = { ...contents, revision: answer.revision };
                 }
+                void readContents();
+                return true;
+            },
+        );
+    }
+
+    function canCompact(section: MemorySection): boolean {
+        return (
+            copy !== null &&
+            copy.data.type !== "scene" &&
+            copy.data.trashedAt === undefined &&
+            section.body.trim() !== "" &&
+            !section.locked &&
+            !section.disputed
+        );
+    }
+
+    async function previewCompact(section: MemorySection) {
+        if (controlsOff || editor !== null || !copy || !canCompact(section)) return;
+        const ref = chatRef;
+        const pageId = copy.data.id;
+        const revision = copy.revision;
+        const selection = previewSelection;
+        const owner = characterList().find((entry) => entry?.chaId === ref.chaId);
+        if (!owner) return;
+        const allowUserCorrected = section.userCorrected === true;
+        compacting = section.heading;
+        try {
+            if (allowUserCorrected && !(await alertConfirm(compactText.confirm))) return;
+            if (
+                !mounted ||
+                !sameChat(ref) ||
+                selection !== previewSelection ||
+                copy?.data.id !== pageId ||
+                copy.revision !== revision ||
+                readOnly ||
+                sending
+            )
+                return;
+            const result = await pressMemoryCompactPreview(owner, ref, {
+                pageId,
+                heading: section.heading,
+                ...(allowUserCorrected ? { allowUserCorrected: true } : {}),
+            });
+            if (
+                mounted &&
+                sameChat(ref) &&
+                selection === previewSelection &&
+                copy?.data.id === pageId &&
+                result?.pageId === pageId &&
+                result.heading === section.heading
+            ) {
+                compactPreview = { result, allowUserCorrected };
+            }
+        } finally {
+            compacting = null;
+        }
+    }
+
+    function compactChanged(result: StructuredMemoryCompactPreviewResult, section: MemorySection): boolean {
+        return copy?.revision !== result.revision || section.body.length !== result.fromChars;
+    }
+
+    function applyCompact() {
+        const held = compactPreview;
+        if (!held || !copy || controlsOff || editor !== null || !("body" in held.result)) return;
+        const { result, allowUserCorrected } = held;
+        const section = copy.data.sections.find(({ heading }) => heading === result.heading);
+        if (copy.data.id !== result.pageId || !section || !canCompact(section) || compactChanged(result, section))
+            return;
+        const edit: StructuredMemoryEdit = {
+            kind: "sectionCompact",
+            pageId: result.pageId,
+            heading: result.heading,
+            expectedBodyHash: result.fromHash,
+            body: held.result.body,
+            ...(allowUserCorrected ? { allowUserCorrected: true } : {}),
+        };
+        void sendChange(
+            (ref) => editStructuredMemory(ref, result.revision, edit),
+            copy.data,
+            (answer) => {
+                if (answer.kind !== "pages") return false;
+                keepRecord({ revision: answer.revision, data: answer.data });
+                compactPreview = null;
+                if (contents) contents = { ...contents, revision: answer.revision };
                 void readContents();
                 return true;
             },
@@ -1510,6 +1616,7 @@
                 >
                     <span data-memory-section-edit>{text.edit}</span>
                 </Button>
+                {@render compactAction(section)}
                 {#if only === "unsupported" && section.unsupported}
                     {@const entry = sectionReverts.get(section.heading)}
                     {#if entry}
@@ -1569,6 +1676,7 @@
                 </span>
             {/if}
         {/if}
+        {@render compactComparison(section)}
         {#if copy?.data.type === "scene" && (editor?.heading === section.heading ? draft.length : section.body.length) > STRUCTURED_MEMORY_LIMITS.sceneFieldChars}
             <span class="self-start px-1.5 text-xs rounded-sm bg-darkbutton text-textcolor2">
                 {text.sceneLongField}
@@ -2198,6 +2306,59 @@
     {/if}
 {/snippet}
 
+{#snippet compactAction(section: MemorySection)}
+    {#if canCompact(section)}
+        <Button
+            size="sm"
+            styled="outlined"
+            disabled={controlsOff || editor !== null}
+            onclick={() => previewCompact(section)}
+        >
+            <span data-memory-compact-preview
+                >{compacting === section.heading ? compactText.running : compactText.action}</span
+            >
+        </Button>
+    {/if}
+{/snippet}
+
+{#snippet compactComparison(section: MemorySection)}
+    {#if compactPreview?.result.pageId === copy?.data.id && compactPreview?.result.heading === section.heading}
+        {@const result = compactPreview.result}
+        {@const changed = compactChanged(result, section)}
+        <div class="flex flex-col gap-2 p-2 border rounded-md border-darkborderc" data-memory-compact-comparison>
+            <div>
+                <h4 class="font-semibold">{compactText.before} · {compactText.characters(section.body.length)}</h4>
+                <p class="whitespace-pre-wrap" data-memory-compact-before>{section.body}</p>
+            </div>
+            {#if "body" in result}
+                <div>
+                    <h4 class="font-semibold">{compactText.after} · {compactText.characters(result.bodyChars)}</h4>
+                    <p class="whitespace-pre-wrap" data-memory-compact-after>{result.body}</p>
+                </div>
+            {:else}
+                <p class="text-textcolor2">{compactText.notSmaller}</p>
+            {/if}
+            {#if changed}
+                <p class="text-textcolor2" data-memory-compact-changed>{compactText.changed}</p>
+            {/if}
+            <div class="flex gap-2">
+                {#if "body" in result}
+                    <Button
+                        size="sm"
+                        disabled={controlsOff || editor !== null || changed || !canCompact(section)}
+                        onclick={applyCompact}
+                    >
+                        <span data-memory-compact-apply>{compactText.apply}</span>
+                    </Button>
+                {/if}
+                <Button size="sm" styled="outlined" disabled={sending} onclick={() => (compactPreview = null)}>
+                    <span data-memory-compact-discard>{compactText.discard}</span>
+                </Button>
+            </div>
+        </div>
+    {/if}
+{/snippet}
+
 {#snippet pageDetail(page: MemoryPage)}
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
         <h2 class="min-w-0 text-xl font-semibold break-words">{page.title}</h2>
@@ -2271,6 +2432,7 @@
                                 </span>
                             {/if}
                         {/each}
+                        {@render compactAction(section)}
                         {#if section.locked}
                             <span class="px-1.5 text-xs rounded-sm bg-darkbutton text-textcolor2">{text.locked}</span>
                         {/if}
@@ -2280,6 +2442,7 @@
                             <p class="whitespace-pre-wrap" class:text-textcolor2={part.was}>{part.text}</p>
                         {/each}
                     </div>
+                    {@render compactComparison(section)}
                     {#if wasLines > 0}
                         <button
                             type="button"

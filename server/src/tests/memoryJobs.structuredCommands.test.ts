@@ -278,6 +278,184 @@ describe("structured memory job hand-offs", () => {
             expect(after.contents.runs).toEqual([]);
         });
 
+        const compactPage = async () => {
+            const chaId = await seedCharacter({
+                messages,
+                extra: { structuredMemoryInstructions: "Preserve harbor names." },
+            });
+            const store = testStore();
+            onTestFinished(() => store.close());
+            const page = memoryRecords(["harbor"], "The harbor gate is closed. The gate remains closed. 😀").pages[0];
+            return { chaId, store, page };
+        };
+        const compactJob = (chaId: string, allowUserCorrected?: boolean) =>
+            job(
+                "command",
+                chaId,
+                { mode: "manual" },
+                {
+                    command: {
+                        type: "memoryCompactPreview",
+                        pageId: "harbor",
+                        heading: "Gate",
+                        ...(allowUserCorrected === undefined ? {} : { allowUserCorrected }),
+                    },
+                },
+            );
+
+        it.each([false, true])(
+            "previews a shorter section read-only with the compact profile and one logged run (corrected=%s)",
+            async (corrected) => {
+                await installChatMemoryConnection();
+                await patchHypaV3({
+                    structured: { instructions: "Keep dates intact.", stageProfiles: { compact: "chat-memory" } },
+                });
+                const { chaId, store, page } = await compactPage();
+                if (corrected) page.sections[0].userCorrected = true;
+                const revision = writeMemory(store, chaId, "k", { pages: [page] });
+                const beforeChat = await readChat(chaId);
+                const before = store.memory.readRecord(chaId, "k", "pages", page.id);
+                const body = "The harbor gate is closed. 😀";
+                state.summaries = [JSON.stringify({ body })];
+                const { terminal } = await compactJob(chaId, corrected ? true : undefined);
+                const expected = {
+                    kind: "memoryCompactPreview",
+                    pageId: page.id,
+                    heading: "Gate",
+                    revision,
+                    fromHash: createHash("sha256").update(page.sections[0].body).digest("hex"),
+                    fromChars: page.sections[0].body.length,
+                    body,
+                    bodyChars: body.length,
+                };
+                expect(terminal).toMatchObject({ type: "done", revision: beforeChat.revision });
+                expect(terminal?.type === "done" && terminal.result).toEqual(expected);
+                expect(store.memory.readRecord(chaId, "k", "pages", page.id)).toEqual(before);
+                expect(await readChat(chaId)).toEqual(beforeChat);
+                expect(summaries()).toHaveLength(1);
+                expect(summaries()[0].body.model).toBe("chat-memory-model");
+                const prompt = summaries()[0]
+                    .body.messages.map((m: { content: string }) => m.content)
+                    .join("\n");
+                for (const text of [
+                    "Preserve harbor names.",
+                    "Keep dates intact.",
+                    page.title,
+                    "Gate",
+                    page.sections[0].body,
+                ]) {
+                    expect(prompt).toContain(text);
+                }
+                const log = (await api(`/api/memory/structured/${chaId}/k/runs?view=summary`)).body;
+                expect(log.revision).toBe(revision);
+                expect(log.runs).toHaveLength(1);
+                expect(log.runs[0]).toMatchObject({
+                    kind: "compact",
+                    trigger: "manual",
+                    result: "recorded",
+                    subject: {
+                        kind: "compact",
+                        pageId: page.id,
+                        title: page.title,
+                        heading: "Gate",
+                        fromChars: expected.fromChars,
+                        bodyChars: body.length,
+                    },
+                    usage: { stages: [{ stage: "compact", calls: 1 }] },
+                });
+                expect(log.summary.byKind.compact).toEqual({
+                    runs: 1,
+                    inputTokens: log.runs[0].inputTokens,
+                    outputTokens: log.runs[0].outputTokens,
+                });
+                expect(log.summary.byKind.record).toBeUndefined();
+            },
+        );
+
+        it.each([
+            "missing page",
+            "trashed",
+            "scene",
+            "missing section",
+            "blank",
+            "locked",
+            "disputed",
+            "userCorrected",
+        ] as const)("refuses a compact preview for %s before calling the model or writing memory", async (reason) => {
+            const { chaId, store, page } = await compactPage();
+            if (reason === "trashed") page.trashedAt = 1;
+            if (reason === "scene") page.type = "scene";
+            if (reason === "missing section") page.sections = [];
+            if (reason === "blank") page.sections[0].body = " \n\t";
+            if (reason === "locked" || reason === "disputed" || reason === "userCorrected")
+                page.sections[0][reason] = true;
+            if (reason !== "missing page") writeMemory(store, chaId, "k", { pages: [page] });
+            const before = readRecordSet(store.memory, chaId, "k");
+            state.summaries = [JSON.stringify({ body: "Closed." })];
+            const { terminal } = await compactJob(chaId);
+            const refusal = {
+                "missing page": /page.*exist/i,
+                trashed: /restore.*page/i,
+                scene: /scene/i,
+                "missing section": /no such section/i,
+                blank: /no text/i,
+                locked: /unlock/i,
+                disputed: /disputed/i,
+                userCorrected: /confirm/i,
+            }[reason];
+            expect(terminal).toMatchObject({ type: "error", message: expect.stringMatching(refusal) });
+            expect(upstream).toEqual([]);
+            expect(readRecordSet(store.memory, chaId, "k")).toEqual(before);
+        });
+
+        it.each(["equal", "longer", "blank", "unreadable"] as const)(
+            "settles one compact run without changing the page for a %s answer",
+            async (answer) => {
+                const { chaId, store, page } = await compactPage();
+                const revision = writeMemory(store, chaId, "k", { pages: [page] });
+                const original = page.sections[0].body;
+                state.summaries = [
+                    answer === "unreadable"
+                        ? "not JSON"
+                        : JSON.stringify({
+                              body:
+                                  answer === "blank" ? " \n" : original + (answer === "longer" ? " More detail." : ""),
+                          }),
+                ];
+                const { terminal } = await compactJob(chaId);
+                const failed = answer === "blank" || answer === "unreadable";
+                if (failed) expect(terminal).toMatchObject({ type: "error" });
+                else {
+                    expect(terminal?.type === "done" && terminal.result).toEqual({
+                        kind: "memoryCompactPreview",
+                        pageId: page.id,
+                        heading: "Gate",
+                        revision,
+                        fromHash: createHash("sha256").update(original).digest("hex"),
+                        fromChars: original.length,
+                        outcome: "notSmaller",
+                    });
+                }
+                expect(summaries()).toHaveLength(1);
+                expect(store.memory.readRecord(chaId, "k", "pages", page.id)).toEqual({ revision, data: page });
+                const log = (await api(`/api/memory/structured/${chaId}/k/runs`)).body;
+                expect(log.runs).toHaveLength(1);
+                expect(log.runs[0]).toMatchObject({
+                    kind: "compact",
+                    result: failed ? "failed" : "recorded",
+                    subject: {
+                        kind: "compact",
+                        pageId: page.id,
+                        title: page.title,
+                        heading: "Gate",
+                        fromChars: original.length,
+                    },
+                    usage: { stages: [{ stage: "compact", calls: 1, ...(failed ? { status: "failed" } : {}) }] },
+                });
+                expect(log.runs[0].subject).not.toHaveProperty("bodyChars");
+            },
+        );
+
         it("delivers the thread review and logs its verdicts at the same memory revision", async () => {
             const chaId = await seedCharacter({ messages });
             const store = testStore();

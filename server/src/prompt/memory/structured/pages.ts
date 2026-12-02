@@ -609,8 +609,8 @@ export function sectionVectorText(
     return `${title}: ${heading}\n${body}`.trim();
 }
 
-/** The hash a receipt keeps of a section's body. */
-function bodyHash(body: string): string {
+/** The hash receipts and compaction previews keep of a section's body. */
+export function bodyHash(body: string): string {
     return createHash("sha256").update(body, "utf8").digest("hex");
 }
 

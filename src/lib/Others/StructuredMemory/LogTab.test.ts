@@ -609,3 +609,41 @@ it("mounts up to 100 runs, moves between windows and starts filtered runs from t
     expect(rows()[0].textContent).toContain("Model 0");
     expect(reads("runs")).toHaveLength(2);
 });
+
+it("shows compact run subjects and usage in Chapters and reviews", async () => {
+    const contents = serveAdoptionContents();
+    contents.pages = [{ id: "p", title: "Harbor", type: "location", bytes: 1 }];
+    serveResponseAt(runsPath, () =>
+        round([
+            {
+                id: "compact",
+                kind: "compact",
+                result: "recorded",
+                trigger: "manual",
+                inputTokens: 30,
+                outputTokens: 10,
+                subject: {
+                    kind: "compact",
+                    pageId: "p",
+                    title: "Harbor",
+                    heading: "Facts",
+                    fromChars: 90,
+                    bodyChars: 45,
+                },
+                usage: { stages: [{ stage: "compact", calls: 1, inputTokens: 30, outputTokens: 10, durationMs: 0 }] },
+            },
+            { id: "writer", result: "recorded" },
+        ]),
+    );
+    await open();
+    await chooseTab("log");
+    pressButton(target, log.filters.review);
+    expect(target.querySelectorAll("[data-memory-run]")).toHaveLength(1);
+    expect(runHeader("compact").textContent).toContain(log.kinds.compact);
+    click('[data-memory-run-kind="compact"] button[aria-expanded]');
+    const details = row("compact");
+    expect(details.textContent).toContain(log.compactSubject("Harbor", "Facts"));
+    expect(details.textContent).toContain(log.compactChars(90, 45));
+    expect(details.querySelector('[data-memory-token-stage="compact"]')?.textContent).toContain(receipt.tokens(30, 10));
+    expect(details.textContent).toContain(log.calls(1));
+});

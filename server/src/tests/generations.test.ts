@@ -1519,6 +1519,36 @@ describe("generation jobs over HTTP and WebSocket", () => {
         expect(await post(["t0"])).toEqual({ status: 409, body: { error: "chatBusy", jobId: created.body.jobId } });
     });
 
+    it("validates compact preview command fields before reserving a job", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        await listen();
+        const body = { kind: "command", clientId: "tab", context: await context() };
+        const command = { type: "memoryCompactPreview", pageId: "p", heading: "Facts", allowUserCorrected: true };
+        for (const invalid of [
+            { pageId: undefined },
+            { pageId: ".." },
+            { pageId: 1 },
+            { heading: undefined },
+            { heading: " \n" },
+            { heading: 1 },
+            { heading: "h".repeat(201) },
+            { allowUserCorrected: "true" },
+        ]) {
+            expect(
+                (await create({ ...body, command: { ...command, ...invalid } })).status,
+                JSON.stringify(invalid),
+            ).toBe(400);
+        }
+        const received = withResolvers<RunningJob["command"]>();
+        step((job) => {
+            received.resolve(job.command);
+            job.emit({ type: "done", revision: job.context.chatRevision });
+            return "end" as never;
+        });
+        expect((await create({ ...body, command })).status).toBe(200);
+        expect(await received.promise).toEqual(command);
+    });
+
     it("accepts exactly the memoryFlush command and refuses an extra key", async () => {
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
         await listen();

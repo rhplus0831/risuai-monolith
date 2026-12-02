@@ -122,8 +122,10 @@ export const MAX_TRIGGER_NAME_BYTES = 4096;
  * on `done.result` (`StructuredMemoryTestResult`), pending page updates without a window or run
  * (returning `StructuredMemoryFlushResult`), chapter synopses (up to `limit` requests or a
  * remake of one chapter by id, returning `StructuredMemoryChaptersResult`), a read-only review of
- * selected unresolved threads (returning `StructuredMemoryThreadReviewResult`), or a rebuild of the
- * chat's records from its transcript: a start in windows of `turns` turns, or a resume of the run
+ * selected unresolved threads (returning `StructuredMemoryThreadReviewResult`), a read-only single-section
+ * compaction preview (returning `StructuredMemoryCompactPreviewResult`, with explicit permission for
+ * user-corrected text), or a rebuild of the chat's records from its transcript: a start in windows
+ * of `turns` turns, or a resume of the run
  * the chat holds. Group chats are archived; job admission refuses their memory commands with
  * `groupArchived`.
  */
@@ -137,6 +139,7 @@ export type GenerationCommand =
     | { type: "memoryChapters"; limit: number }
     | { type: "memoryChapters"; remake: string }
     | { type: "memoryThreadReview"; threadIds: string[] }
+    | { type: "memoryCompactPreview"; pageId: string; heading: string; allowUserCorrected?: boolean }
     | { type: "memoryRebuild"; mode: StructuredMemoryRebuildMode; turns: 1 | 2 }
     | { type: "memoryRebuild"; resume: true };
 

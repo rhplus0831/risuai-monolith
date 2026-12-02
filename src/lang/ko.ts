@@ -1446,6 +1446,7 @@ export const languageKorean = {
             memoryTest: "데이터 충돌로 로컬 변경 사항이 취소되어 테스트 실행을 시작하지 않았습니다.",
             memoryChapters: "데이터 충돌로 로컬 변경 사항이 취소되어 챕터 줄거리 생성을 시작하지 않았습니다.",
             memoryThreadReview: "저장 충돌로 로컬 변경 사항이 취소되어 스레드 검토를 시작하지 못했습니다.",
+            memoryCompactPreview: "저장 충돌로 로컬 변경 사항이 취소되어 압축 미리보기를 시작하지 못했습니다.",
             memoryRebuild: "데이터 충돌로 로컬 변경 사항이 취소되어 메모리 작업을 시작하지 않았습니다.",
         },
         saveFailed: "로컬 변경 사항을 저장하지 못했습니다: {0}",
@@ -3275,6 +3276,7 @@ export const languageKorean = {
                 flush: "문서 적용",
                 chapter: "챕터",
                 threadReview: "스레드 검토",
+                compact: "압축 미리보기",
             },
             triggers: {
                 auto: "자동",
@@ -3290,6 +3292,11 @@ export const languageKorean = {
             chapterSubject: (count: number) => `챕터에 사건 ${count}건`,
             chapterRemade: "챕터 다시 만들기",
             threadReviewSubject: (count: number) => `스레드 ${count}건 검토`,
+            compactSubject: (title: string, heading: string) => `${title}: ${heading}`,
+            compactChars: (from: number, to?: number) =>
+                to === undefined
+                    ? `${from.toLocaleString()}자 · 짧아진 미리보기 없음`
+                    : `${from.toLocaleString()}자 → ${to.toLocaleString()}자`,
             reviewVerdicts: (done: number, cancelled: number, keep: number) =>
                 `완료 ${done}건 · 취소 ${cancelled}건 · 유지 ${keep}건`,
             pendingPatch: "문서 업데이트 대기 중",
@@ -3380,6 +3387,19 @@ export const languageKorean = {
             clearConfirm: "제외된 후보를 모두 영구 삭제할까요?",
         },
         pages: {
+            compact: {
+                action: "압축 미리보기",
+                running: "압축 중…",
+                confirm: "직접 작성하신 내용을 모델이 다시 써서 미리보기를 만듭니다. 계속할까요?",
+                before: "현재 내용",
+                after: "압축한 내용",
+                characters: (count: number) => `${count.toLocaleString()}자`,
+                apply: "적용",
+                discard: "버리기",
+                notSmaller: "모델이 이 항목을 줄이지 못했습니다. 다시 시도할 수 있습니다.",
+                changed: "항목이 변경되었습니다. 미리보기를 다시 만들어 주세요.",
+                lost: "압축 미리보기를 불러오지 못했습니다. 다시 시도해 주세요.",
+            },
             empty: "아직 생성된 메모리 문서가 없습니다.",
             select: "확인할 문서를 선택해 주세요.",
             view: "문서 보기",

@@ -19,6 +19,7 @@ import {
     type StructuredMemoryEdit,
 } from "../../../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../../../shared/valueKinds.ts";
+import { bodyHash } from "./pages.ts";
 
 /**
  * What a person's edit does to a record, without any I/O: what is kept of a request's edit, and what
@@ -30,6 +31,9 @@ import { isPlainObject } from "../../../../../shared/valueKinds.ts";
  * - A section's edit changes its body and nothing that says where it came from: `provenance` and
  *   `sources` stay, and so does `unsupported`, which states a fact about them. `disputed` goes, because a
  *   person's edit is the review a dispute waits for, and `userCorrected` says who wrote the text.
+ * - Manual compaction refuses scene, locked, and disputed sections, and user-corrected text without
+ *   explicit permission. It checks the prior body hash and a strictly shorter answer, preserves
+ *   `userCorrected` exactly, and takes the same `edit` history entry with no Revert path.
  * - Adding a section marks it user-corrected with empty evidence and an `edit` entry with no prior text
  *   or event. Scene and character pages have fixed headings; other pages need a new heading and room.
  * - Keeping an unsupported section clears its flag and drops retracted provenance, retaining all text,
@@ -98,7 +102,10 @@ function parseThreadTitle(value: unknown): string | null {
 
 /**
  * The edit a request's `value` holds, or null for one that is malformed: unknown fields are dropped, and
- * a section's body must have text and fit `sectionBodyChars`, because nothing is cut to fit. A new
+ * a section's body must have text and fit `sectionBodyChars`, because nothing is cut to fit.
+ * `sectionCompact` requires non-blank text without that cap so imported oversized sections can shrink;
+ * the route's 64 KiB request body limit still applies. Its expected hash is 64 lowercase hex characters,
+ * and permission for user-corrected text must be boolean when present. A new
  * section heading is trimmed, non-blank, and fits `labelChars`. Event
  * titles are trimmed and summaries keep their whitespace; both must have text and fit their limits.
  * A `keep` names the message state; `keepGreeting` names the exact greeting source the person saw.
@@ -196,6 +203,26 @@ export function parseMemoryEdit(value: unknown): StructuredMemoryEdit | null {
             ? { kind, pageId, heading: kind === "sectionAdd" ? heading.trim() : heading, body }
             : null;
     }
+    if (kind === "sectionCompact" && typeof heading === "string") {
+        const { body, expectedBodyHash, allowUserCorrected } = value;
+        return isValidResourceId(pageId) &&
+            heading.trim() !== "" &&
+            heading.length <= LIMITS.labelChars &&
+            typeof body === "string" &&
+            body.trim() !== "" &&
+            typeof expectedBodyHash === "string" &&
+            /^[a-f0-9]{64}$/.test(expectedBodyHash) &&
+            (allowUserCorrected === undefined || typeof allowUserCorrected === "boolean")
+            ? {
+                  kind,
+                  pageId,
+                  heading,
+                  body,
+                  expectedBodyHash,
+                  ...(allowUserCorrected === undefined ? {} : { allowUserCorrected }),
+              }
+            : null;
+    }
     if (kind === "sectionLock" && typeof heading === "string") {
         const { locked } = value;
         return typeof locked === "boolean" ? { kind, pageId, heading, locked } : null;
@@ -230,12 +257,23 @@ function sectionOf(page: MemoryPage, heading: string): MemorySection {
 const withSection = (page: MemoryPage, section: MemorySection, written: MemorySection): MemorySection[] =>
     page.sections.map((entry) => (entry === section ? written : entry));
 
-function editBody(page: MemoryPage, heading: string, body: string, stamp: EditStamp): MemoryPage | null {
+function editBody(
+    page: MemoryPage,
+    heading: string,
+    body: string,
+    stamp: EditStamp,
+    preserveCorrection = false,
+): MemoryPage | null {
     const section = sectionOf(page, heading);
     if (section.body === body) {
         return null;
     }
-    const written: MemorySection = { ...section, body, userCorrected: true, updatedAt: stamp.now };
+    const written: MemorySection = {
+        ...section,
+        body,
+        ...(preserveCorrection ? {} : { userCorrected: true }),
+        updatedAt: stamp.now,
+    };
     delete written.disputed;
     const { provenance, sources } = section;
     const entry: MemoryPageHistoryEntry = {
@@ -352,7 +390,9 @@ function editFields(page: MemoryPage, { contextMode, grade }: Extract<PageEdit, 
  * `edit` over `page`, the page as stored: the page to store, or null for no change. A `MemoryEditRefusal`
  * says why it does not fit. A section body's change is kept in the page's history as one `edit` entry,
  * bounded by `pageHistoryEntries`, with no `eventId`: it is a person's change, not a writer's.
- * An added section takes the same kind of entry with `before: null` and no evidence.
+ * A compaction checks eligibility, the expected body hash, and a strictly shorter body, then keeps
+ * the section's correction mark. An added section takes the same kind of entry with `before: null`
+ * and no evidence.
  * A section keep reads the events' stored statuses and writes no history, and neither does a release. A
  * page's grade edit sets `gradeByUser`; a null grade clears both fields. The route refuses pages in the
  * trash before applying.
@@ -366,6 +406,23 @@ export function applyPageEdit(
     switch (edit.kind) {
         case "section":
             return editBody(page, edit.heading, edit.body, stamp);
+        case "sectionCompact": {
+            if (page.type === "scene") throw new MemoryEditRefusal("invalid", "The scene page cannot be compacted");
+            const section = sectionOf(page, edit.heading);
+            if (section.locked || section.disputed || (section.userCorrected && !edit.allowUserCorrected)) {
+                throw new MemoryEditRefusal(
+                    "invalid",
+                    "This section cannot be compacted without resolving its protections",
+                );
+            }
+            if (bodyHash(section.body) !== edit.expectedBodyHash) {
+                throw new MemoryEditRefusal("changed", "The section changed. Preview it again.");
+            }
+            if (edit.body.length >= section.body.length) {
+                throw new MemoryEditRefusal("invalid", "The compacted text must be shorter than the section");
+            }
+            return editBody(page, edit.heading, edit.body, stamp, true);
+        }
         case "sectionAdd":
             return addSection(page, edit.heading, edit.body, stamp);
         case "sectionLock":

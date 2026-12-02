@@ -2067,6 +2067,7 @@ export const languageEnglish = {
             memoryTest: "A conflict discarded local changes; the test run did not start",
             memoryChapters: "A conflict discarded local changes; the synopses did not start",
             memoryThreadReview: "A save conflict discarded local changes before the thread review could start.",
+            memoryCompactPreview: "A save conflict discarded local changes before the compaction preview could start.",
             memoryRebuild: "A conflict discarded local changes; the memory work did not start",
         },
         saveFailed: "Local changes could not be saved: {0}",
@@ -3378,6 +3379,7 @@ export const languageEnglish = {
                 flush: "Apply changes",
                 chapter: "Chapter",
                 threadReview: "Thread review",
+                compact: "Compaction preview",
             },
             triggers: {
                 auto: "Automatic",
@@ -3393,6 +3395,11 @@ export const languageEnglish = {
             chapterSubject: (count: number) => `${count} ${count === 1 ? "event" : "events"} in chapter`,
             chapterRemade: "Chapter remake",
             threadReviewSubject: (count: number) => `${count} ${count === 1 ? "thread" : "threads"} reviewed`,
+            compactSubject: (title: string, heading: string) => `${title}: ${heading}`,
+            compactChars: (from: number, to?: number) =>
+                to === undefined
+                    ? `${from.toLocaleString()} characters · No shorter preview`
+                    : `${from.toLocaleString()} → ${to.toLocaleString()} characters`,
             reviewVerdicts: (done: number, cancelled: number, keep: number) =>
                 `Done ${done} · Cancel ${cancelled} · Keep ${keep}`,
             pendingPatch: "Page updates waiting",
@@ -3483,6 +3490,19 @@ export const languageEnglish = {
             clearConfirm: "Permanently delete all dismissed candidates?",
         },
         pages: {
+            compact: {
+                action: "Compact preview",
+                running: "Compacting…",
+                confirm: "The model will rewrite your own text for this preview. Continue?",
+                before: "Current text",
+                after: "Compacted text",
+                characters: (count: number) => `${count.toLocaleString()} characters`,
+                apply: "Apply",
+                discard: "Discard",
+                notSmaller: "The model could not shorten this section. You can try again.",
+                changed: "The section changed. Preview it again.",
+                lost: "Compaction preview unavailable. Please try again.",
+            },
             empty: "No memory pages in this chat yet.",
             select: "Select a page to view it.",
             view: "Page view",

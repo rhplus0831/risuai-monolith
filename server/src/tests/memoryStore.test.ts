@@ -1375,3 +1375,84 @@ it("checks stored run bytes before aggregating and admits the exact budget bound
     expect(store.memory.summarizeRuns("c", "k", bytes)).toMatchObject({ totalRuns: 1 });
     expect(all).toHaveBeenCalledTimes(1);
 });
+
+it("replaces legacy writer indexes once and excludes compact runs from writer queries after reopening", () => {
+    const { store, db, file } = fileStore();
+    seed(store);
+    const writer = { ...records(["writer"]).runs[0], result: "failed" as const, patchInput: "Retry this writer" };
+    write(store, contents(store).revision, { runs: [writer] });
+    const writerIndexes = () =>
+        db
+            .prepare(
+                "SELECT name, sql, rootpage FROM sqlite_master WHERE type = 'index' AND tbl_name = 'memory_runs' AND name GLOB 'memory_runs_writer_*' ORDER BY name",
+            )
+            .all() as { name: string; sql: string; rootpage: number }[];
+    const currentNames = writerIndexes().map(({ name }) => name);
+    store.close();
+    // Recreate the fixed-name partial indexes shipped before manual compact runs existed.
+    const legacyWriter =
+        "COALESCE(CASE WHEN json_valid(data) THEN json_extract(data, '$.kind') END, '') NOT IN ('flush','chapter','threadReview')";
+    editFile(
+        file,
+        [
+            ...currentNames.map((name) => `DROP INDEX "${name}";`),
+            `CREATE INDEX memory_runs_writer_status ON memory_runs(chatSeq, seq) WHERE ${legacyWriter} AND result IN ('recorded','failed');`,
+            `CREATE INDEX memory_runs_writer_retry ON memory_runs(chatSeq, seq) WHERE ${legacyWriter} AND result IN ('failed','skipped');`,
+            `CREATE INDEX memory_runs_writer_unrecorded ON memory_runs(chatSeq, seq) WHERE ${legacyWriter} AND result != 'recorded';`,
+        ].join("\n"),
+    );
+    const reopened = createResourceStore({ file, kinds });
+    stores.push(reopened);
+    const revision = contents(reopened).revision;
+    for (const result of ["recorded", "failed"] as const) {
+        reopened.memory.appendRun(
+            "c",
+            "k",
+            reopened.epoch(),
+            auxiliaryRun(`compact-${result}`, {
+                kind: "compact",
+                result,
+                inputTokens: 7,
+                outputTokens: 3,
+                usage: { stages: [{ stage: "compact", calls: 1, inputTokens: 7, outputTokens: 3, durationMs: 0 }] },
+            }),
+        );
+    }
+    expect(contents(reopened).revision).toBe(revision);
+    expect(
+        contents(reopened)
+            .runs.filter(({ kind }) => kind === "compact")
+            .map(({ id }) => id),
+    ).toEqual(["compact-recorded", "compact-failed"]);
+    expect(reopened.memory.summarizeRuns("c", "k")).toMatchObject({
+        totalRuns: 3,
+        byKind: {
+            compact: { runs: 2, inputTokens: 14, outputTokens: 6 },
+            record: { runs: 1, inputTokens: 10, outputTokens: 20 },
+        },
+        byStage: { compact: { calls: 2, inputTokens: 14, outputTokens: 6 } },
+    });
+    const indexes = writerIndexes();
+    expect(indexes).toHaveLength(3);
+    for (const oldName of ["memory_runs_writer_status", "memory_runs_writer_retry", "memory_runs_writer_unrecorded"]) {
+        expect(indexes.some(({ name }) => name === oldName)).toBe(false);
+    }
+    for (const index of indexes) {
+        const predicate = index.sql.split(/\bWHERE\b/i)[1];
+        expect(db.prepare(`SELECT id FROM memory_runs INDEXED BY "${index.name}" WHERE ${predicate}`).all()).toEqual([
+            { id: "writer" },
+        ]);
+    }
+    reopened.memory.write("c", "k", { epoch: reopened.epoch(), baseRevision: revision, pruneRunPrompts: true }, {});
+    expect(reopened.memory.readRecord("c", "k", "runs", "writer")?.data.patchInput).toBe("Retry this writer");
+    expect(reopened.memory.readHealth([{ characterId: "c", chatId: "k" }])[0]).toMatchObject({
+        paused: false,
+        lastRunFailed: true,
+    });
+    reopened.close();
+    const schemaVersion = db.prepare("PRAGMA schema_version").get();
+    const twice = createResourceStore({ file, kinds });
+    stores.push(twice);
+    expect(writerIndexes()).toEqual(indexes);
+    expect(db.prepare("PRAGMA schema_version").get()).toEqual(schemaVersion);
+});

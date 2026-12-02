@@ -78,7 +78,7 @@ function parseCommand(kind: string, value: unknown): GenerationCommand | undefin
         return value === undefined ? undefined : "command is only for a command job";
     }
     const rebuildModes = STRUCTURED_MEMORY_REBUILD_MODES.map((mode) => JSON.stringify(mode)).join(" | ");
-    const invalidShape = `command must be { type: "button", data: string }, { type: "form", key: string, values: Record<string, string | string[]> }, { type: "manual", name: string }, { type: "memoryRecord", messageId?: string }, { type: "memoryTest" }, { type: "memoryFlush" }, { type: "memoryChapters", limit: integer from 1 to 20 }, { type: "memoryChapters", remake: chapterId }, { type: "memoryThreadReview", threadIds: 1 to 40 resource ids }, { type: "memoryRebuild", mode: ${rebuildModes}, turns: 1 | 2 }, or { type: "memoryRebuild", resume: true }`;
+    const invalidShape = `command must be { type: "button", data: string }, { type: "form", key: string, values: Record<string, string | string[]> }, { type: "manual", name: string }, { type: "memoryRecord", messageId?: string }, { type: "memoryTest" }, { type: "memoryFlush" }, { type: "memoryChapters", limit: integer from 1 to 20 }, { type: "memoryChapters", remake: chapterId }, { type: "memoryThreadReview", threadIds: 1 to 40 resource ids }, { type: "memoryCompactPreview", pageId: resource id, heading: non-blank string up to ${STRUCTURED_MEMORY_LIMITS.labelChars} characters, allowUserCorrected?: boolean }, { type: "memoryRebuild", mode: ${rebuildModes}, turns: 1 | 2 }, or { type: "memoryRebuild", resume: true }`;
     if (isPlainObject(value) && value.type === "memoryRecord") {
         if (value.messageId === undefined) {
             return { type: "memoryRecord" };
@@ -111,6 +111,23 @@ function parseCommand(kind: string, value: unknown): GenerationCommand | undefin
         )
             return invalidShape;
         return { type: "memoryThreadReview", threadIds: [...new Set(threadIds)] };
+    }
+    if (isPlainObject(value) && value.type === "memoryCompactPreview") {
+        const { pageId, heading, allowUserCorrected } = value;
+        if (
+            !isValidResourceId(pageId) ||
+            typeof heading !== "string" ||
+            !heading.trim() ||
+            heading.length > STRUCTURED_MEMORY_LIMITS.labelChars ||
+            (allowUserCorrected !== undefined && typeof allowUserCorrected !== "boolean")
+        )
+            return invalidShape;
+        return {
+            type: "memoryCompactPreview",
+            pageId,
+            heading,
+            ...(allowUserCorrected === undefined ? {} : { allowUserCorrected }),
+        };
     }
     if (isPlainObject(value) && value.type === "memoryRebuild") {
         if (value.resume === true) {

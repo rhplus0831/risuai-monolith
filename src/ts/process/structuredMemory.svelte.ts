@@ -11,7 +11,7 @@ import {
 } from "../../../shared/contextReport.ts";
 import type { Chat, Message } from "../../../shared/database.ts";
 import type { DeepReadonly } from "../../../shared/readonly.ts";
-import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
+import { isValidResourceId, RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import {
     isMemoryChapter,
     memoryChapterMark,
@@ -118,6 +118,7 @@ import {
     type StructuredMemoryStoryRound,
     type StructuredMemoryTestResult,
     type StructuredMemoryThreadReviewResult,
+    type StructuredMemoryCompactPreviewResult,
     type StructuredMemoryThreadsRound,
 } from "../../../shared/structuredMemory.ts";
 import type { LLMModel } from "../../../shared/llm.ts";
@@ -3213,6 +3214,19 @@ function storedRunSubject(value: unknown): MemoryRunSubject | undefined {
                       ...(value.remake === true ? { remake: true } : {}),
                   }
                 : undefined;
+        case "compact": {
+            const { pageId, title, heading, fromChars, bodyChars } = value;
+            if (
+                !isValidResourceId(pageId) ||
+                typeof title !== "string" ||
+                typeof heading !== "string" ||
+                !heading.trim() ||
+                !isNonnegativeCount(fromChars) ||
+                (bodyChars !== undefined && (!isNonnegativeCount(bodyChars) || bodyChars >= fromChars))
+            )
+                return undefined;
+            return { kind, pageId, title, heading, fromChars, ...present("bodyChars", storedCount(bodyChars)) };
+        }
         case "threadReview":
             if (!isNonnegativeCount(threads)) return undefined;
             if (isPlainObject(verdicts)) {
@@ -3446,6 +3460,35 @@ export function memoryFlushResultView(
     const { events, pages, refused, warnings } = result;
     return Array.isArray(events) && Array.isArray(pages) && Array.isArray(refused) && Array.isArray(warnings)
         ? { events: events.length, pages: pages.length, refused: refused.length, warnings: warnings.length }
+        : null;
+}
+
+/** A complete compaction preview, including the memory revision and hash required to apply it. */
+export function memoryCompactPreviewView(result: unknown): StructuredMemoryCompactPreviewResult | null {
+    if (!isPlainObject(result) || result.kind !== "memoryCompactPreview") return null;
+    const { pageId, heading, revision, fromHash, fromChars, body, bodyChars, outcome } = result;
+    if (
+        !isValidResourceId(pageId) ||
+        typeof heading !== "string" ||
+        !heading.trim() ||
+        heading.length > STRUCTURED_MEMORY_LIMITS.labelChars ||
+        typeof revision !== "string" ||
+        !revision.trim() ||
+        typeof fromHash !== "string" ||
+        !/^[a-f0-9]{64}$/.test(fromHash) ||
+        !isNonnegativeCount(fromChars) ||
+        fromChars === 0
+    )
+        return null;
+    const base = { kind: "memoryCompactPreview" as const, pageId, heading, revision, fromHash, fromChars };
+    if (outcome === "notSmaller" && body === undefined && bodyChars === undefined) return { ...base, outcome };
+    return outcome === undefined &&
+        typeof body === "string" &&
+        body.trim() !== "" &&
+        isNonnegativeCount(bodyChars) &&
+        bodyChars === body.length &&
+        bodyChars < fromChars
+        ? { ...base, body, bodyChars }
         : null;
 }
 

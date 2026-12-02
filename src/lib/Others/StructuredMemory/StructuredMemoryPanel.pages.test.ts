@@ -36,6 +36,7 @@ import {
     mountedPanel,
     open,
     pageViewButton,
+    previewAnswer,
     press,
     query,
     reads,
@@ -1567,3 +1568,171 @@ it("keeps owner instructions mounted and selectable while a temporary writer fen
     expect(target.querySelector(`textarea[aria-label="${label}"]`)).toBe(field);
     expect(field.readOnly).toBe(false);
 });
+
+function serveCompactPreview() {
+    const state = serveMemory();
+    state.page.sections[0].locked = false;
+    const result = {
+        kind: "memoryCompactPreview" as const,
+        pageId: "p",
+        heading: "Facts",
+        revision: state.revision,
+        fromHash: "a".repeat(64),
+        fromChars: "Original memory".length,
+        body: "Memory",
+        bodyChars: "Memory".length,
+    };
+    io.runServerJob.mockResolvedValue(previewAnswer(result));
+    return { state, result };
+}
+async function openCompactSection() {
+    await open();
+    click('[data-memory-page="p"]');
+    await settle();
+    await choosePageView("manage");
+}
+
+it.each([false, true])(
+    "compares and applies compact text with the preview revision and hash (corrected=%s)",
+    async (corrected) => {
+        const { state, result } = serveCompactPreview();
+        if (corrected) state.page.sections[0].userCorrected = true;
+        const fetch = io.authFetch.getMockImplementation()!;
+        io.authFetch.mockImplementation(async (url, init, options) => {
+            if (!url.endsWith("/edits")) return fetch(url, init, options);
+            state.revision = "compacted";
+            state.page.sections[0].body = "Memory";
+            return Response.json({ kind: "pages", revision: state.revision, data: state.page });
+        });
+        await openCompactSection();
+        if (corrected) {
+            vi.mocked(alertConfirm).mockResolvedValueOnce(false);
+            press("[data-memory-compact-preview]");
+            await settle();
+            expect(alertConfirm).toHaveBeenCalledWith(language.structuredMemory.pages.compact.confirm);
+            expect(io.runServerJob).not.toHaveBeenCalled();
+            const confirmation = deferred<boolean>();
+            vi.mocked(alertConfirm).mockReturnValueOnce(confirmation.promise);
+            press("[data-memory-compact-preview]");
+            await settle();
+            expect(io.runServerJob).not.toHaveBeenCalled();
+            confirmation.resolve(true);
+        } else press("[data-memory-compact-preview]");
+        await settle();
+        expect(io.runServerJob).toHaveBeenCalledTimes(1);
+        expect(io.runServerJob.mock.calls[0]).toMatchObject([
+            expect.anything(),
+            ref,
+            {
+                kind: "command",
+                command: {
+                    type: "memoryCompactPreview",
+                    pageId: "p",
+                    heading: "Facts",
+                    ...(corrected ? { allowUserCorrected: true } : {}),
+                },
+            },
+        ]);
+        if (!corrected) {
+            expect(alertConfirm).not.toHaveBeenCalled();
+            expect(io.runServerJob.mock.calls[0][2].command).not.toHaveProperty("allowUserCorrected");
+        }
+        const comparison = query("[data-memory-compact-comparison]")!;
+        expect(comparison.querySelector("[data-memory-compact-before]")?.textContent).toBe("Original memory");
+        expect(comparison.querySelector("[data-memory-compact-after]")?.textContent).toBe("Memory");
+        expect(comparison.textContent).toContain(language.structuredMemory.pages.compact.characters(15));
+        expect(comparison.textContent).toContain(language.structuredMemory.pages.compact.characters(6));
+        expect(sentEdits()).toEqual([]);
+        press("[data-memory-compact-apply]");
+        await settle();
+        expect(sentEdits()).toEqual([
+            {
+                revision: result.revision,
+                edit: {
+                    kind: "sectionCompact",
+                    pageId: "p",
+                    heading: "Facts",
+                    expectedBodyHash: result.fromHash,
+                    body: "Memory",
+                    ...(corrected ? { allowUserCorrected: true } : {}),
+                },
+            },
+        ]);
+        expect(query("[data-memory-compact-comparison]")).toBeNull();
+        expect(query("[data-memory-section-body]")?.textContent).toBe("Memory");
+    },
+);
+
+it("keeps a refused compact comparison until Discard without retrying the edit", async () => {
+    serveCompactPreview();
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation((url, init, options) =>
+        url.endsWith("/edits")
+            ? Promise.resolve(Response.json({ error: "The section changed", reason: "changed" }, { status: 409 }))
+            : fetch(url, init, options),
+    );
+    await openCompactSection();
+    press("[data-memory-compact-preview]");
+    await settle();
+    press("[data-memory-compact-apply]");
+    await settle();
+    expect(sentEdits()).toHaveLength(1);
+    expect(query("[data-memory-compact-before]")?.textContent).toBe("Original memory");
+    expect(query("[data-memory-compact-after]")?.textContent).toBe("Memory");
+    press("[data-memory-compact-discard]");
+    await settle();
+    expect(query("[data-memory-compact-comparison]")).toBeNull();
+    expect(sentEdits()).toHaveLength(1);
+});
+
+it("shows notSmaller without Apply and lets the person discard the preview", async () => {
+    const { result } = serveCompactPreview();
+    const { body, bodyChars, ...base } = result;
+    io.runServerJob.mockResolvedValue(previewAnswer({ ...base, outcome: "notSmaller" }));
+    await openCompactSection();
+    press("[data-memory-compact-preview]");
+    await settle();
+    expect(query("[data-memory-compact-comparison]")?.textContent).toContain(
+        language.structuredMemory.pages.compact.notSmaller,
+    );
+    expect(query("[data-memory-compact-apply]")).toBeNull();
+    press("[data-memory-compact-discard]");
+    await settle();
+    expect(query("[data-memory-compact-comparison]")).toBeNull();
+    expect(sentEdits()).toEqual([]);
+});
+
+it.each(["revision", "length"] as const)(
+    "disables compact Apply when the held section's %s differs from the preview",
+    async (changed) => {
+        const { result } = serveCompactPreview();
+        io.runServerJob.mockResolvedValue(
+            previewAnswer({
+                ...result,
+                ...(changed === "revision" ? { revision: "older" } : { fromChars: result.fromChars + 1 }),
+            }),
+        );
+        await openCompactSection();
+        press("[data-memory-compact-preview]");
+        await settle();
+        expect(query("[data-memory-compact-after]")?.textContent).toBe("Memory");
+        expect(query("[data-memory-compact-changed]")?.textContent).toBe(
+            language.structuredMemory.pages.compact.changed,
+        );
+        expect(query("[data-memory-compact-apply]")?.closest("button")?.disabled).toBe(true);
+        expect(sentEdits()).toEqual([]);
+    },
+);
+
+it.each(["scene", "blank", "locked", "disputed"] as const)(
+    "does not offer a compact preview for a %s section",
+    async (reason) => {
+        const { state } = serveCompactPreview();
+        if (reason === "scene") state.page.type = "scene";
+        if (reason === "blank") state.page.sections[0].body = " \n";
+        if (reason === "locked" || reason === "disputed") state.page.sections[0][reason] = true;
+        await openCompactSection();
+        expect(query("[data-memory-compact-preview]")).toBeNull();
+        expect(io.runServerJob).not.toHaveBeenCalled();
+    },
+);

@@ -1052,6 +1052,7 @@ export type ServerJobLabel =
     | "memoryTest"
     | "memoryChapters"
     | "memoryThreadReview"
+    | "memoryCompactPreview"
     | "memoryRebuild";
 
 /** What a server job runs, its caller's context, and the coded errors that caller can show itself. */

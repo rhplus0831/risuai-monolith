@@ -3,6 +3,7 @@ import type { GenerationCommand } from "../../../shared/jobs.ts";
 import type { triggerscript } from "../../../shared/triggers.ts";
 import { LuaJobFatalError } from "../lua/bindings.ts";
 import { runMemoryChapters } from "../prompt/memory/structured/chapters.ts";
+import { runMemoryCompactPreview } from "../prompt/memory/structured/compactPreview.ts";
 import { runMemoryFlush } from "../prompt/memory/structured/flushJob.ts";
 import { runMemoryRebuild } from "../prompt/memory/structured/rebuild.ts";
 import { runMemoryRecord } from "../prompt/memory/structured/recordJob.ts";
@@ -33,7 +34,7 @@ export type { GenerationRunnerDeps } from "./runSetup.ts";
 
 /**
  * The generation runner dispatches memory commands to the writer, pending page flush, test run,
- * chapter, thread review, or rebuild handler. Lua buttons, forms, and manual triggers run here.
+ * chapter, thread review, compaction preview, or rebuild handler. Lua buttons, forms, and manual triggers run here.
  * Sends, continues, rerolls, group sends, and previews use `runPromptJob`.
  */
 export function createGenerationRunner(services: GenerationRunnerDeps): GenerationRunner {
@@ -58,6 +59,10 @@ export function createGenerationRunner(services: GenerationRunnerDeps): Generati
         }
         if (job.command?.type === "memoryThreadReview") {
             await runMemoryThreadReview(job, deps);
+            return;
+        }
+        if (job.command?.type === "memoryCompactPreview") {
+            await runMemoryCompactPreview(job, deps);
             return;
         }
         if (job.command?.type === "memoryRebuild") {

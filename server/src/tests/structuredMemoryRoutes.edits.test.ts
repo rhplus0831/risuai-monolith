@@ -1,5 +1,6 @@
 // @vitest-environment node
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import {
     memoryAnchorState,
@@ -37,6 +38,126 @@ import {
 } from "./structuredMemoryRoutesHarness.ts";
 
 setupStructuredMemoryRoutes();
+
+const compactHash = (body: string) => createHash("sha256").update(body).digest("hex");
+
+it.each([false, true])(
+    "applies manual compaction preserving evidence and correction ownership (corrected=%s)",
+    async (corrected) => {
+        const s = await server();
+        // Imported sections may exceed the editor cap; a still-oversized shorter answer is valid.
+        const original = page("p", "x".repeat(5000));
+        Object.assign(original.sections[0], {
+            provenance: ["opening"],
+            sources: [{ messageId: "m", hash: "kept", index: 3 }],
+            unsupported: true,
+            ...(corrected ? { userCorrected: true } : {}),
+        });
+        const revision = s.write({ pages: [original] });
+        const body = "y".repeat(4500);
+        const edited = await answer(
+            await s.json(`${base}/edits`, {
+                revision,
+                edit: {
+                    kind: "sectionCompact",
+                    pageId: "p",
+                    heading: "Facts",
+                    expectedBodyHash: compactHash(original.sections[0].body),
+                    body,
+                    ...(corrected ? { allowUserCorrected: true } : {}),
+                },
+            }),
+        );
+        const expected = {
+            ...original,
+            sections: [{ ...original.sections[0], body, updatedAt: Date.now() }],
+            history: [
+                ...original.history,
+                {
+                    id: expect.any(String),
+                    heading: "Facts",
+                    before: {
+                        body: original.sections[0].body,
+                        provenance: ["opening"],
+                        sources: original.sections[0].sources,
+                    },
+                    kind: "edit",
+                    highlighted: false,
+                    at: Date.now(),
+                },
+            ],
+        };
+        expect(edited).toEqual({ revision: expect.any(String), kind: "pages", data: expected });
+        expect(edited.revision).not.toBe(revision);
+        expect(await answer(await s.request(`${base}/records/pages/p`))).toEqual({
+            revision: edited.revision,
+            data: expected,
+        });
+        if (!corrected) expect(edited.data.sections[0]).not.toHaveProperty("userCorrected");
+        const historyId = edited.data.history.at(-1).id;
+        await answer(await s.json(`${base}/revert`, { revision: edited.revision, pageId: "p", historyId }), 400);
+        expect(await answer(await s.request(`${base}/records/pages/p`))).toEqual({
+            revision: edited.revision,
+            data: expected,
+        });
+    },
+);
+
+it("refuses a compact apply with a changed body hash even at the current memory revision", async () => {
+    const s = await server();
+    const original = page("p", "The gate was closed.");
+    s.write({ pages: [original] });
+    const changed = { ...original, sections: [{ ...original.sections[0], body: "The gate has opened." }] };
+    const revision = s.write({ pages: [changed] });
+    const result = await answer(
+        await s.json(`${base}/edits`, {
+            revision,
+            edit: {
+                kind: "sectionCompact",
+                pageId: "p",
+                heading: "Facts",
+                expectedBodyHash: compactHash(original.sections[0].body),
+                body: "Closed.",
+            },
+        }),
+        409,
+    );
+    expect(result).toMatchObject({ reason: "changed" });
+    expect(await answer(await s.request(`${base}/records/pages/p`))).toEqual({ revision, data: changed });
+});
+
+it.each(["scene", "trashed", "locked", "disputed", "userCorrected", "equal", "longer"] as const)(
+    "refuses compact apply for %s without changing the stored page",
+    async (reason) => {
+        const s = await server();
+        const original = page("p", "The gate was closed.");
+        if (reason === "scene") original.type = "scene";
+        if (reason === "trashed") original.trashedAt = 1;
+        if (reason === "locked" || reason === "disputed" || reason === "userCorrected")
+            original.sections[0][reason] = true;
+        const revision = s.write({ pages: [original] });
+        const body =
+            reason === "equal"
+                ? original.sections[0].body
+                : reason === "longer"
+                  ? original.sections[0].body + " Still closed."
+                  : "Closed.";
+        await answer(
+            await s.json(`${base}/edits`, {
+                revision,
+                edit: {
+                    kind: "sectionCompact",
+                    pageId: "p",
+                    heading: "Facts",
+                    expectedBodyHash: compactHash(original.sections[0].body),
+                    body,
+                },
+            }),
+            400,
+        );
+        expect(await answer(await s.request(`${base}/records/pages/p`))).toEqual({ revision, data: original });
+    },
+);
 
 it("applies only a closed edit to stored evidence and records the replaced locked body", async () => {
     const s = await server();

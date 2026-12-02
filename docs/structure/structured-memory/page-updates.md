@@ -20,6 +20,7 @@
 - `server/src/prompt/memory/structured/writer.ts` owns orchestration: `pendingBatch`, `buildPatchPrompt`,
   `patchEvidence`, `compactChanges` and `flushPendingPatches`. `server/src/prompt/memory/structured/pages.ts` applies a
   `PageStamp` through `changeSection`.
+- `server/src/prompt/memory/structured/compactPreview.ts` owns `runMemoryCompactPreview`, a person's preview.
 - `server/src/prompt/memory/structured/flushJob.ts` owns `runMemoryFlush`. The staged caller is `rebuildWork` in
   `server/src/prompt/memory/memoryTasks.ts`.
 
@@ -98,6 +99,12 @@ A thrown failure propagates.
 `applyCompactions` applies a shorter answer through `changeSection` only if the closing attempt still changes the
 section to the same body and compaction is still allowed. A patch and its compaction have separate history entries in
 the same write.
+
+A person's `memoryCompactPreview` command runs one eligible section through the single frame with the writer's
+instructions and the `compact` stage profile. It refuses scene and trashed pages, blank, locked and disputed sections,
+and `userCorrected` ones unless the command allows them; it does not need the section to be over budget. It writes no
+page, only a settled auxiliary `compact` run, and answers the body with the memory revision and `bodyHash` it read, or
+`notSmaller`. An unreadable or blank answer fails the job. Apply is [`sectionCompact`](records.md#the-edit-route).
 
 ### Settling a batch
 
@@ -206,8 +213,14 @@ successful row at the [swap](rebuild.md#the-swap). Failure stops the rebuild wit
 - A section whose text is retained by an identical upsert, disputed join, or compaction keeps only the newest
   `sectionEvidence`. An older dropped event can still support it while it reads `unsupported`. Decision: Structured
   Memory slice 4a, archive.
-- A section with standing `userCorrected` gets no compaction. A disputed join keeps its standing and newest values. Past
-  the hard length limit only that patch is refused and the person trims it. Decision: Structured Memory D13, archive.
+- A section with standing `userCorrected` gets no automatic compaction. A disputed join keeps its standing and newest
+  values. Past the hard length limit only that patch is refused and the person trims it. Decision: Structured Memory
+  D13, archive.
+- An applied manual compaction is undone by editing, not by Revert: its `edit` entry keeps the prior text as a word diff
+  until the page's 60-entry history drops it, and restoring it marks the section `userCorrected`. A section past the
+  4,000-character editor limit, which only already-oversized imported or restored data holds, cannot be restored by
+  editing. A preview that does not shorten the body is `notSmaller`, never clamped. Decision: Structured Memory Quality
+  and Latency D8.
 - `takenBack` is advice, so the model can write the text again. Only a scene field is held. Decision: Structured Memory
   slice 7b, archive.
 - Section budgets count characters and leave `requiredCap` to the read path. Compaction precedes the commit, so record

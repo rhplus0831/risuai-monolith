@@ -600,10 +600,24 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
     const runTable = descriptions.runs.table;
     // Derived indexes only: snapshot/native restore table layouts remain unchanged. Unknown kinds
     // have the same writer semantics as listedRunKind; malformed JSON never evaluates json_extract.
+    const auxiliaryKinds = MEMORY_RUN_KINDS.filter((kind) => kind !== "record");
     const writer = `COALESCE(CASE WHEN json_valid(data) THEN json_extract(data, '$.kind') END, '')
-        NOT IN (${MEMORY_RUN_KINDS.filter((kind) => kind !== "record")
-            .map((kind) => `'${kind}'`)
-            .join(",")})`;
+        NOT IN (${auxiliaryKinds.map((kind) => `'${kind}'`).join(",")})`;
+    // Names version the kind predicate; SQLite normalizes SQL text, so comparing it is not stable.
+    const suffix = createHash("sha256").update(auxiliaryKinds.join(",")).digest("hex").slice(0, 8);
+    const writerIndexes = {
+        status: `${runTable}_writer_status_${suffix}`,
+        retry: `${runTable}_writer_retry_${suffix}`,
+        unrecorded: `${runTable}_writer_unrecorded_${suffix}`,
+    };
+    const expected = new Set(Object.values(writerIndexes));
+    const quoteIdentifier = (name: string) => `"${name.replaceAll('"', '""')}"`;
+    const indexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ?").all(runTable);
+    for (const { name } of indexes) {
+        if (typeof name === "string" && name.startsWith(`${runTable}_writer_`) && !expected.has(name)) {
+            db.exec(`DROP INDEX ${quoteIdentifier(name)}`);
+        }
+    }
     const prompts = `CASE WHEN json_valid(data) THEN (${RUN_PROMPT_FIELDS.map((field) => `json_type(data, '$.${field}') IS NOT NULL`).join(" OR ")}) ELSE 0 END`;
     const protectedRun =
         "CASE WHEN json_valid(data) THEN (json_extract(data, '$.retryable') = 1 OR json_extract(data, '$.active') = 1) ELSE 0 END";
@@ -611,11 +625,11 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
         CREATE INDEX IF NOT EXISTS ${runTable}_settled ON ${runTable}(chatSeq, seq) WHERE result != 'pending';
         CREATE INDEX IF NOT EXISTS ${runTable}_protected ON ${runTable}(chatSeq, seq) WHERE ${protectedRun};
         CREATE INDEX IF NOT EXISTS ${runTable}_prompts ON ${runTable}(chatSeq, seq) WHERE ${prompts};
-        CREATE INDEX IF NOT EXISTS ${runTable}_writer_status ON ${runTable}(chatSeq, seq)
+        CREATE INDEX IF NOT EXISTS ${quoteIdentifier(writerIndexes.status)} ON ${runTable}(chatSeq, seq)
             WHERE ${writer} AND result IN ('recorded', 'failed');
-        CREATE INDEX IF NOT EXISTS ${runTable}_writer_retry ON ${runTable}(chatSeq, seq)
+        CREATE INDEX IF NOT EXISTS ${quoteIdentifier(writerIndexes.retry)} ON ${runTable}(chatSeq, seq)
             WHERE ${writer} AND result IN ('failed', 'skipped');
-        CREATE INDEX IF NOT EXISTS ${runTable}_writer_unrecorded ON ${runTable}(chatSeq, seq)
+        CREATE INDEX IF NOT EXISTS ${quoteIdentifier(writerIndexes.unrecorded)} ON ${runTable}(chatSeq, seq)
             WHERE ${writer} AND result != 'recorded';
     `);
     const protectedRuns = db.prepare(`SELECT id FROM ${runTable} WHERE chatSeq = ? AND ${protectedRun}`);

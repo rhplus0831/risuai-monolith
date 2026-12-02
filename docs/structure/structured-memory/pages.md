@@ -22,7 +22,7 @@
 - `server/src/routes/structuredMemory.ts`: page-tool and import HTTP boundary; `registerStructuredMemoryRoutes` and its
   `page-tools` and `import` contracts.
 - `src/lib/Others/StructuredMemory/PagesTab.svelte`: page-tool controls and lore export; `runTool`, `createPage`,
-  `exportToLore`, and `importPackage`.
+  `exportToLore`, `importPackage`, and the section's `previewCompact` and `applyCompact`.
 - `src/ts/process/structuredMemory.svelte.ts`: tab's tool and package client; `structuredMemoryPageTool`,
   `packageFiles`, `importStructuredMemoryPackage`, and `renderMemoryTimeline`.
 
@@ -46,6 +46,10 @@ a second one. The route checks `chatAdoptionHold` in the same step as the write 
 a pending adoption choice. The tab opens the page from `applyPageTool` in Manage. Add another section with
 [the edit route](records.md#the-edit-route), except on a character page, whose other slots only the writer fills. A
 server from before typed pages stores a note whatever `type` says; `createPage` compares the answered type and says so.
+
+An eligible section's Compact preview shows the current and compacted text with their lengths, asking first on a
+`userCorrected` section. Apply is disabled once the held page's revision or the section's length no longer matches the
+preview, and a refused Apply keeps the comparison. See [page updates](page-updates.md#compaction).
 
 The personal name and corrected section survive [a rebuild](rebuild.md#what-a-rebuild-keeps). The writer can still patch
 an unlocked correction. See `flagUnsupportedSections` in `server/src/prompt/memory/structured/edits.ts` for how empty

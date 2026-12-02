@@ -59,6 +59,7 @@
         threadReview: "bg-meter-character",
     };
     const kindColors = {
+        compact: "bg-neutral-400",
         record: "bg-primary-500",
         flush: "bg-secondary-500",
         chapter: "bg-meter-memory",
@@ -127,7 +128,7 @@
                 case "all":
                     return true;
                 case "review":
-                    return view.kind === "chapter" || view.kind === "threadReview";
+                    return view.kind === "chapter" || view.kind === "threadReview" || view.kind === "compact";
                 case "issues":
                     return (
                         view.result === "failed" ||
@@ -263,6 +264,8 @@
                 return text.flushSubject(subject.events);
             case "chapter":
                 return subject.title || text.chapterSubject(subject.events);
+            case "compact":
+                return text.compactSubject(subject.title, codeText(pages.headings, subject.heading));
             case "threadReview":
                 return text.threadReviewSubject(subject.threads);
             default:
@@ -290,6 +293,7 @@
             answer !== undefined ||
             candidates.length + refused.length + unverified.length + warnings.length > 0 ||
             subject?.kind === "flush" ||
+            subject?.kind === "compact" ||
             (subject?.kind === "chapter" && Boolean(subject.title || subject.remake)) ||
             (subject?.kind === "threadReview" && subject.verdicts !== undefined)
         );
@@ -424,6 +428,13 @@
                 {#each view.subject.eventTitles as title}<li>{title}</li>{/each}
             </ul>
         {/if}
+    {:else if view.subject?.kind === "compact"}
+        {@const subject = view.subject}
+        <MemoryLinkButton
+            label={text.compactSubject(subject.title, codeText(pages.headings, subject.heading))}
+            onclick={() => openPage(subject.pageId)}
+        />
+        <p>{text.compactChars(subject.fromChars, subject.bodyChars)}</p>
     {:else if view.subject?.kind === "chapter"}
         {#if view.subject.title}
             <p>{text.chapterSubject(view.subject.events)}</p>

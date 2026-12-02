@@ -103,7 +103,7 @@ export type MemoryPatchConflict = (typeof MEMORY_PATCH_CONFLICTS)[number];
 export const MEMORY_RUN_RESULTS = ["pending", "recorded", "failed", "skipped"] as const;
 export type MemoryRunResult = (typeof MEMORY_RUN_RESULTS)[number];
 
-export const MEMORY_RUN_KINDS = ["record", "flush", "chapter", "threadReview"] as const;
+export const MEMORY_RUN_KINDS = ["record", "flush", "chapter", "threadReview", "compact"] as const;
 export type MemoryRunKind = (typeof MEMORY_RUN_KINDS)[number];
 export const MEMORY_RUN_TRIGGERS = ["auto", "manual", "rerecord", "gap", "rebuild", "fresh", "backfill"] as const;
 export type MemoryRunTrigger = (typeof MEMORY_RUN_TRIGGERS)[number];
@@ -143,7 +143,8 @@ export interface MemoryRunUsage {
 export type MemoryRunSubject =
     | { kind: "flush"; events: number; pages: number; eventTitles?: string[] }
     | { kind: "chapter"; title?: string; events: number; remake?: true }
-    | { kind: "threadReview"; threads: number; verdicts?: { done: number; cancelled: number; keep: number } };
+    | { kind: "threadReview"; threads: number; verdicts?: { done: number; cancelled: number; keep: number } }
+    | { kind: "compact"; pageId: string; title: string; heading: string; fromChars: number; bodyChars?: number };
 
 /**
  * The outcome of one turn's recording, stored with its message. `pending` is never stored: only a tab
@@ -1386,6 +1387,16 @@ export type StructuredMemoryThreadReviewResult = {
     reviews: { threadId: string; verdict: "done" | "cancelled" | "keep"; reason: string }[];
 };
 
+/** A read-only section preview, bound to the memory revision and body read before the call. */
+export type StructuredMemoryCompactPreviewResult = {
+    kind: "memoryCompactPreview";
+    pageId: string;
+    heading: string;
+    revision: string;
+    fromHash: string;
+    fromChars: number;
+} & ({ body: string; bodyChars: number } | { outcome: "notSmaller" });
+
 /**
  * The input tokens of `calls` analysis calls over windows of `windowBytes` UTF-8 bytes. An estimate at three
  * bytes a token, because a route has no job scope to reach a real tokenizer.
@@ -1517,7 +1528,9 @@ export type StructuredMemoryFindRound = {
  * `sectionAdd` appends a user-corrected section to a non-scene, non-character page with an `edit`
  * history entry and no event or evidence. Its heading must be new and the page must have room.
  * `sectionKeep` clears unsupported evidence and drops retracted provenance without changing text or
- * history; `preserve` marks it user-corrected for a rebuild. A `sectionRelease` takes that mark off again,
+ * history; `preserve` marks it user-corrected for a rebuild. A `sectionCompact` applies a shorter preview
+ * only to the same eligible body, preserving its correction mark and evidence. A `sectionRelease` takes
+ * that mark off again,
  * whichever edit set it, and hands the text back to the writer. An `event` edit is a repair of a stale
  * event, and `keep` names the `memoryAnchorState` the person saw. `eventText` changes only a standing
  * event's title and summary and marks them `userCorrected`; `eventRelease` removes only that mark.
@@ -1530,6 +1543,14 @@ export type StructuredMemoryFindRound = {
 export type StructuredMemoryEdit =
     | { kind: "section"; pageId: string; heading: string; body: string }
     | { kind: "sectionAdd"; pageId: string; heading: string; body: string }
+    | {
+          kind: "sectionCompact";
+          pageId: string;
+          heading: string;
+          expectedBodyHash: string;
+          body: string;
+          allowUserCorrected?: boolean;
+      }
     | { kind: "sectionLock"; pageId: string; heading: string; locked: boolean }
     | { kind: "sectionKeep"; pageId: string; heading: string; preserve: boolean }
     | { kind: "sectionRelease"; pageId: string; heading: string }

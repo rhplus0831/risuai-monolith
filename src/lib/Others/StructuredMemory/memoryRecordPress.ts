@@ -8,6 +8,7 @@ import {
     memoryFlushResultView,
     memoryTestResultView,
     memoryThreadReviewView,
+    memoryCompactPreviewView,
     type MemoryTestResultView,
     readStructuredMemoryChapterCost,
     readStructuredMemoryContents,
@@ -192,6 +193,38 @@ export async function pressMemoryThreadReview(owner: AnyClientCharacter, chatRef
             const result = terminal === "lost" ? null : memoryThreadReviewView(terminal.result);
             if (result) return result.reviews;
             alertToast(text.reviewLost);
+        }
+        return null;
+    } finally {
+        release();
+    }
+}
+
+/** Reserves the chat for a read-only preview. Only a received, validated result can be applied. */
+export async function pressMemoryCompactPreview(
+    owner: AnyClientCharacter,
+    chatRef: ChatRef,
+    target: Omit<Extract<GenerationCommand, { type: "memoryCompactPreview" }>, "type">,
+) {
+    const text = language.structuredMemory.pages.compact;
+    const release = beginLocalSend(chatRef);
+    if (!release) {
+        alertToast(language.structuredMemory.receipt.busy);
+        return null;
+    }
+    try {
+        const { outcome, terminal } = await runServerJob(owner, chatRef, {
+            kind: "command",
+            command: { type: "memoryCompactPreview", ...target },
+            label: "memoryCompactPreview",
+            context: { mode: "manual" },
+        });
+        if (outcome === "followed") {
+            alertToast(language.structuredMemory.receipt.busy);
+        } else if (terminal === "lost" || terminal?.type === "done") {
+            const result = terminal === "lost" ? null : memoryCompactPreviewView(terminal.result);
+            if (result) return result;
+            alertToast(text.lost);
         }
         return null;
     } finally {
