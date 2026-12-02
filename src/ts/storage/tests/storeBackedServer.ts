@@ -98,6 +98,7 @@ export type ServerStore = {
             chats?: readonly { characterId: string; id: string }[];
             chatRows?: ResourceReadEntries["chatRows"];
             chatWindows?: ResourceReadEntries["chatWindows"];
+            chatSummaries?: ResourceReadEntries["chatSummaries"];
             chatCollections?: readonly string[];
             chatSummaryCollections?: readonly string[];
             memoryProjection?: boolean;
@@ -108,6 +109,7 @@ export type ServerStore = {
         chats: (ChatRecord | { characterId: string; id: string; revision: null; data: null })[];
         chatRows?: ResourceReadRefsResult["chatRows"];
         chatWindows?: ResourceReadRefsResult["chatWindows"];
+        chatSummaries?: ResourceReadRefsResult["chatSummaries"];
         chatCollections: { characterId: string; order: ChatOrderRecord | null; chats: ChatRecord[] }[];
         chatSummaryCollections?: { characterId: string; order: ChatOrderRecord | null; chats: ChatSummary[] }[];
     };
@@ -694,6 +696,7 @@ export class StoreBackedServer {
                     ).values(),
                 ],
                 chatRows: body.chatRows,
+                chatSummaries: body.chatSummaries,
                 ...(Array.isArray(body.chatWindows) && body.chatWindows.length
                     ? { chatWindows: body.chatWindows }
                     : {}),

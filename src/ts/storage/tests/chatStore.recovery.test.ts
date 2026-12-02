@@ -1,3 +1,4 @@
+import { expectedTextEdit } from "./expectedTextEdit";
 import { describe, expect, it, vi } from "vitest";
 import { translationSourceHash } from "../../../../shared/translation/hash.ts";
 import { recoverOldDelete } from "./mutationStoresHarness";
@@ -38,14 +39,14 @@ describe("conflict recovery", () => {
             expect(journalValueSize({ op: "replace", chat: loaded.data })).toBeGreaterThan(MAX_JOURNAL_ENTRY_BYTES);
             chat.setMessageText(ref, "b", "compact refused edit");
             const [sent] = take().groups;
-            expect(sent.ops).toEqual([{ op: "setText", id: "b", text: "compact refused edit" }]);
+            expect(sent.ops).toEqual([expectedTextEdit("b", "B", "compact refused edit")]);
             chat.quarantineChat(sent);
             expect(take().groups).toEqual([]);
             const expected = [...sent.ops];
             if (action === "retry") expect(chat.retryRefusedChat(chat.refusedChatItems()[0].key)).toBe(true);
             else {
                 chat.setMessageText(ref, "c", "new local edit");
-                expected.push({ op: "setText", id: "c", text: "new local edit" });
+                expected.push(expectedTextEdit("c", "C", "new local edit"));
             }
             const pending = take().groups;
             expect(pending).toHaveLength(1);

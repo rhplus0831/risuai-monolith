@@ -1,3 +1,4 @@
+import { expectedTextEdit } from "./expectedTextEdit";
 import { describe, expect, it, vi } from "vitest";
 import { advanceUntil, settleFlush } from "./flushRetry";
 import { m, refJ, refK } from "./mutationStoresHarness";
@@ -282,7 +283,7 @@ describe("group idempotency ids", () => {
         expect(result.discarded).toEqual([]);
         const sent = groupsOf(fake);
         expect(sent).toHaveLength(3);
-        expect(sent[0].ops).toEqual([{ op: "setText", id: "a", text: "unload write" }]);
+        expect(sent[0].ops).toEqual([expectedTextEdit("a", "A", "unload write")]);
         expect(sent[1]).toEqual({ ...sent[0], retry: true });
         expect(sent[2].ops).toEqual([note("after the page came back")]);
         expect(sent[2].groupId).not.toBe(sent[0].groupId);

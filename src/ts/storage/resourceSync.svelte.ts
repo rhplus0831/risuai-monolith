@@ -5042,8 +5042,8 @@ async function readIdleChats(refs: readonly ChatRef[]) {
 }
 
 /**
- * Reads the summary lists of characters with an idle stale or noticed chat that is not loaded and
- * applies them as live updates; an applied list ends those chats' marks (`settleSummaryRefresh`).
+ * Refreshes idle stale or noticed members by name. Reads the summary list when membership is
+ * uncertain or the server cannot answer a named read.
  */
 async function refreshIdleSummaries() {
     const ids = idleSummaryRefreshes()
@@ -5094,7 +5094,7 @@ async function refreshIdleSummaries() {
                 if (chatOwnerToken(ref.chaId) === owners.get(ref.chaId) && !remoteCollections.has(ref.chaId)) {
                     applyNamedChatSummary(
                         summary,
-                        issued.get(ref.chaId)?.get(ref.chatId),
+                        issued.get(ref.chaId)?.get(`${ref.chaId}\u0000${ref.chatId}`),
                         orders.get(ref.chaId) ?? null,
                     );
                 }

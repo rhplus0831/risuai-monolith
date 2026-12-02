@@ -70,6 +70,14 @@ const refK = { chaId: "c", chatId: "k" };
 const EXTRA = 8;
 /** `c`'s chat ids in server order: `k`, `j`, then `n0`..`n7`. */
 const C_IDS = ["k", "j", ...Array.from({ length: EXTRA }, (_, i) => `n${i}`)];
+const read = (entries: Partial<Record<"chats" | "windows" | "summaries" | "named" | "collections", string[]>>) => ({
+    chats: [],
+    windows: [],
+    summaries: [],
+    named: [],
+    collections: [],
+    ...entries,
+});
 const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location")!;
 
 /**
@@ -150,13 +158,21 @@ async function boot() {
     const reads = () =>
         fake.requests
             .filter((request) => request.path === "/api/resources/read")
-            .map((request) => ({
-                chats: ((request.body.chats ?? []) as { characterId: string; id: string }[]).map(
-                    (entry) => `${entry.characterId}/${entry.id}`,
-                ),
-                summaries: (request.body.chatSummaryCollections ?? []) as string[],
-                collections: (request.body.chatCollections ?? []) as string[],
-            }));
+            .map((request) =>
+                read({
+                    chats: ((request.body.chats ?? []) as { characterId: string; id: string }[]).map(
+                        (entry) => `${entry.characterId}/${entry.id}`,
+                    ),
+                    summaries: (request.body.chatSummaryCollections ?? []) as string[],
+                    windows: ((request.body.chatWindows ?? []) as { characterId: string; id: string }[]).map(
+                        (entry) => `${entry.characterId}/${entry.id}`,
+                    ),
+                    named: ((request.body.chatSummaries ?? []) as { characterId: string; id: string }[]).map(
+                        (entry) => `${entry.characterId}/${entry.id}`,
+                    ),
+                    collections: (request.body.chatCollections ?? []) as string[],
+                }),
+            );
     const loadedIds = (chaId: string) =>
         chat
             .chatList(chaId)
@@ -240,7 +256,7 @@ describe("the boot from summaries", () => {
         selection.selectCharacter("c");
         await vi.advanceTimersByTimeAsync(50);
         expect(chat.selectedChat()?.id).toBe("k");
-        expect(reads()).toEqual([{ chats: ["c/k"], summaries: [], collections: [] }]);
+        expect(reads()).toEqual([read({ windows: ["c/k"] })]);
         await settle(fake);
         expect(fake.batchCount()).toBe(0);
         // Another tab edits the selected (loaded, idle) chat's metadata by id: the feed's patch applies
@@ -250,7 +266,7 @@ describe("the boot from summaries", () => {
         expect(metaEntry.patch).toMatchObject({ meta: { name: "K remote" } });
         await settle(fake);
         expect(chat.selectedChat()?.name).toBe("K remote");
-        expect(reads()).toEqual([{ chats: ["c/k"], summaries: [], collections: [] }]);
+        expect(reads()).toEqual([read({ windows: ["c/k"] })]);
         expect(fake.batchCount()).toBe(0);
         noNotice();
         // A whole-chat write (`replace`) carries no patch: the chat is read whole.
@@ -270,10 +286,7 @@ describe("the boot from summaries", () => {
         await settle(fake);
         expect(chat.selectedChat()?.name).toBe("K replaced");
         expect(chat.selectedChat()?.message.map((message) => message.data)).toEqual(["A replaced", "B", "C"]);
-        expect(reads()).toEqual([
-            { chats: ["c/k"], summaries: [], collections: [] },
-            { chats: ["c/k"], summaries: [], collections: [] },
-        ]);
+        expect(reads()).toEqual([read({ windows: ["c/k"] }), read({ chats: ["c/k"] })]);
         expect(fake.batchCount()).toBe(0);
         noNotice();
     });
@@ -300,7 +313,7 @@ describe("live updates of chats that are not loaded", () => {
         await settle(b.fake);
 
         expect(b.loadedIds("c")).toEqual(C_IDS.slice(2));
-        expect(b.reads().flatMap((read) => read.summaries)).toContain("c");
+        expect(b.reads().flatMap((read) => read.named)).toEqual(["c/k", "c/j"]);
         expect(
             b
                 .reads()
@@ -441,7 +454,7 @@ describe("live updates of chats that are not loaded", () => {
         noNotice();
     });
 
-    it("reads the summary collection after a missed rename, an unknown notice or a reconnect listing", async () => {
+    it("reads the named summary after a missed rename, a revision-only notice or a reconnect listing", async () => {
         for (const notice of ["missed rename", "unknown notice", "reconnect listing"]) {
             const b = await boot();
             const base = b.chat.heldChatRevision(refK);
@@ -471,7 +484,7 @@ describe("live updates of chats that are not loaded", () => {
             expect(b.chat.heldChatRevision(refK), notice).toBe(base);
             expect(b.chat.isChatBehind(refK), notice).toBe(true);
             await settle(b.fake);
-            expect(b.reads(), notice).toEqual([{ chats: [], summaries: ["c"], collections: [] }]);
+            expect(b.reads(), notice).toEqual([read({ named: ["c/k"] })]);
             expect(b.chat.chatEntry(refK)?.name).toBe("Missed rename");
             expect(b.chat.heldChatRevision(refK)).toBe(b.fake.chat("c", "k")!.revision);
             expect(b.chat.findChat(refK)).toBeUndefined();
@@ -494,7 +507,7 @@ describe("live updates of chats that are not loaded", () => {
         b.sync.noteRemoteChanges({ ...created.changes, chatOrders: [] });
         expect(b.chat.chatEntry({ chaId: "c", chatId: "new" })).toBeUndefined();
         await settle(b.fake);
-        expect(b.reads()).toEqual([{ chats: [], summaries: ["c"], collections: [] }]);
+        expect(b.reads()).toEqual([read({ summaries: ["c"] })]);
         expect(b.chat.chatList("c").map(({ id }) => id)).toEqual([...C_IDS, "new"]);
         expect(b.chat.chatEntry({ chaId: "c", chatId: "new" })?.name).toBe("New remote");
         expect(b.chat.findChat({ chaId: "c", chatId: "new" })).toBeUndefined();
@@ -507,7 +520,7 @@ describe("live updates of chats that are not loaded", () => {
         expect(deleted.changes.chats).toEqual([{ characterId: "c", id: "k", revision: null }]);
         b.sync.noteRemoteChanges({ ...deleted.changes, chatOrders: [] });
         await settle(b.fake);
-        expect(b.reads()).toEqual([{ chats: [], summaries: ["c"], collections: [] }]);
+        expect(b.reads()).toEqual([read({ summaries: ["c"] })]);
         expect(b.chat.chatList("c").map(({ id }) => id)).toEqual([...C_IDS.filter((id) => id !== "k"), "new"]);
         expect(b.chat.heldChatRevision(refK)).toBeNull();
         expect(b.fake.batchCount()).toBe(0);
@@ -515,7 +528,7 @@ describe("live updates of chats that are not loaded", () => {
         noNotice();
     });
 
-    it("keeps local work and stale summaries on the collection refresh path", async () => {
+    it("preserves local list work before refreshing the named summary", async () => {
         for (const state of ["local work", "stale"]) {
             const b = await boot();
             const base = b.chat.heldChatRevision(refK);
@@ -527,15 +540,7 @@ describe("live updates of chats that are not loaded", () => {
             expect(b.chat.isChatBehind(refK), state).toBe(true);
             if (state === "local work") expect(b.chat.chatEntry(refK)?.folderId).toBe("mine");
             await settle(b.fake);
-            expect(b.reads().length).toBeGreaterThan(0);
-            expect(
-                b
-                    .reads()
-                    .every(
-                        (read) =>
-                            read.chats.length === 0 && read.collections.length === 0 && read.summaries.includes("c"),
-                    ),
-            ).toBe(true);
+            expect(b.reads()).toEqual([read({ named: ["c/k"] })]);
             expect(b.chat.chatEntry(refK)?.name).toBe("Remote");
             if (state === "local work") expect(b.chat.chatEntry(refK)?.folderId).toBe("mine");
             expect(b.chat.heldChatRevision(refK)).toBe(b.fake.chat("c", "k")!.revision);
@@ -649,7 +654,7 @@ describe("detached reads and exports over unloaded chats", () => {
         expect(detached.get("d")!.map((entry) => entry.id)).toEqual(["m"]);
         expect(loadedIds("c")).toEqual([]);
         expect(loadedIds("d")).toEqual([]);
-        expect(reads()).toEqual([{ chats: [], summaries: [], collections: ["c", "d"] }]);
+        expect(reads()).toEqual([read({ collections: ["c", "d"] })]);
 
         await dataset.exportAsDataset();
         expect(downloads).toHaveLength(1);
@@ -762,7 +767,7 @@ describe("continued reads over the store", () => {
         expect(b.fake.batchCount()).toBe(0);
     });
 
-    it("refreshes every stale summary collection when one queue read needs continuation", async () => {
+    it("refreshes every stale named summary when one queue read needs continuation", async () => {
         const b = await boot();
         b.fake.readResponseBytes = 1;
         const fetch = b.fake.fetch;
@@ -785,7 +790,7 @@ describe("continued reads over the store", () => {
         b.live.paused = true;
         b.remoteMeta("c", "k", { name: "C remote" });
         b.remoteMeta("d", "m", { name: "D remote" });
-        // Revision-only notices force the queue to fetch both collections together.
+        // Revision-only notices force the queue to fetch both named summaries together.
         b.sync.noteRemoteChanges({
             resources: [],
             chats: [
@@ -804,10 +809,7 @@ describe("continued reads over the store", () => {
             release();
         }
         await settle(b.fake);
-        expect(b.reads()).toEqual([
-            { chats: [], summaries: ["c", "d"], collections: [] },
-            { chats: [], summaries: ["d"], collections: [] },
-        ]);
+        expect(b.reads()).toEqual([read({ named: ["c/k", "d/m"] }), read({ named: ["d/m"] })]);
         for (const [chaId, chatId, name] of [
             ["c", "k", "C remote"],
             ["d", "m", "D remote"],

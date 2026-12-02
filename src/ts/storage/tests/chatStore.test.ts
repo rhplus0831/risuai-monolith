@@ -1,3 +1,4 @@
+import { expectedTextEdit } from "./expectedTextEdit";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { MAX_OOC_EXCHANGE_BYTES } from "../../../../shared/ooc.ts";
 import { StoreBackedServer } from "./storeBackedServer";
@@ -754,7 +755,7 @@ describe("mirror and queue", () => {
         expect(server.texts("c", "k")).toEqual(["A", "X", "B", "C"]);
     });
 
-    it("coalesces unsent text writes, message replacements, metadata patches, and end appends", async () => {
+    it("coalesces compatible text edits, metadata patches, and end appends while fencing text after a row replacement", async () => {
         const { server, chat, ref, commit } = await boot();
         chat.setMessageText(ref, "a", "one");
         chat.setMessageText(ref, "a", "two");
@@ -769,8 +770,9 @@ describe("mirror and queue", () => {
         chat.appendMessage(ref, m("y", "Y"));
         const { work } = commit();
         expect(work.groups[0].ops).toEqual([
-            { op: "setText", id: "a", text: "two" },
-            { op: "setMessage", message: m("b", "B3") },
+            expectedTextEdit("a", "A", "two"),
+            { op: "setMessage", message: m("b", "B2") },
+            expectedTextEdit("b", "B2", "B3"),
             { op: "meta", set: { name: "N" }, unset: ["scriptstate"] },
             { op: "append", messages: [m("x", "X"), m("y", "Y")], anchor: { end: true } },
         ]);
@@ -779,6 +781,22 @@ describe("mirror and queue", () => {
         expect(saved).not.toHaveProperty("scriptstate");
         expect(server.texts("c", "k")).toEqual(["two", "B3", "C", "X", "Y"]);
     });
+
+    it.each([{ expectCandidateId: "other" }, { expectCandidatesRevision: 1 }])(
+        "keeps a later text edit separate when its candidate observation differs: %j",
+        async (candidate) => {
+            const { server, chat, ref, take, apply } = await boot();
+            const first = expectedTextEdit("a", "A", "first");
+            const { op, id, text, ...observation } = expectedTextEdit("a", "first", "second");
+            const observed = { ...observation, ...candidate };
+            chat.setMessageText(ref, "a", first.text);
+            chat.setMessageText(ref, id, text, observed);
+            const work = take();
+            expect(work.groups[0].ops).toEqual([first, { op, id, text, ...observed }]);
+            expect(() => apply(work)).toThrow(server.errors.ResourceBatchConflictError);
+            expect(server.texts("c", "k")).toEqual(["A", "B", "C"]);
+        },
+    );
 
     it("skips an equal metadata patch and refuses the forbidden fields", async () => {
         const { chat, ref, take } = await boot();
@@ -858,10 +876,7 @@ describe("taking chat work", () => {
         const { work } = commit();
 
         expect(work.groups.map(({ ops }) => ops)).toEqual([
-            [
-                { op: "setText", id: "a", text: "Earlier edit" },
-                { op: "setText", id: "a", text: "Later edit" },
-            ],
+            [expectedTextEdit("a", "A", "Earlier edit"), expectedTextEdit("a", "Earlier edit", "Later edit")],
         ]);
         expect(server.texts("c", "k")).toEqual(["Later edit", "B", "C"]);
     });

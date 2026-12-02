@@ -1,3 +1,4 @@
+import { expectedTextEdit } from "./expectedTextEdit";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { tick } from "svelte";
 import { describe, expect, it, vi } from "vitest";
@@ -635,7 +636,7 @@ describe("pagehide", () => {
                     chatId: "k",
                     baseRevision: expect.any(String),
                     groupId: expect.any(String),
-                    ops: [{ op: "setText", id: "a", text: "unload write" }],
+                    ops: [expectedTextEdit("a", "A", "unload write")],
                 },
             ],
         });
@@ -802,7 +803,7 @@ describe("missing targets and gone anchors", () => {
         expect(result.discarded).toEqual([]);
         expect(sentOps(fake)).toEqual([
             [
-                { op: "setText", id: "b", text: "edit of a removed message" },
+                expectedTextEdit("b", "B", "edit of a removed message"),
                 { op: "append", messages: [m("d", "D")], anchor: { end: true } },
             ],
         ]);
@@ -856,7 +857,7 @@ describe("missing targets and gone anchors", () => {
             if (draft.scope !== "chat") throw new Error("Missing chat recovery draft");
             expect(Object.keys(draft.layers)).toEqual(["pending"]);
             expect(draft.layers.pending!.value.ops.map((item) => item.op)).toEqual([
-                { op: "setText", id: "b", text: "Lost text" },
+                expectedTextEdit("b", "B", "Lost text"),
                 { op: "setMessage", message: m("b", "Lost replacement") },
                 { op: "patchMessage", id: "b", set: { name: "Lost speaker" } },
                 { op: "setTranslation", id: "b", translation },

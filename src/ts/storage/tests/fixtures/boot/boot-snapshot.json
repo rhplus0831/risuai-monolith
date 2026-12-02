@@ -505,7 +505,7 @@
           "language": "",
           "stageProfiles": { "patch": "", "compact": "", "chapter": "", "review": "" },
           "writerTemperature": 0,
-          "patchBatchEvents": 1,
+          "patchBatchEvents": 3,
           "patchFlushImportant": true,
           "createConfidence": 0.75,
           "pageCandidates": 8,
@@ -549,7 +549,7 @@
           "eventsPerGroup": 10,
           "threadReminderTurns": 10,
           "chapterAuto": false,
-          "volatileBeforeLastUser": false
+          "volatileBeforeLastUser": true
         }
       }
     }

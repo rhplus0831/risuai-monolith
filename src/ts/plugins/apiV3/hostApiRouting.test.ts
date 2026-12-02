@@ -394,11 +394,11 @@ describe("the routing table: collections, the selection, and custom keys", () =>
         const api = await makeApi();
         await api.setDatabaseLite({ pluginCustomStorage: { lite: true } });
         expect(plain(settings.pluginStorage)).toEqual({ lite: true, _pluginStorage: { k: 1 } });
-        await api.setDatabase({ pluginCustomStorage: { _pluginStorage: { full: 1 } } });
-        expect(plain(settings.pluginStorage)).toEqual({ _pluginStorage: { full: 1 } });
+        await api.setDatabase({ pluginCustomStorage: { _pluginStorage: { k: 9, full: 1 } } });
+        expect(plain(settings.pluginStorage)).toEqual({ _pluginStorage: { k: 1, full: 1 } });
         expect(await api._getPluginStorage("full")).toBe(1);
         await api.setDatabaseLite({ pluginCustomStorage: ["nope"] });
-        expect(plain(settings.pluginStorage)).toEqual({ _pluginStorage: { full: 1 } });
+        expect(plain(settings.pluginStorage)).toEqual({ _pluginStorage: { k: 1, full: 1 } });
         expect(warnings()).toEqual([
             expect.stringMatching(/^\[Plugin\] Refused the database key pluginCustomStorage;/),
         ]);
@@ -884,6 +884,8 @@ describe("reserved storage namespaces a plugin replaced", () => {
                 },
             });
 
+            expect(Object.keys(returned)).toEqual(["pluginCustomStorage"]);
+            expect(returned.__risuPluginStorageRevision).toEqual(expect.any(Number));
             returned.pluginCustomStorage._pluginStorage = { replacement: "new v3" };
             delete returned.pluginCustomStorage._safeLocalPluginStorage;
             await api[setter](returned);

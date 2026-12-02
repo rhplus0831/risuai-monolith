@@ -33,6 +33,7 @@ import { hostCallSignal, SandboxHost, type GuestStartup } from "./factory";
 import { databaseAccessRecorderScript } from "./developMode";
 import {
     PLUGIN_READ_TOKEN,
+    PLUGIN_STORAGE_REVISION,
     openPluginReads,
     revokePluginReads,
     rememberPluginRead,
@@ -3245,8 +3246,8 @@ export const makeRisuaiAPIV3 = (
         const context = targetContext();
         const scope = context ?? settingsWriteScope();
         const safety = writeSafety();
-        if (typeof newDb?.__risuPluginStorageRevision === "number")
-            safety.storageRevision = newDb.__risuPluginStorageRevision;
+        if (typeof newDb?.[PLUGIN_STORAGE_REVISION] === "number")
+            safety.storageRevision = newDb[PLUGIN_STORAGE_REVISION];
         for (const char of Array.isArray(newDb?.characters) ? newDb.characters : [])
             captureCharacterWrite(safety, char, options);
         safety.entryOwners = new Map(pluginCharacterList().map((char) => [char.chaId, chatOwnerToken(char.chaId)]));
@@ -3255,7 +3256,7 @@ export const makeRisuaiAPIV3 = (
         if (validDatabase) {
             newDb = Object.fromEntries(
                 Object.entries(newDb)
-                    .filter(([key]) => key !== "__risuPluginStorageRevision")
+                    .filter(([key]) => key !== PLUGIN_STORAGE_REVISION)
                     .flatMap(([key, value]) => {
                         try {
                             return [[key, stripPluginReadTokens(structuredClone(value))]];
@@ -3597,7 +3598,8 @@ export const makeRisuaiAPIV3 = (
                         );
                     }
                 }
-                if (included("pluginCustomStorage")) result.__risuPluginStorageRevision = pluginStorageRevision();
+                if (included("pluginCustomStorage"))
+                    Object.defineProperty(result, PLUGIN_STORAGE_REVISION, { value: pluginStorageRevision() });
                 if (Array.isArray(result.characters))
                     for (const character of result.characters) {
                         rememberCharacterReads(readOwner, character, options?.chats === "summaries");
@@ -4252,8 +4254,10 @@ export const makeRisuaiAPIV3 = (
                 } else {
                     chatPanelStore.push(panel);
                 }
+                // Svelte wraps inserted entries. Capture the stored identity to preserve a later replacement.
+                const registered = chatPanelStore[existingIndex === -1 ? chatPanelStore.length - 1 : existingIndex];
                 retainCleanup("panel", id, () => {
-                    if (chatPanelStore.find((entry) => entry.id === id) === panel) removeChatPanel(id);
+                    if (chatPanelStore.find((entry) => entry.id === id) === registered) removeChatPanel(id);
                 });
                 return { id };
             };

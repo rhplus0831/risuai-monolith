@@ -1,3 +1,4 @@
+import { expectedTextEdit } from "./expectedTextEdit";
 import { IDBDatabase, IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { translationSourceHash } from "../../../../shared/translation/hash.ts";
@@ -476,14 +477,14 @@ describe("resource save journal", () => {
         await flushJournal();
         const expected = {
             resend: {
-                ops: [{ op: "setText", id: "a", text: "sent local text" }],
+                ops: [expectedTextEdit("a", "A", "sent local text")],
                 baseRevision: base.revision,
                 groupId,
                 seq: expect.any(Number),
                 inDoubt: false,
             },
             pending: {
-                ops: [{ op: { op: "setText", id: "b", text: "queued local text" }, before: { value: "B" } }],
+                ops: [{ op: expectedTextEdit("b", "B", "queued local text"), before: { value: "B" } }],
                 baseRevision: base.revision,
                 groupId: pendingId,
                 createSnapshot: snapshot,
@@ -567,7 +568,7 @@ describe("resource save journal", () => {
         await flushJournal();
         const expected = {
             resend: {
-                ops: [{ op: "setText", id: "a", text: "removed sent edit" }],
+                ops: [expectedTextEdit("a", "A", "removed sent edit")],
                 baseRevision: base,
                 groupId: sentGroup!.groupId,
                 seq: expect.any(Number),
@@ -576,7 +577,7 @@ describe("resource save journal", () => {
             pending: {
                 ops: [
                     {
-                        op: { op: "setText", id: "a", text: "removed queued edit" },
+                        op: expectedTextEdit("a", "removed sent edit", "removed queued edit"),
                         before: { value: "removed sent edit" },
                     },
                 ],
@@ -586,7 +587,7 @@ describe("resource save journal", () => {
         };
         const captured = await draft("chat", chatTarget("c", "k"), fake.store.epoch(), expected);
         expect((await chatLayers()).pending!.ops.map(({ op }) => op)).toEqual([
-            { op: "setText", id: "b", text: "retained sent edit" },
+            expectedTextEdit("b", "B", "retained sent edit"),
             { op: "meta", set: { note: "retained queued note" }, unset: [] },
         ]);
         await cleanup(sync);
@@ -613,7 +614,7 @@ describe("resource save journal", () => {
         await flushJournal();
         const chatExpected = {
             pending: {
-                ops: [{ op: { op: "setText", id: "a", text: "unsent local text" }, before: { value: "A" } }],
+                ops: [{ op: expectedTextEdit("a", "A", "unsent local text"), before: { value: "A" } }],
                 baseRevision: base.revision,
                 groupId,
                 createSnapshot: {
@@ -950,14 +951,14 @@ describe("resource save journal", () => {
             });
             expect(await chatLayers()).toEqual({
                 resend: {
-                    ops: [{ op: "setText", id: "a", text: "sent chat" }],
+                    ops: [expectedTextEdit("a", "A", "sent chat")],
                     baseRevision: chatBase,
                     groupId: sentId,
                     seq: expect.any(Number),
                     inDoubt: false,
                 },
                 pending: {
-                    ops: [{ op: { op: "setText", id: "a", text: "unsent chat" }, before: { value: "sent chat" } }],
+                    ops: [{ op: expectedTextEdit("a", "sent chat", "unsent chat"), before: { value: "sent chat" } }],
                     baseRevision: chatBase,
                     groupId: expect.any(String),
                 },
@@ -1055,7 +1056,7 @@ describe("chat save journal", () => {
         async (outcome) => {
             const { fake, chat, sync } = await boot();
             const base = fake.chat("c", "k")!.revision;
-            const op = { op: "setText", id: "a", text: "edited" };
+            const op = expectedTextEdit("a", "A", "edited");
             chat.setMessageText(refK, "a", "edited");
             // A synchronous fetch refusal leaves the built keepalive in pending.
             await vi.advanceTimersByTimeAsync(0);
@@ -1119,11 +1120,9 @@ describe("chat save journal", () => {
     it("commits the split before sending its first 5000 operations, also across an ordinary save cycle, then sends the remainder under a new id", async () => {
         const { fake, chat, sync } = await boot();
         const base = fake.chat("c", "k")!.revision;
-        const ops = Array.from({ length: 5001 }, (_, index) => ({
-            op: "setText" as const,
-            id: index % 2 === 0 ? "a" : "b",
-            text: `edit-${index}`,
-        }));
+        const ops = Array.from({ length: 5001 }, (_, index) =>
+            expectedTextEdit(index % 2 === 0 ? "a" : "b", ["A", "B"][index] ?? `edit-${index - 2}`, `edit-${index}`),
+        );
         for (const op of ops) chat.setMessageText(refK, op.id, op.text);
         hide();
         const whole = (await chatLayers()).pending!;
@@ -1210,7 +1209,7 @@ describe("chat save journal", () => {
         const first = fake.batchBodies()[0];
         const sentId = first.chats[0].groupId;
         const resend = {
-            ops: [{ op: "setText", id: "a", text: "B" }],
+            ops: [expectedTextEdit("a", "A", "B")],
             baseRevision: base,
             groupId: sentId,
             seq: expect.any(Number),
@@ -1229,7 +1228,7 @@ describe("chat save journal", () => {
         chat.reorderChats("c", ["k", "j"]);
         await vi.advanceTimersByTimeAsync(500);
         const pending = {
-            ops: [{ op: { op: "setText", id: "a", text: "A" }, before: { value: "B" } }],
+            ops: [{ op: expectedTextEdit("a", "B", "A"), before: { value: "B" } }],
             baseRevision: base,
             groupId: expect.any(String),
         };
@@ -1257,7 +1256,7 @@ describe("chat save journal", () => {
                 chatId: "k",
                 groupId: nextId,
                 baseRevision: nextBase,
-                ops: [{ op: "setText", id: "a", text: "A" }],
+                ops: [expectedTextEdit("a", "B", "A")],
             },
         ]);
         expect(fake.batchBodies()[1].chatOrders).toEqual([
@@ -1268,7 +1267,7 @@ describe("chat save journal", () => {
                 ...resend,
                 groupId: nextId,
                 baseRevision: nextBase,
-                ops: [{ op: "setText", id: "a", text: "A" }],
+                ops: [expectedTextEdit("a", "B", "A")],
             },
         });
         expect(await orderLayers()).toEqual({ sent: { baseRevision: nextOrderBase, ids: ["k", "j"] } });
@@ -1425,10 +1424,7 @@ describe("chat save journal", () => {
         fake.releaseBatch!();
         await vi.advanceTimersByTimeAsync(0);
         await flushJournal();
-        const ops = [
-            { op: "setText", id: "a", text: "first" },
-            { op: "setText", id: "b", text: "second" },
-        ];
+        const ops = [expectedTextEdit("a", "A", "first"), expectedTextEdit("b", "B", "second")];
         expect(await chatLayers()).toEqual({
             pending: {
                 groupId: first.groupId,
@@ -1468,7 +1464,7 @@ describe("chat save journal", () => {
         chat.setMessageTranslation(refK, "a", translation);
         chat.setMessageTranslation(refK, "a", null);
         const expected = [
-            { op: { op: "setText", id: "a", text: "A2" }, before: { value: "A" } },
+            { op: expectedTextEdit("a", "A", "A2"), before: { value: "A" } },
             {
                 op: { op: "patchMessage", id: "a", set: { name: "second", data: "A3", disabled: true }, unset: [] },
                 before: { value: { data: "A2" } },
@@ -1511,7 +1507,7 @@ describe("chat save journal", () => {
         const k = (await chatLayers()).pending!;
         const j = (await chatLayers(refJ)).pending!;
         expect(k.ops).toEqual([
-            { op: { op: "setText", id: "a", text: "eligible prefix" }, before: { value: "A" } },
+            { op: expectedTextEdit("a", "A", "eligible prefix"), before: { value: "A" } },
             { op: { op: "remove", ids: ["b", "c"] } },
         ]);
         expect(j.ops).toEqual([

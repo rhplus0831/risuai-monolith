@@ -1,3 +1,4 @@
+import { expectedTextEdit } from "./expectedTextEdit";
 import { tick } from "svelte";
 import { describe, expect, it, vi } from "vitest";
 import { m, recoverOldDelete, refK } from "./mutationStoresHarness";
@@ -518,7 +519,7 @@ describe("a refusal for a generating message", () => {
         fake.lock!.endJob("T");
         await vi.advanceTimersByTimeAsync(1200);
         expect(fake.batchCount()).toBe(2);
-        expect(fake.batchBodies()[1].chats[0].ops).toEqual([{ op: "setText", id: "a", text: "also edited" }]);
+        expect(fake.batchBodies()[1].chats[0].ops).toEqual([expectedTextEdit("a", "A", "also edited")]);
         expect(fake.texts("c", "k")).toEqual(["also edited", "FINAL", "C"]);
         expect(chat.hasUnsavedChatWork()).toBe(false);
         // The retry's stale acknowledgement keeps the mark; the idle read brings the final reply, and
@@ -816,9 +817,9 @@ describe("a refused edit of the locked message is dropped", () => {
         await vi.advanceTimersByTimeAsync(6000);
         expect(fake.texts("c", "k")).toEqual(["also edited", "FINAL", "C"]);
         expect(fake.batchBodies().flatMap((body) => body.chats.flatMap((group: any) => group.ops))).toEqual([
-            { op: "setText", id: "b", text: "edited" },
-            { op: "setText", id: "a", text: "also edited" },
-            { op: "setText", id: "a", text: "also edited" },
+            expectedTextEdit("b", "B", "edited"),
+            expectedTextEdit("a", "A", "also edited"),
+            expectedTextEdit("a", "A", "also edited"),
         ]);
         // The record conflict recovered on a later cycle, and the chat's read brought the final reply.
         expect(settings.ui.theme).toBe("theirs");
@@ -940,7 +941,7 @@ describe("a refused edit of the locked message is dropped", () => {
             fake.lock!.endJob("T");
             await vi.advanceTimersByTimeAsync(6000);
             expect(fake.batchBodies().at(-1).chats[0].ops).toEqual([
-                { op: "setText", id: "a", text: "mine" },
+                expectedTextEdit("a", "A", "mine"),
                 { op: "remove", ids: ["e"] },
                 {
                     op: "append",

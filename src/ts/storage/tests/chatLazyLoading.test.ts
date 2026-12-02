@@ -62,6 +62,13 @@ const texts = (chat: { message: readonly { data: string }[] } | undefined) =>
     chat!.message.map((message) => message.data);
 const ref = (chaId: string, chatId: string) => ({ chaId, chatId });
 const kRef = (index: number) => ref("c", `k${index}`);
+const readRequest = (entries: Partial<Record<"chats" | "windows" | "rows" | "summaries", string[]>>) => ({
+    chats: [],
+    windows: [],
+    rows: [],
+    summaries: [],
+    ...entries,
+});
 /** How many chats `c` holds (more than the LRU keeps plus the protections one case takes). */
 const C_CHATS = 15;
 
@@ -190,22 +197,33 @@ async function boot(initialMeta: Record<string, unknown> = {}, chatCount = C_CHA
     const reads = () =>
         server.requests
             .filter((request) => request.path === "/api/resources/read")
-            .map((request) => ({
-                chats: ((request.body.chats ?? []) as { characterId: string; id: string }[]).map(
-                    (entry) => `${entry.characterId}/${entry.id}`,
-                ),
-                summaries: (request.body.chatSummaryCollections ?? []) as string[],
-            }));
+            .map((request) =>
+                readRequest({
+                    chats: ((request.body.chats ?? []) as { characterId: string; id: string }[]).map(
+                        (entry) => `${entry.characterId}/${entry.id}`,
+                    ),
+                    summaries: (request.body.chatSummaryCollections ?? []) as string[],
+                    windows: ((request.body.chatWindows ?? []) as { characterId: string; id: string }[]).map(
+                        (entry) => `${entry.characterId}/${entry.id}`,
+                    ),
+                    rows: ((request.body.chatRows ?? []) as { characterId: string; id: string; meta: string[] }[]).map(
+                        (entry) => `${entry.characterId}/${entry.id}:${entry.meta.join(",")}`,
+                    ),
+                }),
+            );
     const loadedIds = (chaId: string) =>
         chat
             .chatList(chaId)
             .map((entry) => entry.id)
             .filter((id) => chat.findChat({ chaId, chatId: id }) !== undefined);
     /** Holds the answers of the chat reads naming `chatId` until `release` is called (once per read). */
-    const holdChatReads = (chatId: string) => {
+    const holdChatReads = (chatId: string, only?: "chats" | "chatWindows") => {
         gate.hold = (path, body) =>
             path === "/api/resources/read" &&
-            ((body?.chats ?? []) as { id: string }[]).some((entry) => entry.id === chatId);
+            (["chats", "chatWindows"] as const).some(
+                (kind) =>
+                    (!only || kind === only) && body?.[kind]?.some((entry: { id: string }) => entry.id === chatId),
+            );
         return {
             release: () => {
                 gate.releases.shift()?.();
@@ -360,7 +378,7 @@ describe("user-pinned chats", () => {
         expect(get(OpenRealmStore)).toBe(false);
         expect(get(ReloadGUIPointer)).not.toBe(-1);
         await settleMicrotasks();
-        expect(reads()).toEqual([{ chats: ["c/k2"], summaries: [] }]);
+        expect(reads()).toEqual([readRequest({ windows: ["c/k2"] })]);
         expect(chat.findChat(kRef(0))).toBeUndefined();
         expect(chat.selectedChat()?.id).toBe("k2");
     });
@@ -458,7 +476,7 @@ describe("the boot from summaries", () => {
         expect(chat.currentChatRef()).toEqual(kRef(0));
         expect(chat.selectedChat()).toBeNull();
         expect(chat.selectedChatLoad()).toEqual({ error: null });
-        expect(reads()).toEqual([{ chats: ["c/k0"], summaries: [] }]);
+        expect(reads()).toEqual([readRequest({ windows: ["c/k0"] })]);
         await settleMicrotasks();
         expect(chat.selectedChat()?.id).toBe("k0");
         expect(texts(chat.selectedChat()!)).toEqual(["A", "B", "C"]);
@@ -495,7 +513,7 @@ describe("the boot from summaries", () => {
         expect(reads()).toEqual([]);
         const loaded = await chat.ensureChatLoaded(ref("d", "constructor"));
         expect(texts(loaded)).toEqual(["Y"]);
-        expect(reads()).toEqual([{ chats: ["d/constructor"], summaries: [] }]);
+        expect(reads()).toEqual([readRequest({ chats: ["d/constructor"] })]);
         expect(await chat.ensureChatLoaded(ref("d", "constructor"))).toBe(loaded);
         expect(reads()).toHaveLength(1);
     });
@@ -527,7 +545,11 @@ describe("selection", () => {
         expect(chat.selectedChatId("c")).toBe("k2");
         expect(chat.selectedChat()?.id).toBe("k2");
         expect(chat.findChat(kRef(1))).toBeDefined();
-        expect(reads().map((read) => read.chats)).toEqual([["c/k0"], ["c/k1"], ["c/k2"]]);
+        expect(reads()).toEqual([
+            readRequest({ windows: ["c/k0"] }),
+            readRequest({ windows: ["c/k1"] }),
+            readRequest({ windows: ["c/k2"] }),
+        ]);
         // By index too, and a chat that is loaded already selects without a read.
         chat.selectChat("c", 1);
         expect(chat.selectedChat()?.id).toBe("k1");
@@ -569,10 +591,7 @@ describe("selection", () => {
         expect(chat.selectedChat()).toBeNull();
         expect(chat.selectedChatLoad()?.error).toMatch(/not available/);
         expect(chat.chatList("e").map((entry) => entry.id)).toEqual(["only"]);
-        expect(reads().slice(-2)).toEqual([
-            { chats: ["e/only"], summaries: [] },
-            { chats: [], summaries: ["e"] },
-        ]);
+        expect(reads().slice(-2)).toEqual([readRequest({ windows: ["e/only"] }), readRequest({ summaries: ["e"] })]);
         expect(server.batchCount()).toBe(0);
         expect(chat.hasChatWork()).toBe(false);
 
@@ -642,10 +661,10 @@ describe("selection", () => {
         expect(chat.findChat(ref("c", "k_new"))).toBeUndefined();
         expect(chat.chatEntry(ref("c", "k_new"))).toEqual({ id: "k_new", name: "New", fmIndex: -1 });
         expect(chat.heldChatRevision(kRef(0))).toBeNull();
-        expect(reads().map((read) => [read.chats, read.summaries])).toEqual([
-            [["c/k0"], []],
-            [["c/k1"], []],
-            [[], ["c"]],
+        expect(reads()).toEqual([
+            readRequest({ windows: ["c/k0"] }),
+            readRequest({ windows: ["c/k1"] }),
+            readRequest({ summaries: ["c"] }),
         ]);
         expect(server.batchCount()).toBe(0);
         expect(chat.hasChatWork()).toBe(false);
@@ -898,14 +917,14 @@ describe("loading", () => {
 
     it("concurrent loads of one chat share one read; loadChats reads every unloaded member in one request, pinned meanwhile; withChatsCopy refuses an incomplete character", async () => {
         const { chat, selection, reads, holdChatReads } = await boot();
-        const held = holdChatReads("k9");
-        const first = chat.ensureChatLoaded(kRef(9));
-        const second = chat.loadChat(kRef(9));
+        const held = holdChatReads("k9", "chats");
+        const both = Promise.all([chat.ensureChatLoaded(kRef(9)), chat.loadChat(kRef(9))]);
         await settleMicrotasks();
+        const requested = reads();
         held.stop();
-        expect(reads().map((read) => read.chats)).toEqual([["c/k9"]]);
         held.release();
-        const [a, b] = await Promise.all([first, second]);
+        const [a, b] = await both;
+        expect(requested).toEqual([readRequest({ chats: ["c/k9"] })]);
         expect(a).toBe(b);
         expect(a?.id).toBe("k9");
 
@@ -919,10 +938,15 @@ describe("loading", () => {
         expect(chat.chatsLoaded("c")).toBe(true);
         expect(chat.isChatPinned("c")).toBe(false);
         // One request for the members that were not loaded (`k0`, `k2`, and `k9` were).
-        const bulk = reads().at(-1)!;
-        expect(bulk.chats).toHaveLength(C_CHATS - 3);
-        expect(bulk.chats).not.toContain("c/k9");
-        expect(bulk.chats).not.toContain("c/k2");
+        expect(reads().slice(3)).toEqual([
+            readRequest({
+                chats: Array.from({ length: C_CHATS }, (_, i) => i)
+                    .filter((i) => ![0, 2, 9].includes(i))
+                    .map((i) => `c/k${i}`),
+            }),
+            readRequest({ rows: ["c/k0:memos,oocLog"] }),
+            readRequest({ rows: ["c/k2:memos,oocLog"] }),
+        ]);
         const copy = chat.withChatsCopy({ chaId: "c", name: "C" });
         expect(copy.chats.map((entry) => entry.id)).toEqual(all.map((entry) => entry.id));
         expect(copy.chatPage).toBe(2);
@@ -949,10 +973,7 @@ describe("a chat not in the list", () => {
             "k_new",
         ]);
         expect(chat.heldChatRevision(target)).toBe(server.chat("c", "k_new")!.revision);
-        expect(reads().map((read) => [read.chats, read.summaries])).toEqual([
-            [[], ["c"]],
-            [["c/k_new"], []],
-        ]);
+        expect(reads()).toEqual([readRequest({ summaries: ["c"] }), readRequest({ windows: ["c/k_new"] })]);
         // One the server does not have either: the list is applied, nothing is loaded, nothing appended.
         expect(await chat.loadChat(ref("c", "nope"))).toBeUndefined();
         expect(chat.chatList("c")).toHaveLength(C_CHATS + 1);
@@ -1124,7 +1145,7 @@ describe("server copies never load a chat", () => {
         server.store.applyChanges({ chats: [create("c", "k_new", { name: "New", message: [m("n", "N")] })] });
         remoteMeta("c", "k1", { name: "K1 remote" });
         remoteMeta("c", "k9", { name: "K9 remote" });
-        expect(chat.noteRemoteChat(kRef(1), server.chat("c", "k1")!.revision)).toBe("collection");
+        expect(chat.noteRemoteChat(kRef(1), server.chat("c", "k1")!.revision)).toBe("noticed");
         expect(chat.noteRemoteChat(kRef(9), server.chat("c", "k9")!.revision)).toBe("noticed");
         expect(chat.noteRemoteChat(ref("c", "k_new"), server.chat("c", "k_new")!.revision)).toBe("collection");
         // An unloaded noticed member is refreshed through its summary list, a loaded one whole.
@@ -1153,10 +1174,7 @@ describe("server copies never load a chat", () => {
         expect(chat.findChat(kRef(9))?.name).toBe("K9 remote");
         expect(chat.idleChatRefreshes()).toEqual([]);
         expect(chat.hasChatWork()).toBe(false);
-        expect(reads()).toEqual([
-            { chats: ["c/k0"], summaries: [] },
-            { chats: ["c/k9"], summaries: [] },
-        ]);
+        expect(reads()).toEqual([readRequest({ windows: ["c/k0"] }), readRequest({ chats: ["c/k9"] })]);
         expect(server.batchCount()).toBe(0);
 
         // A busy unloaded member keeps its summary and its notice; once idle, the summary refresh covers it.
@@ -1164,7 +1182,7 @@ describe("server copies never load a chat", () => {
         remoteMeta("c", "k2", { name: "K2 remote" });
         // The mark rides beside the revision, as the server's feed entry carries it.
         expect(chat.noteRemoteChat(kRef(2), server.chat("c", "k2")!.revision, undefined, { trashedAt: null })).toBe(
-            "collection",
+            "noticed",
         );
         expect(chat.idleSummaryRefreshes()).toEqual([]);
         const busyIssued = chat.heldChatRevisionsByCharacter(["c"]).get("c")!;

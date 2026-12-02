@@ -1,3 +1,4 @@
+import { expectedTextEdit } from "./storage/tests/expectedTextEdit";
 import { IDBDatabase, IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { tick } from "svelte";
 import { get } from "svelte/store";
@@ -340,7 +341,7 @@ describe("boot after a restore snapshot", () => {
                         pending: {
                             ops: [
                                 {
-                                    op: { op: "setText", id: "a", text: "unsent message" },
+                                    op: expectedTextEdit("a", "original message", "unsent message"),
                                     before: { value: "original message" },
                                 },
                             ],

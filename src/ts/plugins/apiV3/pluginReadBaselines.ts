@@ -6,6 +6,8 @@ export type PluginWriteResult = { applied: boolean; conflicts: string[] };
 
 /** The token is data, so it survives sandbox RPC and ordinary object spreading. */
 export const PLUGIN_READ_TOKEN = "__risuReadToken";
+/** Kept outside the enumerable database fields and carried separately over RPC. */
+export const PLUGIN_STORAGE_REVISION = "__risuPluginStorageRevision";
 export type PluginReadBaseline = Readonly<{
     instance: object;
     kind: "character" | "chat";

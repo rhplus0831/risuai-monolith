@@ -13,6 +13,8 @@
  * termination must close bridges in both directions so neither reader waits on a removed iframe.
  */
 
+import { PLUGIN_STORAGE_REVISION } from "./pluginReadBaselines";
+
 type MsgType =
     | "CALL_ROOT"
     | "CALL_INSTANCE"
@@ -35,6 +37,7 @@ interface RpcMessage {
     result?: any;
     error?: string;
     abortId?: string;
+    storageRevision?: number;
     // `SCRIPT_SETTLED`: the top-level script threw, or never ran.
     failed?: boolean;
 }
@@ -89,6 +92,7 @@ function getInstanceMethod(instance: any, method: unknown): Function | undefined
 
 const GUEST_BRIDGE_SCRIPT = `
 await (async function() {
+    const storageRevisionKey = '${PLUGIN_STORAGE_REVISION}';
     const pendingRequests = new Map();
     const callbackRegistry = new Map();
     const callbackIdByFunction = new WeakMap();
@@ -351,11 +355,14 @@ await (async function() {
             pendingRequests.set(reqId, { resolve, reject });
 
 
+            const revision = type === 'CALL_ROOT' &&
+                (payload.method === 'setDatabase' || payload.method === 'setDatabaseLite') &&
+                payload.args?.[0]?.[storageRevisionKey];
             if (payload.args) {
                 payload.args = payload.args.map(serializeArg);
             }
-
             const message = { type: type, reqId: reqId, ...payload };
+            if (typeof revision === 'number') message.storageRevision = revision;
             const transferables = collectTransferables(message);
             send(message, transferables);
         });
@@ -377,7 +384,11 @@ await (async function() {
                 if (data.error) req.reject(new Error(data.error));
                 else {
                     try {
-                        req.resolve(deserializeResult(reconstructStreamsFromPorts(data.result, event.ports)));
+                        const result = deserializeResult(reconstructStreamsFromPorts(data.result, event.ports));
+                        if (typeof data.storageRevision === 'number' && result && typeof result === 'object') {
+                            Object.defineProperty(result, storageRevisionKey, { value: data.storageRevision });
+                        }
+                        req.resolve(result);
                     } catch (e) {
                         req.reject(e);
                     }
@@ -1155,6 +1166,15 @@ export class SandboxHost {
                 try {
                     const args = this.deserializeArgs(data.args || [], usedAbortIds);
                     const methodName = typeof data.method === "string" ? data.method : "<non-string>";
+                    if (
+                        data.type === "CALL_ROOT" &&
+                        (methodName === "setDatabase" || methodName === "setDatabaseLite") &&
+                        typeof data.storageRevision === "number" &&
+                        args[0] &&
+                        typeof args[0] === "object"
+                    ) {
+                        Object.defineProperty(args[0], PLUGIN_STORAGE_REVISION, { value: data.storageRevision });
+                    }
                     let result: any;
 
                     const previousCallSignal = currentHostCallSignal;
@@ -1185,6 +1205,10 @@ export class SandboxHost {
                         return;
                     }
                     response.result = this.serialize(result);
+                    if (data.type === "CALL_ROOT" && methodName === "getDatabase") {
+                        const revision = result?.[PLUGIN_STORAGE_REVISION];
+                        if (typeof revision === "number") response.storageRevision = revision;
+                    }
                     const {
                         result: streamResult,
                         ports: streamPorts,

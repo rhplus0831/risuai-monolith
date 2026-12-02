@@ -1,6 +1,7 @@
 import { tick } from "svelte";
 import { describe, expect, it, vi } from "vitest";
 import type { Chat } from "../../../../shared/database.ts";
+import { expectedTextEdit } from "./expectedTextEdit";
 import { m, refK } from "./mutationStoresHarness";
 import {
     B,
@@ -793,7 +794,9 @@ describe("recovery after a refused chat patch", () => {
     });
 
     it("`chatHydrationHold` tells queued or in-flight work (saved by a flush) from work no save settles (a refusal for a generating message), and `isChatStale` a stale acknowledgement", async () => {
-        const { fake, sync, chat, apply, accepted, serverWrite } = await boot();
+        const { fake, sync, chat, apply, accepted, serverWrite, text } = await boot();
+        const capture = vi.fn();
+        chat.chatJournal.setConflictListener(capture);
         expect(chat.chatHydrationHold(refK)).toBe("none");
         expect(chat.isChatStale(refK)).toBe(false);
         chat.setChatMeta(refK, { note: "mine" });
@@ -821,9 +824,25 @@ describe("recovery after a refused chat patch", () => {
         expect(chat.chatHydrationHold(refK)).toBe("held");
         fake.lock!.endJob("T");
         await vi.advanceTimersByTimeAsync(5500);
-        expect(fake.texts("c", "k")).toEqual(["mine", "B", "C"]);
+        expect(fake.texts("c", "k")).toEqual(["theirs", "B", "C"]);
+        expect(chat.chatHydrationHold(refK)).toBe("held");
+        expect(text("a")).toBe("mine");
+        apply("J", { type: "done", epoch: fake.store.epoch(), revision: fake.chat("c", "k")!.revision });
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(text("a")).toBe("theirs");
+        expect(capture).toHaveBeenCalledWith(
+            expect.objectContaining({
+                scope: "chat",
+                target: "c\0k",
+                layers: {
+                    pending: expect.objectContaining({
+                        ops: [{ op: expectedTextEdit("a", "A", "mine"), before: { value: "A" } }],
+                    }),
+                },
+            }),
+        );
         expect(chat.chatHydrationHold(refK)).toBe("none");
-        expect(chat.isChatStale(refK)).toBe(true);
+        expect(chat.isChatStale(refK)).toBe(false);
     });
 
     it("the end of a job that locked nothing wakes the save loop: the idle refresh reads a chat a terminal mismatch marked stale", async () => {

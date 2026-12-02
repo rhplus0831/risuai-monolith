@@ -1,6 +1,8 @@
+import { runInNewContext } from "node:vm";
 import { MessageChannel as NodeMessageChannel, MessagePort as NodeMessagePort } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SandboxHost } from "./factory";
+import { PLUGIN_STORAGE_REVISION } from "./pluginReadBaselines";
 import { controlCollection } from "./tests/controlledCollection";
 
 // `SandboxHost` activity (`plugin-sandbox.md`): `isIdle()` once the guest's
@@ -24,6 +26,7 @@ function deferred<T>() {
 let guestWindow: { postMessage: (data: any, origin: string, ports?: MessagePort[]) => void } | null;
 let posted: Posted[];
 let host: SandboxHost;
+let guestHtml: string;
 let changed: ReturnType<typeof vi.fn<() => void>>;
 const api: Record<string, (...args: any[]) => unknown> = {};
 
@@ -83,7 +86,9 @@ beforeEach(() => {
         },
     };
     vi.spyOn(HTMLIFrameElement.prototype, "contentWindow", "get").mockImplementation(() => guestWindow as any);
-    vi.spyOn(HTMLIFrameElement.prototype, "srcdoc", "set").mockImplementation(() => {});
+    vi.spyOn(HTMLIFrameElement.prototype, "srcdoc", "set").mockImplementation((html) => {
+        guestHtml = html;
+    });
     vi.spyOn(console, "error").mockImplementation(() => {});
     for (const key of Object.keys(api)) delete api[key];
     host = new SandboxHost(api);
@@ -96,6 +101,40 @@ afterEach(() => {
     host.terminate();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+});
+
+it("round-trips a database storage observation through the sandbox without enumerating it", async () => {
+    const data = { pluginCustomStorage: { key: "before" } };
+    Object.defineProperty(data, PLUGIN_STORAGE_REVISION, { value: 73 });
+    api.getDatabase = () => data;
+    api._getPropertiesForInitialization = () => ({ list: [] });
+    api._getAliases = () => ({});
+    api.setDatabase = vi.fn((db) => db[PLUGIN_STORAGE_REVISION]);
+    api.setDatabaseLite = vi.fn((db) => db[PLUGIN_STORAGE_REVISION]);
+    const parent = { postMessage: (message: unknown) => send(structuredClone(message)) };
+    let receive!: (event: { source: unknown; data: unknown }) => void;
+    const guest = {
+        parent,
+        postMessage() {},
+        addEventListener: (_name: string, listener: typeof receive) => {
+            receive = listener;
+        },
+    };
+    vi.spyOn(guestWindow!, "postMessage").mockImplementation((message) => {
+        receive({ source: parent, data: structuredClone(message) });
+    });
+    const script = new DOMParser().parseFromString(guestHtml, "text/html").scripts[0].text;
+    await runInNewContext(script, { window: guest, document, console, MessagePort, ImageBitmap });
+    expect(await host.startup).toBe("ready");
+    const rpc = (guest as typeof guest & { risuai: typeof api }).risuai;
+    const observed = (await rpc.getDatabase()) as typeof data;
+    expect(Object.keys(observed)).toEqual(["pluginCustomStorage"]);
+    expect(observed).toEqual(data);
+    observed.pluginCustomStorage.key = "after";
+    expect(await rpc.setDatabase(observed)).toBe(73);
+    expect(await rpc.setDatabaseLite(observed)).toBe(73);
+    expect(api.setDatabase).toHaveBeenCalledWith({ pluginCustomStorage: { key: "after" } });
+    expect(api.setDatabaseLite).toHaveBeenCalledWith({ pluginCustomStorage: { key: "after" } });
 });
 
 describe("SandboxHost RPC method lookup", () => {

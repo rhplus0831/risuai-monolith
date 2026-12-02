@@ -1,3 +1,4 @@
+import { expectedTextEdit } from "./storage/tests/expectedTextEdit";
 import { get } from "svelte/store";
 import { describe, expect, it, vi } from "vitest";
 import type { ChatOp } from "../../shared/chats.ts";
@@ -853,7 +854,7 @@ describe("boot recovery of chat work", () => {
         await flush();
         await first.chat.ensureChatLoaded(ref());
         const baseRevision = server.chat("c", "chat")!.revision;
-        const edit = { op: "setText" as const, id: "m", text: "sent text" };
+        const edit = expectedTextEdit("m", "before", "sent text");
         server.requests.length = 0;
         let earlierAnswer: unknown;
         io.fetch = async (path, init) => {
@@ -996,7 +997,7 @@ describe("boot recovery of chat work", () => {
             await flush();
             const op: ChatOp =
                 kind === "edit"
-                    ? { op: "setText", id: "m", text: "Final local text" }
+                    ? expectedTextEdit("m", "before", "Final local text")
                     : {
                           op: "append",
                           anchor: { after: "n" },
@@ -1252,7 +1253,7 @@ describe("boot recovery of chat work", () => {
         io.fetch = (path, init) => {
             if (
                 path === "/api/resources/read" &&
-                JSON.parse(init!.body as string).chats?.some((chat) => chat.id === "chat")
+                JSON.parse(init!.body as string).chatWindows?.some((chat) => chat.id === "chat")
             ) {
                 reads += 1;
                 // This transport deliberately ignores aborts and never settles the first read.
@@ -1261,7 +1262,7 @@ describe("boot recovery of chat work", () => {
             return transport.fetch(path, init);
         };
         let outcome: unknown = "pending";
-        const stalled = current.chat.ensureChatLoaded(ref()).then(
+        const stalled = current.chat.ensureChatWindowLoaded(ref()).then(
             () => {
                 outcome = "resolved";
             },
@@ -1349,7 +1350,7 @@ describe("boot recovery of chat work", () => {
         await flush();
         await first.chat.ensureChatLoaded(ref());
         const baseRevision = server.chat("c", "chat")!.revision;
-        const edit = { op: "setText" as const, id: "m", text: "lost local text" };
+        const edit = expectedTextEdit("m", "before", "lost local text");
         server.requests.length = 0;
         server.dropNextBatchResponse = true;
         first.chat.setMessageText(ref(), "m", edit.text);

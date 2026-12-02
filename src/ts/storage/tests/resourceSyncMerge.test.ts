@@ -1000,7 +1000,8 @@ describe("the pluginStorage record every plugin shares", () => {
         });
         const { store, discards } = await pluginStorage(sync);
         // This tab wrote the dictionary form through `setDatabase`; the other tab wrote another list.
-        store.setPluginCustomValue("_pluginStorage", { "0": 1 });
+        const { pluginStorageRevision } = await import("../records.svelte");
+        store.setPluginCustomValue("_pluginStorage", { "0": 1 }, pluginStorageRevision());
         remote("pluginStorage", "main", (data) => (data._pluginStorage = [2]));
         expect((await sync.flushResources()).discarded).toEqual(["pluginStorage/main"]);
         expect(fake.data("pluginStorage", "main")).toEqual({ _pluginStorage: [2] });

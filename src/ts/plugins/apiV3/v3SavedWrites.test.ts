@@ -458,7 +458,9 @@ describe("owned v3 plugin storage", () => {
         });
         await api._setPluginStorage("mine", 2);
         await other._setPluginStorage("private", 2);
-        await api.setDatabase({ pluginCustomStorage: { _pluginStorage: { legacy: 2 }, custom: 2 } });
+        const observed = await api.getDatabase(["pluginCustomStorage"]);
+        observed.pluginCustomStorage = { _pluginStorage: { legacy: 2 }, custom: 2 };
+        await api.setDatabase(observed);
         await api.getLocalPluginStorage().setItem("local", 2);
         expect((await sync.flushResources()).discarded).toEqual(["pluginStorage/main"]);
         await settled();

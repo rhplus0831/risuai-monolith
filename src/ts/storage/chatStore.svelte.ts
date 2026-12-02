@@ -2076,7 +2076,10 @@ function enqueueLocalEdit(ref: ChatRef, op: ChatOp, before?: JournalBefore) {
     notifyWork();
 }
 
-/** Folds `next` into `last` (both unsent, consecutive) when the result is the same; returns whether it did. */
+/**
+ * Folds `next` into `last` (both unsent, consecutive) when the result is the same.
+ * Compact text spans keep their separate baselines and wire representation.
+ */
 function coalesce(last: ChatOp, next: ChatOp): boolean {
     // Keep compare-and-set intent attached to the exact operation that observed it.
     if (
@@ -2084,27 +2087,32 @@ function coalesce(last: ChatOp, next: ChatOp): boolean {
         (next.op === "meta" && (next.memoPins || next.expectFolderId !== undefined))
     )
         return false;
-    if (
-        (last.op === "setText" && last.expectBaseHash !== undefined) ||
-        (next.op === "setText" && next.expectBaseHash !== undefined)
-    )
-        return false;
-    if (last.op === "patchText" || next.op === "patchText") {
-        const earlier = clone<ChatOp>(journalForm(last));
-        const later = journalForm(next);
-        if (earlier.op === "patchText" || later.op === "patchText") return false;
-        if (!coalesce(earlier, later)) return false;
-        // Coalescing uses the complete first intent; a later edit must not keep an intermediate hash.
-        const fields = last as unknown as Record<string, unknown>;
-        for (const key of Object.keys(fields)) delete fields[key];
-        Object.assign(last, earlier);
-        journalForms.delete(last);
-        return true;
-    }
     if (last.op === "setText" && next.op === "setText" && !last.generation && !next.generation && last.id === next.id) {
+        // The second edit must accept the first edit's output for every row the first could accept.
+        if (
+            (next.expectBaseLength !== undefined && next.expectBaseLength !== last.text.length) ||
+            (next.expectBaseHash !== undefined && next.expectBaseHash !== textHash(last.text)) ||
+            (next.expectCandidateId !== undefined && next.expectCandidateId !== last.expectCandidateId) ||
+            (next.expectCandidatesRevision !== undefined &&
+                next.expectCandidatesRevision !== last.expectCandidatesRevision) ||
+            // A write followed by a revert still invalidates derived data on the server.
+            (last.expectBaseHash !== undefined &&
+                textHash(next.text) === last.expectBaseHash &&
+                last.text !== next.text)
+        )
+            return false;
         last.text = next.text;
         return true;
     }
+    if (
+        next.op === "setText" &&
+        (next.expectBaseHash !== undefined ||
+            next.expectBaseLength !== undefined ||
+            next.expectCandidateId !== undefined ||
+            next.expectCandidatesRevision !== undefined)
+    )
+        // A row replacement or field patch can advance the server-owned candidate revision.
+        return false;
     if (
         last.op === "setMessage" &&
         next.op === "setText" &&
@@ -6856,17 +6864,33 @@ export function ackChatWork(
         const current = inflight.get(group.key)?.groupId === group.groupId;
         if (current && result) settleRecoveryWrites(group, result);
         const refusedMeta = current && (result?.memoryRefused || result?.oocAnswerRefusals?.length);
-        let translationIndex = 0;
-        const refusedTranslations = result?.translations?.includes("ignored")
-            ? group.ops.filter(
-                  (op) =>
-                      op.op === "setTranslation" &&
-                      result.translations?.[translationIndex++] === "ignored" &&
-                      (op.expectTranslation !== undefined || op.translation?.edited === true) &&
-                      !recoveryReceipts.get(op)?.ignoredTranslation,
-              )
-            : [];
-        const refusedTranslation = current && refusedTranslations.length > 0;
+        const ignoredTranslations = result?.translations?.includes("ignored");
+        const refusedOps: ChatOp[] = [];
+        let refusedTranslation = false;
+        if (current && (ignoredTranslations || result?.targets?.includes("missing"))) {
+            let targetIndex = 0;
+            let translationIndex = 0;
+            for (const op of group.ops) {
+                if (
+                    op.op !== "setText" &&
+                    op.op !== "patchText" &&
+                    op.op !== "setMessage" &&
+                    op.op !== "patchMessage" &&
+                    op.op !== "setTranslation"
+                )
+                    continue;
+                const missing = result?.targets?.[targetIndex++] === "missing";
+                const ignored = op.op === "setTranslation" && result?.translations?.[translationIndex++] === "ignored";
+                const receipt = recoveryReceipts.get(op);
+                if (receipt?.missingTarget || receipt?.ignoredTranslation) continue;
+                if (missing) {
+                    refusedOps.push(op);
+                } else if (ignored && (op.expectTranslation !== undefined || op.translation?.edited === true)) {
+                    refusedOps.push(op);
+                    refusedTranslation = true;
+                }
+            }
+        }
         inflight.delete(group.key);
         jobBlocked.delete(group.key);
         if (result) {
@@ -6878,54 +6902,20 @@ export function ackChatWork(
                     );
                 }
             }
-            if (result.translations?.includes("ignored")) {
-                if (refusedTranslations.length) {
-                    conflictListener?.({
-                        scope: "chat",
-                        target: group.key,
-                        layers: {
-                            pending: {
-                                ops: journalOps(refusedTranslations),
-                                baseRevision: group.baseRevision,
-                                groupId: group.groupId,
-                            },
+            if (refusedTranslation) alertReloadNotice(language.translationEditStale);
+            if (ignoredTranslations) staleChats.add(group.key);
+            if (refusedOps.length) {
+                conflictListener?.({
+                    scope: "chat",
+                    target: group.key,
+                    layers: {
+                        pending: {
+                            ops: journalOps(refusedOps),
+                            baseRevision: group.baseRevision,
+                            groupId: group.groupId,
                         },
-                    });
-                    alertReloadNotice(language.translationEditStale);
-                }
-                staleChats.add(group.key);
-            }
-            if (conflictListener && result.targets?.includes("missing")) {
-                let targetIndex = 0;
-                const missingOps = group.ops.filter((op) => {
-                    if (
-                        op.op !== "setText" &&
-                        op.op !== "patchText" &&
-                        op.op !== "setMessage" &&
-                        op.op !== "patchMessage" &&
-                        op.op !== "setTranslation"
-                    )
-                        return false;
-                    return (
-                        result.targets![targetIndex++] === "missing" &&
-                        op.op !== "setTranslation" &&
-                        !recoveryReceipts.get(op)?.ignoredTranslation &&
-                        !recoveryReceipts.get(op)?.missingTarget
-                    );
+                    },
                 });
-                if (missingOps.length) {
-                    conflictListener({
-                        scope: "chat",
-                        target: group.key,
-                        layers: {
-                            pending: {
-                                ops: journalOps(missingOps),
-                                baseRevision: group.baseRevision,
-                                groupId: group.groupId,
-                            },
-                        },
-                    });
-                }
             }
             if (
                 group.inDoubt &&
@@ -7703,8 +7693,8 @@ export function idleChatRefreshes(): ChatRef[] {
 
 /**
  * The characters whose summary list is to be read inside the save cycle: they have a stale or noticed
- * member that is not loaded and is idle here, and no order work (`canApplyRemoteCollection`). The
- * list is applied by `applyRemoteCollection`, then `settleSummaryRefresh` ends those marks.
+ * member that is not loaded and is idle here, and no order work (`canApplyRemoteCollection`).
+ * A named read suffices for a member whose membership and order are still known.
  */
 export function idleSummaryRefreshes(): string[] {
     const ids = new Set<string>();
@@ -7733,7 +7723,7 @@ export function applyNamedChatSummary(
         isLoaded(ref) ||
         !isIdleSummaryRefresh(ref) ||
         heldOrderRevision(ref.chaId) !== order ||
-        chatRevisions.get(key) !== issuedRevision ||
+        latestChatRevision(key) !== issuedRevision ||
         !issuedRevision ||
         (compareRevision(summary.revision, issuedRevision) ?? -1) < 0 ||
         belowAckedRevision(key, summary.revision)
@@ -8796,6 +8786,8 @@ function loadUnloaded(ref: ChatRef, lifetime: string): Promise<DeepReadonly<Chat
     if (running && running.lifetime === lifetime) {
         return running.promise;
     }
+    const full = fullLoads.get(key);
+    if (full?.owner === lifetime) return full.promise;
     const promise = (async () => {
         try {
             await readUnloaded(ref.chaId, [ref.chatId], lifetime, true);
@@ -8994,8 +8986,14 @@ export async function ensureChatLoaded(ref: ChatRef): Promise<DeepReadonly<Chat>
 }
 
 /** Full hydration is explicit for exports, plugins, branches and whole-chat writers. */
+export async function ensureFullChatLoaded(ref: ChatRef): Promise<DeepReadonly<Chat> | undefined> {
+    const chat = await loadFullChat(ref);
+    if (chat && chat === heldChat(ref)) touch(keyOf(ref.chaId, ref.chatId));
+    return chat;
+}
+
 const fullLoads = new Map<string, { owner: string; promise: Promise<DeepReadonly<Chat> | undefined> }>();
-export function ensureFullChatLoaded(ref: ChatRef): Promise<DeepReadonly<Chat> | undefined> {
+function loadFullChat(ref: ChatRef): Promise<DeepReadonly<Chat> | undefined> {
     const key = keyOf(ref.chaId, ref.chatId);
     const owner = lifetimeOf(ref.chaId);
     const running = fullLoads.get(key);
@@ -9024,7 +9022,6 @@ async function readFullChat(ref: ChatRef): Promise<DeepReadonly<Chat> | undefine
         }
         await ensureChatMetaLoaded(ref, ["memos", "oocLog"]);
         if (owner !== lifetimeOf(ref.chaId)) return undefined;
-        touch(keyOf(ref.chaId, ref.chatId));
         return heldChat(ref);
     } finally {
         release();
@@ -9241,7 +9238,7 @@ export async function loadChats(chaId: string, activeOnly = false): Promise<read
             );
             if (missing.length === 0) {
                 for (const id of activeOnly ? activeIds(chaId) : memberIds(chaId))
-                    await ensureFullChatLoaded({ chaId, chatId: id });
+                    await loadFullChat({ chaId, chatId: id });
                 return chatsOf(chaId, activeOnly);
             }
             await readUnloaded(chaId, missing, lifetime);
