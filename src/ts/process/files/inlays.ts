@@ -58,7 +58,7 @@ type Meta = { revision: string; data: InlayResource; claimedAt?: number };
  * Metadata cache. Metadata is mutable (a same-id rewrite, a deletion), so the cache is only as fresh
  * as this tab's own writes plus `invalidateInlayCaches`, which the save adapter's remote-change
  * listener calls when a conflict brought another tab's records into the mirror; `listInlayAssets`
- * replaces the whole view. Media blobs are content-addressed and stay cached.
+ * replaces the whole view. Media bytes are content-addressed and have their own cache.
  */
 const metaCache = new Map<string, Meta>();
 /** Ids known not to exist (→ when to ask again), so a stale marker does not cost a request per render. */
@@ -111,8 +111,9 @@ export function seedInlays(records: readonly ResourceRecord[]) {
     createdClaims.clear();
     if (claimTimer !== undefined) clearTimeout(claimTimer);
     claimTimer = undefined;
-    metaCache.clear();
-    missingIds.clear();
+    changeCount += 1;
+    reconciledAt = changeCount;
+    clearMetaCaches();
     for (const record of records) {
         metaCache.set(record.id, {
             revision: record.revision,
@@ -155,6 +156,7 @@ function fillMeta(id: string, meta: Meta, issuedAt: number): boolean {
         return false;
     }
     metaCache.set(id, { ...meta, claimedAt: Date.now() });
+    if (cached?.data.asset !== meta.data.asset) releaseUnusedMediaUrl(cached?.data.asset);
     return true;
 }
 
@@ -170,6 +172,7 @@ export function noteRemoteInlay(id: string, revision: string | null) {
     }
     markChanged(id);
     metaCache.delete(id);
+    releaseUnusedMediaUrl(cached?.data.asset);
     missingIds.delete(id);
 }
 
@@ -188,6 +191,7 @@ export function reconcileInlays(listed: ReadonlyMap<string, string>) {
         const revision = listed.get(id);
         if (revision === undefined || (compareRevision(meta.revision, revision) ?? -1) < 0) {
             metaCache.delete(id);
+            releaseUnusedMediaUrl(meta.data.asset);
         }
     }
     for (const id of [...missingIds.keys()]) {
@@ -198,8 +202,8 @@ export function reconcileInlays(listed: ReadonlyMap<string, string>) {
 }
 
 /**
- * Drops the metadata and negative caches (not the content-addressed blobs): the next read asks the
- * server, and reads in flight do not fill the cache.
+ * Drops metadata, missing markers, and fallback URLs. The next metadata read asks the server;
+ * content-addressed bytes can still be reused.
  */
 export function invalidateInlayCaches() {
     changeCount += 1;
@@ -210,6 +214,10 @@ export function invalidateInlayCaches() {
 function clearMetaCaches() {
     metaCache.clear();
     missingIds.clear();
+    mediaUrlGeneration++;
+    clearTimeout(mediaUrlTrimTimer);
+    mediaUrlTrimTimer = undefined;
+    for (const key of mediaObjectUrls.keys()) dropMediaUrl(key);
 }
 
 function mimeOf(meta: InlayResource): string {
@@ -242,6 +250,9 @@ async function getMeta(id: string): Promise<Meta | null> {
                     }
                     if (!record) {
                         if (current) {
+                            const oldKey = metaCache.get(id)?.data.asset;
+                            metaCache.delete(id);
+                            releaseUnusedMediaUrl(oldKey);
                             missingIds.set(id, Date.now() + MISSING_ID_TTL_MS);
                         }
                         return null;
@@ -332,13 +343,17 @@ function serialize<T>(id: string, task: () => Promise<T>): Promise<T> {
 /** Callers hold the id's write queue (`serialize`). `check` throws to stop before each write. */
 function putMeta(id: string, data: InlayResource, check?: () => void): Promise<void> {
     return (async () => {
+        let previous = metaCache.get(id)?.data.asset;
         let base = metaCache.get(id)?.revision ?? null;
         for (let attempt = 0; attempt < 2; attempt += 1) {
             check?.();
             try {
                 const saved = await putResource(RESOURCE_KIND.inlays, id, data, base);
                 markChanged(id);
+                const cachedKey = metaCache.get(id)?.data.asset;
                 metaCache.set(id, { revision: saved.revision, data, claimedAt: Date.now() });
+                if (previous !== data.asset) releaseUnusedMediaUrl(previous);
+                if (cachedKey !== previous && cachedKey !== data.asset) releaseUnusedMediaUrl(cachedKey);
                 renewCreatedInlay(id);
                 missingIds.delete(id);
                 return;
@@ -347,6 +362,7 @@ function putMeta(id: string, data: InlayResource, check?: () => void): Promise<v
                     throw error;
                 }
                 const current = await getResource<InlayResource>(RESOURCE_KIND.inlays, id);
+                previous ??= current?.data.asset;
                 base = current?.revision ?? null;
             }
         }
@@ -594,37 +610,76 @@ export async function getInlayMedia(
     return { type: meta.data.type, asset: meta.data.asset };
 }
 
-/**
- * Fallback typed object URLs for audio and video inlays without a capable controlling worker, by
- * asset key (content-addressed: a same-id rewrite gets a new URL). Kept for the page and never revoked,
- * since rendered and cached HTML holds them. With a capable controlling worker, audio and video use
- * direct asset URLs; images use `getFileSrc` in either mode.
- */
-const mediaObjectUrls = new Map<string, string>();
+/** Typed fallback URLs by content-addressed asset key, oldest use first. */
+const mediaObjectUrls = new Map<string, { url: string; bytes: number }>();
+const MEDIA_URL_LIMIT = 64;
+const MEDIA_URL_BYTE_LIMIT = 64 * 1024 * 1024;
+let mediaUrlBytes = 0;
+let mediaUrlGeneration = 0;
+let mediaUrlTrimTimer: ReturnType<typeof setTimeout> | undefined;
 
-/**
- * Fallback typed object URL without a capable controlling worker (null: missing, a signature, or no bytes).
- * One per asset key, kept for the page and never revoked: rendered and cached HTML holds them.
- */
+function dropMediaUrl(key: string) {
+    const entry = mediaObjectUrls.get(key);
+    if (!entry) return;
+    mediaObjectUrls.delete(key);
+    mediaUrlBytes -= entry.bytes;
+    URL.revokeObjectURL(entry.url);
+}
+
+function releaseUnusedMediaUrl(key: string | undefined) {
+    if (!key || !mediaObjectUrls.has(key)) return;
+    for (const { data } of metaCache.values()) {
+        if (data.asset === key) return;
+    }
+    dropMediaUrl(key);
+}
+
+function reuseMediaUrl(key: string): string | undefined {
+    const entry = mediaObjectUrls.get(key);
+    if (!entry) return;
+    mediaObjectUrls.delete(key);
+    mediaObjectUrls.set(key, entry);
+    return entry.url;
+}
+
+function trimMediaUrls(justRead?: string) {
+    for (const key of mediaObjectUrls.keys()) {
+        if (mediaObjectUrls.size <= MEDIA_URL_LIMIT && mediaUrlBytes <= MEDIA_URL_BYTE_LIMIT) break;
+        if (key !== justRead) dropMediaUrl(key);
+    }
+}
+
+/** Fallback typed object URL without a capable controlling worker. */
 export async function getInlayObjectUrl(id: string): Promise<string | null> {
     const meta = await getMeta(id);
-    if (!meta || meta.data.type === "signature" || !meta.data.asset) {
-        return null;
-    }
+    if (!meta || meta.data.type === "signature" || !meta.data.asset) return null;
     const key = meta.data.asset;
-    const known = mediaObjectUrls.get(key);
-    if (known) {
-        return known;
-    }
+    if (metaCache.get(id)?.data.asset !== key) return null;
+    const known = reuseMediaUrl(key);
+    if (known) return known;
+    const issuedAt = changeCount;
+    const generation = mediaUrlGeneration;
     const blob = await getBlob(meta.data);
-    if (!blob) {
+    if (
+        !blob ||
+        generation !== mediaUrlGeneration ||
+        !stillCurrent(id, issuedAt) ||
+        metaCache.get(id)?.data.asset !== key
+    ) {
         return null;
     }
-    // A concurrent call for the same key may have created one meanwhile.
-    let url = mediaObjectUrls.get(key);
-    if (!url) {
-        url = URL.createObjectURL(blob);
-        mediaObjectUrls.set(key, url);
+    const concurrent = reuseMediaUrl(key);
+    if (concurrent) return concurrent;
+    const url = URL.createObjectURL(blob);
+    mediaObjectUrls.set(key, { url, bytes: blob.size });
+    mediaUrlBytes += blob.size;
+    trimMediaUrls(key);
+    // Allow the element to start loading even when the asset alone exceeds the cache budget.
+    if (mediaUrlBytes > MEDIA_URL_BYTE_LIMIT && mediaUrlTrimTimer === undefined) {
+        mediaUrlTrimTimer = setTimeout(() => {
+            mediaUrlTrimTimer = undefined;
+            trimMediaUrls();
+        }, 100);
     }
     return url;
 }
@@ -708,6 +763,7 @@ export function removeInlayAsset(id: string) {
                 dropCreatedClaim(id);
                 markChanged(id);
                 metaCache.delete(id);
+                releaseUnusedMediaUrl(meta.data.asset);
                 missingIds.set(id, Date.now() + MISSING_ID_TTL_MS);
                 return;
             } catch (error) {
@@ -715,6 +771,7 @@ export function removeInlayAsset(id: string) {
                     throw error;
                 }
                 metaCache.delete(id);
+                releaseUnusedMediaUrl(meta.data.asset);
             }
         }
     });

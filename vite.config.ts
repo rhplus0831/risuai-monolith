@@ -14,6 +14,19 @@ const devServerTarget = process.env.RISU_DEV_SERVER ?? "http://localhost:6001";
 // dependencies beside another dev server; unset keeps Vite's `node_modules/.vite`.
 const cacheDir = process.env.RISU_VITE_CACHE_DIR || undefined;
 
+const imageDataUrl = fileURLToPath(new URL("./src/ts/process/files/htmlToImageDataUrl.ts", import.meta.url));
+const boundedImageResources = {
+    name: "bounded-html-to-image-resources",
+    enforce: "pre" as const,
+    resolveId(source: string, importer?: string) {
+        if (
+            /^html-to-image\/(?:es|lib)\/dataurl(?:\.js)?$/.test(source) ||
+            (/^\.\/dataurl(?:\.js)?$/.test(source) && /\/html-to-image\/(?:es|lib)\//.test(importer ?? ""))
+        )
+            return imageDataUrl;
+    },
+};
+
 // https://vitejs.dev/config/
 export default defineConfig(({ command, mode }) => {
     // The build id the home screen's version copy and the diagnostics carry (`shared/buildInfo.ts`), resolved once per start.
@@ -24,7 +37,9 @@ export default defineConfig(({ command, mode }) => {
         define: {
             __RISU_BUILD__: JSON.stringify(buildInfo),
         },
+        optimizeDeps: { exclude: ["html-to-image"] },
         plugins: [
+            boundedImageResources,
             svelte({
                 preprocess: vitePreprocess(),
                 onwarn: (warning, handler) => {

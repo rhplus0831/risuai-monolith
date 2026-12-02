@@ -397,6 +397,70 @@ describe("caches", () => {
     });
 });
 
+describe("fallback inlay URLs", () => {
+    let revoke: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+        let serial = 0;
+        vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:inlay-${++serial}`);
+        revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+        vi.mocked(URL.createObjectURL).mockRestore();
+        vi.mocked(URL.revokeObjectURL).mockRestore();
+    });
+
+    const save = (id: string, sound = id) =>
+        I.setInlayAsset(id, { data: blobOf(sound), ext: "mp3", type: "audio", name: id });
+
+    test.each([
+        { count: 64, bytes: 1 },
+        { count: 2, bytes: 32 * 1024 * 1024 },
+    ])("revokes the least recently used URL when exceeding $count assets of $bytes bytes", async ({ count, bytes }) => {
+        const ids = Array.from({ length: count + 1 }, (_, index) => `audio-${index}`);
+        for (const id of ids) await save(id);
+        const size = vi.spyOn(Blob.prototype, "size", "get").mockReturnValue(bytes);
+        try {
+            const first = await I.getInlayObjectUrl(ids[0]);
+            const second = await I.getInlayObjectUrl(ids[1]);
+            for (const id of ids.slice(2, count)) await I.getInlayObjectUrl(id);
+            expect(revoke).not.toHaveBeenCalled();
+
+            expect(await I.getInlayObjectUrl(ids[0])).toBe(first);
+            await I.getInlayObjectUrl(ids[count]);
+            expect(revoke).toHaveBeenCalledExactlyOnceWith(second);
+            expect(await I.getInlayObjectUrl(ids[0])).toBe(first);
+            expect(await I.getInlayObjectUrl(ids[1])).not.toBe(second);
+        } finally {
+            size.mockRestore();
+        }
+    });
+
+    test("keeps shared asset URLs until their last inlay reference is removed or rewritten", async () => {
+        await save("one", "shared");
+        await save("two", "shared");
+        const shared = await I.getInlayObjectUrl("one");
+        expect(await I.getInlayObjectUrl("two")).toBe(shared);
+
+        await save("one", "different");
+        expect(revoke).not.toHaveBeenCalled();
+        expect(await I.getInlayObjectUrl("two")).toBe(shared);
+        const rewritten = await I.getInlayObjectUrl("one");
+        expect(rewritten).not.toBe(shared);
+
+        await I.removeInlayAsset("two");
+        expect(revoke).toHaveBeenCalledExactlyOnceWith(shared);
+        await save("one", "new sound");
+        expect(revoke.mock.calls).toEqual([[shared], [rewritten]]);
+
+        const latest = await I.getInlayObjectUrl("one");
+        I.invalidateInlayCaches();
+        expect(revoke.mock.calls).toEqual([[shared], [rewritten], [latest]]);
+        expect(await I.getInlayObjectUrl("one")).not.toBe(latest);
+    });
+});
+
 describe("removeInlayAsset", () => {
     test("deletes the metadata, keeps the media file, and tolerates an unknown id", async () => {
         await I.setInlayAsset("rm", image(blobOf("keep me")));

@@ -31,6 +31,7 @@ import {
     messagePositionOf,
     lockedChatKeys,
     onRemoteStreaming,
+    onChatRemoved,
     type ChatRef,
 } from "src/ts/storage/chatStore.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
@@ -286,10 +287,11 @@ async function readHealth(keys: readonly string[]): Promise<void> {
         if (result.outcome !== "ok") {
             return;
         }
+        const allowed = new Set(structuredHealthChatKeys);
         const { health } = result.value;
         health.forEach((facts, index) => {
             const key = chunk[index];
-            if (generation <= (appliedHealthGenerations.get(key) ?? 0)) {
+            if (!allowed.has(key) || generation <= (appliedHealthGenerations.get(key) ?? 0)) {
                 return;
             }
             healthFacts.set(key, facts);
@@ -322,27 +324,53 @@ function newestMemoryReport(messages: readonly DeepReadonly<Message>[]): MemoryR
 
 const reportFor = (ref: ChatRef) => newestMemoryReport(findChat(ref)?.message ?? []);
 
-type QuietAnchor = { messageId: string | undefined; earlierIds: ReadonlySet<string> };
+type QuietAnchor = { messageId: string | undefined; earlierReportIds: ReadonlySet<string> };
 type QuietKnowledge = {
     anchor: QuietAnchor;
     edited: ReadonlySet<string>;
     records?: ReadonlyMap<string, Pick<MemoryThread, "state" | "reminder">>;
 };
+const QUIET_CHAT_LIMIT = 16;
+const QUIET_REPORT_LOOKBACK = 256;
 const quietKnowledge = new SvelteMap<string, QuietKnowledge>();
 // Each read gets its own anchor object. Replacing or deleting it invalidates that request.
 type QuietReadResult = Awaited<ReturnType<typeof readThreads>> | { outcome: "superseded" };
-const pendingQuietReads = new SvelteMap<string, { anchor: QuietAnchor; promise: Promise<QuietReadResult> }>();
+const pendingQuietReads = new SvelteMap<
+    string,
+    { anchor: QuietAnchor; controller: AbortController; promise: Promise<QuietReadResult> }
+>();
+
+function cancelQuietRead(key: string): void {
+    const pending = pendingQuietReads.get(key);
+    if (!pending) return;
+    pendingQuietReads.delete(key);
+    pending.controller.abort();
+}
+
+function keepQuietKnowledge(key: string, knowledge: QuietKnowledge): void {
+    quietKnowledge.delete(key);
+    quietKnowledge.set(key, knowledge);
+    const open = currentChatRef();
+    const openKey = open && chatStatusKey(open);
+    for (const oldKey of quietKnowledge.keys()) {
+        if (quietKnowledge.size <= QUIET_CHAT_LIMIT) break;
+        if (oldKey !== openKey) quietKnowledge.delete(oldKey);
+    }
+}
 
 function quietAnchor(ref: ChatRef, report: MemoryReport | null): QuietAnchor {
-    const earlierIds = new Set<string>();
+    const earlierReportIds = new Set<string>();
     const messages = findChat(ref)?.message;
     if (messages && report) {
-        for (let index = 0; index <= report.position; index++) {
-            const id = messages[index].chatId;
-            if (id !== undefined) earlierIds.add(id);
+        // Older candidates need a small history of report carriers if the anchor itself disappears.
+        for (let index = report.position; index >= 0 && earlierReportIds.size < QUIET_REPORT_LOOKBACK; index--) {
+            const { chatId, generationInfo } = messages[index];
+            if (chatId !== undefined && generationInfo?.context && parseContextReport(generationInfo.context)) {
+                earlierReportIds.add(chatId);
+            }
         }
     }
-    return { messageId: report?.messageId, earlierIds };
+    return { messageId: report?.messageId, earlierReportIds };
 }
 
 /** A saved candidate can expose an earlier report even after a reroll has removed the anchor message. */
@@ -350,7 +378,7 @@ function laterReport(ref: ChatRef, report: MemoryReport | null, anchor: QuietAnc
     if (!report || report.messageId === anchor.messageId) return false;
     const position = anchor.messageId === undefined ? -1 : messagePositionOf(ref, anchor.messageId);
     if (position >= 0) return report.position > position;
-    return report.messageId === undefined || !anchor.earlierIds.has(report.messageId);
+    return report.messageId === undefined || !anchor.earlierReportIds.has(report.messageId);
 }
 
 function expireQuietObservations(ref: ChatRef, report: MemoryReport | null) {
@@ -358,7 +386,7 @@ function expireQuietObservations(ref: ChatRef, report: MemoryReport | null) {
     const knowledge = quietKnowledge.get(key);
     if (knowledge && laterReport(ref, report, knowledge.anchor)) quietKnowledge.delete(key);
     const pending = pendingQuietReads.get(key);
-    if (pending && laterReport(ref, report, pending.anchor)) pendingQuietReads.delete(key);
+    if (pending && laterReport(ref, report, pending.anchor)) cancelQuietRead(key);
 }
 
 function quietReport(ref: ChatRef) {
@@ -399,11 +427,13 @@ export function memoryQuietUnlisted(ref: ChatRef): number {
 
 /** A successful thread edit acknowledges its id, including while an older records read is in flight. */
 export function noteMemoryThreadEdit(ref: ChatRef, thread: MemoryThread): void {
+    if (!findChat(ref)) return;
     const report = reportFor(ref);
+    if (!report?.memory?.quietThreads?.some(({ id }) => id === thread.id)) return;
     expireQuietObservations(ref, report);
     const key = chatStatusKey(ref);
     const prior = quietKnowledge.get(key);
-    quietKnowledge.set(key, {
+    keepQuietKnowledge(key, {
         ...prior,
         anchor: prior?.anchor ?? quietAnchor(ref, report),
         edited: new Set(prior?.edited).add(thread.id),
@@ -423,7 +453,9 @@ export async function readMemoryQuietThreads(ref: ChatRef): Promise<QuietReadRes
 
     const anchor = quietAnchor(ref, base);
     const ids = [...new Set(base.memory.quietThreads.slice(0, 20).map(({ id }) => id))];
-    const promise = readThreads(ref, { ids }).then((result): QuietReadResult => {
+    const requested = new Set(ids);
+    const controller = new AbortController();
+    const promise = readThreads(ref, { ids, signal: controller.signal }).then((result): QuietReadResult => {
         expireQuietObservations(ref, reportFor(ref));
         if (pendingQuietReads.get(key)?.anchor !== anchor) return { outcome: "superseded" };
         pendingQuietReads.delete(key);
@@ -431,15 +463,20 @@ export async function readMemoryQuietThreads(ref: ChatRef): Promise<QuietReadRes
         if (!open || chatStatusKey(open) !== key || !findChat(ref)) return { outcome: "superseded" };
         if (result.outcome === "ok") {
             const prior = quietKnowledge.get(key);
-            quietKnowledge.set(key, {
+            const listed = new Set(quietReport(ref)?.memory?.quietThreads?.map(({ id }) => id));
+            keepQuietKnowledge(key, {
                 anchor: prior?.anchor ?? anchor,
                 edited: prior?.edited ?? new Set(),
-                records: new Map(result.value.threads.map(({ id, state, reminder }) => [id, { state, reminder }])),
+                records: new Map(
+                    result.value.threads
+                        .filter(({ id }) => requested.has(id) && listed.has(id))
+                        .map(({ id, state, reminder }) => [id, { state, reminder }]),
+                ),
             });
         }
         return result;
     });
-    pendingQuietReads.set(key, { anchor, promise });
+    pendingQuietReads.set(key, { anchor, controller, promise });
     return promise;
 }
 
@@ -627,8 +664,13 @@ export function watchChatVisibility(): () => void {
             const openKey = open && chatStatusKey(open);
             for (const key of new Set([...quietKnowledge.keys(), ...pendingQuietReads.keys()])) {
                 const ref = keyRef(key);
-                expireQuietObservations(ref, reportFor(ref));
-                if (key !== openKey || !findChat(ref)) pendingQuietReads.delete(key);
+                if (!findChat(ref) || !chatEntry(ref)) {
+                    quietKnowledge.delete(key);
+                    cancelQuietRead(key);
+                } else {
+                    expireQuietObservations(ref, reportFor(ref));
+                    if (key !== openKey) cancelQuietRead(key);
+                }
             }
         });
 
@@ -652,6 +694,18 @@ export function watchChatVisibility(): () => void {
         // The health reads leave their effect first and nothing waits on them, so boot and the first
         // chat render go on without them. Keys the last run saw are not read again: a chat read as it
         // opens or when the panel closes is, and a pinned chat on its way back from the pins is too.
+        const stopRemovals = onChatRemoved(({ chaId, chatId }) => {
+            const keys = new Set([...quietKnowledge.keys(), ...pendingQuietReads.keys(), ...healthFacts.keys()]);
+            for (const key of keys) {
+                const ref = keyRef(key);
+                if (ref.chaId !== chaId || (chatId !== null && ref.chatId !== chatId)) continue;
+                quietKnowledge.delete(key);
+                cancelQuietRead(key);
+                healthFacts.delete(key);
+                appliedHealthGenerations.delete(key);
+                requiredOverCapChats.delete(key);
+            }
+        });
         let known = new Set<string>();
         let previousOpen: string | null = null;
         $effect(() => {
@@ -659,6 +713,12 @@ export function watchChatVisibility(): () => void {
             const ref = currentChatRef();
             const openKey = ref && ref.chaId !== "§playground" ? chatStatusKey(ref) : null;
             const opened = openKey !== null && openKey !== previousOpen ? openKey : null;
+            const activeKeys = new Set(keys);
+            for (const key of known) {
+                if (activeKeys.has(key)) continue;
+                healthFacts.delete(key);
+                appliedHealthGenerations.delete(key);
+            }
             const fresh = keys.filter((key) => !known.has(key) || key === opened);
             if (known.size === 0) {
                 healthReadAt = Date.now();
@@ -749,6 +809,8 @@ export function watchChatVisibility(): () => void {
         return () => {
             disposed = true;
             stopStreaming();
+            stopRemovals();
+            for (const key of pendingQuietReads.keys()) cancelQuietRead(key);
             stopFollows();
             stopSends();
         };
@@ -765,7 +827,7 @@ export function resetChatStatusForTests(): void {
     appliedHealthGenerations.clear();
     requiredOverCapChats.clear();
     quietKnowledge.clear();
-    pendingQuietReads.clear();
+    for (const key of pendingQuietReads.keys()) cancelQuietRead(key);
     healthReadAt = 0;
     foreignView = undefined;
     followedView = undefined;

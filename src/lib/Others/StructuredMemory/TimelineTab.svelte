@@ -154,7 +154,7 @@
     let readingStory = $state(false);
     let chapterAnswer = $state.raw<StructuredMemoryChaptersAnswer | null>(null);
     let chapterFailure = $state<string | null>(null);
-    let chaptersNumber = 0;
+    let chaptersController: AbortController | undefined;
     let readingChapters = $state(false);
     let chapterAction = $state(false);
     /** Numbers each chapter action; `settledAction` is the latest whose mutation has finished. */
@@ -165,6 +165,9 @@
         mounted = false;
         coverageController?.abort();
         storyController?.abort();
+        titlesController?.abort();
+        chaptersController?.abort();
+        eventController?.abort();
     });
     /** One edit or repair at a time: while one is out the buttons are off. */
     let sending = $state(false);
@@ -181,7 +184,7 @@
     let openCorrected = $state(false);
     let openRetracted = $state(false);
     let openFailure = $state<string | null>(null);
-    let openNumber = 0;
+    let eventController: AbortController | undefined;
     /** The stored text the draft opened on, kept apart from its editable values. */
     let editor = $state.raw<{ id: string; title: string; summary: string } | null>(null);
     let draftTitle = $state("");
@@ -215,7 +218,7 @@
     let threadTitles = $state.raw<ReadonlyMap<string, string> | null>(null);
     /** The `refresh` the titles were last read at. */
     let titlesRead: number | null = null;
-    let titlesNumber = 0;
+    let titlesController: AbortController | undefined;
     let timeline = $state<HTMLElement>();
 
     const heldChat = $derived(findChat(chatRef));
@@ -230,7 +233,21 @@
     const reconciled = $derived(
         facts && heldChat ? reconcileMemoryCoverage(facts, messages, hashOf, greeting?.source ?? null) : facts,
     );
-    const rows = $derived(reconciled ? memoryTimelineRows(reconciled.events, messages) : []);
+    // A nonblank reply can grow without changing its contribution to turn age.
+    function turnEligibility(message: (typeof messages)[number]) {
+        const { chatId, role, disabled } = message;
+        const hasText = $derived(role === "char" && message.data.trim() !== "");
+        return {
+            chatId,
+            role,
+            disabled,
+            get hasText() {
+                return hasText;
+            },
+        };
+    }
+    const turnMessages = $derived(messages.map(turnEligibility));
+    const rows = $derived(reconciled ? memoryTimelineRows(reconciled.events, turnMessages) : []);
     const manageRows = $derived(
         [...rows].sort((a, b) => {
             if (a.position === b.position) return 0;
@@ -337,6 +354,7 @@
 
     /** A later page is valid only for the revision that produced its cursor. */
     async function readCoverage(cursor: number, revision?: string): Promise<CoverageOutcome> {
+        if (!mounted) return "ignored";
         const ref = chatRef;
         const controller = new AbortController();
         coverageController?.abort();
@@ -411,9 +429,12 @@
 
     async function readTitles() {
         const ref = chatRef;
-        const number = ++titlesNumber;
-        const result = await readStructuredMemoryContents(ref);
-        if (number === titlesNumber && result.outcome === "ok" && sameChat(ref)) {
+        if (!mounted) return;
+        titlesController?.abort();
+        const controller = new AbortController();
+        titlesController = controller;
+        const result = await readStructuredMemoryContents(ref, controller.signal);
+        if (!controller.signal.aborted && result.outcome === "ok" && sameChat(ref)) {
             pageTitles = new Map(result.value.pages.map(({ id, title }) => [id, title]));
             threadTitles = new Map(result.value.threads.map(({ id, title }) => [id, title]));
         }
@@ -451,10 +472,13 @@
 
     async function readChapters() {
         const ref = chatRef;
-        const number = ++chaptersNumber;
+        if (!mounted) return;
+        chaptersController?.abort();
+        const controller = new AbortController();
+        chaptersController = controller;
         readingChapters = true;
-        const result = await readStructuredMemoryChapters(ref);
-        if (number !== chaptersNumber || !sameChat(ref)) return;
+        const result = await readStructuredMemoryChapters(ref, controller.signal);
+        if (controller.signal.aborted || !sameChat(ref)) return;
         readingChapters = false;
         // The newest read releases a finished action's lock, also when it supersedes the action's own reread.
         if (chapterAction && settledAction === actionNumber) chapterAction = false;
@@ -474,7 +498,7 @@
             await Promise.all([coverage, readStoryAndChapters()]);
         } else {
             readAtRefresh = null;
-            chaptersNumber++;
+            chaptersController?.abort();
             readingChapters = false;
             chapterFailure = null;
             chapterAnswer = null;
@@ -490,7 +514,7 @@
         try {
             await press(ref, () => {
                 if (!mounted || !sameChat(ref) || readOnly) return false;
-                ++chaptersNumber;
+                chaptersController?.abort();
                 return true;
             });
         } finally {
@@ -523,9 +547,12 @@
             void readTitles();
         }
         const ref = chatRef;
-        const number = ++openNumber;
-        const result = await readStructuredMemoryRecord(ref, "events", id);
-        if (!mounted || number !== openNumber || !sameChat(ref) || openId !== id) {
+        if (!mounted) return;
+        eventController?.abort();
+        const controller = new AbortController();
+        eventController = controller;
+        const result = await readStructuredMemoryRecord(ref, "events", id, { signal: controller.signal });
+        if (!mounted || controller.signal.aborted || !sameChat(ref) || openId !== id) {
             return;
         }
         if (result.outcome === "ok") {
@@ -568,6 +595,14 @@
     $effect(() => {
         const atRefresh = refresh;
         if (view !== "read") {
+            untrack(() => {
+                if (storyController || readingChapters) readAtRefresh = null;
+                storyController?.abort();
+                storyController = undefined;
+                readingStory = false;
+                chaptersController?.abort();
+                readingChapters = false;
+            });
             return;
         }
         untrack(() => {
@@ -598,7 +633,7 @@
             if (!mounted || !sameChat(ref) || openId !== id) return;
             eventDraft.preserve();
             editor = null;
-            openNumber += 1;
+            eventController?.abort();
             openId = null;
         } else {
             openRow(id);
@@ -645,7 +680,7 @@
         const ref = chatRef;
         const submitted = edit.kind === "eventText" ? eventDraft.submit() : undefined;
         // A record read already in flight may have been answered before this edit.
-        openNumber += 1;
+        eventController?.abort();
         const result = await editStructuredMemory(ref, facts.revision, edit);
         if (result.outcome === "failed" || (result.outcome === "refused" && result.reason !== "epoch")) {
             alertError(memoryReadFailureText(result));

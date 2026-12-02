@@ -616,6 +616,65 @@ describe("held file sources", () => {
     });
 });
 
+describe("pinned fallback blobs", () => {
+    let api: typeof import("./globalApi.svelte");
+    let revoke: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(async () => {
+        vi.resetModules();
+        api = await import("./globalApi.svelte");
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        let serial = 0;
+        vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:pinned-${++serial}`);
+        revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    });
+
+    it("revokes the least recently used blob beyond 256 pins and keeps a refreshed pin", async () => {
+        const oldest = path();
+        const nextOldest = path();
+        const firstUrl = await api.getFileSrc(oldest);
+        const evictedUrl = await api.getFileSrc(nextOldest);
+        for (let i = 2; i < 256; i++) await api.getFileSrc(path());
+        expect(revoke).not.toHaveBeenCalled();
+
+        expect(await api.getFileSrc(oldest)).toBe(firstUrl);
+        await api.getFileSrc(path());
+        expect(revoke).toHaveBeenCalledExactlyOnceWith(evictedUrl);
+        expect(await api.getFileSrc(oldest)).toBe(firstUrl);
+        expect(await api.getFileSrc(nextOldest)).not.toBe(evictedUrl);
+    });
+
+    it("revokes older unheld blobs to stay within 64 MiB", async () => {
+        vi.spyOn(Blob.prototype, "size", "get").mockReturnValue(32 * 1024 * 1024);
+        const oldest = await api.getFileSrc(path());
+        await api.getFileSrc(path());
+        expect(revoke).not.toHaveBeenCalled();
+        await api.getFileSrc(path());
+        expect(revoke).toHaveBeenCalledExactlyOnceWith(oldest);
+    });
+
+    it("protects held pins from eviction until their last holder releases", async () => {
+        vi.spyOn(Blob.prototype, "size", "get").mockReturnValue(64 * 1024 * 1024);
+        const loc = path();
+        const pinned = await api.getFileSrc(loc);
+        const first = api.holdFileSrc(loc);
+        const last = api.holdFileSrc(loc);
+        expect(await first.src).toBe(pinned);
+        expect(await last.src).toBe(pinned);
+        const nextLoc = path();
+        const next = api.holdFileSrc(nextLoc);
+        expect(await api.getFileSrc(nextLoc)).toBe(await next.src);
+        await vi.advanceTimersByTimeAsync(GRACE);
+        expect(revoke).not.toHaveBeenCalled();
+
+        first.release();
+        expect(revoke).not.toHaveBeenCalled();
+        last.release();
+        expect(revoke).toHaveBeenCalledExactlyOnceWith(pinned);
+        next.release();
+    });
+});
+
 describe("worker cache lookup", () => {
     let api: typeof import("./globalApi.svelte");
     let create: ReturnType<typeof vi.spyOn>;

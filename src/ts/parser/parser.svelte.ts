@@ -541,6 +541,8 @@ async function getFileSrcCached(path: string, signal?: AbortSignal, rejectFailed
         return cached;
     }
     const src = await readRenderFileSrc(path, signal, rejectFailedAssetReads);
+    // The fallback cache owns blob URLs and refreshes their retention on each read.
+    if (src.startsWith("blob:")) return src;
     fileSrcCache.set(path, src);
     if (fileSrcCache.size > FILE_SRC_CACHE_LIMIT) {
         fileSrcCache.delete(fileSrcCache.keys().next().value!);

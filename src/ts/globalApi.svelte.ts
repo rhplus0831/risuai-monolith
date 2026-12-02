@@ -1,3 +1,4 @@
+import { clearHtmlToImageResourceCache } from "./process/files/htmlToImageDataUrl";
 import { THUMBNAIL_VERSION } from "../../shared/assetThumbnails.ts";
 import { selectedCharacter } from "./storage/characterStore.svelte";
 import { settings } from "./storage/settingsViews.svelte";
@@ -145,16 +146,22 @@ type FileSource = {
     url: string | null;
     failure?: { error: unknown };
     pinned: boolean;
+    bytes: number;
     holders: number;
     revokeTimer?: ReturnType<typeof setTimeout>;
 };
 
 /**
- * One shared fallback load per path, pinned by plain reads for the page or held by previews.
+ * One shared fallback load per path, retained by plain reads or held by previews.
  * Empty results are dropped so the next read tries again; controller loss drops resolved worker URLs.
  * Terminal failures are retained on the source for opt-in readers without rejecting its shared promise.
  */
 const fileSources = new Map<string, FileSource>();
+const pinnedBlobs = new Map<string, FileSource>();
+const PINNED_BLOB_LIMIT = 256;
+const PINNED_BLOB_BYTE_LIMIT = 64 * 1024 * 1024;
+let pinnedBlobBytes = 0;
+let pinnedBlobTrimTimer: ReturnType<typeof setTimeout> | undefined;
 const thumbnailSources = new Map<string, { src: Promise<string>; blobUrl?: string }>();
 /** Let rows shifted by a list edit re-hold their sources before releasing their blobs. */
 const FILE_SOURCE_RELEASE_GRACE_MS = 100;
@@ -202,6 +209,8 @@ export function getFileSrc(loc: string, options: { rejectFailedReads?: boolean }
 function getFallbackFileSrc(loc: string, options: { rejectFailedReads?: boolean } = {}): Promise<string> {
     const source = getFileSource(loc);
     source.pinned = true;
+    retainPinnedBlob(loc, source);
+    scheduleFileSourceRelease(loc, source);
     if (options.rejectFailedReads) {
         return source.src.then((src) => {
             if (source.failure) throw source.failure.error;
@@ -257,8 +266,8 @@ export async function recoverDirectAssetElement(element: EventTarget | null): Pr
 
 /**
  * Preview source and release handle; direct URLs need no release. In the fallback, the last release
- * revokes and drops an unpinned `blob:` URL after `FILE_SOURCE_RELEASE_GRACE_MS`. A new hold or plain
- * read cancels that timer. Worker URLs are never revoked.
+ * revokes and drops a `blob:` URL outside the plain-read cache after `FILE_SOURCE_RELEASE_GRACE_MS`.
+ * A new hold or plain read restarts that grace period. Worker URLs need no revocation.
  */
 export function holdFileSrc(loc: string): { src: Promise<string>; release(): void } {
     if (canUseDirectAssets()) {
@@ -273,6 +282,7 @@ export function holdFileSrc(loc: string): { src: Promise<string>; release(): voi
             if (released) return;
             released = true;
             source.holders--;
+            if (source.pinned && source.holders === 0) trimPinnedBlobs();
             scheduleFileSourceRelease(loc, source);
         },
     };
@@ -420,6 +430,7 @@ export async function withFileSrcFetch<T>(run: () => T | Promise<T>): Promise<T>
                 globalThis.fetch = scope.originalFetch;
             }
             fileSrcFetchScope = undefined;
+            clearHtmlToImageResourceCache();
         }
     }
 }
@@ -427,7 +438,7 @@ export async function withFileSrcFetch<T>(run: () => T | Promise<T>): Promise<T>
 function getFileSource(loc: string): FileSource {
     let source = fileSources.get(loc);
     if (!source) {
-        source = { src: Promise.resolve(""), url: null, pinned: false, holders: 0 };
+        source = { src: Promise.resolve(""), url: null, pinned: false, bytes: 0, holders: 0 };
         source.src = loadFileSrc(loc, source);
         fileSources.set(loc, source);
         void source.src.then((src) => {
@@ -437,24 +448,71 @@ function getFileSource(loc: string): FileSource {
             } else {
                 // A preview may have released while loading. Keep the entry until now so another
                 // hold or a plain read in between reuses (and can pin) the same load.
+                retainPinnedBlob(loc, source);
                 scheduleFileSourceRelease(loc, source);
             }
         });
     }
     clearTimeout(source.revokeTimer);
     source.revokeTimer = undefined;
+    if (pinnedBlobs.delete(loc)) pinnedBlobs.set(loc, source);
     return source;
 }
 
+function dropFileSource(loc: string, source: FileSource): void {
+    if (fileSources.get(loc) === source) fileSources.delete(loc);
+    clearTimeout(source.revokeTimer);
+    if (pinnedBlobs.get(loc) === source) {
+        pinnedBlobs.delete(loc);
+        pinnedBlobBytes -= source.bytes;
+    }
+    if (source.url?.startsWith("blob:")) URL.revokeObjectURL(source.url);
+}
+
+function trimPinnedBlobs(justRead?: FileSource): void {
+    for (const [loc, source] of pinnedBlobs) {
+        if (pinnedBlobs.size <= PINNED_BLOB_LIMIT && pinnedBlobBytes <= PINNED_BLOB_BYTE_LIMIT) break;
+        if (source !== justRead && source.holders === 0) dropFileSource(loc, source);
+    }
+}
+
+function retainPinnedBlob(loc: string, source: FileSource): void {
+    if (
+        !source.pinned ||
+        source.bytes > PINNED_BLOB_BYTE_LIMIT ||
+        !source.url?.startsWith("blob:") ||
+        pinnedBlobs.has(loc)
+    ) {
+        return;
+    }
+    pinnedBlobs.set(loc, source);
+    pinnedBlobBytes += source.bytes;
+    trimPinnedBlobs(source);
+    // If held sources use the budget, give the just-delivered URL time to reach its consumer.
+    if (
+        (pinnedBlobBytes > PINNED_BLOB_BYTE_LIMIT || pinnedBlobs.size > PINNED_BLOB_LIMIT) &&
+        pinnedBlobTrimTimer === undefined
+    ) {
+        pinnedBlobTrimTimer = setTimeout(() => {
+            pinnedBlobTrimTimer = undefined;
+            trimPinnedBlobs();
+        }, FILE_SOURCE_RELEASE_GRACE_MS);
+    }
+}
+
 function scheduleFileSourceRelease(loc: string, source: FileSource): void {
-    if (source.pinned || source.holders > 0 || !source.url?.startsWith("blob:") || source.revokeTimer !== undefined) {
+    if (
+        pinnedBlobs.has(loc) ||
+        source.holders > 0 ||
+        !source.url?.startsWith("blob:") ||
+        source.revokeTimer !== undefined
+    ) {
         return;
     }
     source.revokeTimer = setTimeout(() => {
         source.revokeTimer = undefined;
-        if (!source.pinned && source.holders === 0 && fileSources.get(loc) === source) {
-            URL.revokeObjectURL(source.url);
-            fileSources.delete(loc);
+        if (!pinnedBlobs.has(loc) && source.holders === 0 && fileSources.get(loc) === source) {
+            dropFileSource(loc, source);
         }
     }, FILE_SOURCE_RELEASE_GRACE_MS);
 }
@@ -526,7 +584,9 @@ async function loadFileSrc(loc: string, source: FileSource): Promise<string> {
                 console.warn(error);
             }
         }
-        return URL.createObjectURL(new Blob([(await read()) as Uint8Array<ArrayBuffer>], { type: "image/png" }));
+        const blob = new Blob([(await read()) as Uint8Array<ArrayBuffer>], { type: "image/png" });
+        source.bytes = blob.size;
+        return URL.createObjectURL(blob);
     } catch (error) {
         if (!(error instanceof MissingFileError)) source.failure = { error: markTransient(error) };
         console.error(error);

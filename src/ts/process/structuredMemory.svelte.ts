@@ -311,6 +311,7 @@ async function readAnswer<T>(
     const write = init.method !== undefined && init.method.toUpperCase() !== "GET";
     let removeAbortListeners: (() => void) | undefined;
     try {
+        callerSignal?.throwIfAborted();
         const read = async (signal = callerSignal) => {
             const response = await authFetch(path, {
                 ...requestInit,
@@ -324,7 +325,6 @@ async function readAnswer<T>(
             return { response, body };
         };
         if (deadlineMs !== undefined) {
-            callerSignal?.throwIfAborted();
             await ensureAuth(); // The password prompt belongs to the user.
         }
         const { response, body } =
@@ -1136,42 +1136,68 @@ function parseProjection(body: AnswerBody): StructuredMemoryProjectionAnswer | n
     return answered ? (body as StructuredMemoryProjectionAnswer) : null;
 }
 
-const contentsReads = new Map<
-    string,
-    {
-        epoch: string;
-        writes: number;
-        promise: Promise<StructuredMemoryResult<StructuredMemoryContentsAnswer>>;
-    }
->();
+type ContentsResult = StructuredMemoryResult<StructuredMemoryContentsAnswer>;
+type ContentsRead = {
+    epoch: string;
+    writes: number;
+    consumers: Set<(result: ContentsResult) => void>;
+    finish: (result: ContentsResult) => void;
+};
+const contentsReads = new Map<string, ContentsRead>();
+
+function abortedRead(signal: AbortSignal): Unanswered {
+    return { outcome: "failed", error: errorText(signal.reason) };
+}
+
+function startContentsRead(path: string, epoch: string): ContentsRead {
+    const controller = new AbortController();
+    const entry: ContentsRead = {
+        epoch,
+        writes: settledMemoryWrites,
+        consumers: new Set(),
+        finish(result) {
+            clearTimeout(deadline);
+            if (contentsReads.get(path) === entry) contentsReads.delete(path);
+            // A deadline or the last consumer may settle a read whose transport ignores abort.
+            if (entry.consumers.size === 0) controller.abort();
+            for (const consume of entry.consumers) consume(result);
+            entry.consumers.clear();
+        },
+    };
+    const deadline = setTimeout(() => {
+        controller.abort();
+        entry.finish({ outcome: "failed", error: "The memory read timed out" });
+    }, CHAT_MEMORY_WRITE_DEADLINE_MS);
+    contentsReads.set(path, entry);
+    void readAnswer(path, parseContents, refusalOf, { signal: controller.signal }).then(entry.finish);
+    return entry;
+}
 
 /**
- * The chat's table of contents: SQLite reads event JSON for the pending mark, and the newest recorded
- * run's body gives `recordedLanguage`. SQLite's reading of an object decides the mark. Concurrent callers
- * in the same resource epoch share an in-flight answer unless a non-GET answer has settled since it
- * started. The entry is dropped on settlement so later calls read
- * fresh. Callers must treat the shared answer as immutable.
+ * Concurrent callers share the chat's in-flight contents at the same epoch and write generation.
+ * Each caller can leave independently. The last departure aborts the shared transport.
  */
-export function readStructuredMemoryContents(
-    ref: ChatRef,
-): Promise<StructuredMemoryResult<StructuredMemoryContentsAnswer>> {
+export function readStructuredMemoryContents(ref: ChatRef, signal?: AbortSignal): Promise<ContentsResult> {
+    if (signal?.aborted) return Promise.resolve(abortedRead(signal));
     const path = chatPath(ref);
     const epoch = getResourceEpoch();
     const held = contentsReads.get(path);
-    if (held?.epoch === epoch && held.writes === settledMemoryWrites) {
-        return held.promise;
-    }
-    const entry = {
-        epoch,
-        writes: settledMemoryWrites,
-        promise: readAnswer(path, parseContents).finally(() => {
-            if (contentsReads.get(path) === entry) {
-                contentsReads.delete(path);
-            }
-        }),
-    };
-    contentsReads.set(path, entry);
-    return entry.promise;
+    const entry = held?.epoch === epoch && held.writes === settledMemoryWrites ? held : startContentsRead(path, epoch);
+    return new Promise((resolve) => {
+        const consume = (result: ContentsResult) => {
+            signal?.removeEventListener("abort", abort);
+            resolve(result);
+        };
+        const abort = () => {
+            const result = abortedRead(signal!);
+            entry.consumers.delete(consume);
+            consume(result);
+            if (entry.consumers.size === 0) entry.finish(result);
+        };
+        entry.consumers.add(consume);
+        if (signal?.aborted) abort();
+        else signal?.addEventListener("abort", abort, { once: true });
+    });
 }
 
 /** One record of the chat by id, as stored. */
@@ -1179,7 +1205,7 @@ export function readStructuredMemoryRecord<K extends StructuredMemoryRecordKind>
     ref: ChatRef,
     kind: K,
     id: string,
-    options?: { sceneBudget: true; pluginModel?: LLMModel },
+    options?: { sceneBudget?: true; pluginModel?: LLMModel; signal?: AbortSignal },
 ): Promise<StructuredMemoryResult<StructuredMemoryRecordAnswer<K>>> {
     const query = new URLSearchParams();
     if (options?.sceneBudget) query.set("sceneBudget", "1");
@@ -1191,15 +1217,17 @@ export function readStructuredMemoryRecord<K extends StructuredMemoryRecordKind>
                 ? (body as StructuredMemoryRecordAnswer<K>)
                 : null,
         refusalOf,
-        { deadlineMs: kind === "events" ? CHAT_MEMORY_WRITE_DEADLINE_MS : undefined },
+        { deadlineMs: kind === "events" ? CHAT_MEMORY_WRITE_DEADLINE_MS : undefined, signal: options?.signal },
     );
 }
 
 /** All displayable chapters with the chat's memory revision in the same read. */
 export function readStructuredMemoryChapters(
     ref: ChatRef,
+    signal?: AbortSignal,
 ): Promise<StructuredMemoryResult<StructuredMemoryChaptersAnswer>> {
     return readAnswer(`${chatPath(ref)}/chapters`, parseChaptersAnswer, refusalOf, {
+        signal,
         deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS,
     });
 }
@@ -1573,6 +1601,7 @@ async function readRounds<Round extends { revision: string; next: number | null 
     let { revision } = options;
     let cursor = 0;
     for (;;) {
+        if (signal?.aborted) return abortedRead(signal);
         const position = cursor;
         const separator = path.includes("?") ? "&" : "?";
         const query =
@@ -1684,6 +1713,7 @@ export async function readThreads(
 export function readStructuredMemoryCoverage(
     ref: ChatRef,
     deadlineMs?: number,
+    signal?: AbortSignal,
 ): Promise<StructuredMemoryResult<StructuredMemoryCoverage>> {
     return readAtOneRevision(async () => {
         const events: StructuredMemoryCoverageEvent[] = [];
@@ -1699,7 +1729,7 @@ export function readStructuredMemoryCoverage(
                     runs.push(run);
                 }
             },
-            { deadlineMs },
+            { deadlineMs, signal },
         );
         return read.outcome === "ok" ? { outcome: "ok", value: { revision: read.value, events, runs } } : read;
     });
@@ -1730,6 +1760,7 @@ export async function readStructuredMemoryStoryByIds(
     options: Pick<RoundsOptions, "revision" | "signal"> = {},
 ): Promise<StructuredMemoryResult<StructuredMemoryStory>> {
     let { revision } = options;
+    if (options.signal?.aborted) return abortedRead(options.signal);
     const uniqueIds = [...new Set(ids)];
     const events: StructuredMemoryStoryEvent[] = [];
     for (let i = 0; i < uniqueIds.length; i += 200) {
@@ -1753,7 +1784,10 @@ export async function readStructuredMemoryStoryByIds(
 }
 
 /** Every event's story at one revision; a changed round restarts the read with nothing kept. */
-export function readStructuredMemoryStory(ref: ChatRef): Promise<StructuredMemoryResult<StructuredMemoryStory>> {
+export function readStructuredMemoryStory(
+    ref: ChatRef,
+    signal?: AbortSignal,
+): Promise<StructuredMemoryResult<StructuredMemoryStory>> {
     return readAtOneRevision(async () => {
         const events: StructuredMemoryStoryEvent[] = [];
         const read = await readRounds(
@@ -1764,7 +1798,7 @@ export function readStructuredMemoryStory(ref: ChatRef): Promise<StructuredMemor
                     events.push(event);
                 }
             },
-            { deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS },
+            { deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS, signal },
         );
         return read.outcome === "ok" ? { outcome: "ok", value: { revision: read.value, events } } : read;
     });
@@ -1782,23 +1816,29 @@ export type StructuredMemoryFindResult = { hits: StructuredMemoryFindHit[]; more
 export function findStructuredMemory(
     ref: ChatRef,
     query: { q: string } | { page: string },
+    signal?: AbortSignal,
 ): Promise<StructuredMemoryResult<StructuredMemoryFindResult & { revision: string }>> {
     const search = "q" in query ? `q=${encodeURIComponent(query.q)}` : `page=${encodeURIComponent(query.page)}`;
     return readAtOneRevision(async () => {
         let hits: StructuredMemoryFindHit[] = [];
         let more = false;
-        const read = await readRounds(`${chatPath(ref)}/find?${search}`, parseFindRound, (round) => {
-            if ("page" in query) {
-                hits.push(...round.hits);
-                return;
-            }
-            const remaining = MEMORY_FIND_HITS_MAX - hits.length;
-            hits.push(...round.hits.slice(0, remaining));
-            if (hits.length === MEMORY_FIND_HITS_MAX) {
-                more = round.hits.length > remaining || round.next !== null;
-                return false;
-            }
-        });
+        const read = await readRounds(
+            `${chatPath(ref)}/find?${search}`,
+            parseFindRound,
+            (round) => {
+                if ("page" in query) {
+                    hits.push(...round.hits);
+                    return;
+                }
+                const remaining = MEMORY_FIND_HITS_MAX - hits.length;
+                hits.push(...round.hits.slice(0, remaining));
+                if (hits.length === MEMORY_FIND_HITS_MAX) {
+                    more = round.hits.length > remaining || round.next !== null;
+                    return false;
+                }
+            },
+            { signal },
+        );
         if ("page" in query) {
             const events = hits
                 .filter((hit) => hit.kind === "event")
@@ -1827,11 +1867,12 @@ export function memoryTextSearch({
     let result = $state.raw<StructuredMemoryFindResult | null>(null);
     let failure = $state.raw<Unanswered | null>(null);
     let searching = $state(false);
-    let requestNumber = 0;
+    let searchController: AbortController | undefined;
     let readRefresh: number | null = null;
 
     function clear() {
-        requestNumber += 1;
+        searchController?.abort();
+        searchController = undefined;
         searched = null;
         result = null;
         failure = null;
@@ -1842,15 +1883,17 @@ export function memoryTextSearch({
     async function search(q: string) {
         const { chaId, chatId } = chat();
         const atRefresh = refresh();
-        const number = ++requestNumber;
+        searchController?.abort();
+        const controller = new AbortController();
+        searchController = controller;
         readRefresh = atRefresh;
         searched = q;
         searching = true;
         result = null;
         failure = null;
 
-        const answer = await findStructuredMemory({ chaId, chatId }, { q });
-        if (number !== requestNumber) return;
+        const answer = await findStructuredMemory({ chaId, chatId }, { q }, controller.signal);
+        if (controller.signal.aborted) return;
         const current = chat();
         if (
             current.chaId !== chaId ||
@@ -1877,7 +1920,7 @@ export function memoryTextSearch({
         ref.chatId;
         clear();
         return () => {
-            requestNumber += 1;
+            searchController?.abort();
         };
     });
 
@@ -2030,13 +2073,14 @@ export function readStructuredMemoryRuns(
     ref: ChatRef,
     cursor = 0,
     revision?: string,
-    options?: { summary?: boolean },
+    options?: { summary?: boolean; signal?: AbortSignal },
 ): Promise<StructuredMemoryResult<StructuredMemoryRunsRound>> {
     const tied = revision === undefined ? "" : `&revision=${encodeURIComponent(revision)}`;
     return readAnswer(
         `${chatPath(ref)}/runs?cursor=${cursor}${tied}${options?.summary ? "&view=summary" : ""}`,
         (body) => parseRunsRound(body, cursor),
         roundRefusalOf,
+        { signal: options?.signal },
     );
 }
 
@@ -2257,14 +2301,20 @@ export function buildStructuredMemoryPackage(
  */
 export function buildStructuredMemoryLog(
     ref: ChatRef,
+    signal?: AbortSignal,
 ): Promise<StructuredMemoryResult<{ name: string; bytes: Uint8Array }>> {
     return readAtOneRevision(async () => {
         const runs: StructuredMemoryLogRun[] = [];
-        const read = await readRounds(`${chatPath(ref)}/runs`, parseRunsRound, (round) => {
-            for (const run of round.runs) {
-                runs.push(run);
-            }
-        });
+        const read = await readRounds(
+            `${chatPath(ref)}/runs`,
+            parseRunsRound,
+            (round) => {
+                for (const run of round.runs) {
+                    runs.push(run);
+                }
+            },
+            { signal },
+        );
         if (read.outcome !== "ok") {
             return read;
         }
@@ -2457,13 +2507,14 @@ export function reconcileMemoryCoverage(
     hashOf: (message: HashedMessage, like?: string) => string,
     greeting: MemoryGreetingSource | null = null,
 ): StructuredMemoryCoverage {
-    return {
-        ...facts,
-        events: reconcileMemoryEvents(facts.events, messages, hashOf).map(({ greetingChanged, ...event }) => ({
-            ...event,
-            ...(memoryGreetingChanged(event, greeting) ? { greetingChanged: true as const } : {}),
-        })),
-    };
+    // Anchor positions use the full message order. The reconciler hashes only messages named by sources.
+    const events = reconcileMemoryEvents(facts.events, messages, hashOf).map((event) => {
+        if (memoryGreetingChanged(event, greeting)) return { ...event, greetingChanged: true as const };
+        if (event.greetingChanged === undefined) return event;
+        const { greetingChanged, ...current } = event;
+        return current;
+    });
+    return { ...facts, events };
 }
 
 /** A row's fields that the join decides. */
@@ -2687,16 +2738,22 @@ export type MemoryTimelineRow<E = StructuredMemoryCoverageEvent> = {
  * from its newest message still present, as the flow lane ages an event: the `char` messages with text
  * at or after it that a send reads (`eligibleHistory`), at least 1.
  */
+export type MemoryTimelineMessage = Pick<Message, "chatId" | "role" | "disabled"> & { hasText: boolean };
+
 export function memoryTimelineRows<
     E extends Pick<StructuredMemoryCoverageEvent, "messageIds" | "sourceIndex" | "greeting">,
->(events: readonly E[], messages: readonly DeepReadonly<Message>[]): MemoryTimelineRow<E>[] {
+>(events: readonly E[], messages: readonly DeepReadonly<Message | MemoryTimelineMessage>[]): MemoryTimelineRow<E>[] {
     const indexes = memoryMessageIndexes(messages);
     const read = eligibleHistory(messages.map(({ disabled }, index) => ({ disabled, index }))).messages;
     const eligible = new Set(read.map(({ index }) => index));
     const turnsFrom = new Array<number>(messages.length);
     for (let index = messages.length - 1, turns = 0; index >= 0; index--) {
-        const { role, data } = messages[index];
-        if (eligible.has(index) && role === "char" && data.trim() !== "") {
+        const message = messages[index];
+        if (
+            eligible.has(index) &&
+            message.role === "char" &&
+            ("hasText" in message ? message.hasText : message.data.trim() !== "")
+        ) {
             turns++;
         }
         turnsFrom[index] = turns;

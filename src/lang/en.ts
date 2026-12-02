@@ -4646,6 +4646,7 @@ export const languageEnglish = {
     translate: "Translate",
     branch: "Branch",
     branchedText: "This chat has been branched from {}.",
+    listWindow: { previous: "Previous rows", next: "Next rows" },
     loadMore: "Load More",
     disableMessage: "Disable Message",
     disableAbove: "Cut Messages for AI",

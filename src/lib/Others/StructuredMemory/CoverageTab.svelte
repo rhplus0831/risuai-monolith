@@ -3,7 +3,7 @@
     import { chatHypaV3Preset, chatMemoryEnabled } from "../../../../shared/chatMemory.ts";
     import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
     import { ChevronDownIcon, ChevronRightIcon } from "@lucide/svelte";
-    import { untrack } from "svelte";
+    import { onDestroy, untrack } from "svelte";
     import { language } from "src/lang";
     import type { OpenAIChat } from "src/ts/process/index.svelte";
     import {
@@ -55,14 +55,22 @@
 
     let facts = $state.raw<StructuredMemoryCoverage | null>(null);
     let failure = $state<string | null>(null);
-    let readNumber = 0;
+    let controller: AbortController | undefined;
+    let mounted = true;
+    onDestroy(() => {
+        mounted = false;
+        controller?.abort();
+    });
 
     /** Reads the facts. An answer for another chat, or one a newer read replaced, changes nothing. */
     async function read() {
+        if (!mounted) return;
         const ref = chatRef;
-        const number = ++readNumber;
-        const result = await readStructuredMemoryCoverage(ref, CHAT_MEMORY_WRITE_DEADLINE_MS);
-        if (number !== readNumber || ref.chaId !== chatRef.chaId || ref.chatId !== chatRef.chatId) {
+        controller?.abort();
+        controller = new AbortController();
+        const { signal } = controller;
+        const result = await readStructuredMemoryCoverage(ref, CHAT_MEMORY_WRITE_DEADLINE_MS, signal);
+        if (signal.aborted || ref.chaId !== chatRef.chaId || ref.chatId !== chatRef.chatId) {
             return;
         }
         if (result.outcome === "ok") {
@@ -75,6 +83,8 @@
 
     $effect(() => {
         refresh;
+        chatRef.chaId;
+        chatRef.chatId;
         untrack(() => void read());
     });
 

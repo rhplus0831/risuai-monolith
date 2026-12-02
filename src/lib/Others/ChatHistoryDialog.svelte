@@ -17,13 +17,13 @@
         type ChatHistoryDialogTarget,
         type ChatHistoryFailure,
     } from "src/ts/checkpoints/chatHistory.svelte";
-    import type { ChatHistoryCaptureSummary } from "../../../shared/chatHistory.ts";
+    import { CHAT_HISTORY_LIST_LIMIT, type ChatHistoryCaptureSummary } from "../../../shared/chatHistory.ts";
 
     /**
      * The capture dialog of one lineage (`chatHistoryDialog`, `src/ts/checkpoints/chatHistory.svelte.ts`): its
      * captures newest first, grouped by local day, one page at a time with "Load more" following the page's
-     * `next`. An action takes the selected row when pressed and holds `chatHistoryBusy` until the list is read
-     * again, as far as it was shown; one runs at a time. "New chat" requires an existing, non-archived
+     * `next`. Actions run one at a time. Refreshes are bounded to the initial two pages; longer lists
+     * use the returned capture or deletion to keep the current window. "New chat" requires an existing, non-archived
      * character, and the client checks again after its read. Preview, "Save as file", pin and delete are
      * available even for archived groups or deleted characters. A capture whose read answers `corrupt`
      * stays listed, marked damaged.
@@ -36,6 +36,10 @@
 
     let { target, close }: Props = $props();
     const strings = language.storagePage.chatHistory.dialog;
+    const RELOAD_PAGES = 2;
+    const ROWS_PER_WINDOW = CHAT_HISTORY_LIST_LIMIT * RELOAD_PAGES;
+    let rowOffset = $state(0);
+    let pagesLoaded = 0;
     let captures: ChatHistoryCaptureSummary[] = $state([]);
     let next: number | null = $state(null);
     let selectedId: string | null = $state(null);
@@ -46,7 +50,7 @@
     const owner = $derived(findCharacter(target.characterId));
     const ownerArchived = $derived(isArchivedGroup(owner));
     const characterThere = $derived(owner !== undefined && !ownerArchived);
-    const days = $derived(groupByDay(captures));
+    const days = $derived(groupByDay(captures.slice(rowOffset, rowOffset + ROWS_PER_WINDOW)));
     let closeButton: HTMLButtonElement | undefined = $state();
     let active = true;
 
@@ -78,19 +82,23 @@
     }
 
     /**
-     * Reads the list again from the newest capture, as many pages as cover the rows shown before. A lineage
-     * the store does not have lists nothing; any other failure keeps the rows shown.
+     * Refreshes at most two pages from the newest capture. A missing lineage clears the list;
+     * other failures keep the rows already shown.
      */
     async function reload() {
-        const shown = captures.length;
+        const shown = Math.min(captures.length, ROWS_PER_WINDOW);
+        let pages = 0;
         const rows: ChatHistoryCaptureSummary[] = [];
         let cursor: number | undefined;
         let following: number | null = null;
         do {
             const page = await listChatHistoryCaptures(target, cursor);
+            pages++;
             if (!active) return;
             if (page.outcome !== "ok") {
                 if (page.outcome === "refused" && page.reason === "missing") {
+                    rowOffset = 0;
+                    pagesLoaded = 0;
                     captures = [];
                     next = null;
                     selectedId = null;
@@ -102,7 +110,8 @@
             rows.push(...page.value.captures);
             following = page.value.next;
             cursor = following ?? undefined;
-        } while (cursor !== undefined && rows.length < shown);
+        } while (pages < RELOAD_PAGES && cursor !== undefined && rows.length < shown);
+        pagesLoaded = pages;
         captures = unique(rows);
         next = following;
         if (!captures.some((row) => row.id === selectedId)) selectedId = null;
@@ -120,7 +129,12 @@
             const page = await listChatHistoryCaptures(target, next);
             if (!active) return;
             if (page.outcome === "ok") {
+                const previousCount = captures.length;
+                pagesLoaded++;
                 captures = unique([...captures, ...page.value.captures]);
+                if (previousCount >= rowOffset + ROWS_PER_WINDOW && captures.length > previousCount) {
+                    moveWindow(rowOffset + ROWS_PER_WINDOW);
+                }
                 next = page.value.next;
             } else {
                 report(page);
@@ -130,7 +144,12 @@
         }
     }
 
-    /** One action on `row`, then the list read again; an unexpected error (a refused chat) is shown as it is. */
+    function moveWindow(offset: number) {
+        rowOffset = offset;
+        selectedId = null;
+    }
+
+    /** The first window can be refreshed while keeping longer lists and their cursors intact. */
     function act(
         row: ChatHistoryCaptureSummary | undefined,
         action: (row: ChatHistoryCaptureSummary) => Promise<void>,
@@ -143,7 +162,7 @@
             } catch (error) {
                 alertError(error instanceof Error ? error : String(error));
             }
-            if (active) await reload();
+            if (active && pagesLoaded <= RELOAD_PAGES) await reload();
         }).finally(() => (pending = false));
     }
 
@@ -184,6 +203,7 @@
         act(selected, async (row) => {
             const result = await pinChatHistoryCapture(row.id, !row.pinned);
             if (result.outcome !== "ok") failed(row, result);
+            else if (active) captures = captures.map((capture) => (capture.id === row.id ? result.value : capture));
         });
     }
 
@@ -192,6 +212,12 @@
             if (!(await alertConfirm(strings.deleteConfirm(new Date(row.createdAt).toLocaleString())))) return;
             const result = await deleteChatHistory({ scope: "captures", ids: [row.id] });
             if (result.outcome !== "ok") failed(row, result);
+            else if (active) {
+                captures = captures.filter(({ id }) => id !== row.id);
+                if (rowOffset > 0 && rowOffset >= captures.length) rowOffset -= ROWS_PER_WINDOW;
+                selectedId = null;
+                damaged = damaged.filter((id) => id !== row.id);
+            }
         });
     }
 </script>
@@ -289,13 +315,32 @@
                         </ul>
                     </section>
                 {/each}
-                {#if next !== null}
-                    <button
-                        class="bg-darkbutton hover:bg-selected rounded px-3 py-2 self-start disabled:opacity-50"
-                        {disabled}
-                        onclick={loadMore}>{strings.loadMore}</button
-                    >
-                {/if}
+                <div class="flex flex-wrap gap-2">
+                    {#if rowOffset > 0}
+                        <button
+                            class="bg-darkbutton hover:bg-selected rounded px-3 py-2 disabled:opacity-50"
+                            {disabled}
+                            onclick={() => moveWindow(rowOffset - ROWS_PER_WINDOW)}
+                        >
+                            {language.listWindow.previous}
+                        </button>
+                    {/if}
+                    {#if rowOffset + ROWS_PER_WINDOW < captures.length}
+                        <button
+                            class="bg-darkbutton hover:bg-selected rounded px-3 py-2 disabled:opacity-50"
+                            {disabled}
+                            onclick={() => moveWindow(rowOffset + ROWS_PER_WINDOW)}
+                        >
+                            {language.listWindow.next}
+                        </button>
+                    {:else if next !== null}
+                        <button
+                            class="bg-darkbutton hover:bg-selected rounded px-3 py-2 disabled:opacity-50"
+                            {disabled}
+                            onclick={loadMore}>{strings.loadMore}</button
+                        >
+                    {/if}
+                </div>
             </div>
             <section aria-label={strings.preview} class="bg-bgcolor rounded p-3 min-w-0">
                 <h3 class="font-bold mb-2">{strings.preview}</h3>

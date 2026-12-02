@@ -22,7 +22,7 @@
     import { chatHypaV3Preset, chatMemoryEnabled } from "../../../../shared/chatMemory.ts";
     import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
     import { RefreshCcwIcon, XIcon } from "@lucide/svelte";
-    import { onDestroy, setContext, untrack } from "svelte";
+    import { getAbortSignal, onDestroy, setContext, untrack } from "svelte";
     import { get } from "svelte/store";
     import { hostMode } from "src/ts/network/remoteHost";
     import { topEscapeOwner } from "src/ts/gui/dialogLayers";
@@ -37,6 +37,7 @@
     import {
         cancelMemoryTask,
         memoryTaskAwaitingSync,
+        memoryTaskNeedsRevisionPoll,
         memoryTaskFenced,
         memoryTaskStatus,
     } from "src/ts/process/memoryTasks.svelte";
@@ -180,7 +181,7 @@
     let syncCheck = $state(0);
     $effect(() => {
         syncCheck;
-        if (!chatRef || !memoryTaskAwaitingSync(chatRef)) {
+        if (!chatRef || !memoryTaskNeedsRevisionPoll(chatRef)) {
             return;
         }
         const timer = setTimeout(() => (syncCheck += 1), 1000);
@@ -306,12 +307,13 @@
         return (value: StructuredMemoryContentsAnswer) => keepContents(value, ref, number, identity);
     }
 
-    async function readContents() {
+    async function readContents(signal: AbortSignal) {
         const ref = chatRef;
         if (!ref) return;
         const identity = chatIdentity;
         const number = ++contentsRead;
-        const result = await readStructuredMemoryContents(ref);
+        const result = await readStructuredMemoryContents(ref, signal);
+        if (signal.aborted) return;
         if (result.outcome === "ok") {
             keepContents(result.value, ref, number, identity);
         } else if (number > acceptedContentsRead && identity === chatIdentity) {
@@ -322,15 +324,25 @@
     }
 
     let contentsIdentity: string | null = null;
+    let contentsRefresh: number | undefined;
     $effect(() => {
-        refresh;
+        const atRefresh = refresh;
+        activeTab.value;
         const identity = chatIdentity;
         if (contentsIdentity !== identity) {
             contentsIdentity = identity;
+            contentsRefresh = undefined;
             contentsFacts = null;
             contentsFailure = null;
         }
-        untrack(() => void readContents());
+        if (!identity || contentsRefresh === atRefresh) return;
+        const signal = getAbortSignal();
+        untrack(
+            () =>
+                void readContents(signal).then(() => {
+                    if (!signal.aborted) contentsRefresh = atRefresh;
+                }),
+        );
     });
 
     const messages = $derived(chatRef ? (findChat(chatRef)?.message ?? []) : []);

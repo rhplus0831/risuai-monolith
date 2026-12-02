@@ -33,7 +33,7 @@
     let contents = $state.raw<StructuredMemoryContentsAnswer | null>(null);
     let failure = $state<string | null>(null);
     let sending = $state(false);
-    let readNumber = 0;
+    let contentsController: AbortController | undefined;
     let mounted = true;
 
     const ordered = $derived([...(contents?.heldCandidates ?? [])].sort(compareHeldCandidatePriority));
@@ -42,17 +42,23 @@
     const eventIds = $derived(new Set(contents?.events.map(({ id }) => id)));
     const controlsOff = $derived(readOnly || sending || (contents?.adoption.adoptable ?? 0) > 0);
 
-    onDestroy(() => (mounted = false));
+    onDestroy(() => {
+        mounted = false;
+        contentsController?.abort();
+    });
 
     const sameChat = (ref: MemoryPanelTabProps["chatRef"]) =>
         ref.chaId === chatRef.chaId && ref.chatId === chatRef.chatId;
 
     async function readContents() {
         const ref = chatRef;
-        const number = ++readNumber;
+        if (!mounted) return;
+        contentsController?.abort();
+        const controller = new AbortController();
+        contentsController = controller;
         const publish = beginContentsRead?.(ref);
-        const result = await readStructuredMemoryContents(ref);
-        if (!mounted || number !== readNumber || !sameChat(ref)) return;
+        const result = await readStructuredMemoryContents(ref, controller.signal);
+        if (!mounted || controller.signal.aborted || !sameChat(ref)) return;
         if (result.outcome === "ok") {
             contents = result.value;
             failure = null;
@@ -65,6 +71,8 @@
 
     $effect(() => {
         refresh;
+        chatRef.chaId;
+        chatRef.chatId;
         untrack(() => {
             if (!sending) void readContents();
         });
@@ -78,7 +86,7 @@
         if (!mounted || !sameChat(ref) || controlsOff || before !== contents) return;
 
         sending = true;
-        readNumber += 1;
+        contentsController?.abort();
         try {
             const result = await actStructuredMemoryHeld(ref, before.revision, body);
             if (!mounted || !sameChat(ref)) return;

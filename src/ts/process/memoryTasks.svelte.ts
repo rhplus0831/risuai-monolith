@@ -7,7 +7,14 @@ import {
 } from "../../../shared/events.ts";
 import type { MemoryTaskState, MemoryTaskStatus } from "../../../shared/jobs.ts";
 import { compareRevision, RESOURCE_EPOCH_HEADER, type ResourceRevisionListing } from "../../../shared/resources.ts";
-import { chatEntry, findChat, heldChatRevision, onChatTrashed, type ChatRef } from "../storage/chatStore.svelte";
+import {
+    chatEntry,
+    findChat,
+    heldChatRevision,
+    onChatRemoved,
+    onChatTrashed,
+    type ChatRef,
+} from "../storage/chatStore.svelte";
 import { readWithDeadline } from "../storage/readDeadline";
 import { waitForResourceFlush } from "../storage/resourceFlushWait";
 import { flushResources, GenerationBlockedError, noteRemoteChanges } from "../storage/resourceSync.svelte";
@@ -49,8 +56,12 @@ type Fence =
 const LIVE_STATES: ReadonlySet<MemoryTaskState> = new Set(["queued", "running"]);
 const TERMINAL_STATES: ReadonlySet<MemoryTaskState> = new Set(["done", "failed", "cancelled", "skipped"]);
 
-/** Every chat's last known status (the server's effective one), by chat status key. */
+const TERMINAL_STATUS_LIMIT = 64;
+const OBSERVATION_LIMIT = 128;
+
+/** Live tasks and the most recently updated terminal statuses, by chat status key. */
 const statuses = new SvelteMap<string, MemoryTaskEntry>();
+const terminalKeys = new Set<string>();
 /** The hydration-pending fences, by chat status key. */
 const fences = new SvelteMap<string, Fence>();
 /** Chats whose manual start answered that their next send hands a task off. */
@@ -58,8 +69,8 @@ const pendingManualChats = new SvelteSet<string>();
 /** The chats with a start or cancel request in flight, with the request's token. */
 const requests = new SvelteMap<string, number>();
 /** Per chat: bumped by every frame, `hello` entry, or observed trash, so a late answer can tell it is older. */
-const observed = new Map<string, number>();
-let observingTrash = false;
+const observed = new Map<string, { generation: number; evictedTaskId?: string }>();
+let watchingTaskChats = false;
 /** Bumped by a reset (another epoch): requests and listings of the old lifetime change nothing. */
 let lifetime = 0;
 let helloSeq = 0;
@@ -141,7 +152,68 @@ function parseEntry(value: unknown): MemoryTaskEntry | null {
 }
 
 function observe(key: string) {
-    observed.set(key, (observed.get(key) ?? 0) + 1);
+    const previous = observed.get(key);
+    observed.delete(key);
+    observed.set(key, { ...previous, generation: (previous?.generation ?? 0) + 1 });
+}
+
+function rememberStatus(key: string, entry: MemoryTaskEntry) {
+    statuses.set(key, entry);
+    terminalKeys.delete(key);
+    if (isLive(entry.status)) return;
+    terminalKeys.add(key);
+    if (terminalKeys.size <= TERMINAL_STATUS_LIMIT) return;
+    const oldest = terminalKeys.values().next().value!;
+    const terminal = statuses.get(oldest);
+    const observation = observed.get(oldest);
+    if (terminal && observation && requests.has(oldest)) observation.evictedTaskId = terminal.status.taskId;
+    terminalKeys.delete(oldest);
+    statuses.delete(oldest);
+}
+
+function pruneObservations() {
+    if (observed.size <= OBSERVATION_LIMIT) return;
+    let retained = 0;
+    for (const [key] of [...observed].reverse()) {
+        const status = statuses.get(key)?.status;
+        const fence = fences.get(key);
+        const settled = fence?.kind === "revision" && holdsRevision(refOf(key), fence.revision);
+        if (settled) fences.delete(key);
+        if (requests.has(key) || (status && isLive(status)) || (fence && !settled)) continue;
+        if (++retained > OBSERVATION_LIMIT) observed.delete(key);
+    }
+}
+
+function watchTaskChats() {
+    if (watchingTaskChats) return;
+    watchingTaskChats = true;
+    onChatTrashed((ref) => {
+        const key = keyOf(ref.chaId, ref.chatId);
+        pendingManualChats.delete(key);
+        observe(key);
+        pruneObservations();
+    });
+    onChatRemoved(({ chaId, chatId }) => {
+        const keys =
+            chatId === null
+                ? new Set([
+                      ...statuses.keys(),
+                      ...fences.keys(),
+                      ...pendingManualChats,
+                      ...requests.keys(),
+                      ...observed.keys(),
+                  ])
+                : [keyOf(chaId, chatId)];
+        for (const key of keys) {
+            if (refOf(key).chaId !== chaId) continue;
+            terminalKeys.delete(key);
+            statuses.delete(key);
+            fences.delete(key);
+            pendingManualChats.delete(key);
+            requests.delete(key);
+            observed.delete(key);
+        }
+    });
 }
 
 /**
@@ -192,13 +264,15 @@ export function noteMemoryTaskFrame(frame: unknown) {
     if (!entry) {
         return;
     }
+    watchTaskChats();
     const key = keyOf(entry.characterId, entry.chatId);
     observe(key);
     const status = entry.status;
     if (isLive(status)) {
-        statuses.set(key, entry);
+        rememberStatus(key, entry);
         fences.set(key, { kind: "live", taskId: status.taskId });
         pendingManualChats.delete(key);
+        pruneObservations();
         return;
     }
     const current = statuses.get(key)?.status;
@@ -209,9 +283,10 @@ export function noteMemoryTaskFrame(frame: unknown) {
     ) {
         return;
     }
-    statuses.set(key, entry);
+    rememberStatus(key, entry);
     const next = revisionFence(key, status.terminalRevision);
     setFence(key, next);
+    pruneObservations();
     if (next) {
         noteRemoteChanges({
             resources: [],
@@ -230,6 +305,7 @@ export function noteMemoryTaskFrame(frame: unknown) {
  * start still in flight keeps its fence for its answer. Returns the token for the listing.
  */
 export function noteMemoryTaskHello(entries: unknown): number {
+    watchTaskChats();
     helloSeq += 1;
     const snapshot = new Map<string, MemoryTaskEntry>();
     for (const value of Array.isArray(entries) ? entries : []) {
@@ -240,11 +316,13 @@ export function noteMemoryTaskHello(entries: unknown): number {
     }
     const tracked = new Set([...statuses.keys(), ...fences.keys(), ...snapshot.keys()]);
     statuses.clear();
-    for (const [key, entry] of snapshot) {
-        statuses.set(key, entry);
-    }
+    terminalKeys.clear();
     for (const key of tracked) {
         observe(key);
+        delete observed.get(key)!.evictedTaskId;
+    }
+    for (const [key, entry] of snapshot) rememberStatus(key, entry);
+    for (const key of tracked) {
         const status = snapshot.get(key)?.status;
         if (status && isLive(status)) {
             fences.set(key, { kind: "live", taskId: status.taskId });
@@ -253,6 +331,7 @@ export function noteMemoryTaskHello(entries: unknown): number {
             setFence(key, { kind: "listing", hello: helloSeq });
         }
     }
+    pruneObservations();
     return helloSeq;
 }
 
@@ -274,12 +353,14 @@ export function noteMemoryTaskListing(hello: number, listing: ResourceRevisionLi
             setFence(key, revisionFence(key, revisions.get(key) ?? null));
         }
     }
+    pruneObservations();
 }
 
 /** Forgets every status, fence, and request (the database was replaced: another epoch). */
 export function resetMemoryTasks() {
     lifetime += 1;
     statuses.clear();
+    terminalKeys.clear();
     fences.clear();
     pendingManualChats.clear();
     requests.clear();
@@ -312,6 +393,12 @@ export function memoryTaskAwaitingSync(ref: ChatRef): boolean {
         (fence?.kind === "uncertain" || fence?.kind === "listing" || fence?.kind === "revision") &&
         memoryTaskFenced(ref)
     );
+}
+
+/** Only a revision fence can resolve by checking the held chat again. */
+export function memoryTaskNeedsRevisionPoll(ref: ChatRef): boolean {
+    const fence = fences.get(keyOf(ref.chaId, ref.chatId));
+    return fence?.kind === "revision" && !holdsRevision(ref, fence.revision);
 }
 
 /** Whether the chat's manual start waits for its next send (reactive). */
@@ -431,15 +518,20 @@ async function exclusive(
     if (requests.has(key)) {
         return { outcome: "busy" };
     }
+    watchTaskChats();
     const token = ++requestSeq;
     const life = lifetime;
     requests.set(key, token);
     try {
-        const result = await request(token, () => life === lifetime);
-        return life === lifetime ? result : { outcome: "superseded" };
+        const current = () => life === lifetime && requests.get(key) === token;
+        const result = await request(token, current);
+        return current() ? result : { outcome: "superseded" };
     } finally {
         if (requests.get(key) === token) {
             requests.delete(key);
+            const observation = observed.get(key);
+            if (observation) delete observation.evictedTaskId;
+            pruneObservations();
         }
     }
 }
@@ -454,18 +546,9 @@ async function exclusive(
  * live retry.
  */
 export function startMemoryTask(ref: ChatRef): Promise<MemoryTaskActionResult> {
-    // Register after module initialization, but before any request can miss a trash observation.
-    if (!observingTrash) {
-        onChatTrashed((ref) => {
-            const key = keyOf(ref.chaId, ref.chatId);
-            pendingManualChats.delete(key);
-            observe(key);
-        });
-        observingTrash = true;
-    }
     const key = keyOf(ref.chaId, ref.chatId);
     return exclusive(key, async (token, current) => {
-        const seen = observed.get(key) ?? 0;
+        const seen = observed.get(key)?.generation ?? 0;
         fences.set(key, { kind: "starting", request: token, prior: fences.get(key) });
         const ownsFence = () => {
             const fence = fences.get(key);
@@ -520,14 +603,15 @@ export function startMemoryTask(ref: ChatRef): Promise<MemoryTaskActionResult> {
                     const entry = parseEntry({ characterId: ref.chaId, chatId: ref.chatId, status: answer.status });
                     if (entry && isLive(entry.status)) {
                         if (ownsFence()) {
-                            const unchanged = (observed.get(key) ?? 0) === seen;
-                            if (!unchanged && statuses.get(key)?.status.taskId === entry.status.taskId) {
+                            const unchanged = (observed.get(key)?.generation ?? 0) === seen;
+                            const knownTask = statuses.get(key)?.status.taskId ?? observed.get(key)?.evictedTaskId;
+                            if (!unchanged && knownTask === entry.status.taskId) {
                                 release();
                             } else {
                                 fences.set(key, { kind: "live", taskId: entry.status.taskId });
                                 pendingManualChats.delete(key);
                                 if (unchanged) {
-                                    statuses.set(key, entry);
+                                    rememberStatus(key, entry);
                                 }
                             }
                         }
@@ -535,7 +619,7 @@ export function startMemoryTask(ref: ChatRef): Promise<MemoryTaskActionResult> {
                     }
                 }
                 if (answer.outcome === "pendingManual") {
-                    if ((observed.get(key) ?? 0) === seen) {
+                    if ((observed.get(key)?.generation ?? 0) === seen) {
                         pendingManualChats.add(key);
                         result = { outcome: "pendingManual" };
                     } else {

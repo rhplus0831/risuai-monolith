@@ -482,3 +482,28 @@ describe("Storage chat history", () => {
         }
     });
 });
+
+it("mounts up to 100 lineages and navigates loaded windows without fetching them again", async () => {
+    const lineages = Array.from({ length: 102 }, (_, index) => ({
+        ...connected,
+        chatId: `chat-${index}`,
+        chatName: `Chat ${index}`,
+    }));
+    mocks.list.mockImplementation(async ({ cursor = 0 }) => ({
+        outcome: "ok",
+        value: { lineages: lineages.slice(cursor, cursor + 50), next: cursor < 100 ? cursor + 50 : null },
+    }));
+    await open();
+    for (let page = 0; page < 2; page++) {
+        button(labels.loadMore).click();
+        await settle();
+    }
+    expect(shownChats()).toEqual(["Chat 100", "Chat 101"]);
+    button(language.listWindow.previous).click();
+    await settle();
+    expect(shownChats()).toEqual(lineages.slice(0, 100).map(({ chatName }) => chatName));
+    button(language.listWindow.next).click();
+    await settle();
+    expect(shownChats()).toEqual(["Chat 100", "Chat 101"]);
+    expect(mocks.list).toHaveBeenCalledTimes(3);
+});

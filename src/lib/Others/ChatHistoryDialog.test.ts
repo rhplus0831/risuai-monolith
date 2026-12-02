@@ -198,6 +198,47 @@ describe("chat history dialog", () => {
         expect(button(labels.delete).disabled).toBe(true);
     });
 
+    it("mounts two pages per window and patches pins and deletions in a longer list without refetching", async () => {
+        rows = Array.from({ length: 102 }, (_, index) => row(index));
+        mocks.list.mockImplementation(async (_target, cursor = 0, limit = 50) => ({
+            outcome: "ok",
+            value: { captures: rows.slice(cursor, cursor + limit), next: cursor < 100 ? cursor + limit : null },
+        }));
+        const times = (captures: ChatHistoryCaptureSummary[]) =>
+            captures.map(({ createdAt }) => new Date(createdAt).toISOString());
+        await render();
+        for (let page = 0; page < 2; page++) {
+            button(labels.loadMore).click();
+            await settle();
+        }
+        expect(listedTimes()).toEqual(times(rows.slice(100)));
+        button(language.listWindow.previous).click();
+        await settle();
+        expect(listedTimes()).toEqual(times(rows.slice(0, 100)));
+        button(language.listWindow.next).click();
+        await settle();
+
+        const selected = rows[100];
+        select(selected);
+        mocks.pin.mockResolvedValue({ outcome: "ok", value: { ...selected, pinned: true } });
+        button(labels.pin).click();
+        await settle();
+        expect(mocks.pin).toHaveBeenCalledExactlyOnceWith(selected.id, true);
+        expect(button(labels.unpin).disabled).toBe(false);
+        expect(target.querySelectorAll(`span[title="${labels.pinned}"]`)).toHaveLength(1);
+        expect(listedTimes()).toEqual(times(rows.slice(100)));
+
+        mocks.remove.mockResolvedValue({
+            outcome: "ok",
+            value: { captures: 1, lineages: 0, pagesRemoved: 1, bytesFreed: 10 },
+        });
+        button(labels.delete).click();
+        await settle();
+        expect(mocks.remove).toHaveBeenCalledExactlyOnceWith({ scope: "captures", ids: [selected.id] });
+        expect(listedTimes()).toEqual(times(rows.slice(101)));
+        expect(listRequests().map(({ cursor }) => cursor)).toEqual([undefined, 50, 100]);
+    });
+
     it("reports a character gone during creation, hides New chat and still saves the selected capture", async () => {
         rows = [row(0)];
         let resolve!: (result: Awaited<ReturnType<History["newChatFromCapture"]>>) => void;

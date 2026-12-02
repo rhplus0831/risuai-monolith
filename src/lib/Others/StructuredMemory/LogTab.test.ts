@@ -577,3 +577,35 @@ it("loads a summary first and reuses its details after collapsing the card", asy
     expect(query("[data-memory-run-answer]")?.textContent).toBe("Stored diagnostic detail");
     expect(requests()).toEqual([runsPath, detailPath]);
 });
+
+it("mounts up to 100 runs, moves between windows and starts filtered runs from the first window", async () => {
+    const runs = Array.from({ length: 102 }, (_, index) => ({
+        id: `run-${index}`,
+        kind: "record",
+        result: "recorded",
+        modelName: `Model ${index}`,
+    }));
+    await open();
+    serveResponseAt(runsPath, () => round(runs.slice(0, 100), { total: 102, next: 100 }));
+    serveResponseAt(`${contentsPath}/runs?cursor=100&revision=r1&view=summary`, () =>
+        round(runs.slice(100), { total: 102 }),
+    );
+    await chooseTab("log");
+    const rows = () => [...target.querySelectorAll("li[data-memory-run]")];
+    const { next, previous } = language.listWindow;
+    expect(rows()).toHaveLength(100);
+
+    pressButton(target, log.loadMore);
+    await settle();
+    expect(rows()).toHaveLength(2);
+    expect(rows()[0].textContent).toContain("Model 100");
+    pressButton(target, previous);
+    expect(rows()).toHaveLength(100);
+    expect(rows()[0].textContent).toContain("Model 0");
+    pressButton(target, next);
+    expect(rows()).toHaveLength(2);
+    pressButton(target, log.filters.record);
+    expect(rows()).toHaveLength(100);
+    expect(rows()[0].textContent).toContain("Model 0");
+    expect(reads("runs")).toHaveLength(2);
+});

@@ -58,7 +58,7 @@ vi.mock(
 );
 vi.mock("src/ts/storage/chatStore.svelte", async () =>
     (await import("src/ts/storage/tests/chatStoreMock")).createChatStoreMock({
-        currentChatRef: () => ({ chaId: "character", chatId: "chat" }),
+        currentChatRef: () => ({ chaId: "character", chatId: mocks.fixture!.chat.id! }),
         findChat: () => mocks.fixture!.chat,
         chatEntry: () => ({ id: "chat", promptPresetId: mocks.fixture!.chat.promptPresetId }),
         pinChat: mocks.pinChat,
@@ -319,6 +319,51 @@ it("renders live text through ChatBody in the newest answer row", () => {
     fixture.session.streamingText = "She is protecting **her sister** from the guide.";
     flushSync();
     expectBody(answer, "She is protecting **her sister** from the guide.", "char");
+});
+
+it.each(["closing and reopening the panel", "switching chats"])(
+    "collapses earlier exchanges but preserves the draft after %s",
+    (change) => {
+        render();
+        expandEarlier();
+        typeQuestion("An unfinished question");
+        if (change === "closing and reopening the panel") {
+            closeOocPanel();
+            flushSync();
+            openOocPanel();
+        } else {
+            fixture.chat.id = "other";
+        }
+        flushSync();
+        expect(element("h3 button", segment("earlier")).getAttribute("aria-expanded")).toBe("false");
+        expect(element<HTMLTextAreaElement>("textarea").value).toBe("An unfinished question");
+    },
+);
+
+it("starts a restored segment collapsed and discards translation flags for removed exchanges", () => {
+    render();
+    expandEarlier();
+    const earlier = fixture.segments[0];
+    const restored = earlier.exchanges[0];
+    const translate = () =>
+        element<HTMLButtonElement>("[data-test-translate]", element("[data-ooc-question]", exchange(restored.id)));
+    translate().click();
+    flushSync();
+    expect(translate().getAttribute("aria-pressed")).toBe("true");
+
+    earlier.exchanges = earlier.exchanges.slice(1);
+    flushSync();
+    expect(document.querySelector(`[data-ooc-exchange="${restored.id}"]`)).toBeNull();
+    earlier.exchanges = [restored, ...earlier.exchanges];
+    flushSync();
+    expect(translate().getAttribute("aria-pressed")).toBe("false");
+
+    fixture.segments.shift();
+    flushSync();
+    expect(document.querySelector('[data-ooc-segment="earlier"]')).toBeNull();
+    fixture.segments.unshift(earlier);
+    flushSync();
+    expect(element("h3 button", segment("earlier")).getAttribute("aria-expanded")).toBe("false");
 });
 
 it("offers attachments only for answered earlier exchanges and renders removable chips from picks", () => {

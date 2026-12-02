@@ -24,7 +24,7 @@ vi.mock("./permissionStore", async () =>
 );
 
 import { fetchNative } from "src/ts/globalApi.svelte";
-import { UNREAD_PLUGIN_STREAM_TIMEOUT_MS } from "./factory";
+import { PLUGIN_STREAM_READ_TIMEOUT_MS, SandboxHost, UNREAD_PLUGIN_STREAM_TIMEOUT_MS } from "./factory";
 import { executePluginV3, loadV3Plugins } from "./v3.svelte";
 
 type Reply = {
@@ -44,6 +44,7 @@ type Reply = {
 
 const url = "https://example.test/plugin-stream";
 let guest: Window;
+let host: SandboxHost;
 let replyToGuest: (reply: Reply) => void;
 const guestPorts = new Set<MessagePort>();
 const send = (data: object) => window.dispatchEvent(new MessageEvent("message", { source: guest, data }));
@@ -96,7 +97,13 @@ beforeEach(async () => {
     vi.spyOn(HTMLIFrameElement.prototype, "contentWindow", "get").mockReturnValue(guest);
     // happy-dom must not execute a second guest: the tests speak its protocol below.
     vi.spyOn(HTMLIFrameElement.prototype, "srcdoc", "set").mockImplementation(() => {});
+    const run = SandboxHost.prototype.run;
+    vi.spyOn(SandboxHost.prototype, "run").mockImplementation(function (this: SandboxHost, ...args) {
+        host = this;
+        return run.apply(this, args);
+    });
     await executePluginV3({ name: "native-fetch-abort", version: "3.0", script: "" } as never);
+    send({ type: "SCRIPT_SETTLED" });
 });
 
 afterEach(async () => {
@@ -217,21 +224,65 @@ describe("unread nativeFetch bodies expire", () => {
         expect(signal.aborted).toBe(false);
     });
 
-    it("keeps a body the plugin has pulled from, however slowly it reads on", async () => {
+    it("keeps delivering chunks while the plugin pulls before each idle deadline", async () => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const cancelled = vi.fn();
-        vi.mocked(fetchNative).mockResolvedValue(bodyOf(["first", "second"], cancelled));
+        const chunks = ["first", "second", "third"];
+        vi.mocked(fetchNative).mockResolvedValue(bodyOf(chunks, cancelled));
         const port = bodyPort(await callNativeFetch("pulled"));
 
-        await vi.advanceTimersByTimeAsync(UNREAD_PLUGIN_STREAM_TIMEOUT_MS - 1);
-        const first = await pull(port);
-        expect(new TextDecoder().decode(first.value)).toBe("first");
-        await vi.advanceTimersByTimeAsync(10 * UNREAD_PLUGIN_STREAM_TIMEOUT_MS);
+        for (const expected of chunks) {
+            await vi.advanceTimersByTimeAsync(UNREAD_PLUGIN_STREAM_TIMEOUT_MS - 1);
+            const chunk = await pull(port);
+            expect(chunk.done).toBe(false);
+            expect(new TextDecoder().decode(chunk.value)).toBe(expected);
+            expect(host.isIdle()).toBe(false);
+        }
         expect(cancelled).not.toHaveBeenCalled();
-        const second = await pull(port);
-        expect(second.done).toBe(false);
-        expect(new TextDecoder().decode(second.value)).toBe("second");
-        expect(hostSignal().aborted).toBe(false);
+    });
+
+    it.each([
+        { stalled: false, timeout: UNREAD_PLUGIN_STREAM_TIMEOUT_MS, error: "Unread plugin response expired" },
+        { stalled: true, timeout: PLUGIN_STREAM_READ_TIMEOUT_MS, error: "Plugin response read timed out" },
+    ])("releases a partially read body with $error", async ({ stalled, timeout, error }) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const cancelled = vi.fn();
+        let startedReading!: () => void;
+        const reading = new Promise<void>((resolve) => {
+            startedReading = resolve;
+        });
+        vi.mocked(fetchNative).mockResolvedValue(
+            new Response(
+                new ReadableStream<Uint8Array>(
+                    {
+                        start(controller) {
+                            controller.enqueue(bytes("first"));
+                        },
+                        pull() {
+                            startedReading();
+                        },
+                        cancel: cancelled,
+                    },
+                    { highWaterMark: 0 },
+                ),
+            ),
+        );
+        const port = bodyPort(await callNativeFetch("partial"));
+        expect(await pull(port)).toMatchObject({ done: false, value: bytes("first") });
+        const message = stalled
+            ? pull(port)
+            : new Promise((resolve) => {
+                  port.onmessage = (event) => resolve(event.data);
+              });
+        if (stalled) await reading;
+
+        expect(host.isIdle()).toBe(false);
+        await vi.advanceTimersByTimeAsync(timeout - 1);
+        expect(cancelled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(cancelled).toHaveBeenCalledTimes(1);
+        expect(await message).toEqual({ done: true, error });
+        expect(host.isIdle()).toBe(true);
     });
 });
 

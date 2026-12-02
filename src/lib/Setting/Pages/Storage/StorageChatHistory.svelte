@@ -55,7 +55,10 @@
 
     let status: ChatHistoryStatusAnswer | null = $state(null);
     let statusError: string | null = $state(null);
+    const ROWS_PER_WINDOW = 100;
+    let rowOffset = $state(0);
     let lineages: ChatHistoryLineageSummary[] = $state([]);
+    const windowRows = $derived(lineages.slice(rowOffset, rowOffset + ROWS_PER_WINDOW));
     let next: number | null = $state(null);
     let listError: string | null = $state(null);
     let listed = $state(false);
@@ -110,6 +113,7 @@
     }
 
     function clearList() {
+        rowOffset = 0;
         lineages = [];
         next = null;
         listError = null;
@@ -145,6 +149,7 @@
                 listError = chatHistoryFailureText(page);
                 return;
             }
+            rowOffset = 0;
             lineages = page.value.lineages;
             next = page.value.next;
             listError = null;
@@ -170,8 +175,12 @@
                 listError = chatHistoryFailureText(page);
                 return;
             }
+            const previousCount = lineages.length;
             const shown = new Set(lineages.map(lineageKey));
             lineages = [...lineages, ...page.value.lineages.filter((lineage) => !shown.has(lineageKey(lineage)))];
+            if (previousCount >= rowOffset + ROWS_PER_WINDOW && lineages.length > previousCount) {
+                rowOffset += ROWS_PER_WINDOW;
+            }
             next = page.value.next;
             listError = null;
         } finally {
@@ -376,7 +385,7 @@
             {/if}
             {#if lineages.length > 0}
                 <ul class="min-w-0 rounded-md border border-darkborderc bg-darkbg">
-                    {#each lineages as lineage (lineageKey(lineage))}
+                    {#each windowRows as lineage (lineageKey(lineage))}
                         <li class="flex min-w-0 items-center gap-2 border-b border-darkborderc p-1 last:border-b-0">
                             <button
                                 type="button"
@@ -413,11 +422,20 @@
                     {/each}
                 </ul>
             {/if}
-            {#if next !== null}
-                <Button size="sm" className="self-start" disabled={reading} onclick={() => void loadMore()}
-                    >{strings.loadMore}</Button
-                >
-            {/if}
+            <div class="flex flex-wrap gap-2">
+                {#if rowOffset > 0}
+                    <Button size="sm" disabled={reading} onclick={() => (rowOffset -= ROWS_PER_WINDOW)}>
+                        {language.listWindow.previous}
+                    </Button>
+                {/if}
+                {#if rowOffset + ROWS_PER_WINDOW < lineages.length}
+                    <Button size="sm" disabled={reading} onclick={() => (rowOffset += ROWS_PER_WINDOW)}>
+                        {language.listWindow.next}
+                    </Button>
+                {:else if next !== null}
+                    <Button size="sm" disabled={reading} onclick={() => void loadMore()}>{strings.loadMore}</Button>
+                {/if}
+            </div>
         </section>
         {#if notice !== null}<p role="status" class="text-textcolor2">{notice}</p>{/if}
         <section class="flex min-w-0 flex-col gap-2" aria-label={strings.fileTitle}>

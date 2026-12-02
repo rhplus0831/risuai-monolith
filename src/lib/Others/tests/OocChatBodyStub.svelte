@@ -14,3 +14,6 @@
 
 <!-- Expose the real child's input boundary without loading the Markdown/translation pipeline. -->
 <div data-chat-body data-msg-display={msgDisplay} data-role={role} data-idx={idx}>{msgDisplay}</div>
+<button type="button" data-test-translate aria-pressed={translated} onclick={() => (translated = !translated)}>
+    Translate
+</button>

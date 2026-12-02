@@ -769,6 +769,93 @@ describe("Summarize now and Cancel", () => {
     });
 });
 
+it("retains the latest 64 terminal statuses and leaves live tasks intact", async () => {
+    const { tasks } = await boot();
+    const refs = Array.from({ length: 65 }, (_, index) => ({ chaId: "c", chatId: `terminal-${index}` }));
+    tasks.noteMemoryTaskFrame(entry(live("live", "running")));
+    for (const [index, ref] of refs.entries()) {
+        tasks.noteMemoryTaskFrame(entry(terminal(`task-${index}`, "done", null), ref));
+    }
+    expect(tasks.memoryTaskStatus(refK)).toEqual(live("live", "running"));
+    expect(tasks.memoryTaskFenced(refK)).toBe(true);
+    expect(refs.filter((ref) => tasks.memoryTaskStatus(ref) === null)).toEqual([refs[0]]);
+});
+
+it("prunes inactive observation generations beyond 128 chats while retaining live observations", async () => {
+    const { tasks } = await boot();
+    const refs = Array.from({ length: 130 }, (_, index) => ({ chaId: "c", chatId: `observed-${index}` }));
+    // Inactive observations serve as generation counters for later requests and have no public reader.
+    const pruned: string[] = [];
+    const remove = Map.prototype.delete;
+    const deletions = vi.spyOn(Map.prototype, "delete").mockImplementation(function (this: Map<string, unknown>, key) {
+        if ((key === "c\u0000k" || String(key).startsWith("c\u0000observed-")) && this.has(key)) {
+            const value = this.get(key);
+            if (value && typeof value === "object" && Object.hasOwn(value, "generation")) pruned.push(key);
+        }
+        return remove.call(this, key);
+    });
+    try {
+        tasks.noteMemoryTaskFrame(entry(live("running", "running")));
+        for (const [index, ref] of refs.entries()) {
+            tasks.noteMemoryTaskFrame(entry(terminal(`task-${index}`, "done", null), ref));
+        }
+    } finally {
+        deletions.mockRestore();
+    }
+    expect(pruned).toEqual(["c\u0000observed-0", "c\u0000observed-1"]);
+});
+
+it("clears a permanently removed chat's state and ignores its outstanding start answer", async () => {
+    const { tasks, chat, serverRevision } = await boot();
+    tasks.noteMemoryTaskFrame(entry(terminal("previous", "done", null)));
+    routes.answer = async () => json(200, { outcome: "pendingManual" });
+    expect(await tasks.startMemoryTask(refK)).toEqual({ outcome: "pendingManual" });
+
+    const entered = deferred<void>();
+    const answer = deferred<Response>();
+    routes.answer = () => {
+        entered.resolve();
+        return answer.promise;
+    };
+    const starting = tasks.startMemoryTask(refK);
+    await entered.promise;
+    expect(tasks.memoryTaskRequestPending(refK)).toBe(true);
+    expect(tasks.memoryTaskFenced(refK)).toBe(true);
+    chat.settleDeletedChat(refK, serverRevision());
+    answer.resolve(json(200, { outcome: "queued", status: live("late", "queued") }));
+
+    expect(await starting).toEqual({ outcome: "superseded" });
+    expect(tasks.memoryTaskStatus(refK)).toBeNull();
+    expect(tasks.memoryTaskFenced(refK)).toBe(false);
+    expect(tasks.memoryTaskPendingManual(refK)).toBe(false);
+    expect(tasks.memoryTaskRequestPending(refK)).toBe(false);
+});
+
+it("needs revision polling only for a revision ahead of the held chat", async () => {
+    const { tasks, taskWrite, settle, awaiting } = await boot();
+    const poll = () => tasks.memoryTaskNeedsRevisionPoll(refK);
+    expect(poll()).toBe(false);
+    routes.answer = async () => {
+        throw new TypeError("Start answer lost");
+    };
+    expect(await tasks.startMemoryTask(refK)).toMatchObject({ outcome: "failed" });
+    expect(awaiting()).toBe(true);
+    expect(poll()).toBe(false);
+
+    tasks.noteMemoryTaskHello([]);
+    expect(awaiting()).toBe(true);
+    expect(poll()).toBe(false);
+    tasks.noteMemoryTaskFrame(entry(live("running", "running")));
+    expect(poll()).toBe(false);
+
+    tasks.noteMemoryTaskFrame(entry(terminal("running", "done", taskWrite(["Updated summary"]))));
+    expect(awaiting()).toBe(true);
+    expect(poll()).toBe(true);
+    await settle();
+    expect(awaiting()).toBe(false);
+    expect(poll()).toBe(false);
+});
+
 describe("memory fences on digest-matched reconnects", () => {
     let feed: typeof import("../network/eventFeed") | undefined;
     afterEach(() => {

@@ -1,7 +1,21 @@
+import { fileURLToPath } from "node:url";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { configDefaults, defineConfig } from "vitest/config";
 import { requireHuman } from "./util/requireHuman.mjs";
 import { lucideImports } from "./vitest.lucideImports.ts";
+
+const imageDataUrl = fileURLToPath(new URL("./src/ts/process/files/htmlToImageDataUrl.ts", import.meta.url));
+const boundedImageResources = {
+    name: "bounded-html-to-image-resources",
+    enforce: "pre" as const,
+    resolveId(source: string, importer?: string) {
+        if (
+            /^html-to-image\/(?:es|lib)\/dataurl(?:\.js)?$/.test(source) ||
+            (/^\.\/dataurl(?:\.js)?$/.test(source) && /\/html-to-image\/(?:es|lib)\//.test(importer ?? ""))
+        )
+            return imageDataUrl;
+    },
+};
 
 // Every Vitest run loads this file once in the main process, so this gate covers `pnpm test` and a
 // direct `vitest` alike: without CI, HUMAN, or AGENT_TEST it prints the notice and exits.
@@ -11,7 +25,7 @@ requireHuman("vitest");
 export default defineConfig({
     // `lucideImports` keeps each test from importing every icon (see the file).
     // `configFile: false`: there is no svelte.config.js, and the lookup logs a line on every run.
-    plugins: [lucideImports(), svelte({ configFile: false })],
+    plugins: [boundedImageResources, lucideImports(), svelte({ configFile: false })],
     resolve: {
         alias: {
             src: "/src",
@@ -19,6 +33,7 @@ export default defineConfig({
         conditions: ["browser"],
     },
     test: {
+        server: { deps: { inline: [/html-to-image/] } },
         environment: "happy-dom",
         setupFiles: ["vitest.setup.ts"],
         // happy-dom 21 turns iframe page loading off by default (its SSRF hardening). The network

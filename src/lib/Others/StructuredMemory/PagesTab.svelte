@@ -7,7 +7,7 @@
         LockIcon,
         PlusIcon,
     } from "@lucide/svelte";
-    import { onDestroy, untrack } from "svelte";
+    import { getAbortSignal, onDestroy, untrack } from "svelte";
     import { useEditorDraft, useEditorDraftScope } from "src/ts/gui/editorDrafts.svelte";
     import { chatOwnerToken } from "src/ts/storage/chatStore.svelte";
     import { language } from "src/lang";
@@ -101,7 +101,7 @@
      * naming it. Manage keeps the events alone behind a closed row and asks when it opens. The event list
      * is newest first with unknown positions last, and shows the newest `RECENT_EVENTS` and every event
      * graded important until a person asks for all, so a page every event names stays short. Chat,
-     * selection, refresh, and read-number guards discard old answers.
+     * selection or refresh changes cancel superseded reads.
      *
      * An open section editor keeps its base body. A read or revert that changes that body closes the editor
      * with `changed`, so an old draft cannot replace new writer text. Read-only keeps the draft and disables
@@ -170,12 +170,18 @@
 
     let contents = $state.raw<StructuredMemoryContentsAnswer | null>(null);
     let failure = $state<string | null>(null);
-    let contentsNumber = 0;
+    let contentsController: AbortController | undefined;
     let mounted = true;
-    onDestroy(() => (mounted = false));
+    onDestroy(() => {
+        mounted = false;
+        contentsController?.abort();
+        coverageController?.abort();
+        recordController?.abort();
+        namingController?.abort();
+    });
     let coverage = $state.raw<StructuredMemoryCoverage | null>(null);
     let coverageFailure = $state<string | null>(null);
-    let coverageNumber = 0;
+    let coverageController: AbortController | undefined;
     let coverageRead: number | null = null;
 
     let selectedId = $state<string | null>(null);
@@ -184,7 +190,7 @@
     let copy = $state.raw<StructuredMemoryRecordAnswer<"pages"> | null>(null);
     let sceneBudget = $state.raw<StructuredMemoryRecordAnswer["sceneBudget"] | null>();
     let recordFailure = $state<string | null>(null);
-    let recordNumber = 0;
+    let recordController: AbortController | undefined;
     /** One edit at a time: while one is out the controls are off and no read replaces the copy. */
     let sending = $state(false);
 
@@ -300,7 +306,7 @@
     let wasOpen = $state<string[]>([]);
     let namingResult = $state.raw<StructuredMemoryFindResult | null>(null);
     let namingFailure = $state<string | null>(null);
-    let namingNumber = 0;
+    let namingController: AbortController | undefined;
     let namingRead: number | null = null;
     /** The open history entry and its diff, one at a time. */
     let openEntry = $state<string | null>(null);
@@ -515,10 +521,13 @@
     async function readNamingEvents(id: string) {
         const ref = chatRef;
         const atRefresh = refresh;
-        const number = ++namingNumber;
+        if (!mounted) return;
+        namingController?.abort();
+        const controller = new AbortController();
+        namingController = controller;
         namingRead = atRefresh;
-        const result = await findStructuredMemory(ref, { page: id });
-        if (number !== namingNumber || !sameChat(ref) || selectedId !== id || atRefresh !== refresh) {
+        const result = await findStructuredMemory(ref, { page: id }, controller.signal);
+        if (controller.signal.aborted || !sameChat(ref) || selectedId !== id || atRefresh !== refresh) {
             return;
         }
         if (result.outcome === "ok") {
@@ -533,10 +542,13 @@
     async function readCoverage() {
         const ref = chatRef;
         const atRefresh = refresh;
-        const number = ++coverageNumber;
+        if (!mounted) return;
+        coverageController?.abort();
+        const controller = new AbortController();
+        coverageController = controller;
         coverageRead = atRefresh;
-        const result = await readStructuredMemoryCoverage(ref, CHAT_MEMORY_WRITE_DEADLINE_MS);
-        if (number !== coverageNumber || !sameChat(ref) || refresh !== atRefresh) return;
+        const result = await readStructuredMemoryCoverage(ref, CHAT_MEMORY_WRITE_DEADLINE_MS, controller.signal);
+        if (controller.signal.aborted || !sameChat(ref) || refresh !== atRefresh) return;
         if (result.outcome === "ok") {
             coverage = result.value;
             coverageFailure = null;
@@ -561,10 +573,12 @@
     async function readContents() {
         if (!mounted) return;
         const ref = chatRef;
-        const number = ++contentsNumber;
+        contentsController?.abort();
+        const controller = new AbortController();
+        contentsController = controller;
         const publish = beginContentsRead?.(ref);
-        const result = await readStructuredMemoryContents(ref);
-        if (!mounted || number !== contentsNumber || !sameChat(ref)) {
+        const result = await readStructuredMemoryContents(ref, controller.signal);
+        if (!mounted || controller.signal.aborted || !sameChat(ref)) {
             return;
         }
         if (result.outcome === "ok") {
@@ -665,9 +679,12 @@
     /** Reads page `id` into the copy. `noticed`: a refused edit has just said the memory changed. */
     async function readRecord(id: string, noticed = false) {
         const ref = chatRef;
-        const number = ++recordNumber;
-        const result = await readStructuredMemoryRecord(ref, "pages", id);
-        if (number !== recordNumber || !sameChat(ref)) {
+        if (!mounted) return;
+        recordController?.abort();
+        const controller = new AbortController();
+        recordController = controller;
+        const result = await readStructuredMemoryRecord(ref, "pages", id, { signal: controller.signal });
+        if (controller.signal.aborted || !sameChat(ref)) {
             return;
         }
         if (result.outcome !== "ok") {
@@ -690,24 +707,21 @@
         const ref = chatRef;
         sceneBudget = undefined;
         if (effectiveView !== "manage" || sending || page?.data.type !== "scene") return;
-        let current = true;
+        const signal = getAbortSignal();
         const model = getModelInfoForMode("model", chatDisplayIds(ref));
         const pluginModel =
             model.id.startsWith("pluginmodel:::") && pluginHooks.providers.has(model.id.slice("pluginmodel:::".length))
                 ? model
                 : undefined;
-        void readStructuredMemoryRecord(ref, "pages", page.data.id, { sceneBudget: true, pluginModel }).then(
+        void readStructuredMemoryRecord(ref, "pages", page.data.id, { sceneBudget: true, pluginModel, signal }).then(
             (result) => {
-                if (!current) return;
+                if (signal.aborted) return;
                 sceneBudget =
                     result.outcome === "ok" && result.value.revision === page.revision
                         ? (result.value.sceneBudget ?? null)
                         : null;
             },
         );
-        return () => {
-            current = false;
-        };
     });
 
     /** Reads what the tab shows. While an edit is out the copy waits for its answer, which is newer. */
@@ -720,6 +734,8 @@
 
     $effect(() => {
         refresh;
+        chatRef.chaId;
+        chatRef.chatId;
         untrack(() => read());
     });
 
@@ -740,7 +756,7 @@
         chatRef.chaId;
         chatRef.chatId;
         untrack(() => {
-            namingNumber += 1;
+            namingController?.abort();
             namingOpen = false;
             namingAll = false;
             knowledgeAll = false;
@@ -822,6 +838,7 @@
             } else {
                 preserveForms();
                 resetTools();
+                recordController?.abort();
                 selectedId = null;
                 copy = null;
                 editor = null;
@@ -881,7 +898,7 @@
         const before = copy;
         sending = true;
         // A read on its way may have been answered from before this edit.
-        recordNumber += 1;
+        recordController?.abort();
         copy = { ...before, data: applied };
         const result = await request(ref, before.revision);
         sending = false;
@@ -1037,6 +1054,7 @@
                 openEntry = null;
                 resetTools();
                 if (page === null) {
+                    recordController?.abort();
                     selectedId = null;
                     copy = null;
                 } else {
@@ -1090,8 +1108,8 @@
         const type = newNoteType;
         const submitted = noteDraft.submit();
         sending = true;
-        recordNumber += 1;
-        contentsNumber += 1;
+        recordController?.abort();
+        contentsController?.abort();
         const result = await structuredMemoryPageTool(ref, contents.revision, {
             kind: "create",
             type,

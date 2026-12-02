@@ -3,7 +3,8 @@
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
-import { memoryRunView } from "src/ts/process/structuredMemory.svelte";
+import { memoryMessageHash, memoryRunView, memoryTimelineRows } from "src/ts/process/structuredMemory.svelte";
+import { applyServerGeneration, endServerJob, heldMessageById, setMessageText } from "src/ts/storage/chatStore.svelte";
 import { ensureAuth } from "src/ts/storage/serverAuth";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import MemoryEventFacts from "./MemoryEventFacts.svelte";
@@ -14,6 +15,10 @@ const { authFetch } = vi.hoisted(() => ({ authFetch: vi.fn<typeof import("src/ts
 vi.mock("src/ts/storage/serverAuth", async () =>
     (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({ authFetch }),
 );
+vi.mock("src/ts/process/structuredMemory.svelte", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("src/ts/process/structuredMemory.svelte")>();
+    return { ...actual, memoryTimelineRows: vi.fn(actual.memoryTimelineRows) };
+});
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 const ref = { chaId: "owner", chatId: "chat" };
 const route = "/api/memory/structured/owner/chat";
@@ -564,4 +569,78 @@ it("shows more loaded groups before fetching older coverage and only reads the s
     expect(target.querySelectorAll("[data-memory-group]")).toHaveLength(32);
     expect(windowReads()).toEqual([coverage, firstStory, olderCoverage, olderStory]);
     expect(target.textContent).toContain("01-01");
+});
+
+it("rescans Timeline for turn eligibility and cited edits while a growing uncited reply leaves rows alone", async ({
+    onTestFinished,
+}) => {
+    vi.useFakeTimers();
+    document.body.appendChild(target);
+    const cited = { chatId: "cited", role: "char" as const, data: "An event happened" };
+    installFlatDatabaseWithChats({
+        characters: [
+            {
+                chaId: ref.chaId,
+                name: "Owner",
+                type: "character",
+                chats: [{ id: ref.chatId, message: [cited, { chatId: "tail", role: "char", data: "" }] }],
+            },
+        ],
+        memoryAlgorithmType: "structuredMemory",
+    });
+    authFetch.mockImplementation(async (url) => {
+        if (url.includes("/coverage?"))
+            return Response.json({
+                revision: "r1",
+                next: null,
+                runs: [],
+                events: [
+                    {
+                        id: "event",
+                        title: "Event",
+                        status: "active",
+                        messageIds: [cited.chatId],
+                        sources: [{ messageId: cited.chatId, hash: memoryMessageHash(cited), index: 0 }],
+                    },
+                ],
+            });
+        if (url.includes("/story?")) return Response.json({ revision: "r1", next: null, events: [] });
+        if (url === route + "/chapters") return Response.json({ revision: "r1", chapters: [] });
+        throw new Error(`Unexpected request ${url}`);
+    });
+    mounted = mount(TimelineTab, {
+        target,
+        props: { chatRef: ref, readOnly: false, refresh: 0, focus: null, open: vi.fn(), jump: vi.fn() },
+    });
+    await settle();
+    const timeline = language.structuredMemory.timeline;
+    [...target.querySelectorAll("button")]
+        .find((button) => button.textContent?.trim() === timeline.views.manage)!
+        .click();
+    await settle();
+    const row = () => target.querySelector<HTMLElement>('[data-memory-event="event"]')!;
+    expect(row().dataset.memoryEventStatus).toBe("active");
+    expect(row().textContent).toContain(timeline.turnsAgo(1));
+
+    const scans = vi.mocked(memoryTimelineRows);
+    scans.mockClear();
+    const jobId = "timeline-stream";
+    const chunk = (seq: number, text: string) =>
+        applyServerGeneration(ref, { jobId, generationId: jobId, messageId: "tail", seq, text });
+    onTestFinished(() => endServerJob(jobId));
+    expect(chunk(1, "Start")).toBe(true);
+    await settle();
+    expect(scans).toHaveBeenCalled();
+    expect(row().textContent).toContain(timeline.turnsAgo(2));
+    scans.mockClear();
+    expect(chunk(2, "Start of a growing reply")).toBe(true);
+    await settle(250);
+    expect(heldMessageById(ref, "tail")?.data).toBe("Start of a growing reply");
+    expect(scans).not.toHaveBeenCalled();
+    expect(row().textContent).toContain(timeline.turnsAgo(2));
+
+    setMessageText(ref, cited.chatId, "The source was edited");
+    await settle();
+    expect(scans).toHaveBeenCalled();
+    expect(row().dataset.memoryEventStatus).toBe("stale");
 });

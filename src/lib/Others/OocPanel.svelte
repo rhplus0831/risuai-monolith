@@ -1,5 +1,6 @@
 <script lang="ts">
     import { SettingsIcon, XIcon } from "@lucide/svelte";
+    import { SvelteMap } from "svelte/reactivity";
     import { get } from "svelte/store";
     import { language } from "src/lang";
     import { alertConfirm, doingAlert, terminalNotice } from "src/ts/alert";
@@ -46,13 +47,13 @@
      */
     let draft = $state("");
     let panel: HTMLDivElement | undefined = $state();
-    let expanded = $state<Record<string, boolean>>({});
     let settingsFor = $state<string | null>(null);
     let settingsContainer: HTMLDivElement | undefined = $state();
     let settingsButton: HTMLButtonElement | undefined = $state();
     let settingsPopover: HTMLDivElement | undefined = $state();
 
     const ref = $derived(currentChatRef());
+    const rowScope = $derived(oocPanel.open && ref ? chatStatusKey(ref) : null);
     const chat = $derived(ref ? findChat(ref) : undefined);
     const character = $derived(characterList().find((entry) => entry.chaId === ref?.chaId));
     const simpleCharacter = $derived(createSimpleCharacter(character));
@@ -100,13 +101,36 @@
     );
 
     type BodyState = { translated: boolean; translating: boolean; retranslate: boolean };
-    // Each keyed row owns separate translation bindings, retained while its text grows.
-    const bodyStates = new Map<string, BodyState>();
-    function bodyState(key: string): BodyState {
-        const value = bodyStates.get(key);
+    // Translation bindings survive text updates within the current open chat.
+    const rowFlags = $derived.by(() => {
+        rowScope;
+        return {
+            bodyStates: new Map<string, { question: BodyState; answer: BodyState }>(),
+            expanded: new SvelteMap<string, boolean>(),
+        };
+    });
+
+    $effect(() => {
+        const { bodyStates, expanded } = rowFlags;
+        if (rowScope === null) return;
+        const segmentIds = new Set(segments.map(({ id }) => id));
+        const exchangeIds = new Set(segments.flatMap(({ exchanges }) => exchanges.map(({ id }) => id)));
+        for (const id of bodyStates.keys()) {
+            if (!exchangeIds.has(id)) bodyStates.delete(id);
+        }
+        for (const id of expanded.keys()) {
+            if (!segmentIds.has(id)) expanded.delete(id);
+        }
+    });
+
+    function bodyState(id: string) {
+        const value = rowFlags.bodyStates.get(id);
         if (value) return value;
-        const created = $state({ translated: false, translating: false, retranslate: false });
-        bodyStates.set(key, created);
+        const created = $state({
+            question: { translated: false, translating: false, retranslate: false },
+            answer: { translated: false, translating: false, retranslate: false },
+        });
+        rowFlags.bodyStates.set(id, created);
         return created;
     }
 
@@ -324,17 +348,16 @@
                             <h3>
                                 <button
                                     class="mb-2 w-full rounded-md border border-darkborderc p-2 text-left text-sm hover:bg-selected"
-                                    aria-expanded={expanded[segment.id] ?? false}
-                                    onclick={() => (expanded[segment.id] = !expanded[segment.id])}
+                                    aria-expanded={rowFlags.expanded.get(segment.id) ?? false}
+                                    onclick={() =>
+                                        rowFlags.expanded.set(segment.id, !rowFlags.expanded.get(segment.id))}
                                     >{language.oocPanel.earlierSegment(segment.exchanges.length)}</button
                                 >
                             </h3>
                         {/if}
-                        {#if segment.current || expanded[segment.id]}
+                        {#if segment.current || rowFlags.expanded.get(segment.id)}
                             {#each segment.exchanges as exchange (exchange.id)}
-                                {@const rowKey = `${chatStatusKey(target)}\u0000${exchange.id}`}
-                                {@const questionBody = bodyState(`${rowKey}\u0000question`)}
-                                {@const answerBody = bodyState(`${rowKey}\u0000answer`)}
+                                {@const { question: questionBody, answer: answerBody } = bodyState(exchange.id)}
                                 {@const streaming = session.busy && session.streamingExchangeId === exchange.id}
                                 {@const answer =
                                     session.streamingExchangeId === exchange.id && session.streamingText

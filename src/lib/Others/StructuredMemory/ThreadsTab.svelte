@@ -84,12 +84,14 @@
     let mounted = true;
     onDestroy(() => {
         mounted = false;
+        contentsController?.abort();
+        recordController?.abort();
     });
 
     /** The tab's copy of the contents, whose `revision` the next edit names. */
     let contents = $state.raw<StructuredMemoryContentsAnswer | null>(null);
     let failure = $state<string | null>(null);
-    let readNumber = 0;
+    let contentsController: AbortController | undefined;
     let sending = $state(false);
     let reviewing = $state(false);
     let noSuggestions = $state(false);
@@ -122,7 +124,7 @@
     let openId = $state<string | null>(null);
     let openThread = $state.raw<MemoryThread | null>(null);
     let openFailure = $state<string | null>(null);
-    let openNumber = 0;
+    let recordController: AbortController | undefined;
 
     const messages = $derived(findChat(chatRef)?.message ?? []);
     const from = $derived.by(() => {
@@ -244,10 +246,13 @@
     /** Reads the contents. An answer for another chat, or one a newer read replaced, changes nothing. */
     async function readContents() {
         const ref = chatRef;
-        const number = ++readNumber;
+        if (!mounted) return;
+        contentsController?.abort();
+        const controller = new AbortController();
+        contentsController = controller;
         const publish = beginContentsRead?.(ref);
-        const result = await readStructuredMemoryContents(ref);
-        if (!mounted || number !== readNumber || !sameChat(ref)) {
+        const result = await readStructuredMemoryContents(ref, controller.signal);
+        if (!mounted || controller.signal.aborted || !sameChat(ref)) {
             return;
         }
         if (result.outcome === "ok") {
@@ -265,9 +270,12 @@
 
     async function readOpen(id: string) {
         const ref = chatRef;
-        const number = ++openNumber;
-        const result = await readStructuredMemoryRecord(ref, "threads", id);
-        if (!mounted || number !== openNumber || !sameChat(ref)) {
+        if (!mounted) return;
+        recordController?.abort();
+        const controller = new AbortController();
+        recordController = controller;
+        const result = await readStructuredMemoryRecord(ref, "threads", id, { signal: controller.signal });
+        if (!mounted || controller.signal.aborted || !sameChat(ref)) {
             return;
         }
         if (result.outcome === "ok") {
@@ -292,11 +300,13 @@
 
     $effect(() => {
         refresh;
+        chatRef.chaId;
+        chatRef.chatId;
         untrack(read);
     });
 
     function toggle(id: string) {
-        openNumber += 1;
+        recordController?.abort();
         openThread = null;
         openFailure = null;
         openId = openId === id ? null : id;
@@ -334,7 +344,7 @@
         const submitted = threadDraft.submit();
         sending = true;
         // A read on its way may have been answered from before this edit.
-        readNumber += 1;
+        contentsController?.abort();
         const result = await editStructuredMemory(ref, before.revision, {
             kind: "threadAdd",
             title: addTitle,
@@ -362,7 +372,7 @@
         if (cleared) addOpen = false;
         setFilter("unresolved");
         setQuery("");
-        openNumber += 1;
+        recordController?.abort();
         openId = data.id;
         openThread = data;
         openFailure = null;
@@ -386,13 +396,13 @@
         sending = true;
         proposals.delete(id);
         // A read on its way may have been answered from before this edit.
-        readNumber += 1;
+        contentsController?.abort();
         const { state, reminder } = change;
         if (state) {
             contents = { ...before, threads: before.threads.map((row) => (row.id === id ? { ...row, state } : row)) };
         }
         if (beforeThread && reminder !== undefined) {
-            openNumber += 1;
+            recordController?.abort();
             openThread = {
                 ...beforeThread,
                 reminder: reminder === "on" ? undefined : beforeThread.reminder === "never" ? "never" : reminder,
@@ -423,7 +433,7 @@
         };
         onContents?.(contents, ref);
         if (openId === id) {
-            openNumber += 1;
+            recordController?.abort();
             openThread = data;
             openFailure = null;
         }

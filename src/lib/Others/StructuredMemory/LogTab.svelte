@@ -67,6 +67,8 @@
     const filters = ["all", "record", "flush", "review", "issues"] as const;
     let filter = $state<(typeof filters)[number]>("all");
 
+    const ROWS_PER_WINDOW = 100;
+    let rowOffset = $state(0);
     let runs = $state.raw<StructuredMemoryLogRun[]>([]);
     type Detail = StructuredMemoryLogRun | { error: string } | "loading";
     let details = $state.raw(new Map<string, Detail>());
@@ -81,13 +83,17 @@
     let reading = $state(false);
     let failure = $state<string | null>(null);
     let exporting = $state(false);
+    let exportController: AbortController | undefined;
     let expanded = $state.raw(new Set<string>());
-    let readNumber = 0;
-    let contentsReadNumber = 0;
+    let runsController: AbortController | undefined;
+    let contentsController: AbortController | undefined;
     let mounted = true;
     onDestroy(() => {
         mounted = false;
         detailController.abort();
+        contentsController?.abort();
+        runsController?.abort();
+        exportController?.abort();
     });
 
     const views = $derived(runs.map((run) => memoryRunView(run)));
@@ -134,13 +140,18 @@
         }),
     );
 
+    const windowRows = $derived(visible.slice(rowOffset, rowOffset + ROWS_PER_WINDOW));
+
     const sameChat = (ref: ChatRef) => ref.chaId === chatRef.chaId && ref.chatId === chatRef.chatId;
 
     async function readContents(ref: ChatRef) {
-        const number = ++contentsReadNumber;
+        if (!mounted) return;
+        contentsController?.abort();
+        const controller = new AbortController();
+        contentsController = controller;
         contents = null;
-        const result = await readStructuredMemoryContents(ref);
-        if (mounted && number === contentsReadNumber && sameChat(ref) && result.outcome === "ok") {
+        const result = await readStructuredMemoryContents(ref, controller.signal);
+        if (mounted && !controller.signal.aborted && sameChat(ref) && result.outcome === "ok") {
             contents = result.value;
         }
     }
@@ -148,17 +159,20 @@
     /** A changed revision restarts pagination from the newest run. */
     async function readRound(cursor: number, held: readonly StructuredMemoryLogRun[], tiedTo: string | undefined) {
         const ref = chatRef;
-        const number = ++readNumber;
+        if (!mounted) return;
+        runsController?.abort();
+        const controller = new AbortController();
+        runsController = controller;
         reading = true;
         if (cursor === 0) {
-            detailController.abort();
-            detailController = new AbortController();
-            details = new Map();
-            expanded = new Set();
+            moveWindow(0);
             void readContents(ref);
         }
-        const result = await readStructuredMemoryRuns(ref, cursor, tiedTo, { summary: true });
-        if (!mounted || number !== readNumber || !sameChat(ref)) return;
+        const result = await readStructuredMemoryRuns(ref, cursor, tiedTo, {
+            summary: true,
+            signal: controller.signal,
+        });
+        if (!mounted || controller.signal.aborted || !sameChat(ref)) return;
         if (result.outcome === "refused" && result.reason === "changed" && tiedTo !== undefined) {
             void readRound(0, [], undefined);
             return;
@@ -166,7 +180,11 @@
         reading = false;
         loaded = true;
         if (result.outcome === "ok") {
+            const previousCount = visible.length;
             runs = [...held, ...result.value.runs];
+            if (cursor !== 0 && previousCount >= rowOffset + ROWS_PER_WINDOW && visible.length > previousCount) {
+                moveWindow(rowOffset + ROWS_PER_WINDOW);
+            }
             total = result.value.total;
             next = result.value.next;
             revision = result.value.revision;
@@ -183,6 +201,15 @@
         chatRef.chatId;
         untrack(() => void readRound(0, [], undefined));
     });
+
+    function moveWindow(offset: number) {
+        rowOffset = offset;
+        // Keep detailed bodies only for the current window; collapsed cards can reuse them here.
+        detailController.abort();
+        detailController = new AbortController();
+        details = new Map();
+        expanded = new Set();
+    }
 
     function setDetail(id: string, detail: Detail) {
         details = new Map(details).set(id, detail);
@@ -212,8 +239,12 @@
 
     async function exportLog() {
         exporting = true;
+        const ref = chatRef;
+        const controller = new AbortController();
+        exportController = controller;
         try {
-            const result = await buildStructuredMemoryLog(chatRef);
+            const result = await buildStructuredMemoryLog(ref, controller.signal);
+            if (controller.signal.aborted || !sameChat(ref)) return;
             if (result.outcome === "ok") {
                 await downloadFile(result.value.name, result.value.bytes);
             } else if (result.outcome === "failed" || result.reason !== "epoch") {
@@ -521,7 +552,10 @@
                             : "border-darkborderc text-textcolor2",
                     ]}
                     aria-pressed={filter === value}
-                    onclick={() => (filter = value)}>{text.filters[value]}</button
+                    onclick={() => {
+                        filter = value;
+                        moveWindow(0);
+                    }}>{text.filters[value]}</button
                 >
             {/each}
         </div>
@@ -531,7 +565,7 @@
             <p class="text-textcolor2">{text.noMatches}</p>
         {/if}
         <ul class="flex min-w-0 flex-col gap-2">
-            {#each visible as view (view.id)}
+            {#each windowRows as view (view.id)}
                 {@const isExpanded = expanded.has(view.id)}
                 {@const timestamp = memoryTimestampText(view.startedAt)}
                 {@const model = memoryModelLabel(view.model, view.modelName)}
@@ -660,9 +694,18 @@
                 </li>
             {/each}
         </ul>
-        {#if next !== null}
-            {@const cursor = next}
-            <div class="self-start">
+        <div class="flex flex-wrap gap-2 self-start">
+            {#if rowOffset > 0}
+                <Button size="sm" styled="outlined" onclick={() => moveWindow(rowOffset - ROWS_PER_WINDOW)}>
+                    {language.listWindow.previous}
+                </Button>
+            {/if}
+            {#if rowOffset + ROWS_PER_WINDOW < visible.length}
+                <Button size="sm" styled="outlined" onclick={() => moveWindow(rowOffset + ROWS_PER_WINDOW)}>
+                    {language.listWindow.next}
+                </Button>
+            {:else if next !== null}
+                {@const cursor = next}
                 <Button
                     size="sm"
                     styled="outlined"
@@ -671,7 +714,7 @@
                 >
                     {text.loadMore}
                 </Button>
-            </div>
-        {/if}
+            {/if}
+        </div>
     {/if}
 </div>

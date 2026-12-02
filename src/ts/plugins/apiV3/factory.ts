@@ -531,11 +531,14 @@ await (async function() {
 `;
 
 /**
- * A host stream never pulled within 60 s errors with `Unread plugin response expired` and cancels
- * its reader, ending the fetch and `/proxy` upstream. The guest reconstructs with `highWaterMark: 0`,
- * so only a pending read grants credit; prefetch must not defeat this expiry. No timeout after a pull.
+ * A host stream left without a guest pull for 60 s (initially or between pulls after a partial read)
+ * errors with `Unread plugin response expired` and cancels its reader, ending the fetch and `/proxy`
+ * upstream. The guest reconstructs with `highWaterMark: 0`, so only a pending read grants credit;
+ * prefetch must not defeat this expiry. `PLUGIN_STREAM_READ_TIMEOUT_MS` separately bounds stalled
+ * upstream reads.
  */
 export const UNREAD_PLUGIN_STREAM_TIMEOUT_MS = 60_000;
+export const PLUGIN_STREAM_READ_TIMEOUT_MS = 60_000;
 
 /** Owns one guest's RPC, startup, and activity lifetime; callers must terminate it when unloading. */
 export class SandboxHost {
@@ -837,12 +840,15 @@ export class SandboxHost {
             let credits = 0;
             let reading = false;
             let finished = false;
-            let unreadTimeout: ReturnType<typeof setTimeout> | undefined;
+            let idleTimeout: ReturnType<typeof setTimeout> | undefined;
+            let readTimeout: ReturnType<typeof setTimeout> | undefined;
 
-            const finish = () => {
+            const cleanup = () => {
                 if (finished) return;
                 finished = true;
-                clearTimeout(unreadTimeout);
+                clearTimeout(idleTimeout);
+                clearTimeout(readTimeout);
+                void reader.cancel().catch(() => {});
                 ch.port1.onmessage = null;
                 ch.port1.close();
                 this.activeStreamCleanups.delete(cleanup);
@@ -850,54 +856,58 @@ export class SandboxHost {
                 this.activityChanged();
             };
 
-            const cleanup = () => {
-                reader.cancel().catch(() => {});
-                finish();
+            const fail = (error: string) => {
+                try {
+                    ch.port1.postMessage({ done: true, error });
+                } catch (_) {}
+                cleanup();
             };
+
+            const waitForPull = () => {
+                clearTimeout(idleTimeout);
+                idleTimeout = setTimeout(() => fail("Unread plugin response expired"), UNREAD_PLUGIN_STREAM_TIMEOUT_MS);
+            };
+
             this.activeStreamCleanups.add(cleanup);
             cleanups.push(cleanup);
             remainingStreams++;
-            // An unread body would otherwise hold the host fetch (and a `/proxy` upstream) until the plugin unloads.
-            unreadTimeout = setTimeout(() => {
-                try {
-                    ch.port1.postMessage({ done: true, error: "Unread plugin response expired" });
-                } catch (_) {}
-                cleanup();
-            }, UNREAD_PLUGIN_STREAM_TIMEOUT_MS);
+            waitForPull();
 
             const pump = async () => {
                 if (reading || finished) return;
                 reading = true;
+                clearTimeout(idleTimeout);
                 try {
                     while (credits > 0 && !finished) {
                         credits--;
+                        readTimeout = setTimeout(
+                            () => fail("Plugin response read timed out"),
+                            PLUGIN_STREAM_READ_TIMEOUT_MS,
+                        );
                         const { done, value } = await reader.read();
+                        clearTimeout(readTimeout);
                         if (finished) return;
                         if (done) {
                             ch.port1.postMessage({ done: true });
-                            finish();
+                            cleanup();
                             return;
                         }
                         ch.port1.postMessage({ done: false, value });
                     }
-                } catch (e: any) {
-                    try {
-                        ch.port1.postMessage({ done: true, error: e.message });
-                    } catch (_) {}
-                    finish();
+                } catch (error) {
+                    if (!finished) fail(error instanceof Error ? error.message : String(error));
                 } finally {
                     reading = false;
+                    if (!finished) waitForPull();
                 }
             };
 
             ch.port1.onmessage = (e: MessageEvent) => {
                 if (e.data?.cancel) {
-                    reader.cancel();
-                    finish();
+                    cleanup();
                 } else if (e.data?.pull) {
-                    clearTimeout(unreadTimeout);
                     credits++;
-                    pump();
+                    void pump();
                 }
             };
 

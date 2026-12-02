@@ -1839,6 +1839,136 @@ describe("standing quiet threads", () => {
         expect(stubs.healthFetch.mock.calls.filter(([url]) => url.startsWith(`${threadsPath}?ids=`))).toHaveLength(1);
     });
 
+    it("keeps records only for requested IDs still listed when the report read finishes", async () => {
+        const listed = ["current", "removed", "unrequested"].map((id) => ({ id, turns: 18 }));
+        const report = (threads: typeof listed) =>
+            chat.patchMessage(a, "m2", { generationInfo: { context: quietReport(threads) } });
+        report(listed.slice(0, 2));
+        const { answer, pending } = holdThreadRead();
+        report([listed[0], listed[2]]);
+        answer(threadRound(listed.map(({ id }) => threadRecord(id))));
+        expect((await pending).outcome).toBe("ok");
+
+        // Editing the same report carrier keeps its prior observations.
+        report(listed);
+        expect(status.memoryQuietThreads(a)).toEqual([listed[0]]);
+    });
+
+    it.each(["switching chats", "deleting the chat"])(
+        "cancels quiet reads on %s and ignores late results",
+        async (change) => {
+            serveQuietReads();
+            watch();
+            await settleHealth();
+            expect(status.memoryHealthFacts(a)).toEqual(healthy);
+            const listed = [{ id: "promise", turns: 18 }];
+            chat.patchMessage(a, "m2", { generationInfo: { context: quietReport(listed) } });
+            const { answer, pending } = holdThreadRead();
+            const signal = stubs.healthFetch.mock.calls.at(-1)?.[1]?.signal;
+            expect(signal?.aborted).toBe(false);
+            if (change === "switching chats") {
+                view(b);
+            } else {
+                const revision = `${EPOCH}:1:1`;
+                chat.seedChats(
+                    [a, b].map(({ chaId, chatId }) => ({ characterId: chaId, id: chatId, revision })),
+                    [],
+                );
+                chat.settleDeletedChat(a, revision);
+                expect(chat.chatEntry(a)).toBeUndefined();
+                expect(status.memoryHealthFacts(a)).toBeNull();
+            }
+            await settleHealth();
+            expect(signal?.aborted).toBe(true);
+            answer(threadRound([threadRecord("promise", "done")]));
+            expect(await pending).toEqual({ outcome: "superseded" });
+            if (change === "switching chats") {
+                view(a);
+                expect(status.memoryQuietThreads(a)).toEqual(listed);
+            }
+        },
+    );
+
+    it("keeps quiet observations for at most 16 chats and spares the current chat", async () => {
+        const { installFlatDatabaseWithChats } = await import("../storage/tests/installFlatDatabase");
+        const listed = [{ id: "promise", turns: 18 }];
+        const refs = Array.from({ length: 17 }, (_, index) => ({ chaId: "c", chatId: `quiet-${index}` }));
+        installFlatDatabaseWithChats({
+            characters: [
+                {
+                    chaId: "c",
+                    name: "C",
+                    supaMemory: true,
+                    chats: refs.map(({ chatId }) => ({
+                        id: chatId,
+                        message: [
+                            {
+                                chatId: "report",
+                                role: "char",
+                                data: "Reply",
+                                generationInfo: { context: quietReport(listed) },
+                            },
+                        ],
+                    })),
+                },
+            ],
+        });
+        await enableMemory();
+        view(refs[0]);
+        for (const ref of refs) status.noteMemoryThreadEdit(ref, threadRecord("promise", "done"));
+        expect(refs.filter((ref) => status.memoryQuietThreads(ref).length > 0)).toEqual([refs[1]]);
+    });
+
+    it("drops health and quiet observations when an idle chat is evicted", async () => {
+        const { installFlatDatabaseWithChats } = await import("../storage/tests/installFlatDatabase");
+        const listed = [{ id: "promise", turns: 18 }];
+        const chats = Array.from({ length: chat.MAX_LOADED_CHATS + 3 }, (_, index) => ({
+            id: `loaded-${index}`,
+            message: [
+                { chatId: "report", role: "char", data: "Reply", generationInfo: { context: quietReport(listed) } },
+            ],
+        }));
+        installFlatDatabaseWithChats({ characters: [{ chaId: "c", name: "C", supaMemory: true, chats }] });
+        await enableMemory();
+        const oldest = { chaId: "c", chatId: chats[0].id };
+        const held = chat.findChat(oldest)!;
+        const revision = `${EPOCH}:1:1`;
+        chat.seedChats(
+            chats.map(({ id }) => ({ characterId: "c", id, revision })),
+            [],
+        );
+        view(oldest);
+        serveQuietReads();
+        watch();
+        await settleHealth();
+        expect(status.memoryHealthFacts(oldest)).toEqual(healthy);
+        status.noteMemoryThreadEdit(oldest, threadRecord("promise", "done"));
+        expect(status.memoryQuietThreads(oldest)).toEqual([]);
+
+        for (const { id } of chats.slice(1)) view({ chaId: "c", chatId: id });
+        chat.trimLoadedChats();
+        await settleHealth();
+        expect(chat.findChat(oldest)).toBeUndefined();
+        expect(status.memoryHealthFacts(oldest)).toBeNull();
+
+        const { readRefs } = await import("../storage/resourceClient");
+        vi.mocked(readRefs).mockResolvedValueOnce({
+            epoch: EPOCH,
+            items: [],
+            chats: [
+                {
+                    characterId: "c",
+                    id: oldest.chatId,
+                    revision,
+                    trashedAt: null,
+                    data: JSON.parse(JSON.stringify(held)),
+                },
+            ],
+        });
+        expect(await chat.loadChat(oldest)).toBeDefined();
+        expect(status.memoryQuietThreads(oldest)).toEqual(listed);
+    });
+
     it.each(["a chat switch", "a later report"])("drops a thread read that finishes after %s", async (change) => {
         const listed = [{ id: "promise", turns: 18 }];
         chat.patchMessage(a, "m1", { generationInfo: { context: quietReport(listed) } });

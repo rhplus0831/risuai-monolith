@@ -17,13 +17,14 @@ import {
     patchMessage,
     hasChatWork,
 } from "src/ts/storage/chatStore.svelte";
+import * as resourceSync from "src/ts/storage/resourceSync.svelte";
 import { selection, setChatOpen } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { closePopupEditorSession, hypaV3ModalOpen, loadedStore, popUpEditorStore } from "src/ts/stores.svelte";
 import { chatStatusKey } from "src/ts/process/chatStatus.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { followedJobs } from "src/ts/process/serverCommands";
-import { noteMemoryTaskFrame } from "src/ts/process/memoryTasks.svelte";
+import { noteMemoryTaskFrame, noteMemoryTaskHello, startMemoryTask } from "src/ts/process/memoryTasks.svelte";
 import { alertConfirm } from "src/ts/alert";
 import { pendingMessageJump } from "src/ts/messageSearch.svelte";
 import { requestMemoryPanelTarget, memoryGreetingHash } from "src/ts/process/structuredMemory.svelte";
@@ -174,6 +175,88 @@ it("switches Coverage and Log with SegmentedControl and refreshes after each cha
     expect(reads("runs")).toHaveLength(count + 1);
     click("[data-memory-panel-close]");
     expect(get(hypaV3ModalOpen)).toBe(false);
+});
+
+it("aborts pending contents when switching tabs, switching chats, and unmounting", async () => {
+    const requests: { url: string; signal: AbortSignal; answer: ReturnType<typeof deferred<Response>> }[] = [];
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation((url, init, options) => {
+        if (url !== "/api/memory/structured/c/k" && url !== "/api/memory/structured/c/other") {
+            return fetch(url, init, options);
+        }
+        const answer = deferred<Response>();
+        requests.push({ url, signal: init!.signal!, answer });
+        return answer.promise;
+    });
+    try {
+        await open();
+        expect(requests).toHaveLength(1);
+        expect(requests[0].signal.aborted).toBe(false);
+        await chooseTab("coverage");
+        expect(requests).toHaveLength(2);
+        expect(requests[0].signal.aborted).toBe(true);
+        expect(requests[1].signal.aborted).toBe(false);
+
+        selectChat("c", "other");
+        await settle();
+        expect(requests).toHaveLength(3);
+        expect(requests[1].signal.aborted).toBe(true);
+        expect(requests[2].url).toBe("/api/memory/structured/c/other");
+        expect(requests[2].signal.aborted).toBe(false);
+
+        await unmount(instance!);
+        mountedPanel.instance = undefined;
+        expect(requests[2].signal.aborted).toBe(true);
+    } finally {
+        for (const { answer } of requests) answer.resolve(Response.json({ revision: "late" }));
+    }
+});
+
+it("polls only while a task's terminal revision is ahead of the held chat", async ({ onTestFinished }) => {
+    seedChats(
+        [{ characterId: "c", id: "k", revision: revision(1) }],
+        [{ characterId: "c", revision: revision(1), ids: ["k", "other"] }],
+    );
+    await open();
+    const timeouts = vi.spyOn(globalThis, "setTimeout");
+    onTestFinished(() => {
+        timeouts.mockRestore();
+    });
+    const polls = () => timeouts.mock.calls.filter(([, delay]) => delay === 1000);
+    const status = () => query("[data-memory-panel-read-only]");
+    // The memory-task endpoint loses the start answer, leaving an uncertain fence.
+    const flush = vi.spyOn(resourceSync, "flushResources").mockResolvedValue({ discarded: [], refused: [] });
+    try {
+        expect(await startMemoryTask(ref)).toMatchObject({ outcome: "failed", stage: "request" });
+    } finally {
+        flush.mockRestore();
+    }
+    await settle();
+    expect(status()).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(polls()).toHaveLength(0);
+
+    noteMemoryTaskHello([]);
+    await settle();
+    expect(status()).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(polls()).toHaveLength(0);
+
+    noteMemoryTaskFrame({
+        characterId: "c",
+        chatId: "k",
+        status: { taskId: "finished", state: "done", done: 1, total: 1, terminalRevision: revision(2) },
+    });
+    await settle();
+    expect(polls()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(polls()).toHaveLength(2);
+    expect(status()).not.toBeNull();
+
+    hydrateChat({ characterId: "c", id: "k", revision: revision(2), data: JSON.parse(JSON.stringify(findChat(ref))) });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(status()).toBeNull();
+    expect(polls()).toHaveLength(2);
 });
 
 it("shows rows before token counts and ignores counts from an older coverage join", async () => {

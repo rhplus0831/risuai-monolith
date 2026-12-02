@@ -21,6 +21,7 @@ import {
 } from "../../../shared/structuredMemory.ts";
 import { setEpochMismatchListener, setResourceEpoch } from "../storage/resourceClient";
 import {
+    CHAT_MEMORY_WRITE_DEADLINE_MS,
     readStructuredMemoryCost,
     abandonStructuredMemoryRebuild,
     memoryMessageHash,
@@ -75,6 +76,7 @@ beforeEach(() => {
     setResourceEpoch("epoch");
 });
 afterEach(() => {
+    vi.useRealTimers();
     setEpochMismatchListener(null);
     setResourceEpoch("");
 });
@@ -544,6 +546,88 @@ it("shares pending contents only for the same chat and epoch before a memory wri
     } finally {
         pending.forEach(({ resolve }) => resolve(contents("cleanup")));
         await Promise.all(reads);
+    }
+});
+
+function deferredResponse() {
+    let resolve!: (response: Response) => void;
+    const promise = new Promise<Response>((done) => {
+        resolve = done;
+    });
+    return { promise, resolve };
+}
+
+const contentsAnswer = (revision: string) => Response.json({ revision, pages: [], events: [], threads: [], runs: [] });
+
+it("lets one contents consumer abort without cancelling the shared read", async () => {
+    vi.useFakeTimers();
+    const transport = deferredResponse();
+    authFetch.mockReturnValueOnce(transport.promise);
+    const first = new AbortController();
+    const second = new AbortController();
+    const stopped = vi.fn();
+    const remaining = vi.fn();
+    const reads = [
+        readStructuredMemoryContents(ref, first.signal).then(stopped),
+        readStructuredMemoryContents(ref, second.signal).then(remaining),
+    ];
+    try {
+        expect(authFetch).toHaveBeenCalledTimes(1);
+        const signal = authFetch.mock.calls[0][1]!.signal!;
+        first.abort(new Error("First consumer left"));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(stopped).toHaveBeenCalledExactlyOnceWith({ outcome: "failed", error: "First consumer left" });
+        expect(signal.aborted).toBe(false);
+        expect(remaining).not.toHaveBeenCalled();
+
+        transport.resolve(contentsAnswer("shared"));
+        await Promise.all(reads);
+        expect(remaining).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ outcome: "ok", value: expect.objectContaining({ revision: "shared" }) }),
+        );
+    } finally {
+        transport.resolve(contentsAnswer("cleanup"));
+        await Promise.all(reads);
+    }
+});
+
+it("aborts transport for the last contents consumer and starts a fresh read", async () => {
+    const transport = deferredResponse();
+    authFetch.mockReturnValueOnce(transport.promise).mockResolvedValueOnce(contentsAnswer("fresh"));
+    const consumer = new AbortController();
+    const pending = readStructuredMemoryContents(ref, consumer.signal);
+    const signal = authFetch.mock.calls[0][1]!.signal!;
+    consumer.abort(new Error("Panel closed"));
+    try {
+        expect(signal.aborted).toBe(true);
+        expect(await pending).toEqual({ outcome: "failed", error: "Panel closed" });
+        const next = readStructuredMemoryContents(ref);
+        expect(authFetch).toHaveBeenCalledTimes(2);
+        expect(authFetch.mock.calls[1][1]!.signal!.aborted).toBe(false);
+        expect(await next).toMatchObject({ outcome: "ok", value: { revision: "fresh" } });
+    } finally {
+        transport.resolve(contentsAnswer("old"));
+        await pending;
+    }
+});
+
+it("aborts stalled contents at the read deadline even if transport ignores abort", async () => {
+    vi.useFakeTimers();
+    const transport = deferredResponse();
+    authFetch.mockReturnValueOnce(transport.promise);
+    const settled = vi.fn();
+    const pending = readStructuredMemoryContents(ref).then(settled);
+    try {
+        const signal = authFetch.mock.calls[0][1]!.signal!;
+        await vi.advanceTimersByTimeAsync(CHAT_MEMORY_WRITE_DEADLINE_MS - 1);
+        expect(signal.aborted).toBe(false);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(signal.aborted).toBe(true);
+        expect(settled).toHaveBeenCalledExactlyOnceWith({ outcome: "failed", error: "The memory read timed out" });
+    } finally {
+        transport.resolve(contentsAnswer("late"));
+        await pending;
     }
 });
 

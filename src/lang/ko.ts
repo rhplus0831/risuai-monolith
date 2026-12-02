@@ -4095,6 +4095,7 @@ export const languageKorean = {
         "앱이 계속 시작되지 않는다면 플러그인과 커스텀 CSS, GUI HTML을 끈 안전 부팅 모드로 접속해 보세요: {url}",
     safeBootPluginsOff:
         "현재 안전 부팅 모드로 열려 있어 플러그인이 실행되지 않습니다. 여기서 변경한 설정은 정상적으로 저장되며 일반 모드로 새로고침하면 적용됩니다.",
+    listWindow: { previous: "이전 항목", next: "다음 항목" },
     loadMore: "더 보기",
     pluginUpdateFoundInstallIt: "새 플러그인 업데이트가 있습니다. 지금 설치할까요?",
     noRequestLogs: "기록된 요청 로그가 없습니다.",
