@@ -1,8 +1,8 @@
 # Auxiliary Secrets Write-Only (2026-12-02)
 
-Status: slices landed: 1 (3f8fac17d), 2 (7694016f9), 3 (78bffef43), 4 (c1e3fa023). Audited before its
-run: [report](../reports/audits/plan-runner/auxiliary-secrets-write-only-2026-12-02.md) (no P1 open; A4
-is a Limitation and A7 narrowed D10).
+Status: every slice landed: 1 (3f8fac17d), 2 (7694016f9), 3 (78bffef43), 4 (c1e3fa023), 5 (e0dbcfb15).
+Audited before its run: [report](../reports/audits/plan-runner/auxiliary-secrets-write-only-2026-12-02.md) (no
+P1 open; A4 is a Limitation and A7 narrowed D10).
 
 Sources: the owner's report that "API 키 가리기" (Hide API Keys) protects almost nothing while LLM keys are
 write-only, which leads users to assume every key is held by the server; the write-only `llmSecrets` design
