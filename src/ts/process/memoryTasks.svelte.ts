@@ -131,6 +131,9 @@ function parseEntry(value: unknown): MemoryTaskEntry | null {
     if (fields.terminalRevision !== null && typeof fields.terminalRevision !== "string") {
         return null;
     }
+    if (fields.count !== undefined && (!isCount(fields.count) || !Number.isSafeInteger(fields.count))) {
+        return null;
+    }
     const terminalRevision = fields.terminalRevision as string | null;
     return {
         characterId,
@@ -144,6 +147,7 @@ function parseEntry(value: unknown): MemoryTaskEntry | null {
             terminalRevision,
             ...(typeof fields.reason === "string" ? { reason: fields.reason } : {}),
             ...(typeof fields.error === "string" ? { error: fields.error } : {}),
+            ...(fields.count !== undefined ? { count: fields.count as number } : {}),
             ...(typeof fields.lastCommittedRevision === "string"
                 ? { lastCommittedRevision: fields.lastCommittedRevision }
                 : {}),

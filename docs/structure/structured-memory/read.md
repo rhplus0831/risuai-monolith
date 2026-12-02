@@ -162,8 +162,12 @@ coordinate contents reads with read-only state: a run holds the fence beyond its
 to release it. Read-only falling also catches record-now work inside a generation job.
 
 “Apply now” appears beside a positive `health.pendingPatches` count. An absent count means zero. If health is
-unavailable, the panel counts active marked rows. Pressing submits `memoryFlush`, toasts its result and refreshes. The
-button is disabled while read-only, pressing, or a task or job runs. The count adds no badge or meter state.
+unavailable, the panel counts active marked rows. Contents' `pendingPatchStatus`, omitted then, splits active pending
+events into actionable and held by their stored targets ([deferring](page-updates.md#deferring-page-updates)), reading
+no messages. With held events the line adds both counts, or explains the hold when none is actionable; the button still
+follows the raw count, since a flush settles gone targets. Pressing submits `memoryFlush`, toasts its result and
+refreshes. The button is disabled while read-only, pressing, or a task or job runs. The count adds no badge or meter
+state.
 
 `HeldTab.svelte` shows active and dismissed entries from [Held Candidates](records.md#held-candidates). It refreshes the
 active count through `onContents` and opens the Pages tab after promotion or Timeline when following an event.
@@ -210,9 +214,12 @@ See [Threads](threads.md) for panel targets, quiet-thread reports, composer remi
 
 ### The Evidence missing tab
 
-The panel lists this tab while contents' health counts flagged sections or the tab is selected. `PagesTab` uses
-contents' `unsupportedPages` for its filtered tree. Its contract owns selection and section display. Each accepted
-contents read passes through `onContents` to update the panel count without a second request.
+The panel lists this tab while contents' health counts flagged sections or the tab is selected. With health unavailable
+the counts stay unknown, never 0: a notice says so and the tab stays listed by its page count, because the route still
+scans flagged pages while live pages alone fit `MEMORY_HEALTH_ROUND_BYTES`. Past that, contents set
+`unsupportedPagesUnavailable` and the panel offers Pages instead. `PagesTab` uses contents' `unsupportedPages` for its
+filtered tree. Its contract owns selection and section display. Each accepted contents read passes through `onContents`
+to update the panel count without a second request.
 
 Keep sends `sectionKeep` with the tab's `preserve` checkbox, which starts checked. `keepAll` sends the keeps in turn
 using each answer's revision. `sectionReverts` offers a [revert](records.md#the-revert-route) only when the latest
@@ -398,8 +405,9 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
 - A custom prompt may leave out `{{slot::rules}}`: `takenBack` still shows in the cast, without the rule that says to
   respect it. The test run lists the slot. `memoryWorkCost` does not know a custom prompt's size.
 - A seeded prompt is a copy: a later change of a default frame does not reach it, though a change of a slot's text does.
-- A chat too large for a health read (`unavailable`) lists no flagged page, so it shows no Evidence missing tab and its
-  flagged sections have no keep or one-press revert; the page history's revert still works. Decision: owner, 2026-11-10.
+- A chat whose live pages alone exceed `MEMORY_HEALTH_ROUND_BYTES` lists no flagged page, so it offers Pages instead of
+  the Evidence missing tab and its flagged sections have no keep or one-press revert; the page history's revert still
+  works. Decision: owner, 2026-11-10, narrowed by Structured Memory Quality and Latency D2.
 - The badge is a last observation: memory writes publish nothing, so a writer run or another tab's repair shows at the
   next read. Decision: Structured Memory slice 7e, archive.
 - The badge uses report-derived gap and stale exclusions only for the open chat. Without a held report it derives

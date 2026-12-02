@@ -116,6 +116,7 @@ import {
     samePageNames,
 } from "../prompt/memory/structured/pages.ts";
 import { defaultPrompts } from "../prompt/memory/structured/prompts.ts";
+import { actionablePatchPage } from "../prompt/memory/structured/patches.ts";
 import { memoryWorkCost, rebuildCost } from "../prompt/memory/structured/rebuild.ts";
 import {
     reconcileEvents,
@@ -130,6 +131,39 @@ import { limitedBody } from "./limitedBody.ts";
 import { storeErrorResponse } from "./resources.ts";
 
 export { STRUCTURED_MEMORY_PATH };
+
+/** Stored pending-target status, reading each referenced page at most once and no chat messages. */
+function pendingPatchStatus(
+    store: ResourceStore,
+    characterId: string,
+    chatId: string,
+    contents: MemoryContents,
+): NonNullable<StructuredMemoryContentsAnswer["pendingPatchStatus"]> {
+    const pages = new Map<string, MemoryPage | undefined>();
+    const counts = { actionable: 0, held: 0 };
+    for (const row of contents.events) {
+        if (row.status !== "active" || !row.pendingPatch) continue;
+        const pending: unknown = store.memory.readRecord(characterId, chatId, "events", row.id)?.data.pendingPatch;
+        if (!isPlainObject(pending) || !Array.isArray(pending.targets)) continue;
+        let existing = false;
+        let actionable = false;
+        for (const target of pending.targets) {
+            if (!isPlainObject(target) || typeof target.pageId !== "string") continue;
+            if (!pages.has(target.pageId)) {
+                pages.set(target.pageId, store.memory.readRecord(characterId, chatId, "pages", target.pageId)?.data);
+            }
+            const page = pages.get(target.pageId);
+            existing ||= page !== undefined;
+            if (actionablePatchPage(page)) {
+                actionable = true;
+                break;
+            }
+        }
+        if (actionable) counts.actionable++;
+        else if (existing) counts.held++;
+    }
+    return counts;
+}
 
 /** An edit holds one section at `sectionBodyChars`, which JSON's escapes can lengthen, and its ids. */
 const MAX_EDIT_BODY_BYTES = 64 * 1024;
@@ -656,7 +690,10 @@ type RoundRead = {
  *   `MEMORY_HEALTH_ROUND_BYTES` in stored bytes; 404 `chatGone`. Pages in the trash are listed apart
  *   (`trash`), so every round and route that starts from `pages` leaves them out; the record route still
  *   reads one by id. `unsupportedPages` lists live flagged pages in contents order, computed in SQLite
- *   without parsing records, or an empty list when health is unavailable.
+ *   without parsing records whenever live pages alone fit the health budget. Otherwise the list is empty
+ *   with `unsupportedPagesUnavailable: true`. When health is available, `pendingPatchStatus` counts
+ *   actionable and held active pending events by reading only marked events and their distinct target
+ *   pages, without messages. Events with only permanently deleted targets count as neither.
  * - `GET /api/memory/structured/:characterId/:chatId/records/:kind/:id`: one record as stored, answered
  *   `StructuredMemoryRecordAnswer`; 400 for an unknown kind, 404 `chatGone` or `recordGone`. With
  *   `sceneBudget=1` a scene page also carries `sceneBudget`, its required-lane line counted by the chat's
@@ -970,6 +1007,8 @@ export function registerStructuredMemoryRoutes(
             const { adoptionDeclined, ...listed } = contents;
             const recorded = contents.runs.findLast((run) => isWriterRun(run) && run.result === "recorded");
             const health = store.memory.readHealth([{ characterId, chatId }], MEMORY_HEALTH_ROUND_BYTES)[0]!;
+            const unsupportedPagesUnavailable =
+                contents.pages.reduce((bytes, page) => bytes + page.bytes, 0) > MEMORY_HEALTH_ROUND_BYTES;
             return compressedJson(c, {
                 ...listed,
                 heldCandidates: contents.heldCandidates ?? [],
@@ -981,8 +1020,13 @@ export function registerStructuredMemoryRoutes(
                 rebuild: store.memory.rebuild.status(characterId, chatId),
                 recordedLanguage: (recorded && listedRecord(characterId, chatId, "runs", recorded.id).language) ?? null,
                 health,
-                unsupportedPages:
-                    health === "unavailable" ? [] : store.memory.readUnsupportedPages(characterId, chatId),
+                unsupportedPages: unsupportedPagesUnavailable
+                    ? []
+                    : store.memory.readUnsupportedPages(characterId, chatId),
+                ...(unsupportedPagesUnavailable ? { unsupportedPagesUnavailable: true as const } : {}),
+                ...(health === "unavailable"
+                    ? {}
+                    : { pendingPatchStatus: pendingPatchStatus(store, characterId, chatId, contents) }),
                 writerBlockingReason: writerBlockingReason(store, kinds, characterId, chatId),
             } satisfies StructuredMemoryContentsAnswer);
         } catch (error) {

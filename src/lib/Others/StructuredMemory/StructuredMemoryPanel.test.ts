@@ -1283,6 +1283,60 @@ it("shows pending repairs from health on the writer line below paused", async ()
     expect(query("[data-memory-writer-line]")?.dataset.memoryWriterLine).toBe("paused");
 });
 
+it.each([false, true])(
+    "shows unavailable health without zero counts and keeps page inspection when live pages are over cap: %s",
+    async (overCap) => {
+        serveUnsupported();
+        const fetch = io.authFetch.getMockImplementation()!;
+        io.authFetch.mockImplementation(async (url, init, options) => {
+            const response = await fetch(url, init, options);
+            if (url !== "/api/memory/structured/c/k") return response;
+            return Response.json({
+                ...(await response.json()),
+                health: "unavailable",
+                unsupportedPages: overCap ? [] : ["p", "q"],
+                ...(overCap ? { unsupportedPagesUnavailable: true } : {}),
+            });
+        });
+        await open();
+        const notice = query("[data-memory-health-unavailable]");
+        expect(notice?.textContent).toContain("The health check is unavailable");
+        expect(target.textContent).not.toMatch(/0 unsupported sections|0 pending repairs|Missing evidence \(0/);
+        const button = notice!.querySelector<HTMLButtonElement>("button")!;
+        expect(button.textContent?.trim()).toBe(overCap ? "View pages" : "Missing evidence");
+        const tabs = [...target.querySelectorAll("[data-segment-btn]")].map((tab) => tab.textContent?.trim());
+        if (overCap) expect(tabs.some((label) => label?.startsWith("Missing evidence"))).toBe(false);
+        else expect(tabs).toContain("Missing evidence (2 pages)");
+        button.click();
+        await settle();
+        expect(query(`[data-memory-panel="${overCap ? "pages" : "unsupported"}"]`)).not.toBeNull();
+        expect(query('[data-memory-page="p"]')).not.toBeNull();
+        expect(query('[data-memory-page="clear"]') !== null).toBe(overCap);
+    },
+);
+
+it.each([0, 2])(
+    "explains held updates alongside %s actionable events and leaves Apply now enabled",
+    async (actionable) => {
+        const contents = serveAdoptionContents();
+        contents.adoption.adoptable = 0;
+        contents.pendingPatchStatus = { actionable, held: 3 };
+        if (contents.health === "unavailable") throw new Error("Expected available health");
+        contents.health.pendingPatches = actionable + 3;
+        await open();
+        const line = query("[data-memory-pending-patches]");
+        expect(line?.textContent).toContain(`Page updates waiting for ${actionable + 3} events`);
+        if (actionable) expect(line?.textContent).toContain("2 events ready to apply · 3 events held");
+        else {
+            expect(line?.textContent).toContain("Updates are held on pages in the trash or with every section locked.");
+            expect(line?.textContent).toContain("Restore the pages or unlock sections");
+        }
+        const button = query("[data-memory-pending-patches-action]")!.closest("button")!;
+        expect(button.textContent?.trim()).toBe("Apply now");
+        expect(button.disabled).toBe(false);
+    },
+);
+
 it("shows the paused writer from contents runs when health is unavailable", async () => {
     const contents = serveAdoptionContents();
     contents.adoption.adoptable = 0;

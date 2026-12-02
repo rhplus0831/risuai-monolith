@@ -99,7 +99,8 @@ beyond `maxWriterWindows`, runs up to the cap, and stops at the first window tha
 defines progress and terminal reasons. When every window records, unmarked events that `unmarkedRepairGaps`
 (`reconcile.ts`) reads stale after a rewrite, reroll or removal end the task `done` with reason `repairGap`. One reason
 is published: `warmingFailed` wins over `repairGap`, which wins over `windowsLeft` and the chapter step's
-`usageLogFailed`.
+`usageLogFailed`. Those two carry `count`, which the status line renders through `language.memoryTasks.countedReasons`
+in place of the server's English `error`.
 
 With `chapterAuto` in its captured preset, a detached task that recorded at least one window and has none left can run
 one [chapter step](#the-chapter-call) before publishing `done`. `makeTaskChapter` uses a separate host with cancellation

@@ -474,9 +474,7 @@ export async function exportChat(target: string | ChatRef) {
             mode === "2" &&
             (fileMemory?.entry || fileMemory?.failed || (memory?.outcome === "ok" && memory.value.rows))
         ) {
-            alertNormal(
-                `${language.successExport}\n\nThe HTML file does not include Structured Memory records. Export as JSON to preserve them.`,
-            );
+            alertNormal(`${language.successExport}\n\n${language.structuredMemory.memoryFile.htmlWithoutRecords}`);
         } else {
             alertNormal(language.successExport);
         }

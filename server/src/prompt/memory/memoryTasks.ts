@@ -217,7 +217,7 @@ export type StructuredMemoryWriter = (arg: {
 }) => Promise<StructuredMemoryWriterResult>;
 
 type TerminalState = "done" | "failed" | "cancelled" | "skipped";
-type TerminalDetails = { reason?: string; error?: string };
+type TerminalDetails = { reason?: string; error?: string; count?: number };
 
 /** The abort reason of an ended task: thrown through its host's fence. */
 class MemoryTaskEnd extends Error {
@@ -624,6 +624,7 @@ export function createMemoryTasks(deps: {
         total: counts.total,
         ...(details.reason !== undefined ? { reason: details.reason } : {}),
         ...(details.error !== undefined ? { error: details.error } : {}),
+        ...(details.count !== undefined ? { count: details.count } : {}),
         terminalRevision: store.chatRevision(chatRef.chaId, chatRef.chatId),
         ...(counts.lastCommittedRevision !== undefined ? { lastCommittedRevision: counts.lastCommittedRevision } : {}),
     });
@@ -1294,6 +1295,7 @@ export function createMemoryTasks(deps: {
         const gaps = unmarkedRepairGaps(readEvents(store, input.chatRef), currentMessages);
         if (!details.reason && gaps.length > 0) {
             details.reason = "repairGap";
+            details.count = gaps.length;
             details.error = `${gaps.length} memory ${gaps.length === 1 ? "event is" : "events are"} out of date after a message rewrite, reroll, or removal. Review or re-record them in the Memory panel.`;
         }
         if (windows.length > allowed.length) {
@@ -1314,6 +1316,7 @@ export function createMemoryTasks(deps: {
         }
         if (!details.reason && usageLog.failures > 0) {
             details.reason = "usageLogFailed";
+            details.count = usageLog.failures;
             details.error = `${usageLog.failures} chapter usage log ${usageLog.failures === 1 ? "entry could" : "entries could"} not be saved. Chapter results are preserved, but the Memory log is incomplete.`;
         }
         endRunning(task, "done", details);

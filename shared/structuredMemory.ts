@@ -1260,8 +1260,17 @@ export type StructuredMemoryContentsAnswer = StructuredMemoryContents & {
     rebuild: StructuredMemoryRebuild | null;
     recordedLanguage: string | null;
     health: StructuredMemoryHealthEntry;
-    /** Empty when health is unavailable; computed in SQLite without parsing page records. */
+    /** Live flagged pages, computed in SQLite when live page bytes fit the health budget. */
     unsupportedPages: string[];
+    /** True when live pages alone exceed the scan budget; the empty list then says nothing about evidence. */
+    unsupportedPagesUnavailable?: true;
+    /** Stored active pending events, without checking messages; omitted when health is unavailable. */
+    pendingPatchStatus?: {
+        /** At least one target names a live, non-scene page that accepts patches. */
+        actionable: number;
+        /** No actionable target, but at least one target page still exists. Purged-only events count as neither. */
+        held: number;
+    };
     writerBlockingReason?: "pluginModel" | "requestTrigger" | null;
 };
 

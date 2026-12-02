@@ -77,7 +77,14 @@ import {
     windowSpeaker,
     withoutFrozenTargets,
 } from "./pages.ts";
-import { applyPatches, commitPages, mergePatchTargets, parsePatches, showTargets } from "./patches.ts";
+import {
+    actionablePatchPage,
+    applyPatches,
+    commitPages,
+    mergePatchTargets,
+    parsePatches,
+    showTargets,
+} from "./patches.ts";
 import {
     analysisSlots,
     assembleAnalysisPrompt,
@@ -151,7 +158,8 @@ import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWi
  * - Patch call: after admission, a live window with targets can defer under `patchBatchEvents`, keeping
  *   its resolved targets in the event's `pendingPatch`. The event, scene, threads, created pages and links
  *   still commit. The count, an important event or created page under `patchFlushImportant`, or the
- *   distinct-page limit makes a flush due: one call covers eligible pending events and this window.
+ *   distinct-page limit makes a flush due, counting only actionable pending events and their writable
+ *   live non-scene targets alongside this window. One call covers all eligible pending events and this window.
  *   Each patched or compacted page takes evidence only from the events that named it. A closing attempt
  *   refuses `windowChanged` if an included pending event changed or no longer takes part, or the window
  *   became a repeat; otherwise it settles shown or permanently deleted targets in the same write. Historical windows and dry
@@ -162,7 +170,8 @@ import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWi
  *   is no such failure: that page is listed and the rest commit, keeping refused and trashed targets for retry.
  * - Flush without a window: `flushPendingPatches` makes one pass over eligible pending events and settles
  *   only shown or permanently deleted targets in the same write as the flush run. Its result reports attempted events, pages, refusals,
- *   warnings, model and tokens. A failed call can report a run to its caller. It warms changed sections
+ *   warnings, model and tokens. With nothing shown or settled it succeeds without a run, retaining refusals.
+ *   A failed call can report a run to its caller. It warms changed sections
  *   after commit and keeps the result if warming fails.
  * - Compaction: it comes before the commit, in the one run, so the event, its pages, and the recorded run
  *   stay one commit. A dry commit names the sections, grouped into calls by body length; only an
@@ -838,14 +847,27 @@ async function openRun(
 /**
  * Commits what `changes` makes of the records as stored: on `revision`, the one the last commit
  * returned, then after a refusal for the revision on a fresh read, at most `WRITE_ATTEMPTS` times.
- * A refusal from `changes` ends the attempt without writing or retrying.
+ * A refusal or successful flush no-op from `changes` ends the attempt without writing or retrying.
+ * Ordinary recording callbacks retain the committed-or-skipped contract.
  */
 function commitFresh(
     store: Pick<WriterStore, "memory">,
     arg: Pick<FlushArg, "input" | "commit">,
     revision: string,
     changes: (contents: MemoryContents) => MemoryChanges | { outcome: "skipped"; reason: string },
-): { outcome: "committed" } | { outcome: "skipped"; reason: string } {
+): { outcome: "committed" } | { outcome: "skipped"; reason: string };
+function commitFresh(
+    store: Pick<WriterStore, "memory">,
+    arg: Pick<FlushArg, "input" | "commit">,
+    revision: string,
+    changes: (contents: MemoryContents) => MemoryChanges | { outcome: "skipped"; reason: string } | FlushNoop,
+): { outcome: "committed" } | { outcome: "skipped"; reason: string } | FlushNoop;
+function commitFresh(
+    store: Pick<WriterStore, "memory">,
+    arg: Pick<FlushArg, "input" | "commit">,
+    revision: string,
+    changes: (contents: MemoryContents) => MemoryChanges | { outcome: "skipped"; reason: string } | FlushNoop,
+): { outcome: "committed" } | { outcome: "skipped"; reason: string } | FlushNoop {
     const { chaId, chatId } = arg.input.chatRef;
     let base: string | null = revision;
     for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
@@ -1136,14 +1158,14 @@ function historicalAnalysis(analysis: MemoryAnalysisResult): MemoryAnalysisResul
  * patch stage onward keep `analysis` for another retry and any built `patchInput` that fits; oversized
  * custom or batched patch input is cleared before the `inputTooLarge` failure.
  *
- * Live windows with targets defer page patches until the batch count, importance or distinct-page
- * limit calls for a flush. One patch call then covers eligible pending events oldest first and this
- * window last. Patches and compactions carry the evidence of the events that named each page; the
+ * Live windows with targets defer page patches until the actionable pending count, importance or
+ * distinct writable live non-scene target limit calls for a flush. One patch call then covers all
+ * eligible pending events oldest first and this window last. Patches and compactions carry the evidence of the events that named each page; the
  * scene and page creation keep this window's stamp. Historical windows and dry runs never join a batch.
  * A deferred closing attempt stores its own plan's targets and `patchDeferred`; a repeat keeps its
  * existing pending field. A flush rechecks included events against stored messages and records on
  * every closing attempt, refusing `windowChanged` without writing if one changed or the window repeats.
- * The closing write clears all included pending fields, even when no target could be shown.
+ * The closing write settles shown or permanently deleted targets; refused and trashed targets wait.
  *
  * Closing writes use the opening revision first, then fresh records on `revisionConflict`, at most
  * three attempts without more calls. Three conflicting closing attempts return `skipped revisionConflict`,
@@ -1313,13 +1335,19 @@ export function createStructuredWriter(
         const settings = writerSettings(host);
         const canDefer = !arg.historical && !arg.dryRun && first.plan.targets.length > 0;
         const pending = canDefer ? pendingBatch(store, input.chatRef, contents, window.rerecords) : [];
+        const actionablePages = new Set(pages.filter(actionablePatchPage).map(({ id }) => id));
+        const actionable = pending.filter((event) =>
+            event.pendingPatch.targets.some(({ pageId }) => actionablePages.has(pageId)),
+        );
         const namedPages = new Set([
-            ...pending.flatMap((event) => event.pendingPatch.targets.map(({ pageId }) => pageId)),
+            ...actionable.flatMap((event) =>
+                event.pendingPatch.targets.flatMap(({ pageId }) => (actionablePages.has(pageId) ? [pageId] : [])),
+            ),
             ...first.plan.targets.map(({ page }) => page.id),
         ]);
         const deferred =
             canDefer &&
-            pending.length + 1 < settings.patchBatchEvents &&
+            actionable.length + 1 < settings.patchBatchEvents &&
             !(
                 settings.patchFlushImportant &&
                 ((first.admission.event.grade ?? -1) >= LIMITS.importantEventGrade || first.plan.created.length > 0)
@@ -1512,10 +1540,13 @@ export function createStructuredWriter(
     };
 }
 
+type FlushNoop = { outcome: "flushed"; result: StructuredMemoryFlushResult };
+
 /**
  * Applies pending page updates and logs the flush without recording a window. Every closing attempt verifies
  * the participating events against fresh records and messages; revision retries reuse the answers.
- * The run, changed pages and settled events enter the one write. Call failures can be logged separately
+ * The run, changed pages and settled events enter the one write. Nothing shown and nothing settled
+ * succeeds without a write or run, retaining any refusals. Call failures can be logged separately
  * without changing pages or events. Host failures propagate to the caller. Warming cannot discard the result, except
  * when the caller aborts. The caller owns admission, the writer lease, and the synchronous write fence.
  */
@@ -1553,6 +1584,11 @@ export async function flushPendingPatches(
             readPages(store, arg, contents),
         ),
     );
+    result.refused = shown.refused;
+    const noOp: FlushNoop = { outcome: "flushed", result: { ...result } };
+    const noChange = (fresh: MemoryContents) =>
+        shown.rows.length === 0 && isDeepStrictEqual(settlePendingTargets(events, fresh, shown.seen), events);
+    if (noChange(contents)) return noOp;
     const { stageProfiles, fineTuning } = writerSettings(host);
     const patchUsage = stageUsage("patch");
     const compactUsage = stageUsage("compact");
@@ -1671,6 +1707,7 @@ export async function flushPendingPatches(
         if (events.some((event) => !isDeepStrictEqual(event, current.get(event.id)))) {
             return { outcome: "skipped", reason: "windowChanged" };
         }
+        if (noChange(fresh)) return noOp;
         const written = attempt(fresh, compactions);
         result.events = events.map(({ id }) => id);
         result.pages = written.receipts;

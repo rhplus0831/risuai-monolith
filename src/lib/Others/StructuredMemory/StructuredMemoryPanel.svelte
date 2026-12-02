@@ -105,7 +105,9 @@
      * The writer line uses current contents and settings, since receipts are copies.
      * The line below counts events with waiting page updates and offers a flush. It is off during a
      * press, read-only state, a live memory task, or any job the chat's feed lists.
-     * Evidence missing shares Pages under a filter. It stays visible at zero only while selected, and
+     * Evidence missing shares Pages under a filter. Unavailable health keeps counts unknown and offers
+     * inspection; when even live pages exceed the scan budget, only the ordinary Pages list is offered.
+     * With available health the filter stays visible at zero only while selected, and
      * Tabs share contents to keep the evidence, unresolved, and held counts current.
      * Adoption, reset, rebuild, and recorded language come from server/src/routes/structuredMemory.ts's
      * contents answer, never the tab's HypaV3 mirror. Adoption and decline precede the writer line; reset
@@ -153,16 +155,29 @@
     let refresh = $state(0);
 
     const tabs = $derived(
-        TABS.filter(({ value }) => value !== "unsupported" || unsupportedSections > 0 || tab === "unsupported").map(
-            (entry) => {
-                if (entry.value === "unsupported")
-                    return { ...entry, label: `${text.unsupported} (${unsupportedSections})` };
-                if (entry.value === "threads" && unresolvedThreads > 0)
-                    return { ...entry, label: `${text.threads} (${unresolvedThreads})` };
-                if (entry.value === "held" && heldCount > 0) return { ...entry, label: `${text.held} (${heldCount})` };
-                return entry;
-            },
-        ),
+        TABS.filter(
+            ({ value }) =>
+                value !== "unsupported" ||
+                (!unsupportedPagesUnavailable &&
+                    (healthUnavailable ||
+                        (unsupportedSections !== null && unsupportedSections > 0) ||
+                        tab === "unsupported")),
+        ).map((entry) => {
+            if (entry.value === "unsupported")
+                return {
+                    ...entry,
+                    label:
+                        healthUnavailable && unsupportedPages !== null
+                            ? text.unsupportedPages(unsupportedPages)
+                            : unsupportedSections === null
+                              ? text.unsupported
+                              : `${text.unsupported} (${unsupportedSections})`,
+                };
+            if (entry.value === "threads" && unresolvedThreads > 0)
+                return { ...entry, label: `${text.threads} (${unresolvedThreads})` };
+            if (entry.value === "held" && heldCount > 0) return { ...entry, label: `${text.held} (${heldCount})` };
+            return entry;
+        }),
     );
     const activeTab = $derived(tabs.find(({ value }) => value === tab) ?? tabs[0]);
     const chatRef = $derived(currentChatRef());
@@ -196,9 +211,13 @@
     let contentsFacts = $state.raw<{
         chatIdentity: string | null;
         paused: boolean;
-        pendingRepairs: number;
+        healthUnavailable: boolean;
+        pendingRepairs: number | null;
         pendingPatches: number;
-        unsupportedSections: number;
+        pendingPatchStatus?: StructuredMemoryContentsAnswer["pendingPatchStatus"];
+        unsupportedSections: number | null;
+        unsupportedPages: number;
+        unsupportedPagesUnavailable: boolean;
         unresolvedThreads: number;
         heldCount: number;
         adoptable: number;
@@ -212,10 +231,14 @@
     let acceptedContentsRead = 0;
     onDestroy(() => (acceptedContentsRead = ++contentsRead));
     const heldFacts = $derived(contentsFacts?.chatIdentity === chatIdentity ? contentsFacts : null);
-    const unsupportedSections = $derived(heldFacts?.unsupportedSections ?? 0);
+    const healthUnavailable = $derived(heldFacts?.healthUnavailable ?? false);
+    const unsupportedSections = $derived(heldFacts?.unsupportedSections ?? null);
+    const unsupportedPages = $derived(heldFacts?.unsupportedPages ?? null);
+    const unsupportedPagesUnavailable = $derived(heldFacts?.unsupportedPagesUnavailable ?? false);
     const unresolvedThreads = $derived(heldFacts?.unresolvedThreads ?? 0);
     const heldCount = $derived(heldFacts?.heldCount ?? 0);
     const pendingPatches = $derived(heldFacts?.pendingPatches ?? 0);
+    const pendingPatchStatus = $derived(heldFacts?.pendingPatchStatus);
     /** The chat's rebuild as the server last said: a run holds the chat whether or not its task is live. */
     const rebuild = $derived(heldFacts?.rebuild ?? null);
 
@@ -283,14 +306,18 @@
         contentsFailure = null;
         contentsFacts = {
             chatIdentity,
+            healthUnavailable: value.health === "unavailable",
             paused: value.health === "unavailable" ? writerPaused(value.runs) : value.health.paused,
-            pendingRepairs: value.health === "unavailable" ? 0 : value.health.pendingRepairs,
+            pendingRepairs: value.health === "unavailable" ? null : value.health.pendingRepairs,
             pendingPatches:
                 value.health === "unavailable"
                     ? value.events.filter(({ status, pendingPatch }) => status === "active" && pendingPatch === true)
                           .length
                     : (value.health.pendingPatches ?? 0),
-            unsupportedSections: value.health === "unavailable" ? 0 : value.health.unsupportedSections,
+            pendingPatchStatus: value.health === "unavailable" ? undefined : value.pendingPatchStatus,
+            unsupportedSections: value.health === "unavailable" ? null : value.health.unsupportedSections,
+            unsupportedPages: value.unsupportedPages.length,
+            unsupportedPagesUnavailable: value.unsupportedPagesUnavailable === true,
             unresolvedThreads: value.threads.filter(({ state }) => memoryThreadGroup(state) === "unresolved").length,
             heldCount: value.heldCandidates?.filter(({ dismissed }) => !dismissed).length ?? 0,
             adoptable: value.adoption.adoptable,
@@ -299,6 +326,10 @@
             recordedLanguage: value.recordedLanguage,
             writerBlockingReason: value.writerBlockingReason,
         };
+        if (value.unsupportedPagesUnavailable && tab === "unsupported") {
+            tab = "pages";
+            asked = null;
+        }
     }
 
     function beginContentsRead(ref: ChatRef) {
@@ -366,7 +397,7 @@
                 chatMemoryEnabled(chatEntry(chatRef), findCharacter(chatRef.chaId), chatMemorySettings()),
             cadence,
             paused: heldFacts?.paused ?? false,
-            pendingRepairs: heldFacts?.pendingRepairs ?? 0,
+            pendingRepairs: heldFacts?.pendingRepairs ?? null,
             adoptionHeld: adoptable > 0,
             receipt: newestMemoryReceipt(messages),
             taskLive,
@@ -743,12 +774,42 @@
                 </div>
             {/if}
 
+            {#if chatRef && healthUnavailable}
+                <div
+                    class="flex flex-wrap items-center justify-between gap-2 text-sm text-textcolor2"
+                    data-memory-health-unavailable
+                >
+                    <span role="status" class="min-w-0">{text.healthUnavailable}</span>
+                    <Button
+                        size="sm"
+                        styled="outlined"
+                        onclick={() => chooseTab(unsupportedPagesUnavailable ? "pages" : "unsupported")}
+                    >
+                        {unsupportedPagesUnavailable ? text.inspectPages : text.unsupported}
+                    </Button>
+                </div>
+            {/if}
+
             {#if chatRef && pendingPatches > 0}
                 <div
                     class="flex flex-wrap items-center justify-between gap-2 text-sm text-textcolor2"
                     data-memory-pending-patches={pendingPatches}
                 >
-                    <span role="status" class="min-w-0">{language.structuredMemory.flush.pending(pendingPatches)}</span>
+                    <div role="status" class="min-w-0 flex flex-col gap-1">
+                        <span>{language.structuredMemory.flush.pending(pendingPatches)}</span>
+                        {#if pendingPatchStatus && pendingPatchStatus.held > 0}
+                            {#if pendingPatchStatus.actionable > 0}
+                                <span
+                                    >{language.structuredMemory.flush.status(
+                                        pendingPatchStatus.actionable,
+                                        pendingPatchStatus.held,
+                                    )}</span
+                                >
+                            {:else}
+                                <span>{language.structuredMemory.flush.heldHelp}</span>
+                            {/if}
+                        {/if}
+                    </div>
                     <Button
                         size="sm"
                         styled="outlined"

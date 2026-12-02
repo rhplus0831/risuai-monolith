@@ -1018,3 +1018,20 @@ describe("structured memory status frames", () => {
         }
     });
 });
+
+it("retains valid terminal reason counts and rejects entire frames with invalid counts", async () => {
+    const { tasks, serverRevision } = await boot();
+    for (const count of [0, 3]) {
+        const status = { ...terminal(`valid-${count}`, "done", serverRevision(), { reason: "repairGap" }), count };
+        tasks.noteMemoryTaskFrame(entry(status));
+        expect(tasks.memoryTaskStatus(refK)).toEqual(status);
+    }
+    const kept = tasks.memoryTaskStatus(refK);
+    for (const count of [-1, 1.5, "3"]) {
+        tasks.noteMemoryTaskFrame({
+            ...entry(terminal("invalid", "done", serverRevision(), { reason: "usageLogFailed" })),
+            status: { ...terminal("invalid", "done", serverRevision(), { reason: "usageLogFailed" }), count },
+        });
+        expect(tasks.memoryTaskStatus(refK), `Invalid count: ${String(count)}`).toEqual(kept);
+    }
+});

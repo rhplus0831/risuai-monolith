@@ -83,6 +83,7 @@ describe("structured memory tasks", () => {
         expect((await terminal).status).toMatchObject({
             state: "done",
             reason: "repairGap",
+            count: 1,
             error: "1 memory event is out of date after a message rewrite, reroll, or removal. Review or re-record them in the Memory panel.",
         });
         await t.service.drain();

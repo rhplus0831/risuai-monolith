@@ -40,7 +40,6 @@ Sources the entries name (drop a line when no entry names it any more):
 - [Models and tools](#models-and-tools): 5
 - [Plugins](#plugins): 2
 - [Scripts and triggers](#scripts-and-triggers): 1
-- [Structured Memory](#structured-memory): 2
 - [Server backups](#server-backups): 2
 - [Sync and live updates](#sync-and-live-updates): 1
 - [Docs, comments and tests](#docs-comments-and-tests): 6
@@ -290,46 +289,6 @@ is lost every time, with no other writer at fault and only a server console line
 **Suggested handling:** compare messages only (or leave out `scriptstate` and `note`) in the `setFullChat` freshness
 check, or advance the read view's `stored` and `revision` when the job's own metadata queue and flush land. Add a
 `luaBindingsFences.test.ts` case for `setChatVar` followed by `setFullChat`.
-
-## Structured Memory
-
-### Retained pending targets defeat patch batching
-
-`settlePendingTargets` (`server/src/prompt/memory/structured/writer.ts:417-428`) keeps a target whose page still
-exists and was not shown, so a target on a trashed page, or one `showTargets` refuses as `allLocked`
-(`server/src/prompt/memory/structured/patches.ts:178-182`; only a page with no editable section and no room for a legal
-addition), stays in `pendingPatch`, as intended. `pendingBatch` (`writer.ts:385-415`) returns every active event with a
-well-formed `pendingPatch` without looking at its targets, and the deferral (`writer.ts:1313-1327`) counts those events
-against `patchBatchEvents` and their page ids against `pendingPatchPages` before `mergePatchTargets` (`patches.ts:133`)
-filters out trashed and scene pages. With two stuck events and the default `patchBatchEvents` of 3, every later window
-with targets flushes at once; with one, the effective batch is 2. "Apply now" with only stuck events
-(`flushPendingPatches`, `writer.ts:1522`) makes no call but still commits a `flush` run that settles nothing. The
-panel's waiting count (`src/lib/Others/StructuredMemory/StructuredMemoryPanel.svelte:286-292`) stays until a restore,
-unlock or purge. Neither the page-updates guide's Limitations nor this file record the lost batching as accepted. Read
-and traced by two readers, not run. Found 2026-12-02 by the guide audit (structured-memory--page-updates D1).
-
-**Why it matters:** batching is the cost saving the setting exists for; trashing a page that pending events name, an
-ordinary action, reduces or turns it off for that chat, and the empty flush rows clutter the Log.
-
-**Suggested handling:** count toward `patchBatchEvents` and `pendingPatchPages` only events with at least one target on
-a live non-scene page, and skip committing a flush run when no row was shown and nothing settles.
-
-### Three Structured Memory messages reach Korean users in English
-
-`src/ts/characters.ts:479` appends "The HTML file does not include Structured Memory records. Export as JSON to
-preserve them." to `language.successExport` as a literal, unlike the other notices of the export path (for example
-`language.structuredMemory.memoryFile.exportedWithoutRecords` at `:473`). The memory task terminals `repairGap` and
-`usageLogFailed` (`server/src/prompt/memory/memoryTasks.ts:1296`, `:1316`) carry an English `error` text built on the
-server and have no `language.memoryTasks.reasons` key (`src/lang/en.ts:2968-2997`); `taskStatusLine.ts`
-(`src/lib/Others/HypaV3Modal/taskStatusLine.ts:31-35`) shows `status.error` before any reason text. Nothing breaks.
-Read, not run. Found 2026-12-02 by the guide audit (structured-memory--lifecycle and structured-memory--writer
-requests).
-
-**Why it matters:** the UI copy rules ask for every visible string in both languages; these three are English only.
-
-**Suggested handling:** add `language` keys (English and Korean) for the HTML export sentence and for the two reasons,
-and show the reason text for them instead of the server's `error` (keeping the counts as parameters); the settings-i18n
-owner decides the wording.
 
 ## Server backups
 

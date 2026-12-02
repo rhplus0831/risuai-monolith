@@ -442,50 +442,81 @@ describe("structured memory tasks", () => {
             expect(t.provider.requests).toHaveLength(2);
         });
 
-        it.each(["gone", "refused"] as const)(
-            "settles only deleted pending targets without a call when targets are %s",
-            async (target) => {
-                const t = batched();
-                const page = memoryRecords(["harbor"]).pages[0];
-                page.type = "character";
-                page.sections = CHARACTER_SECTION_SLOTS.map((heading) => ({
-                    ...page.sections[0],
-                    heading,
-                    locked: true,
-                }));
-                const earlier = pending(t, "arrival", [0, 1], [page.id]);
-                writeMemory(t.store, "c", "k1", { events: [earlier], pages: target === "gone" ? [] : [page] });
-                const before = pageRecords(t);
-                const writes = vi.spyOn(t.store.memory, "write");
-                expect(await flush(t)).toEqual({
-                    outcome: "flushed",
-                    result: {
-                        kind: "memoryFlush",
-                        events: [earlier.id],
-                        pages: [],
-                        warnings: [],
-                        inputTokens: 0,
-                        outputTokens: 0,
-                        refused:
-                            target === "gone"
-                                ? []
-                                : [{ candidate: candidate(page.id, "From arrival"), refusal: "allLocked" }],
-                    },
-                });
-                expect(t.provider.requests).toEqual([]);
-                expect(writes).toHaveBeenCalledTimes(1);
-                expect(Object.keys(writes.mock.calls[0][3])).toEqual(["events", "runs"]);
-                if (target === "gone") expect(readEvent(t, earlier.id)).not.toHaveProperty("pendingPatch");
-                else expect(readEvent(t, earlier.id).pendingPatch).toEqual(earlier.pendingPatch);
-                expect(pageRecords(t)).toEqual(before);
-                expect(runRecord(t)).toMatchObject({
-                    kind: "flush",
-                    result: "recorded",
-                    subject: { events: 1, pages: 0, eventTitles: [earlier.title] },
-                    usage: { stages: [{ stage: "patch", calls: 0 }] },
-                });
-            },
-        );
+        it("settles deleted pending targets without a call", async () => {
+            const t = batched();
+            const earlier = pending(t, "arrival", [0, 1], ["gone"]);
+            writeMemory(t.store, "c", "k1", { events: [earlier] });
+            const before = pageRecords(t);
+            const writes = vi.spyOn(t.store.memory, "write");
+            expect(await flush(t)).toEqual({
+                outcome: "flushed",
+                result: {
+                    kind: "memoryFlush",
+                    events: [earlier.id],
+                    pages: [],
+                    warnings: [],
+                    inputTokens: 0,
+                    outputTokens: 0,
+                    refused: [],
+                },
+            });
+            expect(t.provider.requests).toEqual([]);
+            expect(writes).toHaveBeenCalledTimes(1);
+            expect(Object.keys(writes.mock.calls[0][3])).toEqual(["events", "runs"]);
+            expect(readEvent(t, earlier.id)).not.toHaveProperty("pendingPatch");
+            expect(pageRecords(t)).toEqual(before);
+            expect(runRecord(t)).toMatchObject({
+                kind: "flush",
+                result: "recorded",
+                subject: { events: 1, pages: 0, eventTitles: [earlier.title] },
+                usage: { stages: [{ stage: "patch", calls: 0 }] },
+            });
+        });
+
+        it("returns held refusals without writing a flush run, but commits when a deleted target settles", async () => {
+            const t = batched();
+            const locked = memoryRecords(["locked"]).pages[0];
+            locked.type = "character";
+            locked.sections = CHARACTER_SECTION_SLOTS.map((heading) => ({
+                ...locked.sections[0],
+                heading,
+                locked: true,
+            }));
+            const trash = { ...memoryRecords(["trash"]).pages[0], trashedAt: 1 };
+            const held = pending(t, "held", [0, 1], [locked.id, trash.id]);
+            writeMemory(t.store, "c", "k1", { pages: [locked, trash], events: [held] });
+            const before = contents(t);
+            const writes = vi.spyOn(t.store.memory, "write");
+            const refused = [{ candidate: candidate(locked.id, "From held"), refusal: "allLocked" }];
+            expect(await flush(t)).toEqual({
+                outcome: "flushed",
+                result: {
+                    kind: "memoryFlush",
+                    events: [],
+                    pages: [],
+                    refused,
+                    warnings: [],
+                    inputTokens: 0,
+                    outputTokens: 0,
+                },
+            });
+            expect(writes).not.toHaveBeenCalled();
+            expect(contents(t)).toEqual(before);
+            expect(readEvent(t, held.id)).toMatchObject(held);
+
+            const gone = pending(t, "gone", [0, 1], ["deleted"]);
+            writeMemory(t.store, "c", "k1", { events: [gone] });
+            writes.mockClear();
+            expect(await flush(t)).toMatchObject({ outcome: "flushed", result: { refused } });
+            expect(writes).toHaveBeenCalledTimes(1);
+            expect(writes.mock.calls[0][3]).toMatchObject({
+                events: expect.arrayContaining([expect.objectContaining({ id: gone.id })]),
+                runs: [expect.objectContaining({ kind: "flush", result: "recorded" })],
+            });
+            expect(readEvent(t, gone.id)).not.toHaveProperty("pendingPatch");
+            expect(readEvent(t, held.id)).toMatchObject(held);
+            expect(t.provider.requests).toEqual([]);
+        });
 
         it("settles only eligible pending events and writes nothing when only stale, retracted or re-record marked events remain", async () => {
             const t = batched();
@@ -769,6 +800,76 @@ describe("structured memory tasks", () => {
             expect(readEvent(t, recorded.id)).not.toHaveProperty("pendingPatch");
             expect(runRecord(t).receipt).not.toHaveProperty("patchDeferred");
         });
+
+        it.each(["trashed", "allLocked"] as const)(
+            "excludes two %s events from both batching limits and settles deleted targets in the eventual batch",
+            async (heldKind) => {
+                const t = batched();
+                const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+                // These distinct held pages would overflow pendingPatchPages if charged to this window.
+                const heldPages = memoryRecords(
+                    Array.from({ length: LIMITS.pendingPatchPages + 1 }, (_, i) => `held-${i}`),
+                ).pages;
+                for (const page of heldPages) {
+                    if (heldKind === "trashed") page.trashedAt = 1;
+                    else {
+                        page.type = "character";
+                        page.sections = CHARACTER_SECTION_SLOTS.map((heading) => ({
+                            ...page.sections[0],
+                            heading,
+                            locked: true,
+                        }));
+                    }
+                }
+                const stuck = [
+                    pending(
+                        t,
+                        "stuck-a",
+                        [0, 1],
+                        heldPages.slice(0, 8).map(({ id }) => id),
+                    ),
+                    pending(
+                        t,
+                        "stuck-b",
+                        [0, 1],
+                        heldPages.slice(8).map(({ id }) => id),
+                    ),
+                ];
+                const gone = pending(t, "gone", [0, 1], ["deleted"]);
+                writeMemory(t.store, "c", "k1", { pages: [harbor, ...heldPages], events: [...stuck, gone] });
+                await recordOnly(t, { ...analysis(), pageCandidates: [candidate(harbor.id)] }, writerInput(t, "m5"));
+                const deferred = eventRecord(t);
+                expect(deferred.pendingPatch).toEqual({ targets: [{ pageId: harbor.id, reason: "New facts" }] });
+                expect(runRecord(t).receipt).toMatchObject({ patchDeferred: true });
+                expect(t.provider.requests).toHaveLength(1);
+                for (const earlier of [...stuck, gone]) expect(readEvent(t, earlier.id)).toMatchObject(earlier);
+
+                setBatchSize(t, 1);
+                const writes = vi.spyOn(t.store.memory, "write");
+                const { terminal, patch } = await startPatch(
+                    t,
+                    { ...analysis({ summary: "The gate opened." }), pageCandidates: [candidate(harbor.id)] },
+                    "m7",
+                );
+                patch.answer(JSON.stringify({ patches: [patchGate(harbor.id)] }));
+                await finishRecording(t, terminal);
+                expect(readEvent(t, gone.id)).not.toHaveProperty("pendingPatch");
+                expect(readEvent(t, deferred.id)).not.toHaveProperty("pendingPatch");
+                for (const earlier of stuck) expect(readEvent(t, earlier.id)).toMatchObject(earlier);
+                const closing = writes.mock.calls.filter(([, , , changes]) => changes.events?.length);
+                expect(closing).toHaveLength(1);
+                expect(closing[0][3]).toMatchObject({
+                    events: expect.arrayContaining([expect.objectContaining({ id: gone.id })]),
+                    pages: expect.arrayContaining([
+                        expect.objectContaining({
+                            id: harbor.id,
+                            sections: [expect.objectContaining({ body: "The gate opened." })],
+                        }),
+                    ]),
+                    runs: [expect.objectContaining({ result: "recorded" })],
+                });
+            },
+        );
 
         it("defers two windows with their records and settles the third with one atomic patch write", async () => {
             const t = batched({ highlightMode: "important", highlightKinds: ["change"] });
@@ -1152,7 +1253,8 @@ describe("structured memory tasks", () => {
         });
 
         it("retains locked and trashed pending targets while settling deleted pages without a patch call", async () => {
-            const t = batched({ patchBatchEvents: 2 });
+            // Held targets never make a flush due; a batch of one flushes this window.
+            const t = batched({ patchBatchEvents: 1 });
             const locked: MemoryPage = {
                 ...memoryRecords(["locked"]).pages[0],
                 type: "character",
@@ -1403,6 +1505,7 @@ describe("structured memory tasks", () => {
             expect(await finishRecording(t, terminal)).toMatchObject({
                 state: "done",
                 reason: "usageLogFailed",
+                count: 1,
                 error: "1 chapter usage log entry could not be saved. Chapter results are preserved, but the Memory log is incomplete.",
             });
             expect(t.store.memory.chapters.list("c", "k1")).toMatchObject({ chapters: [chapter] });

@@ -2875,7 +2875,17 @@ export const languageKorean = {
         discarded: "데이터 충돌로 로컬 변경 사항이 취소되어 요약을 시작하지 않았습니다.",
         startFailed: (error: string) => `백그라운드 요약을 시작하지 못했습니다: ${error}`,
         cancelFailed: (error: string) => `백그라운드 요약을 취소하지 못했습니다: ${error}`,
+        countedReasons: {
+            repairGap: (count: number) =>
+                `메시지 변경으로 메모리 사건 ${count}개의 원문이 달라졌습니다. 메모리 패널에서 검토하거나 다시 기록해 주세요.`,
+            usageLogFailed: (count: number) =>
+                `챕터 사용량 로그 ${count}개를 저장하지 못했습니다. 챕터 결과는 보존되지만 메모리 로그는 불완전합니다.`,
+        },
         reasons: {
+            repairGap:
+                "메시지 변경으로 메모리 사건의 원문이 달라졌습니다. 메모리 패널에서 검토하거나 다시 기록해 주세요.",
+            usageLogFailed:
+                "챕터 사용량 로그를 저장하지 못했습니다. 챕터 결과는 보존되지만 메모리 로그는 불완전합니다.",
             memoryOff: "이 채팅의 메모리 기능이 꺼져 있습니다",
             notHypaV3: "현재 사용 중인 메모리가 HypaV3가 아닙니다",
             pluginModel: "메모리 모델이 브라우저 탭에서 실행되어 메시지 전송 중에 요약합니다",
@@ -3122,6 +3132,9 @@ export const languageKorean = {
             pages: "문서",
             held: "보류된 후보",
             unsupported: "근거 누락",
+            unsupportedPages: (count: number) => `근거 누락 (문서 ${count}개)`,
+            healthUnavailable: "채팅이 커서 메모리 상태를 점검할 수 없습니다. 문서는 계속 확인할 수 있습니다.",
+            inspectPages: "문서 보기",
             timeline: "타임라인",
             threads: "스레드",
             settings: "설정",
@@ -3146,9 +3159,15 @@ export const languageKorean = {
         flush: {
             pending: (count: number) => `사건 ${count}개의 문서 업데이트가 대기 중입니다.`,
             button: "지금 적용",
+            status: (actionable: number, held: number) => `적용 가능한 사건 ${actionable}개 · 보류된 사건 ${held}개`,
+            heldHelp:
+                "휴지통에 있거나 모든 항목이 잠긴 문서의 업데이트를 보류 중입니다. 적용하려면 문서를 복원하거나 항목의 잠금을 해제해 주세요.",
             result: (counts: { events: number; pages: number; refused: number; warnings: number }) => {
                 const { events, pages, refused, warnings } = counts;
-                if (events === 0) return "적용할 대기 중인 문서 업데이트가 없습니다.";
+                if (events === 0)
+                    return refused > 0
+                        ? `적용된 문서 업데이트가 없습니다. ${refused}개가 거부되었습니다.`
+                        : "적용된 문서 업데이트가 없습니다.";
                 const parts = [
                     pages === 0 ? "업데이트된 문서 없음" : `문서 ${pages}개 업데이트`,
                     ...(refused > 0 ? [`${refused}개 거부됨`] : []),
@@ -3721,6 +3740,8 @@ export const languageKorean = {
             pauseFailed: (error: string) => `메모리 작업을 일시 중지하지 못했습니다: ${error}`,
         },
         memoryFile: {
+            htmlWithoutRecords:
+                "HTML 파일에는 구조화 메모리 기록이 포함되지 않습니다. 기록을 보존하려면 JSON으로 내보내 주세요.",
             exportedWithoutRecords: "채팅을 내보냈지만 메모리 기록을 읽지 못해 파일에 포함되지 않았습니다.",
             allExportedWithoutRecords: (count: number) =>
                 `채팅을 내보냈지만 ${count}개 채팅의 메모리 기록을 읽지 못해 파일에서 제외되었습니다.`,

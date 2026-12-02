@@ -1,9 +1,10 @@
 // @vitest-environment node
 import path from "node:path";
-import { DatabaseSync, StatementSync } from "node:sqlite";
+import { DatabaseSync, StatementSync, type SQLOutputValue } from "node:sqlite";
 import { ROUTE_TEMPLATES } from "../../../shared/diagnostics.ts";
 import {
     sealedHypaV3DataIntact,
+    CHARACTER_SECTION_SLOTS,
     MEMORY_RUNS_ROUND_ROWS,
     MEMORY_HEALTH_CHATS_MAX,
     MEMORY_HEALTH_ROUND_BYTES,
@@ -108,6 +109,7 @@ it("lists only this chat's metadata and reads every record kind exactly as store
             overBudgetSections: 0,
         },
         unsupportedPages: [],
+        pendingPatchStatus: { actionable: 0, held: 0 },
     });
     for (const [kind, record] of [
         ["pages", p],
@@ -1426,33 +1428,120 @@ it("counts character knowledge by its slot budget in health reads", async () => 
     expect((await answer(await s.request(base))).health.overBudgetSections).toBe(1);
 });
 
-it("lists live unsupported pages in contents order and answers none when health is unavailable", async () => {
+it("lists live unsupported pages in contents order", async () => {
     const s = await server();
     const flagged = (id: string): MemoryPage => ({
         ...page(id),
         sections: [{ ...page(id).sections[0], unsupported: true }],
     });
     s.write({ pages: [flagged("z"), page("clear"), flagged("a"), { ...flagged("trash"), trashedAt: 1 }] });
-    let listed = await answer(await s.request(base));
+    const listed = await answer(await s.request(base));
     expect(listed.pages.map(({ id }: { id: string }) => id)).toEqual(["z", "clear", "a"]);
     expect(listed.unsupportedPages).toEqual(["z", "a"]);
     expect(listed.health.unsupportedSections).toBe(2);
-    // Make only the SQLite byte-count boundary report an oversized chat, without a large body fixture.
-    const get = StatementSync.prototype.get;
-    const spy = vi.spyOn(StatementSync.prototype, "get").mockImplementation(function (
-        this: StatementSync,
-        ...args: unknown[]
-    ) {
-        if (/memory_pages.*memory_events.*memory_runs.*AS bytes/s.test(this.sourceSQL))
-            return { bytes: 17 * 1024 * 1024 };
-        return Reflect.apply(get, this, args);
+});
+
+it.each([false, true])(
+    "keeps unsupported pages inspectable with unavailable health unless live pages exceed the cap: %s",
+    async (overCap) => {
+        const s = await server();
+        const flagged = page("flagged");
+        flagged.sections[0].unsupported = true;
+        s.write({ pages: [flagged, { ...flagged, id: "trash", trashedAt: 1 }], events: [event("large-history")] });
+        // Substitute stored byte counts at the SQLite boundary, as in the health-cap tests above.
+        // Trash is oversized too, but only live pages may make unsupportedPages unavailable.
+        const get = StatementSync.prototype.get;
+        const all = StatementSync.prototype.all;
+        const spies = [
+            vi.spyOn(StatementSync.prototype, "get").mockImplementation(function (
+                this: StatementSync,
+                ...args: unknown[]
+            ) {
+                if (/memory_pages.*memory_events.*memory_runs.*AS bytes/s.test(this.sourceSQL))
+                    return { bytes: MEMORY_HEALTH_ROUND_BYTES + 1000 };
+                return Reflect.apply(get, this, args);
+            }),
+            vi.spyOn(StatementSync.prototype, "all").mockImplementation(function (
+                this: StatementSync,
+                ...args: unknown[]
+            ) {
+                const rows = Reflect.apply(all, this, args) as Record<string, SQLOutputValue>[];
+                if (/AS bytes.*FROM memory_pages WHERE/s.test(this.sourceSQL))
+                    return rows.map((row) => ({
+                        ...row,
+                        bytes: MEMORY_HEALTH_ROUND_BYTES + (row.id === "trash" || overCap ? 1 : 0),
+                    }));
+                return rows;
+            }),
+        ];
+        try {
+            const listed = await answer(await s.request(base));
+            expect(listed.health).toBe("unavailable");
+            expect(listed.pages).toMatchObject([
+                { id: "flagged", bytes: MEMORY_HEALTH_ROUND_BYTES + (overCap ? 1 : 0) },
+            ]);
+            expect(listed.unsupportedPages).toEqual(overCap ? [] : ["flagged"]);
+            if (overCap) expect(listed.unsupportedPagesUnavailable).toBe(true);
+            else expect(listed).not.toHaveProperty("unsupportedPagesUnavailable");
+            expect(listed).not.toHaveProperty("pendingPatchStatus");
+        } finally {
+            spies.forEach((spy) => spy.mockRestore());
+        }
+    },
+);
+
+it("counts stored active pending events as actionable, held or neither without reading messages", async () => {
+    const s = await server();
+    const writable = page("writable");
+    const empty = { ...page("empty"), sections: [] };
+    const trash = { ...page("trash"), trashedAt: 1 };
+    const scene = { ...page("scene"), type: "scene" as const };
+    const locked: MemoryPage = {
+        ...page("locked"),
+        type: "character",
+        sections: CHARACTER_SECTION_SLOTS.map((heading) => ({ ...writable.sections[0], heading, locked: true })),
+    };
+    const addable = { ...page("addable"), sections: [{ ...writable.sections[0], locked: true }] };
+    const missingSlot = { ...locked, id: "missing-slot", sections: locked.sections.slice(1) };
+    const pending = (id: string, targets: string[]) => ({
+        ...event(id),
+        // No matching chat messages exist: status is about stored active events, not source reconciliation.
+        sources: [{ messageId: "missing-source", hash: "old-hash", index: 0 }],
+        pendingPatch: { targets: targets.map((pageId) => ({ pageId, reason: "New facts" })) },
+    });
+    s.write({
+        pages: [writable, empty, trash, scene, locked, addable, missingSlot],
+        events: [
+            { ...pending("mixed", [trash.id, locked.id, "deleted", writable.id, empty.id]), rerecord: true },
+            pending("can-add", [addable.id]),
+            pending("missing-slot", [missingSlot.id]),
+            pending("trashed", [trash.id, "deleted"]),
+            pending("locked", [locked.id]),
+            pending("scene", [scene.id]),
+            pending("gone", ["deleted"]),
+            { ...pending("stale", [writable.id]), status: "stale" },
+            { ...pending("retracted", [writable.id]), status: "retracted" },
+            event("no-pending"),
+        ],
+    });
+    const queries: string[] = [];
+    const spies = (["get", "all", "iterate"] as const).map((method) => {
+        const original = StatementSync.prototype[method];
+        return vi.spyOn(StatementSync.prototype, method).mockImplementation(function (
+            this: StatementSync,
+            ...args: unknown[]
+        ) {
+            queries.push(this.sourceSQL);
+            return Reflect.apply(original, this, args);
+        });
     });
     try {
-        listed = await answer(await s.request(base));
-        expect(listed.health).toBe("unavailable");
-        expect(listed.unsupportedPages).toEqual([]);
+        const listed = await answer(await s.request(base));
+        expect(listed.health).not.toBe("unavailable");
+        expect(listed.pendingPatchStatus).toEqual({ actionable: 3, held: 3 });
+        expect(queries.some((sql) => /\bmessages\b/.test(sql))).toBe(false);
     } finally {
-        spy.mockRestore();
+        spies.forEach((spy) => spy.mockRestore());
     }
 });
 

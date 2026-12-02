@@ -110,7 +110,7 @@ export type ParsedPatches = { ok: true; patches: MemoryPatch[]; warnings: Warnin
 type SectionEdit = { heading: string; body: string | null; kind: MemoryHistoryChangeKind; disputed?: boolean };
 
 /** Whether a target has an editable section or can add one under `resolveGroup`'s rules. */
-function writablePage(page: MemoryPage): boolean {
+export function writablePage(page: MemoryPage): boolean {
     return (
         page.sections.length === 0 ||
         page.sections.some(({ locked }) => !locked) ||
@@ -118,6 +118,11 @@ function writablePage(page: MemoryPage): boolean {
             (page.type !== "character" ||
                 CHARACTER_SECTION_SLOTS.some((slot) => !page.sections.some(({ heading }) => heading === slot))))
     );
+}
+
+/** A pending target can apply only to a live non-scene page that accepts a section edit or addition. */
+export function actionablePatchPage(page: MemoryPage | undefined): page is MemoryPage {
+    return page !== undefined && page.trashedAt === undefined && page.type !== "scene" && writablePage(page);
 }
 
 /** The threshold for upsert size guidance and the target length for compaction. */

@@ -31,10 +31,13 @@ After admission, a live window with targets can defer patch and compaction calls
 in `pendingPatch` and its receipt sets `patchDeferred`. Threads, page creation, scene, links, held-candidate changes and
 the recorded run still commit with the event in [one closing write](writer.md#invariants).
 
-The window flushes when the count of eligible pending events plus itself reaches `patchBatchEvents`, when
-`patchFlushImportant` is on and this event reaches `importantEventGrade` or creates a page, or when their targets name
-more than `pendingPatchPages` distinct pages. The count of distinct ids precedes filtering for live pages. With a
-threshold of 1, every eligible window flushes, including when the setting is restored to 1 with work waiting.
+The window flushes when the count of actionable pending events plus itself reaches `patchBatchEvents`, when
+`patchFlushImportant` is on and this event reaches `importantEventGrade` or creates a page, or when their actionable
+targets and its own name more than `pendingPatchPages` distinct pages. A target is actionable when `actionablePatchPage`
+(`patches.ts`) accepts its page: live, not a scene, and with an editable section or room for a legal addition
+(`writablePage`). Events held only on trashed or `allLocked` pages neither count nor force a flush; a flush still takes
+every eligible event, so gone targets settle. With a threshold of 1, every eligible window flushes, including when the
+setting is restored to 1 with work waiting.
 
 A window without targets leaves pending events alone. Historical windows and dry runs patch only their own targets. Dry
 runs skip compaction. A repeat keeps its event's pending field. See [writer settings](writer.md#state) for the controls.
@@ -116,8 +119,10 @@ from the current event.
 `flushPendingPatches` shares batch eligibility, patch and compaction, and fresh-event checks. It commits a `flush` run
 with the changed pages and settled events. The row includes patch usage, compaction usage if called, a page receipt,
 event and page counts, and up to eight event titles. Its `done.result`, a `StructuredMemoryFlushResult`, lists every
-attempted event. A batch whose targets are all refused, trashed or gone makes no call, commits a run, and settles only
-the gone targets. With no eligible event the command returns an empty result without a run.
+attempted event. A batch whose targets are all refused, trashed or gone makes no call and commits a run that settles
+only the gone targets. When nothing is shown and nothing settles, checked on the first read and on each closing attempt,
+it writes nothing: the result lists no event and keeps the refusals. With no eligible event the command returns an empty
+result without a run.
 
 `runMemoryFlush` uses the live writer lease and records trigger `manual`. A failed patch request or unreadable answer
 keeps the events pending and attempts a log-only append through `appendAuxiliaryRun` in `usage.ts`, which only warns if

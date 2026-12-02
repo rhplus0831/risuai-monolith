@@ -681,6 +681,8 @@ export type MemoryTaskStatus =
           total: number;
           reason?: string;
           error?: string;
+          /** The number of affected items for a counted terminal reason, when known. */
+          count?: number;
           terminalRevision: string | null;
           lastCommittedRevision?: string;
       };

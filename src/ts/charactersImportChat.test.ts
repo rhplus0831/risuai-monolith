@@ -1366,3 +1366,38 @@ it("exports a trash-only chat in JSON and warns that HTML omits its Structured M
         `${language.successExport}\n\nThe HTML file does not include Structured Memory records. Export as JSON to preserve them.`,
     );
 });
+
+it("explains in Korean that an HTML export omits Structured Memory records", async () => {
+    const b = await boot();
+    const { changeLanguage } = await import("src/lang");
+    await changeLanguage("ko");
+    try {
+        const records = fileRecords("a1");
+        serveMemory(b, (_id, route) =>
+            Response.json(
+                route === "package"
+                    ? { revision: "r", pages: records.pages, events: records.events, next: null }
+                    : route === "threads"
+                      ? { revision: "r", threads: [], next: null }
+                      : {
+                            revision: "r",
+                            pages: records.pages.map(({ id }) => ({ id })),
+                            events: [],
+                            threads: [],
+                            runs: [],
+                        },
+            ),
+        );
+        alerts.select.mockResolvedValueOnce("2").mockResolvedValueOnce("1").mockResolvedValueOnce("0");
+        await b.characters.exportChat("a1");
+        expect(b.downloads).toHaveLength(1);
+        expect(alerts.normal).toHaveBeenCalledExactlyOnceWith(
+            expect.stringContaining(
+                "HTML 파일에는 구조화 메모리 기록이 포함되지 않습니다. 기록을 보존하려면 JSON으로 내보내 주세요.",
+            ),
+        );
+        expect(alerts.normal.mock.calls[0][0]).not.toContain("The HTML file does not include");
+    } finally {
+        await changeLanguage("en");
+    }
+});

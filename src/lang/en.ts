@@ -2968,7 +2968,17 @@ export const languageEnglish = {
         discarded: "A conflict discarded local changes; the summaries were not started.",
         startFailed: (error: string) => `The background summaries could not be started: ${error}`,
         cancelFailed: (error: string) => `The background summaries could not be cancelled: ${error}`,
+        countedReasons: {
+            repairGap: (count: number) =>
+                `${count} memory ${count === 1 ? "event is" : "events are"} out of date after message changes. Review or re-record them in the Memory panel.`,
+            usageLogFailed: (count: number) =>
+                `${count} chapter usage log ${count === 1 ? "entry could" : "entries could"} not be saved. Chapter results are preserved, but the Memory log is incomplete.`,
+        },
         reasons: {
+            repairGap:
+                "Memory events are out of date after message changes. Review or re-record them in the Memory panel.",
+            usageLogFailed:
+                "Chapter usage logs could not be saved. Chapter results are preserved, but the Memory log is incomplete.",
             memoryOff: "memory is turned off for this chat",
             notHypaV3: "HypaV3 is not the memory in use",
             pluginModel: "the memory model runs in a tab, so summaries are made during a send",
@@ -3219,6 +3229,9 @@ export const languageEnglish = {
             pages: "Pages",
             held: "Held candidates",
             unsupported: "Missing evidence",
+            unsupportedPages: (count: number) => `Missing evidence (${count} ${count === 1 ? "page" : "pages"})`,
+            healthUnavailable: "The health check is unavailable for this large chat. You can still inspect its pages.",
+            inspectPages: "View pages",
             timeline: "Timeline",
             threads: "Threads",
             settings: "Settings",
@@ -3244,9 +3257,16 @@ export const languageEnglish = {
             pending: (count: number) =>
                 count === 1 ? "Page updates waiting for 1 event" : `Page updates waiting for ${count} events`,
             button: "Apply now",
+            status: (actionable: number, held: number) =>
+                `${actionable} ${actionable === 1 ? "event" : "events"} ready to apply · ${held} ${held === 1 ? "event" : "events"} held`,
+            heldHelp:
+                "Updates are held on pages in the trash or with every section locked. Restore the pages or unlock sections to let them apply.",
             result: (counts: { events: number; pages: number; refused: number; warnings: number }) => {
                 const { events, pages, refused, warnings } = counts;
-                if (events === 0) return "No waiting page updates to apply yet.";
+                if (events === 0)
+                    return refused > 0
+                        ? `No page updates were applied: ${refused} refused.`
+                        : "No page updates were applied.";
                 const parts = [
                     pages === 0 ? "no pages updated" : pages === 1 ? "1 page updated" : `${pages} pages updated`,
                     ...(refused > 0 ? [`${refused} refused`] : []),
@@ -3815,6 +3835,8 @@ export const languageEnglish = {
             pauseFailed: (error: string) => `Could not pause memory task: ${error}`,
         },
         memoryFile: {
+            htmlWithoutRecords:
+                "The HTML file does not include Structured Memory records. Export as JSON to preserve them.",
             exportedWithoutRecords: "Chat exported without memory records because they could not be read.",
             allExportedWithoutRecords: (count: number) =>
                 `Chats exported, but memory records for ${count} could not be read and were omitted.`,

@@ -670,7 +670,7 @@ export function memoryWriterNotice({
     memoryOn: boolean;
     cadence: StructuredMemoryCadence;
     paused: boolean;
-    pendingRepairs: number;
+    pendingRepairs: number | null;
     adoptionHeld: boolean;
     receipt: unknown;
     taskLive: boolean;
@@ -689,7 +689,7 @@ export function memoryWriterNotice({
     if (paused || kind === "paused") {
         return { kind: "paused", action: "resume" };
     }
-    if (pendingRepairs > 0) {
+    if (pendingRepairs !== null && pendingRepairs > 0) {
         return { kind: "repair", action };
     }
     if (writerBlockingReason) {
@@ -761,11 +761,13 @@ function isHealthFacts(value: unknown): value is StructuredMemoryHealthFacts {
  * A reader of the lists does not fail over absent panel facts, including `writerBlockingReason`, which
  * only the panel reads; a malformed one is refused. Contents without a `trash` list, from before pages
  * could be trashed, hold none; contents from before the evidence filter have no `unsupportedPages`.
+ * Missing scan availability and pending-target status stay absent, so older answers do not invent counts.
  */
 function parseContents(body: AnswerBody): StructuredMemoryContentsAnswer | null {
     const { revision, pages, events, threads, runs, trash = [], adoption = NO_ADOPTION } = body;
     const { rebuild = null, recordedLanguage = null, health = NO_HEALTH } = body;
     const { unsupportedPages = [] } = body;
+    const { unsupportedPagesUnavailable, pendingPatchStatus } = body;
     const { writerBlockingReason } = body;
     return typeof revision === "string" &&
         [pages, trash, events, threads, runs].every((list) => Array.isArray(list)) &&
@@ -777,6 +779,11 @@ function parseContents(body: AnswerBody): StructuredMemoryContentsAnswer | null 
             writerBlockingReason === "pluginModel" ||
             writerBlockingReason === "requestTrigger") &&
         (health === "unavailable" || isHealthFacts(health)) &&
+        (unsupportedPagesUnavailable === undefined || unsupportedPagesUnavailable === true) &&
+        (pendingPatchStatus === undefined ||
+            (isPlainObject(pendingPatchStatus) &&
+                isNonnegativeCount(pendingPatchStatus.actionable) &&
+                isNonnegativeCount(pendingPatchStatus.held))) &&
         Array.isArray(unsupportedPages) &&
         unsupportedPages.every((id) => typeof id === "string")
         ? ({
