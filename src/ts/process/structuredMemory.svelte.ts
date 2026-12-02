@@ -120,6 +120,7 @@ import {
     type StructuredMemoryThreadReviewResult,
     type StructuredMemoryCompactPreviewResult,
     type StructuredMemoryThreadsRound,
+    type StructuredMemoryTrashPruneAnswer,
 } from "../../../shared/structuredMemory.ts";
 import type { LLMModel } from "../../../shared/llm.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
@@ -768,10 +769,11 @@ function parseContents(body: AnswerBody): StructuredMemoryContentsAnswer | null 
     const { revision, pages, events, threads, runs, trash = [], adoption = NO_ADOPTION } = body;
     const { rebuild = null, recordedLanguage = null, health = NO_HEALTH } = body;
     const { unsupportedPages = [] } = body;
-    const { unsupportedPagesUnavailable, pendingPatchStatus } = body;
+    const { unsupportedPagesUnavailable, pendingPatchStatus, trashBytes } = body;
     const { writerBlockingReason } = body;
     return typeof revision === "string" &&
         [pages, trash, events, threads, runs].every((list) => Array.isArray(list)) &&
+        (trashBytes === undefined || isNonnegativeCount(trashBytes)) &&
         isAdoption(adoption) &&
         (rebuild === null || isRebuild(rebuild)) &&
         (recordedLanguage === null || typeof recordedLanguage === "string") &&
@@ -956,6 +958,12 @@ function isNonnegativeCount(value: unknown): value is number {
 
 function parseChapterRemoveAnswer({ removed }: AnswerBody): StructuredMemoryChapterRemoveAnswer | null {
     return isNonnegativeCount(removed) ? { removed } : null;
+}
+
+function parseTrashPruneAnswer({ revision, removed, trashBytes }: AnswerBody): StructuredMemoryTrashPruneAnswer | null {
+    return typeof revision === "string" && isNonnegativeCount(removed) && isNonnegativeCount(trashBytes)
+        ? { revision, removed, trashBytes }
+        : null;
 }
 
 function parseRevertAnswer(body: AnswerBody): StructuredMemoryRevertAnswer | null {
@@ -1261,6 +1269,19 @@ export function removeStructuredMemoryChapters(
         deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS,
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ ids }),
+    });
+}
+
+export function pruneStructuredMemoryTrash(
+    ref: ChatRef,
+    revision: string,
+    policy: { mode: "all" } | { mode: "olderThan"; maxAgeDays: number },
+): Promise<StructuredMemoryResult<StructuredMemoryTrashPruneAnswer>> {
+    return readAnswer(`${chatPath(ref)}/trash/prune`, parseTrashPruneAnswer, editRefusalOf, {
+        method: "POST",
+        deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ revision, ...policy }),
     });
 }
 

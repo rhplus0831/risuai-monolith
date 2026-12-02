@@ -992,6 +992,16 @@ describe("errorName, diagnosticModel, and the error-event predicates", () => {
         }
     });
 
+    it("labels Page Trash prune requests with their route template", () => {
+        const route = apiRouteTemplate("/api/memory/structured/character%2Fone/chat%2Ftwo/trash/prune");
+        const template = "/api/memory/structured/:characterId/:chatId/trash/prune";
+        expect(route).toBe(template);
+        expect(projectDiagnosticEvent({ at: AT, kind: "http", method: "POST", route })).toHaveProperty(
+            "route",
+            template,
+        );
+    });
+
     it("names a model by its catalog id, any other model `custom`, and no model as null", () => {
         expect(diagnosticModel(CATALOG_MODEL)).toBe(CATALOG_MODEL);
         expect(diagnosticModel("alice/private-model")).toBe(CUSTOM_MODEL);

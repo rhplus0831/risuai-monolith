@@ -50,6 +50,7 @@ import type {
     StructuredMemoryRecordKind,
     StructuredMemoryRecordOf,
     StructuredMemoryRunsSummary,
+    StructuredMemoryTrashPruneAnswer,
 } from "../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { STAGED_CHAT_SEQS } from "./chatStore.ts";
@@ -1254,6 +1255,10 @@ export function createMemoryTables(
     const sumRunBytes = db.prepare(
         "SELECT COALESCE(SUM(octet_length(data)), 0) AS bytes FROM memory_runs WHERE chatSeq = ?",
     );
+    const selectTrashStats = db.prepare(
+        `SELECT COUNT(*) AS count, COALESCE(SUM(octet_length(data)), 0) AS trashBytes
+        FROM memory_pages WHERE chatSeq = ? AND type = ?`,
+    );
     const selectRunSummary = prepareRunSummary(db);
     // A checkpoint load replaces the record tables and keeps the chat's current adoption and held state.
     const upsertRevision = db.prepare(
@@ -1395,6 +1400,42 @@ export function createMemoryTables(
             throw new ResourceConflictError(currentToken);
         }
         return currentToken;
+    }
+
+    function trashStatsOf(seq: number) {
+        return selectTrashStats.get(seq, TRASHED_PAGE_COLUMN) as { count: number; trashBytes: number };
+    }
+
+    function removeTrashedPages(
+        seq: number,
+        { maxAgeMs, maxBytes, purgeAll, now }: { maxAgeMs?: number; maxBytes?: number; purgeAll?: true; now?: number },
+    ): number {
+        for (const limit of [maxAgeMs, maxBytes]) {
+            if (limit !== undefined && (!Number.isFinite(limit) || limit <= 0)) {
+                throw new ResourceValidationError("Trash retention limits must be positive");
+            }
+        }
+        if (!purgeAll && maxAgeMs === undefined && maxBytes === undefined) return 0;
+        const rows = db
+            .prepare(
+                `SELECT id, octet_length(data) AS bytes, json_extract(data, '$.trashedAt') AS at
+                FROM memory_pages WHERE chatSeq = ? AND type = ? ORDER BY at, seq`,
+            )
+            .all(seq, TRASHED_PAGE_COLUMN) as { id: string; bytes: number; at: number }[];
+        let bytes = rows.reduce((sum, row) => sum + row.bytes, 0);
+        let removed = 0;
+        for (const row of rows) {
+            if (
+                purgeAll ||
+                (maxAgeMs !== undefined && row.at <= (now ?? Date.now()) - maxAgeMs) ||
+                (maxBytes !== undefined && bytes > maxBytes)
+            ) {
+                tables.pages.remove.run(seq, row.id);
+                bytes -= row.bytes;
+                removed++;
+            }
+        }
+        return removed;
     }
 
     /** Restored or explicitly cleared run history owns its totals; legacy stores may have no rollups. */
@@ -1710,43 +1751,49 @@ export function createMemoryTables(
         /** Page Trash has no automatic expiry. Bytes include each complete stored page. */
         trashStats(characterId: string, chatId: string) {
             const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
+            return chat ? trashStatsOf(chat.seq) : null;
+        },
+        /** Permanently removes trash at the caller's memory revision, outside any rebuild. */
+        pruneTrash(
+            characterId: string,
+            chatId: string,
+            {
+                baseRevision,
+                purgeAll,
+                maxAgeMs,
+                now,
+            }: {
+                baseRevision: string;
+                purgeAll?: true;
+                maxAgeMs?: number;
+                now?: number;
+            },
+        ): StructuredMemoryTrashPruneAnswer | null {
+            const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
             if (!chat) return null;
-            return db
-                .prepare(
-                    `SELECT COUNT(*) AS count, COALESCE(SUM(octet_length(data)), 0) AS trashBytes
-                FROM memory_pages WHERE chatSeq = ? AND type = ?`,
-                )
-                .get(chat.seq, TRASHED_PAGE_COLUMN) as { count: number; trashBytes: number };
+            const current = revisionOf(chat.seq);
+            let revision = checkedBase(chat.seq, current, baseRevision);
+            if (selectRun.get(chat.seq)) throw new ResourceConflictError(revision);
+            if ((purgeAll !== undefined && purgeAll !== true) || (purgeAll === true) === (maxAgeMs !== undefined)) {
+                throw new ResourceValidationError("Specify exactly one of purgeAll or maxAgeMs");
+            }
+            const removed = removeTrashedPages(chat.seq, { purgeAll, maxAgeMs, now });
+            if (removed > 0) {
+                const next = nextRevision(current, 1);
+                upsertRevision.run(chat.seq, next);
+                revision = tokens.token(chat.seq, next);
+            }
+            return { revision, removed, trashBytes: trashStatsOf(chat.seq).trashBytes };
         },
         /** Only explicit positive limits prune trash; an omitted policy preserves every page. */
         pruneTrashedPages(
             characterId: string,
             chatId: string,
-            policy: { maxAgeMs?: number; maxBytes?: number; now?: number } = {},
+            { maxAgeMs, maxBytes, now }: { maxAgeMs?: number; maxBytes?: number; now?: number } = {},
         ) {
             const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
             if (!chat) return 0;
-            for (const limit of [policy.maxAgeMs, policy.maxBytes])
-                if (limit !== undefined && (!Number.isFinite(limit) || limit <= 0))
-                    throw new ResourceValidationError("Trash retention limits must be positive");
-            if (policy.maxAgeMs === undefined && policy.maxBytes === undefined) return 0;
-            const rows = db
-                .prepare(
-                    `SELECT id, octet_length(data) AS bytes, json_extract(data, '$.trashedAt') AS at
-                FROM memory_pages WHERE chatSeq = ? AND type = ? ORDER BY at, seq`,
-                )
-                .all(chat.seq, TRASHED_PAGE_COLUMN) as { id: string; bytes: number; at: number }[];
-            let bytes = rows.reduce((sum, row) => sum + row.bytes, 0);
-            let removed = 0;
-            for (const row of rows)
-                if (
-                    (policy.maxAgeMs !== undefined && row.at <= (policy.now ?? Date.now()) - policy.maxAgeMs) ||
-                    (policy.maxBytes !== undefined && bytes > policy.maxBytes)
-                ) {
-                    tables.pages.remove.run(chat.seq, row.id);
-                    bytes -= row.bytes;
-                    removed++;
-                }
+            const removed = removeTrashedPages(chat.seq, { maxAgeMs, maxBytes, now });
             if (removed) upsertRevision.run(chat.seq, nextRevision(revisionOf(chat.seq), 1));
             return removed;
         },

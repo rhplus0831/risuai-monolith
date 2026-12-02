@@ -94,6 +94,7 @@ it("lists only this chat's metadata and reads every record kind exactly as store
         heldCandidates: [],
         pages: [{ id: p.id, type: p.type, title: p.title, bytes: bytes(p) }],
         trash: [],
+        trashBytes: 0,
         events: [{ id: e.id, title: e.title, status: e.status, bytes: bytes(e) }],
         threads: [{ id: thread.id, title: thread.title, state: thread.state, bytes: bytes(thread) }],
         runs: [{ id: run.id, result: run.result, bytes: bytes(run) }],

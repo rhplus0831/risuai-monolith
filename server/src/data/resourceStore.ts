@@ -2615,6 +2615,19 @@ export function createResourceStore(options: {
                     return removed;
                 });
             },
+            pruneTrash(
+                characterId: string,
+                chatId: string,
+                { epoch, ...options }: Parameters<typeof memoryTables.pruneTrash>[2] & { epoch: string | undefined },
+            ) {
+                assertWritable();
+                assertEpochNow(epoch);
+                return transactionInScope(() => {
+                    const result = memoryTables.pruneTrash(characterId, chatId, options);
+                    if (result && result.removed > 0) countWrite();
+                    return result;
+                });
+            },
             /**
              * Commits `changes` whole (`memoryTables.write`, which owns the revision check) and returns
              * the memory revision token; another epoch, or none, is a `ResourceEpochError`. Anything

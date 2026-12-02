@@ -19,6 +19,7 @@ import {
     ackChatWork,
 } from "src/ts/storage/chatStore.svelte";
 import { alertConfirm, alertError } from "src/ts/alert";
+import { readStructuredMemoryContents } from "src/ts/process/structuredMemory.svelte";
 import { CHARACTER_SECTION_SLOTS, type MemoryPage } from "../../../../shared/structuredMemory.ts";
 import {
     changeSelect,
@@ -373,6 +374,91 @@ it("selects the page named by a merge answer and rereads contents, then restores
     expect(query("[data-memory-trashed]")).toBeNull();
     expect(alertError).toHaveBeenCalledWith(language.structuredMemory.pages.tools.refused("Try again later"));
 });
+
+it("accepts legacy contents without trashBytes and refuses malformed byte counts", async () => {
+    const contents = { revision: revision(1), pages: [], trash: [], events: [], threads: [], runs: [] };
+    for (const value of [contents, { ...contents, trashBytes: 0 }]) {
+        io.authFetch.mockResolvedValueOnce(Response.json(value));
+        expect(await readStructuredMemoryContents(ref)).toMatchObject({ outcome: "ok", value });
+    }
+
+    for (const trashBytes of [-1, 1.5, "2048", null]) {
+        io.authFetch.mockResolvedValueOnce(Response.json({ ...contents, trashBytes }));
+        expect(await readStructuredMemoryContents(ref), JSON.stringify(trashBytes)).toMatchObject({
+            outcome: "failed",
+        });
+    }
+});
+
+it.each([
+    { label: "Empty trash", selector: "[data-memory-trash-empty]", policy: { mode: "all" } },
+    {
+        label: "Prune older than 30 days",
+        selector: "[data-memory-trash-prune]",
+        policy: { mode: "olderThan", maxAgeDays: 30 },
+    },
+])(
+    "confirms $label before sending it and re-reads Page Trash after it succeeds",
+    async ({ label, selector, policy }) => {
+        const state = servePageTools();
+        const older = { ...editablePage(), id: "older", trashedAt: Date.now() - 31 * 86_400_000 };
+        const newer = { ...editablePage(), id: "newer", trashedAt: Date.now() };
+        state.trash = [older, newer];
+        state.revision = revision(1);
+        let trashBytes = 2048;
+        const contentsRoute = "/api/memory/structured/c/k";
+        const pruneRoute = `${contentsRoute}/trash/prune`;
+        const remainingTrash = policy.mode === "all" ? [] : [newer];
+        const fetch = io.authFetch.getMockImplementation()!;
+        io.authFetch.mockImplementation(async (url, init, options) => {
+            if (url === pruneRoute) {
+                state.trash = remainingTrash;
+                state.revision = revision(2);
+                trashBytes = remainingTrash.length * 512;
+                return Response.json({ revision: state.revision, removed: 2 - remainingTrash.length, trashBytes });
+            }
+            const response = await fetch(url, init, options);
+            return url === contentsRoute ? Response.json({ ...(await response.json()), trashBytes }) : response;
+        });
+        await open();
+        await chooseTab("pages");
+        expect(query("[data-memory-trash-group] [data-memory-trash-count]")?.textContent).toBe("2 pages");
+        expect(query("[data-memory-trash-group] [data-memory-trash-size]")?.textContent).toBe("2.0 KiB");
+        expect(query(selector)?.closest("button")?.textContent?.trim()).toBe(label);
+        const writes = () => io.authFetch.mock.calls.filter(([, init]) => init?.method === "POST");
+        expect(writes()).toHaveLength(0);
+
+        vi.mocked(alertConfirm).mockResolvedValueOnce(false);
+        press(selector);
+        await settle();
+        expect(alertConfirm).toHaveBeenCalledTimes(1);
+        expect(writes()).toHaveLength(0);
+
+        const confirmation = deferred<boolean>();
+        vi.mocked(alertConfirm).mockReturnValueOnce(confirmation.promise);
+        press(selector);
+        expect(alertConfirm).toHaveBeenCalledTimes(2);
+        expect(writes()).toHaveLength(0);
+        confirmation.resolve(true);
+        await settle();
+        expect(writes()).toHaveLength(1);
+        const [write] = writes();
+        expect(write[0]).toBe(pruneRoute);
+        expect(JSON.parse(write[1]!.body as string)).toEqual({ revision: revision(1), ...policy });
+        const laterCalls = io.authFetch.mock.calls.slice(io.authFetch.mock.calls.indexOf(write) + 1);
+        expect(laterCalls.some(([url, init]) => url === contentsRoute && (init?.method ?? "GET") === "GET")).toBe(true);
+        expect(query('[data-memory-trash-page="older"]')).toBeNull();
+        if (policy.mode === "all") {
+            for (const field of ["group", "count", "size", "empty", "prune"]) {
+                expect(query(`[data-memory-trash-${field}]`)).toBeNull();
+            }
+        } else {
+            expect(query('[data-memory-trash-page="newer"]')).not.toBeNull();
+            expect(query("[data-memory-trash-count]")?.textContent).toBe("1 page");
+            expect(query("[data-memory-trash-size]")?.textContent).toBe("512 B");
+        }
+    },
+);
 
 it("sends rename and alias drafts through page tools and displays the answered page", async () => {
     const state = servePageTools();

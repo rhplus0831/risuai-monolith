@@ -1261,6 +1261,8 @@ export type StructuredMemoryContentsAnswer = StructuredMemoryContents & {
     rebuild: StructuredMemoryRebuild | null;
     recordedLanguage: string | null;
     health: StructuredMemoryHealthEntry;
+    /** Stored bytes of the trashed pages, including their history. */
+    trashBytes?: number;
     /** Live flagged pages, computed in SQLite when live page bytes fit the health budget. */
     unsupportedPages: string[];
     /** True when live pages alone exceed the scan budget; the empty list then says nothing about evidence. */
@@ -1286,6 +1288,7 @@ export type StructuredMemoryClearAnswer = { revision: string; cleared: boolean }
 
 export type StructuredMemoryChaptersAnswer = { revision: string; chapters: MemoryChapter[] };
 export type StructuredMemoryChapterRemoveAnswer = { removed: number };
+export type StructuredMemoryTrashPruneAnswer = { revision: string; removed: number; trashBytes: number };
 
 /** What a cost preview prices: a rebuild of either kind, a backfill, or a press of record now. */
 export type StructuredMemoryCostMode = StructuredMemoryRebuildMode | "record";

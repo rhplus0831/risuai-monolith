@@ -11,6 +11,7 @@
     import { useEditorDraft, useEditorDraftScope } from "src/ts/gui/editorDrafts.svelte";
     import { chatOwnerToken } from "src/ts/storage/chatStore.svelte";
     import { language } from "src/lang";
+    import { formatBytes } from "src/lib/Others/RequestLogs/requestLogView";
     import { alertConfirm, alertError, alertToast } from "src/ts/alert";
     import {
         CHAT_MEMORY_WRITE_DEADLINE_MS,
@@ -21,6 +22,7 @@
         memoryPageSlotsUsed,
         memoryPanelGreeting,
         memoryMessageHasher,
+        pruneStructuredMemoryTrash,
         reconcileMemoryCoverage,
         readStructuredMemoryCoverage,
         type StructuredMemoryCoverage,
@@ -607,6 +609,7 @@
             contents = result.value;
             publish?.(result.value);
             failure = null;
+            return result.value;
         } else {
             failure = memoryReadFailureText(result);
         }
@@ -1348,6 +1351,48 @@
         const ref = chatRef;
         if (await alertConfirm(toolText.purgeConfirm(title))) {
             void runTool({ kind: "purge", pageId: id }, ref);
+        }
+    }
+
+    async function pruneTrash(mode: "all" | "olderThan") {
+        if (controlsOff || !contents?.trash.length) return;
+        const ref = chatRef;
+        const { revision } = contents;
+        const confirm = mode === "all" ? toolText.trashEmptyConfirm : toolText.trashPruneConfirm;
+        if (!(await alertConfirm(confirm)) || !mounted || !sameChat(ref) || controlsOff) return;
+
+        sending = true;
+        recordController?.abort();
+        contentsController?.abort();
+        const result = await pruneStructuredMemoryTrash(
+            ref,
+            revision,
+            mode === "all" ? { mode } : { mode, maxAgeDays: 30 },
+        );
+        if (result.outcome !== "ok") {
+            sending = false;
+            if (!mounted || !sameChat(ref)) return;
+            if (result.outcome === "failed") {
+                alertError(toolText.refused(result.error));
+            } else if (result.reason !== "epoch") {
+                alertError(memoryReadFailureText(result));
+            }
+            read(result.outcome === "refused" && result.reason === "changed");
+            return;
+        }
+
+        const refreshed = mounted && sameChat(ref) ? await readContents() : undefined;
+        sending = false;
+        if (!mounted || !sameChat(ref) || selectedId === null) return;
+        if (refreshed && ![refreshed.pages, refreshed.trash].some((rows) => rows.some(({ id }) => id === selectedId))) {
+            resetTools();
+            selectedId = null;
+            copy = null;
+            editor = null;
+            openEntry = null;
+            recordFailure = null;
+        } else {
+            void readRecord(selectedId);
         }
     }
 
@@ -2762,7 +2807,33 @@
                             </li>
                         {/if}
                         {#if only !== "unsupported" && contents.trash.length > 0}
-                            <li class="px-2 mt-2 text-xs text-textcolor2" data-memory-trash-group>{toolText.trash}</li>
+                            <li class="px-2 mt-2" data-memory-trash-group>
+                                <p class="text-xs text-textcolor2">
+                                    {toolText.trash} ·
+                                    <span data-memory-trash-count>{toolText.trashCount(contents.trash.length)}</span>
+                                    {#if contents.trashBytes !== undefined}
+                                        · <span data-memory-trash-size>{formatBytes(contents.trashBytes)}</span>
+                                    {/if}
+                                </p>
+                                <div class="flex flex-wrap gap-1 my-1">
+                                    <Button
+                                        size="sm"
+                                        styled="outlined"
+                                        disabled={controlsOff}
+                                        onclick={() => pruneTrash("all")}
+                                    >
+                                        <span data-memory-trash-empty>{toolText.trashEmpty}</span>
+                                    </Button>
+                                    <Button
+                                        size="sm"
+                                        styled="outlined"
+                                        disabled={controlsOff}
+                                        onclick={() => pruneTrash("olderThan")}
+                                    >
+                                        <span data-memory-trash-prune>{toolText.trashPrune}</span>
+                                    </Button>
+                                </div>
+                            </li>
                             {#each contents.trash as row (row.id)}
                                 <li class="min-w-0">
                                     <button

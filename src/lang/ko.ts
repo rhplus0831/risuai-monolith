@@ -3501,6 +3501,13 @@ export const languageKorean = {
             tools: {
                 refused: (error: string) => `변경이 거부되었습니다: ${error}`,
                 trash: "휴지통",
+                trashCount: (count: number) => `문서 ${count.toLocaleString()}개`,
+                trashEmpty: "휴지통 비우기",
+                trashPrune: "30일 지난 문서 정리",
+                trashEmptyConfirm:
+                    "휴지통을 비울까요?\n\n휴지통에 있는 모든 문서와 변경 이력을 영구 삭제합니다. 삭제한 문서와 이력은 복원할 수 없습니다.",
+                trashPruneConfirm:
+                    "휴지통에 넣은 지 30일 이상 지난 문서를 삭제할까요?\n\n해당 문서와 변경 이력을 영구 삭제합니다. 삭제한 문서와 이력은 복원할 수 없습니다.",
                 delete: "휴지통으로 이동",
                 trashed: "휴지통에 있는 문서입니다. 복원하거나 영구 삭제하기 전까지 프롬프트와 기록에서 제외됩니다.",
                 restore: "복원",

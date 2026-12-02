@@ -449,5 +449,5 @@ of the group: no walk reads them.
   handling in `eventBody`, `eventVectorTexts` and `remappedEvent`, and `storedStoryDate` for dates.
   `memoryEventHasReadableFields` gates send-side coverage, retrieval, vector warming and recording. Panel coverage
   instead reads selected fields and normalizes citations without filtering whole events on that predicate.
-- `store.memory.trashStats` and `store.memory.pruneTrashedPages` have no caller outside the store and its tests. Page
-  Trash has no automatic expiry; pruning runs only under an explicit positive age or byte limit.
+- Page Trash has no automatic expiry. `store.memory.pruneTrash` (the trash prune route) checks the epoch, base revision,
+  and rebuild like a write; `pruneTrashedPages` checks none and has no caller outside its tests.

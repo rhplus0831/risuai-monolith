@@ -74,6 +74,7 @@ import {
     type StructuredMemoryStoryEvent,
     type StructuredMemoryStoryRound,
     type StructuredMemoryThreadsRound,
+    type StructuredMemoryTrashPruneAnswer,
 } from "../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import type { ResourceKindRegistry } from "../data/kinds.ts";
@@ -689,7 +690,8 @@ type RoundRead = {
  *   health route answers it: facts, or `"unavailable"` when its live pages, events, and runs exceed
  *   `MEMORY_HEALTH_ROUND_BYTES` in stored bytes; 404 `chatGone`. Pages in the trash are listed apart
  *   (`trash`), so every round and route that starts from `pages` leaves them out; the record route still
- *   reads one by id. `unsupportedPages` lists live flagged pages in contents order, computed in SQLite
+ *   reads one by id. `trashBytes` counts their stored bytes, including history. `unsupportedPages`
+ *   lists live flagged pages in contents order, computed in SQLite
  *   without parsing records whenever live pages alone fit the health budget. Otherwise the list is empty
  *   with `unsupportedPagesUnavailable: true`. When health is available, `pendingPatchStatus` counts
  *   actionable and held active pending events by reading only marked events and their distinct target
@@ -777,6 +779,10 @@ type RoundRead = {
  *   resource ids under the 64 KiB edit body cap. Other shapes or invalid ids are 400. After the epoch,
  *   fence and maintenance checks, it removes matching rows and answers `StructuredMemoryChapterRemoveAnswer`
  *   with the number removed (possibly zero). 404 `chatGone`, 409 `fenced`. The memory revision stays.
+ * - `POST /api/memory/structured/:characterId/:chatId/trash/prune` `{ revision, mode, maxAgeDays? }`
+ *   permanently removes trashed pages and their history. `all` empties the trash and `olderThan`
+ *   requires an age of 1 to 3650 days. Answers `StructuredMemoryTrashPruneAnswer` after the epoch,
+ *   fence, maintenance and revision checks. The revision moves only when a page is removed.
  * - `POST /api/memory/structured/:characterId/:chatId/edits` `{ revision, edit }`: one person's edit
  *   (`StructuredMemoryEdit`, `server/src/prompt/memory/structured/edits.ts`), answered
  *   `StructuredMemoryEditAnswer`. Admission checks ids, the body, then the edit shape (`parseMemoryEdit`,
@@ -1014,6 +1020,8 @@ export function registerStructuredMemoryRoutes(
                 contents.pages.reduce((bytes, page) => bytes + page.bytes, 0) > MEMORY_HEALTH_ROUND_BYTES;
             return compressedJson(c, {
                 ...listed,
+                trashBytes:
+                    contents.trash.length === 0 ? 0 : (store.memory.trashStats(characterId, chatId)?.trashBytes ?? 0),
                 heldCandidates: contents.heldCandidates ?? [],
                 adoption: {
                     adoptable: chatAdoptionHold(store, characterId, chatId, contents),
@@ -1548,6 +1556,63 @@ export function registerStructuredMemoryRoutes(
                 const removed = store.memory.chapters.remove(characterId, chatId, epoch, ids);
                 if (removed === null) return c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
                 return compressedJson(c, { removed } satisfies StructuredMemoryChapterRemoveAnswer);
+            } catch (error) {
+                return storeErrorResponse(c, error);
+            }
+        },
+    );
+
+    app.post(
+        `${STRUCTURED_MEMORY_PATH}/:characterId/:chatId/trash/prune`,
+        limiter,
+        authenticated,
+        limitBody,
+        async (c) => {
+            const { characterId, chatId } = c.req.param();
+            if (!isValidResourceId(characterId) || !isValidResourceId(chatId)) {
+                return c.json({ error: "characterId and chatId must be ids" }, 400);
+            }
+            const read = await readJsonBody(c);
+            if (!read.ok) return read.response;
+            if (
+                !isPlainObject(read.body) ||
+                Object.keys(read.body).some((key) => key !== "revision" && key !== "mode" && key !== "maxAgeDays")
+            ) {
+                return c.json({ error: "The body must contain revision, mode and optional maxAgeDays" }, 400);
+            }
+            const { revision, mode, maxAgeDays } = read.body;
+            if (typeof revision !== "string") return c.json({ error: "revision must be a string" }, 400);
+            if (mode !== "all" && mode !== "olderThan") {
+                return c.json({ error: 'mode must be "all" or "olderThan"' }, 400);
+            }
+            let policy: { purgeAll: true } | { maxAgeMs: number };
+            if (mode === "all") {
+                if (maxAgeDays !== undefined) return c.json({ error: "all mode does not take maxAgeDays" }, 400);
+                policy = { purgeAll: true };
+            } else {
+                if (
+                    typeof maxAgeDays !== "number" ||
+                    !Number.isInteger(maxAgeDays) ||
+                    maxAgeDays < 1 ||
+                    maxAgeDays > 3650
+                ) {
+                    return c.json({ error: "maxAgeDays must be an integer from 1 to 3650" }, 400);
+                }
+                policy = { maxAgeMs: maxAgeDays * 86_400_000 };
+            }
+            const epoch = c.req.header(RESOURCE_EPOCH_HEADER);
+            if (epoch !== store.epoch()) return c.json({ error: "EpochMismatch", epoch: store.epoch() }, 412);
+            if (fenced(characterId, chatId)) return c.json({ error: REFUSAL_TEXT.fenced, reason: "fenced" }, 409);
+            try {
+                maintenance.assertOpen();
+                const result = store.memory.pruneTrash(characterId, chatId, {
+                    ...policy,
+                    epoch,
+                    baseRevision: revision,
+                    now: Date.now(),
+                });
+                if (result === null) return c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
+                return compressedJson(c, result satisfies StructuredMemoryTrashPruneAnswer);
             } catch (error) {
                 return storeErrorResponse(c, error);
             }

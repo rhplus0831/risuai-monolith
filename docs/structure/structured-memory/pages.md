@@ -18,13 +18,14 @@
   `applyPageTool`.
 - `server/src/prompt/memory/structured/importPackage.ts`: pure package grammar and admission. Start at
   `parseMemoryPackage`.
-- `server/src/data/memoryStore.ts`: trash column and listing boundary; `TRASHED_PAGE_COLUMN`, `recordRow`, `listing`.
+- `server/src/data/memoryStore.ts`: trash column and listing boundary; `TRASHED_PAGE_COLUMN`, `recordRow`, `listing`,
+  `trashStats`, `pruneTrash`.
 - `server/src/routes/structuredMemory.ts`: page-tool and import HTTP boundary; `registerStructuredMemoryRoutes` and its
-  `page-tools` and `import` contracts.
+  `page-tools`, `trash/prune`, and `import` contracts.
 - `src/lib/Others/StructuredMemory/PagesTab.svelte`: page-tool controls and lore export; `runTool`, `createPage`,
-  `exportToLore`, `importPackage`, and the section's `previewCompact` and `applyCompact`.
+  `pruneTrash`, `exportToLore`, `importPackage`, and the section's `previewCompact` and `applyCompact`.
 - `src/ts/process/structuredMemory.svelte.ts`: tab's tool and package client; `structuredMemoryPageTool`,
-  `packageFiles`, `importStructuredMemoryPackage`, and `renderMemoryTimeline`.
+  `pruneStructuredMemoryTrash`, `packageFiles`, `importStructuredMemoryPackage`, and `renderMemoryTimeline`.
 
 ## Flows
 
@@ -69,6 +70,13 @@ naming form whose base the reread changed and keeps its text as a conflicted dra
 preserves reference ids, so restoring the page reconnects them where they still point to it. Use `applyPageTool` for
 restore, purge, and name-collision rules. The Log resolves trashed titles from contents. After purge it uses the receipt
 or run's saved label when present. [The Log](read.md#the-log) owns that lookup.
+
+The contents answer's `trashBytes` sums the trashed pages' stored JSON, history included (`store.memory.trashStats`).
+The trash group in `PagesTab.svelte` shows it with the count and offers Empty trash and Prune older than 30 days, each
+behind a confirmation. Both call `POST /trash/prune` (`mode` `"all"` or `"olderThan"` with `maxAgeDays` 1 to 3650),
+which runs `store.memory.pruneTrash`: epoch, fence, maintenance, base revision, and a rebuild refusal, as a write. It
+removes page rows and their history for good, as purge does, and leaves events and threads alone. The revision moves
+only when a page went. Nothing prunes on its own.
 
 ### What a merge or split does to history
 
@@ -155,6 +163,8 @@ their text.
   `parseMemoryPackage`. `structured/pages.test.ts` unit-tests the page tools.
 - `structured/rebuild.test.ts` and `structured/inherit.test.ts` drive a `reshaped` page through a seed and a branch.
 - `memoryStore.history.test.ts` and `restoreStage.test.ts` drive trash through a checkpoint, a snapshot, and a swap.
+- `memoryStore.test.ts` drives `pruneTrash` and its refusals; `structuredMemoryRoutes.pages.test.ts` drives `trashBytes`
+  and `/trash/prune`; `StructuredMemoryPanel.pageTools.test.ts` drives the trash controls.
 - `src/ts/process/structuredMemory.test.ts` drives the client with `authFetch` scripted, and
   `StructuredMemoryPanel*.test.ts` the controls, with `activateLore` proving the exported entry stays inactive.
 - Focused command:
@@ -181,7 +191,7 @@ Decisions: Structured Memory slice 7d, archive, unless an entry names another.
   written anew there; the field itself survives the older build's restore, which keeps unknown fields.
 - An older build refuses a chat file holding a `merge` or `split` history entry whole, since its `restore.ts` checks the
   closed list.
-- In a retained chat, page trash has no total size cap or expiry. Purge, a committed
+- In a retained chat, page trash has no total size cap or expiry. Purge, the trash prune, a committed
   [fresh rebuild](rebuild.md#what-a-rebuild-keeps), or [the clear route](records.md#the-clear-route) can remove it.
 - After a rebuild or a merge, a restored page can cite events that no longer exist. An id naming no event is not
   retracted, so nothing flags it.
@@ -195,5 +205,5 @@ Decisions: Structured Memory slice 7d, archive, unless an entry names another.
 
 ### Gotchas
 
-- `store.memory.trashStats` and `pruneTrashedPages` in `server/src/data/memoryStore.ts` have no production caller; only
-  `server/src/tests/storageGc.test.ts` calls them, so the trash [Limitation](#limitations) on size and expiry holds.
+- `store.memory.pruneTrashedPages` (age or byte policy, no revision check) has no production caller; only
+  `storageGc.test.ts` calls it. The route uses `pruneTrash`, so the trash [Limitation](#limitations) holds.

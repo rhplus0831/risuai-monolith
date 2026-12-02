@@ -170,6 +170,92 @@ it("refuses missing and stale epochs before applying memory writes", () => {
     expect(events).toEqual([]);
 });
 
+it("prunes Page Trash at the inclusive cutoff, leaves no-op revisions alone, and can empty the rest", () => {
+    const { store, db } = fileStore();
+    seed(store);
+    const epoch = store.epoch();
+    const now = 10_000;
+    const maxAgeMs = 5_000;
+    const {
+        pages: [cutoff, newer, newest, live],
+        events: [event],
+        threads: [thread],
+    } = records(["cutoff", "newer", "newest", "live"]);
+    cutoff.trashedAt = 5_000;
+    newer.trashedAt = 5_001;
+    newest.trashedAt = 6_000;
+    event.stateChanges = [
+        { pageId: cutoff.id, section: "Gate", before: "closed", after: "open", quote: "The gate opens." },
+    ];
+    thread.who = [cutoff.id, newer.id];
+    const initial = write(store, contents(store).revision, {
+        pages: [cutoff, newer, newest, live],
+        events: [event],
+        threads: [thread],
+    });
+    const writes = store.writeCount();
+    const remainingBytes = [newer, newest].reduce((sum, page) => sum + Buffer.byteLength(JSON.stringify(page)), 0);
+    expect(contents(store).trash.map(({ id }) => id)).toEqual([cutoff.id, newer.id, newest.id]);
+    const afterAge = token(store, db, 2);
+
+    expect(store.memory.pruneTrash("c", "k", { epoch, baseRevision: initial, maxAgeMs, now })).toEqual({
+        revision: afterAge,
+        removed: 1,
+        trashBytes: remainingBytes,
+    });
+    expect(store.writeCount()).toBe(writes + 1);
+    expect(store.memory.readRecord("c", "k", "pages", cutoff.id)).toBeNull();
+    expect(store.memory.readRecord("c", "k", "pages", newer.id)).toEqual({ revision: afterAge, data: newer });
+
+    expect(store.memory.pruneTrash("c", "k", { epoch, baseRevision: afterAge, maxAgeMs, now })).toEqual({
+        revision: afterAge,
+        removed: 0,
+        trashBytes: remainingBytes,
+    });
+    expect(contents(store).revision).toBe(afterAge);
+    expect(store.writeCount()).toBe(writes + 1);
+
+    const afterAll = token(store, db, 3);
+    expect(store.memory.pruneTrash("c", "k", { epoch, baseRevision: afterAge, purgeAll: true })).toEqual({
+        revision: afterAll,
+        removed: 2,
+        trashBytes: 0,
+    });
+    expect(store.writeCount()).toBe(writes + 2);
+    expect(store.memory.trashStats("c", "k")).toEqual({ count: 0, trashBytes: 0 });
+    expect(store.memory.readRecord("c", "k", "pages", newer.id)).toBeNull();
+    expect(store.memory.readRecord("c", "k", "pages", newest.id)).toBeNull();
+    expect(store.memory.readRecord("c", "k", "pages", live.id)).toEqual({ revision: afterAll, data: live });
+    expect(store.memory.readRecord("c", "k", "events", event.id)).toEqual({
+        revision: afterAll,
+        data: { ...event, createdRevision: 1 },
+    });
+    expect(store.memory.readRecord("c", "k", "threads", thread.id)).toEqual({ revision: afterAll, data: thread });
+});
+
+it("refuses Page Trash pruning at a wrong epoch, a stale revision, or during a rebuild", () => {
+    const { store } = fileStore();
+    seed(store);
+    const epoch = store.epoch();
+    const stale = contents(store).revision;
+    const [page] = records(["trash"]).pages;
+    page.trashedAt = 1;
+    const current = write(store, stale, { pages: [page] });
+    const policy = { epoch, baseRevision: current, purgeAll: true } as const;
+    const writes = store.writeCount();
+
+    expect(() => store.memory.pruneTrash("c", "k", { ...policy, epoch: "old-epoch" })).toThrow(ResourceEpochError);
+    expectConflict(() => store.memory.pruneTrash("c", "k", { ...policy, baseRevision: stale }), current);
+    expect(store.memory.pruneTrash("c", "missing", policy)).toBeNull();
+    expect(store.writeCount()).toBe(writes);
+
+    store.memory.rebuild.begin("c", "k", { epoch, mode: "rebuild", plan: [["m"]] }, {});
+    const rebuildWrites = store.writeCount();
+    expectConflict(() => store.memory.pruneTrash("c", "k", policy), current);
+    expect(store.memory.readRecord("c", "k", "pages", page.id)).toEqual({ revision: current, data: page });
+    expect(store.writeCount()).toBe(rebuildWrites);
+});
+
 it("rolls back all kinds and removals when a database failure interrupts a write", () => {
     const { store, db, file, events } = fileStore();
     seed(store);

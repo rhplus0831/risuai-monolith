@@ -8,6 +8,8 @@ import {
     characterId,
     chatId,
     base,
+    bytes,
+    missingChatBase,
     page,
     event,
     answer,
@@ -538,6 +540,92 @@ it("keeps trash out of packages and copies, refuses edits, restores current evid
     expect((await tool("purge")).data).toBeNull();
     await answer(await s.request(`${base}/records/pages/p`), 404);
     expect((await answer(await s.request(`${base}/records/events/e`))).data.status).toBe("retracted");
+});
+
+it("reports stored Page Trash bytes and updates contents after age-based and all-page pruning", async () => {
+    const s = await server();
+    const prune = `${base}/trash/prune`;
+    const cutoff = Date.now() - 30 * 86_400_000;
+    const old = { ...page("old"), trashedAt: cutoff };
+    old.history = [
+        {
+            id: "change",
+            heading: "Facts",
+            before: { body: "이전 기록", provenance: [], sources: [] },
+            kind: "change",
+            eventId: "e",
+            highlighted: true,
+            at: 1,
+        },
+    ];
+    const newer = { ...page("newer"), trashedAt: cutoff + 1 };
+    const live = page("live");
+    s.write({ pages: [live] });
+    expect(await answer(await s.request(base))).toMatchObject({ trash: [], trashBytes: 0 });
+
+    const revision = s.write({ pages: [old, newer] });
+    const total = bytes(old) + bytes(newer);
+    expect(await answer(await s.request(base))).toMatchObject({
+        revision,
+        trash: [{ id: old.id }, { id: newer.id }],
+        trashBytes: total,
+    });
+    expect(s.store.memory.trashStats(characterId, chatId)).toEqual({ count: 2, trashBytes: total });
+
+    const aged = await answer(await s.json(prune, { revision, mode: "olderThan", maxAgeDays: 30 }));
+    expect(aged).toEqual({ revision: expect.any(String), removed: 1, trashBytes: bytes(newer) });
+    expect(aged.revision).not.toBe(revision);
+    await answer(await s.request(`${base}/records/pages/${old.id}`), 404);
+    expect(await answer(await s.request(base))).toMatchObject({
+        revision: aged.revision,
+        pages: [{ id: live.id }],
+        trash: [{ id: newer.id }],
+        trashBytes: bytes(newer),
+    });
+
+    const emptied = await answer(await s.json(prune, { revision: aged.revision, mode: "all" }));
+    expect(emptied).toEqual({ revision: expect.any(String), removed: 1, trashBytes: 0 });
+    expect(emptied.revision).not.toBe(aged.revision);
+    await answer(await s.request(`${base}/records/pages/${newer.id}`), 404);
+    expect(await answer(await s.request(base))).toMatchObject({
+        revision: emptied.revision,
+        pages: [{ id: live.id }],
+        trash: [],
+        trashBytes: 0,
+    });
+});
+
+it("validates Page Trash prune bodies before enforcing epoch, revision and fence checks", async () => {
+    const s = await server();
+    const prune = `${base}/trash/prune`;
+    const stale = s.store.memory.readContents(characterId, chatId)!.revision;
+    const trashed = { ...page("trash"), trashedAt: 1 };
+    const revision = s.write({ pages: [trashed] });
+    const all = { revision, mode: "all" };
+    const olderThan = { revision, mode: "olderThan" };
+    const wrongEpoch = "wrong-epoch";
+    for (const body of [
+        [],
+        { mode: "all" },
+        { ...all, mode: "unknown" },
+        olderThan,
+        ...[0, 3651, 1.5, "30"].map((maxAgeDays) => ({ ...olderThan, maxAgeDays })),
+    ]) {
+        const response = await s.json(prune, body, {}, wrongEpoch);
+        expect(response.status, JSON.stringify(body)).toBe(400);
+    }
+    expect(await answer(await s.json(prune, all, {}, wrongEpoch), 412)).toMatchObject({ error: "EpochMismatch" });
+    expect(await answer(await s.json(prune, { ...all, revision: stale }), 409)).toMatchObject({ revision });
+    stageRun(s);
+    expect(await answer(await s.json(prune, all), 409)).toMatchObject({ reason: "fenced" });
+    expect(await answer(await s.json(`${missingChatBase}/trash/prune`, all), 404)).toMatchObject({
+        reason: "chatGone",
+    });
+    expect(await answer(await s.request(base))).toMatchObject({
+        revision,
+        trash: [{ id: trashed.id }],
+        trashBytes: bytes(trashed),
+    });
 });
 
 it("imports readable files with individual refusals and leaves every occupied or held chat untouched", async () => {

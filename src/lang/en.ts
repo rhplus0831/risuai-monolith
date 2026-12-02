@@ -3605,6 +3605,13 @@ export const languageEnglish = {
             tools: {
                 refused: (error: string) => `Change refused: ${error}`,
                 trash: "Trash",
+                trashCount: (count: number) => `${count.toLocaleString()} ${count === 1 ? "page" : "pages"}`,
+                trashEmpty: "Empty trash",
+                trashPrune: "Prune older than 30 days",
+                trashEmptyConfirm:
+                    "Empty the trash?\n\nAll trashed pages and their history will be permanently deleted and cannot be restored.",
+                trashPruneConfirm:
+                    "Delete pages that have been in the trash for 30 days or more?\n\nThese pages and their history will be permanently deleted and cannot be restored.",
                 delete: "Move to trash",
                 trashed: "In trash — excluded from prompts and recording until restored or deleted forever.",
                 restore: "Restore",
