@@ -3309,7 +3309,7 @@
                                 <OptionInput value="value">{language.triggerInputLabels.value}</OptionInput>
                                 <OptionInput value="var">{language.triggerInputLabels.var}</OptionInput>
                             </SelectInput>
-                            <TextAreaInput highlight bind:value={editTrigger.value} />
+                            <TextAreaInput bind:value={editTrigger.value} />
                         {:else if editTrigger.type === "v2If" || editTrigger.type === "v2IfAdvanced"}
                             <span class="block text-textcolor"
                                 >{editTrigger.type === "v2If" ? language.triggerInputLabels.varName : "A"}</span
@@ -3408,7 +3408,7 @@
                                 <OptionInput value="value">{language.triggerInputLabels.value}</OptionInput>
                                 <OptionInput value="var">{language.triggerInputLabels.var}</OptionInput>
                             </SelectInput>
-                            <TextAreaInput highlight bind:value={editTrigger.value} />
+                            <TextAreaInput bind:value={editTrigger.value} />
 
                             <span>{language.triggerInputLabels.model}</span>
                             <SelectInput bind:value={editTrigger.model}>
@@ -3468,7 +3468,7 @@
                                 <OptionInput value="value">{language.triggerInputLabels.value}</OptionInput>
                                 <OptionInput value="var">{language.triggerInputLabels.var}</OptionInput>
                             </SelectInput>
-                            <TextAreaInput highlight bind:value={editTrigger.value} />
+                            <TextAreaInput bind:value={editTrigger.value} />
                         {:else if editTrigger.type === "v2Impersonate"}
                             <span>{language.triggerInputLabels.role}</span>
                             <SelectInput bind:value={editTrigger.role}>
@@ -3480,7 +3480,7 @@
                                 <OptionInput value="value">{language.triggerInputLabels.value}</OptionInput>
                                 <OptionInput value="var">{language.triggerInputLabels.var}</OptionInput>
                             </SelectInput>
-                            <TextAreaInput highlight bind:value={editTrigger.value} />
+                            <TextAreaInput bind:value={editTrigger.value} />
                         {:else if editTrigger.type === "v2ModifyChat"}
                             <span>{language.triggerInputLabels.index}</span>
                             <SelectInput bind:value={editTrigger.indexType}>
@@ -3493,7 +3493,7 @@
                                 <OptionInput value="value">{language.triggerInputLabels.value}</OptionInput>
                                 <OptionInput value="var">{language.triggerInputLabels.var}</OptionInput>
                             </SelectInput>
-                            <TextAreaInput highlight bind:value={editTrigger.value} />
+                            <TextAreaInput bind:value={editTrigger.value} />
                         {:else if editTrigger.type === "v2LoopNTimes"}
                             <span>{language.triggerInputLabels.value}</span>
                             <SelectInput bind:value={editTrigger.valueType}>
@@ -3617,14 +3617,14 @@
                                 <OptionInput value="value">{language.triggerInputLabels.value}</OptionInput>
                                 <OptionInput value="var">{language.triggerInputLabels.var}</OptionInput>
                             </SelectInput>
-                            <TextAreaInput highlight bind:value={editTrigger.value} />
+                            <TextAreaInput bind:value={editTrigger.value} />
 
                             <span>{language.triggerInputLabels.negPrompt}</span>
                             <SelectInput bind:value={editTrigger.negValueType}>
                                 <OptionInput value="value">{language.triggerInputLabels.value}</OptionInput>
                                 <OptionInput value="var">{language.triggerInputLabels.var}</OptionInput>
                             </SelectInput>
-                            <TextAreaInput highlight bind:value={editTrigger.negValue} />
+                            <TextAreaInput bind:value={editTrigger.negValue} />
 
                             <span>{language.triggerInputLabels.outputVar}</span>
                             <TextInput bind:value={editTrigger.outputVar} />
@@ -3707,7 +3707,7 @@
                                 <OptionInput value="value">{language.triggerInputLabels.value}</OptionInput>
                                 <OptionInput value="var">{language.triggerInputLabels.var}</OptionInput>
                             </SelectInput>
-                            <TextAreaInput highlight bind:value={editTrigger.value} />
+                            <TextAreaInput bind:value={editTrigger.value} />
                         {:else if editTrigger.type === "v2GetPersonaDesc"}
                             <span class="block text-textcolor">{language.triggerInputLabels.outputVar}</span>
                             <TextInput bind:value={editTrigger.outputVar} />
@@ -3717,7 +3717,7 @@
                                 <OptionInput value="value">{language.triggerInputLabels.value}</OptionInput>
                                 <OptionInput value="var">{language.triggerInputLabels.var}</OptionInput>
                             </SelectInput>
-                            <TextAreaInput highlight bind:value={editTrigger.value} />
+                            <TextAreaInput bind:value={editTrigger.value} />
                         {:else if editTrigger.type === "v2ExtractRegex"}
                             <span>{language.triggerInputLabels.source}</span>
                             <SelectInput bind:value={editTrigger.valueType}>
@@ -4156,7 +4156,7 @@
                                 <OptionInput value="value">{language.triggerInputLabels.value}</OptionInput>
                                 <OptionInput value="var">{language.triggerInputLabels.var}</OptionInput>
                             </SelectInput>
-                            <TextAreaInput highlight bind:value={editTrigger.value} />
+                            <TextAreaInput bind:value={editTrigger.value} />
                         {:else if editTrigger.type === "v2GetAuthorNote"}
                             <span class="block text-textcolor">{language.triggerInputLabels.outputVar}</span>
                             <TextInput bind:value={editTrigger.outputVar} />
@@ -4166,7 +4166,7 @@
                                 <OptionInput value="value">{language.triggerInputLabels.value}</OptionInput>
                                 <OptionInput value="var">{language.triggerInputLabels.var}</OptionInput>
                             </SelectInput>
-                            <TextAreaInput highlight bind:value={editTrigger.value} />
+                            <TextAreaInput bind:value={editTrigger.value} />
                         {:else if editTrigger.type === "v2MakeDictVar"}
                             <span class="block text-textcolor">{language.triggerInputLabels.var}</span>
                             <TextInput bind:value={editTrigger.var} />
@@ -4270,7 +4270,7 @@
                                 <OptionInput value="value">{language.triggerInputLabels.value}</OptionInput>
                                 <OptionInput value="var">{language.triggerInputLabels.var}</OptionInput>
                             </SelectInput>
-                            <TextAreaInput highlight bind:value={editTrigger.expression} />
+                            <TextAreaInput bind:value={editTrigger.expression} />
                             <span class="block text-textcolor">{language.triggerInputLabels.outputVar}</span>
                             <TextInput bind:value={editTrigger.outputVar} />
                         {:else if editTrigger.type === "v2ReplaceString"}

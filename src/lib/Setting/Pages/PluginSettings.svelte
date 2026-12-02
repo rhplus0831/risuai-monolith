@@ -514,13 +514,7 @@
                                 pluginInstanceLocalKeys(resolvePlugin(target)).join("\n"),
                             (value) => editInstanceKeys(target, value)
                         }
-                        onchange={(event) => {
-                            const text =
-                                "value" in event.currentTarget
-                                    ? event.currentTarget.value
-                                    : (event.currentTarget.textContent ?? "");
-                            finishInstanceKeys(target, text);
-                        }}
+                        onchange={(event) => finishInstanceKeys(target, event.currentTarget.value)}
                     />
                     <p class="text-xs text-textcolor2">{language.pluginInstanceLocalKeysHelp}</p>
                     {#each (KNOWN_INSTANCE_LOCAL_KEYS[plugin.name] ?? []).filter((key) => !pluginInstanceLocalKeys(resolvePlugin(target)).includes(key)) as key (key)}

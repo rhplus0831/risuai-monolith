@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { presetFieldOwner } from "../../../shared/presets.ts";
+import { presetFieldOwner } from "../storage/tests/presetFieldOwner";
 import { forwardedPresetField } from "../storage/settingsViews.svelte";
 import { allBasicParameterItems, modelParameterItems } from "./botSettingsParamsData";
 import { getFullSettingsData } from "./utils";

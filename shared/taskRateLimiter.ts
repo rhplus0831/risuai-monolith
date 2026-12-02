@@ -1,7 +1,6 @@
 /**
  * The rate limiter of the memory algorithms' provider requests (HypaV3's experimental summaries and
- * `HypaProcessorV2`'s embeddings), shared by the tab (re-exported by
- * `src/ts/process/memory/taskRateLimiter.ts`) and the server's memory code. One limiter's tasks wait
+ * `HypaProcessorV2`'s embeddings), shared by the client memory oracle and the server's memory code. One limiter's tasks wait
  * in one queue: at most `maxConcurrentTasks` run at once, and at most `tasksPerMinute` start in any
  * 60-second window.
  *

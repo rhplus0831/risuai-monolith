@@ -171,7 +171,6 @@
             <TextInput size="sm" bind:value={value.in} />
             <span class="text-textcolor mt-6">OUT:</span>
             <TextAreaInput
-                highlight
                 autocomplete="off"
                 size="sm"
                 bind:value={value.out}

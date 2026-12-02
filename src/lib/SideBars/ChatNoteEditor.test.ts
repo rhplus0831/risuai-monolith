@@ -8,26 +8,14 @@ vi.mock("src/ts/tokenizer", async (importOriginal) => ({
     tokenizeAccurate: vi.fn(),
 }));
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
-// Keep the real input, but exclude highlighting, hotkeys and unrelated application effects.
+// Keep the real input, but exclude hotkeys and unrelated application effects.
 vi.mock("src/ts/util", async (importOriginal) => ({
     ...(await importOriginal<typeof import("src/ts/util")>()),
     getAuthorNoteDefaultText: () => "",
     sleep: () => Promise.resolve(),
 }));
 vi.mock("src/ts/hotkey", () => ({ hotkeyMatches: vi.fn(() => false) }));
-vi.mock("src/ts/gui/highlight", () => ({
-    highlighter: vi.fn(),
-    getNewHighlightId: () => 1,
-    removeHighlight: vi.fn(),
-    AllCBS: [],
-}));
-vi.mock("src/ts/stores.svelte", async () => {
-    const { writable } = await import("svelte/store");
-    return (await import("src/ts/tests/storesMock")).createStoresMock({
-        disableHighlight: writable(true),
-        popUpEditorStore: { open: false, value: "", mode: "default", language: "markdown" },
-    });
-});
+vi.mock("src/ts/stores.svelte", async () => (await import("src/ts/tests/storesMock")).createStoresMock());
 
 import { language } from "src/lang";
 import { findChat, type ChatRef } from "src/ts/storage/chatStore.svelte";

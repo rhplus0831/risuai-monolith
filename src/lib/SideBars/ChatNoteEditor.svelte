@@ -72,7 +72,6 @@
             }
         }
     }
-    highlight
     placeholder={getAuthorNoteDefaultText()}
 />
 <span class="text-textcolor2 mb-6 text-sm">{noteTokens} {language.tokens}</span>

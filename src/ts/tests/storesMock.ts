@@ -59,7 +59,6 @@ export function createStoresMock(overrides: StoresMockOverrides = {}): StoresMod
         legacyProgressShown: vi.fn<StoresModule["legacyProgressShown"]>(() => false),
         createSimpleCharacter: vi.fn<StoresModule["createSimpleCharacter"]>(() => null),
         LoadingStatusState: { text: "" },
-        disableHighlight: writable(true),
         additionalSettingsMenu: [],
         additionalFloatingActionButtons: [],
         additionalHamburgerMenu: [],

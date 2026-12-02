@@ -1,11 +1,11 @@
-import { settings } from "../../storage/settingsViews.svelte";
-import { auxFetchJson } from "../../network/auxFetch";
+import { settings } from "../../../storage/settingsViews.svelte";
+import { auxFetchJson } from "../../../network/auxFetch";
 import localforage from "localforage";
-import { type HypaModel, localModels, voyageEmbeds } from "./hypamemory";
-import { isVoyageEmbeddingModel } from "../../../../shared/memory.ts";
-import { isContextModel, getContextProvider } from "./contextualEmbedding";
-import { TaskRateLimiter, TaskCanceledError } from "./taskRateLimiter";
-import { runEmbedding } from "../transformers";
+import { type HypaModel, localModels, voyageEmbeds } from "../hypamemory";
+import { isVoyageEmbeddingModel } from "../../../../../shared/memory.ts";
+import { isContextModel, getContextProvider } from "../contextualEmbedding";
+import { TaskRateLimiter, TaskCanceledError } from "../../../../../shared/taskRateLimiter.ts";
+import { runEmbedding } from "../../transformers";
 import { globalFetch } from "src/ts/globalApi.svelte";
 import { appendLastPath } from "src/ts/util";
 import { isMobile } from "src/ts/platform";
@@ -13,7 +13,7 @@ import { isMobile } from "src/ts/platform";
 /**
  * `HypaProcessorV2`, the newer generic embedding processor: texts addressed by id with metadata, kept
  * in memory by id and cached in the LocalForage store `hypaVector`. In the tab only the experimental
- * HypaV3 implementation (`hypav3.ts`) uses it; the server has its port (`server/src/prompt/embeddings.ts`).
+ * HypaV3 oracle (`hypav3Oracle.ts`) uses it; the server has its port (`server/src/prompt/embeddings.ts`).
  *
  * - Batching: the ordinary API requests (every API model's texts, and a contextual model's queries)
  *   carry at most 50 texts each and run through the `TaskRateLimiter` of `options.rateLimiter`

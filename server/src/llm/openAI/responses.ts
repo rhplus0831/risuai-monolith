@@ -814,12 +814,8 @@ function getResponsesTranStream(
 
 export const __testResponsesAPI = {
     buildResponsesBody,
-    buildResponsesHeaders,
     extractResponsesText,
-    extractResponsesFunctionCalls,
-    getResponsesRequestURL,
     getResponsesTranStream,
-    sanitizeResponsesContinuationItem,
     toExternalResponsesBody,
 };
 

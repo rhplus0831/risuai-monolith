@@ -21,7 +21,7 @@
 
 <span class="text-textcolor text-lg">Input</span>
 
-<TextAreaInput highlight {onInput} bind:value={input} optimaizedInput={false} />
+<TextAreaInput {onInput} bind:value={input} optimaizedInput={false} />
 
 <span class="text-textcolor text-lg">Result</span>
 

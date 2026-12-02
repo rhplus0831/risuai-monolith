@@ -67,7 +67,6 @@ import {
 import { logEvent } from "../diagnostics/log.ts";
 import { createOutputMeter } from "./outputMeter.ts";
 import { isTokenizerTextRefusal } from "./tokens.ts";
-import { isValidResourceId } from "../data/resourceStore.ts";
 import {
     admitProviderModels,
     bindChatMetadata,
@@ -222,72 +221,6 @@ export function trimUntilPunctuation(s: string): string {
     return result;
 }
 
-type GroupOrder = { id: string; talkness: number; index: number };
-
-/** lodash's `shuffle` (a copy, Fisher-Yates from the front) over `random`. */
-function shuffle<T>(array: readonly T[], random: () => number): T[] {
-    const result = array.slice();
-    const lastIndex = result.length - 1;
-    for (let index = 0; index < result.length; index++) {
-        const rand = index + Math.floor(random() * (lastIndex - index + 1));
-        const value = result[rand];
-        result[rand] = result[index];
-        result[index] = value;
-    }
-    return result;
-}
-
-function getWords(data: string) {
-    const matches = data.split(/\n| /g);
-    const words: string[] = [];
-    if (!matches) {
-        return [data];
-    }
-    for (const match of matches) {
-        words.push(match.toLocaleLowerCase());
-    }
-    return words;
-}
-
-/** Orders named members first, then other members by chance; always picks at least one. */
-function groupOrder(
-    chars: GroupOrder[],
-    input: string | undefined,
-    nameOf: (id: string) => string,
-    random: () => number,
-): GroupOrder[] {
-    const order: GroupOrder[] = [];
-    const ids: string[] = [];
-    if (input) {
-        const words = getWords(input);
-        for (const word of words) {
-            for (const char of chars) {
-                const charNameChunks = getWords(nameOf(char.id));
-                if (charNameChunks.includes(word)) {
-                    order.push(char);
-                    ids.push(char.id);
-                    break;
-                }
-            }
-        }
-    }
-    const shuffled = shuffle(chars, random);
-    for (const char of shuffled) {
-        if (ids.includes(char.id)) {
-            continue;
-        }
-        const chance = char.talkness ?? 0.5;
-        if (chance >= random()) {
-            order.push(char);
-            ids.push(char.id);
-        }
-    }
-    while (order.length === 0) {
-        order.push(chars[Math.floor(random() * chars.length)]);
-    }
-    return order;
-}
-
 /** `findCharacterbyId`: a character by id, or a blank "Unknown Character". */
 function findCharacter(scope: JobScope, id: string | undefined): character {
     for (const char of scope.db.characters) {
@@ -302,7 +235,7 @@ function findCharacter(scope: JobScope, id: string | undefined): character {
  * The kinds that write a reply: they run the input stage (a send's `userMessageId`), and only they
  * honor `context.stopOverLoreBudget`, so a preview is never stopped.
  */
-const INPUT_KINDS = new Set(["send", "continue", "reroll", "group"]);
+const INPUT_KINDS = new Set(["send", "continue", "reroll"]);
 
 /** The error a send's `throwError` shows when `inlayErrorResponse` is off. */
 class SendError extends GenerationRunnerError {
@@ -324,13 +257,13 @@ function reportStage(job: RunningJob, stage: GenerationStage): void {
 }
 
 /**
- * A send, continue, group send, or preview: `sendMain`'s input stage and `sendChat` up to the
+ * A send, continue, reroll, or preview: `sendMain`'s input stage and `sendChat` up to the
  * provider call and the raw reply, on the server. The sequence:
  *
  * 1. `accepted` (no message) with the chat's revision.
  * 2. The input stage (a send with a nonempty `input`, unless the chat already holds the user message
  *    `userMessageId`): for a character, the `input` trigger on a copy of the chat as stored, then
- *    `editinput`, then the user message appended under that id; a group appends the input as it came.
+ *    `editinput`, then the user message appended under that id.
  *    The append stores `inputOriginal`, when present, as the message's translation.
  *    `accepted { userMessageId }` follows. It runs on the admitted preset, before applying
  *    `presetChain`, as the tab runs it before `sendChat`.
@@ -338,10 +271,7 @@ function reportStage(job: RunningJob, stage: GenerationStage): void {
  *    preset's (the keep rules of `setPreset`), later callbacks name it, and `preset { presetId }` tells the tab.
  *    A preview naming `oocExchangeId` then owns a detached chat: history through the exchange's
  *    anchor, its OOC tail, and the chat's or picked preset's forced toggles. Groups are refused.
- * 4. The speakers: the character, or the group's members in `groupChat`'s order (one budget, one
- *    effect count, each speaker's own bindings and request projection). A preview stops after the
- *    first; a speaker that fails ends the loop.
- * 5. Per speaker: a continue's message is locked first (`begin`, `accepted`); the prompt is assembled
+ * 4. A continue's message is locked first (`begin`, `accepted`); the prompt is assembled
  *    (`assemblePrompt`); `preview` ends with the messages and their context report, `previewPrompt`
  *    with the provider body. An OOC preview skips the start trigger, makes memory requests without
  *    tools, and applies assembly and editRequest chat edits only to its copy; character writes fail.
@@ -360,21 +290,21 @@ function reportStage(job: RunningJob, stage: GenerationStage): void {
  *    stream showed nothing: its text is dropped unwritten and the reply is requested again, at most
  *    `requestRetrys` times per round, with the job's retry count and a cleared output count; past that
  *    the send fails with the last text stored. The tail runs once, on the answer that is kept.
- * 6. The tail of a completed reply, in the tab's order on each path: `editoutput` once on
+ * 5. The tail of a completed reply, in the tab's order on each path: `editoutput` once on
  *    the completed text, the output trigger, inlays, the `chatOutput` listeners, TTS; the
  *    auto-continue decision, `igp`, a trigger's resend, the notification, the emotion modes or the
  *    image view; the generation info with its timings; the final write. An auto-continue or a resend
  *    is another round of the same speaker (`MAX_SEND_ROUNDS` for the job).
- * 7. The final write stores extra samples as candidates; `done` names the persisted reply.
+ * 6. The final write stores extra samples as candidates; `done` names the persisted reply.
  * An in-place reroll locks its carrier before assembly, reads history without it until dispatch,
  * and restores the previous candidate in its final write on every end without a reply.
  *
- * With `context.stopOverLoreBudget`, the job's first assembly (the first speaker's first round) ends
+ * With `context.stopOverLoreBudget`, the job's first assembly ends
  * the job when the lore budget pass leaves out an entry without `@@ignore_on_max_context`: an `error`
  * with stage `assembly`, code `loreOverBudget`, and the pass's result as `lore`. It ends right after
  * lore activation, which then wrote no keep or don't-activate-after-match flag: no history, memory,
  * tool listing, or request ran, and what steps 1 to 3 and assembly before activation stored stays
- * (the user message included). Later rounds, later group speakers, and previews never stop this way.
+ * (the user message included). Later rounds and previews never stop this way.
  *
  * `throwError` with `inlayErrorResponse` writes the error into the chat as the client does; without
  * it, and always in a preview, which writes no message, the job ends with the error.
@@ -453,13 +383,20 @@ async function runSend(
     const { characterId, chatId } = job.context;
     const random = deps.random ?? Math.random;
     let scope = loadRunScope(job, deps);
+    function requireSendOwner() {
+        const owner = scope.db.characters.find((entry) => entry?.chaId === characterId);
+        if (!owner) {
+            throw new GenerationRunnerError(404, "The job's character no longer exists");
+        }
+        if (owner.type === "group") {
+            throw new GenerationRunnerError(409, "This group is archived", { code: "groupArchived" });
+        }
+        return owner;
+    }
+    const owner = requireSendOwner();
     admitProviderModels(scope, job.hooks.providers);
     job.emit({ type: "accepted", jobId: job.id, revision: scope.chatRevision, text: "" });
     reportStage(job, "preparing");
-    const owner = scope.db.characters.find((entry) => entry?.chaId === characterId);
-    if (!owner) {
-        throw new GenerationRunnerError(404, "The job's character no longer exists");
-    }
     const preview = job.kind === "preview" || job.kind === "previewPrompt";
     const oocExchangeId = job.kind === "preview" ? job.context.oocExchangeId : undefined;
 
@@ -545,28 +482,28 @@ async function runSend(
             });
             onSetup(setup);
             let data = job.context.input;
-            if (owner.type === "character") {
-                await setup.runOnCopy(owner, "input");
-                if (!setup.bindings.services.refresh()) {
-                    throw new GenerationRunnerError(404, "The job's chat no longer exists");
-                }
-                const processor = createScriptProcessor({
-                    job,
-                    setup,
-                    scriptWorkers: deps.scriptWorkers,
-                    sharedCache: deps.sharedScriptCache,
-                    lock: deps.lock,
-                    cache: state.scriptCache,
-                    assetMatches: state.assetMatches,
-                    showEmotion: (chaId, name, image) => showEmotion(job, state, chaId, name, image),
-                    skipped: state.skippedHooks,
-                });
-                data = (await processor.process(owner, data, "editinput")).data;
-                if (!setup.bindings.services.refresh()) {
-                    throw new GenerationRunnerError(404, "The job's chat no longer exists");
-                }
+            await setup.runOnCopy(owner, "input");
+            if (!setup.bindings.services.refresh()) {
+                throw new GenerationRunnerError(404, "The job's chat no longer exists");
+            }
+            const processor = createScriptProcessor({
+                job,
+                setup,
+                scriptWorkers: deps.scriptWorkers,
+                sharedCache: deps.sharedScriptCache,
+                lock: deps.lock,
+                cache: state.scriptCache,
+                assetMatches: state.assetMatches,
+                showEmotion: (chaId, name, image) => showEmotion(job, state, chaId, name, image),
+                skipped: state.skippedHooks,
+            });
+            data = (await processor.process(owner, data, "editinput")).data;
+            if (!setup.bindings.services.refresh()) {
+                throw new GenerationRunnerError(404, "The job's chat no longer exists");
             }
             setup.check();
+            refreshCharacter(store, kinds, scope, characterId);
+            requireSendOwner();
             const time = Date.now();
             writeOwn([
                 {
@@ -605,22 +542,16 @@ async function runSend(
         bindChatMetadata(job, chain.scope);
         scope = chain.scope;
         refreshChat(store, scope);
-        refreshCharacter(store, kinds, scope, characterId);
         job.setCallbackPreset?.(chain.presetId);
         job.emit({ type: "preset", presetId: chain.presetId });
     }
 
-    const caculatedChatTokens = chatMessageOverhead(scope);
     // The owner as the input stage and the preset pick left the projection.
-    const sendOwner = scope.db.characters.find((entry) => entry?.chaId === characterId);
-    if (!sendOwner) {
-        throw new GenerationRunnerError(404, "The job's character no longer exists");
-    }
+    refreshCharacter(store, kinds, scope, characterId);
+    const sendOwner = requireSendOwner();
+    const caculatedChatTokens = chatMessageOverhead(scope);
 
     if (oocExchangeId !== undefined) {
-        if (sendOwner.type === "group") {
-            throw new GenerationRunnerError(400, "OOC previews are not supported for group chats");
-        }
         refreshChat(store, scope);
         const chat = scopeChat(scope);
         if (!chat?.oocLog || !Object.hasOwn(chat.oocLog, oocExchangeId)) {
@@ -651,128 +582,82 @@ async function runSend(
         scope.detached = true;
     }
 
-    // The speakers.
-    let speakers: string[];
-    if (sendOwner.type === "group") {
-        const group = sendOwner;
-        // The load read the members the group had then; one added since (the preset pick read the
-        // group again) is read now.
-        for (const memberId of group.characters ?? []) {
-            if (isValidResourceId(memberId) && !scope.db.characters.some((entry) => entry?.chaId === memberId)) {
-                refreshCharacter(store, kinds, scope, memberId);
-            }
-        }
-        if (job.context.speakerChaId) {
-            speakers = [job.context.speakerChaId];
-        } else {
-            const messages = scopeChat(scope)?.message ?? [];
-            const lastMessage = messages[messages.length - 1];
-            let order = group.characters
-                .map((v, i) => ({ id: v, talkness: group.characterActive[i] ? group.characterTalks[i] : -1, index: i }))
-                .filter((v) => v.talkness > 0);
-            if (!group.orderByOrder) {
-                order = groupOrder(order, lastMessage?.data, (id) => findCharacter(scope, id).name, random).filter(
-                    (v) => v.id !== lastMessage?.saying,
-                );
-            }
-            speakers = order.map((v) => v.id);
-        }
-    } else {
-        speakers = [sendOwner.chaId];
-    }
-
     const rerollMessageId = job.kind === "reroll" ? job.context.rerollMessageId : undefined;
-    if (rerollMessageId) {
-        const carrier = scopeChat(scope)?.message.find((message) => message.chatId === rerollMessageId);
-        speakers = [job.context.speakerChaId ?? carrier?.saying ?? sendOwner.chaId];
-    }
-    let firstSpeakerRound = true;
-    const baseRequest = scope.request;
+    let firstRound = true;
     // Whether a `presetChain` pick is the job's prompt preset (the memory task input says so).
     const fromChain = !!chain && "scope" in chain;
     let last: { messageId: string } | null = null;
-    /** The memory task of the last completed speaker or round (its memory step's input), or none. */
+    /** The memory task of the last completed round (its memory step's input), or none. */
     let memoryTask: MemoryTaskHandOff | undefined;
     let memoryVectorWarm: MemoryTaskBase | undefined;
-    /** Every reply the job wrote (an auto-continue extends one; a resend or a group speaker adds one). */
+    /** Every reply the job wrote (an auto-continue extends one; a resend adds one). */
     const replyIds = new Set<string>();
-    // Appending the next speaker prunes older stored checkpoints; keep their baselines for this job's tail.
+    // Appending the next reply prunes older stored checkpoints; keep their baselines for this job's tail.
     const replyBaselines = new Map<string, ScriptstateSnapshot | undefined>();
     let stopped = false;
-    speakers: for (const speakerId of speakers) {
-        // One speaker's turn: its send, then the rounds it asks for (an auto-continue of its reply, a
-        // trigger's resend), each a whole run as the tab's recursive `sendChat` is. The preset stays
-        // the job's (the tab's recursion would pick `presetChain` again).
-        let round: { continueSend: boolean; continueMessageId?: string; usedContinueTokens: number } = {
-            // A group send does not forward a continue to its speakers.
-            continueSend: job.kind === "continue" && sendOwner.type !== "group",
-            usedContinueTokens: 0,
-        };
-        for (;;) {
-            const result = await runSpeaker({
-                job,
-                deps,
-                state,
-                scope,
-                owner: sendOwner,
-                speakerId,
-                chatAdditonalTokens: caculatedChatTokens,
-                continueSend: round.continueSend,
-                rerollMessageId: firstSpeakerRound ? rerollMessageId : undefined,
-                // Only the job's first assembly: a later round or speaker follows a reply that exists.
-                stopOverLoreBudget:
-                    firstSpeakerRound && INPUT_KINDS.has(job.kind) && job.context.stopOverLoreBudget === true,
-                ...(round.continueMessageId ? { continueMessageId: round.continueMessageId } : {}),
-                usedContinueTokens: round.usedContinueTokens,
-                baseRequest,
-                fromChain,
-                onSetup,
-                writeOwn,
-                replyBaselines,
-            });
-            firstSpeakerRound = false;
-            if (result.type === "preview") {
-                flushChatMetadata(job);
-                return { type: "preview", result: result.result };
-            }
-            if (result.type === "stop") {
-                if (result.messageId) {
-                    last = { messageId: result.messageId };
-                    replyIds.add(result.messageId);
-                }
-                stopped = true;
-                break speakers;
-            }
-            if (result.type === "removed") {
-                // The reply is gone: nothing of this turn to continue. Its round completed: its memory
-                // input stands.
-                memoryTask = result.memoryTask;
-                memoryVectorWarm = result.memoryVectorWarm ?? memoryVectorWarm;
-                break;
-            }
-            replyIds.add(result.messageId);
-            memoryTask = result.memoryTask;
-            memoryVectorWarm = result.memoryVectorWarm ?? memoryVectorWarm;
-            // The reply of the last round is the one the job reports.
-            last = {
-                messageId: result.messageId,
-            };
-            if (preview || !result.next) {
-                break;
-            }
-            state.rounds.count += 1;
-            round =
-                result.next.type === "continue"
-                    ? {
-                          continueSend: true,
-                          continueMessageId: result.messageId,
-                          usedContinueTokens: result.next.usedContinueTokens,
-                      }
-                    : { continueSend: false, usedContinueTokens: 0 };
+    // The initial send and each auto-continue or trigger resend use the job's picked preset.
+    let round: { continueSend: boolean; continueMessageId?: string; usedContinueTokens: number } = {
+        continueSend: job.kind === "continue",
+        usedContinueTokens: 0,
+    };
+    for (;;) {
+        const result = await runSpeaker({
+            job,
+            deps,
+            state,
+            scope,
+            owner: sendOwner,
+            chatAdditonalTokens: caculatedChatTokens,
+            continueSend: round.continueSend,
+            rerollMessageId: firstRound ? rerollMessageId : undefined,
+            // Only the job's first assembly: a later round follows a reply that exists.
+            stopOverLoreBudget: firstRound && INPUT_KINDS.has(job.kind) && job.context.stopOverLoreBudget === true,
+            ...(round.continueMessageId ? { continueMessageId: round.continueMessageId } : {}),
+            usedContinueTokens: round.usedContinueTokens,
+            fromChain,
+            onSetup,
+            writeOwn,
+            replyBaselines,
+        });
+        firstRound = false;
+        if (result.type === "preview") {
+            flushChatMetadata(job);
+            return { type: "preview", result: result.result };
         }
-        if (preview) {
+        if (result.type === "stop") {
+            if (result.messageId) {
+                last = { messageId: result.messageId };
+                replyIds.add(result.messageId);
+            }
+            stopped = true;
             break;
         }
+        if (result.type === "removed") {
+            // The reply is gone: nothing of this turn to continue. Its round completed: its memory
+            // input stands.
+            memoryTask = result.memoryTask;
+            memoryVectorWarm = result.memoryVectorWarm ?? memoryVectorWarm;
+            break;
+        }
+        replyIds.add(result.messageId);
+        memoryTask = result.memoryTask;
+        memoryVectorWarm = result.memoryVectorWarm ?? memoryVectorWarm;
+        // The reply of the last round is the one the job reports.
+        last = {
+            messageId: result.messageId,
+        };
+        if (preview || !result.next) {
+            break;
+        }
+        state.rounds.count += 1;
+        round =
+            result.next.type === "continue"
+                ? {
+                      continueSend: true,
+                      continueMessageId: result.messageId,
+                      usedContinueTokens: result.next.usedContinueTokens,
+                  }
+                : { continueSend: false, usedContinueTokens: 0 };
     }
     // A reply an output trigger removed afterwards is not reported.
     refreshChat(store, scope);
@@ -1126,11 +1011,10 @@ async function runSpeaker(arg: {
     deps: GenerationRunnerDeps;
     state: JobRunState;
     scope: JobScope;
-    owner: character | groupChat;
-    speakerId: string;
+    owner: character;
     chatAdditonalTokens: number;
     continueSend: boolean;
-    /** Only the first speaker round regenerates this carrier. */
+    /** Only the first round regenerates this carrier. */
     rerollMessageId?: string;
     /** Whether this round's assembly ends the send when the lore budget leaves a required entry out. */
     stopOverLoreBudget: boolean;
@@ -1138,8 +1022,6 @@ async function runSpeaker(arg: {
     continueMessageId?: string;
     /** `usedContinueTokens`: the tokens of the replies this auto-continue chain produced so far. */
     usedContinueTokens: number;
-    /** The job's request projection (frozen configuration) the speakers' projections derive from. */
-    baseRequest: JobScope["request"];
     /** Whether the job's prompt preset is a `presetChain` pick. */
     fromChain: boolean;
     /** Per-reply baselines for the current job, before the append cleanup discards older checkpoints. */
@@ -1151,7 +1033,7 @@ async function runSpeaker(arg: {
         options?: { rerollAttempt?: RerollAttemptWrite; metadataFlushed?: boolean },
     ) => CheckpointOutcome[];
 }): Promise<SpeakerResult> {
-    const { job, deps, state, scope, owner, speakerId, writeOwn } = arg;
+    const { job, deps, state, scope, owner, writeOwn } = arg;
     const ooc = job.kind === "preview" && job.context.oocExchangeId !== undefined;
     const { store, kinds } = deps;
     // Every speaker and every round of one starts over: its setup, then assembly, request, tail.
@@ -1211,14 +1093,7 @@ async function runSpeaker(arg: {
             generation && coverSeq !== undefined ? { generationId: generation.generationId, seq: coverSeq } : undefined,
     };
 
-    const currentChar = owner.type === "group" ? findCharacter(scope, speakerId) : owner;
-    if (!currentChar.chaId) {
-        return throwError(`cannot find character: ${speakerId}`);
-    }
-    if (owner.type === "group") {
-        // The request projection names this speaker (its `speakerName`); its settings stay the job's.
-        scope.request = { ...arg.baseRequest, speakerName: currentChar.name };
-    }
+    const currentChar = owner;
     const setup = createRunSetup(job, deps, state, scope, {
         runCharacterId: currentChar.chaId,
         engineCharacterId: characterId,
@@ -1229,7 +1104,7 @@ async function runSpeaker(arg: {
 
     /**
      * The completion notification: the tab's notice and Web Push, both naming the job's chat and its
-     * owner (a group's name and message, not the speaking member's). A requested hold delays only
+     * owner. A requested hold delays only
      * Web Push; an aborted runner cannot place a hold after the registry forced its job to end.
      * A failure here never changes the reply.
      */
@@ -1655,7 +1530,7 @@ async function runSpeaker(arg: {
             }
         }
         const embeddingEnv = services.embeddings(nativeCtx);
-        // Environments are per round; the RunningJob identity spans all group speakers and continues.
+        // Environments are per round; the RunningJob identity spans all rounds.
         shareRecordEmbeddingAllowance(embeddingEnv, job);
         const embeddingTransformers = embeddingEnv.transformers;
         embeddingEnv.transformers = {
@@ -1697,19 +1572,15 @@ async function runSpeaker(arg: {
                 if (!chat) {
                     return null;
                 }
-                let greeting: string | undefined;
-                if (owner.type !== "group") {
-                    // The owner's greeting as stored now (a projection may be older).
-                    const charactersKind = kinds.get(RESOURCE_KIND.characters);
-                    const stored = charactersKind
-                        ? (store.get(charactersKind, characterId)?.data as character | groupChat | undefined)
-                        : undefined;
-                    if (!stored || stored.type === "group") {
-                        return null;
-                    }
-                    greeting = greetingText(stored, chat.fmIndex);
+                // The owner's greeting as stored now (a projection may be older).
+                const charactersKind = kinds.get(RESOURCE_KIND.characters);
+                const stored = charactersKind
+                    ? (store.get(charactersKind, characterId)?.data as character | groupChat | undefined)
+                    : undefined;
+                if (!stored || stored.type === "group") {
+                    return null;
                 }
-                return { messages: chat.message, fmIndex: chat.fmIndex, greeting };
+                return { messages: chat.message, fmIndex: chat.fmIndex, greeting: greetingText(stored, chat.fmIndex) };
             },
             // After a stop the job's later steps select only, whatever would block them now.
             blockingReason: () => (state.memoryGap === "stopped" ? null : jobMemoryBlockingReason(scope)),
@@ -1963,14 +1834,14 @@ async function runSpeaker(arg: {
                     currentChar,
                     useStreaming: true,
                     ...(quiet ? { forceStreaming: true } : {}),
-                    isGroupChat: owner.type === "group",
+                    isGroupChat: false,
                     bias: {},
                     continue: arg.continueSend,
                     chatId: generationId,
                     chatRef,
                     imageResponse: db.outputImageModal,
                     previewBody: job.kind === "previewPrompt",
-                    escape: owner.type === "character" && owner.escapeOutput,
+                    escape: owner.escapeOutput,
                     rememberToolUsage: db.rememberToolUsage,
                 } as Parameters<typeof services.request>[0],
                 "model",
@@ -2765,9 +2636,6 @@ async function runSpeaker(arg: {
                 finalize();
                 return reply();
             } else if (currentChar.viewScreen === "imggen") {
-                if (owner.type === "group") {
-                    showError("Stable diffusion in group chat is not supported");
-                }
                 const chatMessages = chatNow()?.message ?? [];
                 let msgStr = "";
                 for (let i = chatMessages.length - 1; i >= 0; i--) {

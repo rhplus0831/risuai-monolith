@@ -47,8 +47,6 @@ import { selection, selectLoreBookPage, selectPersona, selectPreset } from "../s
 import {
     activeMainProfile,
     activePreset,
-    hasModelPreset,
-    hasPreset,
     readSettingsRoot,
     SETTINGS_ROOT_KEYS,
     selectedPresetIndex,
@@ -356,10 +354,7 @@ describe("buildDatabaseSubset (the plugin getDatabase)", () => {
         expect(selection.modelPresetId).toBe("a");
         expect(activePreset.temperature).toBe(40);
         expect(activeMainProfile.maxContext).toBe(1234);
-        // A preset that is gone (the caller refuses it first, `hasPreset`/`hasModelPreset`): no
-        // fallback to another preset of either kind.
-        expect(hasPreset("gone")).toBe(false);
-        expect(hasModelPreset("gone")).toBe(false);
+        // A missing preset does not fall back to another preset of its kind.
         const gone = buildDatabaseSubset(["temperature", "maxContext"], {
             presetId: "gone",
             modelPresetId: "a",

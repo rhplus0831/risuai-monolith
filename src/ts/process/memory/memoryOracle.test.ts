@@ -16,9 +16,7 @@ import {
     USER_NAME,
 } from "../../../../server/src/tests/fixtures/memory/scenarios.ts";
 
-// The browser oracle of the memory algorithms. The client code that remains since the memory
-// algorithms moved to the server (`hypav3.ts`, with `hypamemory.ts`, `hypamemoryv2.ts`,
-// `contextualEmbedding.ts`, and the rate limiter as they are) runs each HypaV3 scenario (`v3`,
+// The browser oracle of the memory algorithms (`tests/hypav3Oracle.ts`) runs each HypaV3 scenario (`v3`,
 // `v3exp`) of `server/src/tests/fixtures/memory/scenarios.ts` over fake dependencies (deterministic
 // tokens, vectors, canned summaries and completions, a fixed random sequence, an in-memory vector
 // store, `parseChatML` answering null: the prompts are plain), and the outcome (the result or the
@@ -40,9 +38,6 @@ let current: World;
 /** Every `requestChatData` argument, for the summary request context check. */
 const requestArgs: Record<string, unknown>[] = [];
 
-// `hypav3.ts` keeps a runtime import of `database.svelte` for its types (inline `type` modifiers);
-// nothing is read from it (the settings are the records, installed by `installWorld`).
-vi.mock("src/ts/storage/database.svelte", () => ({}));
 vi.mock("src/ts/process/request/request", () => ({
     requestChatData: (arg: { formated: unknown[] }) => {
         requestArgs.push(arg);
@@ -101,13 +96,10 @@ vi.mock("src/lang", async () => {
     return { language: { errors: { toomuchtoken: TOO_MUCH_TOKEN } } };
 });
 vi.mock("src/ts/parser/chatML", () => ({ parseChatML: () => null }));
-// `hypav3.ts` imports a type from the send pipeline with an inline `type` modifier, which keeps the
-// module's side-effect import: the pipeline (and the parser's effects) must not load here.
-vi.mock("src/ts/process/index.svelte", () => ({}));
 
 type Fixture = { capturedFrom: string; cases: Record<string, Outcome> };
 const fixture: Fixture | null = existsSync(FIXTURE) ? (JSON.parse(readFileSync(FIXTURE, "utf8")) as Fixture) : null;
-/** The scenarios whose client algorithm is still in the tab (HypaV3 and its experimental mode). */
+/** The scenarios covered by the client oracle (HypaV3 and its experimental mode). */
 const clientScenarios = scenarios.filter((scenario) => scenario.algorithm === "v3" || scenario.algorithm === "v3exp");
 
 /** The settings with the HypaV3 presets of the scenario (selected by id, after any `presetsBefore`). */
@@ -132,7 +124,7 @@ async function runClient(scenario: Scenario): Promise<Outcome> {
     installWorld(world);
     current = world;
     vi.spyOn(Math, "random").mockImplementation(() => world.random());
-    const { hypaMemoryV3 } = await import("./hypav3");
+    const { hypaMemoryV3 } = await import("./tests/hypav3Oracle");
     const chats = structuredClone(scenario.chats);
     const currentTokens = scenario.currentTokens ?? (await defaultCurrentTokens(chats));
     const tokenizer = { tokenizeChat } as never;
@@ -254,7 +246,7 @@ describe("the modal's contextual summary vectors", () => {
             Object.assign(world.db, settingsOf(scenario));
             installWorld(world);
             current = world;
-            const { hypaMemoryV3 } = await import("./hypav3");
+            const { hypaMemoryV3 } = await import("./tests/hypav3Oracle");
 
             for (const cacheState of ["cold", "warm"]) {
                 http.mockClear();
@@ -297,7 +289,7 @@ describe("the summary requests carry the send's or the action's context", () => 
         installWorld(world);
         current = world;
         vi.spyOn(Math, "random").mockImplementation(() => world.random());
-        const { hypaMemoryV3 } = await import("./hypav3");
+        const { hypaMemoryV3 } = await import("./tests/hypav3Oracle");
         const chats = structuredClone(scenario.chats);
         return await hypaMemoryV3(
             chats,
@@ -473,7 +465,7 @@ describe("the tab's Voyage embedding processors", () => {
                 })),
             },
         }));
-        const { HypaProcessorV2 } = await import("./hypamemoryv2");
+        const { HypaProcessorV2 } = await import("./tests/hypamemoryv2");
         const groups = [
             ["shared", "473817d277027566"],
             ["shared", "5da0dcafcfa539c6"],
@@ -548,7 +540,7 @@ describe("the tab's Voyage embedding processors", () => {
 
     it("HypaProcessorV2 keeps a Voyage 4 query vector under its own key", async () => {
         const world = voyageWorld("voyage4Lite");
-        const { HypaProcessorV2 } = await import("./hypamemoryv2");
+        const { HypaProcessorV2 } = await import("./tests/hypamemoryv2");
         const processor = new HypaProcessorV2<string>();
         await processor.addTexts([{ id: "d1", content: "same text" }]);
         await processor.similaritySearchScored("same text");
@@ -561,7 +553,7 @@ describe("the tab's Voyage embedding processors", () => {
 
     it("HypaProcessorV2 keeps a contextual query vector apart from a one-text group's document vector", async () => {
         const world = voyageWorld("voyageContext4");
-        const { HypaProcessorV2 } = await import("./hypamemoryv2");
+        const { HypaProcessorV2 } = await import("./tests/hypamemoryv2");
         const processor = new HypaProcessorV2<string>();
         await processor.addTexts([{ id: "d1", content: "same text" }]);
         await processor.similaritySearchScored("same text");

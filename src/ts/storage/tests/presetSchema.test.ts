@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { presetFieldOwner } from "./presetFieldOwner";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -25,7 +26,6 @@ import {
     PRESET_NULLABLE_FIELDS,
     PRESET_RECORD_FIELDS,
     PRESET_ROOT_ALIASES,
-    presetFieldOwner,
     PROMPT_PRESET_FIELDS,
     PROMPT_PRESET_LOCAL_FIELDS,
     defaultOoba,

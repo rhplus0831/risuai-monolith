@@ -463,7 +463,6 @@
         <span class="text-textcolor">{language.description} <Help key="charDesc" /></span>
         <TextAreaInput
             popupEditorContext={currentCharacter.chaId}
-            highlight
             margin="both"
             autocomplete="off"
             bind:value={(currentCharacter as character).desc}
@@ -472,7 +471,6 @@
         <span class="text-textcolor">{language.firstMessage} <Help key="charFirstMessage" /></span>
         <TextAreaInput
             popupEditorContext={currentCharacter.chaId}
-            highlight
             margin="both"
             autocomplete="off"
             bind:value={currentCharacter.firstMessage}
@@ -495,7 +493,6 @@
             margin="both"
             autocomplete="off"
             bind:value={() => currentChat.note, (note) => setCurrentChatMeta({ note })}
-            highlight
             placeholder={getAuthorNoteDefaultText()}
         />
         <span class="text-textcolor2 mb-6 text-sm">{tokens.localNote} {language.tokens}</span>
@@ -759,7 +756,6 @@
                 <span class="text-textcolor mt-2">{language.imgGenInstructions}</span>
                 <TextAreaInput
                     popupEditorContext={currentCharacter.chaId}
-                    highlight
                     bind:value={(currentCharacter as character).newGenData.emotionInstructions}
                 />
             {/if}
@@ -793,19 +789,16 @@
             <span class="text-textcolor mt-2">{language.imgGenPrompt}</span>
             <TextAreaInput
                 popupEditorContext={currentCharacter.chaId}
-                highlight
                 bind:value={(currentCharacter as character).newGenData.prompt}
             />
             <span class="text-textcolor mt-2">{language.imgGenNegatives}</span>
             <TextAreaInput
                 popupEditorContext={currentCharacter.chaId}
-                highlight
                 bind:value={(currentCharacter as character).newGenData.negative}
             />
             <span class="text-textcolor mt-2">{language.imgGenInstructions}</span>
             <TextAreaInput
                 popupEditorContext={currentCharacter.chaId}
-                highlight
                 bind:value={(currentCharacter as character).newGenData.instructions}
             />
 
@@ -1021,7 +1014,6 @@
         <span class="text-textcolor mt-2">{language.backgroundHTML} <Help key="backgroundHTML" /></span>
         <TextAreaInput
             popupEditorContext={currentCharacter.chaId}
-            highlight
             margin="both"
             autocomplete="off"
             bind:value={currentCharacter.backgroundHTML}
@@ -1544,7 +1536,6 @@
         <span class="text-textcolor">{language.exampleMessage} <Help key="exampleMessage" /></span>
         <TextAreaInput
             popupEditorContext={currentCharacter.chaId}
-            highlight
             margin="both"
             autocomplete="off"
             bind:value={currentCharacter.exampleMessage}
@@ -1563,7 +1554,6 @@
         <span class="text-textcolor">{language.systemPrompt} <Help key="systemPrompt" /></span>
         <TextAreaInput
             popupEditorContext={currentCharacter.chaId}
-            highlight
             margin="both"
             autocomplete="off"
             bind:value={currentCharacter.systemPrompt}
@@ -1572,7 +1562,6 @@
         <span class="text-textcolor">{language.replaceGlobalNote} <Help key="replaceGlobalNote" /></span>
         <TextAreaInput
             popupEditorContext={currentCharacter.chaId}
-            highlight
             margin="both"
             autocomplete="off"
             bind:value={currentCharacter.replaceGlobalNote}
@@ -1581,7 +1570,6 @@
         <span class="text-textcolor mt-2">{language.additionalText} <Help key="additionalText" /></span>
         <TextAreaInput
             popupEditorContext={currentCharacter.chaId}
-            highlight
             margin="both"
             autocomplete="off"
             bind:value={currentCharacter.additionalText}
@@ -1591,7 +1579,6 @@
             <span class="text-textcolor">{language.personality} <Help key="personality" unrecommended /></span>
             <TextAreaInput
                 popupEditorContext={currentCharacter.chaId}
-                highlight
                 margin="both"
                 autocomplete="off"
                 bind:value={currentCharacter.personality}
@@ -1601,7 +1588,6 @@
             <span class="text-textcolor">{language.scenario} <Help key="scenario" unrecommended /></span>
             <TextAreaInput
                 popupEditorContext={currentCharacter.chaId}
-                highlight
                 margin="both"
                 autocomplete="off"
                 bind:value={currentCharacter.scenario}
@@ -1680,7 +1666,6 @@
                             <td class="font-medium truncate">
                                 <TextAreaInput
                                     popupEditorContext={currentCharacter.chaId}
-                                    highlight
                                     bind:value={currentCharacter.alternateGreetings[i]}
                                     placeholder="..."
                                     fullwidth

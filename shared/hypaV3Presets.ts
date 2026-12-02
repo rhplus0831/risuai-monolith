@@ -7,8 +7,7 @@ import { normalizeStructuredMemorySettings } from "./structuredMemory.ts";
  * (`normalizeHypaV3Presets` in `server/src/data/normalize/collections.ts`): the one constructor and
  * normalizer of a preset (`createHypaV3Preset`), the selected preset (`selectedHypaV3Preset`), and the
  * budget arithmetic (`resolveHypaV3Budget`). A site that sizes a step's budget calls
- * `resolveHypaV3Budget`, never a formula of its own; only the tab's legacy copy
- * (`src/ts/process/memory/hypav3.ts`) keeps its own ratio-mode expressions.
+ * `resolveHypaV3Budget`. The client memory oracle keeps the original ratio-mode expressions.
  */
 
 /** The settings that are token amounts: integers >= 0. */

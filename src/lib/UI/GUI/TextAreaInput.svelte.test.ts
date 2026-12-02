@@ -37,7 +37,7 @@ type Props = {
     readonly?: boolean;
     onPopupUnsaved?: (text: string) => void;
     onInput?: () => void;
-    onchange?: (e: { currentTarget: HTMLTextAreaElement | HTMLDivElement }) => void;
+    onchange?: (e: { currentTarget: HTMLTextAreaElement }) => void;
 };
 
 const mounted: ReturnType<typeof mount>[] = [];

@@ -50,7 +50,6 @@ export interface alertData {
         | "pukmakkurit"
         | "branches"
         | "progress"
-        | "pluginconfirm"
         | "requestlogs"
         | "upstreamImportReport"
         | "realmTerms";
@@ -168,6 +167,8 @@ export function jobErrorText(end: JobFailureInfo["end"]): string | null {
         translated = language.structuredMemory.receipt.recordSkipped(
             Object.hasOwn(reasons, end.message) ? reasons[end.message] : "",
         );
+    } else if (end.code === "groupArchived") {
+        translated = language.serverJob.groupArchived;
     }
     return errorReportText(translated);
 }
@@ -434,19 +435,6 @@ export async function alertConfirmWithChecklist(
     return result.startsWith("{")
         ? JSON.parse(result)
         : { confirmed: false, checked: checklist.filter((item) => item.checked).map((item) => item.id) };
-}
-
-/**
- * Queues Plugin Import confirmation; true only for "yes". src/lib/Others/AlertComp.svelte reads msg
- * as a plugin name and newline-separated warnings, then a blank line and the confirmation text.
- */
-export async function alertPluginConfirm(msg: string) {
-    const result = await openDialog({
-        type: "pluginconfirm",
-        msg: msg,
-    });
-
-    return result === "yes";
 }
 
 /**

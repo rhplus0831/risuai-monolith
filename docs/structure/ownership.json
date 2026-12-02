@@ -542,6 +542,7 @@
       "match": "src/ts/storage/{chatEdits,chatFieldDraft.svelte,localLoreDraft.svelte,loreOverridesDraft.svelte,messageEditorDrafts.svelte}.ts",
       "guide": "chat-store"
     },
+    { "match": "src/ts/storage/tests/editChat.ts", "guide": "chat-store" },
     { "match": "src/ts/checkpoints/chatHistory.{svelte.ts,test.ts}", "guide": "chat-history" },
     { "match": "src/ts/checkpoints/**", "guide": "chat-store" },
     { "match": "src/ts/chatMemos.{ts,test.ts}", "guide": "chat-store" },
@@ -608,7 +609,6 @@
       "match": "src/lib/ChatScreens/{ChatRowStyles.svelte,settledRender.svelte.ts,Chat.settledRender.svelte.test.ts}",
       "guide": "cbs-rendering"
     },
-    { "match": "src/ts/gui/highlight.{ts,test.ts}", "guide": "cbs-rendering" },
     { "match": "src/ts/gui/codearea/**", "guide": "cbs-rendering" },
     { "match": "src/lib/ChatScreens/PartialEditController.svelte", "guide": "cbs-rendering" },
     { "match": "src/lib/ChatScreens/{Chats,Chat,ChatBody,TransitionImage}.svelte", "guide": "chat-transcript" },

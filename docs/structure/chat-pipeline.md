@@ -180,9 +180,10 @@ PDF conversion in MCP tools see [MCP](mcp.md).
 
 ### Job client and reply
 
-- `sendChat` refuses a target missing from the list and takes its local send entry before its first await. A trashed
-  chat can still be a list member. The server checks trash and archived groups after request replay lookup and before
-  reserving a slot ([generation admission](server-generation.md#generation-admission)).
+- `sendChat` refuses a target missing from the list and takes its local send entry before its first await.
+  `sendChatOnServer` refuses archived owners. A trashed chat can still be a list member. The server checks trash and
+  archived groups after request replay lookup and before reserving a slot
+  ([generation admission](server-generation.md#generation-admission)).
 - `prepareServerJob` captures binding ids, waits for the save and refreshes the pinned chat before create. A stale
   refresh that fails to take can trigger one more flush and refresh. Stop or the deadline ends each flush wait while the
   shared write continues. See [remote send](network-jobs.md#remote-send) for the common preflight and timeout.

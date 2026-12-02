@@ -30,9 +30,8 @@ import {
 import type { MemoryHost, MemoryTokenizer } from "./host.ts";
 
 /**
- * HypaMemory V3 on the server: `hypaMemoryV3` of `src/ts/process/memory/hypav3.ts` (the standard and
- * the experimental implementation), statement for statement, on a `MemoryHost`. A send's V3 step
- * runs here; the tab keeps its copy for the HypaV3 modal and the oracle test only.
+ * HypaMemory V3 on a `MemoryHost`. Sends and detached tasks use these parts. The legacy client
+ * implementation under `src/ts/process/memory/tests/` supplies the oracle for fixture parity.
  *
  * - The mains are split into parts: `prepareHypaV3` (the stored data and the token ledger),
  *   `planHypaV3Summaries` (the summary windows, without a request), `executeHypaV3Plan` (the

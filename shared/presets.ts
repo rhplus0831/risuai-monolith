@@ -320,20 +320,6 @@ function isPromptPresetField(field: PresetField): field is PromptPresetField {
 /** The prompt preset's fields, in `PRESET_DEFAULTS` order. */
 export const PROMPT_PRESET_FIELDS: readonly PromptPresetField[] = PRESET_FIELDS.filter(isPromptPresetField);
 
-/**
- * Which record owns a preset-schema field (`undefined` for `name`/`image`, which each record has;
- * `"prompt"` for the prompt preset's list metadata, `archived`).
- */
-export function presetFieldOwner(field: PresetField): "model" | "profile" | "prompt" | undefined {
-    return modelFieldSet.has(field)
-        ? "model"
-        : profileFieldSet.has(field)
-          ? "profile"
-          : recordFieldSet.has(field)
-            ? undefined
-            : "prompt";
-}
-
 /** Kinds of the fields whose default does not show one (no default, or a `null` default). */
 const kindsWithoutDefault: Partial<Record<PresetField, ValueKind>> = {
     promptPreprocess: "boolean",

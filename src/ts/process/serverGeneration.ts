@@ -90,8 +90,8 @@ export type ServerSendResult = {
 
 /**
  * `sendChat` as a server job (the only send path): the tab counts the send (`statics.messages`),
- * then `runServerJob` flushes, creates the job (`preview`, `previewPrompt`, `reroll`, `continue`, `group` for
- * a group chat, else `send`) with the input and the message ids, and follows it to its end. The
+ * then `runServerJob` flushes, creates the job (`preview`, `previewPrompt`, `reroll`, `continue`, or `send`)
+ * with the input and the message ids, and follows it to its end. The
  * last-chatted time comes from the chat's last message; an ordinary send leaves the character
  * record and its revision unchanged. A preview's `done.result` is returned (for
  * `previewChat`). Extra samples are persisted on the reply. `ok` says the job ended with `done` and counted as sent (not
@@ -101,7 +101,7 @@ export type ServerSendResult = {
 export async function sendChatOnServer(arg: ServerSendArg): Promise<ServerSendResult> {
     const ref = arg.target ?? currentChatRef();
     const char = ref ? characterList().find((entry) => entry?.chaId === ref.chaId) : undefined;
-    if (!ref || !char || !chatEntry(ref)) {
+    if (!ref || !char || char.type === "group" || !chatEntry(ref)) {
         return {
             ok: false,
             outcome: "refused",
@@ -131,11 +131,9 @@ async function sendPinned(
           ? "previewPrompt"
           : arg.rerollMessageId || arg.rerollByRemoval
             ? "reroll"
-            : char.type === "group"
-              ? "group"
-              : arg.continue
-                ? "continue"
-                : "send";
+            : arg.continue
+              ? "continue"
+              : "send";
     const input = kind === "preview" || kind === "previewPrompt" || kind === "reroll" ? "" : (arg.input ?? "");
     const { outcome, terminal, blockedChats, requestUncertain, reconciled, loreStopFollow, reportShownElsewhere } =
         await runServerJob(

@@ -160,7 +160,7 @@ async function boot() {
             },
         ]);
         const collection = server.store.readRefs([], { chatSummaryCollections: ["c"] }).chatSummaryCollections![0];
-        expect(chat.applyRemoteCollection(collection, chat.heldChatRevisionsOf("c"))).toBe(true);
+        expect(chat.applyRemoteCollection(collection, chat.heldChatRevisionsByCharacter(["c"]).get("c")!)).toBe(true);
     };
     return { server, chat, binding, records, probes, flushSync, take, commit, summaryOf, remoteMeta };
 }

@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 
 import { flushSync, mount, unmount, type ComponentProps } from "svelte";
-import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
@@ -14,12 +13,10 @@ vi.mock("src/ts/process/modules", async (original) => ({
 import { language } from "src/lang";
 import { activePreset } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
-import { disableHighlight } from "src/ts/stores.svelte";
 import PromptDataItem from "./PromptDataItem.svelte";
 
 const mounted: ReturnType<typeof mount>[] = [];
 const targets: HTMLDivElement[] = [];
-let previousHighlight: boolean;
 
 beforeEach(() => {
     vi.useFakeTimers();
@@ -27,14 +24,11 @@ beforeEach(() => {
         characters: [],
         promptTemplate: [{ type: "plain", type2: "normal", text: "Keep {{user}} literal", role: "system" }],
     });
-    previousHighlight = get(disableHighlight);
-    disableHighlight.set(false);
 });
 
 afterEach(async () => {
     for (const component of mounted.splice(0)) await unmount(component);
     for (const target of targets.splice(0)) target.remove();
-    disableHighlight.set(previousHighlight);
     vi.useRealTimers();
 });
 
@@ -70,7 +64,7 @@ describe("PromptDataItem", () => {
         expect(target.querySelector("[contenteditable=true]")).toBeNull();
     });
 
-    it("keeps template types, special types and highlighted editing by default, with cot gated by the preset", () => {
+    it("keeps template types, special types and textarea editing by default, with cot gated by the preset", () => {
         const types = [
             "plain",
             "jailbreak",
@@ -92,10 +86,7 @@ describe("PromptDataItem", () => {
                 ["normal", "main", "globalNote"],
                 ["user", "bot", "system"],
             ]);
-            expect(target.querySelector("textarea")).toBeNull();
-            expect(target.querySelector('[role="textbox"][contenteditable=true]')?.textContent).toBe(
-                "Keep {{user}} literal",
-            );
+            expect(target.querySelector("textarea")?.value).toBe("Keep {{user}} literal");
         }
     });
 });

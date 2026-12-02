@@ -77,8 +77,6 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
   prompt-card ChatML uses `server/src/prompt/triggers.ts` `parseChatML` from `server/src/prompt/assemble.ts`.
 - `src/ts/parser/partialEdit.ts`: rendered text back to markdown ranges (module header; `findAllOriginalRangesFromText`,
   `findAllOriginalRangesFromHtml`, `replaceRange`, `EDITABLE_BLOCK_SELECTORS`).
-- `src/ts/gui/highlight.ts`: editor highlighting and autocomplete (module header; `highlighter`, `removeHighlight`,
-  `AllCBS`, and the hand-kept lists `normalCBS`, `normalCBSwithParams`, `displayRelatedCBS`, `nestedCBS`).
 - `src/ts/gui/codearea/cbsMonaco.ts`: `registerCBSMonaco`, empty, so `src/lib/Others/MonacoEditor.svelte` has no CBS
   language support.
 - `src/lib/ChatScreens/PartialEditController.svelte`: hover and drag-select editing of rendered messages (component
@@ -202,8 +200,7 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
 
 - Parser caches: `fileSrcCache` (2,000 entries, oldest inserted first), `scopeCss` (256 entries / 4 MiB),
   `scopedEvaluators` and the `syncAssetsCache` maps. Controller loss in `src/ts/bootstrap.ts` clears `fileSrcCache`
-  through `invalidateFileSrcCache`. The tab's other caches include `mediaObjectUrls` in `src/ts/process/files/inlays.ts`
-  and `CSS.highlights` in `src/ts/gui/highlight.ts`.
+  through `invalidateFileSrcCache`. The tab caches inlay URLs in `mediaObjectUrls` in `src/ts/process/files/inlays.ts`.
 - Scoped CSS entries include blocked host metadata, replayed on cache hits. A changed normalized `allowedCssImportHosts`
   snapshot clears the cache and advances `cssImportPolicyVersion`, including synchronized settings changes. Session
   prompts deduplicate by host and retain at most 20 entries; saved grants cap at 100.
@@ -231,8 +228,7 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
   `ReloadGUIPointer` subscriber in `stores.svelte.ts` skips its first, synchronous call so that loading either module
   first never calls into the other before its bindings exist (`stores.importOrder.test.ts`); keep the module-level reads
   lazy.
-- `src/lib/Playground/PlaygroundDocs.svelte` uses `registerCBS` for live function descriptions. The editor lists in
-  `src/ts/gui/highlight.ts` are maintained separately.
+- `src/lib/Playground/PlaygroundDocs.svelte` uses `registerCBS` for live function descriptions.
 
 ## Invariants
 
@@ -287,10 +283,8 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
 1. Add an entry in `shared/cbs/registry.ts:registerCBS`: name, callback, aliases, precise `description`. Use only
    injected helpers (a new host read is a new `CBSRegisterArg` field in `shared/cbs/types.ts`, wired in
    `parser.svelte.ts` and `server/src/jobs/cbsHost.ts`). The file is strict-checked by the server `tsc`.
-2. Add it to the matching list in `gui/highlight.ts` (`normalCBS`, `normalCBSwithParams`, `displayRelatedCBS`, or
-   `nestedCBS`).
-3. Add a test under `src/ts/parser/tests/cbs/` using the `cbs` helper from `lib.ts`.
-4. Confirm it appears in Playground → CBS docs.
+2. Add a test under `src/ts/parser/tests/cbs/` using the `cbs` helper from `lib.ts`.
+3. Confirm it appears in Playground → CBS docs.
 
 ### Change message display
 
@@ -305,8 +299,7 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
 
 Runner, slow-test, and timing rules belong to [test-harness](test-harness.md).
 
-- Parser, rendering, tab transform, highlighting:
-  `pnpm --silent test:agent src/ts/parser/tests src/ts/gui/highlight.test.ts`.
+- Parser, rendering and tab transform: `pnpm --silent test:agent src/ts/parser/tests`.
 - Server host and limits: `pnpm --silent test:agent server/src/tests/cbs*.test.ts`.
 - Server transform:
   `pnpm --silent test:agent server/src/tests/{transform,transformService,transformBudget,dynamicAssets}.test.ts`.
@@ -333,7 +326,6 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md).
   acknowledgement and whole-reply lock transitions.
 - `src/ts/parser/tests/parseMarkdownLifetime.test.ts` stubs `getFileSrc`, `getInlayMedia`, and `serverProcessScript` to
   abort or reject a render between its awaits.
-- `src/ts/gui/highlight.test.ts` stubs `CSS.highlights` and `Highlight`, which happy-dom lacks.
 - `e2e`: `pnpm --silent test:agent --e2e e2e/serverTransform.spec.ts e2e/transformGolden.spec.ts`. The golden spec
   compares final browser HTML against `server/src/tests/fixtures/baseline/markdown.json`.
 - `slow`: the fresh-process cases of `server/src/tests/cbsLimits.test.ts`.

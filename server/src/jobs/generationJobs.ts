@@ -878,7 +878,7 @@ export function createGenerationJobs(options: {
     /** The JWT check for the socket handshake. */
     authorize: (token: string | undefined) => Promise<boolean>;
     runner?: GenerationRunner;
-    /** Runs after a send, continue, reroll or group job ends done. A throw is only logged. */
+    /** Runs after a send, continue or reroll job ends done. A throw is only logged. */
     onChatJobDone?: (characterId: string, chatId: string, kind: GenerationKind) => void;
     /** Runs once on every end, including a forced end with a pending runner; a throw is only logged. */
     onJobEnded?: (jobId: string) => void;
@@ -2013,10 +2013,7 @@ export function createGenerationJobs(options: {
             job.workingChat = null;
             job.resolveFinished();
         }
-        if (
-            terminal.type === "done" &&
-            (job.kind === "send" || job.kind === "continue" || job.kind === "reroll" || job.kind === "group")
-        ) {
+        if (terminal.type === "done" && (job.kind === "send" || job.kind === "continue" || job.kind === "reroll")) {
             try {
                 options.onChatJobDone?.(job.context.characterId, job.context.chatId, job.kind);
             } catch (error) {
@@ -2454,6 +2451,9 @@ export function createGenerationJobs(options: {
     function create(body: GenerationCreateBody, epoch: string | undefined): CreateResult {
         if (epoch !== store.epoch()) {
             return { ok: false, status: 412, body: { error: "EpochMismatch", epoch: store.epoch() } };
+        }
+        if (body.kind === "group") {
+            return { ok: false, status: 400, body: { error: 'kind "group" is no longer accepted' } };
         }
         keptOutcomes();
         const fingerprint = body.requestId ? requestFingerprint(body) : null;

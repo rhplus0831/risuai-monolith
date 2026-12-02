@@ -3,8 +3,8 @@ import { loreBudgetStopFixture, loreBudgetTerminal } from "./tests/loreBudgetSto
 import type { SendReport } from "../../../shared/remoteCommands.ts";
 import type { GenerationTerminalEvent } from "../../../shared/jobs.ts";
 
-// `sendChatOnServer`, the flag branch's adapter over `runServerJob`: the job kind from the send
-// (`preview`, `previewPrompt`, `group` for a group chat, `continue`, else `send`), the context (the
+// `sendChatOnServer`, the adapter over `runServerJob`: the job kind from the send
+// (`preview`, `previewPrompt`, `reroll`, `continue`, else `send`), the context (the
 // input with its user message id, an explicit continue target; a preview carries no input), a
 // plugin call's identity, the one per-send field written before the job (`statics.messages` through
 // `incrementStatic`; "last chatted" is derived from chats and nobody writes `lastInteraction`, so the
@@ -135,15 +135,10 @@ describe("sendChatOnServer", () => {
         }
     });
 
-    it("forwards the original with send, group and Continue input, and omits it from previews and rerolls", async () => {
+    it("forwards the original with send and Continue input, and omits it from previews and rerolls", async () => {
         const inputOriginal = "  원문\n 그대로  ";
         for (const [arg, kind, context] of [
             [{}, "send", { input: "Reviewed draft", userMessageId: "draft-user", inputOriginal }],
-            [
-                { target: { chaId: "g", chatId: "k" } },
-                "group",
-                { input: "Reviewed draft", userMessageId: "draft-user", inputOriginal },
-            ],
             [
                 { continue: true, continueMessageId: "reply" },
                 "continue",
@@ -210,25 +205,18 @@ describe("sendChatOnServer", () => {
         expect(stubs.db.characters).toEqual(seededCharacters());
     });
 
-    it("posts an in-place reroll with its carrier and speaker, including for a group", async () => {
-        for (const chaId of ["c", "g"]) {
-            started(done({ messageId: "reply" }));
-            const result = await send({
-                target: { chaId, chatId: "k" },
-                rerollMessageId: "reply",
-                speakerChaId: "speaker",
-            });
-            expect(result.ok).toBe(true);
-            expect(lastRequest()).toEqual({
-                kind: "reroll",
-                label: "send",
-                context: { input: "", rerollMessageId: "reply", speakerChaId: "speaker" },
-            });
-        }
-        expect(stubs.run).toHaveBeenCalledTimes(2);
+    it("posts an in-place reroll with its carrier and speaker hint", async () => {
+        started(done({ messageId: "reply" }));
+        const result = await send({ target: ref, rerollMessageId: "reply", speakerChaId: "speaker" });
+        expect(result.ok).toBe(true);
+        expect(lastRequest()).toEqual({
+            kind: "reroll",
+            label: "send",
+            context: { input: "", rerollMessageId: "reply", speakerChaId: "speaker" },
+        });
     });
 
-    it("picks the kind: continue with its explicit target, group for a group chat, and the previews without input", async () => {
+    it("picks the kind: continue with its explicit target and previews without input, and refuses archived groups", async () => {
         started(done());
         await send({ target: ref, continue: true, continueMessageId: "m9", input: "" });
         expect(lastRequest()).toMatchObject({ kind: "continue", context: { input: "", continueMessageId: "m9" } });
@@ -239,11 +227,17 @@ describe("sendChatOnServer", () => {
         expect(lastRequest()).toMatchObject({ kind: "continue", context: { input: "more", userMessageId: "u2" } });
         expect("continueMessageId" in lastRequest().context).toBe(false);
 
-        started(done());
-        await send({ target: { chaId: "g", chatId: "k" }, input: "all", userMessageId: "u3", continue: true });
-        expect(lastRequest()).toMatchObject({ kind: "group", context: { input: "all", userMessageId: "u3" } });
-        // The group record is not written by the tab either.
-        expect(stubs.db.characters).toEqual(seededCharacters());
+        const target = { chaId: "g", chatId: "k" };
+        for (const requestUncertain of [false, true]) {
+            expect(await send({ target, continue: true, input: "all", requestUncertain })).toEqual({
+                ok: false,
+                outcome: "refused",
+                settled: !requestUncertain,
+                refusal: requestUncertain ? "ambiguous" : "definite",
+                requestUncertain,
+            });
+        }
+        expect(stubs.run).toHaveBeenCalledTimes(2);
 
         for (const [arg, kind] of [
             [{ preview: true }, "preview"],
@@ -254,7 +248,7 @@ describe("sendChatOnServer", () => {
             expect(lastRequest()).toEqual({ kind, label: "send", context: { input: "" } });
             expect(result).toEqual({ ok: true, outcome: "started", settled: true, result: ["x"] });
         }
-        expect(stubs.incrementStatic).toHaveBeenCalledTimes(5);
+        expect(stubs.incrementStatic).toHaveBeenCalledTimes(4);
         expect(stubs.db.characters).toEqual(seededCharacters());
     });
 

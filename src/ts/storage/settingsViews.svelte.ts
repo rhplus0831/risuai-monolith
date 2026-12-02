@@ -540,16 +540,6 @@ function seperateModelsView(target: ModelPresetTarget = activeModelPresetTarget)
     return Object.freeze(view) as Database["seperateModels"];
 }
 
-/** Whether a prompt preset with `id` exists (untracked). */
-export function hasPreset(id: string): boolean {
-    return untrack(() => findPreset(id)) !== undefined;
-}
-
-/** Whether a model preset with `id` exists (untracked). */
-export function hasModelPreset(id: string): boolean {
-    return untrack(() => findModelPreset(id)) !== undefined;
-}
-
 /** A forwarded prompt root's record and field (untracked); model/profile roots use the shared derived reader. */
 function scopedPresetRecord(
     scope: PresetScope,

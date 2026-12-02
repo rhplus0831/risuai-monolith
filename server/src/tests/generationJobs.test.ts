@@ -300,6 +300,7 @@ describe("admission", () => {
         const before = store.readRefs([], { chats: [{ characterId: "c", id: "k" }] });
 
         for (const kind of GENERATION_KINDS) {
+            if (kind === "group") continue;
             const body =
                 kind === "command"
                     ? { kind, context: context(), clientId: "tab", command: { type: "button" as const, data: "" } }

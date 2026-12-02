@@ -4000,7 +4000,7 @@ function writeSelectionPreference(chaId: string, chatId: string) {
 }
 
 /** Loads the browser's last selected chats (boot only; tabs do not follow each other). */
-export function loadSelectionPreference() {
+function loadSelectionPreference() {
     for (const key of Object.keys(chosen)) {
         delete chosen[key];
     }
@@ -8047,12 +8047,7 @@ function removeRemoteChat(chaId: string, chatId: string) {
     return true;
 }
 
-/** The chat revisions this client holds for a character's chats (a collection read's deletion fence). */
-export function heldChatRevisionsOf(chaId: string): Map<string, string> {
-    return heldChatRevisionsByCharacter([chaId]).get(chaId)!;
-}
-
-/** `heldChatRevisionsOf` for several characters, in one pass over the held revisions. */
+/** The held chat revisions by character, used as a collection read's deletion fence. */
 export function heldChatRevisionsByCharacter(chaIds: readonly string[]): Map<string, Map<string, string>> {
     const byCharacter = new Map(chaIds.map((chaId) => [chaId, new Map<string, string>()]));
     for (const [key, revision] of chatRevisions) {
@@ -8786,7 +8781,7 @@ function readSummaryList(chaId: string, lifetime: string): Promise<void> {
 }
 
 async function fetchSummaryList(chaId: string, lifetime: string) {
-    const revisions = heldChatRevisionsOf(chaId);
+    const revisions = heldChatRevisionsByCharacter([chaId]).get(chaId)!;
     const read = await deadlineChatRead((signal) => readRefs([], { chatSummaryCollections: [chaId], signal }));
     const collection = read.chatSummaryCollections?.find((entry) => entry.characterId === chaId);
     if (collection && findCharacter(chaId) && lifetimeOf(chaId) === lifetime) {

@@ -94,7 +94,6 @@
     {/if}
     <span class="text-textcolor mt-4 mb-2">{language.prompt}</span>
     <TextAreaInput
-        highlight
         autocomplete="off"
         readonly={disabled}
         ariaLabel={language.prompt}

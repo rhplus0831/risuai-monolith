@@ -1,8 +1,8 @@
 import { chatBindingFixture, modelFixtureOps, promptFixture } from "./modelProfiles.mjs";
 // Browser check for the server generation matrix: the parts the other server checks do not cover,
 // against a mock provider (an OpenAI-compatible SSE stream; a non-streamed request is a memory
-// summary) and a mock image service (OpenAI-compatible images): a send and a reroll, a group send
-// (one reply per active member, in order), a send that summarizes with SupaMemory, a Lua button
+// summary) and a mock image service (OpenAI-compatible images): a send and a reroll, refusal of
+// archived-group sends, a send that summarizes with SupaMemory, a Lua button
 // that generates an image (the inlay stored), two tabs of one chat (a send after the other tab's
 // open is not a conflict and keeps the local edit; the second tab shows the running reply's
 // checkpoint and the final reply without a reload, and its own send is refused with
@@ -416,19 +416,34 @@ try {
         .catch(() => {});
     check("reroll: the new reply is shown", (await page.getByText("Second reply.").count()) > 0);
 
-    // A group send: one reply per active member, in order.
-    // A group chat starts without a greeting.
-    await openChar(page, groupId, null);
-    requests.length = 0;
-    mode = { chunks: ["Group ", "line."], delayMs: 30 };
-    await send(page, "Hi group");
-    chat = await waitStored(groupId, (c) => c.message.filter((m) => m.role === "char").length >= 2, 30000);
-    const sayings = chat?.message.filter((m) => m.role === "char").map((m) => m.saying);
-    check("group: one reply per member, in order", JSON.stringify(sayings) === JSON.stringify([memberA, memberB]), {
-        sayings,
-        messages: chat?.message,
+    const groupChat = (
+        await api("/api/resources/read", {
+            method: "POST",
+            body: JSON.stringify({ chats: [{ characterId: groupId, id: "c" }] }),
+        })
+    ).body?.chats?.[0];
+    const archivedSend = await api("/api/generations", {
+        method: "POST",
+        body: JSON.stringify({
+            kind: "send",
+            clientId: randomUUID(),
+            context: {
+                characterId: groupId,
+                chatId: "c",
+                presetId: binding.promptPresetId,
+                modelPresetId: binding.modelPresetId,
+                personaId: null,
+                mode: "send",
+                input: "Hi group",
+                chatRevision: groupChat?.revision,
+            },
+        }),
     });
-    check("group: a group job", jobPosts()[0]?.kind === "group", jobPosts());
+    check(
+        "group: send is refused",
+        archivedSend.status === 409 && archivedSend.body?.error === "groupArchived",
+        archivedSend,
+    );
 
     // A send that summarizes with SupaMemory.
     await openChar(page, memId, "Message number 23");

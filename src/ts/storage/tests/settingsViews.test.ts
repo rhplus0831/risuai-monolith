@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { presetFieldOwner } from "./presetFieldOwner";
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -90,7 +91,6 @@ import {
     PERSONA_ROOT_ALIASES,
     PRESET_DEFAULTS,
     PRESET_ROOT_ALIASES,
-    presetFieldOwner,
     defaultOoba,
     plainClone,
 } from "../../../../shared/presets.ts";

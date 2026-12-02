@@ -666,13 +666,14 @@ describe("detached reads and exports over unloaded chats", () => {
 
 describe("editChat on an unloaded chat", () => {
     it("loads the chat, keeps it loaded through the callback (a trim meanwhile takes others), applies the change by id, and applies nothing to a character whose chats were replaced during the callback", async () => {
-        const { fake, chat, chatEdits, selection, loadedIds } = await boot();
+        const { fake, chat, selection, loadedIds } = await boot();
+        const { editChat } = await import("./editChat");
         selection.selectCharacter("c");
         await settle(fake);
         const target = { chaId: "c", chatId: "n3" };
         let release!: () => void;
         const gate = new Promise<void>((resolve) => (release = resolve));
-        const editing = chatEdits.editChat(target, async (draft) => {
+        const editing = editChat(target, async (draft) => {
             draft.note = "edited";
             await gate;
         });
@@ -702,7 +703,7 @@ describe("editChat on an unloaded chat", () => {
         let releaseOther!: () => void;
         const otherGate = new Promise<void>((resolve) => (releaseOther = resolve));
         const batches = fake.batchCount();
-        const otherEdit = chatEdits.editChat(other, async (draft) => {
+        const otherEdit = editChat(other, async (draft) => {
             draft.note = "lost";
             await otherGate;
         });

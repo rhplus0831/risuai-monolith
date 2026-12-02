@@ -142,8 +142,9 @@ browser to start the send and provide those callbacks.
 - The adapter pins the chat, runs `prepareServerJob` (the job preflight of `serverCommands.ts`), and posts the command
   with the request id as its id (`uncertain` when the send is marked `requestUncertain`); a retry goes to the host it
   went to while that host stays connected.
-- `prepareServerJob` checks the chat's binding before saving or dispatching. The sender's relay preflight starts no
-  [plugin chat instances](plugin-chat-instances.md#creation-and-binding). The host runs the local job preflight.
+- `prepareServerJob` checks the chat's binding before saving and rechecks for an archived owner after loading the chat.
+  The sender's relay preflight starts no [plugin chat instances](plugin-chat-instances.md#creation-and-binding). The
+  host runs the local job preflight.
 - Each preflight flush wait ends on Stop or after 30 seconds (`waitForSendFlush` in `serverCommands.ts`, using
   `waitForResourceFlush`): before a local job, before the relay post, and on the receiving host. A stale chat refresh
   can require another flush. A pre-dispatch refusal preserves earlier request uncertainty and leaves the shared write

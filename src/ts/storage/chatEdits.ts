@@ -4,13 +4,10 @@ import { language } from "src/lang";
 import {
     applyChatResult,
     captureChatBaseline,
-    chatOwnerToken,
     type ChatRef,
     currentChatRef,
-    ensureChatLoaded,
     findChat,
     orderChats,
-    pinChat,
     setChatMeta,
 } from "./chatStore.svelte";
 import { readWithDeadline } from "./readDeadline";
@@ -20,34 +17,11 @@ import { assertSaveAdmission, flushResources } from "./resourceSync.svelte";
 
 /**
  * Helpers over the chat module for writers that work on a whole chat: they edit a detached copy,
- * and only what the edit changed is applied to the chat as it is afterwards (`applyChatResult`), so
- * changes made meanwhile by others (a stream, another handler, another tab) are kept. Also the
+ * and only what the edit changed is applied to the chat as it is afterwards (`applyChatResult`). Also the
  * detached bulk read for exports (`readChatsDetached`).
  */
 
-/**
- * Runs `edit` on a copy of a chat (it may await) and applies its changes. Does nothing when the chat
- * is gone. The chat is pinned (kept loaded) from its load until the changes are applied.
- */
-export async function editChat(ref: ChatRef, edit: (chat: Chat) => void | Promise<void>): Promise<void> {
-    const owner = chatOwnerToken(ref.chaId);
-    const release = pinChat(ref);
-    try {
-        // A chat deleted meanwhile, or whose character's chats were replaced (even under the same
-        // ids), is left alone.
-        if (!(await ensureChatLoaded(ref)) || chatOwnerToken(ref.chaId) !== owner || !findChat(ref)) {
-            return;
-        }
-        const baseline = captureChatBaseline(ref);
-        const draft = structuredClone(baseline.chat);
-        await edit(draft);
-        applyChatResult(baseline, draft);
-    } finally {
-        release();
-    }
-}
-
-/** `editChat` for a synchronous edit. */
+/** Applies a synchronous edit made to a detached copy of the loaded chat. */
 export function editChatSync(ref: ChatRef, edit: (chat: Chat) => void) {
     if (!findChat(ref)) {
         return;

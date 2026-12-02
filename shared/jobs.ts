@@ -19,10 +19,10 @@ import type { StructuredMemoryRebuildMode } from "./structuredMemory.ts";
  * absent: none), never enforced and never used to select capabilities.
  */
 
-/** The operations accepted when creating a generation job. */
+/** Generation kinds carried by job status, including the legacy group kind. */
 export type GenerationKind = "send" | "continue" | "reroll" | "group" | "preview" | "previewPrompt" | "command";
 
-/** The generation kinds accepted by client and server request validators. */
+/** The generation kinds recognized on the wire. The create route refuses the legacy group kind. */
 export const GENERATION_KINDS: readonly GenerationKind[] = [
     "send",
     "continue",
@@ -75,8 +75,8 @@ export type GenerationContext = {
     /**
      * End the job before any model request, as an `error` coded `loreOverBudget`, when the lore
      * budget pass of its first assembly leaves out an activated entry without
-     * `@@ignore_on_max_context`. Honored for a `send`, `continue`, `group`, or `reroll` job only;
-     * later rounds and later group speakers never stop. When absent or false, the entries are left
+     * `@@ignore_on_max_context`. Honored on the first round of a `send`, `continue` or `reroll`.
+     * When absent or false, the entries are left
      * out and the reply's context report names them.
      */
     stopOverLoreBudget?: boolean;
@@ -253,6 +253,7 @@ export type GenerationErrorStage = (typeof GENERATION_ERROR_STAGES)[number];
  * or a send that asked to stop when the lore budget left an entry out (`loreOverBudget`), whose
  * terminal carries the budget pass's result as `lore`. An OOC preview can also fail because its
  * exchange or anchor is gone, or its memory cursor is outside the anchored history.
+ * A character archived after admission ends the send with `groupArchived`.
  */
 export const GENERATION_ERROR_CODES = [
     "memoryRequiredOverCap",
@@ -261,6 +262,7 @@ export const GENERATION_ERROR_CODES = [
     "oocExchangeGone",
     "oocAnchorGone",
     "oocMemoryAhead",
+    "groupArchived",
 ] as const;
 
 /** A machine-readable generation failure code with specialized client handling. */
@@ -473,8 +475,7 @@ export type GenerationNotice =
     | { kind: "progress"; payload: { open: boolean; miniMsg: string; msg: string; subMsg: string } }
     | { kind: "tts"; payload: { chaId: string; text: string } }
     /**
-     * A reply finished: `chaId`/`chatId` are the job's chat (a group's, not the speaking member's);
-     * the text is the server's (`shared/notifications.ts`).
+     * A reply finished: `chaId`/`chatId` identify the job's chat, with text from `shared/notifications.ts`.
      */
     | {
           kind: "notification";

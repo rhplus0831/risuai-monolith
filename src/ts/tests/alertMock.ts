@@ -66,7 +66,6 @@ export function createAlertMock(overrides: Partial<AlertModule> = {}): AlertModu
                 checked: items.filter((item) => item.checked).map((item) => item.id),
             }),
         ),
-        alertPluginConfirm: vi.fn(async (_msg: string) => false),
         alertRealmTerms: vi.fn(async () => false),
         alertCardExport: vi.fn(async () => ({ type: "cancel", type2: "" })),
         alertInput: vi.fn(async (_msg: string, _datalist?: [string, string][], _defaultValue?: string) => ""),

@@ -7,8 +7,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished,
 // The two new-chat buttons (`SideChatList.svelte`'s and the chat list modal's,
 // `src/lib/Others/ChatList.svelte`) start the chat from `initialChatBinding`: with `newChatBinding`
 // unset or `inherit` the character's selected chat's bound ids that exist, never its
-// `bindingReview`, read before the new chat takes the selection; with `empty` nothing; a group chat
-// the same, with its members' first messages. A copy from the chat row's options spreads its loaded
+// `bindingReview`, read before the new chat takes the selection; with `empty` nothing.
+// A copy from the chat row's options spreads its loaded
 // source and keeps all four fields, a gone id and a pending review included.
 
 const alerts = vi.hoisted(() => ({ chatOption: 0 }));
@@ -743,21 +743,11 @@ describe("the sidebar's new chat button", () => {
         });
     });
 
-    it("a group chat inherits its selected chat's binding and starts with the members' first messages", () => {
+    it("refuses a new chat for an archived group", () => {
         const side = renderSide("g");
         side.newChat().click();
         flushSync();
-        expect(ids("g")).toHaveLength(2);
-        expect(strip(first("g"))).toEqual({
-            memoryEnabled: false,
-            modelPresetId: "m1",
-            promptPresetId: "p1",
-            bindedPersona: "u1",
-        });
-        expect(selectedChatId("g")).toBe(ids("g")[0]);
-        expect(findChat({ chaId: "g", chatId: ids("g")[0] })?.message).toEqual([
-            { saying: "c", role: "char", data: "Hello", chatId: expect.any(String) },
-        ]);
+        expect(ids("g")).toEqual(["gk"]);
     });
 
     it("a copy from the row's options keeps all four fields of its source: a gone id, a padded id, and the pending review", async () => {
@@ -925,17 +915,12 @@ describe("copying only a chat's settings from the row's options", () => {
         }
     });
 
-    it("a group's settings copy starts with the members' first messages", async () => {
+    it("refuses a settings copy for an archived group", async () => {
         alerts.chatOption = 1;
         const side = renderSide("g");
         side.options("Chat GK").click();
-        await vi.waitFor(() => expect(ids("g")).toHaveLength(2));
-        const copy = first("g");
-        expect(copy.name).toBe("Chat GK (Settings)");
-        expect(copy).toMatchObject({ modelPresetId: "m1", promptPresetId: "p1", bindedPersona: "u1" });
-        expect(findChat({ chaId: "g", chatId: copy.id })!.message).toEqual([
-            { saying: "c", role: "char", data: "Hello", chatId: expect.any(String) },
-        ]);
+        await tick();
+        expect(ids("g")).toEqual(["gk"]);
     });
 });
 

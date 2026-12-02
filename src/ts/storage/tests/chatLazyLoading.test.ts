@@ -597,7 +597,7 @@ describe("selection", () => {
         await settleMicrotasks();
         expect(chat.selectedChat()?.id).toBe("k0");
         expect(chat.noteRemoteChat(kRef(0), null)).toBe("noticed");
-        const issued = chat.heldChatRevisionsOf("c");
+        const issued = chat.heldChatRevisionsByCharacter(["c"]).get("c")!;
         chat.applyRemoteCollection(
             server.store.readRefs([], { chatSummaryCollections: ["c"] }).chatSummaryCollections![0],
             issued,
@@ -1131,7 +1131,7 @@ describe("server copies never load a chat", () => {
         expect(chat.idleSummaryRefreshes()).toEqual(["c"]);
         expect(chat.idleChatRefreshes()).toEqual([kRef(9)]);
         const notices = chat.summaryRefreshNotices(["c"]);
-        const issued = chat.heldChatRevisionsOf("c");
+        const issued = chat.heldChatRevisionsByCharacter(["c"]).get("c")!;
         const collection = summaryList("c");
         expect(chat.applyRemoteCollection(collection, issued)).toBe(true);
         chat.settleSummaryRefresh(collection, notices);
@@ -1167,7 +1167,7 @@ describe("server copies never load a chat", () => {
             "collection",
         );
         expect(chat.idleSummaryRefreshes()).toEqual([]);
-        const busyIssued = chat.heldChatRevisionsOf("c");
+        const busyIssued = chat.heldChatRevisionsByCharacter(["c"]).get("c")!;
         const busyNotices = chat.summaryRefreshNotices(["c"]);
         const busyList = summaryList("c");
         expect(chat.applyRemoteCollection(busyList, busyIssued)).toBe(true);
@@ -1187,7 +1187,7 @@ describe("server copies never load a chat", () => {
         expect(result.chats[0].stale).toBe(true);
         chat.ackChatWork(work, result.chats, result.chatOrders);
         expect(chat.idleSummaryRefreshes()).toEqual(["c"]);
-        const settledIssued = chat.heldChatRevisionsOf("c");
+        const settledIssued = chat.heldChatRevisionsByCharacter(["c"]).get("c")!;
         const settledNotices = chat.summaryRefreshNotices(["c"]);
         const settledList = summaryList("c");
         expect(chat.applyRemoteCollection(settledList, settledIssued)).toBe(true);

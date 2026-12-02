@@ -6,8 +6,8 @@
   embedding processors, the rate limiter, local Transformers.js models, the HypaV3 editor modal, the progress overlay,
   and the embedding playground.
 - Start at `shared/chatMemory.ts` for settings, `server/src/prompt/memory/` for send and task execution,
-  `src/ts/process/memory/` for tab algorithms, and `src/lib/Others/HypaV3Modal.svelte` for the editor and its child
-  components. [Embedding processors](#embedding-processors) lists both runtimes and their caches.
+  `src/ts/process/memory/` for tab summary requests and embeddings, and `src/lib/Others/HypaV3Modal.svelte` for the
+  editor and its child components. [Embedding processors](#embedding-processors) lists both runtimes and their caches.
 - Not here:
   - The `structuredMemory` algorithm → [structured-memory](structured-memory/README.md).
   - The job around the memory step (`server/src/prompt/runner.ts`) →
@@ -24,10 +24,11 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
   `hypaMemoryV2` (including `convertOldToNewHypaV2Data`), and `hanuraiMemory`.
 - `shared/memory.ts`: shared HypaV2 and HypaV3 data shapes, `summaryKey` and the job and task merge helpers
   (`mergeHypaV2Write`, `mergeHypaV3Write`, `mergeHypaV3SelectionWrite`).
-- `src/ts/process/memory/hypav3.ts`: the V3 implementation the tab keeps for the modal (resummarize, reroll) and the
-  oracle; a send's V3 step is the server's port, split into parts ([HypaV3 parts](#hypav3-parts)). Its header holds the
-  standard flow. Entry `hypaMemoryV3` (`hypaMemoryV3Main`, `hypaMemoryV3MainExp`), `summarize` (`SummarizeContext`),
-  `getCurrentHypaV3Preset`, `HypaV3Settings`, `SerializableSummary`, the private `HypaProcesserEx`.
+- `src/ts/process/memory/hypav3.ts`: `summarize` (`SummarizeContext`) for the modal's resummarize and reroll,
+  `getCurrentHypaV3Preset`, `HypaV3Settings` and `SerializableSummary`.
+- `src/ts/process/memory/tests/hypav3Oracle.ts` keeps the legacy client composition for fixture checks. Its header
+  describes `hypaMemoryV3` (`hypaMemoryV3Main`, `hypaMemoryV3MainExp`, and `HypaProcesserEx`). Sends use the server's
+  [HypaV3 parts](#hypav3-parts).
 - The tab's HypaV3 local summarizer calls `chatCompletion` in `src/ts/process/webllm.ts` directly.
 - `shared/hypaV3Presets.ts`: `createHypaV3Preset` (re-exported by the tab's `hypav3.ts`), `selectedHypaV3Preset`,
   `resolveHypaV3Budget` ([State](#state)).
@@ -37,13 +38,12 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 - `src/ts/process/memory/hypamemory.ts`: the tab's V1 embedding engine, used beyond memory ([Coupling](#coupling)):
   `HypaProcesser` (`addText`, `similaritySearchScored`, `getEmbeds`), `HypaModel`, `localModels`, `voyageEmbeds`,
   `similarity`, `cosineSimilarity`, `contextHash`.
-- `src/ts/process/memory/hypamemoryv2.ts`: `HypaProcessorV2`, used only by experimental V3.
+- `src/ts/process/memory/tests/hypamemoryv2.ts`: `HypaProcessorV2`, used by the experimental V3 oracle.
 - `src/ts/process/memory/contextualEmbedding.ts`: `ContextualEmbeddingProvider`, `isContextModel`, `getContextProvider`.
 - `shared/memory.ts` `VOYAGE_CONTEXT_MODELS` and `VOYAGE_EMBEDDING_MODELS` (by `hypaModel` value), with
   `isVoyageContextModel`, `isVoyageEmbeddingModel`, and `voyageKeyMissing`: both copies and the settings options read
   them.
-- `shared/taskRateLimiter.ts`: `TaskRateLimiter` and `TaskCanceledError`, re-exported by
-  `src/ts/process/memory/taskRateLimiter.ts`; the server's memory code uses the same file.
+- `shared/taskRateLimiter.ts`: `TaskRateLimiter` and `TaskCanceledError` for server memory and the oracle.
 - `src/ts/process/transformers.ts`: the tab's Transformers.js wrappers (`runEmbedding`, `runSummarizer`,
   `runImageEmbedding`, `runVITS`, `runTransformers`).
 - `server/src/prompt/embeddings.ts`: the server's embedding port on a per-run `EmbeddingEnv`; its header owns cache,
@@ -288,10 +288,9 @@ lookahead starts at stored coverage and does not defer summaries.
 
 ### Server and tab copies
 
-- Send-time algorithms run on the server, while embeddings also have tab callers. The tab's V3 copy serves the modal and
-  frozen oracle fixture, uses ratio-mode settings, and does not run send-time embedding; detached tasks, V3 parts,
-  source validation, leases, and token-mode budgets are server-only. Keep server V3 implementations aligned where they
-  share a contract. Decision: HypaV3 Background Memory D12, [archive](../archived-plan/README.md).
+- Send-time algorithms and detached memory tasks run on the server. The tab makes summary requests for the modal and has
+  live embedding callers outside the send path. The oracle exercises the legacy ratio-mode implementation against the
+  frozen fixture. Decision: HypaV3 Background Memory D12, [archive](../archived-plan/README.md).
 
 ### Embedding credentials
 
@@ -314,23 +313,22 @@ lookahead starts at stored coverage and does not defer summaries.
 - Add or change a top-level algorithm: the selector in `MemorySettings.svelte`, the fields in `shared/sections.ts` and
   their defaults in the server normalizer, and the branch plus persistence in the server's `assemblePrompt`. Verify the
   `chatMemoryEnabled` gate, `chatMemoryAlgorithm`, and the `legacyMemoryAlgorithm` priority order.
-- Add an embedding model: `hypamemory.ts` (`HypaModel`, `localModels`, `getEmbeds`), `hypamemoryv2.ts:getAPIEmbeds`,
+- Add an embedding model: `hypamemory.ts` (`HypaModel`, `localModels`, `getEmbeds`), the server's `embeddings.ts`,
   `transformers.ts` `EmbeddingModel`, and the UI options. A Voyage model is one entry in `VOYAGE_EMBEDDING_MODELS` or
   `VOYAGE_CONTEXT_MODELS` plus its `HypaModel` value; the settings list both tables.
-- Add a contextual provider: `contextualEmbedding.ts`, the grouped paths in `HypaProcessorV2`, and
-  `HypaProcesserEx.addSummaryChunksContextual`.
+- Add a contextual provider in `contextualEmbedding.ts` and the server's `embeddings.ts`, including the server's grouped
+  paths in `HypaProcessorV2` and `HypaProcesserEx.addSummaryChunksContextual`.
 - For embedding-model and contextual-provider changes, also follow the server/tab contract in
   `server/src/prompt/embeddings.ts` and the tab's `localModels` comment in `src/ts/process/memory/hypamemory.ts`; update
   the server's corresponding registries, providers, and processor dispatches.
-- Change V3 behavior: the server's parts (both implementations; the job step and the task call them), the client's mains
-  when the change reaches the legacy composition the fixture pins, `HypaV3Settings`, `createHypaV3Preset`, and the
-  settings bindings.
+- Change V3 behavior in the server's parts (the job step and the task call them), `HypaV3Settings`,
+  `createHypaV3Preset`, and the settings bindings.
   - A memory-relevant setting the task reads also joins `memorySettingsFingerprint` (`server/src/jobs/jobScope.ts`).
   - `createHypaV3Preset` owns validation and defaults, including for imports through server normalization.
-    `resolveHypaV3Budget` owns the arithmetic. The tab's legacy composition keeps its own ratio expressions.
+    `resolveHypaV3Budget` owns the arithmetic. The oracle keeps its original ratio expressions.
   - Extend `MemoryHost`, the runner and task adapters, and the fixture's `hostOf` together. Check
     `MemoryHost.separatorLimits` and `splitBySeparator` for server regex limits. Invalid separators use double newlines.
-    A worker error ends selection before embeddings. The tab splits synchronously.
+    A worker error ends selection before embeddings.
 - Add summary metadata: the serializable types in `shared/memory.ts` (with `HypaV3Data`, `Summary`, and `DISPLAY_MODE`),
   `HypaV3Modal/types.ts`, the modal, and its child components. Keep the modal's `$derived`/`$effect.pre` patterns.
 

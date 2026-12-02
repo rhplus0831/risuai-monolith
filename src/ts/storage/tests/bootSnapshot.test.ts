@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { presetFieldOwner } from "./presetFieldOwner";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -7,7 +8,6 @@ import {
     MODEL_PROFILE_FIELDS,
     PRESET_FIELDS,
     PRESET_ROOT_ALIASES,
-    presetFieldOwner,
 } from "../../../../shared/presets.ts";
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import {

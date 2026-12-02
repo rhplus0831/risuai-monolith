@@ -305,8 +305,6 @@ export const LoadingStatusState = $state({
     text: "",
 });
 
-export const disableHighlight = writable(true);
-
 export type MenuDef = {
     name: string;
     icon: string;

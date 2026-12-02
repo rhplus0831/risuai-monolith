@@ -1,37 +1,26 @@
 <script lang="ts">
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { textAreaSize, textAreaTextSize } from "src/ts/gui/guisize";
-    import { highlighter, getNewHighlightId, removeHighlight, AllCBS } from "src/ts/gui/highlight";
-    import { sleep } from "src/ts/util";
-    import { onDestroy, onMount, tick, untrack } from "svelte";
-    import {
-        closePopupEditorSession,
-        disableHighlight,
-        isPopupEditorSessionCurrent,
-        popUpEditorStore,
-    } from "src/ts/stores.svelte";
+    import { onDestroy, tick, untrack } from "svelte";
+    import { closePopupEditorSession, isPopupEditorSessionCurrent, popUpEditorStore } from "src/ts/stores.svelte";
     import {
         startPopupEditorSession,
         canApplyPopupEditorResult,
         finishPopupEditorSession,
         type PopupCloseReason,
     } from "src/ts/popupEditorSession.svelte";
-    import { isMobile } from "src/ts/platform";
     import { hotkeyMatches } from "src/ts/hotkey";
     import { isImeComposing } from "src/ts/ime";
     import { language } from "src/lang";
     import { Maximize2Icon } from "@lucide/svelte";
     /**
-     * A text field: a textarea, or with `highlight` (unless `disableHighlight` is set) a contenteditable with CBS
-     * highlighting and, off mobile, `{{` autocomplete.
-     *
      * The popup editor opens from the `popupEditor` hotkey, and from contextmenu or long-press while
      * `settings.ui.longPressToPopupEditor` is on, at every field height unless `popupEditor={false}`. `"auto"` shows
      * the expand button only for heights `32`, `36`, and `full`, or `default` while `$textAreaSize >= -2`; `true`
      * always shows it.
      *
-     * Closing the popup writes its text to the binding, then, after the DOM flush, calls `onInput` and `onchange` and
-     * refreshes the highlighting. A change of the value, of `popupEditorContext`, of the open run, or of the session,
+     * Closing the popup writes its text to the binding, then, after the DOM flush, calls `onInput` and `onchange`.
+     * A change of the value, of `popupEditorContext`, of the open run, or of the session,
      * or the field's unmount, drops the write-back; a value or context change while the popup is open also closes it.
      * Read-only close always preserves changed text without write-back. The optional callback receives it once on a
      * read-only close, a value or context change, or an unmount while the session still belongs to this field.
@@ -53,8 +42,7 @@
         height?: "20" | "24" | "28" | "32" | "36" | "full" | "default";
         className?: string;
         optimaizedInput?: boolean;
-        highlight?: boolean;
-        onchange?: (e: { currentTarget: HTMLTextAreaElement | HTMLDivElement }) => void;
+        onchange?: (e: { currentTarget: HTMLTextAreaElement }) => void;
         popupLanguage?: string;
         popupMode?: typeof popUpEditorStore.mode;
         popupEditor?: boolean | "auto";
@@ -84,7 +72,6 @@
         height = "default",
         className = "",
         optimaizedInput = true,
-        highlight = false,
         onchange = () => {},
         popupLanguage = "markdown",
         popupMode,
@@ -93,17 +80,8 @@
         onPopupUnsaved,
         ariaLabel = undefined,
     }: Props = $props();
-    let selectingAutoComplete = $state(0);
-    // TODO: Review if highlight prop can change dynamically - if so, this needs to be reactive
-    // svelte-ignore state_referenced_locally
-    let highlightId = highlight ? getNewHighlightId() : null;
     let destroyed = false;
     let inpa = $state(0);
-    let highlightDom: HTMLDivElement = $state();
-    let optiValue = $state(value);
-    let autoCompleteDom: HTMLDivElement = $state();
-    let autocompleteContents: string[] = $state([]);
-    let inputDom: HTMLDivElement = $state();
     let textareaDom: HTMLTextAreaElement = $state();
     let popupEditorRun = 0;
     let popupEditorContextRevision = 0;
@@ -136,10 +114,9 @@
             value === initialValue &&
             popupEditorContext === initialContext &&
             popupEditorContextRevision === initialContextRevision;
-        hideAutoComplete();
         const handle = startPopupEditorSession(initialValue, popupLanguage, popupMode, () => readonly, {
             label: ariaLabel || placeholder || undefined,
-            opener: textareaDom ?? inputDom,
+            opener: textareaDom,
             canAccept: fieldIsCurrent,
             hasBaselineChanged: () => popupEditorContext === initialContext && value !== initialValue,
             onUnsaved: notify,
@@ -184,9 +161,7 @@
                 return;
             }
             onInput();
-            const currentTarget = inputDom ?? textareaDom;
-            if (currentTarget) onchange({ currentTarget });
-            if (inputDom && highlightId !== null) void highlightChange(value, highlightId);
+            if (textareaDom) onchange({ currentTarget: textareaDom });
             committed = true;
         } finally {
             finishPopupEditorSession(result, committed);
@@ -205,7 +180,7 @@
         });
     });
 
-    function handlePopupEditorKeyDown(e: KeyboardEvent): boolean {
+    function handlePopupEditorKeyDown(e: KeyboardEvent) {
         if (
             popupEditor !== false &&
             !isImeComposing(e) &&
@@ -217,9 +192,7 @@
         ) {
             e.preventDefault();
             void openPopupEditor();
-            return true;
         }
-        return false;
     }
 
     function handlePopupEditorContextMenu(e: MouseEvent) {
@@ -229,95 +202,6 @@
         }
     }
 
-    const autoComplete = () => {
-        if (isMobile) {
-            return;
-        }
-        //autocomplete
-        selectingAutoComplete = 0;
-        const sel = window.getSelection();
-        if (!sel) {
-            return;
-        }
-
-        const range = sel.getRangeAt(0);
-
-        if (range) {
-            const qValue = range.startContainer.textContent;
-            const splited = qValue.substring(0, range.startOffset).split("{{");
-            if (splited.length === 1) {
-                hideAutoComplete();
-                return;
-            }
-            const qText = splited.pop();
-            let filtered = AllCBS.filter((cb) => cb.startsWith(qText));
-            if (filtered.length === 0) {
-                hideAutoComplete();
-                return;
-            }
-            filtered = filtered.slice(0, 10);
-            autocompleteContents = filtered;
-        }
-
-        const hlRect = highlightDom.getBoundingClientRect();
-        const rect = range.getBoundingClientRect();
-        if (rect.top === 0 && rect.left === 0) {
-            hideAutoComplete();
-            return;
-        }
-        const top = rect.top - hlRect.top + 15;
-        const left = rect.left - hlRect.left;
-        autoCompleteDom.style.top = top + "px";
-        autoCompleteDom.style.left = left + "px";
-        autoCompleteDom.style.display = "flex";
-    };
-
-    const insertContent = (insertContent: string, type: "autoComplete" | "paste" = "autoComplete") => {
-        if (readonly) return;
-        console.log(insertContent);
-        const sel = window.getSelection();
-        if (sel) {
-            const range = sel.getRangeAt(0);
-            let content = range.startContainer.textContent;
-            let contentStart = content.substring(0, range.startOffset);
-            let contentEnd = content.substring(range.startOffset);
-            if (type === "autoComplete") {
-                contentStart = contentStart.substring(0, contentStart.lastIndexOf("{{"));
-                if (insertContent.endsWith(":")) {
-                    insertContent = `{{${insertContent}:`;
-                } else if (insertContent.startsWith("#")) {
-                    insertContent = `{{${insertContent} `;
-                } else {
-                    insertContent = `{{${insertContent}}}`;
-                }
-            }
-
-            const cons = contentStart + insertContent + contentEnd;
-            range.startContainer.textContent = cons;
-            hideAutoComplete();
-
-            try {
-                sel.collapse(range.startContainer, contentStart.length + insertContent.length);
-            } catch (error) {}
-            //invoke onInput
-
-            try {
-                inputDom.dispatchEvent(new Event("input"));
-                inputDom.dispatchEvent(new Event("change"));
-            } catch (error) {}
-        }
-    };
-
-    const hideAutoComplete = () => {
-        autoCompleteDom.style.display = "none";
-        selectingAutoComplete = 0;
-        autocompleteContents = [];
-    };
-
-    onMount(() => {
-        if (highlightId !== null) highlighter(highlightDom, highlightId);
-    });
-
     onDestroy(() => {
         destroyed = true;
         popupEditorRun += 1;
@@ -325,64 +209,7 @@
             closePopupEditorSession(activePopupEditorSession.id, "unmount");
             activePopupEditorSession = null;
         }
-        if (highlightId !== null) removeHighlight(highlightId);
     });
-
-    const highlightChange = async (value: string, highlightId: number) => {
-        await sleep(1);
-        if (destroyed) return;
-        highlighter(highlightDom, highlightId);
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-        if (autocompleteContents.length >= 1) {
-            switch (e.key) {
-                case "ArrowDown":
-                    selectingAutoComplete = Math.min(selectingAutoComplete + 1, autocompleteContents.length - 1);
-                    e.preventDefault();
-                    return;
-                case "ArrowUp":
-                    selectingAutoComplete = Math.max(selectingAutoComplete - 1, 0);
-                    e.preventDefault();
-                    return;
-                case "Enter":
-                case "Tab":
-                    e.preventDefault();
-                    insertContent(autocompleteContents[selectingAutoComplete]);
-                    return;
-                case "Escape":
-                    hideAutoComplete();
-                    return;
-            }
-        }
-        if (e.key === "Enter") {
-            e.stopPropagation();
-            e.preventDefault();
-            insertTextAtSelection("\n");
-        }
-    };
-
-    function insertTextAtSelection(txt: string) {
-        txt = txt.replace(/\r/g, "");
-
-        let div = inputDom;
-        let sel = window.getSelection();
-        let text = div.textContent;
-        let before = Math.min(sel.focusOffset, sel.anchorOffset);
-        let after = Math.max(sel.focusOffset, sel.anchorOffset);
-        let afterStr = text.substring(after);
-        if (afterStr == "") afterStr = "\n";
-        div.textContent = text.substring(0, before) + txt + afterStr;
-        sel.removeAllRanges();
-        let range = document.createRange();
-        range.setStart(div.childNodes[0], before + txt.length);
-        range.setEnd(div.childNodes[0], before + txt.length);
-        sel.addRange(range);
-        try {
-            inputDom.dispatchEvent(new Event("input"));
-            inputDom.dispatchEvent(new Event("change"));
-        } catch (error) {}
-    }
 
     // A real change of context, not a rerun with the same one (a refreshed record list), so a switch
     // away and back still invalidates the old write target.
@@ -390,12 +217,6 @@
         if (popupEditorContext === lastPopupEditorContext) return;
         lastPopupEditorContext = popupEditorContext;
         popupEditorContextRevision += 1;
-    });
-    $effect.pre(() => {
-        optiValue = value;
-    });
-    $effect.pre(() => {
-        if (highlightId !== null) highlightChange(value, highlightId);
     });
 </script>
 
@@ -435,71 +256,40 @@
     class:mb-2={margin === "both"}
     class:mt-4={margin === "top"}
     class:mt-2={margin === "both"}
-    bind:this={highlightDom}
-    onfocusout={() => {
-        hideAutoComplete();
-    }}
 >
-    {#if !highlight || $disableHighlight || readonly}
-        <textarea
-            class="w-full h-full bg-transparent focus-within:outline-hidden resize-none absolute top-0 left-0 z-50 overflow-y-auto"
-            class:px-4={padding}
-            class:py-2={padding}
-            class:pr-10={isPopupEditorButtonVisible()}
-            aria-label={ariaLabel}
-            {readonly}
-            {autocomplete}
-            {placeholder}
-            {id}
-            bind:this={textareaDom}
-            bind:value
-            oninput={(e) => {
-                if (optimaizedInput) {
-                    if (inpa++ > 10) {
-                        value = e.currentTarget.value;
-                        inpa = 0;
-                        onInput();
-                    }
-                } else {
+    <textarea
+        class="w-full h-full bg-transparent focus-within:outline-hidden resize-none absolute top-0 left-0 z-50 overflow-y-auto"
+        class:px-4={padding}
+        class:py-2={padding}
+        class:pr-10={isPopupEditorButtonVisible()}
+        aria-label={ariaLabel}
+        {readonly}
+        {autocomplete}
+        {placeholder}
+        {id}
+        bind:this={textareaDom}
+        bind:value
+        oninput={(e) => {
+            if (optimaizedInput) {
+                if (inpa++ > 10) {
                     value = e.currentTarget.value;
+                    inpa = 0;
                     onInput();
                 }
-            }}
-            onchange={(e) => {
-                if (optimaizedInput) {
-                    value = e.currentTarget.value;
-                    onInput();
-                }
-                onchange(e);
-            }}
-            onkeydown={handlePopupEditorKeyDown}
-            oncontextmenu={handlePopupEditorContextMenu}></textarea>
-    {:else}
-        <div
-            class="w-full h-full bg-transparent focus-within:outline-hidden resize-none absolute top-0 left-0 z-50 overflow-y-auto px-4 py-2 wrap-break-word whitespace-pre-wrap"
-            class:pr-10={isPopupEditorButtonVisible()}
-            aria-label={ariaLabel}
-            contenteditable="true"
-            bind:textContent={value}
-            onkeydown={(e) => {
-                if (!handlePopupEditorKeyDown(e)) handleKeyDown(e);
+            } else {
+                value = e.currentTarget.value;
                 onInput();
-            }}
-            oncontextmenu={handlePopupEditorContextMenu}
-            role="textbox"
-            tabindex="0"
-            oninput={(e) => {
-                autoComplete();
-            }}
-            onchange={(e) => {
-                onchange(e);
-            }}
-            bind:this={inputDom}
-            translate="no"
-        >
-            {value ?? ""}
-        </div>
-    {/if}
+            }
+        }}
+        onchange={(e) => {
+            if (optimaizedInput) {
+                value = e.currentTarget.value;
+                onInput();
+            }
+            onchange(e);
+        }}
+        onkeydown={handlePopupEditorKeyDown}
+        oncontextmenu={handlePopupEditorContextMenu}></textarea>
     {#if isPopupEditorButtonVisible()}
         <button
             type="button"
@@ -511,15 +301,4 @@
             <Maximize2Icon size={16} />
         </button>
     {/if}
-    <div class="hidden absolute z-100 bg-bgcolor border border-darkborderc p-2 flex-col" bind:this={autoCompleteDom}>
-        {#each autocompleteContents as content, i}
-            <button
-                class="w-full text-left py-1 px-2 bg-bgcolor"
-                class:text-blue-500={selectingAutoComplete === i}
-                onclick={() => {
-                    insertContent(content);
-                }}>{content}</button
-            >
-        {/each}
-    </div>
 </div>

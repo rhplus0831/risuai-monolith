@@ -1182,7 +1182,7 @@ export async function prepareServerJob(ref: ChatRef, request: ServerJobRequest, 
         terminal: null,
         requestUncertain: request.requestUncertain === true,
     };
-    // The send guard: every job of a chat (send, continue, reroll, group, preview, command) runs on
+    // Every job of a chat (send, continue, reroll, preview, command) runs on
     // the chat's complete binding or not at all.
     const binding = checkServerJobBinding(ref, options.reports);
     if (!binding) {
@@ -1264,6 +1264,10 @@ export async function prepareServerJob(ref: ChatRef, request: ServerJobRequest, 
         return refused;
     }
     if (!target || options.signal?.aborted) {
+        return refused;
+    }
+    if (findCharacter(ref.chaId)?.type === "group") {
+        errorReport(language.serverJob.groupArchived);
         return refused;
     }
     const chatRevision = heldChatRevision(ref);

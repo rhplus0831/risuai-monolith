@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 
 import { flushSync, mount, unmount } from "svelte";
-import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ authFetch: vi.fn<typeof import("src/ts/storage/serverAuth").authFetch>() }));
@@ -22,7 +21,6 @@ import { writePopupEditorMonaco } from "src/ts/gui/popupEditorMode";
 import { applyRaw, recordData } from "src/ts/storage/records.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
-import { disableHighlight } from "src/ts/stores.svelte";
 import type { RequestInterception } from "../../../../shared/llm/interception.ts";
 import type { ModelModeExtended } from "../../../../shared/llm/request.ts";
 import RequestInterceptionSettings from "./RequestInterceptionSettings.svelte";
@@ -45,13 +43,10 @@ const modes: ModelModeExtended[] = ["model", "submodel", "memory", "emotion", "o
 
 let target: HTMLDivElement;
 let component: ReturnType<typeof mount> | undefined;
-let previousHighlight: boolean;
 
 beforeEach(() => {
     vi.useFakeTimers();
     installFlatDatabase({ characters: [], requestInterceptions: [first(), second()] });
-    previousHighlight = get(disableHighlight);
-    disableHighlight.set(false);
     target = document.createElement("div");
     document.body.append(target);
 });
@@ -60,7 +55,6 @@ afterEach(async () => {
     if (component) await unmount(component);
     component = undefined;
     target.remove();
-    disableHighlight.set(previousHighlight);
     vi.useRealTimers();
 });
 

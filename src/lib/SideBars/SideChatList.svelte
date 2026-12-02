@@ -22,7 +22,8 @@
     } from "@lucide/svelte";
 
     import { normalizeChatTrashDays } from "../../../shared/database.ts";
-    import type { Chat, ChatFolder, character, DeepReadonly } from "src/ts/storage/database.svelte";
+    import type { Chat, ChatFolder } from "src/ts/storage/database.svelte";
+    import { isArchivedGroup } from "src/ts/storage/archivedGroup";
     import { chatBindingDialog, ReloadGUIPointer } from "src/ts/stores.svelte";
     import { chatBinding, initialChatBinding } from "src/ts/storage/chatBinding.svelte";
     import { initialChatToggles } from "src/ts/toggles/chatToggles.svelte";
@@ -33,7 +34,7 @@
 
     import { exportChat, importChat, exportAllChats } from "src/ts/characters";
     import { alertChatOptions, alertConfirm, alertError, alertSelect, alertStore } from "src/ts/alert";
-    import { findCharacterbyId, sleep, sortableOptions } from "src/ts/util";
+    import { sleep, sortableOptions } from "src/ts/util";
     import { bookmarkListOpen, memoPanelOpen } from "src/ts/stores.svelte";
     import { language } from "src/lang";
     import { confirmTrashChat, deleteChatForever, restoreChat } from "src/ts/checkpoints/chatTrash";
@@ -191,18 +192,6 @@
         return chatBinding({ chaId: chara.chaId, chatId: chat.id })?.ok === false;
     }
 
-    /** The messages a new chat of `owner` starts with: each member's first message in a group, none otherwise. */
-    function openingMessages(owner: DeepReadonly<AnyClientCharacter>): Chat["message"] {
-        if (owner.type !== "group") {
-            return [];
-        }
-        return owner.characters.map((member) => ({
-            saying: member,
-            role: "char" as const,
-            data: findCharacterbyId(member).firstMessage,
-        }));
-    }
-
     /**
      * A chat row's options: copy the chat, copy only its settings into a chat without the conversation
      * (`chatSettingsCopy`), open its binding (chat settings), its checkpoints, or its chat history. The chat (and
@@ -213,11 +202,14 @@
         const ref = { chaId: chara.chaId, chatId: entry.id };
         const characterName = chara.name;
         const option = await alertChatOptions(ref);
+        const owner = findCharacter(ref.chaId);
+        if (!owner || isArchivedGroup(owner)) return;
         switch (option) {
             case 0: {
                 if (isChatGenerating(ref)) break;
                 const source = await chatCopySource(ref);
-                if (!source || !isActiveChat(ref) || isChatGenerating(ref)) {
+                const owner = findCharacter(ref.chaId);
+                if (!source || !owner || isArchivedGroup(owner) || !isActiveChat(ref) || isChatGenerating(ref)) {
                     break;
                 }
                 delete source.pinned;
@@ -231,16 +223,13 @@
             case 1: {
                 const source = await chatCopySource(ref);
                 const owner = findCharacter(ref.chaId);
-                if (!source || !owner || !isActiveChat(ref)) {
+                if (!source || !owner || isArchivedGroup(owner) || !isActiveChat(ref)) {
                     break;
                 }
                 // Plain `createChat`: the source's memory records describe a conversation this chat does not have.
                 createChat(
                     ref.chaId,
-                    {
-                        ...chatSettingsCopy(source, createChatCopyName(source.name, "Settings", ref.chaId), v4()),
-                        message: openingMessages(owner),
-                    },
+                    chatSettingsCopy(source, createChatCopyName(source.name, "Settings", ref.chaId), v4()),
                     { index: 0, select: true },
                 );
                 break;
@@ -404,7 +393,8 @@
         <Button
             className="relative bottom-2"
             onclick={() => {
-                const cha = chara;
+                const cha = findCharacter(characterId);
+                if (!cha || isArchivedGroup(cha)) return;
                 const len = chats.length;
                 const newChat: Chat = {
                     // Read before the chat is created: it becomes the selected chat.
@@ -412,7 +402,7 @@
                     ...initialChatMemory(cha.chaId),
                     ...initialChatTranslation(cha.chaId),
                     ...initialChatToggles(cha.chaId),
-                    message: openingMessages(cha),
+                    message: [],
                     note: "",
                     name: `New Chat ${len + 1}`,
                     localLore: [],

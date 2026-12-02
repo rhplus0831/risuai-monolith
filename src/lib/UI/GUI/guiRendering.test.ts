@@ -7,7 +7,6 @@ import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
 import Alert from "./Alert.svelte";
 import Button from "./Button.svelte";
 import CheckInput from "./CheckInput.svelte";
-import IconButton from "./IconButton.svelte";
 import MultiLangDisplay from "./MultiLangDisplay.svelte";
 import NumberInput from "./NumberInput.svelte";
 import OptionInput from "./OptionInput.svelte";
@@ -149,10 +148,9 @@ describe("GUI rendering without a browser session", () => {
         expect(noteBox.classList.contains("my-3")).toBe(true);
     });
 
-    it("renders button primitives with snippet content, variants, and disabled behavior", async () => {
+    it("renders buttons with snippet content, variants, and disabled behavior", async () => {
         const onPrimaryClick = vi.fn();
         const onDisabledClick = vi.fn();
-        const onIconClick = vi.fn();
 
         const primary = renderGui(Button, {
             children: htmlSnippet("<span>Save</span>"),
@@ -166,16 +164,9 @@ describe("GUI rendering without a browser session", () => {
             disabled: true,
             styled: "danger",
         });
-        const icon = renderGui(IconButton, {
-            children: htmlSnippet('<span aria-hidden="true">i</span>'),
-            onclick: onIconClick,
-            name: "Details",
-            id: "gui-render-icon-button",
-        });
 
         const primaryButton = primary.getBySelector<HTMLButtonElement>("button");
         const disabledButton = disabled.getBySelector<HTMLButtonElement>("button");
-        const iconButton = icon.getBySelector<HTMLButtonElement>("button#gui-render-icon-button");
 
         expect(primaryButton.textContent?.trim()).toBe("Save");
         expect(primaryButton.classList.contains("px-6")).toBe(true);
@@ -185,16 +176,12 @@ describe("GUI rendering without a browser session", () => {
         expect(disabledButton.disabled).toBe(true);
         expect(disabledButton.classList.contains("opacity-50")).toBe(true);
 
-        expect(iconButton.textContent?.replace(/\s+/g, " ").trim()).toBe("i Details");
-
         primaryButton.click();
         disabledButton.click();
-        iconButton.click();
         await tick();
 
         expect(onPrimaryClick).toHaveBeenCalledTimes(1);
         expect(onDisabledClick).not.toHaveBeenCalled();
-        expect(onIconClick).toHaveBeenCalledTimes(1);
     });
 
     it("renders text, password, and number inputs with values, attributes, and callbacks", async () => {

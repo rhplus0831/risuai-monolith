@@ -229,9 +229,8 @@ files. Both document the dispatch to the card, preset and module importers.
   [local and remote order repair](persistence.md#character-order-repair).
 - Group member lists, talk weights, active flags, speaking order, display modes, and images stay in the archived record.
   `groupTemplate` and `groupOtherBotRole` stay stored with no Prompt settings controls.
-- Delayed chat creation and settings-copy callbacks in `SideChatList.svelte` still use each member's first message when
-  the captured owner is a group. See [STRUCTURE.md D6](../../STRUCTURE.md#data-and-persistence) for group selection and
-  data preservation.
+- `SideChatList.svelte` resolves the owner again before new-chat creation, after the chat options dialog, and after
+  loading the source for either copy. A missing or archived owner ends the action.
 
 ### Card formats
 

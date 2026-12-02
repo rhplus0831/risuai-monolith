@@ -112,8 +112,9 @@ memory step recovered from or outlived replaces no later error.
 - The route's limiter, authentication and body validation run before `create` checks the epoch and looks up `requestId`.
   See `create` for gate order and synchronous installation, `requestFingerprint` for identity, and `lookupRequest` and
   `cancel` for replay and cancellation. `replayStatus` strips `terminal.result` from another client's replay.
-- The HTTP parser refuses `kind: "group"`. Admission checks the stored owner independently of the requested kind:
-  `groupArchived` applies to commands and previews too. Stored statuses and receipts may still carry the group kind.
+- The HTTP parser and registry refuse `kind: "group"`. Admission checks the stored owner independently of the requested
+  kind, so `groupArchived` applies to commands and previews too. Stored statuses and receipts may still carry the group
+  kind.
 - Fresh generation admission refuses a trashed chat with 409 `chatTrashed`. Stored-message translation and manual memory
   start also refuse it. The trash route's `chatHeld` check includes the registry slot before any message lock exists.
   See [chat trash](chat-store.md#chat-trash).
@@ -141,9 +142,10 @@ memory step recovered from or outlived replaces no later error.
 - `runPromptJob` documents the order for a prompt job. `runPromptSend` hands translations and due memory work to
   detached services after final chat writes and before `runPromptJob` emits `done`. A failed hand-off leaves the job's
   outcome intact.
+- `runSend` checks the owner at setup and refreshes it before writing delayed input and before prompt assembly. If the
+  owner is archived, it ends with status 409 and code `groupArchived`.
 - `AssemblyHost` supplies the job's services to `assemblePrompt`. See [chat pipeline](chat-pipeline.md) for prompt and
-  lore behavior and [memory](memory.md) for memory algorithms. Group speaker selection and per-speaker assembly are
-  dormant under [STRUCTURE.md D6](../../STRUCTURE.md#data-and-persistence).
+  lore behavior and [memory](memory.md) for memory algorithms.
 - The final token recheck protects the newest user turn and last history entry through merges and edits. See
   [protection at the final re-check](memory.md#protection-at-the-final-re-check) for the MCP and interception reserves
   and the preview distinction. The context report keeps `toolSchemas` and `interceptions` separate from assembled input.

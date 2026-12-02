@@ -15,7 +15,7 @@
   - `src/lib/Mobile/*`
   - `src/lib/Playground/PlaygroundMenu.svelte`
   - `src/styles.css`
-  - `src/ts/gui/*`, except `highlight.ts` and `codearea/`
+  - `src/ts/gui/*`, except `codearea/`
 - Not here:
   - [Transcript rows, scrolling, the message row and its editors](chat-transcript.md#scope).
   - Screen selection in `App.svelte` → `app-shell.md`.
@@ -140,9 +140,9 @@ Look for component contracts in their `<script>` headers and module contracts in
   Adopting a distinct outside value resets the displayed draft and its comparison baseline.
 - `src/lib/UI/GUI/CheckInput.svelte` reads an absent value as false without writing through its setter on mount; user
   changes still write and notify once per change.
-- `src/lib/UI/GUI/TextAreaInput.svelte`: textarea or CBS-highlighted contenteditable. Its header defines popup guards
-  through `popupEditorContext` and `onPopupUnsaved`. `PromptDataItem` and `RegexData` use `recordValueIdentity` to
-  replace the context only on an owner or row change, so remote replacement drops a stale draft. `LoreEntryFields` uses
+- `src/lib/UI/GUI/TextAreaInput.svelte`: textarea with an expandable popup. Its header defines popup guards through
+  `popupEditorContext` and `onPopupUnsaved`. `PromptDataItem` and `RegexData` use `recordValueIdentity` to replace the
+  context only on an owner or row change, so remote replacement drops a stale draft. `LoreEntryFields` uses
   `onPopupUnsaved` to show unsaved text for copying through `alertNormal`.
 - `src/lib/UI/GUI/LazyFileSrc.svelte` (object-URL ownership is in [assets](assets.md)) and
   `src/lib/UI/GUI/LazyCharImage.svelte` (256/512 server thumbnails, `thumb`) defer reads until near the viewport.

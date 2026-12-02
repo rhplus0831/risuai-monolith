@@ -519,7 +519,7 @@ describe("alert dialog focus and keyboard answers", () => {
 
     it("returns focus to the original composer only after the queued dialogs finish, across unmounts", async () => {
         const first = open({ type: "normal", msg: "First notice" });
-        const second = open({ type: "pluginconfirm", msg: "Allow plugin?" });
+        const second = open({ type: "ask", msg: "Continue?" });
         await showAlert();
         expect(document.activeElement).toBe(dialogPanel());
         stroke("Enter");
