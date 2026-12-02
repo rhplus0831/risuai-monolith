@@ -16,4 +16,10 @@ when the owner keeps the behavior. When a fix closes part of an entry, rewrite t
 
 ## Contents
 
-No open issues.
+- [plugin-sandbox](#plugin-sandbox) (1)
+
+## plugin-sandbox
+
+Guide: [Plugin sandbox](../structure/plugin-sandbox.md#known-hazards).
+
+- `pluginStorage` refuses a write the owner decided to allow. After an instance reads or writes key `k`, `setItem` and `removeItem` on `k` expect that version when the plugin passes no expectation (`storageExpectation` in `src/ts/plugins/apiV3/v3.svelte.ts`). Once another device's write to `k` reaches the tab, the plugin's next write rejects with "Plugin storage changed since it was read" (`setOwnedPluginStorageItem` and `removeOwnedPluginStorageItem` in `src/ts/storage/pluginStorageStore.svelte.ts`). `clear()` without an argument expects the global plugin-storage revision the instance last read, so it rejects after any plugin or device wrote any key. A plugin that writes from memory on every save fails on its second device; the owner's decision of 2026-11-17 kept such writes last-writer-wins per key for that reason. The checks should apply only when the caller passes an expectation (`getItemWithVersion`, the `options` argument). Read and traced by two readers at `af26a16c2`, not run.

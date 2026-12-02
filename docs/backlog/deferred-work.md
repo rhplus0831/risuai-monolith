@@ -62,7 +62,6 @@ Work that finished plans named and left: features put off, a plan's Later list, 
 
 ## RisuNest Small Wins
 
-- T1: `build-test-platforms.md` `Files` does not list the three root `vitest.testNetwork*` files.
 - P1: a hash failure that recovers reports the plugin once more.
 - E1: `util/` stays outside `pnpm check`, so `testInventory.mjs` and its test are not type-checked.
 - A1, found outside the slice: `alertClear` clears another job's status; `makeGroupImage` leaves its wait.
@@ -211,12 +210,12 @@ Work that finished plans named and left: features put off, a plan's Later list, 
 
 ## Generation Progress Window
 
-- Not planned (the plan's Not In This Plan list): live reply text on a client that did not start the job (a read-only attach to the job socket); a per-profile or per-preset Half Streaming switch; final statistics on the reply (total time, tokens, average speed), provider-reported usage, and exact counts; a "waiting for the first token" label (`output.since` would allow it); the sidebar's generating badge from the feed entry; replacing `foreignJobs` discovery (`GET /api/generations/current`) with the feed entry; a Stop button in the progress window, dragging it, and remembering its collapsed state across reloads; any change to the owner's ring, the job socket's events, or who may attach to it; checkpoints for a Half Streaming reply; the buffered reply steps at the end of a Half Streaming reply; Half Streaming for `OobaLegacy` (`mancer`) models (its string stream is read whole since 2026-11-15; the exclusion in `runner.ts` and the test that asserts it are still there); passing the streaming preference to a plugin provider.
+- Not planned (the plan's Not In This Plan list): live reply text on a client that did not start the job (a read-only attach to the job socket); a per-profile or per-preset Half Streaming switch; final statistics on the reply (total time, tokens, average speed), provider-reported usage, and exact counts; a "waiting for the first token" label (`output.since` would allow it); replacing `foreignJobs` discovery (`GET /api/generations/current`) with the feed entry; a Stop button in the progress window, dragging it, and remembering its collapsed state across reloads; any change to the owner's ring, the job socket's events, or who may attach to it; checkpoints for a Half Streaming reply; the buffered reply steps at the end of a Half Streaming reply; Half Streaming for `OobaLegacy` (`mancer`) models (its string stream is read whole since 2026-11-15; the exclusion in `runner.ts` and the test that asserts it are still there); passing the streaming preference to a plugin provider.
 
 ## OOC Session
 
-- Not planned (the plan's Not In This Plan list): an `ooc` job kind with server-side streaming and storage, so an answer survives a reload and shows on another device while it streams; asking while the chat generates (a job outside the chat slot, or a prompt assembled without a job); reopening an earlier segment; a per-message "ask about this message" entry, a `/ooc` command, and a hotkey; group chats; sending an exchange back to the chat (one-shot steering of the next reply, or adding to the author's note); tools in an OOC answer, Structured Memory's page tools included; a summary of a segment made by an auxiliary model at refresh; excluding OOC-marked messages inside the chat from memory (RisuBard's separate feature). Plan: `git show 4699d470e:docs/plan/ooc-session.md`.
-- Left by the run: a provider that appends a midway error to its stream text has it stored as the answer, and an OOC answer that was streaming when the page reloaded is lost (chat-pipeline.md, OOC Session limitations).
+- Not planned (the plan's Not In This Plan list): an `ooc` job kind with server-side storage, so an answer survives a reload and shows on another device while it streams (`/api/ooc/answer` streams from the server but is no job and stores nothing); asking while the chat generates (a job outside the chat slot, or a prompt assembled without a job); reopening an earlier segment; a per-message "ask about this message" entry, a `/ooc` command, and a hotkey; group chats; sending an exchange back to the chat (one-shot steering of the next reply, or adding to the author's note); tools in an OOC answer, Structured Memory's page tools included; a summary of a segment made by an auxiliary model at refresh; excluding OOC-marked messages inside the chat from memory (RisuBard's separate feature). Plan: `git show 4699d470e:docs/plan/ooc-session.md`.
+- Left by the run: a provider that appends a midway error to its stream text has it stored as the answer, and an OOC answer that was streaming when the page reloaded is neither resumed nor stored: only its partial text comes back, from this browser's `localStorage` (chat-pipeline.md, OOC Session limitations).
 
 ## Structured Memory Greeting Source
 
@@ -278,9 +277,9 @@ Not planned (the plan's Outside this plan list). Plan: `git show d94043203:docs/
 - Show what differs between a capture and the chat as it is now.
 - A history entry in the trash view, a phone layout of its own, and history for plugins.
 - Carry the history in a version-2 backup archive.
-- Capture memory runs, with a server route that creates the new chat with them and with event revisions.
+- Capture memory runs and event revisions: the restore route (`POST /api/chat-history/restore`) creates the new chat with the captured pages, events and threads only.
 - Merge an imported history file into an existing history instead of replacing it.
-- Read one large chat for a capture over several turns (see the capture turn in [found issues](found-issues.md)).
+- Read one large chat for a before-loss capture over several turns: the timed pass examines in a worker, but the `beforeChatLoss` capture still examines the whole chat inside the resource store's open write transaction (`server/src/data/chatHistoryLoss.ts`).
 - A chat history line in the storage usage report.
 
 ## Structured Memory Writer Cost
@@ -299,7 +298,6 @@ Not planned (the plan's Outside this plan list).
 
 ## Test File Budgets
 
-- Split the six remaining files in `util/testFileBudgets.json` (`DefaultChatScreen.drafts.test.ts`, `mcp.test.ts`, `resourceSyncChats.test.ts`, `jobChannel.test.ts`, `resourceSyncHydration.test.ts`, `backups.test.ts`) when one is next touched, then delete the file once it is empty.
 - If the whole gate grows past about two minutes, evaluate the two-project `isolate: false` split left open in [Where the gate's time goes](../reports/measurements/toolchain/test-gate-cpu-profile-2026-11-12.md).
 
 ## Structured Memory Log
@@ -316,5 +314,5 @@ Not planned (the plan's Outside this plan list).
 - `NET1-7` disabled-plugin boot script/storage omission in `resourceBoot.ts`: deferred because `plugins` and `pluginStorage` remain synchronous write-through records editable in safe boot (`F3` already skips `v3.svelte.ts` runtime load and defers TypeScript transpilation for disabled plugins).
 - `TOK1-14` CoT prose instruction trimming: skipped because golden prompt fixtures pin the exact instruction wording.
 - `SRV1-14` full background pre-maintenance restore swap: `H1` added the bounded pre-maintenance validation check; a full background swap remains deferred.
-- `SRV2-14` client-side plugin uninstall wiring: `H2` landed server-side `pendingPluginStorageDeletion` and `deletePluginAndOwnedStorage` in `resourceStore.ts`; wiring the client uninstall path to invoke it remains follow-up.
+- `SRV2-14` client-side plugin uninstall wiring: `H2` landed server-side `pendingPluginStorageDeletion` and `deletePluginAndOwnedStorage` in `resourceStore.ts`; wiring the client uninstall path to invoke it remains follow-up. Until then nothing enqueues a deletion, yet every transaction commit still prepares and runs `SELECT name FROM pendingPluginStorageDeletion` on the empty queue (`reconcilePluginStorageInTransaction` in `server/src/data/resourceStore.ts`, called from `commitTransaction`).
 - Q14 conservatively retained external/persistence compatibility contracts (verified in `H3`): `GET /proxy` and `POST /proxy` (`server/src/routes/proxy.ts`), `GET /api/remove` and `GET /api/list` (`server/src/routes/storage.ts`), `openai-completions` auxiliary proxy op (`server/src/llm/auxOps.ts`), `isGroupChat` strict LLM wire field (`server/src/routes/llm.ts`, `shared/llm/request.ts`), `generationReceipts.progress` nullable legacy SQLite column (`server/src/data/generationReceipts.ts`), `keepSessionAlive: "pip"` persisted UI value (`shared/database.ts`, `server/src/data/normalize/ui.ts`), and legacy backup/card/archived-group deserialization fields (`shared/sections.ts`, `server/src/data/upstream/importDatabase.ts`, `shared/database.ts`, `src/ts/characterCards.ts`, `server/src/data/normalize/characters.ts`).
