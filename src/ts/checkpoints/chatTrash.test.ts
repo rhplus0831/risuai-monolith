@@ -374,7 +374,7 @@ describe("chat trash in the tab", () => {
         const { characterId, id, revision } = remote("restore");
         sync.noteRemoteChanges({ resources: [], chatOrders: [], chats: [{ characterId, id, revision }] });
         await settleFeed();
-        expect(reads()).toContainEqual(expect.objectContaining({ chatSummaryCollections: ["c"] }));
+        expect(reads()).toContainEqual(expect.objectContaining({ chatSummaries: [{ characterId: "c", id: "story" }] }));
         expect(chat.isActiveChat(ref)).toBe(true);
         expect(chat.chatTrashRevision(ref)).toBe(revision);
         expect(await trash.trashChat(ref, chat.chatTrashRevision(ref))).toBe(true);
