@@ -1,6 +1,6 @@
 # Structured Memory Quality and Latency (2026-12-03)
 
-Status: slices landed: 1 (350fa64c0), 2 (fc7f2b7a3). Audited before its run:
+Status: slices landed: 1 (350fa64c0), 2 (fc7f2b7a3), 3 (8c6de6ede). Audited before its run:
 [report](../reports/audits/plan-runner/structured-memory-quality-and-latency-2026-12-03.md) (no P1 open; A1, A4,
 A5, and A11 narrowed; A12 is a Limitation).
 
