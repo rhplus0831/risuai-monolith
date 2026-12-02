@@ -103,8 +103,11 @@ the mutation, and refuses with the resource routes' 503 and `Retry-After` while 
    no-op still sends an empty change set through the revision check, so a stale edit is refused too.
 3. `StructuredMemoryEditAnswer` gives the current record and the revision the next edit must name.
 
-A `thread` edit goes through `applyThreadEdit` for its state and reminder rules. Both `parseMemoryEdit` and
-`isThreadReminder` validate `from` as a resource id and accept it even when the message is absent.
+A `thread` edit goes through `applyThreadEdit` for its title, state, and reminder rules. A title follows the `threadAdd`
+limits; a rename or reopen that leaves the thread unresolved refuses 400 when another unresolved thread has the same
+title key, while a state- or reminder-only edit applies beside a duplicate already stored. The route reads contents'
+threads only for an edit that carries `title` or `state`. Both `parseMemoryEdit` and `isThreadReminder` validate `from`
+as a resource id and accept it even when the message is absent.
 [Threads tab and edits](threads.md#threads-tab-and-edits)
 
 A `threadAdd` names no stored record. The route reads contents, refuses while `chatAdoptionHold` waits, and writes what

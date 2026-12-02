@@ -52,9 +52,9 @@
      * only the standing quiet threads, once per target. Proposals belong to this mounted chat
      * and accepting one goes through the ordinary state edit.
      *
-     * State and reminder edits use the contents revision and update the local copy first. One edit
-     * runs at a time. A refusal restores the copy and rereads. An accepted edit acknowledges the
-     * reminder and shares the updated contents with the panel while this tab is mounted.
+     * Thread edits use the contents revision and update the local copy first. One edit runs at a time.
+     * A refusal restores the copy and rereads. An accepted edit shares the updated contents with the panel
+     * while this tab is mounted. State and reminder edits also acknowledge the reminder.
      *
      * Adding a thread names the contents revision too. It anchors the reminder at the last eligible
      * message, since a thread a person adds has no opening event to count quiet turns from. The new
@@ -80,7 +80,7 @@
     const panelText = language.structuredMemory.panel;
     const pagesText = language.structuredMemory.pages;
     type Filter = keyof typeof text.filters;
-    type ThreadEdit = Pick<Extract<StructuredMemoryEdit, { kind: "thread" }>, "state" | "reminder">;
+    type ThreadEdit = Pick<Extract<StructuredMemoryEdit, { kind: "thread" }>, "title" | "state" | "reminder">;
     let mounted = true;
     onDestroy(() => {
         mounted = false;
@@ -125,6 +125,20 @@
     let openThread = $state.raw<MemoryThread | null>(null);
     let openFailure = $state<string | null>(null);
     let recordController: AbortController | undefined;
+    let renaming = $state.raw<Pick<MemoryThread, "id" | "title"> | null>(null);
+    let renameTitle = $state("");
+    const trimmedRenameTitle = $derived(renameTitle.trim());
+    const renameFits = $derived(trimmedRenameTitle !== "" && trimmedRenameTitle.length <= threadTitleChars);
+    const renameDraft = useEditorDraft(() =>
+        renaming
+            ? {
+                  identity: { owner: "memory-threads", lifetime: draftLifetime, field: `rename:${renaming.id}` },
+                  label: text.rename,
+                  base: renaming.title,
+                  value: renameTitle,
+              }
+            : null,
+    );
 
     const messages = $derived(findChat(chatRef)?.message ?? []);
     const from = $derived.by(() => {
@@ -161,7 +175,14 @@
                   ? newest.filter(({ id }) => quiet.has(id))
                   : groups[filter];
         const search = query.trim().toLowerCase();
-        return search ? rows.filter(({ title }) => title.toLowerCase().includes(search)) : rows;
+        // A rename may change a matching title before the server answers. Keep its form in view.
+        return search
+            ? rows.filter(
+                  ({ id, title }) =>
+                      title.toLowerCase().includes(search) ||
+                      (id === renaming?.id && renaming.title.toLowerCase().includes(search)),
+              )
+            : rows;
     });
     const unresolved = $derived(new Set(groups.unresolved.map(({ id }) => id)));
     function reviewIds(ids: Iterable<string>) {
@@ -306,6 +327,7 @@
     });
 
     function toggle(id: string) {
+        leaveRename();
         recordController?.abort();
         openThread = null;
         openFailure = null;
@@ -313,6 +335,18 @@
         if (openId !== null) {
             void readOpen(openId);
         }
+    }
+
+    function startRename({ id, title }: Pick<MemoryThread, "id" | "title">) {
+        if (controlsOff) return;
+        renaming = { id, title };
+        renameTitle = renameDraft.restore() ?? title;
+    }
+
+    function leaveRename() {
+        if (!renaming) return;
+        renameDraft.preserve();
+        renaming = null;
     }
 
     function startAdd() {
@@ -372,6 +406,7 @@
         if (cleared) addOpen = false;
         setFilter("unresolved");
         setQuery("");
+        leaveRename();
         recordController?.abort();
         openId = data.id;
         openThread = data;
@@ -393,19 +428,32 @@
         const ref = chatRef;
         const before = contents;
         const beforeThread = openId === id ? openThread : null;
+        const { title, state, reminder } = change;
+        const renameSubmission = title === undefined ? undefined : renameDraft.submit();
+        const answersReminder = state !== undefined || reminder !== undefined;
         sending = true;
-        proposals.delete(id);
+        if (answersReminder) proposals.delete(id);
         // A read on its way may have been answered from before this edit.
         contentsController?.abort();
-        const { state, reminder } = change;
-        if (state) {
-            contents = { ...before, threads: before.threads.map((row) => (row.id === id ? { ...row, state } : row)) };
+        if (title !== undefined || state !== undefined) {
+            contents = {
+                ...before,
+                threads: before.threads.map((row) =>
+                    row.id === id ? { ...row, title: title ?? row.title, state: state ?? row.state } : row,
+                ),
+            };
         }
-        if (beforeThread && reminder !== undefined) {
+        if (beforeThread && (title !== undefined || reminder !== undefined)) {
             recordController?.abort();
             openThread = {
                 ...beforeThread,
-                reminder: reminder === "on" ? undefined : beforeThread.reminder === "never" ? "never" : reminder,
+                title: title ?? beforeThread.title,
+                ...(reminder === undefined
+                    ? {}
+                    : {
+                          reminder:
+                              reminder === "on" ? undefined : beforeThread.reminder === "never" ? "never" : reminder,
+                      }),
             };
         }
         const result = await editStructuredMemory(ref, before.revision, { kind: "thread", threadId: id, ...change });
@@ -422,7 +470,8 @@
             return;
         }
         const { revision, data } = result.value;
-        noteMemoryThreadEdit(ref, data);
+        if (answersReminder) noteMemoryThreadEdit(ref, data);
+        if (title !== undefined && renameDraft.saved(renameSubmission)) renaming = null;
         if (!mounted || !sameChat(ref)) return;
         contents = {
             ...before,
@@ -513,7 +562,7 @@
             >
                 <legend>{text.add}</legend>
                 <label class="flex flex-col min-w-0 gap-1" data-memory-thread-add-title>
-                    <span class="text-textcolor2">{text.addTitle}</span>
+                    <span class="text-textcolor2">{text.title}</span>
                     <TextInput size="sm" bind:value={addTitle} disabled={controlsOff} fullwidth />
                 </label>
                 {#if addTitle.trim().length > threadTitleChars}
@@ -649,6 +698,53 @@
                     {/if}
                     {#if expanded}
                         <div class="flex flex-col items-start gap-2 p-2 border-t border-darkborderc">
+                            {#if renaming?.id === thread.id}
+                                <div class="flex flex-col self-stretch min-w-0 gap-2" data-memory-thread-rename-form>
+                                    <label class="flex flex-col min-w-0 gap-1" data-memory-thread-rename-title>
+                                        <span class="text-textcolor2">{text.title}</span>
+                                        <TextInput
+                                            size="sm"
+                                            bind:value={renameTitle}
+                                            disabled={controlsOff}
+                                            fullwidth
+                                        />
+                                    </label>
+                                    {#if trimmedRenameTitle.length > threadTitleChars}
+                                        <span class="text-draculared" data-memory-thread-rename-count>
+                                            {pagesText.characters(trimmedRenameTitle.length, threadTitleChars)}
+                                        </span>
+                                    {/if}
+                                    <div class="flex flex-wrap justify-end gap-2">
+                                        <Button
+                                            size="sm"
+                                            styled="outlined"
+                                            disabled={controlsOff}
+                                            onclick={() => {
+                                                renameDraft.discard();
+                                                renaming = null;
+                                            }}
+                                        >
+                                            <span data-memory-thread-rename-cancel>{pagesText.cancel}</span>
+                                        </Button>
+                                        <Button
+                                            size="sm"
+                                            disabled={controlsOff || !renameFits || trimmedRenameTitle === thread.title}
+                                            onclick={() => edit(thread.id, { title: trimmedRenameTitle })}
+                                        >
+                                            <span data-memory-thread-rename-save>{pagesText.save}</span>
+                                        </Button>
+                                    </div>
+                                </div>
+                            {:else}
+                                <Button
+                                    size="sm"
+                                    styled="outlined"
+                                    disabled={controlsOff}
+                                    onclick={() => startRename(thread)}
+                                >
+                                    <span data-memory-thread-rename>{text.rename}</span>
+                                </Button>
+                            {/if}
                             <SelectInput
                                 size="sm"
                                 value={thread.state}

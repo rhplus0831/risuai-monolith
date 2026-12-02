@@ -228,6 +228,89 @@ it("lets threads enter every state and removes closing evidence when an ended th
 
 const promiseThread = memoryRecords(["t"]).threads[0];
 
+it("trims and applies a title-only casing change at the title limit", () => {
+    const title = "T".repeat(STRUCTURED_MEMORY_LIMITS.threadTitleChars);
+    const thread = { ...promiseThread, title: title.toLowerCase() };
+    const edit = { kind: "thread", threadId: thread.id, title } as const;
+
+    expect(parseMemoryEdit({ ...edit, title: `  ${title}\n` })).toStrictEqual(edit);
+    expect(applyThreadEdit(thread, edit, [thread])).toStrictEqual({ ...thread, title });
+});
+
+it("changes a thread's state, title and reminder together when the resulting state is ended", () => {
+    const other: MemoryThread = { ...promiseThread, id: "other", title: "The sealed letter" };
+    const edit = {
+        kind: "thread",
+        threadId: promiseThread.id,
+        state: "done",
+        title: "The sealed letter",
+        reminder: "never",
+    } as const;
+
+    expect(parseMemoryEdit(edit)).toStrictEqual(edit);
+    expect(applyThreadEdit(promiseThread, edit, [promiseThread, other])).toStrictEqual({
+        ...promiseThread,
+        state: "done",
+        title: "The sealed letter",
+        reminder: "never",
+    });
+});
+
+it("refuses a rename to another unresolved thread's title after trimming and lowercasing", () => {
+    const other: MemoryThread = { ...promiseThread, id: "other", title: "  THE SEALED LETTER ", state: "paused" };
+    const edit = { kind: "thread", threadId: promiseThread.id, title: "The sealed letter" } as const;
+
+    expect(() => applyThreadEdit(promiseThread, edit, [promiseThread, other])).toThrow(
+        expect.objectContaining({ reason: "invalid", constructor: MemoryEditRefusal }),
+    );
+});
+
+it("refuses reopening an ended thread whose title is used by another unresolved thread", () => {
+    const ended: MemoryThread = { ...promiseThread, id: "ended", state: "done", closedBy: "closing" };
+    const edit = { kind: "thread", threadId: ended.id, state: "open" } as const;
+
+    expect(() => applyThreadEdit(ended, edit, [ended, promiseThread])).toThrow(
+        expect.objectContaining({ reason: "invalid", constructor: MemoryEditRefusal }),
+    );
+});
+
+it("applies a reminder-only edit beside an existing duplicate unresolved title", () => {
+    const other: MemoryThread = { ...promiseThread, id: "other" };
+    const edit = { kind: "thread", threadId: promiseThread.id, reminder: "never" } as const;
+
+    expect(applyThreadEdit(promiseThread, edit, [promiseThread, other])).toStrictEqual({
+        ...promiseThread,
+        reminder: "never",
+    });
+});
+
+it("allows an unresolved thread to take a title used by done and cancelled threads", () => {
+    const title = "The sealed letter";
+    const done: MemoryThread = { ...promiseThread, id: "done", title, state: "done" };
+    const cancelled: MemoryThread = { ...promiseThread, id: "cancelled", title, state: "cancelled" };
+    const edit = { kind: "thread", threadId: promiseThread.id, title } as const;
+
+    expect(applyThreadEdit(promiseThread, edit, [promiseThread, done, cancelled])).toStrictEqual({
+        ...promiseThread,
+        title,
+    });
+});
+
+it.each([
+    ["a blank thread title", " \n"],
+    ["an over-limit thread title", "t".repeat(STRUCTURED_MEMORY_LIMITS.threadTitleChars + 1)],
+])("treats %s as malformed even with a valid state change", (_label, title) => {
+    expect(parseMemoryEdit({ kind: "thread", threadId: promiseThread.id, state: "paused", title })).toBeNull();
+});
+
+it("returns no change when a title-only edit trims to the stored title", () => {
+    const other: MemoryThread = { ...promiseThread, id: "other" };
+    const edit = { kind: "thread", threadId: promiseThread.id, title: promiseThread.title } as const;
+
+    expect(parseMemoryEdit({ ...edit, title: `  ${promiseThread.title}\n` })).toStrictEqual(edit);
+    expect(applyThreadEdit(promiseThread, edit, [promiseThread, other])).toBeNull();
+});
+
 it('stores "never" over an existing reminder anchor', () => {
     const thread: MemoryThread = { ...promiseThread, reminder: { from: "earlier-message" } };
     const edit = { kind: "thread", threadId: thread.id, reminder: "never" } as const;

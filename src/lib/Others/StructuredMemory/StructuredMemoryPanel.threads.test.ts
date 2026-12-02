@@ -10,7 +10,7 @@ import { beginLocalSend } from "src/ts/process/localSends";
 import { followedJobs } from "src/ts/process/serverCommands";
 import { alertConfirm, alertSelect, alertError, alertToast } from "src/ts/alert";
 import { requestMemoryPanelTarget } from "src/ts/process/structuredMemory.svelte";
-import { type MemoryThread } from "../../../../shared/structuredMemory.ts";
+import { STRUCTURED_MEMORY_LIMITS, type MemoryThread } from "../../../../shared/structuredMemory.ts";
 import {
     changeSelect,
     chooseTab,
@@ -585,6 +585,82 @@ it("explains a busy chat or unavailable review result and releases the reservati
         expect(query(proposalBox)).toBeNull();
         expect(target.textContent).not.toContain(text.noSuggestions);
     }
+});
+
+const threadHeader = "[data-memory-thread] button[aria-expanded]";
+const renameField = "[data-memory-thread-rename-title] input";
+const renameSave = "[data-memory-thread-rename-save]";
+const renameInput = () => target.querySelector<HTMLInputElement>(renameField);
+
+async function openThreadRename() {
+    const memory = serveMemory();
+    memory.thread.state = "open";
+    await open();
+    await chooseTab("threads");
+    click(threadHeader);
+    await settle();
+    press("[data-memory-thread-rename]");
+    return memory;
+}
+
+it("prefills the rename, validates its title and shows the saved title after a title-only edit", async () => {
+    const memory = await openThreadRename();
+    const title = "Find the missing key";
+    serveResponseAt("/api/memory/structured/c/k/edits", () =>
+        Response.json({ revision: "renamed", kind: "threads", data: { ...memory.thread, title } }),
+    );
+    const limit = STRUCTURED_MEMORY_LIMITS.threadTitleChars;
+    expect(renameInput()?.value).toBe("A promise");
+    for (const value of ["  A promise  ", "   ", ` ${"x".repeat(limit + 1)} `]) {
+        typePageField(renameField, value);
+        expect(query(renameSave)?.closest("button")?.disabled).toBe(true);
+    }
+    expect(query("[data-memory-thread-rename-count]")?.textContent.trim()).toBe(
+        language.structuredMemory.pages.characters(limit + 1, limit),
+    );
+
+    typePageField(renameField, `  ${title}  `);
+    press(renameSave);
+    await settle();
+
+    expect(sentEdits()).toEqual([{ revision: memory.revision, edit: { kind: "thread", threadId: "t", title } }]);
+    expect(query(threadHeader)?.textContent).toContain(title);
+    expect(query("[data-memory-thread-rename-form]")).toBeNull();
+});
+
+it.each([400, 409])("restores the old title and keeps the typed rename after HTTP %i", async (status) => {
+    await openThreadRename();
+    const memoryPath = "/api/memory/structured/c/k";
+    const title = "The sealed letter";
+    const typed = `  ${title}  `;
+    const refusal = Response.json(
+        status === 400 ? { error: "An unresolved thread already goes by that title" } : { revision: "new-revision" },
+        { status },
+    );
+    const reply = deferred<Response>();
+    const reread = deferred<void>();
+    releases.push(
+        () => reply.resolve(refusal),
+        () => reread.resolve(),
+    );
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (url === memoryPath) await reread.promise;
+        return fetch(url, init, options);
+    });
+    serveResponseAt(`${memoryPath}/edits`, () => reply.promise);
+
+    typePageField(renameField, typed);
+    press(renameSave);
+    expect(query(threadHeader)?.textContent).toContain(title);
+
+    reply.resolve(refusal);
+    await settle();
+    expect(query(threadHeader)?.textContent).toContain("A promise");
+    expect(query("[data-memory-thread-rename-form]")).not.toBeNull();
+    reread.resolve();
+    await settle();
+    expect(renameInput()?.value).toBe(typed);
 });
 
 it("adds a thread at the contents revision, anchored at the newest eligible message, and opens it", async () => {

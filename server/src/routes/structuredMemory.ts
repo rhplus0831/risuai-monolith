@@ -791,6 +791,9 @@ type RoundRead = {
  *   An `eventText` changes only title, summary, and `userCorrected`, refusing retracted events; an
  *   `eventRelease` removes only the mark, including on retracted events. Neither reads the chat or
  *   reconciles evidence.
+ *   A `thread` edit can change title, state, or reminder. A title is trimmed, non-blank, and at most
+ *   `threadTitleChars` long. A rename that leaves the thread unresolved or a reopen refuses 400 if
+ *   another unresolved thread uses the same title after trimming and lowercasing.
  *   A `threadAdd` names no record: it reads contents and writes an open thread with no opening event
  *   (`addedThread`), refusing 400 a `who` id that is not a live non-scene page, a title an unresolved
  *   thread goes by, and a chat where `chatAdoptionHold` waits for a choice, in the same synchronous step
@@ -1615,7 +1618,11 @@ export function registerStructuredMemoryRoutes(
                 if (!stored) {
                     return gone();
                 }
-                const edited = applyThreadEdit(stored.data, edit);
+                const threads =
+                    edit.title !== undefined || edit.state !== undefined
+                        ? (store.memory.readContents(characterId, chatId, { kinds: ["threads"] })?.threads ?? [])
+                        : [];
+                const edited = applyThreadEdit(stored.data, edit, threads);
                 const written = store.memory.write(characterId, chatId, options, edited ? { threads: [edited] } : {});
                 return compressedJson(c, {
                     revision: written,

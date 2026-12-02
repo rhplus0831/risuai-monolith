@@ -221,6 +221,40 @@ it("refuses stale edits including no-ops without writing any record or revision"
     });
 });
 
+it("persists a trimmed thread rename with a new revision and keeps that revision for an unchanged title", async () => {
+    const s = await server();
+    const thread: MemoryThread = { id: "t", title: "Promise", who: [], state: "open" };
+    const revision = s.write({ threads: [thread] });
+    const title = "The sealed letter";
+    const edit = { kind: "thread", threadId: thread.id, title: `  ${title}\n` };
+    const renamed = await answer(await s.json(`${base}/edits`, { revision, edit }));
+
+    expect(renamed).toStrictEqual({ revision: expect.any(String), kind: "threads", data: { ...thread, title } });
+    expect(renamed.revision).not.toBe(revision);
+    const record = { revision: renamed.revision, data: { ...thread, title } };
+    expect(await answer(await s.request(`${base}/records/threads/${thread.id}`))).toStrictEqual(record);
+
+    expect(await answer(await s.json(`${base}/edits`, { revision: renamed.revision, edit }))).toStrictEqual({
+        ...record,
+        kind: "threads",
+    });
+    expect(await answer(await s.request(`${base}/records/threads/${thread.id}`))).toStrictEqual(record);
+});
+
+it("refuses a duplicate unresolved title on a thread rename without changing the record or revision", async () => {
+    const s = await server();
+    const thread: MemoryThread = { id: "t", title: "Promise", who: [], state: "open" };
+    const other: MemoryThread = { ...thread, id: "other", title: "The sealed letter", state: "paused" };
+    const revision = s.write({ threads: [thread, other] });
+    const edit = { kind: "thread", threadId: thread.id, title: "  THE SEALED LETTER " };
+
+    await answer(await s.json(`${base}/edits`, { revision, edit }), 400);
+    expect(await answer(await s.request(`${base}/records/threads/${thread.id}`))).toStrictEqual({
+        revision,
+        data: thread,
+    });
+});
+
 it("persists a thread reminder anchored to an absent message and answers the next revision", async () => {
     const s = await server();
     const thread: MemoryThread = { id: "t", title: "Promise", who: [], state: "open" };

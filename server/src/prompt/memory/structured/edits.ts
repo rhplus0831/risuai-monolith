@@ -37,7 +37,7 @@ import { isPlainObject } from "../../../../../shared/valueKinds.ts";
  * - Releasing a section removes `userCorrected` and nothing else: the text is the writer's to change,
  *   compact, and drop at a full rebuild again. The lock, the text, and the history stay as they are.
  * - The scene page stays `always`: it is the stage every send reads.
- * - A thread edit can change state and reminder together. Reopening clears `closedBy`, and moving
+ * - A thread edit can change title, state, and reminder together. Reopening clears `closedBy`, and moving
  *   between ended states keeps it. `never` disables the reminder, `on` clears the choice, and
  *   `{ from }` resets the quiet-turn count if reminders are enabled.
  * - A thread a person adds starts `open` with no `openedBy`, which is what a rebuild keeps it by. Its
@@ -91,13 +91,18 @@ function validGrade(value: unknown): value is number | null {
     );
 }
 
+function parseThreadTitle(value: unknown): string | null {
+    const title = typeof value === "string" ? value.trim() : "";
+    return title !== "" && title.length <= LIMITS.threadTitleChars ? title : null;
+}
+
 /**
  * The edit a request's `value` holds, or null for one that is malformed: unknown fields are dropped, and
  * a section's body must have text and fit `sectionBodyChars`, because nothing is cut to fit. A new
  * section heading is trimmed, non-blank, and fits `labelChars`. Event
  * titles are trimmed and summaries keep their whitespace; both must have text and fit their limits.
  * A `keep` names the message state; `keepGreeting` names the exact greeting source the person saw.
- * A `threadAdd` title is trimmed, non-blank, and fits `threadTitleChars`; its `who` is at most
+ * Titles in `thread` and `threadAdd` are trimmed, non-blank, and fit `threadTitleChars`. A `threadAdd`'s `who` is at most
  * `pageRefsPerItem` distinct resource ids, empty when absent.
  */
 export function parseMemoryEdit(value: unknown): StructuredMemoryEdit | null {
@@ -108,12 +113,18 @@ export function parseMemoryEdit(value: unknown): StructuredMemoryEdit | null {
     if (kind === "thread") {
         const { threadId, reminder } = value;
         const state = MEMORY_THREAD_STATES.find((entry) => entry === value.state);
-        if (typeof threadId !== "string" || (value.state !== undefined && state === undefined)) {
+        const title = value.title === undefined ? undefined : parseThreadTitle(value.title);
+        if (typeof threadId !== "string" || title === null || (value.state !== undefined && state === undefined)) {
             return null;
         }
-        const edit: ThreadEdit = { kind, threadId, ...(state === undefined ? {} : { state }) };
+        const edit: ThreadEdit = {
+            kind,
+            threadId,
+            ...(title === undefined ? {} : { title }),
+            ...(state === undefined ? {} : { state }),
+        };
         if (reminder === undefined) {
-            return state === undefined ? null : edit;
+            return title === undefined && state === undefined ? null : edit;
         }
         if (reminder === "never" || reminder === "on") {
             return { ...edit, reminder };
@@ -123,11 +134,10 @@ export function parseMemoryEdit(value: unknown): StructuredMemoryEdit | null {
             : null;
     }
     if (kind === "threadAdd") {
-        const { title, who = [], reminder } = value;
+        const { who = [], reminder } = value;
+        const title = parseThreadTitle(value.title);
         if (
-            typeof title !== "string" ||
-            title.trim() === "" ||
-            title.trim().length > LIMITS.threadTitleChars ||
+            title === null ||
             !Array.isArray(who) ||
             who.length > LIMITS.pageRefsPerItem ||
             !who.every(isValidResourceId) ||
@@ -135,7 +145,7 @@ export function parseMemoryEdit(value: unknown): StructuredMemoryEdit | null {
         ) {
             return null;
         }
-        const edit: ThreadAdd = { kind, title: title.trim(), who };
+        const edit: ThreadAdd = { kind, title, who };
         if (reminder === undefined) {
             return edit;
         }
@@ -370,17 +380,24 @@ export function applyPageEdit(
 }
 
 /**
- * `edit` over `thread`, the thread as stored: the thread to store, or null for no change. A person can
- * choose any state, including reopening an ended thread. Reopening clears `closedBy`, and switching
+ * `edit` over `thread`, the thread as stored: the thread to store, or null for no change. Renaming an
+ * unresolved thread or reopening an ended one refuses a title another unresolved thread already uses.
+ * Reopening clears `closedBy`, and switching
  * between `done` and `cancelled` keeps it. `never` disables the reminder and `on` removes the stored
  * choice. `{ from }` sets the message where quiet turns start counting again when reminders are enabled.
  */
 export function applyThreadEdit(
     thread: MemoryThread,
-    { state = thread.state, reminder }: ThreadEdit,
+    { title = thread.title, state = thread.state, reminder }: ThreadEdit,
+    threads: readonly Pick<MemoryThread, "id" | "title" | "state">[] = [],
 ): MemoryThread | null {
-    const edited: MemoryThread = { ...thread, state };
-    if (memoryThreadEnded(thread.state) && !memoryThreadEnded(state)) {
+    const unresolved = !memoryThreadEnded(state);
+    const reopened = unresolved && memoryThreadEnded(thread.state);
+    if (unresolved && (title !== thread.title || reopened)) {
+        assertThreadTitleAvailable(title, threads, thread.id);
+    }
+    const edited: MemoryThread = { ...thread, title, state };
+    if (reopened) {
         delete edited.closedBy;
     }
     if (reminder === "on") {
@@ -390,11 +407,29 @@ export function applyThreadEdit(
     } else if (reminder !== undefined && thread.reminder !== "never" && thread.reminder?.from !== reminder.from) {
         edited.reminder = { from: reminder.from };
     }
-    return edited.state === thread.state && edited.reminder === thread.reminder ? null : edited;
+    return title === thread.title && state === thread.state && edited.reminder === thread.reminder ? null : edited;
 }
 
 /** Titles compare as a person reads them: trimmed, with case folded. */
 const threadTitleKey = (title: string) => title.trim().toLowerCase();
+
+function assertThreadTitleAvailable(
+    title: string,
+    threads: readonly (Pick<MemoryThread, "title" | "state"> & { id?: string })[],
+    exceptId?: string,
+): void {
+    const key = threadTitleKey(title);
+    if (
+        threads.some(
+            (thread) =>
+                (exceptId === undefined || thread.id !== exceptId) &&
+                !memoryThreadEnded(thread.state) &&
+                threadTitleKey(thread.title) === key,
+        )
+    ) {
+        throw new MemoryEditRefusal("invalid", "An unresolved thread already goes by that title");
+    }
+}
 
 /**
  * The thread a `threadAdd` makes over the chat's listed live `pages` and its `threads`. A
@@ -412,10 +447,7 @@ export function addedThread(
     if (!who.every((id) => live.has(id) && live.get(id) !== "scene")) {
         throw new MemoryEditRefusal("invalid", "A thread names only live pages other than the scene");
     }
-    const key = threadTitleKey(title);
-    if (threads.some((thread) => !memoryThreadEnded(thread.state) && threadTitleKey(thread.title) === key)) {
-        throw new MemoryEditRefusal("invalid", "An unresolved thread already goes by that title");
-    }
+    assertThreadTitleAvailable(title, threads);
     return { id: stamp.newId(), title, who, state: "open", ...(reminder ? { reminder } : {}) };
 }
 

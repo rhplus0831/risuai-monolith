@@ -3610,7 +3610,8 @@ export const languageKorean = {
             addHint:
                 "스레드는 약속·복선·진행 중인 일을 추적합니다. 대화 중 자동으로 등록되며 직접 추가할 수도 있습니다.",
             addHeld: "스레드를 추가하려면 먼저 HypaV3 요약 채택 여부를 선택해 주세요.",
-            addTitle: "스레드 제목",
+            title: "스레드 제목",
+            rename: "스레드 제목 변경",
             addWho: "관련 인물 (선택)",
             addSave: "추가",
             addClose: "닫기",

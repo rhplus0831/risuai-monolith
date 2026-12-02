@@ -83,6 +83,10 @@ for Still going. A chat without a valid id can send the state alone. The tab's `
 rollback. See [the edit route](records.md#the-edit-route) for the returned revision, no-op rule, reminder values, and
 server fences.
 
+Rename on an expanded thread sends `title` alone through the same `edit`. Its input is an editor draft keyed by thread
+id (`renameDraft`); a refusal keeps it open with the text. A title-only edit neither answers a proposal nor calls
+`noteMemoryThreadEdit`, since renaming does not answer a reminder.
+
 The tab's `addThread` sends `threadAdd` with the same `reminder.from`, because a thread a person adds has no opening
 event to count quiet turns from. Its form offers the chat's character pages as `who`. `addedThread` in
 `server/src/prompt/memory/structured/edits.ts` owns the refusals. The tab takes the new row from a contents reread,
@@ -197,9 +201,9 @@ chat changes. A new review replaces proposals for the ids it sent.
 
 ### Limitations
 
-- A regular rebuild discards answers on threads with `openedBy`. Threads it retains without `openedBy` carry their
-  answers, and a fresh rebuild removes all old threads. Rebuilt threads can be due on the next reply. Decision: rebuild
-  retention.
+- A regular rebuild discards answers and renames on threads with `openedBy`. Threads it retains without `openedBy` carry
+  their answers, and a fresh rebuild removes all old threads. Rebuilt threads can be due on the next reply. Decision:
+  rebuild retention.
 - Quiet turns reflect the last report. A record change from another device can remove a reminder on the next applicable
   read. A later report can recompute the count and add entries. Decision: report-backed reminders.
 - Activity the writer omits can still leave a thread quiet. Still going adds a new anchor, as does a writer mention that

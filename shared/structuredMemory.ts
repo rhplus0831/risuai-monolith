@@ -1521,7 +1521,7 @@ export type StructuredMemoryFindRound = {
  * whichever edit set it, and hands the text back to the writer. An `event` edit is a repair of a stale
  * event, and `keep` names the `memoryAnchorState` the person saw. `eventText` changes only a standing
  * event's title and summary and marks them `userCorrected`; `eventRelease` removes only that mark.
- * A `thread` edit sets its state, its reminder, or both. `never` disables the reminder, `on` clears
+ * A `thread` edit sets one or more of its title, state, and reminder. `never` disables the reminder, `on` clears
  * the stored choice, and `{ from }` restarts the quiet-turn count at that message if reminders are enabled.
  * A `threadAdd` names no existing record: it makes an open thread with no opening event, which a rebuild
  * keeps. `who` names live non-scene pages, and `reminder` anchors its quiet-turn count, which has no
@@ -1534,7 +1534,13 @@ export type StructuredMemoryEdit =
     | { kind: "sectionKeep"; pageId: string; heading: string; preserve: boolean }
     | { kind: "sectionRelease"; pageId: string; heading: string }
     | { kind: "page"; pageId: string; contextMode?: MemoryContextMode; grade?: number | null }
-    | { kind: "thread"; threadId: string; state?: MemoryThreadState; reminder?: "never" | "on" | { from: string } }
+    | {
+          kind: "thread";
+          threadId: string;
+          title?: string;
+          state?: MemoryThreadState;
+          reminder?: "never" | "on" | { from: string };
+      }
     | { kind: "threadAdd"; title: string; who: string[]; reminder?: { from: string } }
     | { kind: "eventText"; eventId: string; title: string; summary: string }
     | { kind: "eventRelease"; eventId: string }
