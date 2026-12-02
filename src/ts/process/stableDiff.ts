@@ -538,13 +538,9 @@ async function generateAIImageForProvider(
                 reqlist.body.parameters.strength = settings.memoryTranslateMedia.NAIImgConfig.strength || 0.7;
                 reqlist.body.parameters.noise = settings.memoryTranslateMedia.NAIImgConfig.noise || 0;
             }
-
-            console.log({ img2img: reqlist });
         } else {
             reqlist = commonReq;
             reqlist.body.action = "generate";
-
-            console.log({ nothing: reqlist });
         }
         try {
             const da = await globalFetch(settings.memoryTranslateMedia.NAIImgUrl, {

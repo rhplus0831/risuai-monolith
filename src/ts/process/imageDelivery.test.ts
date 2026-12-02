@@ -362,6 +362,27 @@ describe("image orientation", () => {
         },
     );
 
+    it("sends the NovelAI key only in the request header and never to the console", async () => {
+        const key = "pst-console-leak-check";
+        settings.secrets.NAIApiKey = key;
+        const consoleMethods = ["log", "info", "warn", "error", "debug"] as const;
+        const spies = consoleMethods.map((method) => vi.spyOn(console, method).mockImplementation(() => {}));
+
+        for (const img2img of [false, true]) {
+            settings.memoryTranslateMedia.NAII2I = img2img;
+            settings.memoryTranslateMedia.NAIImgConfig.image = img2img ? "configured.png" : "";
+            settings.memoryTranslateMedia.NAIImgConfig.base64image = img2img ? "AQID" : "";
+            deps.globalFetch.mockClear();
+            await expect(generateAIImage("garden", char, "blurry", "inlay")).resolves.toBe(uri);
+            const request = deps.globalFetch.mock.lastCall?.[1];
+            expect(request?.headers.Authorization, `NAII2I=${img2img}`).toBe(`Bearer ${key}`);
+            expect(request?.body.action, `NAII2I=${img2img}`).toBe(img2img ? "img2img" : "generate");
+        }
+
+        const printed = spies.flatMap((spy) => spy.mock.calls).map((args) => JSON.stringify(args));
+        expect(printed.filter((line) => line.includes(key))).toEqual([]);
+    });
+
     it("requests the callback's NovelAI orientation and keeps the configured size when the field is absent", async () => {
         settings.memoryTranslateMedia.NAIImgConfig.width = 832;
         settings.memoryTranslateMedia.NAIImgConfig.height = 1216;
