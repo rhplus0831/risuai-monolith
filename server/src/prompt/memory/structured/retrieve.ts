@@ -1,7 +1,11 @@
 import { truncateCheckpointText as clampText } from "../../../../../shared/chatCheckpoints.ts";
 import { isPlainObject } from "../../../../../shared/valueKinds.ts";
 import {
+    CHARACTER_SECTION_SLOTS,
     type CharacterSectionSlot,
+    type MemoryEventsStatus,
+    type MemoryManifestItem,
+    type MemorySlotOmissionReason,
     MEMORY_STALE_REASONS,
     MEMORY_GREETING_EVIDENCE_ID,
     storedMemoryGreeting,
@@ -63,7 +67,8 @@ import { namesKey, pageNamedInTexts, sectionVectorText } from "./pages.ts";
  *   others like any page but stays out of the lane, being required. Within a channel the newest section
  *   leads, then similarity. A character offers its whole `currentState` and `condition`, and the
  *   `relationships` lines naming another page in the send's cast or no visible page; a single-line body
- *   stays whole.
+ *   stays whole. It also offers the highest-scoring extra character slot at the page similarity floor,
+ *   with ties in shown section order, using the same section vectors.
  * - Flow is the story's recent order, not retrieval: by place, never by storage order, since a backfill
  *   stores out of order. Eligible events offer full timeline lines, with key lines on the newest
  *   `flowKeyLineEvents` candidates and plain forms when those key lines do not fit. After lending, key
@@ -206,6 +211,7 @@ type RetrievedLanes = {
     /** Why `similarity` is `failed`, without the embedding keys. */
     failure?: string;
     eventsOpen: boolean;
+    eventsStatus: MemoryEventsStatus;
     /** Unique eligible record texts left without vectors; evidence is not included. */
     deferredRecordTexts: number;
     /** The date the card's distance labels count back from; absent when no placed event has a valid date. */
@@ -242,8 +248,10 @@ type PageReading = {
     facts: readonly KnownFact[];
 };
 
+/** A rendered page and its text-free stored-section breakdown. */
+type ShownPage = { line: string; slots?: MemoryManifestItem["slots"] };
 /** A page the pages lane found, with what ranks it. */
-type RankedPage = { page: MemoryPage; match: PageMatch; updatedAt: number; similarity: number; line: string };
+type RankedPage = ShownPage & { page: MemoryPage; match: PageMatch; updatedAt: number; similarity: number };
 
 /** A lane's candidates and the records it passes over. */
 type LaneOffer = { items: LaneCandidate[]; excluded: ExcludedItem[] };
@@ -476,9 +484,9 @@ async function rankEvents(
     stage: ReadonlySet<string>,
     target: number,
     embeddings: SendEmbeddings,
-): Promise<{ open: boolean; ranked: RankedEvent[] }> {
+): Promise<{ open: boolean; ranked: RankedEvent[]; eventsStatus: MemoryEventsStatus }> {
     if (target === 0) {
-        return { open: false, ranked: [] };
+        return { open: false, ranked: [], eventsStatus: "off" };
     }
     const best = await embeddings.best(eligible.flatMap(({ event }) => eventVectorTexts(event)));
     const scored = eligible.map((placed) => ({
@@ -487,7 +495,15 @@ async function rankEvents(
     }));
     const reached = scored.some(({ similarity }) => similarity >= RETRIEVAL_LIMITS.eventOpenSimilarity);
     if (!reached && !readsAsPast(query.filter(({ role }) => role === "user").map(({ text }) => text))) {
-        return { open: false, ranked: [] };
+        const eventsStatus =
+            embeddings.state.similarity === "failed"
+                ? "embedding-failed"
+                : best === null
+                  ? "closed"
+                  : eligible.some(({ event }) => eventVectorTexts(event).some((text) => !best.has(text)))
+                    ? "embedding-cold"
+                    : "no-match";
+        return { open: false, ranked: [], eventsStatus };
     }
     const failed = embeddings.state.similarity === "failed";
     const reason = failed ? "participants" : reached ? "similarity" : "pastReading";
@@ -497,7 +513,7 @@ async function rankEvents(
         return relevant ? [{ ...placed, reason, score: 0.8 * placed.similarity + 0.2 * overlap }] : [];
     });
     ranked.sort((a, b) => b.score - a.score || b.place - a.place || byId(a.event.id, b.event.id));
-    return { open: true, ranked };
+    return { open: true, ranked, eventsStatus: "open" };
 }
 
 /** The paragraph of `text`, or with no blank line its line, holding the most of `terms`, the earliest on a tie. */
@@ -791,9 +807,31 @@ export function recordVectorTexts(
 }
 
 /** What the pages lane shows of `page`: all it can, or on a character the lane's slots. */
-function relatedSections(page: MemoryPage): MemorySection[] {
+function relatedSections(page: MemoryPage, matchedHeading?: CharacterSectionSlot): MemorySection[] {
     const sections = shownSections(page);
-    return page.type === "character" ? sections.filter(({ heading }) => RELATED_SLOTS.has(heading)) : sections;
+    return page.type === "character"
+        ? sections.filter(({ heading }) => RELATED_SLOTS.has(heading) || heading === matchedHeading)
+        : sections;
+}
+
+/** Only known extra character slots compete; base slots cannot outrank them. Ties keep shown order. */
+function matchedExtraHeading(
+    page: MemoryPage,
+    best: ReadonlyMap<string, number> | null,
+): CharacterSectionSlot | undefined {
+    if (page.type !== "character" || best === null) return undefined;
+    let matched: CharacterSectionSlot | undefined;
+    let highest: number = RETRIEVAL_LIMITS.pageSimilarity;
+    for (const section of shownSections(page)) {
+        const slot = CHARACTER_SECTION_SLOTS.find((slot) => slot === section.heading);
+        if (slot === undefined || RELATED_SLOTS.has(slot)) continue;
+        const score = best.get(sectionVectorText(page, section));
+        if (score !== undefined && score >= highest && (matched === undefined || score > highest)) {
+            matched = slot;
+            highest = score;
+        }
+    }
+    return matched;
 }
 
 /** Relationship lines keep their text; only matching strips bullets, collapses whitespace, and ignores case. */
@@ -814,13 +852,47 @@ function relationshipBody(body: string, page: MemoryPage, { visible, cast }: Pag
         .join("\n");
 }
 
-/** The line of `page` showing `sections` and, on stage, what it knows; null when it would say nothing. */
+/**
+ * The stored slots actually rendered, after relationship filtering. Duplicate headings count once;
+ * a suppressed duplicate cannot hide a shown one. If any unselected duplicate was scored, its slot
+ * was not matched; it is cold only when none was scored. Event knowledge is separate from these slots.
+ */
+function characterSlots(
+    page: MemoryPage,
+    rendered: readonly MemorySection[],
+    best: ReadonlyMap<string, number> | null,
+): NonNullable<MemoryManifestItem["slots"]> {
+    const included: CharacterSectionSlot[] = [];
+    const omitted: Partial<Record<CharacterSectionSlot, MemorySlotOmissionReason>> = {};
+    for (const slot of CHARACTER_SECTION_SLOTS) {
+        if (rendered.some(({ heading }) => heading === slot)) {
+            included.push(slot);
+            continue;
+        }
+        const stored = page.sections.filter(({ heading }) => heading === slot);
+        const unsuppressed = stored.filter(({ suppressed }) => !suppressed);
+        if (stored.length > 0 && unsuppressed.length === 0) continue;
+        const shown = unsuppressed.filter(({ body }) => body.trim() !== "");
+        omitted[slot] =
+            shown.length === 0
+                ? "empty"
+                : slot === "relationships"
+                  ? "filtered"
+                  : best === null || shown.every((section) => !best.has(sectionVectorText(page, section)))
+                    ? "cold"
+                    : "not-matched";
+    }
+    return { included, ...(Object.keys(omitted).length > 0 ? { omitted } : {}) };
+}
+
+/** The page line and its stored slots, with separate on-stage knowledge; null when it would say nothing. */
 function shownLine(
     reading: PageReading,
     page: MemoryPage,
     sections: readonly MemorySection[],
     present: readonly string[] = [],
-): string | null {
+    best: ReadonlyMap<string, number> | null = null,
+): ShownPage | null {
     if (page.type === "character") {
         sections = sections.flatMap((section) => {
             if (section.heading !== "relationships") return [section];
@@ -832,7 +904,10 @@ function shownLine(
     const knowledge = onStage ? pageKnowledge(page, reading) : [];
     const unaware = onStage && page.type === "character" ? unawareFacts(page, reading) : [];
     return present.length + sections.length + knowledge.length + unaware.length > 0
-        ? pageLine(page, { present, sections, knowledge, unaware })
+        ? {
+              line: pageLine(page, { present, sections, knowledge, unaware }),
+              ...(page.type === "character" ? { slots: characterSlots(page, sections, best) } : {}),
+          }
         : null;
 }
 
@@ -843,11 +918,11 @@ function requiredPages(reading: PageReading): LaneOffer {
     const excluded: ExcludedItem[] = [];
     const offer = (page: MemoryPage, reason: string, present?: readonly string[]) => {
         const { id } = page;
-        const line = shownLine(reading, page, shownSections(page), present);
-        if (line === null) {
+        const shown = shownLine(reading, page, shownSections(page), present);
+        if (shown === null) {
             excluded.push({ id, kind: "page", lane: "required", reason: "not-relevant" });
         } else {
-            items.push({ id, kind: "page", lane: "required", reason, score: 1, order: items.length, line });
+            items.push({ id, kind: "page", lane: "required", reason, score: 1, order: items.length, ...shown });
         }
     };
     if (scene?.contextMode === "never") {
@@ -924,10 +999,11 @@ async function relatedPages(
         const shown = shownSections(page);
         const similarity = Math.max(0, ...shown.map((section) => best?.get(sectionVectorText(page, section)) ?? 0));
         const match = found.get(page.id) ?? (similarity >= RETRIEVAL_LIMITS.pageSimilarity ? "similarity" : null);
-        const line = match && shownLine(reading, page, relatedSections(page));
-        if (match && line) {
+        const rendered =
+            match && shownLine(reading, page, relatedSections(page, matchedExtraHeading(page, best)), [], best);
+        if (match && rendered) {
             const updatedAt = Math.max(0, ...shown.map((section) => section.updatedAt));
-            ranked.push({ page, match, updatedAt, similarity, line });
+            ranked.push({ page, match, updatedAt, similarity, ...rendered });
         } else {
             excluded.push(leaveOut(page, "not-relevant"));
         }
@@ -944,7 +1020,7 @@ async function relatedPages(
     }
     const items = ranked
         .slice(0, RETRIEVAL_LIMITS.pageCandidates)
-        .map(({ page: { id }, match, similarity, line }, order): LaneCandidate => ({
+        .map(({ page: { id }, match, similarity, line, slots }, order): LaneCandidate => ({
             id,
             kind: "page",
             lane: "pages",
@@ -952,6 +1028,7 @@ async function relatedPages(
             score: match === "similarity" ? PAGE_MATCH_SCORES.linked * similarity : PAGE_MATCH_SCORES[match],
             order,
             line,
+            ...(slots ? { slots } : {}),
         }));
     return { items, excluded };
 }
@@ -1113,7 +1190,7 @@ export async function retrieveLanes(
             found,
         ),
     );
-    const { open, ranked } = await rankEvents(eligible, query, stage, targets.events, embeddings);
+    const { open, ranked, eventsStatus } = await rankEvents(eligible, query, stage, targets.events, embeddings);
     const relevant = new Set(ranked.map(({ event }) => event.id));
     for (const { event } of placed) {
         if (!relevant.has(event.id)) {
@@ -1173,6 +1250,7 @@ export async function retrieveLanes(
             return embeddings.state.failure;
         },
         eventsOpen: open,
+        eventsStatus,
         deferredRecordTexts: embeddings.deferred,
         storyDate,
     };

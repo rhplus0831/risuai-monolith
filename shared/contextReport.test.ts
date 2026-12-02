@@ -102,6 +102,64 @@ describe("parseContextReport", () => {
     const quietThreads = Array.from({ length: 20 }, (_, i) => ({ id: `thread-${i}`, turns: 20 - i }));
     const memory = { kind: "structuredMemory", tokens: 40, coverage: "covered" };
 
+    const characterItem = { id: "Ada", kind: "page", lane: "pages", reason: "similarity", tokens: 20, verified: true };
+
+    it("preserves reports before slot diagnostics and accepts optional slot and events diagnostics unchanged", () => {
+        const legacy = { ...report(), memory: { ...memory, items: [characterItem] } };
+        expect(parseContextReport(legacy)).toBe(legacy);
+        expect(parseContextReport(legacy)?.memory).toEqual(legacy.memory);
+        for (const eventsStatus of ["off", "open", "closed", "no-match", "embedding-cold", "embedding-failed"]) {
+            const stored = {
+                ...report(),
+                memory: {
+                    ...memory,
+                    eventsStatus,
+                    items: [
+                        {
+                            ...characterItem,
+                            slots: {
+                                included: ["currentState", "inventory"],
+                                omitted: {
+                                    identity: "cold",
+                                    condition: "empty",
+                                    relationships: "filtered",
+                                    goals: "not-matched",
+                                },
+                            },
+                        },
+                        { ...characterItem, id: "Ben", slots: { included: ["knowledge"] } },
+                    ],
+                },
+            };
+            expect(parseContextReport(stored)).toBe(stored);
+        }
+    });
+
+    it.each([
+        ["unknown status", { eventsStatus: "waiting" }],
+        ["null slots", { slots: null }],
+        ["array slots", { slots: [] }],
+        ["missing included", { slots: {} }],
+        ["unknown included slot", { slots: { included: ["biography"] } }],
+        ["duplicate included slot", { slots: { included: ["inventory", "inventory"] } }],
+        ["sparse included", { slots: { included: Array(1) } }],
+        ["array omitted", { slots: { included: [], omitted: [] } }],
+        ["unknown omitted slot", { slots: { included: [], omitted: { biography: "cold" } } }],
+        ["unknown omission reason", { slots: { included: [], omitted: { inventory: "budget" } } }],
+        ["included and omitted overlap", { slots: { included: ["inventory"], omitted: { inventory: "cold" } } }],
+    ])("rejects slot diagnostics with %s", (_problem, fields) => {
+        const { slots, ...memoryFields } = fields as Record<string, unknown>;
+        const stored = {
+            ...report(),
+            memory: {
+                ...memory,
+                items: [{ ...characterItem, ...(Object.hasOwn(fields, "slots") ? { slots } : {}) }],
+                ...memoryFields,
+            },
+        };
+        expect(parseContextReport(stored)).toBeNull();
+    });
+
     it.each([
         { form: "without reminder fields", fields: {} },
         { form: "with 20 of 21 due reminders", fields: { quietThreads, quietTotal: 21 } },

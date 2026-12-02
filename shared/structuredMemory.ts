@@ -1776,6 +1776,21 @@ export type StructuredMemoryRunsRound = {
     summary?: StructuredMemoryRunsSummary | "unavailable";
 };
 
+/** Persisted slot omission codes. Append new values; never rename existing values. */
+export const MEMORY_SLOT_OMISSION_REASONS = ["not-matched", "empty", "filtered", "cold"] as const;
+export type MemorySlotOmissionReason = (typeof MEMORY_SLOT_OMISSION_REASONS)[number];
+
+/** Persisted events-lane decisions. Append new values; never rename existing values. */
+export const MEMORY_EVENTS_STATUSES = [
+    "off",
+    "open",
+    "closed",
+    "no-match",
+    "embedding-cold",
+    "embedding-failed",
+] as const;
+export type MemoryEventsStatus = (typeof MEMORY_EVENTS_STATUSES)[number];
+
 /** One record a send included. */
 export interface MemoryManifestItem {
     id: string;
@@ -1786,6 +1801,11 @@ export interface MemoryManifestItem {
     tokens: number;
     /** An entry that held the item's tag after scripts and `editRequest` is in the final prompt. */
     verified: boolean;
+    /** Stored character sections rendered for this send, without any section text. */
+    slots?: {
+        included: readonly CharacterSectionSlot[];
+        omitted?: Readonly<Partial<Record<CharacterSectionSlot, MemorySlotOmissionReason>>>;
+    };
 }
 
 /** The records one send included; candidates it left out are kept apart and are not items. */

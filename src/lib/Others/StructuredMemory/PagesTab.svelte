@@ -18,6 +18,7 @@
         findStructuredMemory,
         importStructuredMemoryPackage,
         memoryItemsUsed,
+        memoryPageSlotsUsed,
         memoryPanelGreeting,
         memoryMessageHasher,
         reconcileMemoryCoverage,
@@ -332,6 +333,7 @@
             return event && storedMemoryGreeting(event.greeting) ? [event] : [];
         });
     const usedPages = $derived(memoryItemsUsed(messages, "page"));
+    const usedSlots = $derived(selectedId === null ? undefined : memoryPageSlotsUsed(messages, selectedId));
     const messageIndexes = $derived(memoryMessageIndexes(messages));
     const eventTitles = $derived(new Map<string, string>(contents?.events.map(({ id, title }) => [id, title])));
     const pageTitles = $derived(new Map<string, string>(contents?.pages.map(({ id, title }) => [id, title])));
@@ -2217,6 +2219,25 @@
             </div>
         {/if}
     </div>
+    {#if page.type === "character" && usedSlots}
+        {@const manifestText = language.structuredMemory.manifest}
+        <div class="flex flex-col gap-0.5 text-xs text-textcolor2" data-memory-page-slots>
+            <span class="font-semibold">{manifestText.latestStoredSections}</span>
+            <span data-memory-slots-included>
+                {manifestText.included}: {usedSlots.included.length > 0
+                    ? usedSlots.included.map((slot) => text.headings[slot]).join(", ")
+                    : manifestText.noneIncluded}
+            </span>
+            {#each CHARACTER_SECTION_SLOTS as slot}
+                {@const reason = usedSlots.omitted?.[slot]}
+                {#if reason !== undefined}
+                    <span data-memory-slot-omitted={slot}
+                        >{text.headings[slot]}: {manifestText.slotOmissions[reason]}</span
+                    >
+                {/if}
+            {/each}
+        </div>
+    {/if}
     {#if effectiveView === "read"}
         <div class="flex flex-col max-w-2xl min-w-0 gap-5" data-memory-page-read>
             {#if page.aliases.length > 0 || page.links.length > 0}

@@ -99,11 +99,13 @@ off (`normalizeStructuredMemorySettings`). With it, every lane and the anchor go
 part keeps only the rule header, so a changing card leaves the prompt prefix stable. The `card.ts` header owns the
 layout.
 
-The meter and Preview share `MemoryManifest`. Only the meter passes its report through `standingMemoryReport` with the
-open chat's [health facts](#the-health-badge) and newest reply's receipt. The helper's comment owns the replacement of a
-stored failure when the last-read facts clear it. A live task's mark replaces the chip's pending, recorded or failed
-word. The chip label drops `failed` during that task and can show it again while the task's end triggers a health
-reread.
+The meter and Preview share `MemoryManifest`. A character item lists its stored slots shown and each left out with a
+code, never text (`characterSlots` in `retrieve.ts`); the memory report's `eventsStatus` is `rankEvents`' own decision,
+untouched by later passes. Pages shows a verified page's slots from the newest valid report only
+(`memoryPageSlotsUsed`). Only the meter passes its report through `standingMemoryReport` with the open chat's
+[health facts](#the-health-badge) and newest reply's receipt. The helper's comment owns the replacement of a stored
+failure when the last-read facts clear it. A live task's mark replaces the chip's pending, recorded or failed word. The
+chip label drops `failed` during that task and can show it again while the task's end triggers a health reread.
 
 ### Receipts
 
@@ -436,6 +438,9 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
 - The story date can lag in an unrecorded or undated tail. Only Gregorian dates get distance labels, and a date without
   a year counts as within the past year of the story. See the
   [design review](../../reports/audits/plan-runner/structured-memory-story-dates-2026-11-18.md).
+- An `auto` character page adds at most one slot beyond `currentState`, `condition` and `relationships`: the best
+  scoring at `pageSimilarity`. With embeddings off, failed or not yet warmed it adds none and reports `cold`; `always`
+  shows every slot. Decision: Structured Memory Quality and Latency D4.
 
 ### Gotchas
 

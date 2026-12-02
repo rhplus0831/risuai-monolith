@@ -153,6 +153,42 @@ describe("the context report", () => {
         const rawIds = (formated: OpenAIChat[]) =>
             formated.flatMap(({ memo }) => (memo && memo !== "supaMemory" ? [memo] : []));
 
+        it("carries the events decision and verified character slots into the job context report", async () => {
+            const ada = memoryRecords(["Ada"]).pages[0];
+            ada.type = "character";
+            ada.contextMode = "auto";
+            ada.sections = [{ ...ada.sections[0], heading: "inventory", body: "A bronze key" }];
+            const records = anchored(stored([event("past", ["m1", "m2"])]), fiveMessages);
+            records.pages = [ada];
+            const { report } = await structuredAssembly({
+                records,
+                messages: fiveMessages,
+                maxContext: 10000,
+                embeddings: modeTestEmbeddings(),
+                db: { hypaModel: "MiniLM" },
+                settings: {
+                    flowEvents: 0,
+                    laneTargets: { flow: 0, pages: 1000, events: 1000, evidence: 0, threads: 0 },
+                },
+                template: [{ type: "memory" }, CHAT_CARD],
+            }).run();
+            expect(report.memory?.eventsStatus).toBe("open");
+            const item = report.memory?.items?.find(({ id, kind }) => id === "Ada" && kind === "page");
+            expect(item).toMatchObject({ lane: "pages", verified: true });
+            expect(item?.slots).toEqual({
+                included: ["inventory"],
+                omitted: {
+                    identity: "empty",
+                    currentState: "empty",
+                    condition: "empty",
+                    relationships: "empty",
+                    knowledge: "empty",
+                    goals: "empty",
+                    openContinuity: "empty",
+                },
+            });
+        });
+
         it("keeps the static prefix and older history byte-identical when default volatile memory changes", async () => {
             const [scene, related] = memoryRecords(["scene", "related"]).pages;
             Object.assign(scene, { type: "scene", title: "Scene one", contextMode: "always", participants: [] });

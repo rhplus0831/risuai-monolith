@@ -357,8 +357,8 @@ export async function buildMemoryCard(
         const parts = renderParts(linesOf(included), frame);
         const whole = await partTokens(parts);
         if (whole <= maximum) {
-            const items = included.map(({ id, kind, lane, reason, tokens }) => {
-                return { id, kind, lane, reason, tokens, verified: false };
+            const items = included.map(({ id, kind, lane, reason, tokens, slots }) => {
+                return { id, kind, lane, reason, tokens, verified: false, ...(slots ? { slots } : {}) };
             });
             return { type: "card", ...parts, tokens: whole, items, excluded, spend };
         }

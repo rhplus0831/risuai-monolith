@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import { language } from "src/lang";
 import { characterList } from "src/ts/storage/characterStore.svelte";
-import { setChatMeta } from "src/ts/storage/chatStore.svelte";
+import { patchMessage, setChatMeta } from "src/ts/storage/chatStore.svelte";
 import { hypaV3ModalOpen } from "src/ts/stores.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { alertConfirm, alertSelect, alertError, alertToast } from "src/ts/alert";
@@ -27,6 +27,10 @@ import {
     chooseTab,
     chooseThreadFilter,
     click,
+    context,
+    included,
+    install,
+    message,
     deferred,
     instance,
     mountedPanel,
@@ -93,6 +97,71 @@ async function chooseUnsupported() {
 }
 const preserveCheckbox = () =>
     target.querySelector<HTMLInputElement>(`input[alt="${language.structuredMemory.pages.unsupported.preserve}"]`)!;
+
+it("shows the newest valid report's slots only for its verified selected character page", async () => {
+    install([message("older", "char"), message("latest", "char"), message("invalid", "char")]);
+    const state = serveMemory();
+    state.page.type = "character";
+    const report = (verified: boolean, slot: "inventory" | "goals") =>
+        context({
+            kind: "structuredMemory",
+            tokens: 80,
+            coverage: "covered",
+            items: [
+                { ...included("Ben"), kind: "page", lane: "pages", slots: { included: ["goals"] } },
+                {
+                    ...included("p", verified),
+                    kind: "page",
+                    lane: "pages",
+                    slots: {
+                        included: [slot],
+                        omitted: { identity: "cold" },
+                    },
+                },
+            ],
+        });
+    patchMessage(ref, "older", { generationInfo: { context: report(true, "goals") } });
+    patchMessage(ref, "latest", { generationInfo: { context: report(true, "inventory") } });
+    patchMessage(ref, "invalid", { generationInfo: { context: { ...report(true, "goals"), v: 99 } as never } });
+    await open();
+    click('[data-memory-page="p"]');
+    await settle();
+    const text = language.structuredMemory;
+    const slots = query("[data-memory-page-slots]")!;
+    expect(slots).not.toBeNull();
+    expect(slots.textContent).toContain(text.manifest.latestStoredSections);
+    expect(slots.querySelector("[data-memory-slots-included]")?.textContent?.trim()).toBe(
+        `${text.manifest.included}: ${text.pages.headings.inventory}`,
+    );
+    expect(slots.querySelector('[data-memory-slot-omitted="identity"]')?.textContent?.replace(/\s+/g, " ").trim()).toBe(
+        `${text.pages.headings.identity}: ${text.manifest.slotOmissions.cold}`,
+    );
+    click('[data-memory-page="scene"]');
+    await settle();
+    expect(query("[data-memory-page-slots]")).toBeNull();
+    click('[data-memory-page="p"]');
+    await settle();
+    patchMessage(ref, "latest", { generationInfo: { context: report(false, "inventory") } });
+    await settle();
+    expect(query("[data-memory-page-slots]")).toBeNull();
+});
+
+it("does not search older reports for slots when the newest valid report predates them", async () => {
+    install([message("older", "char"), message("latest", "char")]);
+    const state = serveMemory();
+    state.page.type = "character";
+    const item = { ...included("p"), kind: "page" as const, lane: "pages" as const };
+    const memory = { kind: "structuredMemory" as const, tokens: 80, coverage: "covered" as const };
+    patchMessage(ref, "older", {
+        generationInfo: { context: context({ ...memory, items: [{ ...item, slots: { included: ["inventory"] } }] }) },
+    });
+    patchMessage(ref, "latest", { generationInfo: { context: context({ ...memory, items: [item] }) } });
+    await open();
+    click('[data-memory-page="p"]');
+    await settle();
+    expect(query("[data-memory-page-detail]")?.textContent).toContain(state.page.title);
+    expect(query("[data-memory-page-slots]")).toBeNull();
+});
 
 it("searches page and event text, selects hits, and restores the tree when cleared", async () => {
     const state = serveMemory();

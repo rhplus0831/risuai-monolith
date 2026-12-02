@@ -672,6 +672,90 @@ it("badges only verified events from the newest valid report on Coverage rows, c
     expect(target.querySelectorAll("[data-memory-used]")).toHaveLength(0);
 });
 
+it.each(["Preview", "context meter"] as const)(
+    "renders stored slot and events diagnostics in %s and hides them for older reports",
+    async (surface) => {
+        const stored = context({
+            kind: "structuredMemory",
+            tokens: 80,
+            coverage: "covered",
+            eventsStatus: "embedding-cold",
+            items: [
+                {
+                    ...included("p"),
+                    kind: "page",
+                    lane: "pages",
+                    slots: {
+                        included: ["currentState", "inventory"],
+                        omitted: {
+                            identity: "cold",
+                            condition: "empty",
+                            relationships: "filtered",
+                            goals: "not-matched",
+                        },
+                    },
+                },
+                { ...included("scene"), kind: "page", lane: "required" },
+            ],
+        });
+        install([{ ...message("reply", "char"), generationInfo: { context: stored } }]);
+        serveMemory();
+        if (surface === "Preview") {
+            io.runServerJob.mockResolvedValue(previewAnswer({ messages: [], context: stored }));
+            await open();
+            await chooseTab("preview");
+            click("[data-memory-preview-run]");
+        } else {
+            const { default: ContextMeter } = await import("../../ChatScreens/ContextMeter.svelte");
+            settings.ui.contextMeter = true;
+            mountedPanel.instance = mount(ContextMeter, {
+                target,
+                props: { chatRef: ref, group: false, height: "40px" },
+            });
+            await settle();
+            vi.spyOn(query(".context-meter-chip")!, "getBoundingClientRect").mockReturnValue(
+                new DOMRect(500, 500, 100, 40),
+            );
+            click(".context-meter-chip");
+        }
+        await settle();
+        const root = surface === "Preview" ? target : document.body;
+        const manifest = () => root.querySelector("[data-memory-manifest]")!;
+        const text = language.structuredMemory.manifest;
+        const headings = language.structuredMemory.pages.headings;
+        expect(manifest().querySelector('[data-memory-events-status="embedding-cold"]')?.textContent).toContain(
+            text.eventsStatuses["embedding-cold"],
+        );
+        const slots = manifest().querySelector('[data-memory-manifest-slots="p"]')!;
+        expect(slots).not.toBeNull();
+        expect(slots.querySelector("[data-memory-slots-included]")?.textContent).toContain(
+            `${headings.currentState}, ${headings.inventory}`,
+        );
+        for (const [slot, reason] of [
+            ["identity", "cold"],
+            ["condition", "empty"],
+            ["relationships", "filtered"],
+            ["goals", "not-matched"],
+        ] as const) {
+            expect(
+                slots.querySelector(`[data-memory-slot-omitted="${slot}"]`)?.textContent?.replace(/\s+/g, " ").trim(),
+            ).toBe(`${headings[slot]}: ${text.slotOmissions[reason]}`);
+        }
+        expect(manifest().querySelector('[data-memory-manifest-slots="scene"]')).toBeNull();
+        const legacy = memoryReport([{ ...included("p"), kind: "page", lane: "pages" }]);
+        if (surface === "Preview") {
+            io.runServerJob.mockResolvedValue(previewAnswer({ messages: [], context: legacy }));
+            click("[data-memory-preview-run]");
+        } else {
+            patchMessage(ref, "reply", { generationInfo: { context: legacy } });
+        }
+        await settle();
+        expect(manifest()).not.toBeNull();
+        expect(manifest().querySelector("[data-memory-events-status]")).toBeNull();
+        expect(manifest().querySelector("[data-memory-manifest-slots]")).toBeNull();
+    },
+);
+
 it("runs Preview only on its button and keeps the job's memory block and manifest across its own fence refresh", async () => {
     const pending = deferred<Awaited<ReturnType<typeof io.runServerJob>>>();
     releases.push(() => pending.resolve(previewAnswer({ messages: [], context: memoryReport() })));

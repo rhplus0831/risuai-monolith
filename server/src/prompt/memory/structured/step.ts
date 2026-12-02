@@ -12,6 +12,7 @@ import type { HypaV3Settings } from "../../../../../shared/memory.ts";
 import type { OpenAIChat } from "../../../../../shared/openai.ts";
 import {
     type MemoryEvent,
+    type MemoryEventsStatus,
     type MemoryGreetingSource,
     type MemoryManifestItem,
     type MemoryPage,
@@ -143,6 +144,7 @@ export type MemorySelected = {
     items: MemoryManifestItem[];
     excluded: ExcludedItem[];
     lanes: LaneSpend[];
+    eventsStatus?: MemoryEventsStatus;
     lanesStage: "filled" | "empty" | "similarityFailed";
     /** Unique record texts deferred by this selection for detached cache warming. */
     deferredRecordTexts: number;
@@ -167,6 +169,8 @@ export type MemorySendManifest = {
     /** Total threads with due reminders, including unlisted threads. Absent when no reminder is due. */
     quietTotal?: number;
     lanes: readonly LaneSpend[];
+    /** The events lane's decision at ranking, independent of later embedding failures or card spending. */
+    eventsStatus?: MemoryEventsStatus;
     /** The tokens of non-blank history the trim dropped: what the badge's gap state reads. */
     gapTokens: number;
     confirmedThrough?: string;
@@ -441,6 +445,7 @@ export async function selectMemory(
             ({ lane, id }) => lane !== "events" || !timeline.has(id),
         ),
         lanes: card.spend,
+        eventsStatus: retrieved.eventsStatus,
         deferredRecordTexts: retrieved.deferredRecordTexts,
         lanesStage: similarity === "failed" ? "similarityFailed" : card.items.length > 0 ? "filled" : "empty",
     };
@@ -491,6 +496,7 @@ export function sendManifest(
         excludedTotal: selected.excluded.length,
         ...(quiet.total > 0 ? { quietThreads: quiet.listed, quietTotal: quiet.total } : {}),
         lanes: selected.lanes,
+        ...(selected.eventsStatus !== undefined ? { eventsStatus: selected.eventsStatus } : {}),
         gapTokens: selected.gapTokens,
         ...(confirmedThrough !== undefined ? { confirmedThrough } : {}),
         writer,

@@ -36,6 +36,39 @@ describe("structured memory card", () => {
     const anchor = 'Story date at the newest record: 2025-04-03. An event\'s "N days ago" counts back from it.';
     const characters: MemoryTokenizer = { tokenizeChat: async ({ content }) => content.length };
 
+    it("preserves character slots in admitted manifest items without copying section text", async () => {
+        const card = await spentCard(
+            { tokenizeChat: async () => 1 },
+            {
+                maximum: 100,
+                lanes: [
+                    {
+                        lane: "pages",
+                        target: 100,
+                        items: [
+                            {
+                                ...candidate("pages", "Ada", "[m:Ada] Ada | currentState: Waiting at the gate"),
+                                kind: "page",
+                                slots: { included: ["currentState"], omitted: { inventory: "cold" } },
+                            },
+                        ],
+                    },
+                ],
+            },
+        );
+        expect(card.items).toEqual([
+            {
+                id: "Ada",
+                kind: "page",
+                lane: "pages",
+                reason: "selected",
+                tokens: 1,
+                verified: false,
+                slots: { included: ["currentState"], omitted: { inventory: "cold" } },
+            },
+        ]);
+    });
+
     it("joins distance and story text in full lines and gives title lines only the distance", () => {
         for (const { text, label, prefix, titlePrefix } of [
             {

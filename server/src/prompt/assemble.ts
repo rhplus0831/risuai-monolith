@@ -3297,6 +3297,7 @@ function memoryManifestFields(
         ...(quietThreads !== undefined ? { quietThreads } : {}),
         ...(quietTotal !== undefined ? { quietTotal } : {}),
         lanes,
+        ...(manifest.eventsStatus !== undefined ? { eventsStatus: manifest.eventsStatus } : {}),
         gapTokens: gapTokens + lateGapTokens,
         ...(manifest.confirmedThrough !== undefined ? { confirmedThrough: manifest.confirmedThrough } : {}),
         writer,

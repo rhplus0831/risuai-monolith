@@ -2984,6 +2984,26 @@ export function memoryItemsUsed(
     return new Set();
 }
 
+/**
+ * Stored section breakdown for a page verifiably used by the newest valid report, as in
+ * `memoryItemsUsed`. Stop at that report even when it predates slots or used another memory kind.
+ */
+export function memoryPageSlotsUsed(
+    messages: readonly DeepReadonly<Pick<Message, "generationInfo">>[],
+    pageId: string,
+): MemoryManifestItem["slots"] {
+    for (let index = messages.length - 1; index >= 0; index--) {
+        const report = parseContextReport(messages[index].generationInfo?.context);
+        if (report) {
+            return report.memory?.kind === "structuredMemory"
+                ? report.memory.items?.find(({ id, kind, verified }) => id === pageId && kind === "page" && verified)
+                      ?.slots
+                : undefined;
+        }
+    }
+    return undefined;
+}
+
 /** The `start` of each of `groups` with a row whose event is in `used`: one pass, however many rows they hold. */
 export function usedMemoryCoverageGroups(
     rows: readonly MemoryCoverageRow[],

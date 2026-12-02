@@ -1,7 +1,7 @@
 <script lang="ts">
     import { CheckIcon, CircleAlertIcon } from "@lucide/svelte";
     import { language } from "src/lang";
-    import { MEMORY_GREETING_EVIDENCE_ID } from "../../../../shared/structuredMemory.ts";
+    import { CHARACTER_SECTION_SLOTS, MEMORY_GREETING_EVIDENCE_ID } from "../../../../shared/structuredMemory.ts";
     import { memoryItemKey } from "src/ts/process/structuredMemory.svelte";
     import type { ContextMemoryWriter, ContextReport } from "../../../../shared/contextReport.ts";
     import { memoryReasonText } from "./memoryText";
@@ -53,6 +53,13 @@
         </div>
     {/if}
 
+    {#if memory.eventsStatus !== undefined}
+        <div class="flex flex-wrap justify-between gap-x-2" data-memory-events-status={memory.eventsStatus}>
+            <span class="text-textcolor2">{text.eventsStatus}</span>
+            <span>{text.eventsStatuses[memory.eventsStatus]}</span>
+        </div>
+    {/if}
+
     <div class="flex flex-col gap-0.5">
         <span class="font-semibold">{text.included}</span>
         {#if items.length === 0}
@@ -64,28 +71,55 @@
                         item.kind === "evidence" && item.id === MEMORY_GREETING_EVIDENCE_ID
                             ? language.structuredMemory.greeting.source
                             : titles.get(memoryItemKey(item))}
-                    <li class="flex min-w-0 items-center gap-2" data-memory-manifest-item={item.lane}>
-                        <span class="min-w-0 grow truncate" {title}>{title ?? ""}</span>
-                        <span class="shrink-0 text-textcolor2">{text.lanes[item.lane]}</span>
-                        <span class="shrink-0 tabular-nums text-textcolor2"
-                            >{language.contextUsage.tokens(fmt(item.tokens))}</span
-                        >
-                        {#if item.verified}
-                            <span
-                                class="shrink-0 text-secondary-500"
-                                title={text.verified}
-                                data-memory-manifest-verified="true"
+                    <li class="flex min-w-0 flex-col gap-1" data-memory-manifest-item={item.lane}>
+                        <div class="flex min-w-0 items-center gap-2">
+                            <span class="min-w-0 grow truncate" {title}>{title ?? ""}</span>
+                            <span class="shrink-0 text-textcolor2">{text.lanes[item.lane]}</span>
+                            <span class="shrink-0 tabular-nums text-textcolor2"
+                                >{language.contextUsage.tokens(fmt(item.tokens))}</span
                             >
-                                <CheckIcon size={12} aria-label={text.verified} />
-                            </span>
-                        {:else}
-                            <span
-                                class="shrink-0 text-danger-500"
-                                title={text.notVerified}
-                                data-memory-manifest-verified="false"
+                            {#if item.verified}
+                                <span
+                                    class="shrink-0 text-secondary-500"
+                                    title={text.verified}
+                                    data-memory-manifest-verified="true"
+                                >
+                                    <CheckIcon size={12} aria-label={text.verified} />
+                                </span>
+                            {:else}
+                                <span
+                                    class="shrink-0 text-danger-500"
+                                    title={text.notVerified}
+                                    data-memory-manifest-verified="false"
+                                >
+                                    <CircleAlertIcon size={12} aria-label={text.notVerified} />
+                                </span>
+                            {/if}
+                        </div>
+                        {#if item.kind === "page" && item.slots}
+                            <div
+                                class="flex flex-col gap-0.5 pl-2 text-textcolor2"
+                                data-memory-manifest-slots={item.id}
                             >
-                                <CircleAlertIcon size={12} aria-label={text.notVerified} />
-                            </span>
+                                <span>{text.storedSections}</span>
+                                <span data-memory-slots-included>
+                                    {text.included}: {item.slots.included.length > 0
+                                        ? item.slots.included
+                                              .map((slot) => language.structuredMemory.pages.headings[slot])
+                                              .join(", ")
+                                        : text.noneIncluded}
+                                </span>
+                                {#each CHARACTER_SECTION_SLOTS as slot}
+                                    {@const reason = item.slots.omitted?.[slot]}
+                                    {#if reason !== undefined}
+                                        <span data-memory-slot-omitted={slot}>
+                                            {language.structuredMemory.pages.headings[slot]}: {text.slotOmissions[
+                                                reason
+                                            ]}
+                                        </span>
+                                    {/if}
+                                {/each}
+                            </div>
                         {/if}
                     </li>
                 {/each}

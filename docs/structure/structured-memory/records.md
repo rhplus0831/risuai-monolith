@@ -220,6 +220,9 @@ write when rows change and leaves the memory revision unchanged. See `createChap
   define the shared contract.
 - The writer computes event and knowledge grades as the sum of their axes, omitting `grade` without axes. A page can
   hold a person's grade without axes. `applyPageEdit` sets `gradeByUser` with that choice and clears it with the grade.
+- A send's report is no record, but its codes are persisted: a character item's `slots` keep slot keys and
+  `MEMORY_SLOT_OMISSION_REASONS` codes, never section text, and `eventsStatus` is one of `MEMORY_EVENTS_STATUSES`.
+  `parseContextReport` reads reports without them and refuses malformed ones.
 - `MemoryThread.reminder` lives in the record JSON and is accepted by `isThread` on restore. See
   [the edit route](#the-edit-route) for how it changes.
 - `MemoryChapter` stores the synopsis and its event IDs and marks in story order. `isMemoryChapter` defines its field

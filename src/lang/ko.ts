@@ -2980,6 +2980,23 @@ export const languageKorean = {
             tokensSent: (tokens: string) => `구조화 메모리: ${tokens}토큰 전송됨`,
         },
         manifest: {
+            storedSections: "항목별 포함 내역 (저장된 항목)",
+            latestStoredSections: "최근 전송: 항목별 포함 내역 (저장된 항목)",
+            slotOmissions: {
+                "not-matched": "유사도에 따라 선택되지 않음",
+                empty: "비어 있음",
+                filtered: "현재 등장인물 기준으로 제외됨",
+                cold: "임베딩을 사용할 수 없음",
+            },
+            eventsStatus: "이전 사건 검색 상태",
+            eventsStatuses: {
+                off: "꺼짐",
+                open: "검색 열림",
+                closed: "닫힘: 유사도 미평가",
+                "no-match": "검색을 여는 기준을 충족한 사건 없음",
+                "embedding-cold": "닫힘: 일부 임베딩을 사용할 수 없음",
+                "embedding-failed": "닫힘: 임베딩 실패",
+            },
             writer: "메모리 기록",
             writerStates: {
                 recorded: "기록됨",

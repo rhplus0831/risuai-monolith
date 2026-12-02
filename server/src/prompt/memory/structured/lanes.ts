@@ -2,6 +2,7 @@ import { resolveHypaV3Budget } from "../../../../../shared/hypaV3Presets.ts";
 import type { HypaV3Settings } from "../../../../../shared/memory.ts";
 import {
     MEMORY_MANIFEST_LANES,
+    type MemoryManifestItem,
     type MemoryManifestItemKind,
     type MemoryManifestLane,
     type MemoryStaleReason,
@@ -43,6 +44,7 @@ export type LaneItem = {
     order: number;
     line: string;
     tokens: number;
+    slots?: MemoryManifestItem["slots"];
     /** A volatile event line whose generated date label refers to the story-date anchor. */
     relativeDate?: true;
     /** A full flow line without its optional key lines. */

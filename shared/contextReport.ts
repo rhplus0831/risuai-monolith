@@ -3,11 +3,16 @@ import { eligibleHistory } from "./eligibleHistory.ts";
 import type { HypaV3BudgetReduction } from "./hypaV3Presets.ts";
 import { isValidResourceId } from "./resources.ts";
 import {
+    CHARACTER_SECTION_SLOTS,
+    MEMORY_EVENTS_STATUSES,
     MEMORY_MANIFEST_ITEM_KINDS,
     MEMORY_MANIFEST_LANES,
+    MEMORY_SLOT_OMISSION_REASONS,
     MEMORY_STALE_REASONS,
     STRUCTURED_MEMORY_LIMITS,
     type MemoryManifestItem,
+    type CharacterSectionSlot,
+    type MemoryEventsStatus,
     type MemoryManifestItemKind,
     type MemoryManifestLane,
     type MemoryStaleReason,
@@ -250,6 +255,8 @@ export type ContextReport = {
          * in the final prompt. The memory budget bounds the list, so a reader caps nothing.
          */
         items?: readonly MemoryManifestItem[];
+        /** Structured Memory: the events lane's decision at ranking, before later embedding passes. */
+        eventsStatus?: MemoryEventsStatus;
         /** Structured Memory: the candidates left out that a report keeps (`reportedMemoryExclusions`). */
         excluded?: readonly ContextMemoryExcluded[];
         /** Structured Memory: how many candidates were left out, those not in `excluded` included. */
@@ -441,6 +448,7 @@ export function parseContextReport(value: unknown): ContextReport | null {
             (memory.summarizeIn !== undefined && !isCount(memory.summarizeIn)) ||
             (memory.lookaheadIn !== undefined && !isCount(memory.lookaheadIn)) ||
             (memory.items !== undefined && !isMemoryItems(memory.items)) ||
+            (memory.eventsStatus !== undefined && !oneOf(MEMORY_EVENTS_STATUSES, memory.eventsStatus)) ||
             (memory.excluded !== undefined && !isMemoryExcluded(memory.excluded)) ||
             (memory.excludedTotal !== undefined && !isCount(memory.excludedTotal)) ||
             (memory.quietThreads !== undefined && !isMemoryQuietThreads(memory.quietThreads)) ||
@@ -551,7 +559,31 @@ function isMemoryItems(value: unknown): boolean {
             oneOf(MEMORY_MANIFEST_LANES, item.lane) &&
             typeof item.reason === "string" &&
             isCount(item.tokens) &&
-            typeof item.verified === "boolean",
+            typeof item.verified === "boolean" &&
+            (item.slots === undefined || isMemorySlots(item.slots)),
+    );
+}
+
+/** Text-free character slots; unknown fields on the container remain forward-compatible. */
+function isMemorySlots(value: unknown): boolean {
+    if (!isRecord(value) || !Array.isArray(value.included)) return false;
+    const included = new Set<CharacterSectionSlot>();
+    for (let index = 0; index < value.included.length; index++) {
+        const slot: unknown = value.included[index];
+        if (!Object.hasOwn(value.included, index) || !oneOf(CHARACTER_SECTION_SLOTS, slot) || included.has(slot)) {
+            return false;
+        }
+        included.add(slot);
+    }
+    return (
+        value.omitted === undefined ||
+        (isRecord(value.omitted) &&
+            Object.entries(value.omitted).every(
+                ([slot, reason]) =>
+                    oneOf(CHARACTER_SECTION_SLOTS, slot) &&
+                    !included.has(slot) &&
+                    oneOf(MEMORY_SLOT_OMISSION_REASONS, reason),
+            ))
     );
 }
 

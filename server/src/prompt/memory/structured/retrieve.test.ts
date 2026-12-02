@@ -1064,6 +1064,201 @@ describe("structured memory retrieval", () => {
         ]);
     });
 
+    it("includes an auto character with only a matching inventory instead of excluding it as not-relevant", async () => {
+        const h = harness();
+        const result = await retrieveLanes(
+            h.host,
+            input({
+                events: [],
+                settings: pageSettings(),
+                pages: [
+                    page("Ada", {
+                        type: "character",
+                        contextMode: "auto",
+                        sections: [section("inventory", "A bronze key")],
+                    }),
+                ],
+                entries: [entry("query", "Where is the bronze key?", "user")],
+                window: { start: 0, dropped: new Set() },
+            }),
+        );
+        expect(items(result, "pages")).toMatchObject([
+            {
+                id: "Ada",
+                line: "[m:Ada] Ada | inventory: A bronze key",
+                slots: { included: ["inventory"] },
+            },
+        ]);
+        expect(result.excluded).not.toContainEqual({ id: "Ada", kind: "page", lane: "pages", reason: "not-relevant" });
+    });
+
+    it.each([
+        { name: "the highest extra score", inventory: 0.7, goals: 0.9, chosen: "goals" },
+        { name: "the earlier extra section at a 0.5 tie", inventory: 0.5, goals: 0.5, chosen: "inventory" },
+        { name: "no extra below 0.5", inventory: 0.49, goals: 0.49, chosen: undefined },
+    ] as const)(
+        "keeps currentState and selects $name with text-free slot omissions",
+        async ({ inventory, goals, chosen }) => {
+            const h = harness((text) => {
+                const score = text.includes(": inventory\n")
+                    ? inventory
+                    : text.includes(": goals\n")
+                      ? goals
+                      : text.includes(": ")
+                        ? 0.4
+                        : 1;
+                return [score, Math.sqrt(1 - score * score)];
+            });
+            const result = await retrieveLanes(
+                h.host,
+                input({
+                    events: [],
+                    settings: pageSettings(),
+                    stage: ["Ada"],
+                    pages: [
+                        page("Ada", {
+                            type: "character",
+                            sections: [
+                                section("identity", "A locksmith"),
+                                section("currentState", "Waiting at the gate"),
+                                section("condition", "   "),
+                                // Inventory deliberately precedes goals: tied extras follow stored section order.
+                                section("inventory", "A bronze key"),
+                                section("goals", "Unlock the vault"),
+                                section("relationships", "- Rowan: distant\n- Rowan: wary"),
+                                { ...section("openContinuity", "A hidden errand"), suppressed: true },
+                            ],
+                        }),
+                        page("Rowan"),
+                    ],
+                }),
+            );
+            const ada = items(result, "pages").find(({ id }) => id === "Ada")!;
+            expect(ada.line).toBe(
+                "[m:Ada] Ada | currentState: Waiting at the gate" +
+                    (chosen === "inventory"
+                        ? " | inventory: A bronze key"
+                        : chosen === "goals"
+                          ? " | goals: Unlock the vault"
+                          : ""),
+            );
+            expect(ada.slots).toEqual({
+                included: ["currentState", ...(chosen ? [chosen] : [])],
+                omitted: {
+                    identity: "not-matched",
+                    condition: "empty",
+                    relationships: "filtered",
+                    knowledge: "empty",
+                    ...(chosen !== "inventory" ? { inventory: "not-matched" } : {}),
+                    ...(chosen !== "goals" ? { goals: "not-matched" } : {}),
+                },
+            });
+        },
+    );
+
+    it("includes a directly matched stored knowledge section", async () => {
+        const h = harness();
+        const result = await retrieveLanes(
+            h.host,
+            input({
+                events: [],
+                settings: pageSettings(),
+                pages: [
+                    page("Ada", { type: "character", sections: [section("knowledge", "The vault opens at dawn")] }),
+                ],
+            }),
+        );
+        expect(items(result, "pages")).toMatchObject([
+            {
+                id: "Ada",
+                line: "[m:Ada] Ada | knowledge: The vault opens at dawn",
+                slots: { included: ["knowledge"] },
+            },
+        ]);
+    });
+
+    it.each(["disabled", "failed", "unwarmed"] as const)(
+        "marks an extra slot cold with %s embeddings without including it",
+        async (mode) => {
+            const h = harness();
+            if (mode === "unwarmed") {
+                shareRecordEmbeddingAllowance(h.host.embeddings, {});
+                await retrieveLanes(
+                    h.host,
+                    input({ events: Array.from({ length: 100 }, (_, i) => event(`warm-${i}`)) }),
+                );
+            }
+            if (mode === "failed") h.control.error = new Error("Embedding unavailable");
+            const result = await retrieveLanes(
+                h.host,
+                input({
+                    events: [],
+                    settings: pageSettings(),
+                    stage: ["Ada"],
+                    pages: [
+                        page("Ada", {
+                            type: "character",
+                            sections: [
+                                section("currentState", "Waiting at the gate"),
+                                section("inventory", "A bronze key"),
+                            ],
+                        }),
+                    ],
+                }),
+                { embeddings: mode !== "disabled" },
+            );
+            expect(items(result, "pages")).toMatchObject([
+                {
+                    id: "Ada",
+                    line: "[m:Ada] Ada | currentState: Waiting at the gate",
+                    slots: { included: ["currentState"], omitted: { inventory: "cold" } },
+                },
+            ]);
+        },
+    );
+
+    it("reports included, empty and filtered slots for always characters while leaving suppressed slots out", async () => {
+        const { host } = harness();
+        const result = await retrieveLanes(
+            host,
+            input({
+                events: [],
+                settings: pageSettings(),
+                pages: [
+                    page("Ada", {
+                        type: "character",
+                        contextMode: "always",
+                        sections: [
+                            section("currentState", "Waiting at the gate"),
+                            section("inventory", "A bronze key"),
+                            section("condition", "   "),
+                            section("relationships", "- Rowan: distant\n- Rowan: wary"),
+                            { ...section("knowledge", "A hidden code"), suppressed: true },
+                        ],
+                    }),
+                    page("Rowan"),
+                ],
+            }),
+            { embeddings: false },
+        );
+        expect(items(result, "required")).toMatchObject([
+            {
+                id: "Ada",
+                line: "[m:Ada] Ada | currentState: Waiting at the gate | inventory: A bronze key",
+            },
+        ]);
+        expect(items(result, "required")[0].slots).toEqual({
+            included: ["currentState", "inventory"],
+            omitted: {
+                identity: "empty",
+                condition: "empty",
+                relationships: "filtered",
+                goals: "empty",
+                openContinuity: "empty",
+            },
+        });
+    });
+
     it("keeps scene attendance and every required section stable while filtering character sections in related pages", async () => {
         const h = harness((text) => (text.includes(": ") ? [0, 1] : [1, 0]));
         const result = await retrieveLanes(
@@ -1370,6 +1565,83 @@ describe("structured memory retrieval", () => {
                 });
             expect(h.calls.flat().join("\n")).not.toContain("Veiled: currentState");
         }
+    });
+
+    it.each([
+        { branch: "target zero", mode: "off", status: "off" },
+        { branch: "similarity reaches 0.6", mode: "similarity", status: "open" },
+        { branch: "past reading after embedding failure", mode: "past-failed", status: "open" },
+        { branch: "embedding failure without past reading", mode: "failed", status: "embedding-failed" },
+        { branch: "embeddings disabled", mode: "disabled", status: "closed" },
+        { branch: "no query text", mode: "no-query", status: "closed" },
+        { branch: "no eligible event", mode: "no-event", status: "closed" },
+        { branch: "an unwarmed event text", mode: "cold", status: "embedding-cold" },
+        { branch: "all event scores below 0.6", mode: "no-match", status: "no-match" },
+    ])("reports the events decision for $branch", async ({ mode, status }) => {
+        const query = mode === "past-failed" ? "Remember what happened before?" : "Continue.";
+        const h = harness((text) => {
+            const score = text === query ? 1 : mode === "similarity" ? 0.6 : 0.5;
+            return [score, Math.sqrt(1 - score * score)];
+        });
+        if (mode === "failed" || mode === "past-failed" || mode === "off")
+            h.control.error = new Error("Embedding unavailable");
+        const events =
+            mode === "no-event"
+                ? [event("raw", ["query"])]
+                : mode === "cold"
+                  ? Array.from({ length: 101 }, (_, i) => event(`memory-${i}`))
+                  : [
+                        event("on-stage", ["old"], { participants: ["Ada"] }),
+                        event("off-stage", ["old"], { participants: ["Rowan"] }),
+                    ];
+        const result = await retrieveLanes(
+            h.host,
+            input({
+                events,
+                stage: ["Ada"],
+                entries: [entry("old"), entry("query", mode === "no-query" ? " " : query, "user")],
+                settings: settings({
+                    laneTargets: { flow: 0, pages: 0, events: mode === "off" ? 0 : 1000, evidence: 0, threads: 0 },
+                }),
+            }),
+            { embeddings: mode !== "disabled" },
+        );
+        expect({
+            status: result.eventsStatus,
+            open: result.eventsOpen,
+            candidates: items(result, "events").map(({ id, reason }) => ({ id, reason })),
+        }).toEqual({
+            status,
+            open: status === "open",
+            candidates:
+                mode === "similarity"
+                    ? [
+                          { id: "on-stage", reason: "similarity" },
+                          { id: "off-stage", reason: "similarity" },
+                      ]
+                    : mode === "past-failed"
+                      ? [{ id: "on-stage", reason: "participants" }]
+                      : [],
+        });
+    });
+
+    it("keeps the events decision when only the later evidence pass fails", async () => {
+        const h = harness((text) => (text === "beacon" ? [1, 0] : [0, 1]));
+        const result = await retrieveLanes(
+            h.host,
+            input({
+                events: [event("past", ["old"], { summary: "The gate opened" })],
+                entries: [entry("old", "The beacon was blue"), entry("query", "beacon", "user")],
+                window: { start: 1, dropped: new Set() },
+                settings: settings({ laneTargets: { flow: 0, pages: 0, events: 1000, evidence: 1000, threads: 0 } }),
+            }),
+        );
+        expect(result.eventsStatus).toBe("no-match");
+        h.control.error = new Error("Evidence embeddings unavailable");
+        const evidence = await result.evidence(new Set([0]));
+        expect(evidence).toMatchObject([{ id: "old", reason: "lexicalMessage" }]);
+        expect(result.similarity).toBe("failed");
+        expect(result.eventsStatus).toBe("no-match");
     });
 
     it("opens events for user recollections in several languages or high similarity, retaining a relevance floor", async () => {

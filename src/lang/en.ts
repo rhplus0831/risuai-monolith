@@ -3073,6 +3073,23 @@ export const languageEnglish = {
             tokensSent: (tokens: string) => `Structured memory: ${tokens} tokens sent`,
         },
         manifest: {
+            storedSections: "Section breakdown (stored sections)",
+            latestStoredSections: "Latest send: section breakdown (stored sections)",
+            slotOmissions: {
+                "not-matched": "not selected by similarity",
+                empty: "empty",
+                filtered: "filtered for this cast",
+                cold: "embedding unavailable",
+            },
+            eventsStatus: "Earlier events status",
+            eventsStatuses: {
+                off: "Off",
+                open: "Open for retrieval",
+                closed: "Closed: similarity not scored",
+                "no-match": "No match above the opening threshold",
+                "embedding-cold": "Closed: some embeddings unavailable",
+                "embedding-failed": "Closed: embeddings failed",
+            },
             writer: "Recording",
             writerStates: {
                 recorded: "Recorded",
