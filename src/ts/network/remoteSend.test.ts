@@ -483,8 +483,11 @@ it.each(["uncertain", "forgotten", "unknownCommand", "unanswered post", "unanswe
                       : () => Response.json(state(answer === "cancelled" ? "cancelled" : "uncertain"));
             const sending = start();
             await drain();
-            if (answer !== "unanswered post")
-                frame(answer === "forgotten" ? "forgotten" : answer === "cancelled" ? "cancelled" : "running");
+            if (answer === "forgotten" || answer === "cancelled") {
+                frame(answer);
+            } else if (answer !== "unanswered post") {
+                frame("done");
+            }
             await ended(sending, false, endUncertain, true);
             expect(stubs.local).not.toHaveBeenCalled();
             expect(stubs.toast).toHaveBeenCalledExactlyOnceWith(
@@ -568,40 +571,40 @@ it("ends a re-post answered uncertain after the pickup interval without a new fr
     expect(stubs.local).not.toHaveBeenCalled();
 });
 
-it("reads status after every frame, same-epoch hello and pickup interval", async () => {
+it("skips status reads for progress frames and reads on same-epoch hello, pickup interval, and done", async () => {
     const sending = start();
     await drain();
     expect(posts()).toHaveLength(1);
     frame("delivered");
     await drain();
-    expect(statusReads()).toHaveLength(1);
+    expect(statusReads()).toHaveLength(0);
     frame("running");
     await drain();
-    expect(statusReads()).toHaveLength(2);
+    expect(statusReads()).toHaveLength(0);
     remote.reconcileRemoteSends("old-epoch");
     await drain();
-    expect(statusReads()).toHaveLength(2);
+    expect(statusReads()).toHaveLength(0);
     for (let i = 0; i < 2; i++) {
         remote.reconcileRemoteSends(EPOCH);
         await drain();
-        expect(statusReads()).toHaveLength(3 + i);
+        expect(statusReads()).toHaveLength(1 + i);
     }
     for (let i = 0; i < 2; i++) {
         await vi.advanceTimersByTimeAsync(REMOTE_COMMAND_PICKUP_MS);
-        expect(statusReads()).toHaveLength(5 + i);
+        expect(statusReads()).toHaveLength(3 + i);
         expect(sending.onEnd).not.toHaveBeenCalled();
     }
     statusAnswer = () => Response.json(state("done", success));
     remote.reconcileRemoteSends(EPOCH);
     await ended(sending, true, endSuccess);
-    expect(statusReads()).toHaveLength(7);
+    expect(statusReads()).toHaveLength(5);
     expect(stubs.local).not.toHaveBeenCalled();
 });
 
 it("reconciles a waiting send on every feed hello and receives its outcome from a feed frame", async () => {
     const browserSocket = globalThis.WebSocket;
     FakeSocket.instances = [];
-    vi.stubGlobal("WebSocket", FakeSocket);
+    vi.stubGlobal("WebSocket", Object.assign(FakeSocket, { OPEN: 1 }));
     const feed = await import("./eventFeed");
     try {
         feed.startEventFeed();
@@ -644,13 +647,74 @@ it("keeps an uncertain frame uncertain when its status read or a later frame say
     frame("done");
     post.resolve(Response.json(state("queued")));
     await ended(sending, false, endUncertain, true);
-    expect(statusReads()).toHaveLength(2);
+    expect(statusReads()).toHaveLength(1);
     frame("done");
     remote.reconcileRemoteSends(EPOCH);
     await drain();
     expect(sending.onEnd).toHaveBeenCalledTimes(1);
     expect(stubs.read).not.toHaveBeenCalled();
     expect(stubs.local).not.toHaveBeenCalled();
+});
+
+it("settles frame-only outcomes directly with zero status GETs and coalesces concurrent done reads", async () => {
+    for (const outcome of ["expired", "refused", "forgotten", "cancelled"] as const) {
+        clearCalls();
+        remote.remoteSendFallback.set(false);
+        postAnswer = () => Response.json(state("queued"));
+        const sending = start();
+        await drain();
+        frame(outcome);
+        if (outcome === "expired" || outcome === "refused") {
+            await ended(sending, false, endRefused, false);
+        } else {
+            await ended(sending, false, endUncertain, true);
+        }
+        expect(statusReads()).toHaveLength(0);
+    }
+
+    // Coalesces duplicate done frames and backs off polling while the live feed is current.
+    clearCalls();
+    const browserSocket = globalThis.WebSocket;
+    FakeSocket.instances = [];
+    vi.stubGlobal("WebSocket", Object.assign(FakeSocket, { OPEN: 1 }));
+    const feed = await import("./eventFeed");
+    try {
+        const { revisionDigest } = await import("../../../shared/resources.ts");
+        const bootListing = { epoch: EPOCH, kinds: {}, chatSummaries: [], chatOrders: [] };
+        feed.seedEventFeedFromBoot(bootListing);
+        feed.startEventFeed();
+        await drain();
+        const socket = FakeSocket.instances.at(-1)!;
+        socket.open();
+        socket.frame({
+            type: "hello",
+            epoch: EPOCH,
+            digest: revisionDigest({ epoch: EPOCH, resources: [], chats: [], chatOrders: [] }),
+            streaming: [],
+            memoryTasks: [],
+            clients: [hostClient],
+        });
+        await drain();
+        expect(feed.liveFeedCurrent()).toBe(true);
+        const statusReply = deferred<Response>();
+        statusAnswer = () => statusReply.promise;
+        const sending = start();
+        await drain();
+        expect(statusReads()).toHaveLength(0);
+        // Backed-off poll does not fire at a single pickup interval while the feed is current.
+        await vi.advanceTimersByTimeAsync(REMOTE_COMMAND_PICKUP_MS);
+        expect(statusReads()).toHaveLength(0);
+        frame("done");
+        frame("done");
+        await drain();
+        expect(statusReads()).toHaveLength(1);
+        statusReply.resolve(Response.json(state("done", success)));
+        await ended(sending, true, endSuccess);
+        expect(statusReads()).toHaveLength(1);
+    } finally {
+        feed.stopEventFeed();
+        vi.stubGlobal("WebSocket", browserSocket);
+    }
 });
 
 it("reads the chat before showing each error from a failed done", async () => {

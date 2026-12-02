@@ -657,6 +657,44 @@ async function barrier(entry: Outstanding, event: GenerationCallbackEvent) {
     }
     const jobChat = entry.targets.chatRef;
     for (const receipt of event.revisions) {
+        const record = hydrations.get(entry.jobId)?.get(recordKey(receipt.kind, receipt.id, receipt.characterId));
+        if (record && !entry.cancelled && !holds(receipt)) applyHydration(record);
+    }
+    const missing = event.revisions.filter(
+        (receipt) =>
+            !holds(receipt) &&
+            !(receipt.kind === "chats" && receipt.characterId === jobChat.chaId && receipt.id === jobChat.chatId),
+    );
+    if (missing.length) {
+        if (entry.cancelled) throw cancelledByServer();
+        const epoch = getResourceEpoch();
+        if (epoch !== event.epoch) throw new CallbackFailed("barrier", "The callback's resource epoch changed");
+        const result = await readWithDeadline(
+            BARRIER_READ_DEADLINE_MS,
+            "The callback's record read timed out",
+            (signal) =>
+                readRefs(
+                    missing.filter((ref) => ref.kind !== "chats").map(({ kind, id }) => ({ kind, id })),
+                    {
+                        chats: missing
+                            .filter((ref) => ref.kind === "chats")
+                            .map(({ characterId, id }) => ({ characterId: characterId!, id })),
+                        signal: AbortSignal.any([signal, entry.abort.signal]),
+                    },
+                ),
+        );
+        if (entry.cancelled || !outstanding.includes(entry)) throw cancelledByServer();
+        if (getResourceEpoch() !== epoch || result.epoch !== epoch)
+            throw new CallbackFailed("barrier", "The callback's resource epoch changed");
+        for (const record of result.items)
+            if (record.revision !== null) applyHydration({ ...record, revision: record.revision });
+        for (const record of result.chats ?? []) {
+            if (record.revision === null) continue;
+            const remembered = hydrations.get(entry.jobId)?.get(recordKey("chats", record.id, record.characterId));
+            applyHydration({ kind: "chats", ...record, job: remembered?.job });
+        }
+    }
+    for (const receipt of event.revisions) {
         const key = recordKey(receipt.kind, receipt.id, receipt.characterId);
         const record = hydrations.get(entry.jobId)?.get(key);
         if (record && !entry.cancelled && !holds(receipt)) {

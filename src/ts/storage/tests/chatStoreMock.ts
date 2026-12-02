@@ -174,6 +174,8 @@ export function createChatStoreMock(overrides: ModuleMockOverrides<ChatStoreModu
         hasIdleRefresh: vi.fn(() => false),
         idleChatRefreshes: vi.fn(() => []),
         idleChatRows: vi.fn(() => undefined),
+        idleSummaryRefs: vi.fn(() => []),
+        applyNamedChatSummary: vi.fn(() => false),
         idleSummaryRefreshes: vi.fn(() => []),
         summaryRefreshNotices: vi.fn(() => new Map<string, number>()),
         settleSummaryRefresh: vi.fn(),

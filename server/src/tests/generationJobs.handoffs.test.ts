@@ -991,9 +991,9 @@ describe("generation ownership handoffs", () => {
         const alone = await run(false);
         const watched = await run(true);
         expect(watched.owner.bytes).toBeLessThanOrEqual(alone.owner.bytes * 2);
-        expect(watched.owner.bytes).toBeLessThan(watched.viewer!.bytes / 20);
+        expect(watched.viewer!.bytes).toBeLessThanOrEqual(watched.owner.bytes);
         for (const result of [alone, watched]) {
-            result.checkpoints.forEach(({ baseRevision, revision, text, seq }, index) => {
+            result.checkpoints.forEach(({ baseRevision, revision, seq }, index) => {
                 const ownerPatch = result.owner.patches[index];
                 expect(ownerPatch).toMatchObject({
                     type: "chatPatch",
@@ -1005,10 +1005,7 @@ describe("generation ownership handoffs", () => {
                 });
                 expect(ownerPatch.messages).toEqual([{ after: "u", id: "r", streamed: { generationId: "g1", seq } }]);
                 if (result.viewer) {
-                    expect(result.viewer.patches[index]).toEqual({
-                        ...ownerPatch,
-                        messages: [{ after: "u", message: m("r", text, "char") }],
-                    });
+                    expect(result.viewer.patches[index]).toEqual(ownerPatch);
                 }
             });
         }
@@ -1017,50 +1014,65 @@ describe("generation ownership handoffs", () => {
     it.each([
         { reason: "the owner did not negotiate streamed rows", rows: "", raw: true },
         { reason: "the checkpoint is not raw", rows: "&rows=streamed", raw: false },
-    ])("sends full checkpoint rows to the owner and viewer when $reason", async ({ rows, raw }) => {
-        const h = await live({ preferred: true });
-        const viewer = await h.follow(h.job.id, "tab", "&hydration=patch&rows=streamed");
-        await viewer.fence();
-        const owner = await h.take("worker", `&hydration=patch${rows}`);
-        h.job.write(() => ({ chats: [group(h.revision(), [begin("r", "g1")])] }));
-        h.job.emit({
-            type: "accepted",
-            jobId: h.job.id,
-            messageId: "r",
-            generationId: "g1",
-            text: "",
-            revision: h.revision(),
-        });
-        await owner.fence();
-        await viewer.fence();
-        owner.events.length = viewer.events.length = 0;
-
-        const baseRevision = h.revision();
-        const text = "checkpoint text";
-        h.job.emit({ type: "chunk", messageId: "r", generationId: "g1", seq: 1, text });
-        h.job.write(() => ({ chats: [group(baseRevision, [checkpoint("r", "g1", 1, text)])] }), {
-            covers: [{ messageId: "r", generationId: "g1", seq: 1, ...(raw ? { raw: true as const } : {}) }],
-        });
-        h.job.emitRecords({ chats: [{ characterId: "c", id: "k" }] });
-        await owner.fence();
-        await viewer.fence();
-        const expected = [
-            expect.objectContaining({
-                type: "chatPatch",
-                epoch: h.store.epoch(),
-                characterId: "c",
-                id: "k",
-                baseRevision,
+    ])(
+        "sends full checkpoint rows when $reason and streamed rows only to eligible negotiated sockets",
+        async ({ rows, raw }) => {
+            const h = await live({ preferred: true });
+            const viewer = await h.follow(h.job.id, "tab", "&hydration=patch&rows=streamed");
+            await viewer.fence();
+            const owner = await h.take("worker", `&hydration=patch${rows}`);
+            h.job.write(() => ({ chats: [group(h.revision(), [begin("r", "g1")])] }));
+            h.job.emit({
+                type: "accepted",
+                jobId: h.job.id,
+                messageId: "r",
+                generationId: "g1",
+                text: "",
                 revision: h.revision(),
-                messages: [{ after: "u", message: m("r", text, "char") }],
-                streaming: [{ messageId: "r", generationId: "g1", seq: 1 }],
-            }),
-        ];
-        expect(chats(owner.events)).toEqual(expected);
-        expect(chats(viewer.events)).toEqual(expected);
-    });
+            });
+            await owner.fence();
+            await viewer.fence();
+            owner.events.length = viewer.events.length = 0;
 
-    it("shares whole hydration, speaker checkpoints, viewer resync, and a legacy viewer's callback barrier with every socket", async () => {
+            const baseRevision = h.revision();
+            const text = "checkpoint text";
+            h.job.emit({ type: "chunk", messageId: "r", generationId: "g1", seq: 1, text });
+            h.job.write(() => ({ chats: [group(baseRevision, [checkpoint("r", "g1", 1, text)])] }), {
+                covers: [{ messageId: "r", generationId: "g1", seq: 1, ...(raw ? { raw: true as const } : {}) }],
+            });
+            h.job.emitRecords({ chats: [{ characterId: "c", id: "k" }] });
+            await owner.fence();
+            await viewer.fence();
+            const expectedWhole = [
+                expect.objectContaining({
+                    type: "chatPatch",
+                    epoch: h.store.epoch(),
+                    characterId: "c",
+                    id: "k",
+                    baseRevision,
+                    revision: h.revision(),
+                    messages: [{ after: "u", message: m("r", text, "char") }],
+                    streaming: [{ messageId: "r", generationId: "g1", seq: 1 }],
+                }),
+            ];
+            const expectedStreamed = [
+                expect.objectContaining({
+                    type: "chatPatch",
+                    epoch: h.store.epoch(),
+                    characterId: "c",
+                    id: "k",
+                    baseRevision,
+                    revision: h.revision(),
+                    messages: [{ after: "u", id: "r", streamed: { generationId: "g1", seq: 1 } }],
+                    streaming: [{ messageId: "r", generationId: "g1", seq: 1 }],
+                }),
+            ];
+            expect(chats(owner.events)).toEqual(expectedWhole);
+            expect(chats(viewer.events)).toEqual(raw ? expectedStreamed : expectedWhole);
+        },
+    );
+
+    it("targets takeover whole hydration to the new owner while sharing speaker checkpoints and a legacy viewer's callback barrier", async () => {
         const h = await live({ preferred: true });
         const viewer = await h.follow(h.job.id, "tab", "&hydration=patch");
         await viewer.fence();
@@ -1074,7 +1086,7 @@ describe("generation ownership handoffs", () => {
             kind: "chats",
             data: { message: [m("u", "hi"), m("r", "", "char")] },
         });
-        expect(chats(viewer.events)).toEqual(chats(owner.events));
+        expect(chats(viewer.events)).toEqual([]);
         owner.events.length = viewer.events.length = 0;
         h.job.write(() => ({
             chats: [group(h.revision(), [begin("r", "g1"), checkpoint("r", "g1", 1, "first speaker")])],
@@ -1113,8 +1125,8 @@ describe("generation ownership handoffs", () => {
         viewer.ws.send(JSON.stringify({ type: "resync" }));
         await viewer.fence();
         await owner.fence();
-        expect(chats(owner.events)[0]).toMatchObject({ type: "resource", kind: "chats" });
-        expect(chats(viewer.events)).toEqual(chats(owner.events));
+        expect(chats(viewer.events)[0]).toMatchObject({ type: "resource", kind: "chats" });
+        expect(chats(owner.events)).toEqual([]);
         const legacy = await h.follow(h.job.id, "tab", "&attach=1");
         await legacy.fence();
         await owner.fence();

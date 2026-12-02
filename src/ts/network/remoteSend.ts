@@ -15,13 +15,14 @@ import type { ServerSendArg, ServerSendResult } from "../process/serverGeneratio
 import { epochMismatch, getResourceEpoch, ResourceEpochMismatchError } from "../storage/resourceClient";
 import { connectedClients, hostTargets, preference } from "./handoff";
 import { hostMode } from "./remoteHost";
+import { liveFeedCurrent } from "./eventFeed";
 
 /**
  * Routes composer sends, Continue and in-place rerolls with caller-owned request ids through a host
  * under the caller's local-send reservation. Continue and sends without input never retain retry state. The chat
- * stays pinned through preflight, relay reconciliation and any definite-failure fallback. Frames are
- * wakeups for HTTP status reads, never results; an uncertain transition cannot be upgraded by a later
- * result. Stop cancels both the command and the generation request without creating a local job.
+ * stays pinned through preflight, relay reconciliation and any definite-failure fallback. Progress
+ * frames keep the wait live; result-bearing terminal frames wake HTTP status reads, while frame-only
+ * terminal states settle directly. An uncertain transition cannot be upgraded by a later result. Stop cancels both the command and the generation request without creating a local job.
  * Send, store and alert modules load only inside the adapter, keeping the feed's import graph light.
  */
 export const remoteSend = preference<boolean>("risu-remote-send", false);
@@ -175,6 +176,7 @@ type RelayEnd =
 type Wake =
     | { kind: "post"; reply: RelayReply }
     | { kind: "status"; reply: Promise<RelayReply>; frame?: StateFrame }
+    | { kind: "frame"; frame: StateFrame }
     | { kind: "absent" };
 
 async function waitForHost(
@@ -204,23 +206,61 @@ async function waitForHost(
         queue.push(event);
         wake?.();
     };
-    const readStatus = () =>
-        relayRequest(modules, epoch, `${path}/status?clientId=${encodeURIComponent(modules.clientId)}`);
-    const reconcile = () => enqueue({ kind: "status", reply: readStatus() });
+    let statusRead: Promise<RelayReply> | undefined;
+    let statusQueued = false;
+    let doneObserved = false;
+    let pollStep = 0;
+    const readStatus = (transition = false): Promise<RelayReply> => {
+        // Uncertainty owns a fresh read at that transition, even when another read is pending.
+        if (!transition && statusRead) return statusRead;
+        const read = relayRequest(modules, epoch, `${path}/status?clientId=${encodeURIComponent(modules.clientId)}`);
+        if (!transition) {
+            statusRead = read;
+            void read.finally(() => {
+                if (statusRead === read) statusRead = undefined;
+            });
+        }
+        return read;
+    };
+    const reconcile = () => {
+        if (ended || statusQueued || uncertainFrame) return;
+        statusQueued = true;
+        enqueue({ kind: "status", reply: readStatus() });
+    };
     const waiter: Waiter = {
         epoch,
         reconcile,
         frame: (frame) => {
             frameSeen = true;
-            if (frame.state === "uncertain") uncertainFrame ??= frame;
-            enqueue({ kind: "status", frame, reply: readStatus() });
+            pollStep = 0;
+            clearTimeout(pollTimer);
+            poll();
+            if (frame.state === "uncertain") {
+                if (uncertainFrame) return;
+                uncertainFrame = frame;
+                enqueue({ kind: "status", frame, reply: readStatus(true) });
+            } else if (frame.state === "done") {
+                doneObserved = true;
+                reconcile();
+            } else if (
+                frame.state === "forgotten" ||
+                frame.state === "cancelled" ||
+                frame.state === "expired" ||
+                frame.state === "refused"
+            ) {
+                enqueue({ kind: "frame", frame });
+            }
         },
     };
     const poll = () => {
+        const delay = liveFeedCurrent()
+            ? Math.min(REMOTE_COMMAND_PICKUP_MS * 2 ** (pollStep + 1), 120_000)
+            : REMOTE_COMMAND_PICKUP_MS;
         pollTimer = setTimeout(() => {
+            pollStep = Math.min(pollStep + 1, 2);
             reconcile();
             poll();
-        }, REMOTE_COMMAND_PICKUP_MS);
+        }, delay);
     };
     let finishStopped: (end: RelayEnd) => void;
     const stopped = new Promise<RelayEnd>((resolve) => {
@@ -262,14 +302,19 @@ async function waitForHost(
             const event = queue.shift();
             if (!event) continue;
             if (event.kind === "absent") return { kind: "uncertain" };
-            const frame = event.kind === "status" ? event.frame : undefined;
+            const frame = event.kind === "status" || event.kind === "frame" ? event.frame : undefined;
             if (uncertainFrame && frame !== uncertainFrame) continue;
             // A fresh terminal transition owns the outcome even if a later status has moved on.
             if (frame?.state === "forgotten" || frame?.state === "cancelled") return { kind: "uncertain" };
             if (frame?.state === "expired" || frame?.state === "refused") {
                 return { kind: "definite", reason: frame.code ?? frame.state };
             }
+            if (event.kind === "frame") continue;
             const reply = await event.reply;
+            if (event.kind === "status" && !event.frame) {
+                statusQueued = false;
+                if (statusRead === event.reply) statusRead = undefined;
+            }
             if (ended) break;
             if ("error" in reply) {
                 return { kind: reply.error instanceof ResourceEpochMismatchError ? "epoch" : "uncertain" };
@@ -311,6 +356,11 @@ async function waitForHost(
             }
             const result = hostEnd(status);
             if (result) return result;
+            if (doneObserved && event.kind === "status") {
+                // A coalesced read may have sampled progress before the terminal frame arrived.
+                doneObserved = false;
+                reconcile();
+            }
         }
         return { kind: "uncertain" };
     };

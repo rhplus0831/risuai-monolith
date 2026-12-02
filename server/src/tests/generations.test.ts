@@ -1490,18 +1490,17 @@ describe("generation jobs over HTTP and WebSocket", () => {
             return "end" as never;
         });
         await owner.closed;
-        expect(types(owner.events)).toEqual(["handoff", "chatPatch", "chatPatch", "accepted", "chatPatch", "done"]);
+        expect(types(owner.events)).toEqual(["handoff", "chatPatch", "accepted", "done"]);
         expect(owner.events[0]).toEqual({ type: "handoff", epoch, owner: "self" });
-        // A job that writes nothing transfers no message: each patch is the count alone.
-        for (const index of [1, 2, 4]) {
-            expect(owner.events[index]).toMatchObject({ count: 2, streaming: [] });
-            expect(owner.events[index]).not.toHaveProperty("messages");
-            expect(owner.events[index]).not.toHaveProperty("meta");
-            expect(owner.events[index]).not.toHaveProperty("removed");
-        }
+        // A job that writes nothing transfers no message: the attach patch is the count alone,
+        // and unchanged lifecycle points omit redundant same-revision patches.
+        expect(owner.events[1]).toMatchObject({ count: 2, streaming: [] });
+        expect(owner.events[1]).not.toHaveProperty("messages");
+        expect(owner.events[1]).not.toHaveProperty("meta");
+        expect(owner.events[1]).not.toHaveProperty("removed");
+        expect(owner.events[2]).not.toHaveProperty("messageId");
+        expect(owner.events[2]).toMatchObject({ seq: 0 });
         expect(owner.events[3]).not.toHaveProperty("messageId");
-        expect(owner.events[3]).toMatchObject({ seq: 0 });
-        expect(owner.events[5]).not.toHaveProperty("messageId");
     });
 
     it("admits one to forty resource ids for a thread review, collapses repeats and reserves the chat", async () => {
@@ -1791,7 +1790,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
             return "end" as never;
         });
         await owner.closed;
-        expect(types(owner.events.slice(8))).toEqual(["chatPatch", "done"]);
+        expect(types(owner.events.slice(8))).toEqual(["done"]);
 
         // A command job: its `accepted` has no message, and comes back after the whole chat.
         const command = await createOk("command");
@@ -1799,19 +1798,12 @@ describe("generation jobs over HTTP and WebSocket", () => {
         step((job) => {
             job.emit({ type: "accepted", jobId: job.id, revision: job.context.chatRevision, text: "" });
         });
-        await until(commander, 4);
+        await until(commander, 3);
         commander.ws.send(JSON.stringify({ type: "resync" }));
-        await until(commander, 6);
-        expect(types(commander.events)).toEqual([
-            "handoff",
-            "chatPatch",
-            "chatPatch",
-            "accepted",
-            "resource",
-            "accepted",
-        ]);
+        await until(commander, 5);
+        expect(types(commander.events)).toEqual(["handoff", "chatPatch", "accepted", "resource", "accepted"]);
         expect(commander.events[0]).toEqual({ type: "handoff", epoch, owner: "self" });
-        expect(commander.events[5]).not.toHaveProperty("messageId");
+        expect(commander.events[4]).not.toHaveProperty("messageId");
         step((job) => {
             job.emit({ type: "done", revision: null });
             return "end" as never;

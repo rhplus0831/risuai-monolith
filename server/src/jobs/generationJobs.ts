@@ -42,7 +42,7 @@ import {
 import { type LoreBudgetStop, parseLoreBudgetStop } from "../../../shared/contextReport.ts";
 import { isProviderCode, jobTimingTotals, type RequestHistoryJobMeter } from "../../../shared/requestHistory.ts";
 import { type BatchConflict, type ChatPatchBody, parseRevisionToken } from "../../../shared/resources.ts";
-import { type ChatWriteChange, messageOrderAfterChange } from "../data/chatStore.ts";
+import { type ChatWriteChange, chatMetaFields, messageOrderAfterChange } from "../data/chatStore.ts";
 import type { ResourceKindRegistry } from "../data/kinds.ts";
 import {
     GENERATION_RECEIPT_MS,
@@ -544,15 +544,14 @@ type Job = {
     /** Records the job sent (`kind\0id`, or `chats\0characterId\0id`), re-sent fresh on attach. */
     refs: Map<string, { kind: string; id: string; characterId?: string }>;
     /**
-     * The job chat as last delivered to a socket (seeded at admission, then advanced when send
-     * succeeds, without a tab acknowledgement; a stored state at its `revision`: a read, or
-     * `workingChat`): the base of the next `chatPatch`. Null once the job ended. It is not what the
-     * owner holds: the owner applies a patch only at exactly its base or its revision, and asks for a
-     * whole-chat resync otherwise. While the stored revision is still this one's, the callback barrier sends a
-     * socket that advertised `hydration=patch` no chat at all (`hydrateAll`); that tab reads the chat
-     * itself when it does not hold the revision.
+     * Admission, then the last broadcast or sole follower's recovery. A recovery with other
+     * followers never advances this baseline; `socketChats` keeps each delivered copy separately.
+     * This is delivery evidence, not an acknowledgement: a tab unable to apply a patch asks for
+     * a targeted whole-chat resync. Null once the job ends.
      */
     sentChat: ChatBaseline | null;
+    /** Revisions of tracked records actually taken by each socket, for receipt-only barriers. */
+    sentRecords: WeakMap<WebSocket, Map<string, string>>;
     /**
      * The job chat as stored at its `revision`: the chat's last read (at admission, or by a job chat
      * event that read it, `jobChatEvent`), advanced by each own write whose stored change starts at
@@ -934,7 +933,7 @@ export function createGenerationJobs(options: {
     const jobs = new Map<string, Job>();
     const liveness = new WeakMap<WebSocket, { lastFrameAt: number; timer: ReturnType<typeof setTimeout> | null }>();
     /**
-     * Owner sockets that advertised `hydration=patch` (the `hydration` query): their tab reads the job
+     * Sockets that advertised `hydration=patch` (the `hydration` query): their tab reads the job
      * chat itself when a callback's receipt names a revision it does not hold, so the callback
      * barrier sends them the chat only as it changed (`hydrateAll`).
      */
@@ -942,6 +941,11 @@ export function createGenerationJobs(options: {
     const socketClients = new WeakMap<WebSocket, string>();
     /** Sockets that can reconstruct raw checkpoint rows from their stream buffers (`rows=streamed`). */
     const streamedRows = new WeakSet<WebSocket>();
+    const fieldMetadata = new WeakSet<WebSocket>();
+    const recordReceipts = new WeakSet<WebSocket>();
+    const replySeeded = new WeakSet<WebSocket>();
+    // Recovery may put one follower ahead of the others. Each next patch starts at its own copy.
+    const socketChats = new WeakMap<WebSocket, { baseline: ChatBaseline; streaming: string }>();
     /** Optional advertised protocol numbers, recorded and logged without enforcing a floor. */
     const socketFlags = new WeakMap<WebSocket, { proto: number | null }>();
     /** Chat → its running job. */
@@ -1055,7 +1059,33 @@ export function createGenerationJobs(options: {
                     event.type === "chunkResync"
                   ? "owner"
                   : "all";
+        if (event.type === "resource") {
+            expireSilentOwners(job);
+            let taken = false;
+            const text = JSON.stringify(event);
+            const bytes = Buffer.byteLength(text);
+            for (const ws of allSockets(job)) taken = sendResource(job, ws, event, text, bytes) || taken;
+            return taken;
+        }
         return sendText(job, JSON.stringify(event), audience);
+    }
+
+    function sendResource(
+        job: Job,
+        ws: WebSocket,
+        event: GenerationEvent,
+        text = JSON.stringify(event),
+        bytes = Buffer.byteLength(text),
+    ): boolean {
+        const taken = sendSocket(job, ws, text, bytes);
+        if (taken && event.type === "resource") {
+            let records = job.sentRecords.get(ws);
+            if (!records) job.sentRecords.set(ws, (records = new Map()));
+            const key = `${event.kind}\0${event.characterId ? `${event.characterId}\0` : ""}${event.id}`;
+            records.set(key, event.revision);
+            if (records.size > MAX_TRACKED_REFS) records.delete(records.keys().next().value!);
+        }
+        return taken;
     }
 
     /**
@@ -1360,9 +1390,9 @@ export function createGenerationJobs(options: {
         }
         armOffer(job);
         sendRoles(job);
-        deliverJobChat(job, "whole");
+        deliverJobChat(job, "whole", undefined, pending.ws);
         snapshot?.();
-        // Transfer pumps both lanes only after roles and the shared whole-chat baseline are sent.
+        // Transfer pumps both lanes only after roles and the new owner's whole-chat recovery are sent.
         job.channelLink.transferOwner(pending.clientId, attachedAudiences(job));
         job.channelLink.ownerChanged();
         return true;
@@ -1467,13 +1497,14 @@ export function createGenerationJobs(options: {
         job: Job,
         mode: "patch" | "whole",
         stored?: string,
+        patchBase: ChatBaseline | null = job.sentChat,
     ): {
         event: GenerationEvent;
-        ownerEvent?: () => GenerationChatPatchEvent;
+        streamedEvent?: () => GenerationChatPatchEvent;
         baseline: ChatBaseline;
     } | null {
         const { characterId, chatId } = job.context;
-        const base = mode === "patch" ? job.sentChat : null;
+        const base = mode === "patch" ? patchBase : null;
         const working = job.workingChat;
         if (base && working) {
             const revision = stored ?? readChatRevision(job, characterId, chatId);
@@ -1506,7 +1537,7 @@ export function createGenerationJobs(options: {
         base: ChatBaseline,
         revision: string,
         diff: NonNullable<ReturnType<typeof diffChat>>,
-    ): { event: GenerationChatPatchEvent; ownerEvent: () => GenerationChatPatchEvent } {
+    ): { event: GenerationChatPatchEvent; streamedEvent: () => GenerationChatPatchEvent } {
         const { characterId, chatId } = job.context;
         const streaming = streamingIn(job, characterId, chatId);
         const event: GenerationChatPatchEvent = {
@@ -1521,9 +1552,8 @@ export function createGenerationJobs(options: {
         };
         return {
             event,
-            // Both projections share the stored baseline and streaming claims. Only negotiated
-            // owners can use stream references; viewers cannot be assumed to hold that buffer.
-            ownerEvent() {
+            // Stream references require the socket to have received its initial reply snapshot.
+            streamedEvent() {
                 if (!diff.messages) return event;
                 const live = new Map(streaming.map((entry) => [entry.messageId, entry]));
                 let converted = false;
@@ -1576,44 +1606,118 @@ export function createGenerationJobs(options: {
         return owner?.token === job.token && owner.generationId === current.generationId ? current : null;
     }
 
-    /** Builds and encodes each needed projection once, sharing the text when no row converts. */
-    function sendJobChat(job: Job, event: GenerationEvent, ownerEvent?: () => GenerationChatPatchEvent): boolean {
+    /** Recovery is local to its socket; broadcasts diff each distinct delivered baseline once. */
+    function deliverJobChat(
+        job: Job,
+        mode: "patch" | "whole",
+        stored?: string,
+        target?: WebSocket,
+    ): GenerationEvent | null {
         expireSilentOwners(job);
-        let owner: GenerationChatPatchEvent | undefined;
+        const sockets = target ? [target] : allSockets(job);
+        const builds = new Map<ChatBaseline | null, ReturnType<typeof jobChatEvent>>();
+        const projections = new Map<GenerationEvent, GenerationEvent>();
+        const fieldProjections = new Map<GenerationEvent, GenerationEvent>();
         const frames = new Map<GenerationEvent, { text: string; bytes: number }>();
-        let taken = false;
-        for (const ws of allSockets(job)) {
-            const projection =
-                job.sockets.has(ws) && streamedRows.has(ws) && ownerEvent ? (owner ??= ownerEvent()) : event;
-            let frame = frames.get(projection);
-            if (!frame) {
-                const text = JSON.stringify(projection);
-                frame = { text, bytes: Buffer.byteLength(text) };
-                frames.set(projection, frame);
+        let delivered: ReturnType<typeof jobChatEvent> = null;
+        let result: GenerationEvent | null = null;
+        // Even with no socket, callers need a receipt of the stored chat.
+        for (const ws of sockets.length ? sockets : [undefined]) {
+            const base = mode === "patch" ? ((ws ? socketChats.get(ws)?.baseline : undefined) ?? job.sentChat) : null;
+            let built = builds.get(base);
+            if (built === undefined) {
+                built = jobChatEvent(job, mode, stored, base);
+                builds.set(base, built);
             }
-            taken = sendSocket(job, ws, frame.text, frame.bytes) || taken;
+            if (!built) continue;
+            result = built.event;
+            if (!ws) continue;
+            let event = built.event;
+            const streaming = JSON.stringify("streaming" in event ? event.streaming : []);
+            const sent = socketChats.get(ws);
+            if (
+                !target &&
+                mode === "patch" &&
+                job.generated.size === 0 &&
+                sent?.baseline.revision === built.baseline.revision &&
+                sent.streaming === streaming
+            ) {
+                // A targeted recovery can already cover this broadcast. Forced generated rows
+                // still need delivery because the follower may be displaying streamed text.
+                continue;
+            }
+            if (streamedRows.has(ws) && (job.sockets.has(ws) || replySeeded.has(ws)) && built.streamedEvent) {
+                if (!projections.has(event)) projections.set(event, built.streamedEvent());
+                event = projections.get(event)!;
+            }
+            if (fieldMetadata.has(ws) && event.type === "chatPatch" && event.meta && base) {
+                if (!fieldProjections.has(event)) {
+                    const { meta, ...rest } = event;
+                    const fields = chatMetaFields(JSON.parse(base.meta), meta);
+                    const unrepresentable =
+                        fields &&
+                        [...Object.keys(fields.set), ...fields.remove].some(
+                            (field) => field === "__proto__" || field === "message",
+                        );
+                    fieldProjections.set(
+                        event,
+                        unrepresentable ? event : { ...rest, ...(fields ? { metaFields: fields } : {}) },
+                    );
+                }
+                event = fieldProjections.get(event)!;
+            }
+            let frame = frames.get(event);
+            if (!frame) {
+                const text = JSON.stringify(event);
+                frames.set(event, (frame = { text, bytes: Buffer.byteLength(text) }));
+            }
+            if (sendSocket(job, ws, frame.text, frame.bytes)) {
+                socketChats.set(ws, {
+                    baseline: built.baseline,
+                    streaming,
+                });
+                delivered = built;
+            }
         }
-        return taken;
+        // A targeted recovery cannot retire rows still needed by another follower.
+        if (delivered && (!target || !allSockets(job).some((ws) => ws !== target && ws.readyState === ws.OPEN))) {
+            job.sentChat = delivered.baseline;
+            const streaming = new Set(
+                ("streaming" in delivered.event ? delivered.event.streaming : undefined)?.map(
+                    (entry) => entry.messageId,
+                ),
+            );
+            for (const id of job.generated) if (!streaming.has(id)) job.generated.delete(id);
+        }
+        return result;
     }
 
-    /** Either chat projection being taken advances the one baseline; callers receive the full-row event. */
-    function deliverJobChat(job: Job, mode: "patch" | "whole", stored?: string): GenerationEvent | null {
-        const built = jobChatEvent(job, mode, stored);
-        if (!built) {
-            return null;
-        }
-        if (sendJobChat(job, built.event, built.ownerEvent)) {
-            job.sentChat = built.baseline;
-            // Delivery releases finished or removed rows; an undelivered event changes neither
-            // the sent baseline nor the forced rows. There is no client acknowledgement.
-            const streaming = new Set(
-                ("streaming" in built.event ? built.event.streaming : undefined)?.map((entry) => entry.messageId),
-            );
-            for (const id of job.generated) {
-                if (!streaming.has(id)) job.generated.delete(id);
+    function attachChat(job: Job, ws: WebSocket, revision: string | null) {
+        const { characterId, chatId } = job.context;
+        const stored = readChatRevision(job, characterId, chatId);
+        const streaming = streamingIn(job, characterId, chatId);
+        if (revision && revision === stored && (job.ended ? streaming.length === 0 : job.generated.size === 0)) {
+            if (!job.ended) {
+                const baseline =
+                    job.workingChat?.revision === stored ? job.workingChat : jobChatEvent(job, "whole")?.baseline;
+                if (baseline) {
+                    socketChats.set(ws, { baseline, streaming: JSON.stringify(streaming) });
+                    if (
+                        !job.sentChat ||
+                        !allSockets(job).some((other) => other !== ws && other.readyState === other.OPEN)
+                    )
+                        job.sentChat = baseline;
+                }
             }
+            return;
         }
-        return built.event;
+        // Legacy attaches keep their patch recovery; an explicit mismatched revision goes whole.
+        deliverJobChat(
+            job,
+            !job.ended && (revision === null || revision === job.sentChat?.revision) ? "patch" : "whole",
+            stored ?? undefined,
+            ws,
+        );
     }
 
     function recordEvent(job: Job, kindName: string, id: string): GenerationEvent | null {
@@ -1647,7 +1751,19 @@ export function createGenerationJobs(options: {
     }
 
     function sendChat(job: Job) {
-        deliverJobChat(job, "patch");
+        const sockets = allSockets(job).filter((ws) => ws.readyState === ws.OPEN);
+        const { characterId, chatId } = job.context;
+        const revision = readChatRevision(job, characterId, chatId);
+        const streaming = JSON.stringify(streamingIn(job, characterId, chatId));
+        if (
+            sockets.length &&
+            sockets.every((ws) => {
+                const sent = socketChats.get(ws);
+                return sent?.baseline.revision === revision && sent.streaming === streaming;
+            })
+        )
+            return;
+        deliverJobChat(job, "patch", revision ?? undefined);
     }
 
     function receiptOf(event: GenerationEvent): HydrationReceipt {
@@ -1664,8 +1780,7 @@ export function createGenerationJobs(options: {
     }
 
     /**
-     * Every record the job sent other than its chat, read now (attach and the callback barrier send
-     * them after the job chat).
+     * Every tracked record other than the job chat, read fresh for the attaching socket.
      */
     function freshRecords(job: Job): GenerationEvent[] {
         const events: GenerationEvent[] = [];
@@ -1683,7 +1798,7 @@ export function createGenerationJobs(options: {
     }
 
     /**
-     * The callback barrier: the job chat (`hydrateJobChat`), then `freshRecords`, after a pending own
+     * The callback barrier: the job chat (`hydrateJobChat`), then tracked records or receipts, after a pending own
      * write is written (its chat event, or this barrier's, carries it). Returns their receipts, the
      * job chat's first (synchronously: each receipt names the copy sent, or the job chat's last copy
      * a socket took when nothing was sent).
@@ -1692,11 +1807,33 @@ export function createGenerationJobs(options: {
     function hydrateAll(job: Job): HydrationReceipt[] {
         job.pendingFlush?.();
         const chat = hydrateJobChat(job);
-        const events = freshRecords(job);
-        for (const event of events) {
-            send(job, event);
+        const receipts: HydrationReceipt[] = [];
+        const sockets = allSockets(job).filter((ws) => ws.readyState === ws.OPEN);
+        for (const [key, ref] of job.refs) {
+            if (ref.kind === "chats" && ref.characterId === job.context.characterId && ref.id === job.context.chatId)
+                continue;
+            const kind = kinds.get(ref.kind);
+            const revision =
+                ref.kind === "chats"
+                    ? readChatRevision(job, ref.characterId!, ref.id)
+                    : kind && store.epoch() === job.epoch
+                      ? store.revisionOf(kind, ref.id)
+                      : null;
+            if (!revision) continue;
+            if (
+                sockets.length &&
+                sockets.every((ws) => recordReceipts.has(ws) && job.sentRecords.get(ws)?.get(key) === revision)
+            ) {
+                receipts.push({ ...ref, revision });
+                continue;
+            }
+            const event =
+                ref.kind === "chats" ? chatEvent(job, ref.characterId!, ref.id) : recordEvent(job, ref.kind, ref.id);
+            if (event) {
+                send(job, event);
+                receipts.push(receiptOf(event));
+            }
         }
-        const receipts = events.map(receiptOf);
         return chat ? [chat, ...receipts] : receipts;
     }
 
@@ -2428,6 +2565,7 @@ export function createGenerationJobs(options: {
             },
             refs: new Map(),
             sentChat: admitted,
+            sentRecords: new WeakMap(),
             workingChat: admitted,
             generated: new Set(),
             lockChats: new Map(),
@@ -2727,6 +2865,9 @@ export function createGenerationJobs(options: {
         ticket: Job["ticket"],
         takesStreamedRows: boolean,
         proto: number | null,
+        metaFields: boolean,
+        receipts: boolean,
+        chatRevision: string | null,
     ) {
         const deliveredBeforeExpiry = job.channelLink.hasDeliveredRequests();
         expireSilentOwners(job);
@@ -2750,6 +2891,8 @@ export function createGenerationJobs(options: {
         if (negotiated) liveness.set(ws, { lastFrameAt: clock(), timer: null });
         if (hydratesByPatch) patchHydration.add(ws);
         if (takesStreamedRows) streamedRows.add(ws);
+        if (metaFields) fieldMetadata.add(ws);
+        if (receipts) recordReceipts.add(ws);
         socketFlags.set(ws, { proto });
         console.info(`[Generation socket] proto=${proto ?? "none"}`);
         const owner = (!!ticket || !viewer) && clientId === job.ownerClientId;
@@ -2768,13 +2911,14 @@ export function createGenerationJobs(options: {
             if (!job.ended && job.retry !== null) events.push({ type: "retry", epoch: job.epoch, retry: job.retry });
             const current = currentReply(job);
             if (current) events.push(current);
-            for (const event of events) sendSocket(job, ws, JSON.stringify(event));
+            for (const event of events) sendResource(job, ws, event);
+            replySeeded.add(ws);
         };
         const switched = takingOver && !deliveredBeforeExpiry && switchOwner(job, snapshot);
         if (takingOver && !switched) scheduleSwitch(job);
         if (!switched) {
             sendSocket(job, ws, JSON.stringify(roleEvent(job, ws)));
-            deliverJobChat(job, job.ended ? "whole" : "patch");
+            attachChat(job, ws, chatRevision);
             snapshot();
             if (!job.ended && owner) {
                 job.channelLink.handleAttach(attachedAudiences(job));
@@ -2814,13 +2958,13 @@ export function createGenerationJobs(options: {
                 return;
             }
             if (isReplyResyncRequest(message)) {
-                if (!job.ended && job.current?.messageId) send(job, job.current);
+                if (!job.ended && job.current?.messageId) sendSocket(job, ws, JSON.stringify(job.current));
                 return;
             }
             if (isResyncRequest(message)) {
-                if (!job.ended && deliverJobChat(job, "whole")) {
+                if (!job.ended && deliverJobChat(job, "whole", undefined, ws)) {
                     const current = currentReply(job);
-                    if (current) send(job, current);
+                    if (current) sendSocket(job, ws, JSON.stringify(current));
                 }
                 return;
             }
@@ -2942,6 +3086,9 @@ export function createGenerationJobs(options: {
                         ticket,
                         url.searchParams.get("rows") === "streamed",
                         proto,
+                        url.searchParams.get("meta") === "fields",
+                        url.searchParams.get("records") === "receipt",
+                        url.searchParams.get("chatRevision"),
                     );
                 });
             } catch {

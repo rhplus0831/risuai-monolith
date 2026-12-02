@@ -518,7 +518,13 @@ describe("POST /api/resources/batch with chats", () => {
         });
         expect(batch.status).toBe(200);
         all = await readAll(s);
-        expect(all).toEqual({ epoch: s.epoch, kinds: { characters: [] }, chats: [], chatOrders: [] });
+        expect(all).toEqual({
+            epoch: s.epoch,
+            cursor: expect.any(Number),
+            kinds: { characters: [] },
+            chats: [],
+            chatOrders: [],
+        });
         // The old chat token names nothing now: a chat-only write is a 409 with revision null.
         const late = await post(s, { chats: [group("k", tokens.chat, [{ op: "setText", id: "a", text: "x" }])] });
         expect(late.status).toBe(409);

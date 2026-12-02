@@ -8,6 +8,7 @@ import {
 } from "../../../shared/rerollCandidates.ts";
 import type { DatabaseSync } from "node:sqlite";
 import type {
+    ChatOp,
     ChatConflict,
     ChatGroupResult,
     ChatOrderConflict,
@@ -474,6 +475,8 @@ type PreparedOp =
     | { op: "append"; messages: PreparedMessage[]; anchor: { start: true } | { end: true } | { after: string } }
     | { op: "setMessage"; message: PreparedMessage; generation: Generation | null }
     | { op: "setText"; id: string; text: string; generation: Generation | null }
+    | (Extract<ChatOp, { op: "patchText" }> & { generation: null })
+    | Extract<ChatOp, { op: "patchLore" }>
     | { op: "patchMessage"; id: string; set: Record<string, unknown>; unset: string[] }
     | { op: "remove"; ids: string[]; retract: boolean }
     | { op: "begin"; id: string; generationId: string }
@@ -767,7 +770,7 @@ function summaryWithTime(text: string, lastMessageAt: number | undefined, trashe
  * Built from entries, so a map entry named like an `Object.prototype` member (`__proto__`) stays an
  * own key, and no value is `undefined`.
  */
-function chatMetaFields(before: Record<string, unknown>, after: Record<string, unknown>): ChatMetaFields | null {
+export function chatMetaFields(before: Record<string, unknown>, after: Record<string, unknown>): ChatMetaFields | null {
     const remove = Object.keys(before).filter((key) => !Object.hasOwn(after, key));
     const set: [string, unknown][] = [];
     const merge: [string, Record<string, unknown>][] = [];
@@ -1108,6 +1111,64 @@ function prepareOp(raw: unknown, chatId: string): PreparedOp {
             };
         case "patchMessage":
             return preparePatchMessage(raw);
+        case "patchText":
+            if (
+                !isValidResourceId(raw.id) ||
+                typeof raw.insert !== "string" ||
+                !isNonNegativeSafeInteger(raw.start) ||
+                !isNonNegativeSafeInteger(raw.deleteCount) ||
+                !isNonNegativeSafeInteger(raw.baseLength) ||
+                raw.start + raw.deleteCount > raw.baseLength ||
+                typeof raw.baseHash !== "string" ||
+                !/^[0-9a-f]{14}$/.test(raw.baseHash) ||
+                raw.generation !== undefined
+            ) {
+                throw new ResourceValidationError("patchText must name an id, replacement span and base text hash");
+            }
+            return {
+                op: "patchText",
+                id: raw.id,
+                start: raw.start as number,
+                deleteCount: raw.deleteCount as number,
+                insert: raw.insert,
+                baseLength: raw.baseLength,
+                baseHash: raw.baseHash,
+                generation: null,
+            };
+        case "patchLore": {
+            const field = raw.field;
+            const order = raw.order;
+            const set = raw.set === undefined ? {} : raw.set;
+            const remove = raw.remove === undefined ? [] : raw.remove;
+            const ids = (value: unknown): value is string[] =>
+                Array.isArray(value) &&
+                value.every((id) => typeof id === "string" && id.length > 0) &&
+                new Set(value).size === value.length;
+            if (
+                raw.id !== undefined ||
+                (field !== "localLore" && field !== "loreOverrides") ||
+                !ids(order) ||
+                !ids(remove) ||
+                !isPlainObject(set) ||
+                remove.some((id) => order.includes(id)) ||
+                Object.keys(set).some((id) => !order.includes(id))
+            ) {
+                throw new ResourceValidationError(
+                    "patchLore must name a lore field, unique order, set entries and removals",
+                );
+            }
+            for (const [id, value] of Object.entries(set)) {
+                if (
+                    !isPlainObject(value) ||
+                    (field === "localLore"
+                        ? value.id !== id
+                        : !isPlainObject(value.entry) || value.entry.id !== id || typeof value.off !== "boolean")
+                ) {
+                    throw new ResourceValidationError("patchLore set entries must carry their matching lore id");
+                }
+            }
+            return { op: "patchLore", field, order, set: serialize(set).stored as Record<string, unknown>, remove };
+        }
         case "setText":
             if (!isValidResourceId(raw.id) || typeof raw.text !== "string") {
                 throw new ResourceValidationError("setText must be { id, text }");
@@ -1348,6 +1409,7 @@ function lockedTargets(group: PreparedChatGroup): { chat: boolean; messages: Set
                 messages.add(op.message.id);
                 break;
             case "setText":
+            case "patchText":
             case "patchMessage":
             case "begin":
             case "setTranslation":
@@ -2531,6 +2593,43 @@ export function createChatTables(
                     applied += 1;
                     break;
                 }
+                case "patchLore": {
+                    const current = JSON.parse(row!.meta) as Record<string, unknown>;
+                    const items = current[op.field];
+                    if (!Array.isArray(items)) conflictHere(row);
+                    const stored = new Map<string, unknown>();
+                    for (const value of items as unknown[]) {
+                        const id = isPlainObject(value)
+                            ? op.field === "localLore"
+                                ? value.id
+                                : isPlainObject(value.entry)
+                                  ? value.entry.id
+                                  : undefined
+                            : undefined;
+                        if (typeof id !== "string" || !id.length || stored.has(id)) conflictHere(row);
+                        stored.set(id as string, value);
+                    }
+                    const set = op.set ?? {};
+                    const order = new Set(op.order);
+                    const remove = new Set(op.remove ?? []);
+                    if (
+                        op.order.some((id) => !Object.hasOwn(set, id) && !stored.has(id)) ||
+                        [...stored.keys()].some((id) => !order.has(id) && !remove.has(id))
+                    )
+                        conflictHere(row);
+                    if (patchBase && summaryBefore === undefined)
+                        summaryBefore = freshSummaryText(row!.seq, row!.revision, { meta: row!.meta });
+                    current[op.field] = op.order.map((id) => (Object.hasOwn(set, id) ? set[id] : stored.get(id)));
+                    const { text: meta, stored: copy } = serialize(
+                        normalizeChatMeta(current, chatId, { checkMemos: false }),
+                    );
+                    summaryAfter = summaryText(copy as Record<string, unknown>);
+                    writeChatMeta({ kind: "update", seq: chatSeq, revision: row!.revision, meta }, summaryAfter);
+                    row = { ...row!, meta };
+                    metaChanged = true;
+                    applied += 1;
+                    break;
+                }
                 case "meta": {
                     if (patchBase && summaryBefore === undefined) {
                         summaryBefore = freshSummaryText(row!.seq, row!.revision, { meta: row!.meta });
@@ -2710,6 +2809,7 @@ export function createChatTables(
                 }
                 case "setMessage":
                 case "setText":
+                case "patchText":
                 case "patchMessage": {
                     const id = op.op === "setMessage" ? op.message.id : op.id;
                     const existing = selectMessage.get(chatSeq, id) as MessageRow | undefined;
@@ -2783,11 +2883,29 @@ export function createChatTables(
                         text = serialize(normalizeMessage(message, true)).text;
                     } else {
                         const message = JSON.parse(existing!.data) as Record<string, unknown>;
-                        rewrites = message.data !== op.text;
-                        message.data = op.text;
+                        let value: string;
+                        if (op.op === "patchText") {
+                            const stored = message.data;
+                            if (
+                                typeof stored !== "string" ||
+                                stored.length !== op.baseLength ||
+                                textHash(stored) !== op.baseHash ||
+                                op.start < 0 ||
+                                op.deleteCount < 0 ||
+                                op.start > stored.length ||
+                                op.deleteCount > stored.length - op.start
+                            )
+                                conflictHere(row);
+                            value =
+                                (stored as string).slice(0, op.start) +
+                                op.insert +
+                                (stored as string).slice(op.start + op.deleteCount);
+                        } else value = op.text;
+                        rewrites = message.data !== value;
+                        message.data = value;
                         text = serialize(message).text;
                     }
-                    if (op.op !== "setText") {
+                    if (op.op !== "setText" && op.op !== "patchText") {
                         // A field patch retains the counter the writer already holds from earlier ops.
                         if (op.op === "setMessage" || !candidateWrites.has(id)) {
                             expectCandidateRevision(

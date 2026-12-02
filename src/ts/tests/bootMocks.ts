@@ -256,6 +256,7 @@ export function createBootMock<K extends keyof BootModules>(
             LLMModels: [],
         },
         eventFeed: {
+            seedEventFeedFromBoot: vi.fn(),
             serverRerollsInPlace: vi.fn(() => false),
             awaitServerRerollsInPlace: vi.fn(async () => false),
             REROLL_HELLO_WAIT_MS: 5_000,

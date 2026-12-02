@@ -244,6 +244,7 @@ export function readBoot(
     return {
         format: BOOT_RESOURCE_FORMAT,
         epoch: rest.epoch,
+        cursor: store.cursor(),
         kinds: result,
         ...(request.chatSummaries
             ? {

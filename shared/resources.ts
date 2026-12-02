@@ -228,6 +228,8 @@ export type ChatReadRecord = ChatRecord & { streaming?: StreamingMessage[] };
  */
 export type ResourceReadKindsResult = {
     epoch: string;
+    /** Committed change-log cursor sampled synchronously with this snapshot. */
+    cursor?: number;
     kinds: Record<string, ResourceRecord[]>;
     /** With `chats=1`: every chat and every chat order. */
     chats?: ChatReadRecord[];
@@ -244,6 +246,8 @@ export type ResourceReadKindsResult = {
  */
 export type ResourceReadRefsResult = {
     epoch: string;
+    /** Named summaries; a missing chat has a null revision. */
+    chatSummaries?: (ChatSummary | { characterId: string; id: string; revision: null })[];
     items: { kind: string; id: string; revision: string | null; data: unknown }[];
     /** The named chats; a missing one has revision and data null. */
     chats?: (ChatReadRecord | { characterId: string; id: string; revision: null; data: null })[];
@@ -277,6 +281,7 @@ export const MAX_READ_RESPONSE_BYTES = 16 * 1024 * 1024;
 
 /** The entries a read names. `kind` is the resource kind name. */
 export type ResourceReadEntries = {
+    chatSummaries?: readonly { characterId: string; id: string }[];
     refs: readonly { kind: string; id: string }[];
     chats: readonly { characterId: string; id: string }[];
     chatRows: readonly { characterId: string; id: string; revision: string; messageIds: string[]; meta: string[] }[];
@@ -421,6 +426,7 @@ export type ResourceBootRecord =
 export type ResourceBootResult = {
     format: typeof BOOT_RESOURCE_FORMAT;
     epoch: string;
+    cursor?: number;
     /** Every requested kind, each record in creation order (as `GET /api/resources`). */
     kinds: Record<string, ResourceBootRecord[]>;
     chatSummaries?: ChatSummary[];
@@ -493,7 +499,7 @@ export type RecordWritePatch =
  * new or changed rows once each, in final stored order, with the preceding row's id (`after`, null
  * at the start). `removed` names ids deleted from the base; `meta`, when present, replaces all chat fields except
  * `message`. `count` is the final message count. Job socket patches also carry generated rows and
- * always carry the metadata whole.
+ * may negotiate metadata field deltas.
  */
 export type ChatPatchBody = {
     baseRevision: string;
@@ -614,7 +620,7 @@ export type ChangeSet = {
         characterId: string;
         id: string;
         revision: string | null;
-        /** Absent on tombstones, cursor replay, and notices from older servers. */
+        /** Absent on tombstones, uncached replay entries, and notices from older servers. */
         trashedAt?: number | null;
         patch?: ChatPatchBody;
         delta?: ChatDeltaBody;
@@ -638,7 +644,8 @@ export type ResourceRevisionListing = {
 
 /**
  * `GET /api/resources/revisions?since=&until=&epoch=`: refs with `since < cursor <= until`,
- * coalesced per key, without payloads. A different epoch returns only its epoch and current cursor.
+ * coalesced per key, with bounded retained payloads only for exact bases. A different epoch
+ * returns only its epoch and current cursor.
  * Older servers omit the replay fields; callers then use the whole revision listing.
  */
 export type ResourceChangesSince = {

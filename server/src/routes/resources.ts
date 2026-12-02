@@ -224,6 +224,7 @@ export function registerResourceRoutes(
             refs = [],
             chats = [],
             chatRows = [],
+            chatSummaries = [],
             chatCollections = [],
             chatSummaryCollections = [],
             continue: canContinue,
@@ -234,6 +235,7 @@ export function registerResourceRoutes(
                 400,
             );
         }
+        if (!Array.isArray(chatSummaries)) return c.json({ error: "chatSummaries must be an array" }, 400);
         if (!Array.isArray(chatRows)) {
             return c.json({ error: "chatRows must be an array" }, 400);
         }
@@ -244,7 +246,12 @@ export function registerResourceRoutes(
             return c.json({ error: "continue must be a boolean" }, 400);
         }
         const total =
-            refs.length + chats.length + chatRows.length + chatCollections.length + chatSummaryCollections.length;
+            refs.length +
+            chats.length +
+            chatRows.length +
+            chatCollections.length +
+            chatSummaryCollections.length +
+            chatSummaries.length;
         if (total === 0 || total > MAX_BATCH_OPERATIONS) {
             return c.json({ error: `Body must name 1 to ${MAX_BATCH_OPERATIONS} entries` }, 400);
         }
@@ -263,6 +270,13 @@ export function registerResourceRoutes(
                 return c.json({ error: `chats[${index}] must name a valid characterId and id` }, 400);
             }
             chatRefs.set(`${ref.characterId}\u0000${ref.id}`, { characterId: ref.characterId, id: ref.id });
+        }
+        const summaryRefs = new Map<string, { characterId: string; id: string }>();
+        for (const [index, ref] of chatSummaries.entries()) {
+            if (!isPlainObject(ref) || !isValidResourceId(ref.characterId) || !isValidResourceId(ref.id)) {
+                return c.json({ error: `chatSummaries[${index}] must name a valid characterId and id` }, 400);
+            }
+            summaryRefs.set(`${ref.characterId}\0${ref.id}`, { characterId: ref.characterId, id: ref.id });
         }
         const rowRefs = new Map<string, ResourceReadEntries["chatRows"][number]>();
         for (const [index, ref] of chatRows.entries()) {
@@ -308,6 +322,9 @@ export function registerResourceRoutes(
         const options = {
             chats: [...chatRefs.values()],
             chatRows: [...rowRefs.values()],
+            ...(Object.hasOwn(parsed.body as object, "chatSummaries")
+                ? { chatSummaries: [...summaryRefs.values()] }
+                : {}),
             chatCollections: [...new Set(chatCollections)],
             chatSummaryCollections: [...new Set(chatSummaryCollections)],
             memoryProjection: true,

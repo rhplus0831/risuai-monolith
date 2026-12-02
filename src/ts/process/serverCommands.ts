@@ -873,6 +873,7 @@ async function followOnce(
             {
                 ...(ticket ? { ticket } : {}),
                 initiallyViewing: lifecycle.role === "viewer" || lifecycle.role === "pending",
+                chatRevision: heldChatRevision(ref),
             },
         );
         lifecycle.active = follow;

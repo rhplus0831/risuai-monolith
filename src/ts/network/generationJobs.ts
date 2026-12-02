@@ -965,7 +965,7 @@ function attachStamp(): number {
 export function followGenerationJob(
     jobId: string,
     onEvent: (event: GenerationEvent) => void,
-    options: { ticket?: string; initiallyViewing?: boolean } = {},
+    options: { ticket?: string; initiallyViewing?: boolean; chatRevision?: string | null } = {},
 ): GenerationFollow {
     liveJobs.add(jobId);
     let ws: WebSocket | null = null;
@@ -1030,7 +1030,8 @@ export function followGenerationJob(
         const url =
             `${protocol}//${location.host}/api/generations/${encodeURIComponent(jobId)}/ws` +
             `?risu-auth=${encodeURIComponent(auth)}&clientId=${encodeURIComponent(generationClientId())}` +
-            `&attach=${stamp}&liveness=1&hydration=patch&rows=streamed&proto=1` +
+            `&attach=${stamp}&liveness=1&hydration=patch&rows=streamed&meta=fields&records=receipt&proto=1` +
+            (options.chatRevision ? `&chatRevision=${encodeURIComponent(options.chatRevision)}` : "") +
             (options.ticket ? `&ticket=${encodeURIComponent(options.ticket)}` : "");
         const socket = new WebSocket(url);
         ws = socket;
@@ -1339,6 +1340,7 @@ export function applyGenerationEvent(
                     baseRevision: event.baseRevision,
                     revision: event.revision,
                     meta: event.meta,
+                    metaFields: event.metaFields,
                     removed: event.removed,
                     messages: event.messages,
                     count: event.count,

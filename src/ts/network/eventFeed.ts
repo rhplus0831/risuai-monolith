@@ -12,7 +12,12 @@ import { get, readonly, writable } from "svelte/store";
 import { noteGenerationFrame, replaceGenerations, resetGenerationProgress } from "../process/generationProgress.svelte";
 import { generationClientId } from "./generationJobs";
 import { EVENT_FEED_PATH, type EventFeedFrame } from "../../../shared/events.ts";
-import { revisionDigest, type ChangeSet, type ResourceRevisionListing } from "../../../shared/resources.ts";
+import {
+    revisionDigest,
+    type ChangeSet,
+    type ResourceRevisionListing,
+    type ResourceReadKindsResult,
+} from "../../../shared/resources.ts";
 import {
     epochMismatch,
     getResourceEpoch,
@@ -201,6 +206,24 @@ function seedAdvertised(listing: ResourceRevisionListing, overlay: RevisionMap) 
     advertised = { epoch: listing.epoch, rows };
 }
 
+/** Capture the server snapshot before normalization or journal recovery changes the mirror. */
+export function seedEventFeedFromBoot(snapshot: ResourceReadKindsResult) {
+    // Both boot forms include trashed chats and all requested kinds. A partial snapshot fails
+    // the hello digest safely and falls back to the complete listing.
+    const listing: ResourceRevisionListing = {
+        epoch: snapshot.epoch,
+        resources: Object.entries(snapshot.kinds).flatMap(([kind, records]) =>
+            records.map(({ id, revision }) => ({ kind, id, revision })),
+        ),
+        chats: ([...(snapshot.chats ?? snapshot.chatSummaries ?? [])] as ResourceRevisionListing["chats"]).map(
+            ({ characterId, id, revision, trashedAt }) => ({ characterId, id, revision, trashedAt: trashedAt ?? null }),
+        ),
+        chatOrders: (snapshot.chatOrders ?? []).map(({ characterId, revision }) => ({ characterId, revision })),
+    };
+    seedAdvertised(listing, emptyRevisionMap());
+    heldCursor = isCursor(snapshot.cursor) ? snapshot.cursor : null;
+}
+
 function advertisedListing(): ResourceRevisionListing | null {
     if (!advertised) return null;
     return revisionListing(advertised.epoch, advertised.rows);
@@ -358,6 +381,7 @@ async function reconcile(
     try {
         if (gen !== generation) return;
         let listing = advertised?.epoch === getResourceEpoch() ? advertisedListing() : null;
+        let replayChanges: ChangeSet | undefined;
         let overlay: RevisionOverlay | null = null;
         if (!listing || typeof digest !== "string" || revisionDigest(listing) !== digest) {
             // Freeze before the first await: live frames keep changing advertised and the overlay,
@@ -400,7 +424,10 @@ async function reconcile(
                     if (!replay.expired && replay.changes && replay.cursor === helloCursor) {
                         applyRevisionChanges(frozen, replay.changes, true);
                         const replayed = revisionListing(epoch, frozen);
-                        if (revisionDigest(replayed) === digest) listing = replayed;
+                        if (revisionDigest(replayed) === digest) {
+                            listing = replayed;
+                            replayChanges = replay.changes;
+                        }
                     }
                 }
                 if (!listing) listing = await read(() => listRevisions({ signal: abort.signal }));
@@ -413,7 +440,20 @@ async function reconcile(
             // Fences use the replayed or fetched listing, never its overlay: a stale deletion in that
             // overlay must not release a fence for a chat the server has since recreated.
             noteMemoryTaskListing(hello, listing);
-            reconcileRemote(listing);
+            const hasPayload =
+                replayChanges &&
+                (replayChanges.resources.some((entry) => entry.patch || entry.entryPatch) ||
+                    replayChanges.chats.some(
+                        (entry) =>
+                            entry.patch ||
+                            entry.delta ||
+                            entry.rowDelta ||
+                            entry.rows ||
+                            entry.summary ||
+                            entry.summaryBase,
+                    ));
+            if (hasPayload) reconcileRemote(listing, replayChanges);
+            else reconcileRemote(listing);
             // Only the advertised map takes post-hello changes; fences and reconciliation saw the
             // unoverlaid replay or listing, including the final incarnation of every recreated chat.
             if (overlay) {

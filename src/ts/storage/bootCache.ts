@@ -520,6 +520,7 @@ export function expandBootAnswer(answer: unknown, context: BootRequestContext): 
     }
     const snapshot: ResourceReadKindsResult = {
         epoch,
+        ...(typeof answer.cursor === "number" ? { cursor: answer.cursor } : {}),
         kinds: resultKinds,
         chatSummaries: summaries,
         chatOrders: orders,

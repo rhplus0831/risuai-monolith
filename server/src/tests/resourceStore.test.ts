@@ -90,6 +90,7 @@ describe("bounded revision replay", () => {
         const before = store.readKinds([characters], { chats: true });
         const chat = store.readChatSource("c", "k");
         const sibling = store.put(root, "sibling", { value: 1 }, null);
+        const cursorBeforeBatch = store.cursor();
 
         let error: unknown;
         try {
@@ -106,7 +107,8 @@ describe("bounded revision replay", () => {
         expect((error as ResourceBatchConflictError).conflicts).toEqual([
             { kind: "characters", id: "c", revision: current.revision },
         ]);
-        expect(store.readKinds([characters], { chats: true })).toEqual(before);
+        expect(store.cursor()).toBe(cursorBeforeBatch);
+        expect(store.readKinds([characters], { chats: true })).toEqual({ ...before, cursor: cursorBeforeBatch });
         expect(store.readChatSource("c", "k")).toEqual(chat);
         expect(store.get(root, "sibling")).toEqual(sibling);
     });
@@ -130,7 +132,7 @@ describe("bounded revision replay", () => {
         expect(store.cursor()).toBe(6); // Record, two chats, one final order.
         replay(store, 2, 6, {
             resources: [{ kind: "root", id: "r", revision: batch.results[0].revision }],
-            chats: batch.chats.map(({ characterId, id, revision }) => ({ characterId, id, revision })),
+            chats: batch.chats.map(({ characterId, id, revision }) => ({ characterId, id, revision, trashedAt: null })),
             chatOrders: [order()],
         });
         const reordered = store.applyChanges({
@@ -193,7 +195,7 @@ describe("bounded revision replay", () => {
         expect(store.cursor()).toBe(16);
         replay(store, 13, 16, {
             resources: [{ kind: "characters", id: "d", revision: created.results[0].revision }],
-            chats: [{ characterId: "d", id: "k", revision: created.chats[0].revision }],
+            chats: [{ characterId: "d", id: "k", revision: created.chats[0].revision, trashedAt: null }],
             chatOrders: created.chatOrders.map(({ characterId, revision }) => ({ characterId, revision })),
         });
         store.applyChanges({
@@ -229,8 +231,24 @@ describe("bounded revision replay", () => {
             ],
         });
         expect(store.cursor()).toBe(15);
-        // Replay stays bare: the trashed revision without its mark.
-        replay(store, 9, 10, { ...empty, chats: [{ characterId: "c", id: "k", revision: trashed.revision }] });
+        // Single-write replay retains its trashed mark and summary metadata.
+        expect(store.listChanges(9, 10, store.epoch())).toMatchObject({
+            epoch: store.epoch(),
+            cursor: 10,
+            changes: {
+                resources: [],
+                chatOrders: [],
+                chats: [
+                    {
+                        characterId: "c",
+                        id: "k",
+                        revision: trashed.revision,
+                        trashedAt: expect.any(Number),
+                        summary: expect.objectContaining({ characterId: "c", id: "k", revision: trashed.revision }),
+                    },
+                ],
+            },
+        });
         for (const since of [9, 10]) {
             replay(store, since, 12, {
                 ...empty,
@@ -238,13 +256,30 @@ describe("bounded revision replay", () => {
                 chatOrders: [deletedOrder],
             });
         }
-        replay(store, 9, 15, {
-            ...empty,
-            chats: [{ characterId: "c", id: "k", revision: updated.chats[0].revision }],
-            chatOrders: recreated.chatOrders.map(({ characterId, revision }) => ({ characterId, revision })),
+        expect(store.listChanges(9, 15, store.epoch())).toMatchObject({
+            epoch: store.epoch(),
+            cursor: 15,
+            changes: {
+                resources: [],
+                chats: [
+                    {
+                        characterId: "c",
+                        id: "k",
+                        revision: updated.chats[0].revision,
+                        trashedAt: null,
+                        summary: expect.objectContaining({
+                            characterId: "c",
+                            id: "k",
+                            name: "new incarnation",
+                            revision: updated.chats[0].revision,
+                        }),
+                    },
+                ],
+                chatOrders: recreated.chatOrders.map(({ characterId, revision }) => ({ characterId, revision })),
+            },
         });
         const all = store.listChanges(4, 15, store.epoch());
-        expect(all.changes?.chats).toEqual([
+        expect(all.changes?.chats.map(({ characterId, id, revision }) => ({ characterId, id, revision }))).toEqual([
             { characterId: "c", id: "k", revision: updated.chats[0].revision },
             { characterId: "d", id: "k", revision: store.chatRevision("d", "k") },
             { characterId: "c", id: "j", revision: store.chatRevision("c", "j") },
@@ -618,9 +653,10 @@ describe("readKinds, readRefs, and applyBatch", () => {
         const p = store.put(presets, "p", 2, null).revision;
         expect(store.readKinds([presets, root])).toEqual({
             epoch: store.epoch(),
+            cursor: 2,
             kinds: { presets: [{ id: "p", revision: p, data: 2 }], root: [{ id: "a", revision: a, data: 1 }] },
         });
-        expect(store.readKinds([])).toEqual({ epoch: store.epoch(), kinds: {} });
+        expect(store.readKinds([])).toEqual({ epoch: store.epoch(), cursor: 2, kinds: {} });
         expect(
             store.readRefs([
                 { kind: root, id: "a" },

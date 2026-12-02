@@ -279,6 +279,7 @@ function readKey(list: keyof ResourceReadEntries, ...ids: string[]): string {
 function readKeys(entries: Partial<ResourceReadEntries>): Set<string> {
     return new Set([
         ...(entries.refs ?? []).map(({ kind, id }) => readKey("refs", kind, id)),
+        ...(entries.chatSummaries ?? []).map(({ characterId, id }) => readKey("chatSummaries", characterId, id)),
         ...(entries.chats ?? []).map(({ characterId, id }) => readKey("chats", characterId, id)),
         ...(entries.chatRows ?? []).map(({ characterId, id }) => readKey("chatRows", characterId, id)),
         ...(entries.chatCollections ?? []).map((id) => readKey("chatCollections", id)),
@@ -311,6 +312,10 @@ function mergeRounds(rounds: ResourceReadRefsResult[], requested: ReadonlySet<st
         rounds.map((round) => round.chats),
         ({ characterId, id }) => readKey("chats", characterId, id),
     );
+    const chatSummaries = merged(
+        rounds.map((round) => round.chatSummaries),
+        ({ characterId, id }) => readKey("chatSummaries", characterId, id),
+    );
     const chatRows = merged(
         rounds.map((round) => round.chatRows),
         ({ characterId, id }) => readKey("chatRows", characterId, id),
@@ -327,6 +332,7 @@ function mergeRounds(rounds: ResourceReadRefsResult[], requested: ReadonlySet<st
         ...rounds[0],
         ...(items && { items }),
         ...(chats && { chats }),
+        ...(chatSummaries && { chatSummaries }),
         ...(chatRows && { chatRows }),
         ...(chatCollections && { chatCollections }),
         ...(chatSummaryCollections && { chatSummaryCollections }),
@@ -352,6 +358,7 @@ export async function readRefs(
     options: {
         chats?: readonly { characterId: string; id: string }[];
         chatRows?: ResourceReadEntries["chatRows"];
+        chatSummaries?: ResourceReadEntries["chatSummaries"];
         chatCollections?: readonly string[];
         chatSummaryCollections?: readonly string[];
         signal?: AbortSignal;

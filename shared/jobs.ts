@@ -3,7 +3,7 @@ import type { LoreBudgetStop } from "./contextReport.ts";
 import type { Chat, MessageGenerationInfo } from "./database.ts";
 import type { LLMModel } from "./llm.ts";
 import type { OpenAIChat } from "./openai.ts";
-import type { ChatPatchBody } from "./resources.ts";
+import type { ChatMetaFields, ChatPatchBody } from "./resources.ts";
 import type { StructuredMemoryRebuildMode } from "./structuredMemory.ts";
 
 /**
@@ -12,7 +12,9 @@ import type { StructuredMemoryRebuildMode } from "./structuredMemory.ts";
  * aborts it. Any authenticated tab can read `/api/generations/current` and explicitly stop that
  * chat's named job through `/api/generations/stop`. One chat has at most one running job.
  * The job socket's optional `rows=streamed` query accepts raw checkpoint rows reconstructed from
- * the owner's stream buffer, independently of `hydration=patch` (incremental callback hydration).
+ * the follower's stream buffer after its initial reply snapshot. `meta=fields` accepts metadata
+ * field deltas; `records=receipt` accepts unchanged record receipts at callback barriers;
+ * `hydration=patch` accepts incremental chat hydration. `chatRevision` advertises the held chat copy.
  * Optional `proto` is a finite non-negative integer recorded per socket and logged (invalid or
  * absent: none), never enforced and never used to select capabilities.
  */
@@ -340,7 +342,8 @@ export type GenerationResourceEvent =
  * those no longer listed in `streaming`; later patches carry them only if their stored JSON changes
  * or the job begins generating them again. Each row carries the id of the message right before it
  * (`after`, null at the start). `meta` (the chat's fields without `message`) is present only when
- * it changed. `count` is the message count at `revision`. `streaming` is as in the chat `resource`
+ * it changed; `meta=fields` instead carries its `metaFields` delta when representable. The two
+ * metadata forms are mutually exclusive. `count` is the message count at `revision`. `streaming` is as in the chat `resource`
  * event. A client that cannot apply it sends `ChatResyncRequest`.
  * With `rows=streamed`, a carried row already in the base may instead be `{ after, id, streamed }`:
  * it is still locked to the named generation, its applied raw checkpoint covers exactly `seq`,
@@ -350,24 +353,25 @@ export type GenerationResourceEvent =
  * with `streaming`; otherwise the entire patch mismatches and asks for a whole-chat resync without
  * advancing the revision or claiming the checkpoint. At equality the buffer text is installed too.
  */
-export type GenerationChatPatchEvent = Omit<ChatPatchBody, "messages"> & {
-    messages?: (
-        | NonNullable<ChatPatchBody["messages"]>[number]
-        | { after: string | null; id: string; streamed: { generationId: string; seq: number } }
-    )[];
-    type: "chatPatch";
-    epoch: string;
-    characterId: string;
-    id: string;
-    revision: string;
-    streaming: StreamingMessage[];
-};
+export type GenerationChatPatchEvent = Omit<ChatPatchBody, "messages" | "meta"> &
+    ({ meta?: Record<string, unknown>; metaFields?: never } | { meta?: never; metaFields?: ChatMetaFields }) & {
+        messages?: (
+            | NonNullable<ChatPatchBody["messages"]>[number]
+            | { after: string | null; id: string; streamed: { generationId: string; seq: number } }
+        )[];
+        type: "chatPatch";
+        epoch: string;
+        characterId: string;
+        id: string;
+        revision: string;
+        streaming: StreamingMessage[];
+    };
 
-/** The owner asks for the job chat whole (client to server): a `chatPatch` did not apply. */
+/** A follower asks for the job chat whole (client to server): a `chatPatch` did not apply. */
 export type ChatResyncRequest = { type: "resync" };
 
 /**
- * The owner cannot reconstruct a chunk (client to server). Answers only the live job's current
+ * A follower cannot reconstruct a chunk (client to server). Answers only the live job's current
  * reply as a full-text `accepted`, if it has a message id; never sends the chat or changes its base.
  */
 export type ReplyResyncRequest = { type: "resyncReply" };

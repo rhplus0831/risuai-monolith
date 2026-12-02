@@ -1908,7 +1908,7 @@ describe("reconnecting through the revision log", () => {
         ws.open();
         hello(ws);
         await vi.advanceTimersByTimeAsync(0);
-        expect(requests).toEqual(["/api/resources/revisions"]);
+        expect(requests).toEqual([]);
         requests.length = 0;
         return {
             store,

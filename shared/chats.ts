@@ -48,7 +48,7 @@ export type MessageGeneration = { id: string; seq: number; final?: boolean };
  * the same group. A `begin` of the message's current or an earlier generation is a replay and
  * changes nothing.
  *
- * A `setText`, `setMessage`, `patchMessage`, or `setTranslation` whose message is gone when it runs
+ * A `setText`, `patchText`, `setMessage`, `patchMessage`, or `setTranslation` whose message is gone when it runs
  * changes nothing and is reported `missing` (`ChatGroupResult.targets`); the rest of the group still
  * applies. A single-id `remove` of a missing message is a no-op. These still conflict (the whole
  * batch rolls back): an `append` whose `after` anchor is gone, a `remove` of several ids one of which
@@ -84,6 +84,26 @@ export type ChatOp =
     | { op: "append"; messages: Message[]; anchor: MessageAnchor }
     | { op: "setMessage"; message: Message; generation?: MessageGeneration }
     | { op: "setText"; id: string; text: string; generation?: MessageGeneration }
+    /** A manual text replacement span, applied only to the exact text named by length and hash. */
+    | {
+          op: "patchText";
+          id: string;
+          start: number;
+          deleteCount: number;
+          insert: string;
+          baseLength: number;
+          baseHash: string;
+      }
+    /** Ordered lore entries by local `id`, or override `entry.id`; unmentioned stored entries cannot disappear. */
+    | {
+          op: "patchLore";
+          field: "localLore" | "loreOverrides";
+          /** This operation has no message target. */
+          id?: never;
+          order: string[];
+          set?: Record<string, unknown>;
+          remove?: string[];
+      }
     /**
      * Sets and unsets fields of one message on the row as stored: fields it does not name keep
      * another writer's values, also on a stale revision. A manual write, like a `setMessage` or
@@ -156,7 +176,7 @@ export type CheckpointOutcome = "applied" | "duplicate" | "ignored";
 export type TranslationOutcome = "applied" | "ignored";
 
 /**
- * Whether the message a `setText`, `setMessage`, `patchMessage`, or `setTranslation` names was there
+ * Whether the message a `setText`, `patchText`, `setMessage`, `patchMessage`, or `setTranslation` names was there
  * when the op ran: `applied` (it was; what the op then did is in `checkpoints` or `translations`) or
  * `missing` (it was gone: the op changed nothing, and the group's other ops still applied).
  */
@@ -196,7 +216,7 @@ export type ChatGroupResult = {
      */
     candidateRows?: { id: string; candidatesRevision: number | null; cleared?: true }[];
     /**
-     * One entry per `setText`, `setMessage`, `patchMessage`, and `setTranslation` op, in op order;
+     * One entry per `setText`, `patchText`, `setMessage`, `patchMessage`, and `setTranslation` op, in op order;
      * present only when one of them was `missing` (absent: every such op found its message).
      */
     targets?: TargetOutcome[];

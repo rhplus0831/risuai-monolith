@@ -415,6 +415,7 @@ type ChatRead = ChatRecord | { characterId: string; id: string; revision: null; 
 
 /** What `readRefs` names besides records. */
 type ReadRefsOptions = {
+    chatSummaries?: ResourceReadEntries["chatSummaries"];
     chats?: readonly { characterId: string; id: string }[];
     chatRows?: ResourceReadEntries["chatRows"];
     chatCollections?: readonly string[];
@@ -459,6 +460,7 @@ type PreparedOperation =
 type ChangeAccumulator = {
     /** Newest log row committed by this publication's transactions, never sampled at dispatch. */
     cursor?: number;
+    cursors: Map<string, number>;
     resources: Map<string, ChangeSet["resources"][number]>;
     chats: Map<string, ChangeSet["chats"][number]>;
     chatOrders: Map<string, ChangeSet["chatOrders"][number]>;
@@ -1160,8 +1162,28 @@ export function createResourceStore(options: {
     const selectCursor = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'changes'");
     const selectChangeFloor = db.prepare("SELECT MIN(cursor) AS oldest FROM changes");
     const selectChanges = db.prepare(
-        "SELECT kind, characterId, id, revision FROM changes WHERE cursor > ? AND cursor <= ? ORDER BY cursor",
+        "SELECT cursor, kind, characterId, id, revision FROM changes WHERE cursor > ? AND cursor <= ? ORDER BY cursor",
     );
+
+    const replayPayloads = new Map<number, { text: string; bytes: number }>();
+    let replayBytes = 0;
+    const replayKey = (kind: string, characterId: string | null, id: string) => JSON.stringify([kind, characterId, id]);
+    function retainPayload(cursor: number | undefined, entry: unknown) {
+        if (cursor === undefined) return;
+        const text = JSON.stringify(entry);
+        const bytes = Buffer.byteLength(text);
+        if (bytes > MAX_FEED_PUBLICATION_PATCH_BYTES) return;
+        const previous = replayPayloads.get(cursor);
+        if (previous) replayBytes -= previous.bytes;
+        replayPayloads.delete(cursor);
+        replayPayloads.set(cursor, { text, bytes });
+        replayBytes += bytes;
+        while (replayPayloads.size > 4096 || replayBytes > 2 * 1024 * 1024) {
+            const oldest = replayPayloads.keys().next().value!;
+            replayBytes -= replayPayloads.get(oldest)!.bytes;
+            replayPayloads.delete(oldest);
+        }
+    }
 
     function cursor(): number {
         assertOpen();
@@ -1251,14 +1273,17 @@ export function createResourceStore(options: {
             if (sourceReplaced) memoryTables.rebuild.noteSourceReplaced(characterId, id);
         }
         let newestCursor: number | undefined;
+        const committedCursors = new Map<string, number>();
         for (const { kind, characterId, id, revision } of transactionChanges?.values() ?? []) {
             newestCursor = Number(insertChange.run(kind, characterId, id, revision).lastInsertRowid);
+            committedCursors.set(replayKey(kind, characterId, id), newestCursor);
         }
         if (newestCursor !== undefined) pruneChanges.run(newestCursor - changeLogLimit);
         db.exec("COMMIT");
         chatTables.commitTransaction();
         if (newestCursor !== undefined && publishingScope) {
             publishingScope.changes.cursor = Math.max(publishingScope.changes.cursor ?? 0, newestCursor);
+            for (const [key, value] of committedCursors) publishingScope.changes.cursors.set(key, value);
         }
         transactionChanges = null;
         const invalidated = transactionInvalidations;
@@ -1330,7 +1355,13 @@ export function createResourceStore(options: {
     let publishingScope: { changes: ChangeAccumulator; committed: ChangeAccumulator[] } | null = null;
 
     function changeAccumulator(): ChangeAccumulator {
-        return { resources: new Map(), chats: new Map(), chatOrders: new Map(), streaming: new Map() };
+        return {
+            resources: new Map(),
+            chats: new Map(),
+            chatOrders: new Map(),
+            streaming: new Map(),
+            cursors: new Map(),
+        };
     }
 
     /**
@@ -1339,6 +1370,7 @@ export function createResourceStore(options: {
      * committed nested accumulator is merged again when its enclosing write fails.
      */
     function mergeChanges(target: ChangeAccumulator, source: ChangeAccumulator) {
+        for (const [key, value] of source.cursors) target.cursors.set(key, value);
         if (source.cursor !== undefined) target.cursor = Math.max(target.cursor ?? 0, source.cursor);
         for (const [key, entry] of source.resources) {
             const { kind, id, revision } = entry;
@@ -1497,14 +1529,17 @@ export function createResourceStore(options: {
                     mergeChanges(parent.changes, changes);
                     parent.committed.push(changes);
                 } else if (
-                    feed &&
-                    (changes.resources.size > 0 ||
-                        changes.chats.size > 0 ||
-                        changes.chatOrders.size > 0 ||
-                        changes.streaming.size > 0)
+                    changes.resources.size > 0 ||
+                    changes.chats.size > 0 ||
+                    changes.chatOrders.size > 0 ||
+                    changes.streaming.size > 0
                 ) {
                     const { resources, chats } = budgetedEntries(changes);
-                    feed.publish({
+                    for (const entry of resources)
+                        retainPayload(changes.cursors.get(replayKey(entry.kind, null, entry.id)), entry);
+                    for (const entry of chats)
+                        retainPayload(changes.cursors.get(replayKey("chats", entry.characterId, entry.id)), entry);
+                    feed?.publish({
                         type: "change",
                         epoch,
                         changes: { resources, chats, chatOrders: [...changes.chatOrders.values()] },
@@ -1839,6 +1874,15 @@ export function createResourceStore(options: {
             }
             return chat;
         });
+        const namedSummaries =
+            options.chatSummaries === undefined
+                ? {}
+                : {
+                      chatSummaries: options.chatSummaries.map(
+                          ({ characterId, id }) =>
+                              chatTables.readChatSummary(characterId, id) ?? { characterId, id, revision: null },
+                      ),
+                  };
         const rowReads: { chatRows?: ReturnType<typeof chatTables.readRows>[] } = options.chatRows?.length
             ? { chatRows: options.chatRows.map((request) => chatTables.readRows(request)) }
             : {};
@@ -1852,13 +1896,13 @@ export function createResourceStore(options: {
             return { characterId, order: collection?.order ?? null, chats: collection?.chats ?? [] };
         });
         if (!options.chatSummaryCollections || options.chatSummaryCollections.length === 0) {
-            return { epoch, items, chats, ...rowReads, chatCollections };
+            return { epoch, items, chats, ...rowReads, ...namedSummaries, chatCollections };
         }
         const chatSummaryCollections = options.chatSummaryCollections.map((characterId) => {
             const collection = chatTables.readCollectionSummaries(characterId);
             return { characterId, order: collection?.order ?? null, chats: collection?.chats ?? [] };
         });
-        return { epoch, items, chats, ...rowReads, chatCollections, chatSummaryCollections };
+        return { epoch, items, chats, ...rowReads, ...namedSummaries, chatCollections, chatSummaryCollections };
     }
 
     /**
@@ -2741,6 +2785,7 @@ export function createResourceStore(options: {
             } = {},
         ): {
             epoch: string;
+            cursor: number;
             kinds: Record<string, StoredResource<unknown>[]>;
             chats?: ChatRecord[];
             chatSummaries?: ChatSummary[];
@@ -2763,12 +2808,17 @@ export function createResourceStore(options: {
                         overlayMemoryProjection(chat, legacyStructured);
                     }
                 }
-                return { epoch, kinds: result, ...whole };
+                return { epoch, cursor: cursor(), kinds: result, ...whole };
             }
             if (options.chatSummaries) {
-                return { epoch, kinds: result, ...chatTables.readSummaries(options.skipChatCollections) };
+                return {
+                    epoch,
+                    cursor: cursor(),
+                    kinds: result,
+                    ...chatTables.readSummaries(options.skipChatCollections),
+                };
             }
-            return { epoch, kinds: result };
+            return { epoch, cursor: cursor(), kinds: result };
         },
 
         /**
@@ -2818,7 +2868,13 @@ export function createResourceStore(options: {
                 assertKind(kind);
                 assertId(kind, id);
             }
-            const { chats = [], chatRows = [], chatCollections = [], chatSummaryCollections = [] } = options;
+            const {
+                chats = [],
+                chatRows = [],
+                chatCollections = [],
+                chatSummaryCollections = [],
+                chatSummaries = [],
+            } = options;
             const overlaying = overlaysMemoryProjection(options);
             const legacyStructured = overlaying && legacyStructuredMemorySelected();
             const groups: ReadGroup[] = [];
@@ -2850,6 +2906,9 @@ export function createResourceStore(options: {
                         (overlaying ? memoryTables.chatEventBytes(characterId, id, legacyStructured) : 0),
                 ),
             );
+            const namedSummaryGroups = chatSummaries.map(({ characterId, id }) =>
+                groupOf(null, () => Buffer.byteLength(JSON.stringify(chatTables.readChatSummary(characterId, id)))),
+            );
             const rowGroups = chatRows.map((request) => groupOf(null, () => chatTables.rowsBytes(request)));
             const collectionGroups = chatCollections.map((characterId) =>
                 groupOf(
@@ -2880,12 +2939,14 @@ export function createResourceStore(options: {
             const [servedRefs, leftRefs] = fates(refs, refGroups);
             const [servedChats, leftChats] = fates(chats, chatGroups);
             const [servedRows, leftRows] = fates(chatRows, rowGroups);
+            const [servedNamedSummaries, leftNamedSummaries] = fates(chatSummaries, namedSummaryGroups);
             const [servedCollections, leftCollections] = fates(chatCollections, collectionGroups);
             const [servedSummaries, leftSummaries] = fates(chatSummaryCollections, summaryGroups);
             const read = readNamed(
                 servedRefs,
                 {
                     chats: servedChats,
+                    ...(options.chatSummaries !== undefined ? { chatSummaries: servedNamedSummaries } : {}),
                     chatRows: servedRows,
                     chatCollections: servedCollections,
                     chatSummaryCollections: servedSummaries,
@@ -2901,6 +2962,7 @@ export function createResourceStore(options: {
                 unanswered: {
                     refs: leftRefs.map(({ kind, id }) => ({ kind: kind.name, id })),
                     chats: leftChats,
+                    ...(options.chatSummaries !== undefined ? { chatSummaries: leftNamedSummaries } : {}),
                     chatRows: leftRows,
                     chatCollections: leftCollections,
                     chatSummaryCollections: leftSummaries,
@@ -3005,8 +3067,8 @@ export function createResourceStore(options: {
         cursor,
 
         /**
-         * Bounded reconnect replay, coalesced to the last revision or tombstone per key, without
-         * payloads. Coverage starts at MIN(cursor) - 1, or the high-water cursor when empty.
+         * Bounded reconnect replay, coalesced to the last revision or tombstone per key. Retained
+         * base-dependent payloads accompany only keys written once in this interval. Coverage starts at MIN(cursor) - 1, or the high-water cursor when empty.
          * Invalid or uncovered bounds expire; a different epoch returns this epoch without changes.
          */
         listChanges(since: number, until: number, requestedEpoch: string = epoch): ResourceChangesSince {
@@ -3024,23 +3086,46 @@ export function createResourceStore(options: {
                 return { epoch, cursor: high, expired: true };
             }
             const changes = changeAccumulator();
-            for (const { kind, characterId, id, revision } of selectChanges.all(since, until) as ChangeLogRow[]) {
+            const rows = selectChanges.all(since, until) as (ChangeLogRow & { cursor: number })[];
+            const counts = new Map<string, number>();
+            for (const row of rows) {
+                const key = replayKey(row.kind, row.characterId, row.id);
+                counts.set(key, (counts.get(key) ?? 0) + 1);
+            }
+            for (const { cursor, kind, characterId, id, revision } of rows) {
+                const retained = replayPayloads.get(cursor);
+                const payload = retained ? JSON.parse(retained.text) : undefined;
+                const once = counts.get(replayKey(kind, characterId, id)) === 1;
                 if (kind === "chats" && characterId !== null) {
-                    changes.chats.set(JSON.stringify([characterId, id]), { characterId, id, revision });
+                    const exact = payload?.revision === revision ? (payload as ChangeSet["chats"][number]) : undefined;
+                    changes.chats.set(JSON.stringify([characterId, id]), {
+                        ...(once
+                            ? exact
+                            : exact
+                              ? {
+                                    ...(exact.summary ? { summary: exact.summary } : {}),
+                                    ...(exact.trashedAt !== undefined ? { trashedAt: exact.trashedAt } : {}),
+                                }
+                              : {}),
+                        characterId,
+                        id,
+                        revision,
+                    });
                 } else if (kind === "chatOrders" && characterId !== null) {
                     changes.chatOrders.set(characterId, { characterId, revision });
                 } else {
-                    changes.resources.set(JSON.stringify([kind, id]), { kind, id, revision });
+                    changes.resources.set(JSON.stringify([kind, id]), {
+                        ...(once && payload?.revision === revision ? payload : {}),
+                        kind,
+                        id,
+                        revision,
+                    });
                 }
             }
             return {
                 epoch,
                 cursor: until,
-                changes: {
-                    resources: [...changes.resources.values()],
-                    chats: [...changes.chats.values()],
-                    chatOrders: [...changes.chatOrders.values()],
-                },
+                changes: { ...budgetedEntries(changes), chatOrders: [...changes.chatOrders.values()] },
             };
         },
 
@@ -3721,6 +3806,8 @@ export function createResourceStore(options: {
                 }
             }
             epoch = nextEpoch;
+            replayPayloads.clear();
+            replayBytes = 0;
             chatTables.dropRerollAttempts();
             writeCount += 1;
             patchBases.clear();

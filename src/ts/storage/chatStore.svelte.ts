@@ -768,6 +768,8 @@ function dirtyChatJournal(key: string, layer: keyof ChatLayerValues) {
     )
         return;
     dirtyLayer(journalChats, key, layer);
+    // A compact in-flight write projects complete intent into the recovery-draft layer.
+    if (layer === "resend") dirtyLayer(journalChats, key, "refused");
     journalListener?.({ scope: "chat", target: chatTarget(chaId, chatId) });
 }
 
@@ -820,12 +822,14 @@ function queuedChatLayer(key: string): ChatLayerValues["pending"] | undefined {
 
 /** Take the WeakMap sidecar before cloning the original operation objects. */
 function journalOps(ops: readonly ChatOp[]): JournalChatOp[] {
-    return clone(ops.map((op) => ({ op, ...(beforeValues.has(op) ? { before: beforeValues.get(op) } : {}) })));
+    return clone(
+        ops.map((op) => ({ op: journalForm(op), ...(beforeValues.has(op) ? { before: beforeValues.get(op) } : {}) })),
+    );
 }
 
 function resendLayer(group: Resend | SentChatGroup): ChatLayerValues["resend"] {
     return clone({
-        ops: group.ops,
+        ops: group.ops.map(journalForm),
         baseRevision: group.baseRevision,
         groupId: group.groupId,
         seq: group.seq,
@@ -873,7 +877,11 @@ function captureChatConflict(
     if (refusal) {
         const ops = refusal.ops.filter(keep);
         if (ops.length || refusal.create)
-            layers.refused = clone({ ...refusal, ops, delete: !options.fulfilledDelete && refusal.delete });
+            layers.refused = clone({
+                ...refusal,
+                ops: ops.map(journalForm),
+                delete: !options.fulfilledDelete && refusal.delete,
+            });
     }
     if (!Object.keys(layers).length) return;
     // Recovered resends are not installed in the mirror. A loaded server copy cannot stand in for
@@ -918,7 +926,8 @@ function captureSentOrder(order: SentChatOrder | undefined) {
 /**
  * Detached, cached journal layers owned by the chat module. Subscription includes work queued
  * before the adapter starts. Projection never takes work, clears a refusal, or changes the mirror.
- * A chat projects resend (exact ops/base/groupId/sequence/doubt), pending (real unsent ops and their
+ * A chat projects resend (exact ops/base/groupId/sequence/doubt; compact writes retain complete
+ * intent as recovery drafts), pending (real unsent ops and their
  * befores, held base, batch id, optional create snapshot/delete), and refused intent; an empty pending
  * shell is not intent. Each pending batch mints its groupId before journaling, shared by normal
  * dispatch and whole-batch keepalive so the server remembers the journaled identity.
@@ -955,8 +964,9 @@ export const chatJournal = {
             const [chaId] = target.split("\u0000");
             const resend =
                 inflight.get(target) ?? pending.get(target)?.resend ?? parkedResends.get(chaId)?.get(target)?.resend;
+            const compactResend = resend?.ops.some((op) => op.op === "patchText" || op.op === "patchLore");
             projectedLayer(view, "resend", () =>
-                resend
+                resend && !compactResend
                     ? clone({
                           ops: resend.ops,
                           baseRevision: resend.baseRevision,
@@ -969,7 +979,19 @@ export const chatJournal = {
             projectedLayer(view, "pending", () => queuedChatLayer(target));
             projectedLayer(view, "refused", () => {
                 const refused = quarantined.get(target);
-                return refused ? clone(refused) : undefined;
+                if (refused) return clone({ ...refused, ops: refused.ops.map(journalForm) });
+                if (resend && compactResend) {
+                    // Older journal readers cannot replay these preconditions. Preserve complete
+                    // intent for explicit recovery; replacing the wire op with an unconditional
+                    // resend could overwrite text or resurrect lore another writer removed.
+                    return clone({
+                        ops: resend.ops.map(journalForm),
+                        create: resend.ops.some((op) => op.op === "create"),
+                        delete: resend.ops.some((op) => op.op === "delete"),
+                        reason: language.chatSaveRefused,
+                    });
+                }
+                return undefined;
             });
             return {
                 scope,
@@ -1880,6 +1902,9 @@ function workSeq(key: string): number {
  * field, as defined by src/ts/storage/draftJournal.ts JournalBefore/JournalChatOp.
  */
 const beforeValues = new WeakMap<ChatOp, JournalBefore>();
+// Durable recovery keeps complete intent so it can compare/recover without the old text or lore array.
+const journalForms = new WeakMap<ChatOp, ChatOp>();
+const journalForm = (op: ChatOp): ChatOp => journalForms.get(op) ?? op;
 /** Whole replacements that implicitly unset candidate fields on a retained message. */
 const candidateFieldRemovals = new WeakSet<ChatOp>();
 
@@ -1920,7 +1945,8 @@ function fieldsBefore(target: object, fields: Iterable<string>): JournalBefore {
 }
 
 function touchedFields(op: ChatOp): string[] {
-    if (op.op === "setText") return ["data"];
+    if (op.op === "setText" || op.op === "patchText") return ["data"];
+    if (op.op === "patchLore") return [op.field];
     if (op.op === "patchMessage" || op.op === "meta") {
         return [
             ...Object.keys(op.set ?? {}),
@@ -1943,7 +1969,10 @@ function coalescedBefore(last: ChatOp, next: ChatOp): JournalBefore | undefined 
     )
         return before;
     const touched = new Set(touchedFields(last));
-    const values = next.op === "setText" ? { data: later.value } : (later.value as Record<string, unknown>);
+    const values =
+        next.op === "setText" || next.op === "patchText"
+            ? { data: later.value }
+            : (later.value as Record<string, unknown>);
     return {
         value: {
             ...(before.value as object),
@@ -1957,6 +1986,7 @@ function coalescedBefore(last: ChatOp, next: ChatOp): JournalBefore | undefined 
 }
 
 function copyOpBefore<T extends ChatOp>(source: ChatOp, copy: T): T {
+    if (journalForms.has(source)) journalForms.set(copy, clone<ChatOp>(journalForm(source)));
     if (candidateFieldRemovals.has(source)) candidateFieldRemovals.add(copy);
     const receipt = recoveryReceipts.get(source);
     if (receipt) recoveryReceipts.set(copy, receipt);
@@ -1986,7 +2016,7 @@ function enqueueLocalEdit(ref: ChatRef, op: ChatOp, before?: JournalBefore) {
         entry.ops.push(op);
         if (capture) {
             // Keep this op identifiable even when other edits share its eventual group.
-            const receipt = { remaining: op };
+            const receipt = { remaining: journalForm(op) };
             capture.last = op;
             capture.writes.push(receipt);
             recoveryReceipts.set(op, receipt);
@@ -1998,6 +2028,18 @@ function enqueueLocalEdit(ref: ChatRef, op: ChatOp, before?: JournalBefore) {
 
 /** Folds `next` into `last` (both unsent, consecutive) when the result is the same; returns whether it did. */
 function coalesce(last: ChatOp, next: ChatOp): boolean {
+    if (last.op === "patchText" || next.op === "patchText") {
+        const earlier = clone<ChatOp>(journalForm(last));
+        const later = journalForm(next);
+        if (earlier.op === "patchText" || later.op === "patchText") return false;
+        if (!coalesce(earlier, later)) return false;
+        // Coalescing uses the complete first intent; a later edit must not keep an intermediate hash.
+        const fields = last as unknown as Record<string, unknown>;
+        for (const key of Object.keys(fields)) delete fields[key];
+        Object.assign(last, earlier);
+        journalForms.delete(last);
+        return true;
+    }
     if (last.op === "setText" && next.op === "setText" && !last.generation && !next.generation && last.id === next.id) {
         last.text = next.text;
         return true;
@@ -2849,6 +2891,7 @@ export type ChatPatch = Omit<ChatPatchBody, "removed" | "messages"> & {
 
 /** Job hydration's input; streamed rows are resolved before the whole-row installer runs. */
 export type JobChatPatch = Omit<ChatPatch, "messages"> & {
+    metaFields?: ChatMetaFields;
     messages?: Readonly<GenerationChatPatchEvent["messages"]>;
 };
 
@@ -3075,9 +3118,14 @@ function applyChatPatch(
     let resolved: ChatPatch | null = null;
     let patched: { start: number; tail: Message[] } | null = null;
     const ownedRows = new Set<object>();
+    let fields: ReturnType<typeof stagedMetaFields> | undefined;
     try {
         if (fits && chat && !staleChats.has(key)) {
-            resolved = resolveJobChatPatch(chat, patch, ownedRows, storedText, job);
+            fields = patch.metaFields === undefined ? undefined : stagedMetaFields(chat, patch.metaFields);
+            resolved =
+                fields === null || (patch.meta !== undefined && patch.metaFields !== undefined)
+                    ? null
+                    : resolveJobChatPatch(chat, patch, ownedRows, storedText, job);
             patched = resolved ? patchedTail(chat.message, resolved, ownedRows) : null;
         }
     } catch (error) {
@@ -3089,7 +3137,7 @@ function applyChatPatch(
         return "mismatch";
     }
     staleChats.delete(key);
-    installChatPatch(chat, resolved, patched);
+    installChatPatch(chat, resolved, patched, fields ?? undefined);
     return "applied";
 }
 
@@ -3670,6 +3718,8 @@ export function unloadPendingChatWork(limitBytes: number): { body: string; work:
                 (op) =>
                     op.op === "append" ||
                     op.op === "setText" ||
+                    op.op === "patchText" ||
+                    op.op === "patchLore" ||
                     op.op === "setMessage" ||
                     op.op === "patchMessage" ||
                     op.op === "setTranslation" ||
@@ -4159,7 +4209,35 @@ export function setMessageText(ref: ChatRef, id: string, text: string) {
         chat.message[index].data = text;
         changed(keyOf(ref.chaId, ref.chatId));
     }
-    enqueueLocalEdit(ref, { op: "setText", id, text }, before);
+    const whole: ChatOp = { op: "setText", id, text };
+    let op: ChatOp = whole;
+    const previous = before.value;
+    if (previous.length >= 256 && previous !== text) {
+        let start = 0;
+        while (start < previous.length && start < text.length && previous[start] === text[start]) start++;
+        let end = 0;
+        while (
+            end < previous.length - start &&
+            end < text.length - start &&
+            previous[previous.length - 1 - end] === text[text.length - 1 - end]
+        )
+            end++;
+        const insert = text.slice(start, text.length - end);
+        const patch: ChatOp = {
+            op: "patchText",
+            id,
+            start,
+            deleteCount: previous.length - start - end,
+            insert,
+            baseLength: previous.length,
+            baseHash: textHash(previous),
+        };
+        if (insert.length + 128 < text.length && JSON.stringify(patch).length < JSON.stringify(whole).length) {
+            op = patch;
+            journalForms.set(op, whole);
+        }
+    }
+    enqueueLocalEdit(ref, op, before);
 }
 
 /**
@@ -4618,6 +4696,45 @@ const SUMMARY_FIELD_TYPES: Readonly<Record<string, "string" | "number" | "boolea
     ...CHAT_TRANSLATION_FIELD_TYPES,
 };
 
+function lorePatch(
+    field: "localLore" | "loreOverrides",
+    before: unknown,
+    after: unknown,
+    requested: unknown,
+): Extract<ChatOp, { op: "patchLore" }> | null {
+    const indexed = (items: unknown): Map<string, unknown> | null => {
+        if (!Array.isArray(items)) return null;
+        const rows = new Map<string, unknown>();
+        for (const value of items) {
+            const id = isPlainRecord(value)
+                ? field === "localLore"
+                    ? value.id
+                    : isPlainRecord(value.entry)
+                      ? value.entry.id
+                      : undefined
+                : undefined;
+            if (typeof id !== "string" || !id.length || rows.has(id)) return null;
+            rows.set(id, value);
+        }
+        return rows;
+    };
+    const base = indexed(before);
+    const next = indexed(after);
+    if (!base || !next || (Array.isArray(requested) && !indexed(requested))) return null;
+    const set = Object.fromEntries(
+        [...next].filter(([id, value]) => !base.has(id) || JSON.stringify(base.get(id)) !== JSON.stringify(value)),
+    );
+    const remove = [...base.keys()].filter((id) => !next.has(id));
+    const op: Extract<ChatOp, { op: "patchLore" }> = {
+        op: "patchLore",
+        field,
+        order: [...next.keys()],
+        ...(Object.keys(set).length ? { set } : {}),
+        ...(remove.length ? { remove } : {}),
+    };
+    return JSON.stringify(op).length < JSON.stringify({ op: "meta", set: { [field]: after } }).length ? op : null;
+}
+
 /**
  * Sets and removes chat fields (not `id`, `message`, or the streaming flags). Values equal to the
  * current ones are skipped, so a component can commit its whole editing copy without echo. A field the
@@ -4710,6 +4827,15 @@ export function setChatMeta(
     if (Object.keys(changes).length === 0 && removals.length === 0) {
         return refusedHypaV3Data;
     }
+    const lore: { op: ChatOp; before: JournalBefore }[] = [];
+    for (const field of ["localLore", "loreOverrides"] as const) {
+        if (!Object.hasOwn(changes, field)) continue;
+        const op = lorePatch(field, chat[field], changes[field], requested[field]);
+        if (op) {
+            lore.push({ op, before: fieldsBefore(chat, [field]) });
+            journalForms.set(op, { op: "meta", set: { [field]: changes[field] } });
+        }
+    }
     const before = fieldsBefore(chat, [...Object.keys(changes), ...removals]);
     for (const [key, value] of Object.entries(changes)) {
         chat[key] = clone(value);
@@ -4718,7 +4844,12 @@ export function setChatMeta(
         delete chat[key];
     }
     changed(keyOf(ref.chaId, ref.chatId));
-    enqueueLocalEdit(ref, { op: "meta", set: changes, unset: removals }, before);
+    for (const entry of lore) {
+        delete changes[(entry.op as Extract<ChatOp, { op: "patchLore" }>).field];
+        enqueueLocalEdit(ref, entry.op, entry.before);
+    }
+    if (Object.keys(changes).length || removals.length)
+        enqueueLocalEdit(ref, { op: "meta", set: changes, unset: removals }, before);
     return refusedHypaV3Data;
 }
 
@@ -6477,7 +6608,11 @@ function settleRecoveryWrites(group: SentChatGroup, result: ChatGroupResult) {
     group.ops.forEach((op, index) => {
         const translation = op.op === "setTranslation" ? result.translations?.[translationIndex++] : undefined;
         const target =
-            op.op === "setText" || op.op === "setMessage" || op.op === "patchMessage" || op.op === "setTranslation"
+            op.op === "setText" ||
+            op.op === "patchText" ||
+            op.op === "setMessage" ||
+            op.op === "patchMessage" ||
+            op.op === "setTranslation"
                 ? op
                 : undefined;
         const missing = target && result.targets?.[targetIndex++] === "missing";
@@ -6486,7 +6621,8 @@ function settleRecoveryWrites(group: SentChatGroup, result: ChatGroupResult) {
         if (receipt.onAnswer) (listeners ??= new Set()).add(receipt.onAnswer);
         receipt.answered = true;
         if (op.op === "setTranslation" && translation === "ignored") receipt.ignoredTranslation = op;
-        if (missing && !receipt.ignoredTranslation) receipt.missingTarget = target;
+        if (missing && !receipt.ignoredTranslation)
+            receipt.missingTarget = journalForm(target) as RecoveryChatWrite["missingTarget"];
         const detail = refused?.get(index);
         const fields =
             detail?.memoryFields ??
@@ -6548,6 +6684,7 @@ export function ackChatWork(
                 const missingOps = group.ops.filter((op) => {
                     if (
                         op.op !== "setText" &&
+                        op.op !== "patchText" &&
                         op.op !== "setMessage" &&
                         op.op !== "patchMessage" &&
                         op.op !== "setTranslation"
@@ -6727,8 +6864,10 @@ function adoptMessageIds(group: SentChatGroup, ids: readonly string[]) {
         ) {
             before.value.chatId = rename(before.value.chatId);
         }
-        if (op.op === "setText" || op.op === "setTranslation" || op.op === "patchMessage") {
+        if (op.op === "setText" || op.op === "patchText" || op.op === "setTranslation" || op.op === "patchMessage") {
             op.id = rename(op.id);
+            const durable = journalForms.get(op);
+            if (durable?.op === "setText") durable.id = op.id;
         } else if (op.op === "selectCandidate") {
             op.messageId = rename(op.messageId);
         } else if (op.op === "setMessage") {
@@ -7110,6 +7249,7 @@ function reanchorGoneAppends(group: SentChatGroup, server: RemoteChat): ChatOp[]
 function targetsLocked(op: ChatOp, locked: ReadonlySet<string>): boolean {
     switch (op.op) {
         case "setText":
+        case "patchText":
         case "patchMessage":
         case "setTranslation":
         case "begin":
@@ -7356,6 +7496,40 @@ export function idleSummaryRefreshes(): string[] {
         }
     }
     return [...ids];
+}
+
+/** Only existing unloaded members need named reads; structural changes still read their collection. */
+export function idleSummaryRefs(): ChatRef[] {
+    return refreshMarks().filter((ref) => !isLoaded(ref) && isIdleSummaryRefresh(ref));
+}
+
+/** Install a named summary only while the read's membership, order and held copy still apply. */
+export function applyNamedChatSummary(
+    summary: ChatSummary,
+    issuedRevision: string | undefined,
+    order: string | null,
+): boolean {
+    const ref = { chaId: summary.characterId, chatId: summary.id };
+    const key = keyOf(ref.chaId, ref.chatId);
+    if (
+        isLoaded(ref) ||
+        !isIdleSummaryRefresh(ref) ||
+        heldOrderRevision(ref.chaId) !== order ||
+        chatRevisions.get(key) !== issuedRevision ||
+        !issuedRevision ||
+        (compareRevision(summary.revision, issuedRevision) ?? -1) < 0 ||
+        belowAckedRevision(key, summary.revision)
+    )
+        return false;
+    holdingAt(ref.chaId)!.summaries[slot(ref.chatId)] = listedMeta(summary);
+    installChatTrashState(ref, summary.revision, summary.trashedAt ?? null);
+    holdChatRevision(key, summary.revision);
+    staleChats.delete(key);
+    settleNotice(key, summary.revision);
+    changed(key);
+    remoteListener?.(ref);
+    scheduleTrim();
+    return true;
 }
 
 /** The notice sequences of the refresh-marked chats of `chaIds`, taken when their summary lists are read. */
@@ -7756,7 +7930,7 @@ function applyRemoteSummary(
  * dropped (this tab's own save, or a job's chat event that applied it first). A chat the mirror does
  * not hold, of a character it holds, is a new chat: `"collection"` asks for the character's chat list
  * (`applyRemoteCollection`). A member that is not loaded is noticed too and also answers
- * `"collection"`: its summary comes with that list (never a whole-chat read), unless the entry's
+ * `"noticed"`: a named summary read refreshes it, unless the entry's
  * summary knowledge (`known`: `summary` or `summaryBase`) settles it at once (`applyRemoteSummary`).
  * An optional by-id change (`patch`: a `ChatPatchBody`, `ChatDeltaBody`, or `ChatRowDeltaBody`)
  * applies without a notice or read only to a loaded, idle, non-stale chat held at exactly its base
@@ -7819,7 +7993,7 @@ export function noteRemoteChat(
             : undefined;
     noticedChats.set(key, { seq: noticeSeq, revision, ...(manifest ? { rows: manifest } : {}) });
     notifyWork();
-    return isLoaded(ref) ? "noticed" : "collection";
+    return revision !== null || isLoaded(ref) ? "noticed" : "collection";
 }
 
 /** The chat-order revision this client holds for a character, or null (read only). */

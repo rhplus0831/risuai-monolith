@@ -1,3 +1,4 @@
+import { seedEventFeedFromBoot } from "../network/eventFeed";
 import isEqual from "lodash/isEqual";
 import {
     ABSENT,
@@ -38,6 +39,7 @@ import {
     type RecordPatch,
     type ResourceBatchResult,
     type ResourceReadKindsResult,
+    type ResourceReadRefsResult,
     type ResourceRevisionListing,
     SINGLETON_RESOURCE_ID,
 } from "../../../shared/resources.ts";
@@ -163,6 +165,8 @@ import {
     idleChatRows,
     finishIdleChatRows,
     idleSummaryRefreshes,
+    idleSummaryRefs,
+    applyNamedChatSummary,
     trimLoadedChats,
     scheduleTrim,
     settleSummaryRefresh,
@@ -1311,6 +1315,7 @@ async function waitForCreateJournal(flush: Promise<void>) {
 
 /** Records what the server holds, from the boot read. Call before the boot installs the records. */
 export function seedResources(result: ResourceReadKindsResult) {
+    seedEventFeedFromBoot(result);
     setResourceEpoch(result.epoch);
     persisted.clear();
     inDoubt.clear();
@@ -5055,7 +5060,52 @@ async function refreshIdleSummaries() {
     const owners = new Map(ids.map((id) => [id, chatOwnerToken(id)]));
     const notices = summaryRefreshNotices(ids);
     const issued = heldChatRevisionsByCharacter(ids);
-    const read = await deadlineRead((signal) => readRefs([], { chatSummaryCollections: ids, signal }));
+    const orders = new Map(ids.map((id) => [id, heldOrderRevision(id)]));
+    const eligible = idleSummaryRefs().filter((ref) => ids.includes(ref.chaId) && !remoteCollections.has(ref.chaId));
+    const wanted = eligible.slice(0, MAX_REMOTE_READS);
+    const fallback = new Set(
+        ids.filter((id) => remoteCollections.has(id) || !eligible.some((ref) => ref.chaId === id)),
+    );
+    if (wanted.length) {
+        let named: ResourceReadRefsResult | undefined;
+        try {
+            named = await deadlineRead((signal) =>
+                readRefs([], {
+                    chatSummaries: wanted.map((ref) => ({ characterId: ref.chaId, id: ref.chatId })),
+                    signal,
+                }),
+            );
+        } catch (error) {
+            // Older servers reject a read containing only the new optional entry type.
+            if (!(error instanceof ResourceRequestError) || error.status !== 400) throw error;
+        }
+        if (halted) return;
+        if (!named?.chatSummaries) {
+            for (const ref of wanted) fallback.add(ref.chaId);
+        } else {
+            for (const ref of wanted) {
+                const summary = named.chatSummaries.find(
+                    (row) => row.characterId === ref.chaId && row.id === ref.chatId,
+                );
+                if (!summary || !("name" in summary)) {
+                    fallback.add(ref.chaId);
+                    continue;
+                }
+                if (chatOwnerToken(ref.chaId) === owners.get(ref.chaId) && !remoteCollections.has(ref.chaId)) {
+                    applyNamedChatSummary(
+                        summary,
+                        issued.get(ref.chaId)?.get(ref.chatId),
+                        orders.get(ref.chaId) ?? null,
+                    );
+                }
+            }
+        }
+    }
+    if (!fallback.size) {
+        refreshUnconfirmed();
+        return;
+    }
+    const read = await deadlineRead((signal) => readRefs([], { chatSummaryCollections: [...fallback], signal }));
     if (halted) {
         return;
     }
@@ -5307,10 +5357,20 @@ export function noteRemoteChanges(changes: ChangeSet) {
  * listed record, chat, and order goes through `noteRemoteChanges`, every one this client holds that
  * the server no longer lists is a deletion, and each owner outside the mirror reconciles its own records.
  */
-export function reconcileRemote(listing: ResourceRevisionListing) {
+export function reconcileRemote(listing: ResourceRevisionListing, replayChanges?: ChangeSet) {
+    const resources = new Map(replayChanges?.resources.map((entry) => [recordKey(entry.kind, entry.id), entry]));
+    const chats = new Map(replayChanges?.chats.map((entry) => [`${entry.characterId}\0${entry.id}`, entry]));
     const changes: ChangeSet = {
-        resources: listing.resources.filter((entry) => !remoteOwners.has(entry.kind)),
-        chats: [...listing.chats],
+        resources: listing.resources
+            .filter((entry) => !remoteOwners.has(entry.kind))
+            .map((entry) => {
+                const hint = resources.get(recordKey(entry.kind, entry.id));
+                return hint?.revision === entry.revision ? { ...hint, ...entry } : entry;
+            }),
+        chats: listing.chats.map((entry) => {
+            const hint = chats.get(`${entry.characterId}\0${entry.id}`);
+            return hint?.revision === entry.revision ? { ...hint, ...entry } : entry;
+        }),
         chatOrders: [...listing.chatOrders],
     };
     const listed = new Set(listing.resources.map((entry) => recordKey(entry.kind, entry.id)));
