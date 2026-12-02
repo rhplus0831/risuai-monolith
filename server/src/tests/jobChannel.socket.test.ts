@@ -567,17 +567,8 @@ describe("the registry over a real socket", () => {
             expect(cancel.id).toBe(q3.id);
             await second.next("done");
             expect(outcome.second).toMatchObject({ outcome: "timedOut" });
-            // The owner's role opens the attach; the job chat on the attach and at the end goes as a
-            // `chatPatch` (the job's own chat events).
-            expect(types(second.events)).toEqual([
-                "handoff",
-                "chatPatch",
-                "question",
-                "question",
-                "cancel",
-                "chatPatch",
-                "done",
-            ]);
+            // The attach sends the chat. The timed-out question leaves that revision current.
+            expect(types(second.events)).toEqual(["handoff", "chatPatch", "question", "question", "cancel", "done"]);
             expect(second.events[0]).toEqual({ type: "handoff", epoch, owner: "self" });
         } finally {
             closes.mockRestore();
@@ -612,7 +603,7 @@ describe("the registry over a real socket", () => {
         expect((await request(`/api/generations/${jobId}?clientId=tab`, { method: "DELETE" })).status).toBe(200);
         await owner.next("error");
         expect(outcome.question).toMatchObject({ outcome: "aborted" });
-        expect(types(owner.events)).toEqual(["handoff", "chatPatch", "question", "cancel", "chatPatch", "error"]);
+        expect(types(owner.events)).toEqual(["handoff", "chatPatch", "question", "cancel", "error"]);
         expect(owner.events[0]).toEqual({ type: "handoff", epoch, owner: "self" });
         expect((owner.events[3] as { id: string }).id).toBe(question.id);
 
@@ -635,17 +626,8 @@ describe("the registry over a real socket", () => {
         release();
         await next.next("done");
         expect(outcome.callback).toMatchObject({ outcome: "aborted" });
-        // The owner's role, the attach's `chatPatch`, the barrier's whole chat before the callback, the
-        // terminal `chatPatch`.
-        expect(types(next.events)).toEqual([
-            "handoff",
-            "chatPatch",
-            "resource",
-            "callback",
-            "cancel",
-            "chatPatch",
-            "done",
-        ]);
+        // The callback barrier sends the whole chat at the current revision before the callback.
+        expect(types(next.events)).toEqual(["handoff", "chatPatch", "resource", "callback", "cancel", "done"]);
         expect(next.events[0]).toEqual({ type: "handoff", epoch, owner: "self" });
         expect((next.events[4] as { id: string }).id).toBe(callback.id);
     });

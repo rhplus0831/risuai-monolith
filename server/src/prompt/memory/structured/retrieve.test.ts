@@ -655,9 +655,7 @@ describe("selectMemory evidence from trimmed history", () => {
             expect.objectContaining({ id: "answer" }),
         ]);
         expect(result.chats.filter(({ memo }) => memo !== "supaMemory")).toEqual(request.chats.slice(2));
-        expect(result.chats.find(({ memo }) => memo === "supaMemory")?.content).toContain(
-            `[m:answer] character: "${answer}"`,
-        );
+        expect(result.volatile?.content).toContain(`[m:answer] character: "${answer}"`);
         // The excerpt's card also displaces the 1900-character reply. Both raw entries count as a gap.
         expect(result.gapTokens).toBe(longAnswer.length + 1900);
         expect(result.coverage).toBe("gap");
@@ -684,9 +682,7 @@ describe("selectMemory evidence from trimmed history", () => {
         expect(result.items.filter(({ lane }) => lane === "evidence")).toEqual([
             expect.objectContaining({ id: "answer" }),
         ]);
-        expect(result.chats.find(({ memo }) => memo === "supaMemory")?.content).toContain(
-            `[m:answer] character: "${answer}"`,
-        );
+        expect(result.volatile?.content).toContain(`[m:answer] character: "${answer}"`);
         expect(result.gapTokens).toBe(longAnswer.length);
         expect(result.coverage).toBe("gap");
     });
@@ -706,14 +702,10 @@ describe("selectMemory evidence from trimmed history", () => {
         expect(result.type).toBe("selected");
         if (result.type !== "selected") throw new Error(JSON.stringify(result));
         expect(result.items).toContainEqual(expect.objectContaining({ id: "answer", lane: "evidence" }));
-        const cardText = result.chats
-            .filter(({ memo }) => memo === "supaMemory")
-            .map(({ content }) => content)
-            .join("\n\n");
-        expect(cardText).toContain(
+        expect(result.volatile?.content).toContain(
             'Story date at the newest record: 2025-04-03. An event\'s "N days ago" counts back from it.',
         );
-        expect(cardText).toContain(`[m:answer] character: "${answer}"`);
+        expect(result.volatile?.content).toContain(`[m:answer] character: "${answer}"`);
     });
 
     it("does not excerpt an older answer that stays raw after an earlier entry is trimmed", async () => {
@@ -801,15 +793,14 @@ describe("selectMemory evidence from trimmed history", () => {
         expect(room.type).toBe("selected");
         if (room.type !== "selected") throw new Error(JSON.stringify(room));
         expect(room.items).toContainEqual(expect.objectContaining({ id: "answer", lane: "evidence" }));
-        expect(room.chats.find(({ memo }) => memo === "supaMemory")?.content).toContain(
-            `[m:answer] character: "${answer}"`,
-        );
+        expect(room.volatile?.content).toContain(`[m:answer] character: "${answer}"`);
 
         const result = await selectMemory(request, withScene);
         expect(result.type).toBe("selected");
         if (result.type !== "selected") throw new Error(JSON.stringify(result));
         expect(result.items).toEqual(first.items);
         expect(result.chats).toEqual(first.chats);
+        expect(result.volatile).toEqual(first.volatile);
         expect(result.currentTokens).toBeLessThanOrEqual(request.maxContextTokens);
         expect(result.gapTokens).toBe(longAnswer.length);
         expect(result.coverage).toBe("gap");

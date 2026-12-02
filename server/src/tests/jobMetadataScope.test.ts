@@ -309,7 +309,7 @@ describe("metadata job scope", () => {
         expect(characterIds()).toEqual(["c", "s"]);
     });
 
-    it("skips already stored trigger metadata but restores a changed key overwritten by another writer", () => {
+    it("skips already stored trigger metadata and preserves concurrent changes to the same field", () => {
         const h = setup();
         const scope = h.load();
         const baseline = { chat: structuredClone(scopeChat(scope)!), revision: scope.chatRevision };
@@ -321,10 +321,12 @@ describe("metadata job scope", () => {
         expect(writes).not.toHaveBeenCalled();
         expect(h.store.chatRevision("c", "k")).toBe(revision);
         h.write([{ op: "meta", set: { note: "other writer" } }]);
+        const concurrentRevision = h.store.chatRevision("c", "k");
         applyTriggerChat({ ...h, scope }, baseline, result);
-        expect(writes).toHaveBeenCalledTimes(1);
-        expect(h.store.chatMeta("c", "k")!.data).toMatchObject({ note: "trigger note", scriptstate: { $x: "final" } });
-        expect(scope.chatRevision).toBe(h.store.chatRevision("c", "k"));
+        expect(writes).not.toHaveBeenCalled();
+        expect(h.store.chatMeta("c", "k")!.data).toMatchObject({ note: "other writer", scriptstate: { $x: "final" } });
+        expect(h.store.chatRevision("c", "k")).toBe(concurrentRevision);
+        expect(scope.chatRevision).toBe(concurrentRevision);
     });
 
     it("Lua setters land before the next task, preserve concurrent keys, and adopt metadata without message reads", async () => {

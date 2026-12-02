@@ -321,6 +321,7 @@ describe("atomicity and cascades", () => {
         fs.applyBatch([{ kind: characters, id: "c", baseRevision: fsTokens.character, delete: true }]);
         expect(fs.readKinds([characters], { chats: true })).toEqual({
             epoch: fs.epoch(),
+            cursor: 6,
             kinds: { characters: [] },
             chats: [],
             chatOrders: [],
@@ -394,7 +395,7 @@ describe("revision rules", () => {
         expect(record.data.message).toEqual([m("a", "A2", "char"), m("b", "B2"), m("d", "D")]);
 
         const writes = store.writeCount();
-        const state = snapshotState(store);
+        const state = store.readKinds([characters], { chats: true });
         // A delete group is refused whatever its revision: deletion goes through the trash.
         expect(conflictsOf(() => store.applyChanges({ chats: [group("k", stale, [{ op: "delete" }])] }))).toEqual([
             { kind: "chat", characterId: "c", id: "k", revision: current, reason: "useTrash" },
@@ -428,10 +429,9 @@ describe("revision rules", () => {
                 JSON.stringify(ops),
             ).toEqual([{ kind: "chat", characterId: "c", id: "k", revision: current }]);
         }
-        expect(snapshotState(store)).toBe(state);
+        expect(store.readKinds([characters], { chats: true })).toEqual(state);
         expect(store.writeCount()).toBe(writes);
-        // A setText or setMessage of a gone message changes nothing and is reported `missing`;
-        // alone, it moves nothing.
+        // A setText or setMessage of a gone message is reported `missing` and publishes the current revision.
         for (const ops of [
             [{ op: "setText", id: "c", text: "gone" }],
             [{ op: "setMessage", message: m("c") }],
@@ -444,7 +444,7 @@ describe("revision rules", () => {
                 targets: ["missing"],
             });
         }
-        expect(snapshotState(store)).toBe(state);
+        expect(store.readKinds([characters], { chats: true })).toEqual({ ...state, cursor: state.cursor + 2 });
         expect(store.writeCount()).toBe(writes);
         // With another op in the group, that one commits.
         const partly = store.applyChanges({
@@ -739,13 +739,13 @@ describe("generation fence", () => {
         expect(text(store, "k", "r")).toBe("five");
         revision = mixed.revision!;
         // Nothing but ignored checkpoints: no revision change, no write counted.
-        const state = snapshotState(store);
+        const state = store.readKinds([characters], { chats: true });
         const ignored = store.applyChanges({
             chats: [group("k", revision, [checkpoint("r", "g1", 8, "x"), begin("r", "g1")])],
         }).chats[0];
         expect(ignored).toEqual({ characterId: "c", id: "k", revision, checkpoints: ["ignored"] });
         expect(store.writeCount()).toBe(writes + 2);
-        expect(snapshotState(store)).toBe(state);
+        expect(store.readKinds([characters], { chats: true })).toEqual({ ...state, cursor: state.cursor + 1 });
         // A checkpoint for a message without a fence is ignored too.
         expect(
             store.applyChanges({ chats: [group("k", revision, [checkpoint("a", "g1", 1, "x")])] }).chats[0].checkpoints,
@@ -969,7 +969,7 @@ describe("revision counters", () => {
         );
         db.close();
         await installSnapshot(store, path.join(dir, "snapshot.sqlite"), kinds);
-        const state = snapshotState(store);
+        const state = store.readKinds([characters], { chats: true });
         const writes = store.writeCount();
         const k = chat(store, "k")!.revision;
         const k2 = chat(store, "k2")!.revision;
@@ -997,6 +997,7 @@ describe("revision counters", () => {
                 }),
             `chats[1].ops[0]: ${exhausted}`,
         );
+        expect(store.readKinds([characters], { chats: true })).toEqual(state);
         // A group of ignored checkpoints alone does not touch the counter.
         expect(
             store.applyChanges({
@@ -1019,7 +1020,7 @@ describe("revision counters", () => {
                 ]),
             exhausted,
         );
-        expect(snapshotState(store)).toBe(state);
+        expect(store.readKinds([characters], { chats: true })).toEqual({ ...state, cursor: state.cursor + 1 });
         expect(store.writeCount()).toBe(writes);
         // Everything still reads, including through a reopen.
         store.close();

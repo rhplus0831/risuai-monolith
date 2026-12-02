@@ -192,11 +192,12 @@ describe("the tokenizer worker queue", () => {
 
             vi.advanceTimersByTime(59_999);
             expect(first.terminate).not.toHaveBeenCalled();
-            const calls = Promise.allSettled([set.count("llama", longText), set.count("llama", longText)]);
+            const calls = Promise.allSettled([set.count("llama", longText), set.count("llama", longText + "y")]);
             vi.advanceTimersByTime(60_000);
             expect(first.terminate).not.toHaveBeenCalled();
             expect(first.posted).toHaveLength(2);
             first.answer(1, { value: 2 });
+            expect(first.posted[2]).toMatchObject({ text: longText + "y" });
             vi.advanceTimersByTime(60_000);
             expect(first.terminate).not.toHaveBeenCalled();
             first.answer(2, { value: 3 });
@@ -365,14 +366,14 @@ describe("the tokenizer thread", () => {
     });
 
     it("aborts a latched long count and answers the next long count", async () => {
-        const text = " a".repeat(65_537);
+        const nextText = " a".repeat(65_537);
         const local = createTokenizers({ rootDir: REPO_ROOT });
         onTestFinished(() => local.dispose());
-        const expected = await local.count("llama", text);
+        const expected = await local.count("llama", nextText);
         const { set, held } = holdFirstThread();
         const caller = new AbortController();
-        const running = set.count("llama", text, caller.signal);
-        const next = set.count("llama", text);
+        const running = set.count("llama", longText, caller.signal);
+        const next = set.count("llama", nextText);
         const results = Promise.allSettled([running, next]);
         const exited = once(await held, "exit");
         caller.abort(new Error("stop the held count"));

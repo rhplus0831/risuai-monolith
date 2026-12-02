@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import sharp from "sharp";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { ASSET_PREVIEW_PATH, ASSET_SWEEP_PATH } from "../../../shared/assetLifecycle.ts";
+import { ASSET_LEASE_MS, ASSET_PREVIEW_PATH, ASSET_SWEEP_PATH } from "../../../shared/assetLifecycle.ts";
 import { createServerContext } from "../app.ts";
 import { assetLeased } from "../http/assetLeases.ts";
 import type { ThumbnailOptions } from "../http/assetThumbnails.ts";
@@ -149,6 +149,8 @@ it("serves WebP for mature candidates and orphan-inlay images, and exact bytes f
     await s.seed(orphan);
     await s.seed(original, small);
     await s.create("inlays", "orphan", { asset: orphan, type: "image", name: "Orphan", ext: "png" });
+    // The inlay write claims its id on the process clock. Expire it before starting the grace period.
+    vi.advanceTimersByTime(ASSET_LEASE_MS + 1);
     await s.mature();
     // The inlay's asset is referenced by its record, so this exercises the separate orphan admission path.
     const report = s.context.assetLifecycle.report();

@@ -138,6 +138,7 @@ type PatchRow = {
     sections: { heading: string; body?: string; empty?: true; locked?: true }[];
     notShown: string[];
 };
+type PatchEvent = { title: string; summary: string; storyTime?: { text: string } };
 
 /** The most lines an appended section keeps: a place's visits may pass its budget, the rest never do. */
 const APPEND_LINES = { visits: 40, other: 12 } as const;
@@ -155,8 +156,9 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
     const { story } = options;
     const calls: ScriptedCall[] = [];
     const turns = new Map<number, TurnScript>(story?.turns.map((turn) => [turn.turn, turn]) ?? []);
-    /** The turn whose analysis was answered last: its patch call comes next, in the same run. */
-    let patching: TurnScript | undefined;
+    const analyzed = new Map<number, TurnScript>();
+    /** The newest turn in the last patch call, for its subsequent compaction calls. */
+    let patching: number | undefined;
     /** The last body the script answered for each page section, which a compaction call must show. */
     const bodies = new Map<string, string>();
     const counts = { unresolvedCloses: 0 };
@@ -254,29 +256,44 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
             pageCandidates: candidates,
             scene: { ...plan.scene, participants: plan.scene.participants.map(ref) },
         };
-        patching = turn;
+        analyzed.set(turn.turn, turn);
         return { turn: turn.turn, answer: JSON.stringify(answer) };
     };
 
     const answerPatch = (messages: ScriptedCall["messages"]): { turn: number; answer: string } => {
         const user = messages.find(({ role }) => role === "user")?.content ?? "";
         const shown = rows<PatchRow>(slice(user, "Pages:\n", "\n\nEvent:\n"));
-        const event = JSON.parse(slice(user, "\n\nEvent:\n", null)) as { title: string; summary: string };
-        const turn = patching;
-        if (!turn || event.title !== turn.analysis.title || event.summary !== turn.analysis.summary) {
-            throw new ScriptedRequestMismatch(`A patch call for "${event.title}" follows no analysis of it`);
-        }
+        const input = JSON.parse(slice(user, "\n\nEvent:\n", null)) as PatchEvent | { events: PatchEvent[] };
+        const events = "events" in input ? input.events : [input];
+        let lastTurn = 0;
+        const batch = events.map((event) => {
+            const turn = [...analyzed.values()].find(
+                ({ turn, analysis }) =>
+                    turn > lastTurn &&
+                    event.title === analysis.title &&
+                    event.summary === analysis.summary &&
+                    (event.storyTime === undefined || event.storyTime.text === analysis.storyTime.text),
+            );
+            if (!turn) {
+                throw new ScriptedRequestMismatch(
+                    `A patch call for "${event.title}" follows no matching analysis in order`,
+                );
+            }
+            lastTurn = turn.turn;
+            return turn;
+        });
+        if (batch.length === 0) throw new ScriptedRequestMismatch("A patch batch has no events");
         const patches: { pageId: string; heading: string; op: "upsert"; body: string }[] = [];
         for (const row of shown) {
-            const script = turn.patches.find(({ title }) => title === row.title);
-            if (!script) {
-                continue;
-            }
-            for (const { heading, op, text } of script.sections) {
+            const originals = new Map(row.sections.map(({ heading, body }) => [heading, body ?? ""]));
+            const changes = new Map<string, string>();
+            for (const { heading, op, text } of batch.flatMap(
+                (turn) => turn.patches.find(({ title }) => title === row.title)?.sections ?? [],
+            )) {
                 if (row.notShown.includes(heading) || row.sections.some((s) => s.heading === heading && s.locked)) {
                     continue;
                 }
-                const current = row.sections.find((section) => section.heading === heading)?.body ?? "";
+                const current = changes.get(heading) ?? originals.get(heading) ?? "";
                 const lines = current === "" ? [] : current.split("\n");
                 let body: string;
                 switch (op) {
@@ -295,14 +312,16 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
                         body = lines.filter((line) => line !== `- ${text}`).join("\n");
                         break;
                 }
-                if (body.trim() === "" || body === current) {
-                    continue;
-                }
+                changes.set(heading, body);
+            }
+            for (const [heading, body] of changes) {
+                if (body.trim() === "" || body === (originals.get(heading) ?? "")) continue;
                 patches.push({ pageId: row.id, heading, op: "upsert", body });
                 bodies.set(key(row.title, heading), body);
             }
         }
-        return { turn: turn.turn, answer: JSON.stringify({ patches }) };
+        patching = lastTurn;
+        return { turn: lastTurn, answer: JSON.stringify({ patches }) };
     };
 
     const compactBody = (page: { title: string; heading: string }, body: string): string => {
@@ -325,7 +344,7 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
         const page = JSON.parse(slice(user, "Page:\n", "\n\nSection:\n")) as { title: string; heading: string };
         const body = compactBody(page, slice(user, "\n\nSection:\n", null));
         bodies.set(key(page.title, page.heading), body);
-        return { turn: patching?.turn, answer: JSON.stringify({ body }) };
+        return { turn: patching, answer: JSON.stringify({ body }) };
     };
 
     const answerBatchCompaction = (
@@ -341,7 +360,7 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
             body: compactBody(section, section.body),
         }));
         sections.forEach(({ title, heading }, index) => bodies.set(key(title, heading), compactions[index].body));
-        return { turn: patching?.turn, answer: JSON.stringify({ compactions }) };
+        return { turn: patching, answer: JSON.stringify({ compactions }) };
     };
 
     const answerSummary = (messages: ScriptedCall["messages"]): string => {

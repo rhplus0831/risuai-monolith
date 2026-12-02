@@ -481,6 +481,7 @@ describe("structured memory job hand-offs", () => {
         });
 
         it("asks for fresh analysis in a writer test run even when a failed patch run can be reused", async () => {
+            await patchHypaV3({ structured: { cadence: "everyTurn", patchBatchEvents: 1 } });
             // The trigger selects the real writer over this harness's fake service; memoryTest requires its removal.
             const chaId = await seedCharacter({
                 messages: messages.slice(0, 3),
@@ -550,36 +551,51 @@ describe("structured memory job hand-offs", () => {
             expect(readRecordSet(store.memory, chaId, "k")).toEqual(beforeMemory);
         });
 
-        it("uses the patch connection for Record now and the chat connection for analysis", async () => {
-            await installChatMemoryConnection();
-            await patchHypaV3({ structured: { cadence: "everyTurn", stageProfiles: { patch: profileId } } });
-            const chaId = await seedCharacter({
-                messages: messages.slice(0, 2),
-                extra: { lowLevelAccess: true, triggerscript: [requestTrigger] },
-            });
-            await setChatMeta(chaId, { memoryProfileId: "chat-memory" });
-            const store = testStore();
-            onTestFinished(() => store.close());
-            const page = memoryRecords(["harbor"], "Harbor").pages[0];
-            writeMemory(store, chaId, "k", { pages: [page] });
-            state.summaries = [
-                JSON.stringify({
-                    ...JSON.parse(analysis(0)),
-                    pageCandidates: [{ targetId: page.id, reason: "Arrival", confidence: 1 }],
-                }),
-                '{"patches":[]}',
-            ];
-            const result = await job(
-                "command",
-                chaId,
-                { mode: "manual" },
-                { command: { type: "memoryRecord", messageId: "a1" } },
-            );
-            expect(result.terminal).toMatchObject({
-                type: "done",
-            });
-            expect(summaries().map(({ body }) => body.model)).toEqual(["chat-memory-model", "m"]);
-        });
+        it.each([1, 3])(
+            "uses the configured connections and batch size %i for Record now",
+            async (patchBatchEvents) => {
+                await installChatMemoryConnection();
+                await patchHypaV3({
+                    structured: { cadence: "everyTurn", patchBatchEvents, stageProfiles: { patch: profileId } },
+                });
+                const chaId = await seedCharacter({
+                    messages: messages.slice(0, 2),
+                    extra: { lowLevelAccess: true, triggerscript: [requestTrigger] },
+                });
+                await setChatMeta(chaId, { memoryProfileId: "chat-memory" });
+                const store = testStore();
+                onTestFinished(() => store.close());
+                const page = memoryRecords(["harbor"], "Harbor").pages[0];
+                writeMemory(store, chaId, "k", { pages: [page] });
+                state.summaries = [
+                    JSON.stringify({
+                        ...JSON.parse(analysis(0)),
+                        pageCandidates: [{ targetId: page.id, reason: "Arrival", confidence: 1 }],
+                    }),
+                    '{"patches":[]}',
+                ];
+                const result = await job(
+                    "command",
+                    chaId,
+                    { mode: "manual" },
+                    { command: { type: "memoryRecord", messageId: "a1" } },
+                );
+                expect(result.terminal).toMatchObject({
+                    type: "done",
+                });
+                const contents = store.memory.readContents(chaId, "k")!;
+                const run = store.memory.readRecord(chaId, "k", "runs", contents.runs.at(-1)!.id)!.data;
+                if (patchBatchEvents === 1) {
+                    expect(summaries().map(({ body }) => body.model)).toEqual(["chat-memory-model", "m"]);
+                    expect(run.receipt).not.toHaveProperty("patchDeferred");
+                } else {
+                    expect(summaries().map(({ body }) => body.model)).toEqual(["chat-memory-model"]);
+                    expect(run.receipt).toMatchObject({ patchDeferred: true });
+                    const event = store.memory.readRecord(chaId, "k", "events", contents.events[0].id)!.data;
+                    expect(event.pendingPatch?.targets).toEqual([expect.objectContaining({ pageId: page.id })]);
+                }
+            },
+        );
 
         it("uses the chat's named connection for the writer test run", async () => {
             await installChatMemoryConnection();

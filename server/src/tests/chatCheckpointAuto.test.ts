@@ -352,10 +352,10 @@ describe("automatic chat checkpoints", () => {
         expect(s.baseline()).toBe(4);
     });
 
-    it("captures final reply text and committed memory for send, continue, reroll and group", async () => {
+    it("captures final reply text and committed memory for send, continue and reroll", async () => {
         const s = setup();
         s.policy(1);
-        for (const kind of ["send", "continue", "reroll", "group"] as const) {
+        for (const kind of ["send", "continue", "reroll"] as const) {
             if (kind !== "send") s.appendUser(s.chat().message.filter((entry) => entry.role === "user").length + 1);
             const memory: NonNullable<Chat["hypaV3Data"]> = {
                 summaries: [{ text: `Memory from ${kind}`, chatMemos: ["u1"], isImportant: true }],

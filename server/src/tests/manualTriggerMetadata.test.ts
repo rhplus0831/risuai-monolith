@@ -6,7 +6,7 @@ import type { GenerationStatus } from "../../../shared/jobs.ts";
 import { createResourceTestClient, type ResourceTestClient, sleep } from "./testSupport.ts";
 
 // The real command route and default runner, without an owner socket. Count executed transcript
-// SELECTs and transactions only from admission through the terminal, excluding fixture/readback IO.
+// SELECTs and resource-store transactions from admission through the terminal.
 // The native effect loop yields a turn after 50 ms of its injected clock (and every 100 loop
 // iterations, which these runs never reach), and each yield lets the setters queued before it flush
 // as one write. With the clock frozen the setters of one run coalesce into exactly one write; with a
@@ -34,7 +34,7 @@ beforeAll(async () => {
         return statement;
     });
     vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql) {
-        if (counting && /^BEGIN\b/i.test(sql)) transactions++;
+        if (counting && /^BEGIN\b/i.test(sql) && this.location()?.endsWith("resources.sqlite")) transactions++;
         return exec.call(this, sql);
     });
 

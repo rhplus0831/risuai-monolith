@@ -362,7 +362,6 @@ describe("generation progress on the live-update feed", () => {
                 started.resolve(job);
                 await Promise.race([finish.promise, aborted(job)]);
             });
-            cleanups.push(() => finish.resolve());
             const body =
                 kind === "command"
                     ? {
@@ -373,6 +372,17 @@ describe("generation progress on the live-update feed", () => {
                       }
                     : { kind, context: s.context("private input"), clientId: "tab" };
             const result = s.jobs.create(body, epoch);
+            if (kind === "group") {
+                expect(result).toEqual({
+                    ok: false,
+                    status: 400,
+                    body: { error: 'kind "group" is no longer accepted' },
+                });
+                expect(published).toEqual([]);
+                expect(s.jobs.generationSnapshot()).toEqual([]);
+                continue;
+            }
+            cleanups.push(() => finish.resolve());
             if (!result.ok) throw new Error(JSON.stringify(result));
             const entry = { jobId: result.jobId, ...ref, kind, clientId: "tab", startedAt: now, at: now };
             const running = { type: "generation", epoch, state: "running", ...entry };

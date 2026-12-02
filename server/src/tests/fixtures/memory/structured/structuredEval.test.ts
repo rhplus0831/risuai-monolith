@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { HypaV3Settings } from "../../../../../../shared/memory.ts";
-import type { MemoryEvent, MemoryManifestItem } from "../../../../../../shared/structuredMemory.ts";
+import { isWriterRun, type MemoryEvent, type MemoryManifestItem } from "../../../../../../shared/structuredMemory.ts";
 import { QUOTE_TAG_MARK } from "../../../../prompt/memory/structured/quoteTags.ts";
 import { writeMemory } from "../../../memoryFixtures.ts";
 import { analysisOverhead, resolveLabel, scoreProbe, sendLedger, summarizeScores, writerLedger } from "./evaluate.ts";
@@ -448,12 +448,19 @@ describe("structured memory evaluation", () => {
             expect(rebuilt.windows).toBe(20);
             expect(rebuilt.events.at(-1)?.status).toMatchObject({ state: "done", reason: "rebuilt" });
             const records = f.records();
-            expect(records.runs).toHaveLength(20);
-            expect(records.runs.every(({ result }) => result === "recorded")).toBe(true);
+            const { chaId, chatId } = f.chatRef;
+            const { runs } = f.store.memory.readContents(chaId, chatId, { kinds: ["runs"] })!;
+            expect(runs.filter(isWriterRun)).toHaveLength(20);
+            expect(runs.every(({ result }) => result === "recorded")).toBe(true);
             expect(f.calls.filter(({ kind }) => kind === "analysis").map(({ turn }) => turn)).toEqual(
                 story.turns.map(({ turn }) => turn),
             );
-            expect(f.calls.some(({ kind }) => kind === "patch")).toBe(true);
+            expect(
+                f.calls.some(
+                    ({ kind, messages }) =>
+                        kind === "patch" && messages.some(({ content }) => content.includes('\n\nEvent:\n{"events":[')),
+                ),
+            ).toBe(true);
             expect(
                 records.pages.some(({ sections }) =>
                     sections.some(({ body, provenance }) => body.length > 0 && provenance.length > 0),

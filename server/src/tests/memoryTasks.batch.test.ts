@@ -532,7 +532,7 @@ describe("structured memory tasks", () => {
             const t = batched();
             const page = memoryRecords(["harbor"]).pages[0];
             writeMemory(t.store, "c", "k1", { pages: [page], events: [pending(t, "arrival", [0, 1], [page.id])] });
-            const before = readMemoryRecords(t.store, "c", "k1");
+            const before = readRecordSet(t.store.memory, "c", "k1")!;
             const revision = contents(t).revision;
             const writes = vi.spyOn(t.store.memory, "write");
             const finished = flush(t);
@@ -544,9 +544,12 @@ describe("structured memory tasks", () => {
             expect(writes).not.toHaveBeenCalled();
             expect(contents(t).revision).toBe(revision);
             const run = runRecord(t);
-            expect(readMemoryRecords(t.store, "c", "k1")).toEqual({
+            expect(readRecordSet(t.store.memory, "c", "k1")).toEqual({
                 ...before,
-                runs: [expect.objectContaining({ id: run.id, kind: "flush", result: "failed" })],
+                contents: {
+                    ...before.contents,
+                    runs: [expect.objectContaining({ id: run.id, kind: "flush", result: "failed" })],
+                },
             });
             expect(run).toMatchObject({
                 kind: "flush",

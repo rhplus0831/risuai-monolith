@@ -365,15 +365,17 @@ describe("message translations", () => {
         let revision = r.revision!;
 
         // A translation of a text the message does not hold: ignored, nothing written.
-        const state = snapshotState(store);
+        const state = store.readKinds([characters], { chats: true });
         const writes = store.writeCount();
         r = store.applyChanges({ chats: [group("k", revision, [setTr("a", tr("x", "not A"))])] }).chats[0];
         expect(r).toEqual({ characterId: "c", id: "k", revision, translations: ["ignored"] });
-        expect(snapshotState(store)).toBe(state);
+        // Each successful group publishes one chat reference, including ignored or identical translations.
+        expect(store.readKinds([characters], { chats: true })).toEqual({ ...state, cursor: state.cursor + 1 });
         expect(store.writeCount()).toBe(writes);
         // The identical translation again (a replay): applied, nothing moves.
         r = store.applyChanges({ chats: [group("k", revision, [setTr("a", T)])] }).chats[0];
         expect(r).toEqual({ characterId: "c", id: "k", revision, translations: ["applied"] });
+        expect(store.readKinds([characters], { chats: true })).toEqual({ ...state, cursor: state.cursor + 2 });
         expect(store.writeCount()).toBe(writes);
         // A different translation of the same text (an edit by hand) replaces it.
         const T2 = tr("ㄱ (edited)", "A", { presetId: "p", edited: true });

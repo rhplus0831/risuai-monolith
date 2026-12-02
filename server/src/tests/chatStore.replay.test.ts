@@ -15,6 +15,7 @@ import { installSnapshot } from "./stagedRestore.ts";
 import {
     registerChatStoreHooks,
     bumped,
+    characters,
     chat,
     conflictsOf,
     counter,
@@ -52,11 +53,11 @@ describe("idempotent replay", () => {
         const first = store.applyChanges(appendBatch).chats[0].revision!;
         expect(first).toBe(bumped(tokens.chat, 1));
         const writes = store.writeCount();
-        const state = snapshotState(store);
-        // The exact replay: identical messages already there, nothing changes, nothing is counted.
+        const state = store.readKinds([characters], { chats: true });
+        // An exact replay publishes a reference at the unchanged chat revision without a chat write.
         expect(store.applyChanges(appendBatch).chats[0].revision).toBe(first);
         expect(store.writeCount()).toBe(writes);
-        expect(snapshotState(store)).toBe(state);
+        expect(store.readKinds([characters], { chats: true })).toEqual({ ...state, cursor: state.cursor + 1 });
         // Partly landed: the missing one is inserted at the anchor, the present one is skipped.
         const partial = store.applyChanges({
             chats: [
@@ -222,9 +223,9 @@ describe("missing targets", () => {
         ]);
     });
 
-    it("moves nothing for a group whose every target is gone: the revision and the write count stay, and the feed carries no patch, on an older and on the current revision", () => {
+    it("publishes a plain reference at the unchanged chat revision when every target is gone", () => {
         const { store, events, base, current } = setup();
-        const state = snapshotState(store);
+        const state = store.readKinds([characters], { chats: true });
         const writes = store.writeCount();
         const ops: ChatOp[] = [
             { op: "setText", id: "c", text: "gone" },
@@ -247,13 +248,14 @@ describe("missing targets", () => {
             translations: ["ignored"],
             targets: ["missing", "missing", "missing", "missing"],
         });
-        expect(snapshotState(store)).toBe(state);
+        expect(store.readKinds([characters], { chats: true })).toEqual({ ...state, cursor: state.cursor + 2 });
         expect(store.writeCount()).toBe(writes);
-        // Published at the unchanged revision without a patch (as a replayed append is): a client
-        // holding that revision ignores it.
-        expect(events.at(-1)!.changes.chats).toEqual([
-            { characterId: "c", id: "k", revision: current, trashedAt: null },
-        ]);
+        expect(events.slice(-2).map(({ cursor, changes }) => ({ cursor, chats: changes.chats }))).toEqual(
+            [1, 2].map((advance) => ({
+                cursor: state.cursor + advance,
+                chats: [{ characterId: "c", id: "k", revision: current, trashedAt: null }],
+            })),
+        );
     });
 
     it("still rolls the whole group back for an append after a gone anchor, a multi-id remove with a gone id, and a begin of a gone message", () => {

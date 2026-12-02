@@ -582,18 +582,19 @@ describe("by-id chat feed patches", () => {
         try {
             b.write([{ op: "meta", set: { name: "K", note: "changed unlisted field" } }]);
             const notice = b.notice();
-            expect(notice).toMatchObject({
+            expect(notice).toEqual({
+                characterId: "c",
+                id: "k",
+                revision: b.store.chatRevision("c", "k"),
+                trashedAt: null,
                 summaryBase: baseRevision,
-                patch: { baseRevision, meta: { name: "K", note: "changed unlisted field", supaMemoryData: memory } },
+                delta: { baseRevision, count: 3, metaFields: { set: { note: "changed unlisted field" }, remove: [] } },
             });
-            expect(notice).not.toHaveProperty("summary");
-            expect(Buffer.byteLength(JSON.stringify(notice.patch))).toBeLessThan(MAX_FEED_PATCH_BYTES);
-            // The write may parse for its metadata merge, stored-value validation, and full feed
-            // payload. The summary comparison has no allowance to parse either metadata again.
-            expect(largeParses.length).toBeLessThanOrEqual(3);
+            expect(largeParses).toEqual([]);
         } finally {
             spy.mockRestore();
         }
+        expect(b.read().data).toMatchObject({ name: "K", note: "changed unlisted field", supaMemoryData: memory });
     });
 
     it("uses the stored summary base for text checkpoints and unlisted metadata, keeping small metadata whole", () => {
