@@ -1,6 +1,8 @@
 # Auxiliary Secrets Write-Only (2026-12-02)
 
-Status: not started.
+Status: not started. Audited before its run:
+[report](../reports/audits/plan-runner/auxiliary-secrets-write-only-2026-12-02.md) (no P1 open; A4 is a
+Limitation and A7 narrowed D10).
 
 Sources: the owner's report that "API 키 가리기" (Hide API Keys) protects almost nothing while LLM keys are
 write-only, which leads users to assume every key is held by the server; the write-only `llmSecrets` design
@@ -38,9 +40,11 @@ Defaults below apply unless the owner overrides them before the run starts.
   `src/ts/storage/recordMerge.ts`, `src/ts/storage/resourceSync.svelte.ts`, `src/ts/storage/records.svelte.ts`,
   `src/ts/storage/llmSecrets.svelte.ts`, `src/ts/bootstrap.ts`). Reason: stored values stay in their record, so no
   value has to move between two resources, which would risk losing data. The readable fields next to the keys
-  (URLs, models, LoRAs) keep their `settings.secrets.<field>` bindings. Rejected alternative: moving the fields
-  into `llmSecrets`. That needs a migration across two resources, changes every binding, and leaves an empty
-  `secrets` kind behind.
+  (URLs, models, LoRAs) keep their `settings.secrets.<field>` bindings. The masking machinery already keeps
+  readable siblings next to credential leaves (`withStoredSecrets` in `shared/llmSecrets.ts`). Rejected
+  alternative: moving only the credential leaves into `llmSecrets` and leaving the readable fields in `secrets`.
+  That needs a startup migration across two resources, and a join of the two records wherever a URL meets its key
+  (the stored-target rows, server embeddings, the compatible export).
 - **D2. The credential leaves of `secrets`.** Single fields: `NAIApiKey`, `elevenLabKey`, `voyageApiKey`,
   `huggingfaceKey`, `fishSpeechKey`, `stabilityKey`, `falToken`. One leaf inside each of these objects:
   `deeplOptions.key`, `deeplXOptions.token`, `hypaCustomSettings.key`, `openaiCompatImage.key`, `wavespeedImage.key`,
@@ -58,15 +62,21 @@ Defaults below apply unless the owner overrides them before the run starts.
   a header name and a prefix, or the query `key`. That covers `Authorization: Bearer`, `x-api-key`, `xi-api-key`,
   `Authorization: DeepL-Auth-Key`, `Authorization: Key` (fal.ai), and Google's `key` query parameter. The
   `secrets` argument of `planAuxOp` becomes the stored `llmSecrets` and `secrets` records together
-  (`server/src/app.ts`, where it is read today). The existing redaction, the refusal of redirects, and the 502
-  answer for JSON that carries the key apply to the new rows unchanged.
+  (`server/src/app.ts`, where it is read today). The existing redaction, the refusal of redirects, and the check
+  that refuses a JSON answer carrying the key (a 502 for a successful answer, the upstream status with a
+  replacement body for an error) apply to the new rows unchanged.
 - **D5. Rows for URLs the user configured read the URL from the stored records.** These rows send the key only to
-  that stored URL, plus the row's fixed path suffix. They never send it to a URL the caller supplies. A request
-  whose URL differs is refused with 400. Stored targets: `memoryTranslateMedia.NAIImgUrl` (NovelAI image),
-  `secrets.openaiCompatImage.url`, `secrets.hypaCustomSettings.url` + `/embeddings`, `secrets.deeplXOptions.url` +
-  `/translate`, and, in slice 4, the character's `oaiTTSConfig.baseURL` + `/audio/speech`. A stored URL may use
-  `http:` (the DeepLX default is `http://localhost:1188`), because the owner chose it. This is the same trust as a
-  custom model URL with a named credential (`server/src/llm/request.ts`). URL userinfo is still refused.
+  the endpoint that the row's resolver builds from the stored URL. They never send it to a URL the caller
+  supplies. A request whose URL differs from that endpoint is refused with 400. Each resolver keeps the URL
+  building the tab caller does today, and the server row and the tab caller share it:
+  `memoryTranslateMedia.NAIImgUrl` (NovelAI image) and `secrets.openaiCompatImage.url` are complete endpoints, used
+  as stored; `secrets.hypaCustomSettings.url` keeps an existing `/embeddings` and otherwise gets it appended after
+  a trailing slash is trimmed (`appendLastPath`, as `hypamemory.ts` and `server/src/prompt/embeddings.ts` do);
+  `secrets.deeplXOptions.url` loses a trailing slash and gets `/translate` only when it does not end with it
+  (`translator.ts`); and, in slice 4, the character's `oaiTTSConfig.baseURL` is trimmed, falls back to the
+  official URL, loses trailing slashes and gets `/audio/speech` (`tts.ts`). A stored URL may use `http:` (a local
+  DeepLX, for one), because the owner configured it. This is the same trust as a custom model URL with a named
+  credential (`server/src/llm/request.ts`). URL userinfo is still refused.
 - **D6. WaveSpeed.** The model list, the submit, and the `/predictions/{id}/result` poll become rows on
   `https://api.wavespeed.ai`. The final download of `outputs[0]` stays in the tab and is sent without the key.
   Before relying on this, the slice checks the provider's documentation (or a recorded response) that output URLs
@@ -95,13 +105,30 @@ Defaults below apply unless the owner overrides them before the run starts.
   credential input is always a `SecretInput`, which is always masked.
 - **D10. External writes.** A write that carries a `secrets` credential leaf is refused, the way
   `collectionStore.svelte.ts` refuses `llmSecretKeys` today. This covers the external setting-section writes
-  (`SETTING_SECTIONS`) and plugin `setDatabase`. After slice 4, plugin `getChar` / `getCharacter` return no key,
-  because characters no longer hold one. An incoming `oaiTTSConfig.apiKey` on a plugin `setChar` is dropped by the
-  server normalizer.
+  (`SETTING_SECTIONS`). Plugin `setDatabase` cannot write these fields today and needs no new check: its
+  `allowedDbKeys` list (`src/ts/plugins/plugins.svelte.ts`) leaves them out, and other names go to plugin storage
+  (`setPluginCustomValue`), which D11 leaves out of this plan; the slice keeps credential names out of that list.
+  After slice 4, plugin `getChar` / `getCharacter` return no key, because characters no longer hold one. An
+  incoming `oaiTTSConfig.apiKey` on a plugin `setChar` is dropped by the shared character normalizer, in the tab
+  and on the server.
 - **D11. Out of this plan** (recorded to [deferred work](../backlog/deferred-work.md) when the plan is archived):
   MCP OAuth refresh tokens and client secrets (`authRefreshes`, whose OAuth flow runs in the tab:
   `src/ts/process/mcp/mcplib.ts`); plugin argument values and plugin storage, which hold arbitrary strings; and
   credentials typed into `additionalParams` or `customModels.params` header lines.
+
+## Limitations
+
+- **A keyed service the browser can reach but the server cannot stops working.** From slice 2 (slice 4 for a
+  character's own TTS key), a request with a stored key is sent by the server (D3), so its URL is resolved from the
+  server's network, not the browser's. This affects a keyed DeepLX, custom embedding, OpenAI-compatible image, or
+  character OpenAI TTS endpoint at a loopback address (`localhost`, `127.0.0.1`, `0.0.0.0`) or any other address
+  only the browser's machine reaches, when the server runs on another machine or in a container (a Docker install:
+  inside the container `localhost` is the container, [LLM invariant](../structure/llm-requests.md#invariants)). A
+  keyless endpoint keeps the browser path. The provider error shows; no stored key is lost. The user recovers by
+  pointing the URL at an address the server can reach (for Docker, the host's address), or by running the service
+  where the server can reach it; a service that listens only on loopback may also need its listening address
+  changed. Keeping the browser path for these would need the tab to hold the key, which is what this plan
+  removes.
 
 ## Checks
 
@@ -120,10 +147,12 @@ Depends on nothing. Server only: no tab caller changes.
   and the stored-target lookup), `server/src/llm/redact.ts` (the plan's secrets for response redaction),
   `server/src/tests/auxOps.test.ts`, `server/src/tests/llmRoutes.test.ts`.
 - Design:
-  - Injection as data (D4), with the existing six injection forms unchanged.
+  - Injection as data (D4), with the three existing injection forms (bearer, query `key`, `x-api-key`) unchanged
+    and extended to the placements D4 lists. The list of caller credential headers that are stripped gains
+    `xi-api-key`.
   - Fixed-host rows (method, origin, path pattern, allowed query parameters):
-    - ElevenLabs: synthesis `POST /v1/text-to-speech/{voiceId}`, and the voice list `/v1/voices`. Today the tab
-      sends the voice list as POST through `globalFetch`'s default; the row takes `GET`, and slice 2 sends `GET`.
+    - ElevenLabs: synthesis `POST /v1/text-to-speech/{voiceId}`, and the voice list `GET /v1/voices` (the tab
+      already sends it as `GET`).
     - NovelAI TTS: `GET https://api.novelai.net/ai/generate-voice` with its query parameters `text`, `voice`,
       `seed`, `opus`, `version` (`tts.ts` `case "novelai"`).
     - Hugging Face: `POST https://api-inference.huggingface.co/models/{model}`. The model segment may contain one
@@ -134,16 +163,18 @@ Depends on nothing. Server only: no tab caller changes.
     - WaveSpeed (D6): `GET /api/v3/models`, `POST /api/v3/{model path}`, `GET /api/v3/predictions/{id}/result`.
     - Voyage: `POST https://api.voyageai.com/v1/embeddings` and `/v1/contextualizedembeddings`.
     - DeepL: `POST /v2/translate` on `https://api.deepl.com` and on `https://api-free.deepl.com`.
-    - Google Custom Search: `GET https://www.googleapis.com/customsearch/v1` with its query list from
+    - Google Custom Search: `GET https://customsearch.googleapis.com/customsearch/v1` with its query list from
       `googlesearchclient.ts`, and the key in the `key` query parameter.
   - Stored-target rows (D5): `novelai-image`, `openai-compat-image`, `custom-embeddings`, `deeplx-translate`. The
-    target is resolved from the stored records when the request arrives. An empty stored URL or an empty key
-    refuses, and so does a request URL other than the stored base plus the row's suffix.
+    target is resolved from the stored records when the request arrives, with the row's resolver (D5), in a module
+    the tab callers of slice 2 import too. An empty stored URL or an empty key refuses, and so does a request URL
+    other than the resolved endpoint.
   - The binary answers (audio, images, the NovelAI zip) stream through as the existing non-JSON path does.
     JSON answers keep the check that refuses a response carrying the key. The existing body limit of
     `/proxy2` covers Stability multipart and base64 reference images. Note the largest expected body in the
     row's comment.
-- Tests: one sentinel key per row, which must be injected and must not echo back. The caller's own credential
+- Tests: one sentinel key per row, which must be injected and must not echo back. Each resolver with a full
+  endpoint, a base URL, and a trailing slash. The caller's own credential
   headers and `key` parameter must be stripped. Requests are refused for a wrong origin, method or path, an extra
   query parameter, a different stored target, `localhost` on a fixed-host row, and an empty key. Multipart bytes
   must arrive byte-for-byte for Stability. Each new row needs a V6 failure, shown with its injection or target
@@ -154,27 +185,32 @@ Depends on nothing. Server only: no tab caller changes.
 ### 2. Tab callers send keyed requests through the server (_hard_)
 
 Depends on 1. Each caller below keeps its keyless path (D3). The tab still holds the keys until slice 3, so this
-slice can land and be used on its own.
+slice can land and be used on its own, with the one change in Limitations.
 
 - Files: `src/ts/process/tts.ts` (ElevenLabs, NovelAI, Hugging Face, Fish Speech, the ElevenLabs voice list),
   `src/lib/SideBars/CharConfig.svelte` (the Fish Speech model list only), `src/ts/process/stableDiff.ts` (NovelAI,
   Stability, fal.ai, OpenAI-compatible, WaveSpeed), `src/lib/Setting/Pages/ImageGenerationSettings.svelte` (the
   WaveSpeed model list only), `src/ts/translator/translator.ts` (DeepL, DeepLX),
   `src/ts/process/memory/hypamemory.ts`, `src/ts/process/memory/contextualEmbedding.ts`,
-  `src/ts/process/mcp/googlesearchclient.ts`, `src/ts/network/auxFetch.ts` (only if a helper is missing), and a
-  new tab helper that says whether a `secrets` credential is set.
+  `src/ts/process/mcp/googlesearchclient.ts`, `src/ts/network/auxFetch.ts`, and a new tab helper that says
+  whether a `secrets` credential is set.
 - Design:
   - Add one helper, `auxSecretSet(path)`. Until slice 3 it reads the plaintext field; slice 3 re-implements it
     from the masked status. Every caller decides keyed or keyless through this helper only, and none reads a
     `settings.secrets.<key>` value.
   - A keyed request calls `auxFetch` / `auxFetchJson` with the slice 1 row, without the key in headers or URL. A
-    stored-target request sends the URL built from the stored settings. A stale tab URL is refused by the server,
-    and that refusal shows as the provider error.
+    stored-target request sends the URL built by the row's resolver (D5) from the settings. A stale tab URL is
+    refused by the server, and that refusal shows as the provider error.
+  - Before a row that reads a stored key, URL or binding (every row this plan adds), `auxFetch` waits for the
+    resource writes, `waitForResourceFlush(flushResources(), signal)`, which it does today only with a
+    `profileId`, and then for credential writes as today. So a key, URL or character binding saved just before
+    the request is the one the server uses, including the key Google Search's first-use prompt saves.
   - The OpenAI TTS branches are left alone. Slice 4 owns the character key.
   - The `src/ts/process/memory/tests/hypamemoryv2.ts` oracle copy mirrors the client request shape. Update it
     only if its tests read the changed branches.
 - Tests: each caller test checks that the keyed branch calls `auxFetch` with the right row and sends no key, and
-  that the keyless branch keeps `globalFetch` (D3). Use the existing module mocks: `src/ts/process/ttsOpenAI.test.ts`
+  that the keyless branch keeps `globalFetch` (D3). A request sent right after a settings change, with no
+  credential write queued, waits for that save. Use the existing module mocks: `src/ts/process/ttsOpenAI.test.ts`
   shows the pattern. Show the V6 failure with the key put back in the headers.
 - Guides: [media-aux](../structure/media-aux.md), [translation](../structure/translation.md),
   [memory](../structure/memory.md) embedding providers; the "Bind auxiliary credentials through
@@ -182,7 +218,7 @@ slice can land and be used on its own.
 
 ### 3. Write-only `secrets` section (_hard_)
 
-Depends on 2: after this slice the tab has no key values.
+Depends on 2: after this slice the tab holds no `secrets` leaf value (the character TTS key goes in slice 4).
 
 - Files: `shared/llmSecrets.ts` (the table of write-only kinds and leaves from D1 and D2, the path codec, and the
   mask), `shared/resources.ts` (boot cache reasons), `shared/jobs.ts` (`HIDDEN_HYDRATION_KINDS`, or a masked
@@ -192,12 +228,15 @@ Depends on 2: after this slice the tab has no key values.
   (D8), `server/src/data/databaseProjection.ts` (the tab-facing mirror blanks `secrets` leaves; jobs keep the
   stored values), `server/src/llm/settings.ts` and `server/src/llm/redact.ts` (`collectSecrets` and the
   support-share redactor in `server/src/diagnostics/share.ts` learn the `secrets` leaves),
-  `src/ts/storage/llmSecrets.svelte.ts` (queue and status keyed by kind), `src/ts/storage/resourceSync.svelte.ts`,
+  `src/ts/storage/llmSecrets.svelte.ts` (queue and status keyed by kind), `src/ts/storage/resourceClient.ts` (the
+  credential write transport: its route and conflict identity by kind), `src/ts/storage/resourceSync.svelte.ts`,
   `src/ts/storage/recordMerge.ts`, `src/ts/storage/records.svelte.ts`, `src/ts/bootstrap.ts`,
-  `src/ts/storage/collectionStore.svelte.ts` (D10), `src/ts/plugins/` (D10, if `setDatabase` needs its own check),
+  `src/ts/storage/collectionStore.svelte.ts` (D10), `src/ts/storage/browserLocalImport.ts` (its legacy Google
+  credentials import queues the key as a credential write and keeps the search engine id readable),
   `src/ts/storage/settingsViews.svelte.ts` (header comment), `src/lib/UI/GUI/SecretInput.svelte`,
-  `src/ts/setting/types.ts` and `src/lib/Setting/Wrappers/` (a settings item type that renders a `SecretInput` for
-  the data-driven translation keys), `src/ts/setting/translationSettingsData.ts`,
+  `src/ts/setting/types.ts`, `src/ts/setting/settingRegistry.ts`, `src/lib/Setting/SettingRenderer.svelte` and
+  `src/lib/Setting/Wrappers/` (a settings item type that renders a `SecretInput` for the data-driven translation
+  keys), `src/ts/setting/translationSettingsData.ts`,
   `src/ts/setting/credentialLinks.ts` (`NAIApiKey` becomes a `path`), the settings pages
   `src/lib/Setting/Pages/{VoiceSettings,ImageGenerationSettings,MemorySettings}.svelte`,
   `src/lib/Playground/PlaygroundEmbedding.svelte`, `src/ts/process/mcp/googlesearchclient.ts` (its first-use
@@ -228,7 +267,7 @@ Depends on 2: after this slice the tab has no key values.
 
 ### 4. Character TTS key becomes a named credential (_hard_)
 
-Depends on 3. It shares `server/src/app.ts` and `server/src/llm/auxOps.ts` with slices 1 and 3.
+Depends on 3. It shares `server/src/app.ts` and `server/src/llm/auxOps.ts` with slice 1.
 
 - Files: `shared/database.ts` (`oaiTTSConfig.credentialId`; `apiKey` removed from the type and kept only where
   the importer and the migration read old data), `shared/characters.ts`, `server/src/data/normalize/characters.ts`,
@@ -238,8 +277,10 @@ Depends on 3. It shares `server/src/app.ts` and `server/src/llm/auxOps.ts` with 
   character id, the stored `baseURL` and the bound credential), `src/ts/process/tts.ts` (OpenAI TTS branches),
   `src/lib/SideBars/CharConfig.svelte` (a credential select in place of the key input, which removes the last
   `hideApiKey` read), `src/ts/model/credentials.ts` (`credentialsUsing` counts characters),
-  `server/src/data/upstream/importCharacters.ts`, `server/src/data/upstream/exportDatabase.ts`,
-  `shared/upstreamBackup.ts`, `src/ts/storage/bootCache.ts` and `src/ts/storage/journalEligibility.ts` (their
+  `server/src/data/upstream/importCharacters.ts`, `server/src/data/upstream/importDatabase.ts` (it owns the
+  credential registry and emits `llmSecrets` before it converts characters),
+  `server/src/data/upstream/exportDatabase.ts`, `shared/upstreamBackup.ts`, `src/lang/*.ts` (the report code and the
+  character usage label), `src/ts/storage/bootCache.ts` and `src/ts/storage/journalEligibility.ts` (their
   `oaiTTSConfig.apiKey` exclusions go), and `shared/resources.ts` (the characters cache reason).
 - Design:
   - The migration (D7): for each character whose `oaiTTSConfig.apiKey` is not empty, write the credential entry
@@ -249,6 +290,9 @@ Depends on 3. It shares `server/src/app.ts` and `server/src/llm/auxOps.ts` with 
   - The OpenAI TTS paths: the official URL with no character credential keeps `openai-tts` and the global key.
     A character credential goes through `openai-tts-character`. A custom URL with no character credential keeps
     the `ttsCustomUrlNeedsKey` refusal. A keyless custom endpoint keeps `globalFetch` (D3).
+  - Upstream import reads an incoming `oaiTTSConfig.apiKey` before the shared normalizer runs on the character,
+    adds the credential to the import's registry, and emits the credential metadata and `llmSecrets` values only
+    after every character has been converted.
   - Card export already leaves out `oaiTTSConfig` (`src/ts/characterCards.ts`). The plan keeps it that way.
 - Tests: the migration, covering a key present, an empty key, a run interrupted after the credential write and
   then repeated, and the order relative to `normalizeRecords` (with V6: show a key lost when the order is
@@ -268,8 +312,9 @@ Depends on 3 and 4.
   `src/lang/*.ts` (`hideApiKeys`; the Korean section description at `ko.ts` that mentions API key masking, and its
   counterparts), `shared/database.ts` (the compatibility comment on `hideApiKey`), the settings data tests that
   list the item, and `docs/backlog/known-issues.md` only if an entry describes this gap.
-- Design: D9. Then `rg -n "hideApiKey|hideText=\{settings" src` finds only the type, the section list and the
-  normalizer, and `rg -n "settings\.secrets\.[A-Za-z.]*([kK]ey|[tT]oken)" src` finds no value reads outside tests.
+- Design: D9. Then `rg -n "hideApiKey|hideText=\{settings" src shared server` finds only the type, the section
+  list and the normalizer, and no credential value is read in `src` outside tests, checked by field name and by
+  aliases (for example `config.key` in `stableDiff.ts`), not by one expression.
 - Tests: the settings section tests no longer list `display.hideApiKey`. A stored `ui.hideApiKey` still
   normalizes and round-trips through upstream import and export.
 - Guides: [settings-i18n](../structure/settings-i18n.md) if it lists the item; [ux-copy](../ux-copy.md) if the
