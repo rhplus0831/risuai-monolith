@@ -61,8 +61,8 @@ module. Server RisuAccess uses `server/src/mcp/internal.ts` and shared validatio
 [Compatibility Model-Root Writes](llm-requests.md#compatibility-model-root-writes).
 
 - `src/ts/storage/characterStore.svelte.ts`: characters (`characterList`, `characterSnapshot`, `selectedCharacter`,
-  `addCharacter`, `updateCharacter`, `CHARACTER_FIXED_FIELDS`, `replaceCharacterAt`, `removeCharacter`,
-  `removeCharacters`, `selectCharacter`).
+  `addCharacter`, `updateCharacter`, `CHARACTER_FIXED_FIELDS`, `reconcileCharacterFields`, `removeCharacter`,
+  `removeCharacters`, `selectCharacter`). `applySyncedCharacter` installs a synced record for resource sync.
 - `src/ts/storage/collectionStore.svelte.ts`: settings and collection writes (`updateSettings`, `addAuthRefresh`,
   `addCredential`, `deleteCredential`, `copyModelProfile`, `deleteModelProfile`, `incrementStatic`). See
   [LLM request invariants](llm-requests.md#invariants) for dangling credential and profile references.
@@ -142,8 +142,13 @@ local deletion, permission revocations, and restore handling.
   Direct view and wrapper writes follow the [credential boundary](#record-wrappers).
 - `exportAsDataset` snapshots character fields before awaiting `readChatsDetached`, which flushes pending saves and
   refuses a stale read on a relevant discard or save refusal. The export skips archived groups and trashed chats.
-- Requests share the first sign-in check in `serverAuth.ts`. A caller's signal can end its wait independently of sign-in
-  and signing. Read `authCheckStep` for the check's deadlines and `authFetch` for the pre-dispatch fence.
+- Requests share the first sign-in check (`checkAuth` in `serverAuth.ts`). A caller's signal can end its wait
+  independently of sign-in and signing. See `authFetch` for the pre-dispatch fence.
+- `authCheckStep` gives key acquisition and signing one 20 s bound (`AUTH_CHECK_STEP_DEADLINE_MS`), and each of
+  `/api/test_auth`, `/api/crypto`, `/api/set_password` and `/api/login` its own 20 s for fetch and body read. User
+  prompts stay outside those timers. Timeout releases the shared check so the next caller can start a fresh one. A late
+  expired step cannot install an auth result or start a signing-key write. A replacement joins any key write already
+  started.
 
 ### Backend
 
@@ -157,7 +162,8 @@ local deletion, permission revocations, and restore handling.
 `src/ts/storage/characterOrder.ts` documents the local and boot entrypoints `checkCharOrder` and `checkCharOrderAtBoot`.
 A conflict reload or live update calls `onRemoteRecordApplied`. The boot registration `watchRemoteRecords` queues
 `queueRemoteCharOrderRepair` for another writer's order. That function's comment defines `readRefs` admission and the
-restart fence. See [archived groups](characters-modules.md#archived-groups) for eligibility.
+restart fence. See [archived groups](characters-modules.md#archived-groups) for eligibility. Adopting a character trash
+answer repairs the order through `repairCharacterOrder`, the `characterStore.svelte.ts` re-export of `checkCharOrder`.
 
 ### Selection and deletion
 
@@ -179,6 +185,10 @@ restart fence. See [archived groups](characters-modules.md#archived-groups) for 
 - Shared `character`/`groupChat` shapes retain `chats` and `chatPage` for server job projections, cards, and plugin
   snapshots; `ClientCharacter`/`ClientGroup` omit them, so records hold no chats. A group has `type: 'group'` and member
   ids in `characters`.
+- The server owns `character.trashTime`. `ownCharacterTrashTime` in `server/src/data/resourceStore.ts` keeps the stored
+  mark on every ordinary write, and `canonicalCharacter` in `src/ts/storage/resourceSync.svelte.ts` resets a local
+  change to the held mark. Trash, restore, permanent delete and the purge are their own
+  [requests](resource-sync.md#character-trash) and [server routes](server-resources.md#character-trash-store-side).
 - `pluginCustomStorage` (custom `setDatabase` keys, reserved plugin storage dictionaries): the
   `src/ts/storage/pluginStorageStore.svelte.ts` module header, [plugins State](plugin-sandbox.md#state).
 
@@ -225,7 +235,10 @@ changes live in the [draft journal](draft-recovery.md). Server snapshots and fil
   See [memo writes](chat-store.md#map-merges), [checkpoints](chat-store.md#chat-checkpoints), and
   [chat exports](characters-modules.md#chat-exports).
 - `chatMemosError` in `shared/chatMemos.ts` owns entry validation. The panel and add action cap new cards at
-  `MAX_CHAT_MEMOS`. The shared validator has no map-size cap, so concurrent additions and imports can retain more.
+  `MAX_CHAT_MEMOS`. The shared validator has no map-size cap, so concurrent additions and imports can retain more. Chat
+  imports and snapshot reads recover legacy cards one by one through `normalizeLegacyChatMemos`.
+- An interactive chat window omits `memos` and `oocLog` until a panel loads them. See
+  [Selection](chat-store.md#selection).
 - `isStreaming`/`activeStreamingDisplayOptimizationMode` remain in the type for old data, never stored; a chat's
   streaming message is its `streamingEntry`.
 - For the chat row's settings-only copy, `SETTINGS_COPY_CHAT_FIELDS` in `src/ts/storage/chatSettingsCopy.ts` classifies
@@ -252,9 +265,8 @@ changes live in the [draft journal](draft-recovery.md). Server snapshots and fil
 - `GLGlobalVariables`: the chat's variable overrides, prompt toggles included (`toggle_<key>` → string), not a summary
   field. `setChatToggle` merges one entry (`mergeChatMeta`), only while loaded and only when the stored value changes. A
   plugin chat result can merge any key, and `resolveGlobalChatVar` takes overrides without the toggle prefix too.
-- `initialChatToggles` copies the selected loaded chat's map and `togglePresetId` unless `newChatBinding` is `empty`; a
-  chat without a loaded source starts without them and reads legacy/default values. Opening a chat or mounting the panel
-  writes no defaults.
+- `initialChatToggles` in `src/ts/toggles/chatToggles.svelte.ts` documents what a new chat inherits. Opening a chat or
+  mounting the panel writes no defaults.
 - Checkpoint loads use the `GLGlobalVariables` split defined in `shared/chatCheckpoints.ts`.
 - `Chat.togglePresetId` is outside the summary, metadata merge keys, and the transform key's metadata digest. A saved
   change still moves the chat revision and thus the transform key. See `importedChatTogglePreset` for link validation on
@@ -267,7 +279,8 @@ changes live in the [draft journal](draft-recovery.md). Server snapshots and fil
 
 - `Message` is defined in `shared/database.ts`; `chatId` is its stable per-chat id, assigned by the module.
 - `generationInfo.context` (`ContextReport`) travels with the stored message in checkpoints, exports, and backups. A
-  full generation write can set it. A `setText` write, including a text-only generation patch, keeps the stored report.
+  full generation write can set it. A `setText` or `patchText` write, including a text-only generation patch, keeps the
+  stored report.
 - `parseContextReport` defines which stored reports a reader accepts. For report fields and budgeting see the
   [chat pipeline](chat-pipeline.md#context-report) and [Structured Memory](structured-memory/README.md).
 - `candidates`, `selected`, `candidatesRevision`, `scriptstateCheckpoint` (`shared/rerollCandidates.ts`): a reply's
@@ -400,6 +413,8 @@ changes live in the [draft journal](draft-recovery.md). Server snapshots and fil
 
 ### Gotchas
 
+- `replaceCharacterAt` in `characterStore.svelte.ts` has only test callers. Plugin character writes go through
+  `reconcileCharacterFields` with a read token, or `replaceCharacterFields` on the legacy path.
 - `setCharacterOrder` refuses a folder without a `data` list. `checkCharOrder` documents how repair handles a missing
   list or a folder emptied by filtering.
 - A server job's MCP login writes `authRefreshes` through `refreshChanges` in `server/src/mcp/registry.ts`. The feed

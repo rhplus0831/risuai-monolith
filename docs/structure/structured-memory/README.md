@@ -13,17 +13,17 @@ and transactions.
 
 ## Guides
 
-| Task                                                                                                                                                       | Guide                           |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| Record and chapter shapes, run summaries, revision-checked writes, read and edit routes, Markdown export                                                   | [records](records.md)           |
-| The HypaV3 projection: the view, the seal, the tab's mirror, a plugin read's refresh, the upstream export, the reset                                       | [projection](projection.md)     |
-| Writer settings and overrides, reply and greeting sources, recording windows and tasks, admission, extraction, gap runs, record now and chapter generation | [writer](writer.md)             |
-| Patch prompts, line deltas, deferring and flushing page updates, and section compaction                                                                    | [page updates](page-updates.md) |
-| Prompt lanes and budgets, coverage, context reports, receipts, the Log and other panel tabs, health, prompt fine-tuning and test runs                      | [read](read.md)                 |
-| Thread prompt visibility, quiet-turn count and standing list, Threads tab, composer chip and memory-model review                                           | [threads](threads.md)           |
-| Reconciliation and repairs, retraction, checkpoint restore, copies and branches, chat files and HypaV3 adoption                                            | [lifecycle](lifecycle.md)       |
-| Rebuild, fresh rebuild, and backfill: a run, the plan, staging, the swap, the lock, the cost preview                                                       | [rebuild](rebuild.md)           |
-| Whole-page tools for trash, merge, split, rename, aliases, personal notes, lorebook export and Markdown import                                             | [pages](pages.md)               |
+| Task                                                                                                                                                                                                       | Guide                           |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| Record and chapter shapes, chapter storage and reconciliation, run summaries, the run receipt cap and rollups, tables and revision-checked writes, read and edit routes, the tab's client, Markdown export | [records](records.md)           |
+| The HypaV3 projection: the view, the seal, the tab's mirror, a plugin read's refresh, the upstream export, the reset                                                                                       | [projection](projection.md)     |
+| Writer settings and overrides, reply and greeting sources, recording windows and tasks, admission, extraction, gap runs, record now and chapter generation                                                 | [writer](writer.md)             |
+| Patch prompts, line deltas, pending targets, deferring and flushing page updates with per-target settlement, and section compaction                                                                        | [page updates](page-updates.md) |
+| Prompt lanes and budgets, coverage, context reports, receipts, the Log and other panel tabs, health, prompt fine-tuning and test runs                                                                      | [read](read.md)                 |
+| Thread prompt visibility, quiet-turn count and standing list, Threads tab, composer chip and memory-model review                                                                                           | [threads](threads.md)           |
+| Reconciliation and repairs, retraction, checkpoint restore, copies and branches, chat files and HypaV3 adoption                                                                                            | [lifecycle](lifecycle.md)       |
+| Rebuild, fresh rebuild, and backfill: a run, the plan, staging, the swap, the lock, the cost preview                                                                                                       | [rebuild](rebuild.md)           |
+| Whole-page tools for trash, merge, split, rename, aliases, a person's own pages, lorebook export and Markdown import                                                                                       | [pages](pages.md)               |
 
 ## Files
 
@@ -41,5 +41,6 @@ The focused guides' `Files` sections name the symbols they own.
   `server/src/data/resourceStore.ts`, and `server/src/data/upstream/exportDatabase.ts` ([projection](projection.md)).
   Checkpoint capture crosses `server/src/data/checkpointStore.ts` ([server resources](../server-resources.md),
   [lifecycle](lifecycle.md#files)).
-- Shared identifiers, in [records](records.md#files): `STRUCTURED_MEMORY_ALGORITHM`, the persisted discriminator;
-  `STRUCTURED_MEMORY_PATH`; the record types; the revision token `<epoch>:<chatSeq>:<revision>`.
+- Shared identifiers in `shared/structuredMemory.ts`: `STRUCTURED_MEMORY_ALGORITHM`, the persisted discriminator;
+  `STRUCTURED_MEMORY_PATH`, the route prefix; the record types. A memory revision is the token
+  `<epoch>:<chatSeq>:<revision>` ([records](records.md#invariants)).

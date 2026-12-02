@@ -24,7 +24,9 @@
   `src/startApp.ts`. See [browser diagnostics](diagnostics.md#browser).
 - `src/lib/Others/NodeServerRequired.svelte`: the notice without the self-host server, English only.
 - `src/App.svelte`: the component contract covers root screen precedence, overlay mounts, file drops, and the keep-alive
-  gesture. See [Screen selection](#screen-selection) for the chat branches and Remote Host Mode.
+  gesture. See [Screen selection](#screen-selection) for the chat branches and Remote Host Mode. Settings, the grid, the
+  Remote Host screen, and the overlays load on first render through `lazyComponent` entries in its module script
+  (`src/ts/gui/lazyComponent.svelte.ts`).
 - `src/ts/keepAliveAudio.ts` `createKeepAliveAudio`: "Keep Session Alive: Via Sound"
   (`settings.ui.keepSessionAlive === "sound"`); its header documents the audio requirements.
 
@@ -49,7 +51,7 @@
 
 - `src/ts/stores.svelte.ts`: global UI [state](#state). Its header names its re-exports and import-time effects.
 - `src/ts/screenVisibility.ts` (`settingsOpen`, `gridOpenStore`, `bookmarkListOpen`, `memoPanelOpen`, `hypaV3ModalOpen`)
-  and `src/ts/popupEditorSession.svelte.ts` (`popUpEditorStore`, `openPopupEditorSession`): direct import paths for
+  and `src/ts/popupEditorSession.svelte.ts` (`popUpEditorStore`, `startPopupEditorSession`): direct import paths for
   consumers that need the stores without evaluating `stores.svelte.ts`.
 - `src/ts/pageVisibility.svelte.ts` `isPageVisible`, `pageRecoveryVersion`; `src/ts/ime.ts` `isImeComposing`.
 - `src/ts/platform.ts`: injected flags (`isNodeServer`, `aiDisclosureEnabled`), device detection (`isMobile`, `isIOS`),
@@ -123,8 +125,10 @@ Safe boot lets the tab load when plugin startup, custom CSS, or custom GUI HTML 
   [Remote host commands](network-jobs.md#remote-host-commands) for the command flow.
 - `App.svelte` mounts `MemoPanel.svelte` when `$memoPanelOpen` is true and `selectedChat()` returns the loaded chat. See
   [dialog entry points](ui-theming.md#dialogs-popovers-and-portals). A chat switch or panel teardown clears the flag. A
-  source jump asks to discard unsaved edits first, then calls `setChatOpen(true)`, queues `requestMessageJump` by
-  message id, and closes the panel.
+  source jump with an unsaved card first asks the [editor draft](ui-theming.md#editor-drafts) leave question, then calls
+  `setChatOpen(true)`, queues `requestMessageJump` by message id, and closes the panel.
+- `OocPanel` and `MessageSearch` mount at their first open after `loadedStore` and stay mounted, so a close keeps their
+  drafts, queries, and results.
 
 ### URL routes
 
@@ -149,27 +153,37 @@ back to the stores. Follow [Add a screen or modal](#add-a-screen-or-modal) to ad
 
 ### Escape order
 
-- Window capture runs first. `MemoPanel` and the BTW `InputHookPicker` yield to `doingAlert()`, the terminal notice,
-  `topBindingLayer()`, and IME composition. In Remote Host Mode `MemoPanel` also yields. Otherwise, closing a dirty memo
-  asks for confirmation.
+- Window capture runs first, and `initHotkey`'s listener, installed by `startApp` before any panel mounts, runs ahead of
+  the panels. When `topEscapeOwner()` is the popup editor it closes the session as `accept`, except in Remote Host Mode.
+  When it is an alert or progress overlay it answers it. Either way, and for any auto-repeated Escape, it stops the
+  event there.
+- `topEscapeOwner` (`src/ts/gui/dialogLayers.ts`) ranks the terminal notice first, then the popup editor while no alert
+  is up or its parent alert is the visible one, then alerts, then `topBindingLayer()`, the memory modal and the memo
+  panel. `PopupEditor` and `StructuredMemoryPanel` act on Escape only when it names them, and `MemoPanel` yields when it
+  names the memory modal.
+- `MemoPanel` and the BTW `InputHookPicker` yield to `doingAlert()`, the terminal notice, `topBindingLayer()`, and IME
+  composition. `MemoPanel` also yields to the memory modal and in Remote Host Mode. Closing a memo with an unsaved card
+  asks the editor draft leave question.
 - Document capture runs before the global hotkey. `PromptDiffModal` yields to `doingAlert()` and the terminal notice.
   `MessageSearch`, `BookmarkList`, and `OocPanel` also yield to `topBindingLayer()`. OOC yields to search and bookmarks
   and acts only on an Escape inside OOC or from the page body.
 - The settings search field consumes Escape to clear a nonempty query. The document hotkey handles the remaining cases.
   See `initHotkey` for the text-entry and IME guards, binding layers, repeats, and settings-before-grid order.
-  `topBindingLayer` follows the mounts in `App.svelte`. A checkpoint load blocks shortcuts until its save, request, and
-  refresh finish. Escape leaves the chat history dialog open while `chatHistoryBusy` holds an action.
+  `topBindingLayer` (`src/ts/gui/dialogLayers.ts`) follows the mounts in `App.svelte`. While `editorNavigationBlocked()`
+  holds, the document runs no hotkey except an open picker's own shortcut, which closes it. A checkpoint load blocks
+  shortcuts until its save, request, and refresh finish. Escape leaves the chat history dialog open while
+  `chatHistoryBusy` holds an action.
 - Remote Host Mode keeps alert Enter and Escape in `initHotkey`. It suppresses dispatch, Ctrl+1..9, layer closes, and
   the triple-touch quick menu. See [Alert dialog keys](#alert-dialog-keys) for the alert handoff.
 
 ### Alert dialog keys
 
 - `src/lib/Others/AlertComp.svelte` takes focus for a shown dialog and keeps the previous focus across queue gaps and
-  unmounts. `restoreDialogFocus` restores it once the queue empties if the element is still connected and focus has not
-  moved elsewhere. See [alert helpers](global-api.md#alert-helpers-and-alertcomp) for the queue and UI.
-- `initHotkey` feeds `createDialogKeyGate` in window capture before answering in the document listener. The gate owns
-  the stroke rules. The document stops Escape while a dialog is shown or queued, even if the stroke cannot answer it. An
-  Escape that answers the last dialog can also close settings when no binding layer remains.
+  unmounts. `restoreDialogFocus` restores it once the queue empties if `canRestoreLayerFocus` allows it and focus has
+  not moved elsewhere. See [alert helpers](global-api.md#alert-helpers-and-alertcomp) for the queue and UI.
+- `initHotkey` feeds `createDialogKeyGate` in window capture. The gate owns the stroke rules. Escape on an alert is
+  answered in window capture and goes no further, so it never closes settings or the grid in the same stroke. Enter is
+  answered in the document listener, which also stops Escape while a dialog is shown or queued.
 
 ## State
 
@@ -179,7 +193,7 @@ back to the stores. Follow [Add a screen or modal](#add-a-screen-or-modal) to ad
   in `src/ts/network/handoff.ts` `preference`.
 - `src/ts/stores.svelte.ts` holds the UI state. See `SettingsMenuIndex` for the page retained across settings close,
   `sideBarStore` and `DynamicGUI` for sidebar layout, and `ReloadGUIPointer` and `ReloadChatPointer` for remount and
-  redraw signals.
+  redraw signals. A chat row reads its counter through `chatRowReload`, so one row's bump does not redraw the others.
 - Overlay stores include alerts/notices, popups, picker lists, bookmarks, HypaV3, and chat binding. Their mount and key
   order belongs to [UI](ui-theming.md); checkpoint state belongs to [chat store](chat-store.md#chat-checkpoints).
 - Plugin extension stores are `additionalSettingsMenu`, `additionalFloatingActionButtons`, `additionalHamburgerMenu`,
@@ -194,9 +208,9 @@ back to the stores. Follow [Add a screen or modal](#add-a-screen-or-modal) to ad
   [worker probe and signing contract](build-test-platforms.md#direct-assets).
 - `src/ts/network/handoff.ts` uses `getBrowserName` and `getBrowserOSName` for its default device name. `AlertComp` uses
   the detailed OS and environment labels for error reports.
-- `PopupEditor.svelte` reads its language and literal token-count mode from `openPopupEditorSession`. Request Rules
-  relies on the literal count. The optional `isReadOnly` callback keeps the open editor in sync with a field's write
-  lock. Follow [GUI primitives](ui-theming.md#gui-primitives) for retaining or discarding the draft on close.
+- `PopupEditor.svelte` reads its language and literal token-count mode from the session `startPopupEditorSession` opens.
+  Request Rules relies on the literal count. The optional `isReadOnly` callback keeps the open editor in sync with a
+  field's write lock. Follow [editor drafts](ui-theming.md#editor-drafts) for the text kept on close.
 - Follow [server routes](self-host-server.md#routes) when adding a first path segment, and
   [settings pages](settings-i18n.md#pages) when changing a page label or slug.
 
@@ -206,9 +220,10 @@ back to the stores. Follow [Add a screen or modal](#add-a-screen-or-modal) to ad
   by installed records. The boot catch leaves the flag at its current value.
 - Use `selectedCharacter()` in derived UI and `characterList()` for the list. Carry the `chaId` across awaits and
   re-resolve the record by id. See [screen actions](../../STRUCTURE.md#ui).
-- Popup editor openers follow the session contract on `src/ts/popupEditorSession.svelte.ts` `openPopupEditorSession`,
-  `isPopupEditorSessionCurrent`, and `closePopupEditorSession`; fields tied to records also follow
-  [GUI primitives](ui-theming.md#gui-primitives).
+- A popup editor opener calls `startPopupEditorSession`, awaits its `closed` result, writes back only when
+  `canApplyPopupEditorResult` accepts it and `isPopupEditorSessionCurrent` still holds after each await, and then calls
+  `finishPopupEditorSession`. See `src/lib/UI/GUI/TextAreaInput.svelte` for an opener and
+  [dialogs](ui-theming.md#dialogs-popovers-and-portals) for the close reasons.
 - Call `startResourceSync()` only once, from `loadData`; it ignores a second call.
 - Keep the app graph behind the dynamic import in `main.ts`. See the `platform.ts` contracts on `isNodeServer` and
   `aiDisclosureEnabled` for the shared Hono and Vite page flags. See `main.ts`'s header for the polyfill import order.
@@ -222,7 +237,9 @@ back to the stores. Follow [Add a screen or modal](#add-a-screen-or-modal) to ad
 ### Add a screen or modal
 
 1. Add a store in `stores.svelte.ts`.
-2. Add its branch or overlay in `App.svelte`, respecting the branch order.
+2. Add its branch or overlay in `App.svelte`, respecting the branch order. Load a closed overlay through a
+   `lazyComponent` entry in the module script, and give a dialog with its own Escape a place in
+   [Escape order](#escape-order).
 3. Set the store from the caller.
 4. For a new routable screen, add a `Route` kind with `formatRoute`/`parseRoute` in `router/routes.ts`. Put any new
    first segment in `shared/routes.ts` (`CLIENT_ROUTE_SEGMENTS`). Map it in `baseRouteOfState` or `layerRouteOfState`
@@ -256,7 +273,8 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
 
 - Boot and safe boot: `pnpm --silent test:agent src/boot.test.ts src/ts/bootstrap.*.test.ts src/ts/safeBoot.test.ts`.
 - Router: `pnpm --silent test:agent src/ts/router`.
-- Hotkeys and dialogs: `pnpm --silent test:agent src/ts/hotkey*.test.ts src/lib/Others/AlertComp.test.ts`.
+- Hotkeys and dialogs:
+  `pnpm --silent test:agent src/ts/hotkey*.test.ts src/ts/gui/dialogLayers.test.ts src/lib/Others/AlertComp.test.ts`.
 - Global stores and memo mount:
   `pnpm --silent test:agent src/ts/stores.importOrder.test.ts src/ts/stores.simpleCharacter.test.ts src/lib/Others/MemoPanel.test.ts`.
 - Observers and home:
@@ -281,7 +299,7 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
   records are delivered with `takeRecords()` because happy-dom's own timer is not faked.
 - `src/ts/keepAliveAudio.test.ts` runs the controller over stubbed `Audio`, `URL.createObjectURL`, and
   `navigator.mediaSession`.
-- Not tested: the complete root screen precedence, platform detection as a unit, and `Mutex`.
+- Not tested: the complete root screen precedence and platform detection as a unit.
 - Not tested: global hotkey dispatch for the message translate, edit, and copy buttons.
 - Not tested: `src/App.svelte`'s `ondrop` wiring. `src/ts/characterCardsCharxImport.test.ts` exercises
   `importDroppedFile` directly.
@@ -318,5 +336,6 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
 
 - Keep the first-call guard in the `ReloadGUIPointer` subscriber while the import cycle with `transformClient` remains.
   See the subscriber comment in `stores.svelte.ts` and `stores.importOrder.test.ts`.
-- `activeHotkeys` omits `quickSettings` from configuration. `initHotkey` still dispatches it to
-  `language.quickSettingsRemoved`.
+- A lazy overlay whose import fails renders nothing while its store stays set. `lazyComponent` logs the error and
+  retries when the block reads it again. `topBindingLayer` reads the stores, so Escape still closes an invisible picker
+  or chat dialog. In a build, Vite's `vite:preloadError` also raises the refresh alert in `main.ts`.

@@ -12,7 +12,11 @@
 
 - `src/ts/plugins/apiV3/v3.svelte.ts` supplies the accessors in `makeRisuaiAPIV3`. Look up `getDatabase`, `getChats`,
   `getChar`, `getChatFromIndex`, `setPluginDatabase`, `setPluginDatabaseLite`, `applyPluginDatabaseWithChats`,
-  `applyPluginKey`, `pluginKeyOrder` and `warnRefused`.
+  `applyPluginKey`, `pluginKeyOrder` and `warnRefused`. Read tokens: `rememberCharacterReads`, `rememberChatRead`,
+  `captureCharacterWrite`, `currentPluginRead` and `writeSafety`.
+- `src/ts/plugins/apiV3/pluginReadBaselines.ts` retains the read baselines behind write tokens. See
+  `rememberPluginRead`, `capturePluginRead`, `consumePluginRead`, `stripPluginReadTokens` and `PLUGIN_READ_TOKEN`.
+  `pluginAllowsLegacyUnsafeWrites` in `shared/plugins.ts` reads the opt-in.
 - `src/ts/plugins/apiV3/detachedChatCache.ts` owns cache eligibility and invalidation. See `bodyCurrent` and
   `cachedDetachedChatsForRead`.
 - `src/ts/storage/chatEdits.ts` supplies detached bodies through `readChatRefsDetached`.
@@ -27,13 +31,19 @@
 
 ### Reads
 
-- Full `getDatabase` character reads and nonempty `getChats` pages use `withChatsLoaded` inside hooks and
-  `withDetachedDatabaseChats` outside hooks. A chat instance's fixed target outside a hook supplies context without
-  switching the loading path. A fully held, current page skips the flush. Otherwise the tab flushes queued saves before
-  reading detached bodies. Failed saves or detached reads fall back to loading while save admission still holds.
-- A full `getDatabase` read captures character ids at entry. `buildDatabaseSubset` returns the surviving members and
-  filters `characterOrder` to those ids when both keys are requested. A character synced during the read appears on the
-  next call, when its chats can be prepared.
+- Full `getDatabase` character reads use `withChatsLoaded` inside hooks and `withDetachedDatabaseChats` outside hooks.
+  Nonempty `getChats` pages use `withHeldChatPage` in loading mode inside hooks and `withDetachedDatabaseChats` with a
+  page selector outside. A chat instance's fixed target outside a hook supplies context without switching the loading
+  path. A fully held, current page skips the flush. Otherwise the tab flushes queued saves before reading detached
+  bodies. Failed saves or detached reads fall back to loading while save admission still holds.
+- A chat the tab holds only as a window (`chatWindow`) counts as missing, so plugin copies always carry the whole
+  history. See [selection](chat-store.md#selection) for windows.
+- A full `getDatabase` read captures character ids at entry. See `buildDatabaseSubset` for membership and
+  `characterOrder` filtering.
+- Full character and chat copies carry a `__risuReadToken` from `rememberCharacterReads` or `rememberChatRead`. This
+  covers `getDatabase`, `getChats`, `getChar`, `getCharacter`, `getCharacterFromIndex` and `getChatFromIndex`. A
+  character's baseline also maps its chats' tokens. A summaries read gets a character token that authorizes no chat
+  write.
 - The server projects each detached body using its saved memory mode or the saved global fallback. The tab checks that
   classification again before returning the copy. See `withDetachedDatabaseChats` for the retry and fallback rules and
   [structured memory](structured-memory/projection.md#a-plugins-read) for projection refreshes.
@@ -52,6 +62,23 @@
   during consent. See `applyPluginDatabaseWithChats` for the match recheck and loading fallback. Character fields still
   apply. For an unchanged list, `chatPage` names the supplied chat id. With no list, it names the current active
   position.
+- Character setters refuse a payload whose `chaId` differs from the captured target, and `setChatToIndex` refuses a
+  `chat.id` other than the captured member. No opt-in lifts this.
+- Setters capture supplied tokens before consent and strip them before validation. A token authorizes a write only when
+  it is retained at setter entry (`capturePluginRead`), and when it is still unused, issued by this API instance, and
+  matches the target, epoch and owner (`currentPluginRead`). Character fields then merge against the read through
+  `reconcileCharacterFields`. A clean apply consumes the token. A refusal or conflict leaves it usable.
+- A chat with its own read reconciles under the strict `PluginChatConflictPolicy` of
+  [whole-chat writers](chat-store.md#whole-chat-writers), with or without the opt-in. Without `allowLegacyUnsafeWrites`,
+  a character's whole chat list and `setChatToIndex` are strict too (`strict: !legacy` and
+  `strict: !!read || !legacyUnsafeWrites()` in `v3.svelte.ts`).
+- Unless the plugin has `allowLegacyUnsafeWrites`, field writes and `setChatToIndex` without a valid token are blocked,
+  existing chats without their own read are skipped (a new chat id is still created), and a character omitted from a
+  `characters` list stays. With or without the opt-in, a character or chat that carried a token and is gone is not
+  recreated. Each block warns in the console; the first per plugin name in a session shows a toast
+  (`unsafeWriteNotices`).
+- With `options`, setters return `PluginWriteResult` after the consent and identity checks. A token block in
+  `setChatToIndex` returns nothing.
 
 ## State
 
@@ -59,14 +86,15 @@
   [chat store](chat-store.md#whole-chat-writers) and, for a detached read, copies supplied by the caller.
 - `detachedChatCache.ts` holds reusable server copies for the tab. The body stays outside the installed chat store. See
   the module header for the revision checks and projection overlay.
-- `pluginChatBaselines` belongs to each loaded API instance. `getChar`, `getCharacterFromIndex` and `getChatFromIndex`
-  retain reads for the character and indexed chat setters. `getDatabase` and `getChats` leave this cache alone, and
-  database setters reconcile against current chats when they apply a list that needs reconciliation.
+- `pluginReadBaselines.ts` keeps a frozen copy of each read, keyed by token and owned by the API instance that read it
+  (`readOwner` in `makeRisuaiAPIV3`). Unload revokes that instance's reads. One byte budget across all instances evicts
+  the oldest reads. See `rememberPluginRead`.
 
 ## Coupling
 
 - [Plugin sandbox](plugin-sandbox.md#invariants) owns the `dbWrite` grant and call context. See
-  [chat instances](plugin-chat-instances.md#what-a-chat-instance-sees) for fixed targets and silent consent.
+  [chat instances](plugin-chat-instances.md#what-a-chat-instance-sees) for fixed targets and silent consent. Its
+  [State](plugin-sandbox.md#state) says how `allowLegacyUnsafeWrites` is set and kept out of `setDatabase` input.
 - [Chat store](chat-store.md#whole-chat-writers) turns handed-back chats into changes. The
   [binding contract](persistence.md#chat-binding) identifies the persisted fields plugins preserve.
 - [Compatibility model-root writes](llm-requests.md#compatibility-model-root-writes) apply to database setters through
@@ -112,9 +140,9 @@
 
 - Character indexes count visible characters, so a saved index can shift when a group is omitted. Resolve the character
   by `chaId`. Decision: owner, 2026-11-23 ([archived groups](characters-modules.md#archived-groups)).
-- A plugin that writes back an earlier chat list can recreate a permanently deleted or purged chat as active. A chat
-  still in the trash stays there. Decision: owner, 2026-11-22 (tracking every id a plugin read costs extra bookkeeping
-  for a rare write).
+- A chat copy without a read token, written back in a chat list, can recreate a permanently deleted or purged chat as
+  active. A copy with a token, or an id in its character's read order, is refused. A chat still in the trash stays
+  there. Decision: owner, 2026-11-22 (tracking every id a plugin read costs extra bookkeeping for a rare write).
 - A plugin setter's non-null section value is not normalized on the writing tab: the server normalizes its copy, but the
   batch answer carries revisions only, so the tab keeps the value until reread or a live update. Decision: accepted
   mirror-normalization limit in [persistence](persistence.md#known-hazards).
@@ -124,15 +152,17 @@
 
 ### Gotchas
 
-- For the outside-hook page fallback, see `withHeldChatPage`. It loads the whole character when over the
-  `PAGE_SINGLE_LOAD_MAX` budget. Held members stay pinned through the synchronous copy.
+- `withHeldChatPage` serves the hooked `getChats` page and the outside-hook page fallback. It loads only missing page
+  members. See its JSDoc for batching and attempts. Held members stay pinned through the synchronous copy.
 - Detached cache reuse requires a current feed and the exact held body revision. See `bodyCurrent`. A restore halt
   rejects the detached path, including the fully held page fast path.
 - `getChatFromIndex` and `setChatToIndex` use `chatMemberPage` to resolve one nonnegative integer index to a chat id
   before loading. See each accessor's JSDoc for its refusal behavior.
 - `setChar` omits a round-tripped context `chatPage`. The match is captured before consent so a concurrent reorder
   cannot turn it into a selection change.
-- `takeChatRead` consumes only the retained read captured at setter entry. A read made during the prompt cannot replace
-  that captured baseline. See `PLUGIN_CHAT_BASELINES_MAX` and `captureCharacterChatReads`.
+- A setter uses only the reads captured at its entry. A read made during the consent prompt cannot replace them, and
+  eviction during the prompt does not drop them. See `capturePluginRead`.
+- A token whose read was evicted, or never retained because the read exceeded the budget, authorizes nothing. The write
+  is blocked as if unread unless the plugin opted into unsafe writes.
 - A plugin saves whole-chat changes through [whole-chat writers](chat-store.md#whole-chat-writers). Keep the
   `pluginPreservedChatKeys` invariant when adding a write path.

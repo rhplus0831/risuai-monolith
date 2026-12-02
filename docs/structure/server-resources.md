@@ -34,6 +34,9 @@ headers and method comments.
   `server/src/data/checkpointService.ts` (`createCheckpointService`: `save`, `load`, `autoSave`): checkpoints.
   `server/src/data/contentPages.ts` (`cutRowPages`) shares the page boundaries with [chat history](chat-history.md).
 - `server/src/data/chatTrashPurge.ts` (`createChatTrashPurge`), the [purge](#chat-trash-retention).
+  `server/src/routes/characterTrash.ts` (`registerCharacterTrashRoutes`, `CHARACTER_TRASH_PATH`) and
+  `server/src/data/characterTrashPurge.ts` (`createCharacterTrashPurge`):
+  [character trash](#character-trash-store-side).
 - `server/src/data/databaseProjection.ts` (the flat `Database` projection of a job's scope and the upstream export) and
   `server/src/data/recordPatchText.ts` (`diffRecordText`, the stored-text diff for record patches).
 - The store publishes on the [feed](live-update-feed.md#coalescing-and-publish-order).
@@ -46,9 +49,10 @@ Proxies must preserve encoded ids ([Gotchas](self-host-server.md#gotchas)). Shap
 (`ResourceBootRequest`, `ResourceBootResult`, `ChatReadRecord`) and `shared/chats.ts`.
 
 - Reads: `GET /api/resources?kinds=` (whole kinds, one committed state), `POST /api/resources/read` (named records,
-  chats, rows, and collections; the [read budget](#read-budget)), `POST /api/resources/boot` (skips what the tab holds),
-  `GET /api/resources/revisions` (revision refs), `GET /api/resources/:kind`, and `GET /api/resources/:kind/:id`, all
-  compressed per `Accept-Encoding` (`compressedJson`).
+  chats, chat windows, summaries, rows, and collections; the [read budget](#read-budget)), `POST /api/resources/boot`
+  (skips what the tab holds; carries the feed `cursor`), `GET /api/resources/revisions` (revision refs),
+  `GET /api/resources/:kind`, and `GET /api/resources/:kind/:id`, all compressed per `Accept-Encoding`
+  (`compressedJson`).
 - Writes, + epoch: `POST /api/resources/batch` (resource ops, chat groups, chat orders; a conflict applies nothing),
   `PUT` and `DELETE /api/resources/:kind/:id` (`baseRevision`; 409 with the current revision).
 - Write patches: `preparePatch` and `writePatch` apply nested and `itemKey` forms (`shared/recordPatch.ts`) and older
@@ -56,7 +60,11 @@ Proxies must preserve encoded ids ([Gotchas](self-host-server.md#gotchas)). Shap
   name-keyed item diffs ([client side](live-updates.md#live-updates)).
 - `revisions?since=&until=&epoch=`: coalesced refs/tombstones (`ResourceChangesSince`); no `since`: whole listing.
   Bounds require nonnegative safe integers and epoch nonempty (else 400). Coverage/expiry: `resourceStore.ts`
-  `listChanges`; epoch checks match listings.
+  `listChanges`; epoch checks match listings. A key written once in the interval also carries its feed payload while the
+  process still retains it (`retainPayload`, [process memory](#process-memory)).
+- Reads and writes of an `inlays` record (`/read`, `GET /:kind/:id`, `PUT`, batch) claim the inlay id and renew its
+  asset lease (`claimInlay`, `server/src/http/assetLeases.ts`), so the [asset sweep](self-host-server.md#asset-mark)
+  keeps an unsent composer inlay.
 
 ### Credential routes
 
@@ -70,7 +78,8 @@ cursor (`MessageSearchQuery`, `MessageSearchPage` in `shared/messageSearch.ts`).
 owns the scan budget and scope. `chatStore.ts` `searchBatch` uses SQLite's ASCII-only case folding and literal matching.
 Follow the [chat search client](chat-pipeline.md#slash-commands-groups-and-search) for snippet offsets or continuation.
 
-- Every search scope skips archived groups. Naming one returns an empty page, as does naming a trashed chat.
+- Every search scope skips archived groups and trashed chats. Naming a group or a trashed chat returns an empty page.
+  The all-chats scope also skips trashed characters and the playground.
 - A missing character or chat in an eligible scope gives 404. See `searchMessages` for scope and continuation.
 
 ### Chat checkpoint routes
@@ -91,18 +100,23 @@ limiter, `no-store`; writes also need the epoch. `GET /api/chat-checkpoints` and
 - `registerResourceRoutes` sets `Cache-Control: no-store` on responses that reach its middleware. An earlier body
   refusal can bypass it. `/api/llm-secrets` sets it on success. Resource data returned by reads and PUT uses the kind's
   `project`, including masked `llmSecrets`.
-- Every whole chat a read returns (`/api/resources/read` `chats` and `chatCollections`, `/api/resources?chats=1`)
-  carries `streaming`, the chat's generation locks taken from `generationJobs.streamingSnapshot()` in the same
-  synchronous step as the store read (`ChatReadRecord`), so the list matches the chat's revision; a missing chat and a
-  summary carry none.
+- Every whole chat or chat window a read returns (`/api/resources/read` `chats`, `chatWindows` and `chatCollections`,
+  `/api/resources?chats=1`) carries `streaming`, the chat's generation locks taken from
+  `generationJobs.streamingSnapshot()` in the same synchronous step as the store read (`ChatReadRecord`), so the list
+  matches the chat's revision; a missing chat and a summary carry none.
 - The tab replaces the chat's feed locks with it ([feed locks](live-updates.md#feed-locks)); a client must treat the
   field as optional.
 
 ### Read budget
 
-`registerResourceRoutes` deduplicates `POST /api/resources/read` and calls `readRefsWithinBudget` only for
-`continue: true`. The soft default is `MAX_READ_RESPONSE_BYTES` in `shared/resources.ts`. A tab that treats absent
-entries as deletions gets the whole answer by omitting `continue`. Continuation rounds share no store snapshot.
+`registerResourceRoutes` deduplicates `POST /api/resources/read` and calls `readRefsWithinBudget` for `continue: true`
+or any `chatWindows` entry. The soft default is `MAX_READ_RESPONSE_BYTES` in `shared/resources.ts`. A tab that treats
+absent entries as deletions gets the whole answer by omitting both. Continuation rounds share no store snapshot.
+
+A `chatWindows` entry (`ChatWindowRequest`) is planned by `chatStore.ts` `planWindow` against the budget the earlier
+groups left. It sizes rows with `octet_length` before reading their bodies, grows outward from the tail, `startIndex`,
+or `messageId`, and always keeps one row. `omitHeavyMeta` leaves out `memos` and `oocLog` and reports their counts. The
+[client selection](chat-store.md#selection) pages and hydrates the rest.
 
 `readRefsWithinBudget` defines grouping, order and charges, including stored `memory_events` for eligible
 [projections](structured-memory/projection.md#the-hypav3-projection). A served `chatRows` entry returns stored rows and
@@ -139,6 +153,10 @@ The tab derives [last-chatted ordering](chat-store.md#last-chatted) from chats w
   whole-chat write whose `memos` differs from the stored value, and after a metadata op that names `memos`. A stored
   value a write leaves as it is stays as stored, malformed or not. A malformed map raises `ResourceValidationError` and
   holds the chat's queued writes behind the [refusal banner](resource-sync.md#refusals-and-quarantine).
+- A group without `create`, `replace`, `patchLore`, `selectCandidate` or a reroll rollback, whose `meta` ops name at
+  most 100 identifier keys, reads and writes only those keys (`readMetaFields`, the `fields` form of `ChatMetaWrite`,
+  `json_set`/`json_remove`). Normalization sees only the named fields, unread fields stay as stored, and the summary
+  projection is patched from its stored row. Other groups parse and rewrite the whole metadata.
 - [Own chat changes](live-update-feed.md#own-chat-changes) and [feed entries](live-update-feed.md#feed-chat-entries)
   stay out of the HTTP results.
 - Checkpoint load (`checkpointService.ts` `load`) holds the summary-writer lease across the replacement and
@@ -179,6 +197,29 @@ timer and disposal drains the purge before store close. Each run scans `expiredT
 [`chatTrashDays`](settings-i18n.md#pages). `changeChatTrash("delete")` rechecks epoch, revision, mark, cutoff, and
 `chatHeld` in the delete transaction. Eligible skips retry next run.
 
+### Character trash store side
+
+- `POST /api/character-trash/{trash,restore,delete}` (`registerCharacterTrashRoutes`) takes exactly
+  `{ characterId, revision }` (16 KiB body cap; a body that is not JSON is 400 `Invalid JSON body`, any other shape 400
+  `InvalidCharacterTrashRequest`) and the epoch header. It checks the maintenance gate before and after the body read
+  (503). The [tab request](resource-sync.md#character-trash) and [UI callers](characters-modules.md#character-trash) are
+  on the client side.
+- `resourceStore.ts` `changeCharacterTrash` checks in one transaction the epoch (412) and the incarnation. Trash and
+  restore accept an older token of that incarnation; `delete` needs the exact revision. A 409 reports `stale`,
+  `notTrashed` for deleting an active character, or `generating` when `characterHeld` or a chat lock blocks trash or
+  delete. Restore ignores job holds; an already satisfied trash or restore answers the current record.
+- Trash stamps `trashTime` with the server clock and restore removes it; a 200 carries the revision, mark, and data. A
+  delete cascades through `chatStore.ts` `deleteCharacter`, so `beforeChatLoss` runs per chat.
+- Ordinary writes and record patches keep the stored `trashTime` (`ownCharacterTrashTime`, `preparePatch`); a created
+  character that carries a valid mark is stamped with the server clock. A generic delete of a trashed character
+  conflicts with `useCharacterTrash`.
+- `createCharacterTrashPurge` starts with the chat trash purge in `startBackgroundTasks` (first run after 60 s, then
+  hourly), skips runs and stops between candidates while maintenance is active, and drains in `dispose`. It deletes
+  characters trashed longer than `CHARACTER_TRASH_RETENTION_MS` (`shared/characters.ts`), each in its own transaction
+  that rechecks the scanned mark and its expiry (`expiredTrashedCharacters`).
+- A whole-store replacement sets every valid character trash mark to the restore time, so retention restarts. Zero stays
+  the legacy active sentinel; other invalid marks are removed.
+
 ## State
 
 The store lives under `save/` ([Disk layout](self-host-server.md#disk-layout)). See
@@ -189,8 +230,10 @@ The store lives under `save/` ([Disk layout](self-host-server.md#disk-layout)). 
 `data/resources.sqlite` holds the resource and chat records at schema version 3.
 
 - `server/src/data/resourceStore.ts` `STORE_TABLES_SQL` defines resources and metadata, including the epoch,
-  normalization stamp and summary projection version. `server/src/data/chatStore.ts` defines chats, ordered messages,
-  generation fences, chat orders and the indexes used for by-id edits, last-message reads and checkpoint cleanup.
+  normalization stamp, summary projection version and `durableWriteCount`, the committed-write total that periodic
+  [snapshots](server-backups.md#snapshots-and-archives) compare. `server/src/data/chatStore.ts` defines chats, ordered
+  messages, generation fences, chat orders and the indexes used for by-id edits, last-message reads, character-scoped
+  search and checkpoint cleanup.
 - `chats.trashedAt INTEGER` holds server-clock milliseconds or null for active chats. `openChatSchema` adds it if
   missing (`PRAGMA table_xinfo`). Ordinary writes preserve it, and `meta.trashedAt` is custom metadata.
 - The store records revision refs and tombstones in `changes` in the write's transaction. Open-time maintenance bypasses
@@ -202,6 +245,10 @@ The store lives under `save/` ([Disk layout](self-host-server.md#disk-layout)). 
   data.
 - `chatMemoryWrites` keeps per-incarnation, per-field job write revisions for stale whole-field memory edits. It
   survives restart and starts empty after whole-store replacement.
+- `chatRerollAttempts` holds an in-place reroll's rollback payload per chat: the complete earlier reply and the
+  attempt-owned variables, within `MAX_REROLL_ROLLBACK_BYTES` and `MAX_REROLL_ROLLBACK_TOTAL_BYTES`. No job survives a
+  restart, so `openChatSchema` restores and deletes each unfinished attempt in its open transaction, before the summary
+  rebuild. A restore starts the table empty.
 
 ### Summary projection
 
@@ -239,15 +286,18 @@ pages only.
 
 ### Store connection
 
-The connection runs with `journal_mode=WAL`, explicit `synchronous=FULL`, `busy_timeout=5000`, and `foreign_keys=ON`, so
-acknowledged resource writes do not depend on the SQLite build default. `RISU_SQLITE_SYNCHRONOUS=normal` (`full` is the
-default) replaces `FULL` on this connection only to reduce commit time on SD cards and other slow local volumes
-([Limitations](#limitations)). Request history, job receipts, the vector cache and the
-[token count cache](tokenizers.md#state) keep `synchronous=NORMAL` regardless.
+`initializeAutoVacuum` gives a new file incremental auto-vacuum before WAL is set
+([storage maintenance](self-host-server.md#storage-maintenance)). The connection runs with `journal_mode=WAL`, explicit
+`synchronous=FULL`, `busy_timeout=5000`, and `foreign_keys=ON`, so acknowledged resource writes do not depend on the
+SQLite build default. `RISU_SQLITE_SYNCHRONOUS=normal` (`full` is the default) replaces `FULL` on this connection only
+to reduce commit time on SD cards and other slow local volumes ([Limitations](#limitations)). Request history, job
+receipts, the vector cache and the [token count cache](tokenizers.md#state) keep `synchronous=NORMAL` regardless.
 
 ### Process memory
 
-- The resource store's epoch and committed-write counter.
+- The resource store's epoch and committed-write counter (`writeCount`, separate from the durable count).
+- Recent feed payloads for revision replay (`retainPayload`: at most 4,096 entries and 2 MiB). A restart or whole-store
+  replacement drops them, and replay then answers refs only.
 - See `resourceStore.ts` `chatSourceGeneration` for the process-local invalidation token. The store also owns listener
   sets for `onChatInvalidated` and `onMessagesChanged`.
 
@@ -294,11 +344,11 @@ default) replaces `FULL` on this connection only to reduce commit time on SD car
 [slow-test table](test-harness.md#slow-test-table).
 
 - Store, chats, and checkpoints:
-  `pnpm --silent test:agent server/src/tests/{resourceStore,normalizationPass,chats,chatStore*,chatSummaries,chatCheckpoint*,sqliteSynchronous}.test.ts`.
+  `pnpm --silent test:agent server/src/tests/{resourceStore,normalizationPass,chats,chatStore*,chatSummaries,chatCheckpoint*,sqliteSynchronous,rerollRecovery}.test.ts`.
 - Routes:
-  `pnpm --silent test:agent server/src/tests/resources server/src/tests/{resourceCompression,resourcePatchParts,messageSearch}.test.ts`.
-- Chat trash routes and timed purge with injected clock and intervals:
-  `pnpm --silent test:agent server/src/tests/{chatTrash,chatTrashPurge}.test.ts`.
+  `pnpm --silent test:agent server/src/tests/resources server/src/tests/{resourceCompression,resourcePatchParts,messageSearch,chatWindowEfficiency}.test.ts`.
+- Chat and character trash routes and timed purges with injected clock and intervals:
+  `pnpm --silent test:agent server/src/tests/{chatTrash,chatTrashPurge,characterTrash,characterTrashPurge}.test.ts`.
 - Browser coverage for lazy chat reads and two-client resource sync lives in `e2e/lazyChats.spec.ts` and
   `e2e/multiClient.spec.ts`.
 

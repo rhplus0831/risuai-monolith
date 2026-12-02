@@ -70,7 +70,8 @@ Realm bodies capped at 4 KiB).
 ### Archive export and import
 
 - See the version-2 route comments in `server/src/routes/backups.ts` for manifest checks, the restore queue and install.
-  Export scrubs `llmSecrets` from the copy with `runExportScrubWorker`; server snapshots keep the record.
+  Export scrubs `llmSecrets` from the copy with `runExportScrubWorker`; server snapshots keep the record. For a full
+  export the worker also returns the asset keys the archived rows name, so `manifest.missing` lists absent files.
 - An archive can supply mismatching bytes for a missing content-named asset. `restoreValidated` links the file and
   records the failed verification. Repair of an existing asset requires matching bytes.
 - Both exports acquire a shared sweep hold under `snapshots.exclusive` before copying the store, narrow it to named
@@ -89,10 +90,15 @@ entrypoint for the row walk. Upstream export uses the same walk through `readSna
 `verifyStagedFile` rechecks the worker's report outside maintenance. `replaceAll(stagedFile, report)` in
 `server/src/data/resourceStore.ts` documents the install transaction, seq maps and post-commit publication.
 
+The walk does not carry staged memory rebuild rows. `writeValidatedStore` records their count in the staged file's
+`meta`, `omittedStagedRebuilds` reads it before maintenance, and the restore, version-2 import and upstream commit
+answers report a nonzero count as `omittedStagedRebuilds`.
+
 Snapshots and v2 archives carry the chat trash mark. `assertSnapshotHeader` and `walkChatSnapshot` accept the older
 layout as active chats. `copyStagedChats` restores a character's most recently trashed chat if all were trashed and
-restamps remaining trash at one install time. See [memory tables](structured-memory/records.md#memory-tables) for the
-chapter rows copied into snapshots and skipped on install.
+restamps remaining trash at one install time. Character trash marks restart at the restore time too
+([character trash store side](server-resources.md#character-trash-store-side)). Chapter rows are checked as their own
+optional group and installed by `copyStagedMemory` ([memory tables](structured-memory/records.md#memory-tables)).
 
 ### Shutdown during a restore
 
@@ -113,9 +119,10 @@ for cancellation checks and staging cleanup.
   handed back are the comment above the commit route.
 - Commit verifies the stage and checks install space while writes stay open. A 507 preflight refusal returns the stage
   to the waiting set with a fresh TTL. The tab cancels any stage left after a definite failed commit.
-- Export reads the snapshot without checkpoint tables, so upstream saves hold no named checkpoint history. The flat save
-  uses the eligible chats' memory projections and reports the count of omitted pages and threads. A failed memory walk
-  leaves the rest exportable ([projection](structured-memory/projection.md#the-hypav3-projection)).
+- Export reads the snapshot without checkpoint tables, so upstream saves hold no named checkpoint history; the report
+  counts them as `checkpoints` under `excluded`. The flat save uses the eligible chats' memory projections and reports
+  the count of omitted pages and threads. A failed memory walk leaves the rest exportable
+  ([projection](structured-memory/projection.md#the-hypav3-projection)).
 - `exportDatabase.ts` omits `chatTrashDays`. For archive projection and trash filtering, follow
   [Upstream database export](backup-sync-hub.md#upstream-database-export).
 - For upstream cold-storage ordering, `exportDatabase.ts` raises a numeric `lastInteraction` to the newest active chat's
@@ -124,7 +131,9 @@ for cancellation checks and staging cleanup.
 ### File imports
 
 `serveFileImport` spools module, CharX and Realm input and prepares the plan before NDJSON starts. The CharX upload
-decodes entries as it publishes assets, so a later failure can leave files for sweep. Realm prepares its card before
+decodes entries as it publishes assets, so a later failure can leave files for sweep. `charxLines` and, for the
+version-2 import, `restoreValidated` pass the keys of such a failed publication to `trackUncommittedAssets`
+([asset mark](self-host-server.md#asset-mark)); the upstream commit passes none. Realm prepares its card before
 publishing any assets. File imports publish assets under storage admission, and the tab writes the records separately.
 Follow `registerCharxImportRoutes` and `charxLines` for the distinct upload and decoded-asset disk checks.
 
@@ -141,8 +150,9 @@ the gate.
 ## State
 
 - Under `save/`, `backups/` holds single-file `resources-*.sqlite` snapshots and their `pins.json`. See
-  `createSnapshotManager` for retention. Asset bytes stay in `assets/`, and the
-  [asset ledger](self-host-server.md#asset-mark) indexes each snapshot's references.
+  `createSnapshotManager` for retention. `scheduler.json` there holds the periodic tick's baseline (the epoch and
+  `durableWriteCount`), so writes made before a restart still get a periodic snapshot. Asset bytes stay in `assets/`,
+  and the [asset ledger](self-host-server.md#asset-mark) indexes each snapshot's references.
 - Not in a snapshot, a version-2 archive, or an upstream export, and left as they are by a restore and an archive
   import: the side databases under `save/data/`, the [chat history](chat-history.md#state) file among them. A restore
   gives every chat a new key, so the next chat history pass examines every chat; what changed after its last pass is in
@@ -231,9 +241,11 @@ the gate.
   Server Byte Budgets D5, archive).
 - Upstream import and export use only default kinds. Decision: `data/upstream/importStage.ts` and `exportStage.ts`
   headers.
-- Upstream export holds its records, projected database, and encoded save in memory; preparing and waiting exports share
-  a cap of four (`shared/upstreamExportReport.ts`). An asset of 4 GiB or more cannot fit an archive record
-  (`server/src/data/archive.ts`) and is reported as missing. Decision: Upstream .bin Compatibility S7, archive.
+- Upstream export holds its records and projected database in memory and streams the encoded save to its staging file
+  (`writeUpstreamDatabase`). Preparing and waiting exports share a cap of four (`shared/upstreamExportReport.ts`), and
+  concurrent prepares share the worker heap budget (`preparationBudget`); either refusal is the same 409. An asset of 4
+  GiB or more cannot fit an archive record (`server/src/data/archive.ts`) and is reported as missing. Decision: Upstream
+  .bin Compatibility S7, archive.
 - A version-2 export (`server/src/routes/backups.ts`) opens a custom-key asset while it streams without
   `claimAssetKey`'s lock, so a custom-key write (`server/src/routes/storage.ts`) during the export can pair the
   archive's database copy with later bytes; content-hash keys cannot change. Decision: Found Issues Clearance Q5 (owner,
@@ -241,6 +253,8 @@ the gate.
 
 ### Gotchas
 
-- Snapshot validation refuses the entire restore if stored `memos` is malformed. See `walkChatSnapshot` and
-  [live-write validation](server-resources.md#chat-writes-and-checkpoints) before changing memo compatibility.
+- Snapshot validation repairs stored `memos` instead of refusing the restore: `walkChatSnapshot` passes `recoverMemos`,
+  so `normalizeLegacyChatMemos` keeps each valid card and drops malformed ones, or the whole value when it is not an
+  object or is a non-empty object with no valid card. Live writes still refuse malformed memos
+  ([live-write validation](server-resources.md#chat-writes-and-checkpoints)).
 - Large uploads share the Node server request timeout in `server/src/main.ts` (`REQUEST_TIMEOUT_MS`).

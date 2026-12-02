@@ -46,9 +46,10 @@
 ### Composer API
 
 - `composerDrafts.svelte.ts` uses the shared page journal's composer API; its source comments own row lifecycle and
-  timing. The editable draft and a send hand-off remain separate browser-wide rows. Read `checkComposerValue` and the
-  composer method comments for compatibility and atomic swaps; composer timing and guarded restore are in
-  [chat pipeline](chat-pipeline.md#composer-and-drafts).
+  timing. The editable draft and a send hand-off remain separate browser-wide rows. Clear and send consume only the
+  editable row's observed writer id and version (`ComposerMatch`), so one tab never deletes another tab's newer draft.
+  Read `checkComposerValue` and the composer method comments for compatibility and atomic swaps; composer timing and
+  guarded restore are in [chat pipeline](chat-pipeline.md#composer-and-drafts).
 - The `draftJournal.ts` header names the row formats and what a draft-send hand-off preserves. `checkComposerValue`
   validates the `sent: "draft"` marker with its `userMessageId`.
 - Before another send replaces a hand-off that was never placed back, the journal moves its whole snapshot, in the same
@@ -83,6 +84,9 @@
 - `chatJournal` supplies detached cached layers to the adapter; it never takes work or changes the mirror. By-id ops'
   local `before` sidecars belong to this projection (`JournalBefore`/`JournalChatOp` in `draftJournal.ts`); only ops
   travel on the wire. Sidecar retention and layer invalidation are documented on `beforeValues` and `chatJournal`.
+- Compact wire ops (`patchText`, `patchLore`) are journaled in their whole-value form (`journalForms`), because recovery
+  compares and replays without the old text or lore array. An in-flight group holding one is journaled as the `refused`
+  layer, not `resend`, so boot turns it into a draft instead of replaying it.
 - Chat/order deltas share the adapter's journal queue and transaction. See `flushJournal` for layer bookkeeping.
 - A lost reorder answer returns the current vector to `latest`. The older attempts used by conflict readback stay in
   `lostOrderAttempts` in memory. See [By-id ops](chat-store.md#by-id-ops) for live reconciliation and
@@ -124,6 +128,10 @@
 - Replayed and satisfied rows hand their stored epoch, layers and versions to `adoptRecoveredRecord` or
   `adoptRecoveredChat`. Their comments explain the first flush after sync starts and the effect of an intervening
   reload. Failed installations report `journalSkipped` `format` and retain the row for another boot.
+- On the 5 s deadline or a read failure, `recoverJournal` reports `journalFailed` and boot continues. A healthy journal
+  stays open for composer writes, and unresolved mutation rows stay reserved for a later boot.
+- Neither boot nor Apply checks character trash expiry; the server expires trashed characters
+  ([purge](server-resources.md#character-trash-store-side)).
 
 ### Chat recovery
 
@@ -163,8 +171,9 @@
 - A server memory or OOC refusal marks the draft's chat discarded in the scoped flush. `ackChatWork` passes the group's
   `refusedMeta` to Apply, including on a remembered answer. Apply stores the narrowed remainder in the draft's format 3
   row. Ambiguous legacy receipts keep the source without guessing which edits landed.
-- A translation the server ignores goes to Apply's skipped content. `ackChatWork` leaves its preservation to Apply, so a
-  `missing` target for that translation does not also generate a conflict draft.
+- A translation the server ignores and a by-id edit whose target it answers `missing` go to Apply's skipped content
+  (`settleRecoveryWrites`). `ackChatWork` leaves their preservation to Apply, so they do not also generate a conflict
+  draft.
 - `recoveryApplyAttempts` keeps the save answer for this page across the dialog's bounded wait. A repeat Apply checks it
   without issuing fresh edits or asking for confirmation. Once a partial answer settles, a fresh Apply sends only the
   durable remainder, including after reload.
@@ -173,12 +182,11 @@
   `superseded`, keeps the draft and asks for confirmation before the next write.
 - For a real `hypaV3Data` refused by Structured Memory, see `applyRecoveryDraft`'s filing contract and the
   [projection rules](structured-memory/projection.md#the-hypav3-projection).
-- A non-delete character edit past the boot's three-day trash threshold becomes a draft instead of replaying. Explicit
-  Apply skips it and keeps the draft, reporting the character in its skipped result.
 - `flushResources({ scope })` must save the affected keys without `discarded` or `refused` before removal. A conflict
   keeps the draft for a fresh Apply on the revision the conflict reload installed. `applyChatOps` and
   `applyRecoveryDraft` specify which skipped content is kept in an ops-only draft. The dialog uses `kept` to show
-  `recoveryDrafts.skippedKept`.
+  `recoveryDrafts.skippedKept`. A whole-chat replacement with no by-id write against an existing chat writes nothing and
+  keeps the draft; `applied: false` drops the dialog's applied line.
 - If filing skipped content or removing the source fails after a confirmed save, `appliedNotRemoved` tells the user to
   discard the source. Apply is disabled for the page; after reload, a record Apply can repeat the write over later
   edits.
@@ -230,8 +238,10 @@
   `fake-indexeddb`, the lock fake, fake timers, captured lifecycle listeners, and a transaction-completion barrier for
   adapter journal writes.
 - `src/ts/storage/tests/recoveryBootServer.ts` adds the real boot route to [`StoreBackedServer`](resource-sync.md#tests)
-  and can switch the fallback read; `src/ts/bootstrap.journalRecovery.test.ts` loads twice on one IndexedDB factory and
-  simulates reload by stopping sync, closing the journal, removing listeners, and resetting the module graph.
+  and can switch the fallback read. `src/ts/tests/bootstrapJournalRecoveryHarness.ts` serves
+  `src/ts/bootstrap.journalRecovery.test.ts` and `src/ts/bootstrap.journalRecovery.chats.test.ts`: it loads twice on one
+  IndexedDB factory and simulates reload by stopping sync, closing the journal, removing listeners, and resetting the
+  module graph.
 - Manual crash coverage: `util/playwright/checkDurableDrafts.mjs` uses a persistent Chrome profile to exercise a kill
   before dispatch, after server commit with the answer held, and during an uncommitted journal transaction.
 - Not tested in a browser: pending writes across a back/forward cache return. `runBfcache` navigates after a flush.
@@ -258,9 +268,6 @@
 - A recovered acknowledgement with a chat revision, including a remembered answer, marks the chat for an idle whole
   read. The mirror can lack recovered edits until that read, and newer local work can delay it. Decision: Durable Drafts
   D2 (a), archive.
-- Before-value checks protect the state recovery observed. A recovered `setText` can overwrite a remote edit made
-  between the read and dispatch because it carries no field precondition. Decision: Durable Drafts D2 (e), Review record
-  point 11, archive.
 - `recoverJournal` pairs the boot revision with the later `ensureChatLoaded` body for pending by-id work. An unrelated
   commit between the reads can leave the before-values matching, so the server accepts the stale group without the
   review step. Decision: owner, 2026-11-21 (found-issues review): the window is narrow and nothing is lost.

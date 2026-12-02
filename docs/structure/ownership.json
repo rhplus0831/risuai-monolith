@@ -17,6 +17,18 @@
       "shared": true,
       "part": "tab channel messages, callbacks, and handoff"
     },
+    {
+      "match": "src/ts/plugins/apiV3/pluginReadBaselines.ts",
+      "guide": "plugin-data-access",
+      "shared": true,
+      "part": "read tokens and baselines"
+    },
+    {
+      "match": "src/ts/plugins/apiV3/pluginReadBaselines.ts",
+      "guide": "plugin-sandbox",
+      "shared": true,
+      "part": "PLUGIN_STORAGE_REVISION"
+    },
     { "match": "src/ts/globalApi.svelte.ts", "guide": "global-api", "shared": true, "part": "the rest" },
     { "match": "src/ts/globalApi.svelte.ts", "guide": "assets", "shared": true, "part": "the asset functions" },
     { "match": "src/ts/globalApi.svelte.ts", "guide": "network-jobs", "shared": true, "part": "the fetch functions" },
@@ -204,7 +216,7 @@
     },
     {
       "match": "shared/ooc.{ts,test.ts}",
-      "guide": "chat-pipeline",
+      "guide": "ooc-session",
       "shared": true,
       "part": "question history, pruning and effective toggles"
     },
@@ -286,12 +298,13 @@
       "part": "span, meter, and dropped-stage output consumed by request history"
     },
     {
-      "match": "server/src/tests/{{chatBinding,completionHolds,dynamicAssets,generation*,jobChannel{,.?*},jobMetadataScope,jobModules,jobRequestModelPreflight,jobScope*,outputMeter,promptRunner{,.?*},thoughts,tokenRoutes,transform,transformService,translate{,.?*}}.test,{generationJobs,jobChannel,promptRunner,translate}Harness}.ts",
+      "match": "server/src/tests/{{chatBinding,completionHolds,dynamicAssets,generation*,jobChannel{,.?*},jobMetadataScope,jobModules,jobRequestModelPreflight,jobScope*,outputMeter,promptRunner{,.?*},thoughts,tokenRoutes,transform,transformService}.test,{generationJobs,jobChannel,promptRunner}Harness}.ts",
       "guide": "server-generation"
     },
+    { "match": "server/src/tests/{translate{,.?*}.test,translateHarness}.ts", "guide": "translation" },
     { "match": "server/src/tests/chatHistory*.test.ts", "guide": "chat-history" },
     {
-      "match": "server/src/tests/{{chatCheckpoint*,chatPatch,chats,chatSourceGeneration,chatStore{,.?*},chatSummaries,chatTrash,chatTrashPurge,kinds,messageSearch,normalizationPass,normalizeCharacters,normalizeModules,normalizeSections,recordPatchText,resource*,sqliteSynchronous}.test,chatStoreHarness}.ts",
+      "match": "server/src/tests/{{characterTrash,characterTrashPurge,chatCheckpoint*,chatPatch,chats,chatSourceGeneration,chatStore{,.?*},chatSummaries,chatTrash,chatTrashPurge,chatWindowEfficiency,kinds,messageSearch,normalizationPass,normalizeCharacters,normalizeModules,normalizeSections,recordPatchText,rerollRecovery,resource*,sqliteSynchronous}.test,chatStoreHarness}.ts",
       "guide": "server-resources"
     },
     { "match": "server/src/tests/chatDeletion.ts", "guide": "server-resources" },
@@ -393,7 +406,7 @@
     { "match": "src/ts/globalApiNativeFetch.test.ts", "guide": "network-jobs" },
     { "match": "src/ts/{chatLoadPages,stores.popupEditorSession,tokenCountField}.test.ts", "guide": "ui-theming" },
     {
-      "match": "src/ts/network/{generationJobs{,.?*},pushNotifications,requestHistory}.test.ts",
+      "match": "src/ts/network/requestHistory.test.ts",
       "guide": "diagnostics"
     },
     { "match": "src/ts/network/eventFeed.test.ts", "guide": "live-updates" },
@@ -402,18 +415,18 @@
     { "match": "src/ts/process/prompt.tokenize.test.ts", "guide": "tokenizers" },
     { "match": "src/ts/process/imageDelivery.test.ts", "guide": "media-aux" },
     { "match": "src/ts/process/memoryTasks.test.ts", "guide": "memory" },
-    { "match": "src/ts/process/structuredMemory.test.ts", "guide": "structured-memory" },
+    { "match": "src/ts/process/structuredMemory{,.?*}.test.ts", "guide": "structured-memory" },
     { "match": "src/ts/storage/tests/{bootCache,bootCacheServer}.test.ts", "guide": "app-shell" },
     {
       "match": "src/ts/storage/tests/{assetClient.test.ts,assetClientMock.ts,assetQueue.test.ts,assetLifecycleClient.test.ts,assetReadQueue.test.ts}",
       "guide": "assets"
     },
     {
-      "match": "src/ts/storage/tests/{chatStore{.test,.?*.test,Mock,Harness},chatLazyLoading.test}.ts",
+      "match": "src/ts/storage/tests/{chatStore{.test,.?*.test,Mock,Harness},chatLazyLoading.test,chatWindowClient.test,networkDeltaClient.test}.ts",
       "guide": "chat-store"
     },
     {
-      "match": "src/ts/storage/tests/{draftJournal.test.ts,fakeLockManager.ts,recoveryBootServer.ts}",
+      "match": "src/ts/storage/tests/{draftJournal{,.?*}.test.ts,fakeLockManager.ts,recoveryBootServer.ts}",
       "guide": "draft-recovery"
     },
     { "match": "src/ts/storage/tests/{collectionStore,pluginStorageStore}.test.ts", "guide": "plugin-sandbox" },
@@ -423,7 +436,7 @@
       "match": "src/ts/storage/tests/resourceSync{FeedPatches,LazyChats,Live,Notices}.test.ts",
       "guide": "live-updates"
     },
-    { "match": "src/ts/storage/tests/resourceSync*.test.ts", "guide": "resource-sync" },
+    { "match": "src/ts/storage/tests/resourceSync*{.test,Harness}.ts", "guide": "resource-sync" },
     { "match": "src/ts/storage/tests/{fakeResourceServer,serverKinds,storeBackedServer}.ts", "guide": "resource-sync" },
     { "match": "src/ts/storage/tests/settingWrappers.test.ts", "guide": "settings-i18n" },
     { "match": "src/ts/storage/tests/{projectionHarness.svelte.ts,resourceClientMock.ts}", "guide": "test-harness" },
@@ -434,7 +447,7 @@
     { "match": "shared/prompt/toggles.test.ts", "guide": "cbs-rendering" },
     { "match": "src/lib/ChatScreens/tests/PartialEditControllerIme.test.ts", "guide": "cbs-rendering" },
     { "match": "src/lib/Others/MonacoEditor.test.ts", "guide": "cbs-rendering" },
-    { "match": "shared/tests/notifications.test.ts", "guide": "network-jobs" },
+    { "match": "shared/tests/{notifications,logRedaction}.test.ts", "guide": "network-jobs" },
     { "match": "src/lib/ChatScreens/MemoryReceiptLine.svelte*", "guide": "structured-memory" },
     {
       "match": "src/lib/ChatScreens/MemoryThreadReminder.svelte{,.test.ts}",
@@ -459,17 +472,24 @@
       "match": "server/src/prompt/memory/structured/{quietThreads,threadReview}{,.test}.ts",
       "guide": "structured-memory/threads"
     },
-    { "match": "server/src/prompt/memory/structured/chapters{,.test}.ts", "guide": "structured-memory/writer" },
+    {
+      "match": "server/src/prompt/memory/structured/{chapters,quoteTags,usage}{,.test}.ts",
+      "guide": "structured-memory/writer"
+    },
     { "match": "server/src/prompt/memory/structured/rebuild{,.test}.ts", "guide": "structured-memory/rebuild" },
     {
       "match": "server/src/prompt/memory/structured/{patches{,.test},compact{,.test},flushJob}.ts",
       "guide": "structured-memory/page-updates"
     },
+    { "match": "server/src/prompt/memory/structured/importPackage{,.test}.ts", "guide": "structured-memory/pages" },
     { "match": "server/src/prompt/memory/structured/**", "guide": "structured-memory" },
     { "match": "shared/structuredMemory.ts", "guide": "structured-memory" },
     { "match": "server/src/{data/memoryStore.ts,routes/structuredMemory.ts}", "guide": "structured-memory" },
     { "match": "src/ts/process/{structuredMemory,chatMemoryInherit}.svelte.ts", "guide": "structured-memory" },
-    { "match": "src/lib/Others/StructuredMemory/TimelineTab.{svelte,test.ts}", "guide": "structured-memory/read" },
+    {
+      "match": "src/lib/Others/StructuredMemory/{TimelineTab.{svelte,test.ts},HeldTab.svelte,RunTokenBreakdown.svelte}",
+      "guide": "structured-memory/read"
+    },
     { "match": "src/lib/Others/StructuredMemory/ThreadsTab.svelte", "guide": "structured-memory/threads" },
     { "match": "src/ts/process/structuredMemoryTextSearch.test.ts", "guide": "structured-memory/read" },
     {
@@ -573,8 +593,21 @@
     { "match": "src/ts/toggles/**", "guide": "persistence" },
     { "match": "src/ts/chatLoadPages.ts", "guide": "persistence" },
     { "match": "src/ts/messageSearch.svelte.ts", "guide": "chat-pipeline" },
-    { "match": "src/ts/ooc/**", "guide": "chat-pipeline" },
+    { "match": "src/ts/ooc/**", "guide": "ooc-session" },
+    {
+      "match": "src/lib/Others/{OocPanel.{svelte,test.ts},tests/{OocBookmarkLayers,OocChatBodyStub}.svelte}",
+      "guide": "ooc-session",
+      "shared": true,
+      "part": "panel actions, composer and toggle settings"
+    },
+    {
+      "match": "src/lib/Others/{OocPanel.{svelte,test.ts},tests/{OocBookmarkLayers,OocChatBodyStub}.svelte}",
+      "guide": "ui-theming",
+      "shared": true,
+      "part": "panel layout, mounting and Escape layers"
+    },
     { "match": "shared/{messageSearch,eligibleHistory}.ts", "guide": "chat-pipeline" },
+    { "match": "server/src/{routes/ooc.ts,tests/oocRoute.test.ts}", "guide": "ooc-session" },
     {
       "match": "shared/slashCommands.ts",
       "guide": "chat-pipeline",
@@ -602,6 +635,10 @@
     { "match": "shared/lore/**", "guide": "chat-pipeline" },
     { "match": "shared/cbs/**", "guide": "cbs-rendering" },
     { "match": "shared/prompt/toggles.ts", "guide": "cbs-rendering" },
+    {
+      "match": "{shared/{cssImportPolicy.ts,tests/cssImportPolicy.test.ts},src/lib/ChatScreens/CssImportBanner.svelte{,.test.ts}}",
+      "guide": "cbs-rendering"
+    },
     { "match": "src/ts/cbs.ts", "guide": "cbs-rendering" },
     { "match": "src/ts/parser/{sentenceBreaks.ts,tests/sentenceBreaks.test.ts}", "guide": "translation" },
     { "match": "src/ts/parser/**", "guide": "cbs-rendering" },
@@ -700,10 +737,13 @@
     { "match": "shared/{localNetwork,logRedaction,notifications}.ts", "guide": "network-jobs" },
     { "match": "src/ts/chatFold.svelte.ts", "guide": "global-api" },
     { "match": "src/ts/util.ts", "guide": "global-api" },
-    { "match": "shared/textHash.ts", "guide": "global-api" },
+    { "match": "shared/{textHash,inlayTokens}.ts", "guide": "global-api" },
     { "match": "src/ts/util/**", "guide": "global-api" },
     { "match": "src/ts/{alert,alertQueue,dragTypes,sourcemap,iris,licenses}*.ts", "guide": "global-api" },
-    { "match": "src/lib/Others/{AlertComp,IrisModal,ReloadNotice,TerminalNotice}.svelte", "guide": "global-api" },
+    {
+      "match": "src/lib/Others/{{AlertComp,IrisModal,ReloadNotice,TerminalNotice}.svelte,IrisModal.test.ts}",
+      "guide": "global-api"
+    },
     { "match": "src/lib/Others/ReloadNotice.drafts.test.ts", "guide": "global-api" },
     { "match": "src/lib/Others/AlertToast.{svelte,test.ts}", "guide": "global-api" },
     { "match": "src/ts/tests/{alertMock,globalApiMock}.ts", "guide": "global-api" },
@@ -730,23 +770,26 @@
     { "match": "src/styles.css", "guide": "ui-theming" },
     { "match": "src/ts/gui/**", "guide": "ui-theming" },
     { "match": "shared/greetings.ts", "guide": "ui-theming" },
+    { "match": "src/ts/process/files/htmlToImageDataUrl.ts", "guide": "ui-theming" },
     { "match": "src/etc/bg.jpg", "guide": "ui-theming" },
     {
-      "match": "{server/src/data/chatHistory{Store,Pass,Loss}.ts,server/src/routes/chatHistory.ts,shared/chatHistory.ts}",
+      "match": "{server/src/data/chatHistory{*.ts,File/**},server/src/routes/chatHistory.ts,shared/chatHistory.ts}",
       "guide": "chat-history"
     },
-    { "match": "server/src/data/chatHistoryFile/**", "guide": "chat-history" },
     {
       "match": "server/src/data/{chats,kinds,checkpointStore,checkpointService,contentPages}.ts",
       "guide": "server-resources"
     },
-    { "match": "server/src/data/{databaseProjection,recordPatchText,chatTrashPurge}.ts", "guide": "server-resources" },
+    {
+      "match": "server/src/data/{databaseProjection,recordPatchText,chatTrashPurge,characterTrashPurge}.ts",
+      "guide": "server-resources"
+    },
     { "match": "server/src/data/normalize/**", "guide": "server-resources" },
     { "match": "server/src/data/{snapshots,archive}.ts", "guide": "server-backups" },
     { "match": "server/src/data/{exportScrub,restore}/**", "guide": "server-backups" },
     { "match": "server/src/http/{spool,fileImport,contentAsset,recordStream}.ts", "guide": "server-backups" },
     {
-      "match": "server/src/routes/{resources,resourceBoot,llmSecrets,messageSearch,chatCheckpoints,chatTrash}.ts",
+      "match": "server/src/routes/{resources,resourceBoot,llmSecrets,messageSearch,chatCheckpoints,chatTrash,characterTrash}.ts",
       "guide": "server-resources"
     },
     {
@@ -774,7 +817,7 @@
       "match": "server/src/routes/{generations,transform,translate,memoryTasks,tokens}.ts",
       "guide": "server-generation"
     },
-    { "match": "shared/{assetLifecycle,assetMime}.ts", "guide": "self-host-server" },
+    { "match": "shared/{assetLifecycle,assetMime,assetThumbnails}.ts", "guide": "self-host-server" },
     { "match": "{Dockerfile,server.sh,server.bat}", "guide": "self-host-server" },
     { "match": "vitest.*", "guide": "test-harness" },
     { "match": "playwright.config.ts", "guide": "playwright-harness" },

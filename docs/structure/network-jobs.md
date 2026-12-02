@@ -90,8 +90,7 @@ browser to start the send and provide those callbacks.
 - `auxFetch` waits for the stored profile's resource flush first, bounded by `waitForResourceFlush`, then calls
   `awaitSecretWrites` for [queued credential writes](resource-sync.md#credential-writes) before dispatch. See its
   contract for profile routing and cancellation, and [transport](resource-sync.md#transport) for the shared auth check.
-- `AuxOpName` in `server/src/llm/auxOps.ts` names the credentialed operations. The `openai-completions` row has no
-  production tab caller.
+- `AuxOpName` in `server/src/llm/auxOps.ts` names the credentialed operations and their tab callers.
 - OpenAI TTS with a custom URL, a stored key, and no key of its own alerts `ttsCustomUrlNeedsKey` in
   `src/ts/process/tts.ts`.
 
@@ -100,6 +99,9 @@ browser to start the send and provide those callbacks.
 - Boot resumes saved jobs through `resumeServerJobs` / `followJobToEnd` (`src/ts/process/serverCommands.ts`). Their
   contracts cover recovery, roles, warnings and late listeners. Control-response 412s reach the resource client's
   `epochMismatch` and resource sync's restore halt.
+- `followOnce` advertises `heldChatRevision` as the job socket's `chatRevision`. The server skips the attach's chat
+  frame when that revision equals the stored one and the job has no generated rows beyond it (`attachChat`); otherwise
+  it sends a patch or the whole chat. The `shared/jobs.ts` header lists the socket's capability flags.
 - See `resyncAfterLocalWork` in `generationJobs.ts` for recovery after local work blocks job hydration.
 - `readChatGeneration` treats a 200 `null` or a legacy 404 as an idle slot. Handoff uses the current slot's `owned` bit
   if an offer beats the create acknowledgement. Stop of another tab's generation uses `stopChatGeneration` to fence
@@ -138,7 +140,7 @@ browser to start the send and provide those callbacks.
 - `runSend` (`src/ts/process/index.svelte.ts`) checks `remoteSendEligible` after `beginLocalSend`. That reservation
   covers the remote wait and any fallback. In `src/lib/ChatScreens/DefaultChatScreen.svelte`, `sendChatMain` passes the
   draft's ids for a Send with input and creates a fresh request id for an anchored Continue without input or an in-place
-  reroll. Auto mode, empty Send and removal rerolls stay local.
+  reroll. Empty Send and removal rerolls stay local.
 - The adapter pins the chat, runs `prepareServerJob` (the job preflight of `serverCommands.ts`), and posts the command
   with the request id as its id (`uncertain` when the send is marked `requestUncertain`); a retry goes to the host it
   went to while that host stays connected.
@@ -164,11 +166,12 @@ browser to start the send and provide those callbacks.
   later replies unrecorded, so Undo loses the removed bundle; Undo (`rerollHistory.back`) has no settlement guard while
   the host's job may still write; and a host `busy` refusal is settled without `blockedChats`, so restoration could
   write the removed replies beside the host's other send.
-- The waiter is installed before the post. Frames wake status reads; the relay's refused, expired, cancelled or
-  forgotten transition can itself settle the wait. Results come from HTTP. Status is also read every
-  `REMOTE_COMMAND_PICKUP_MS` and after each hello. The post's own open answer is never an outcome, and a re-posted
-  `uncertain` without a frame ends uncertain after `REMOTE_COMMAND_PICKUP_MS`. An `uncertain` ends the send; a later
-  result is ignored.
+- The waiter is installed before the post. Any frame restarts the poll backoff. A `done` frame queues one coalesced
+  status read and an `uncertain` frame a fresh one; the relay's refused, expired, cancelled or forgotten frame settles
+  the wait without a read. Status is also read after each hello and on a poll every `REMOTE_COMMAND_PICKUP_MS`, backing
+  off to 120 s while `liveFeedCurrent()`. The post's own open answer is never an outcome, and a re-posted `uncertain`
+  without a frame ends uncertain after `REMOTE_COMMAND_PICKUP_MS`. An `uncertain` ends the send; a later result is
+  ignored.
 - A definite relay refusal can fall back to `sendChatOnServer` with the same ids when fallback is on and the request has
   no earlier uncertainty. Otherwise it shows the reason. A marked send or `commandChanged` keeps its uncertainty. See
   `waitForHost` for relay status classification.
@@ -194,7 +197,9 @@ browser to start the send and provide those callbacks.
   the binding lasts.
 - `barrier` waits for the resource flush before checking hydration receipts. `runCallback` starts the scoped flush even
   when the hook throws. Both waits use `waitForResourceFlush` with the callback's abort signal. A timeout fails the
-  barrier and leaves the write running. See [callback hydration](chat-store.md#callback-hydration) for receipt recovery.
+  barrier and leaves the write running. The socket asks for `records=receipt`, so `barrier` reads any listed record
+  other than the job chat that it does not hold in one `readRefs` batch bounded by `BARRIER_READ_DEADLINE_MS`; an epoch
+  change fails it. See [callback hydration](chat-store.md#callback-hydration) for receipt recovery.
 - `followLifecycle` calls `replaySkippedListeners` only once it holds the terminal revision, reading the chat first when
   necessary. The late-replay recipient sees the skipped text-hook warning. Only the creator sees a warning for a
   delivered listener whose outcome was missed. See [generation channels](server-generation.md#generation-channels).
@@ -285,7 +290,8 @@ browser to start the send and provide those callbacks.
 - `jobChannel.test.ts` covers notices, questions and memory progress. `jobChannel.callbacks.test.ts` covers callback
   dispatch and cancellation, and `jobChannel.callbackHandlers.test.ts` covers reply-tail, selected-chat and provider
   handlers. The split suites share the doubles in `src/ts/network/tests/jobChannelHarness.ts` and
-  `src/ts/network/tests/jobChannelMocks.ts`.
+  `src/ts/network/tests/jobChannelMocks.ts`. `jobChannelBarrier.test.ts` runs the barrier over the real stores and an
+  in-memory server resource store.
 - Tab request-log retention: run `src/ts/globalApiRetention.test.ts`, included in the
   [assets test command](assets.md#tests).
 - `generationJobsPluginWork.test.ts` uses `FakeSocket` to deliver job events and fake timers to advance retries.

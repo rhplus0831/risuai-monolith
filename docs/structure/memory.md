@@ -25,7 +25,8 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 - `shared/memory.ts`: shared HypaV2 and HypaV3 data shapes, `summaryKey` and the job and task merge helpers
   (`mergeHypaV2Write`, `mergeHypaV3Write`, `mergeHypaV3SelectionWrite`).
 - `src/ts/process/memory/hypav3.ts`: `summarize` (`SummarizeContext`) for the modal's resummarize and reroll,
-  `getCurrentHypaV3Preset`, `HypaV3Settings` and `SerializableSummary`.
+  `getCurrentHypaV3Preset`, `HypaV3Settings` and `SerializableSummary`. The modal passes `summarize` the captured chat;
+  its comment owns preset and connection resolution and the fallback for callers without a context.
 - `src/ts/process/memory/tests/hypav3Oracle.ts` keeps the legacy client composition for fixture checks. Its header
   describes `hypaMemoryV3` (`hypaMemoryV3Main`, `hypaMemoryV3MainExp`, and `HypaProcesserEx`). Sends use the server's
   [HypaV3 parts](#hypav3-parts).
@@ -52,6 +53,9 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 - `server/src/prompt/{transformers,transformersWorker}.ts`: server-side local models in one child process; their headers
   define queue, loading, and memory limits. The worker's `none` network mode preserves cache reads and restricts fetches
   to loopback without redirects for the send probe.
+- `createTransformers` `evictModelCache` keeps model weights under `RISU_TRANSFORMERS_MAX_CACHE_BYTES` (2 GiB) by
+  removing the least recently used model directories. It runs after each task and in storage maintenance
+  (`server/src/app.ts`) and skips loaded, running and queued models.
 
 ### UI
 
@@ -97,9 +101,6 @@ entries). Resolve the chat at the point the algorithm or switch is needed.
 A send's memory step runs in `server/src/prompt/assemble.ts`. The runner and detached task adapt requests, embeddings,
 and token counts through `MemoryHost` (`server/src/prompt/memory/host.ts`).
 
-The HypaV3 modal passes the captured chat to `summarize`. Its comment owns preset and connection resolution and the
-fallback for callers without a context.
-
 `loadJobScope` captures `chatMemoryProfileId` once, alongside the chat's preset, in `JobScope.memoryProfileId`.
 `resolveScopeMemoryModel` resolves it for the fingerprint, blocking reason, task start checks, and writer admission.
 Both hosts pass the captured `profileId` to memory-model requests even after a chat refresh, unless a Structured Memory
@@ -115,13 +116,17 @@ the send continue.
 ### Server persistence
 
 SupaMemory and HypaV2 write chat metadata at most once per step. Hanurai writes no memory field. HypaV3 checkpoints
-summaries before writing selection. Ordinary previews can persist memory. An
+summaries before writing selection. A SupaMemory preview, and a HypaV3 preview without the task service, can persist
+memory. A HypaV2 preview over the context drops the oldest history while more than two entries remain, never past the
+newest nonblank user turn, and makes no summary or embedding. An
 [OOC preview](server-generation.md#prompt-job-execution) writes only to its detached chat and refuses with
 `oocMemoryAhead` when `supaMemory`, including `asHyper`, finds no cursor in the anchored history.
 
-An exhausted HypaV2 retry, or a blank SupaMemory answer, returns an error before assembly persists memory. See
-`hypaMemoryV2` for same-window retries after errors and blank answers and `supaMemory` for cursor handling. Algorithm
-errors go through the job's `throwError`. Hanurai's alert raises `SendError` without an inlay error message.
+When history exceeds the context, SupaMemory refuses a stored `hypa:` text and legacy HypaMemory (`asHyper`) refuses a
+stored plain SupaMemory text, so neither overwrites the other's summary. An exhausted HypaV2 retry, a blank SupaMemory
+answer, or either refusal returns an error before assembly persists memory. See `hypaMemoryV2` for same-window retries
+after errors and blank answers and `supaMemory` for cursor handling. Algorithm errors go through the job's `throwError`.
+Hanurai's alert raises `SendError` without an inlay error message.
 
 ### HypaV3 parts
 
@@ -133,10 +138,10 @@ production calls the parts. Source validation before a summary save is described
 
 ### HypaV3 job modes
 
-`hypaV3Step` in `server/src/prompt/assemble.ts` owns dispatch. With the task service, previews select only. Input jobs
-either summarize in the job for a tab-bound request or select and hand off due work. `confirmMemoryGap` asks the owner
-tab. Its `generate` answer runs an initial pass in the job. With the service disabled, even previews use the blocking
-step.
+`hypaV3Step` in `server/src/prompt/assemble.ts` owns dispatch. With the task service, previews select only and skip
+similarity-correction calls. Input jobs either summarize in the job for a tab-bound request or select and hand off due
+work. `confirmMemoryGap` asks the owner tab. Its `generate` answer runs an initial pass in the job. With the service
+disabled, even previews use the blocking step.
 
 A server WebLLM summary attempt throws `LOCAL_SUMMARIZATION_UNSUPPORTED`. A send needing no new summary can still select
 stored ones. A detached task skips with `localSummarization`.

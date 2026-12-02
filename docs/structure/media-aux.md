@@ -18,8 +18,11 @@ aux-model selector, and playground tools.
 ### TTS
 
 - `src/ts/process/tts.ts`: character speech (`sayTTS`, `stopTTS`) and voice lists for
-  `src/lib/SideBars/CharConfig.svelte`. Its module header owns cancellation and hook order. `sayTTS` owns the provider
-  switch and `playAudio` the buffered hook entry point.
+  `src/lib/SideBars/CharConfig.svelte`. Its module header owns cancellation, hook order, and the synthesis cache.
+  `sayTTS` runs Web Speech and VITS itself and plays buffered audio through `playAudio`, except GPT-SoVITS with a
+  non-default volume, which it runs through `runPostprocessorPipeline` and `playProcessedAudio`. `synthesize` holds the
+  buffered provider requests. `sharedSynthesis` coalesces identical requests and keeps the raw-audio LRU
+  (`MAX_SYNTHESIS_ENTRIES`, `MAX_SYNTHESIS_BYTES`).
 - `src/ts/process/ttsHooks.ts`: plugin hook registry. Start with `BeforeTTSContext`, `AfterTTSContext`, and
   `runHookPipeline`.
 - Voice configuration defaults are in `src/lib/SideBars/CharConfig.svelte` and `shared/characters.ts`.
@@ -38,8 +41,8 @@ aux-model selector, and playground tools.
 
 ### Playground
 
-`src/lib/Playground/PlaygroundMenu.svelte` mounts each tool by `PlaygroundStore` id and creates or reuses the
-`§playground` character for playground chat. Each component under `src/lib/Playground/` documents its mount id.
+`src/lib/Playground/PlaygroundMenu.svelte` creates or reuses the `§playground` character for playground chat. Its
+`tools` map gives each `PlaygroundStore` id a component loaded on first use through `lazyComponent`.
 
 | Component                 | Purpose                                                         |
 | ------------------------- | --------------------------------------------------------------- |
@@ -102,9 +105,8 @@ aux-model selector, and playground tools.
 - `runVITS` in `src/ts/process/transformers.ts` returns WAV bytes to `tts.ts`, which owns playback and Stop.
 - OpenAI TTS's per-character `oaiTTSConfig` and stored-key path, DALL-E/Imagen, and Whisper follow
   [network jobs: Auxiliary credentials](network-jobs.md#auxiliary-credentials), including the custom TTS URL/key rule.
-- ElevenLabs and Hugging Face speech use `globalFetch` for audio bytes. Before the retry loop, Hugging Face translates
-  non-English speech once through `runTranslator`. See `sayTTS` for the abortable estimate wait and the HTTP alert with
-  the provider's response body when a 503 gives no usable estimate.
+- ElevenLabs and Hugging Face speech use `globalFetch` for audio bytes. `sayTTS`'s doc comment owns Hugging Face's
+  translation, 503 retry, and HTTP alert. The retry also accepts a JSON media type with parameters such as a charset.
 - For Stability multipart, see the `fetchNative` call in `generateAIImageForProvider` and the
   [network wrappers](network-jobs.md).
 - VITS model import uses `registerOnnxModel` in `src/ts/process/transformers.ts` and the
@@ -117,8 +119,13 @@ aux-model selector, and playground tools.
   supplied value.
 - Keep `sayTTS`'s hook and cancellation contract for both buffered playback paths. `stopTTS` has tab-wide scope across
   [concurrent chats](chat-pipeline.md#limitations).
-- Hugging Face retries a 503 with a usable JSON `estimated_time` on the playback signal. It accepts MIME parameters such
-  as a charset. Other HTTP errors surface the response body.
+- `synthesisCacheKey` names every parameter of a buffered provider request that comes from the character or the
+  endpoint, except credentials. A parameter left out replays cached audio after the setting changes. The key holds the
+  untranslated text and no translator setting, so after a translator change VOICEVOX and non-English Hugging Face replay
+  cached audio made from the old translation. A `ttsMode` without a key case makes `sayTTS` return without speech.
+- Buffered provider requests run on the shared synthesis signal, which aborts only when the last waiting `sayTTS` run
+  leaves. Provider alerts therefore fire once per shared request. Cached audio lasts for the tab: only tests call
+  `clearTTSCache`.
 - `generateAIImage(..., "inlay")` returns a URI. Persist it through `writeInlayImage` only when an inlay reference is
   needed. `PlaygroundImageGen.svelte` displays the preview URI directly.
 - Preserve the persisted `seperateModelsForAxModels` spelling. For `submodel` and auxiliary request routing see
@@ -129,9 +136,10 @@ aux-model selector, and playground tools.
 ### Add a TTS provider
 
 - Add `ttsMode` and provider controls in `src/lib/SideBars/CharConfig.svelte`, character fields in `shared/database.ts`,
-  shared defaults in `shared/characters.ts`, provider defaults in `CharConfig.svelte`, and a `sayTTS` case through
-  `playAudio` in `src/ts/process/tts.ts`. Global settings follow [persistence](persistence.md#recipes). Verify the
-  manual button, auto speech, `speak`, `stopTTS`, and hooks.
+  shared defaults in `shared/characters.ts`, and provider defaults in `CharConfig.svelte`. In `src/ts/process/tts.ts`,
+  add a `synthesize` case and a `synthesisCacheKey` case for a buffered provider, or a `sayTTS` branch for a player like
+  Web Speech. Global settings follow [persistence](persistence.md#recipes). Verify the manual button, auto speech,
+  `speak`, `stopTTS`, and hooks.
 
 ### Add an image backend
 
@@ -164,8 +172,8 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
 - `ttsPlayback.test.ts` substitutes provider requests and browser audio so tests can control playback and Stop.
 - `imageDelivery.test.ts` replaces provider requests and prompt generation and controls image loading.
 - `auxFetchJson` abort: [network tests](network-jobs.md#tests).
-- Playground inlay explorer: `pnpm --silent test:agent src/lib/Playground/PlaygroundInlayExplorer.test.ts`.
+- Playground: `pnpm --silent test:agent src/lib/Playground` (inlay explorer previews and subtitle cleanup and abort).
 - Not tested: full provider request-body coverage, real audio decoding, Stop-menu visibility, and interactions in this
-  guide's playground tools beyond image-preview retry and inlay-preview/deletion.
+  guide's playground tools beyond image-preview retry, inlay preview and deletion, and subtitle resource cleanup.
 
 ## Known Hazards

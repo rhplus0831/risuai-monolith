@@ -83,21 +83,23 @@ receipt on the run alone.
 
 `structuredMemoryStep` follows [memory selection](../memory.md#selection-in-assembleprompt) and
 [reads](read.md#the-read-path) before returning the hand-off. `confirmedWindows` at `limit: 1` supplies `due`. Detached
-tasks and rebuilds reread the stored algorithm at window and commit boundaries through `requireStructured` and finish
-skipped `notStructuredMemory` on a mismatch.
+tasks and rebuilds recheck the stored algorithm with `requireStructured`, as the
+[memory guide](../memory.md#background-memory-task) describes.
 
 An input job with a service, a ceiling, and a source-generation-bound chat snapshot builds a hand-off even when no
 window is due. After the send's final writes, `handOffMemory` checks freshness and hands off only when due or a manual
-start is waiting. Tab-bound requests reach the detached service's start checks, which skip `pluginModel` (the chat's
-memory model or the patch or compaction connection) or `requestTrigger`. The assembler's `structuredMemoryStep` comment
-owns the separate [gap question](#the-gap-run).
+start is waiting. Tab-bound requests reach the detached service's start checks, which skip `pluginModel` or
+`requestTrigger`. The assembler's `structuredMemoryStep` comment owns the separate [gap question](#the-gap-run).
 
 A [held chat](lifecycle.md#the-adoption-choice) gets neither a gap question nor hand-off, keeping the manual start until
 after the choice. Send notices and `writerNotice` receipts are described in [read](read.md#receipts).
 
 `createMemoryTasks` owns start checks, status and continuation. `structuredWork` plans one extra window to detect work
 beyond `maxWriterWindows`, runs up to the cap, and stops at the first window that fails to record. The service comment
-defines progress and terminal reasons.
+defines progress and terminal reasons. When every window records, unmarked events that `unmarkedRepairGaps`
+(`reconcile.ts`) reads stale after a rewrite, reroll or removal end the task `done` with reason `repairGap`. One reason
+is published: `warmingFailed` wins over `repairGap`, which wins over `windowsLeft` and the chapter step's
+`usageLogFailed`.
 
 With `chapterAuto` in its captured preset, a detached task that recorded at least one window and has none left can run
 one [chapter step](#the-chapter-call) before publishing `done`. `makeTaskChapter` uses a separate host with cancellation
@@ -135,8 +137,8 @@ Analysis uses the connection captured by `loadJobScope`. Patch, compaction, chap
 id, then the chat's captured id when it is empty, then the model preset's memory slot when both are empty. HypaV3 passes
 no stage override. The [named-profile refusal](../llm-requests.md#flows) stops retries and fallback. A patch fails the
 run `patchFailed`, a compaction warns `compactionFailed`, a chapter step counts a failure and a review ends with the
-request error. The test run uses the same writer and stage routing. See [run fields](records.md#patch-and-flush-fields)
-for the Log's model names.
+request error. The test run uses the same writer and stage routing. See [run fields](records.md#run-fields) for the
+Log's model names.
 
 Detached callers apply `writerHostDeps`; `recordInJob` and `recordGapInJob` apply `writerRequestDb` to the job request.
 See that function for the writer's temperature and JSON schema policy. Detached starts check the base model and
@@ -144,14 +146,14 @@ applicable stage models before the work. `startChecks` checks patch and compacti
 rebuilds. The same pair covers test runs via `jobMemoryBlockingReason`; the chapter step checks chapter separately and
 the chapter and review commands each check the base model and their own stage.
 
-Each window saves a `pending` run with its exact analysis input before the model call. A retry that replays a `failed`
-run holding parsed `analysis` reuses it without parsing or counting analysis tokens. Every other eligible replay sends
-the saved input again. A dry run builds and sends a fresh prompt. The opening row reserves its margin by leaving reused
-analysis out. The in-memory run keeps the input and analysis so a later failure can retry again.
+The `writer.ts` header's Snapshot, Replay and Dry run bullets own the `pending` row with its exact input, analysis
+reuse, resending and the opening margin. The in-memory run keeps the input and analysis so a later failure can retry
+again.
 
 Analysis admission uses fresh records and supplies the event for [page updates](page-updates.md#deferring-page-updates).
 `createStructuredWriter` owns closing retries, including stable page IDs and re-admission without another model call. A
 recorded commit warms the same event and section texts retrieval embeds for [enabled lanes](read.md#the-read-path).
+Rebuild and backfill windows warm only the event, not section texts.
 
 A settling write passes `pruneRunPrompts` from `commitWindow` to the store. `keptPromptRunIds` in
 `server/src/data/memoryStore.ts` retains `input` and `patchInput` on pending writer runs and the newest failed or
@@ -262,14 +264,18 @@ captured scope's language and preset instructions.
 
 - `chapterUnits` reads the current preset's group size and shares its [eligible units](records.md#state) with the cost
   route. It uses [the store's claims](records.md#chapter-writes), including event IDs in malformed stored chapters.
-- `makeChapters` cleans up readable orphans before a batch (`limit` 1 to 20) and reports `made`, `failed` and `left`.
+- `makeChapters` leaves stale chapters for a remake or removal and tries each unit once per batch (`limit` 1 to 20). It
+  replans when the chat or chapter revision or the group size changes, and reports `made`, `failed` and `left`.
   `remakeChapter` works from a named chapter's surviving placed members and reports `replaced`, `removed` or `kept`.
   Both return results through the command's `done.result`.
 - The command takes no writer lease. The job guard and fresh check of ordered event IDs and marks run synchronously with
-  the [chapter write](records.md#chapter-writes). A refused guard or thrown host failure ends the command and keeps
-  earlier writes. Each attempt tries to append a settled `chapter` run with stage usage, event count, title when
-  available, and a remake mark when applicable. Commands use trigger `manual`. The detached follow-up uses `auto`. A log
-  append preserves an existing memory revision and the chapter outcome.
+  the [chapter write](records.md#chapter-writes). A thrown host failure, or any guard refusal other than the chat
+  conflict (409), ends the command and keeps earlier writes. A 409 after at least one chapter ends the batch with its
+  progress as the result. Commands use trigger `manual`. The detached follow-up uses `auto`.
+- Each attempt tries to append a settled `chapter` run with stage usage, event count, title when available, and a remake
+  mark when applicable. A failed append keeps the chapter outcome and is counted: the command's result carries
+  `usageLogFailures` and `warning`, which `memoryChaptersResultView` in `src/ts/process/structuredMemory.svelte.ts`
+  alerts once, and a detached task ends `done` with reason `usageLogFailed`.
 
 ## State
 
@@ -291,7 +297,7 @@ captured scope's language and preset instructions.
 - In Memory settings, the four stage connection selects list model profiles, with the chat's memory connection as the
   empty choice. A deleted id stays selected and labelled as deleted. The normalizer accepts a string within `idChars`
   for each `stageProfiles` field and defaults invalid ids to `""` independently.
-- The advanced writer settings expose `patchBatchEvents` (integer 1–10, default 1) and `patchFlushImportant` (boolean,
+- The advanced writer settings expose `patchBatchEvents` (integer 1–10, default 3) and `patchFlushImportant` (boolean,
   default true). See [deferring page updates](page-updates.md#deferring-page-updates) for their effects.
 - See `normalizeStructuredMemorySettings` for defaults, `confirmedWindows` for the `cadenceTokens` and `cadenceRatio`
   thresholds, and `MemorySettings.svelte` for the mode-specific inputs. See [read settings](read.md#state) for lane
@@ -328,9 +334,10 @@ captured scope's language and preset instructions.
   current. `structuredMemoryFingerprint` excludes both batching controls and the stage id map. It adds the resolved
   model projections for named patch and compaction profiles only, preserving the digest with both unset. Chapter and
   review connections are post-record settings. The source comment owns the other exclusions.
-- A recorded window settles in one closing memory write. It commits its event first, then events cleared by a flush,
-  along with threads, pages, the recorded run and held-candidate changes. That order lets `retireRerecorded` find the
-  replacement. The opening pending-row write and the later message receipt copy are separate.
+- A recorded window settles in one closing memory write. It commits its event first, then events a flush
+  [settled](page-updates.md#settling-a-batch), along with threads, pages, the recorded run and held-candidate changes.
+  That order lets `retireRerecorded` find the replacement. The opening pending-row write and the later message receipt
+  copy are separate.
 - Keep the writer's `recordedMessages` separate from prompt coverage. All readable event statuses prevent duplicate
   automatic recording, even a retracted event or an outdated greeting citation. Use `storedMemorySources` to read stored
   citations; native rows can contain malformed members alongside usable anchors.
@@ -341,9 +348,8 @@ captured scope's language and preset instructions.
 - `commitWindow` checks the window against the stored chat because `chatSourceGeneration` does not track edits, message
   removal, disabled flags or continues. `windowStillConfirmed` checks hashes under the captured ceiling and allows a
   moved source index.
-- On chat trash, deletion, whole-chat replacement or owner deletion, `onChatInvalidated` sends the new source generation
-  to `MemoryTasks.invalidate`. Older detached work ends `cancelled` with `sourceChanged`, and older retained input and
-  waiting manual starts are discarded. Restoring from trash requires a fresh input.
+- `onChatInvalidated` (`server/src/data/resourceStore.ts` lists its writes) feeds `MemoryTasks.invalidate`, which ends
+  older writer work `cancelled` (`sourceChanged`) as the [memory guide](../memory.md#background-memory-task) describes.
 - `terminalRevision` and `lastCommittedRevision` stay chat revisions on both task kinds, because the tab's fence
   compares chat revisions. A memory revision never goes into a status.
 - A HypaV3 input and status carry no `kind` key, so its frames stay byte-identical. `MemoryTaskInput` is HypaV3's shape.
@@ -381,49 +387,57 @@ captured scope's language and preset instructions.
 ### Limitations
 
 - A retried window replays its snapshot only with unchanged message grouping: cadence regrouping a failed manual partial
-  window rebuilds its prompt. A retry that sends the saved input resends the original context.
-- An automatic chapter's failure appears in the Log. The task status reports the recording's outcome, and the next
-  recording can try the chapter again. Only the detached writer task makes automatic chapters, after its last window has
-  recorded.
+  window rebuilds its prompt. A retry that sends the saved input resends the original context. Decision: Structured
+  Memory D3, archive.
+- An automatic chapter's failure appears in the Log. The task status reports the recording's outcome, or
+  `usageLogFailed` when a chapter run could not be logged, and the next recording can try the chapter again. Only the
+  detached writer task makes automatic chapters, after its last window has recorded.
 - An interrupted run never counts toward the pause, so a model that only ever overruns the task deadline does not pause
-  recording.
+  recording. Decision: Structured Memory D3, archive.
 - `due` is captured before the reply, so an edit alone cannot make that send hand off a writer. A hand-off already due
-  or satisfying a waiting manual start plans from fresh stored messages and can take the new repair mark.
-- A reused analysis omits parser warnings because a run does not store them.
-- A reused analysis keeps the scene field cuts from the first parse.
-- A reused analysis is trusted as stored: run rows are not checked for its shape. A failed run whose `analysis` was
-  changed outside the writer records what it says, or ends its retry with the task's error and no write past the opening
-  row when a field the writer reads is missing. That row stays `pending`; the next admitted start closes it
-  `interrupted` and asks the model again.
-- The refusal text omits the deleted stage connection's id. The settings picker shows it.
+  or satisfying a waiting manual start plans from fresh stored messages and can take the new repair mark. Decision:
+  Structured Memory slice 5b, archive.
+- A reused analysis is trusted as stored, scene field cuts included: run rows are not checked for its shape. A failed
+  run whose `analysis` was changed outside the writer records what it says, or ends its retry with the task's error and
+  no write past the opening row when a field the writer reads is missing. That row stays `pending`; the next admitted
+  start closes it `interrupted` and asks the model again. Decision: Structured Memory Writer Cost D1 (owner, 2026-11-30)
+  and D2.
+- The refusal text omits the deleted stage connection's id. The settings picker shows it. Decision: Structured Memory
+  Writer Cost D19 (owner, 2026-11-30).
 - A deleted compaction or chapter connection leaves the window recorded. Compaction warns and the chapter step counts a
-  failure.
+  failure. Decision: Structured Memory Writer Cost D19 (owner, 2026-11-30).
 - An abort or unexpected non-`MemoryHostFailure` throw before the closing write can leave a job's run `pending` with no
   failed receipt; the next start closes it `interrupted`. A `MemoryHostFailure` attempts a failed-row write. Without a
-  service the job publishes no task status.
+  service the job publishes no task status. Decision: Structured Memory slice 2d, archive.
 - A tab loaded before a structured memory setting existed drops that field on its next edit of any structured memory
   setting, because `setStructured` stores what the tab's normalizer keeps; the field reads as its default from then on.
-  This holds for every setting here, needs an edit in the stale tab, a reload avoids it, and no record is touched. This
-  includes stage connections and batching settings.
+  This holds for every setting here, stage connections and batching included; a reload avoids it, and no record is
+  touched. Decision: Structured Memory Recent Timeline D13 (owner, 2026-11-11). Decision: Structured Memory Writer Cost
+  D25.
 - Under `omitUserMessages` a user message's source keeps an ordinary anchor, so editing that message still marks its
   event for a re-record and the event reads stale on a send before it. The re-record is a full window, with a patch call
   when there are targets, for a result that read none of the edited text, and on an adopted event it replaces the
-  summary with a writer event. Avoiding it needs a source that says its text was not read, a new hash version.
+  summary with a writer event. Avoiding it needs a source that says its text was not read, a new hash version. Decision:
+  Structured Memory Reply-Only Recording D14 (2026-11-13).
 - `omitUserMessages` filters only what the code supplies. CBS in the preset's own instructions or custom frame is parsed
   over the whole chat in every writer call, so a transcript function (`userhistory`, `history`, `lastmessage`,
   `previouschatlog`) or text that calls one (`persona`, `call::`, and the like) still brings user messages in, past any
   quote check. So do the owner's `request` trigger and a plugin's `beforeRequest` hook on a job's writer request.
+  Decision: Structured Memory Reply-Only Recording D18 (owner, 2026-11-13).
 - A repair never carries an edit into later state; a rebuild from that point does. A later event with every cited
-  message deleted no longer counts.
+  message deleted no longer counts. Decision: Implementation Audit Fixes Q3.
 - The writer reads the greeting with its CBS expanded but without the `editprocess` scripts, so a script that rewrites
   the greeting's display text, or a CBS value that changes per send, can make what the writer read differ from what a
   send showed; the citation stays settled because it hashes the stored text. A greeting whose CBS changes between a
-  failed run and its retry rebuilds the prompt, subject to the greeting-only exception below.
+  failed run and its retry rebuilds the prompt, subject to the greeting-only exception below. Decision: Structured
+  Memory Greeting Source D6 (owner, 2026-11-14).
 - A greeting-only window can replay when its saved tagged greeting entry starts with the new one. If it resends the
-  saved input, a reference can read as `quoteNotFound` or resolve to a shortened sentence.
-- A verbatim quote field containing only text like `@k1` is read as a key-line reference.
+  saved input, a reference can read as `quoteNotFound` or resolve to a shortened sentence. Decision: Structured Memory
+  Writer Cost D10 (owner, 2026-11-30).
+- A verbatim quote field containing only text like `@k1` is read as a key-line reference. Decision: Structured Memory
+  Writer Cost D8.
 - A copy containing a literal source mark such as `[q1] ` and another inserted mark can fail both quote checks. Removing
-  the inserted mark also removes the literal one.
+  the inserted mark also removes the literal one. Decision: Structured Memory Writer Cost D9.
 
 ### Gotchas
 
@@ -433,6 +447,5 @@ captured scope's language and preset instructions.
   separately.
 - A character's language override and its writer instructions do not travel in a card: the card exporters use explicit
   field lists.
-- `readMemoryRecords` and `readRecordedMessages` read every stored event body individually. `historicalWindow` scans
-  event bodies per window until it finds later evidence. `buildPrompt` reads each unresolved thread body before applying
-  the prompt cap.
+- `readRecordedMessages` reads every stored event body individually. `historicalWindow` scans event bodies per window
+  until it finds later evidence. `buildPrompt` reads each unresolved thread body before applying the prompt cap.

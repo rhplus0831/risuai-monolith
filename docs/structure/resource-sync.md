@@ -13,10 +13,11 @@
 
 - `src/ts/storage/resourceSync.svelte.ts`: save and refresh adapter; `startResourceSync`, `runCycle`, `cycle`,
   `runRefresh`, `collectOperations`, `planBatches`, `recoverFromConflict`, `mergeConcurrentChange`, `inDoubt`, `saving`,
-  `heldRecordRevision`, `flushResources`, `watchRecoverySave`, `stopResourceSync`.
+  `heldRecordRevision`, `flushResources`, `watchRecoverySave`, `captureCharacterTrash`, `trashCharacter`,
+  `takeBootEventFeedSeed`, `stopResourceSync`.
 - `src/ts/storage/resourceClient.ts`: resource and backup transport; `readBoot`, `readKinds`, `readRefs`,
-  `setResourceEpoch`, `applyBatchText`, `sendSecretRequest`, `requestAllowanceMs`, `ResourceRequestError`,
-  `ResourceRequestDeadlineError`, `prepareUnloadAuth`, `sendBatchOnUnload`.
+  `setResourceEpoch`, `applyBatchText`, `sendSecretRequest`, `changeCharacterTrash`, `requestAllowanceMs`,
+  `ResourceRequestError`, `ResourceRequestDeadlineError`, `prepareUnloadAuth`, `sendBatchOnUnload`.
 - `src/ts/storage/bootCache.ts`: boot cache and answer validation; `loadBootSnapshot`, `prepareBootRequest`,
   `expandBootAnswer`, `BootCacheStore`, `indexedDbBootCacheStore`, `scheduleBootCacheCommit`, `clearBootCache`.
 - `src/ts/storage/recordMerge.ts`: pure record merge policy; `mergeSectionFields`, `mergeCharacterFields`,
@@ -36,14 +37,17 @@
 ### Boot load
 
 `loadData` in `src/ts/bootstrap.ts` seeds the server baselines for records, chats, inlays and plugin permissions before
-installing the [boot snapshot](#boot-cache). `loadSelection` precedes `installBootRecords`. A missing section, settings
-collection or `presets` record fails installation. The server owns their defaults.
+installing the [boot snapshot](#boot-cache). A missing section, settings collection or `presets` record fails
+installation. The server owns their defaults.
 
-`applyFirstBootDefaults` precedes [journal recovery](draft-recovery.md#boot-recovery) so recovered intent wins.
-Maintenance repairs character order over the recovered inventory and `initializeChats` fills chatless characters. The
-service worker can request a reload before either step. Saving starts before the browser-local import, remote owner
-registration, feed, and plugins. See the `loadData` contract for each startup step and `watchRemoteRecords` for the
-remote adoption handoff under [Coupling](#coupling).
+The `loadData` contract gives the startup order, including first-boot defaults before
+[journal recovery](draft-recovery.md#boot-recovery) and saving before the browser-local import, feed and plugins. See
+`watchRemoteRecords` for the remote adoption handoff under [Coupling](#coupling).
+
+`seedResources` also keeps the boot revision listing and `cursor`. `startEventFeed` takes them once through
+`takeBootEventFeedSeed`, so the first connect advertises the boot revisions instead of reading a full listing.
+`expandBootAnswer` carries the cursor through a cache-assisted boot. The feed imports `resourceSync.svelte.ts`, never
+the reverse, to avoid a circular import.
 
 ### Boot cache
 
@@ -80,9 +84,9 @@ remote adoption handoff under [Coupling](#coupling).
 
 - See `deadlineRead` for the adapter's bound across `readRefs` continuations and the adoption fence on owner
   replacement. `watchForRestore` has its own 5 s bound. `authFetch` checks for abort before dispatch.
-- Other readers use `readWithDeadline`: 30 s for an order-repair chunk (`characterOrder.ts`) and the callback barrier's
-  chat read (`jobChannel.ts`), 60 s for an export chunk (`chatEdits.ts`), 120 s per boot read. Chat loads have
-  [their own](chat-store.md#limitations) bound.
+- Other readers set their own bound with `readWithDeadline`, for example 30 s for an order-repair chunk
+  (`characterOrder.ts`) and the callback barrier's chat read (`jobChannel.ts`), 60 s for an export chunk
+  (`chatEdits.ts`), 120 s per boot read. Chat loads have [their own](chat-store.md#limitations) bound.
 - The [browser-local import](persistence.md#browser-local-import) gives plugin storage and settings verification reads
   30 s each. Where a save is required, `waitForResourceFlush` bounds the caller's wait before verification. A timeout
   leaves the browser copy for the next boot.
@@ -231,7 +235,31 @@ enter the chat module's [`hydrateChat`](chat-store.md#job-hydration); job patche
 
 - `eventFeed.ts` and `resourceSync.svelte.ts` pass through the
   [feed's trash mark](live-update-feed.md#feed-chat-entries), including from the full revision listing on reconnect.
-  Cursor replay carries bare revisions, so the [chat store](chat-store.md#summaries-and-refresh) handles readback.
+  Cursor replay carries the mark only while the server retains the entry's payload
+  ([feed chat entries](live-update-feed.md#feed-chat-entries)); otherwise the
+  [chat store](chat-store.md#summaries-and-refresh) handles readback.
+
+### Character trash
+
+- Trash, restore and permanent delete are not record writes. `trashCharacter`, `restoreCharacter` and
+  `deleteCharacterForever` send one `POST /api/character-trash/{trash,restore,delete}` through `resourceClient.ts`'s
+  `changeCharacterTrash` with the captured epoch and character revision. The server stamps `trashTime` and expires the
+  trash; the client never prunes by its own clock. Callers: `removeChar` and `restoreChar` in `src/ts/characters.ts`.
+- `captureCharacterTrash` flushes, reads the character back and freezes its epoch, revision and `trashTime`. A permanent
+  delete captures before its confirmation dialogs. `assertCharacterTrashCapture` rechecks the capture before dispatch,
+  including unadopted feed or job revisions and unsaved local edits.
+- The request is one attempt under `requestAllowanceMs`, never retried. While it runs, `characterTrashWrite` holds
+  `runCycle`, `flushResources`, pagehide chat sends, and feed or job adoption of that character; edits stay queued. A
+  failed or lost answer reads the character back (`refreshCharacterTrash`); a failed read stays in
+  `characterTrashReadbacks` for the refresh queue.
+- A 200 goes through `adoptCharacterTrashRecord`: it adopts the server's `trashTime`, merges later local edits or keeps
+  conflicting work as recovery drafts, and repairs the order ([order repair](persistence.md#character-order-repair)). A
+  409 `generating` shows `characterGenerating`; other refusals show the changed notice. The
+  [server side](server-resources.md#character-trash-store-side) owns the refusals and the purge.
+- `canonicalCharacter` resets a local `trashTime` to the held server value before saving, so a record write never
+  changes trash state. A batch delete of a trashed character conflicts with `reason: "useCharacterTrash"`;
+  `recoverConflictedWork` reads it back with the reload notice. A created character that carries a valid `trashTime`,
+  such as an import, is read back after its batch for the server-stamped fields.
 
 ### Credential writes
 
@@ -272,14 +300,10 @@ enter the chat module's [`hydrateChat`](chat-store.md#job-hydration); job patche
   listener. Normal requests pass through `authFetch` (`serverAuth.ts`).
 - See `resourceClient.ts`'s `sendWriteJson` for the full-request deadline and `send` for dispatch tracking after auth,
   signing and mutation admission. `ResourceRequestDeadlineError` has status 0 and preserves the `notSent` flag.
-- For native backup restores, `restoreErrorText` treats a 413 `ResourceRequestError` with `serverError === null` as a
-  proxy refusal. With the same missing error text, `isGatewayFailureStatus` identifies gateway responses that leave the
-  restore uncertain. `importBackup` also reports an unreadable success body as a dispatched status-0 error. See
-  [restore flows](backup-sync-hub.md#flows).
-- The shared `checkAuth` gives key acquisition and signing one 20 s bound, and each of `/api/test_auth`, `/api/crypto`,
-  `/api/set_password` and `/api/login` its own 20 s for fetch and body read. User prompts stay outside those timers.
-  Timeout releases the shared check so the next caller can start a fresh one. A late expired step cannot install an auth
-  result or start a signing-key write. A replacement joins any key write already started.
+- `importBackup` reports an unreadable success body as a dispatched status-0 `ResourceRequestError`.
+  `isGatewayFailureStatus` names the proxy statuses that leave a request uncertain. See
+  [restore flows](backup-sync-hub.md#flows) for how `restoreErrorText` reports them.
+- Requests wait for the shared sign-in check; its deadlines are in [persistence access](persistence.md#access).
 - See the `readRefs` contract for completeness, result order and the shared epoch across continuation rounds. A
   character's record and its collection entries share one round. See
   [the server read budget](server-resources.md#read-budget).
@@ -331,15 +355,15 @@ enter the chat module's [`hydrateChat`](chat-store.md#job-hydration); job patche
 - `resourceSyncChats.test.ts` covers batching and flush admission. `resourceSyncChats.conflicts.test.ts` and
   `resourceSyncChats.retries.test.ts` cover conflict isolation and lost-answer replay. `resourceSyncHydration.test.ts`
   covers record and chat patch adoption and readback. `resourceSyncHydration.generation.test.ts` covers streamed
-  replies, locks and generating refusals.
+  replies, locks and generating refusals. `resourceSync.test.ts` covers [character trash](#character-trash).
 - Boot-cache suites: see [app-shell](app-shell.md#tests).
 - Transport and pure merge:
   `pnpm --silent test:agent src/ts/storage/tests/resourceClient.test.ts src/ts/storage/tests/recordMerge.test.ts`.
 - Auth and save warning coverage: `src/ts/storage/tests/serverAuth.test.ts` and `src/lib/Others/SavePopupIcon.test.ts`.
 - `src/ts/storage/tests/resourceSyncScheduling.test.ts` controls `hasIdleRefresh` and the refresh timers.
-- `src/ts/storage/tests/fakeResourceServer.ts`: an in-memory `authFetch` resource-route fake with batch, lost-answer,
-  failure, and ordering hooks; `src/ts/storage/tests/serverKinds.ts` and `materialize(fake)` keep its record set aligned
-  with the server.
+- `src/ts/storage/tests/fakeResourceServer.ts`: an in-memory `authFetch` fake of the resource and
+  `/api/character-trash/*` routes with batch, lost-answer, failure, and ordering hooks;
+  `src/ts/storage/tests/serverKinds.ts` and `materialize(fake)` keep its record set aligned with the server.
 - `src/ts/storage/tests/storeBackedServer.ts`: an `authFetch` stand-in over the real store (SQLite in memory);
   `streamingForChat` selects whole-read lock lists, with no locks by default to model an older server.
 - For summary boot, see `src/ts/storage/tests/resourceSyncLazyChats.test.ts`,

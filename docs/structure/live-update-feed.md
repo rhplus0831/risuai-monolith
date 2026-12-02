@@ -60,8 +60,9 @@ over HTTP. Only a compatible host read delivers the command body.
 - A server writer that passes `changes: true` with its `committed` hook to `applyChanges` gets
   `committed(applied, written)`: `written.chats` holds each by-id chat group's change as stored (`ChatWriteChange`),
   aligned with `applied.chats`, uncapped, `undefined` for a group without a by-id change.
-- The writer is a generation job; `refreshChatAfterWrite` (`jobs/jobScope.ts`) lays the change onto the job's chat
-  ([server generation](server-generation.md)).
+- Two writers ask for it. A generation job's `refreshChatAfterWrite` (`jobs/jobScope.ts`) lays the change onto the job's
+  chat ([server generation](server-generation.md)). The HypaV3 memory task (`prompt/memory/memoryTasks.ts`) reads the
+  stored `meta` to count a summary only when its `hypaV3Data` survived the write guard.
 - The feed's capped body is taken from the same change; the [publication budget](#publication-budget) and the HTTP batch
   body leave `written` unchanged.
 
@@ -70,14 +71,18 @@ over HTTP. Only a compatible host read delivers the command body.
 For a by-id group, `applyGroup` keeps the summary and optional body in a feed-only map, separate from the HTTP
 `ChatGroupResult` and the writer's `ChatWriteChange`. `chatFeedChange` in `server/src/data/chatStore.ts` selects at most
 one fitting body. The wire contract in `shared/resources.ts` (`ChangeSet`, `ChatRowsManifest`) gives the preference
-order for a whole-row patch, field/text diffs and a changed-row manifest.
+order for a whole-row patch, field/text diffs and a changed-row manifest. A group on the targeted metadata path
+(`targetedMeta` in `applyGroup`, [chat writes](server-resources.md#chat-writes-and-checkpoints)) offers a whole-row
+patch only while the chat's stored size is within `SMALL_FEED_PATCH_BYTES`; otherwise its metadata goes by field.
 
 `chatRowDiff` defines the text-base guard. Follow [client patch handling](live-updates.md#chat-live-updates) when
 changing the body or manifest contract.
 
 Live non-deletion entries and the full revision listing carry `trashedAt` beside the revision. `coalescedChat` keeps the
-later mark even when its body is dropped. Cursor replay carries bare refs, so the
-[tab reads back an unknown mark](live-updates.md#chat-live-updates).
+later mark even when its body is dropped. Cursor replay (`listChanges`) adds an entry's published payload only while the
+store retains it ([process memory](server-resources.md#process-memory)): the whole entry for a key written once in the
+interval, else, for a chat, only the last write's `summary` and `trashedAt`. Without it the replay carries a bare ref,
+and the [tab reads back an unknown mark](live-updates.md#chat-live-updates).
 
 Trash and restore publish the mark and summary without an order change. Permanent deletion, including retention purge,
 publishes a tombstone (`revision: null`) plus an order ref when the store updated the order. See
@@ -86,7 +91,7 @@ publishes a tombstone (`revision: null`) plus an order ref when the store update
 ### Coalescing and publish order
 
 - See `recordChat`, `mergeChanges` and `coalescedChat` for how repeated refs drop bodies and preserve provable
-  summaries. `publishing` still publishes independently committed nested writes if their enclosing write fails.
+  summaries. `publishing` publishes independently committed nested writes even when their enclosing write fails.
 - `createChangeFeed` keeps listener publications in order and isolates listener errors. `broadcast` in
   `server/src/routes/events.ts` fans out each event before the next, using one UTF-8 byte count for all sockets.
 - Store invalidations reach `memoryTasks.invalidate` after publication. If trashing a chat cancels its memory task, the
@@ -107,7 +112,9 @@ publishes a tombstone (`revision: null`) plus an order ref when the store update
 ## State
 
 - The change feed and the live-update sockets are process-local and retain no replay history. Reconnecting tabs
-  reconcile using store revisions ([Live-update hello](#live-update-hello)).
+  reconcile using store revisions ([Live-update hello](#live-update-hello)). The outermost publishing scope also hands
+  each budgeted entry to the store's bounded replay payloads (`retainPayload`,
+  [process memory](server-resources.md#process-memory)), even when no feed is attached.
 
 ## Coupling
 
@@ -142,7 +149,7 @@ publishes a tombstone (`revision: null`) plus an order ref when the store update
 - `chatMetadataCoalescingEvents.test.ts` identifies the job fixture's SQLite connection by its epoch and counts
   transactions on it, so background writes in other stores cannot alter the coalescing assertion.
 - Feed:
-  `pnpm --silent test:agent server/src/tests/{changeFeed,chatFeedPatches,events,chatMetadataCoalescingEvents}.test.ts`.
+  `pnpm --silent test:agent server/src/tests/{changeFeed,changeFeed.patches,chatFeedPatches,events,chatMetadataCoalescingEvents}.test.ts`.
   `slow`: none of its own.
 - For the retention purge's feed tombstone, see the [chat trash tests](server-resources.md#tests).
 - For client reconnect and replay tests, see [live updates](live-updates.md#tests).
@@ -163,8 +170,9 @@ publishes a tombstone (`revision: null`) plus an order ref when the store update
   path. Decision: Per-Event Server Work D6, archive; ST04 in the
   [server migration audit](../reports/audits/codebase/server-migration-2026-10-26.md).
 - Summary comparison uses stored projection text without parsing metadata, unless that projection is missing or stale
-  (`freshSummaryText` rebuilds it from parsed metadata). A metadata change past `MAX_FEED_PATCH_BYTES` parses metadata
-  before and after for the field diff. Decision: Server Byte Budgets D4 and Per-Event Server Work D7, archive.
+  (`freshSummaryText` rebuilds it from parsed metadata). Outside the targeted metadata path, a metadata change past
+  `MAX_FEED_PATCH_BYTES` parses metadata before and after for the field diff; a targeted group diffs only its named
+  fields. Decision: Server Byte Budgets D4 and Per-Event Server Work D7, archive.
 - A socket's `proto` is kept per socket (`protocols` in `server/src/routes/events.ts`) and logged as one `console.info`
   line, not recorded in Diagnostics ([diagnostics](diagnostics.md#limitations)). Decision: Found Issues Clearance Q8
   (owner, 2026-11-09).

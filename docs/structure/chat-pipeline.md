@@ -2,16 +2,17 @@
 
 ## Scope
 
-This guide owns the tab’s send and retry lifecycle, composer hooks and drafts, OOC questions, slash commands, message
-search and inlays. It also owns the shared lore engine, context report, and helpers for editing or previewing prompts.
-Start at a topic in **Files**.
+This guide owns the tab’s send and retry lifecycle, composer hooks and drafts, slash commands, message search and
+inlays. It also owns the shared lore engine, context report, and helpers for editing or previewing prompts. Start at a
+topic in **Files**.
 
 Follow [server generation](server-generation.md#prompt-job-execution) for assembly, trimming, scripts and the reply,
 [LLM requests](llm-requests.md) for provider requests, [tokenizers](tokenizers.md) for token counts, and
 [memory](memory.md) for memory algorithms. Rendering belongs to [CBS](cbs-rendering.md), regex and Lua to
 [scripts and triggers](scripts-triggers.md), TTS and image generation to [media](media-aux.md). For message search use
 [UI](ui-theming.md) for the panel and [server resources](server-resources.md#message-search-route) for the endpoint. For
-PDF conversion in MCP tools see [MCP](mcp.md).
+PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer route belong to
+[OOC session](ooc-session.md).
 
 ## Files
 
@@ -38,8 +39,10 @@ PDF conversion in MCP tools see [MCP](mcp.md).
 ### Prompt and templates
 
 - `src/ts/process/prompt.ts`: `tokenizePreset` and the SillyTavern preset import (`promptConvertion`).
-- `shared/prompt/chatTemplate.ts`: instruct templates and Jinja rendering (`chatTemplates`, `renderChatTemplate`).
-- `src/ts/process/templates/chatTemplate.ts`: the tab's instruct-template adapter (`applyChatTemplate`).
+- `shared/prompt/chatTemplate.ts`: Jinja rendering (`renderChatTemplate`). `shared/prompt/chatTemplateMetadata.ts` holds
+  the template strings and effects (`chatTemplates`, `templateEffect`) without importing Jinja.
+- `src/ts/process/templates/chatTemplate.ts`: the tab's instruct-template adapter (`applyChatTemplate`). It loads Jinja
+  on the first render.
 - `src/ts/process/templates/templates.ts`: preset template re-exports (`prebuiltPresets`, `prebuiltNAIpresets`,
   `PresetTemplate`).
 - `shared/presetTemplates.ts`: built-in preset data and prompt strings (`prebuiltPresets`, `prebuiltNAIpresets`,
@@ -96,16 +99,6 @@ PDF conversion in MCP tools see [MCP](mcp.md).
 - `src/ts/messageSearch.svelte.ts`: search requests, panel state, and message jumps (`searchMessages`,
   `messageSearchPanel`, `requestMessageJump`, `claimMessageJump`). `src/lib/ChatScreens/messageJump.ts` owns the
   transcript jump (`runMessageJump`). See [message jumps](ui-theming.md#message-jumps) for the screen hand-off.
-
-### OOC session
-
-- `src/ts/ooc/oocSession.svelte.ts` owns the tab's per-chat state and actions. Start with `askOoc`, `retryOoc` and
-  `stopOoc` for a question, `refreshOoc` for its segment and `readOocSegments` for panel order. See
-  [OOC question](#ooc-question) for persistence and the two requests.
-- The composer menu opens `src/lib/Others/OocPanel.svelte` through `src/ts/ooc/oocPanel.svelte.ts` for individual chats.
-  `src/ts/ooc/oocToggleSettings.svelte.ts` resolves the chat's display preset (`presetOocToggles`, `useOwnOocToggles`).
-- `shared/ooc.ts` defines stored exchanges, segments, limits and pruning for both runtimes
-  ([persistence](persistence.md)).
 
 ### Input hooks
 
@@ -165,11 +158,16 @@ PDF conversion in MCP tools see [MCP](mcp.md).
   are ignored. On return, `reroll` rechecks the selected chat, busy state, carrier id and candidate or bundle
   availability. If those still allow a new reroll and the connection lacks the capability, the screen uses removal.
 - A removal of a non-empty tail holds the page's leave question (`holdUnloadWarning`,
-  [resource sync](resource-sync.md#unload)) from the removal until its send ended and the restore is decided.
-- [Remote send](network-jobs.md#remote-send) owns routing and request identity for Continue and both reroll paths.
-- A removal reroll queues a per-key variable rollback before it queues the removal, so a refused send can withdraw the
-  final remove op. `rerollByRemoval` takes the baseline from the last non-comment reply's `scriptstateCheckpoint` when
-  its `after` snapshot exists. Restoration undoes that rollback only for keys still at the rollback values.
+  [resource sync](resource-sync.md#unload)) from the press until its send ended and the restore is decided.
+- [Remote send](network-jobs.md#remote-send) owns routing and request identity for Continue and the in-place reroll. The
+  removal reroll passes `localOnly` and stays on this tab.
+- `rerollByRemoval` removes nothing itself. Its `beforeCreate` check runs in `prepareServerJob` after the preflight
+  refresh and refuses the create unless the turn's tail still equals the captured replies. The admitted `reroll` job
+  without `rerollMessageId` then removes the tail and rolls back variables (`server/src/prompt/runner.ts`), so a refused
+  create deletes nothing.
+- The job's rollback and the tab's restore expectation both use the last non-comment reply's `scriptstateCheckpoint`
+  when its `after` snapshot exists. Restoration undoes that rollback only for keys still at the rollback values. After a
+  settled failure the tab flushes and refreshes the chat before restoring; a failed refresh skips the restore.
 - Undo and Redo over a multi-reply bundle (`move` in `rerollHistory.ts`) move the variables with the messages by the
   candidate switch's rule: with the after-snapshot of each bundle's newest reply present, a key still at the departing
   bundle's value takes the arriving one, a key changed since keeps its value, and a missing snapshot leaves the
@@ -225,23 +223,6 @@ PDF conversion in MCP tools see [MCP](mcp.md).
   [job recovery](network-jobs.md#job-recovery), [chat recovery](chat-store.md#job-hydration), and
   [feed locks](live-updates.md#feed-locks) own those boundaries.
 
-### OOC question
-
-`OocPanel.svelte` calls `askOoc` or `retryOoc`. Admission requires an active individual chat, complete bindings, an idle
-slot, valid overrides, and a valid segment anchor. `refreshOoc` moves a missing anchor to the latest message. The tab
-reserves and pins the chat. Trash cancels the flight, and permanent removal clears the session state.
-
-1. The first question anchors a segment at the latest message. `oocPrune` protects picked attachments. The question is
-   merged into `oocLog` before creating the job.
-2. A server `preview` with `context.oocExchangeId` assembles on a detached chat. The caller handles OOC refusals and
-   requires `ooc: true` before launching the answer. See [server generation](server-generation.md#prompt-job-execution).
-3. The tab releases the send slot before `requestChatData`, so the main chat can send while the answer streams. The
-   answer request uses the captured chat owner and `tools: []`. Stop or failure leaves partial text in this tab. An
-   unanswered exchange in the current segment can be retried.
-4. The tab merges with `ifOocUnanswered` and holds the pin and answer through a scoped flush. A refused, discarded,
-   unconfirmed, or superseded save reports `saveFailed` and retains the streamed text. See the server's conditional
-   merge and reread rules under [map merges](chat-store.md#map-merges).
-
 ### Attachment and autopilot sends
 
 - `postChatFile` pins the captured chat across the picker and all PO files. `sendPofile` rechecks its owner after each
@@ -254,7 +235,7 @@ reserves and pins the chat. Trash cancels the flight, and permanent removal clea
 
 - Input auto-translation (`createInputTranslation`) and suggestions call the tab request layer; the `previewRequest`
   hotkey calls `previewChat("previewPrompt")` for a server preview job. Display translation is a UI concern.
-- An OOC question's prompt and answer: [OOC question](#ooc-question).
+- An OOC question's prompt and answer: [OOC session](ooc-session.md#ooc-question).
 - An input hook ([Input hooks](#input-hooks)) uses a tab request on `otherAx` or the hook's model profile.
 - `chatLoadInitialPages` and `chatLoadAdditionalPages` size the render window over loaded messages. See the
   [chat screen](ui-theming.md#chat-screen) for `loadPages`.
@@ -277,9 +258,9 @@ reserves and pins the chat. Trash cancels the flight, and permanent removal clea
   ([chat store](chat-store.md#pins-and-eviction)). For adoption of a job's own stored writes see
   [own chat changes](live-update-feed.md#own-chat-changes).
 - The reply stores `generationInfo.context`. `previewChatReport` returns the preview's parsed report when available.
-  Read stored reports with `parseContextReport`. `historyDigest` and assembly share `eligibleHistory`. See
-  `ContextReport` and `fixedShare` for token accounting and [the context meter](ui-theming.md#state) for the occupied
-  share.
+  Read stored reports with `parseContextReport`. `historyDigest`, assembly and lore scanning share `eligibleHistory`.
+  See `ContextReport` and `fixedShare` for token accounting and [the context meter](ui-theming.md#state) for the
+  occupied share.
 - The final recheck reserves `toolSchemas` and `interceptions` beside `input`. The meter labels the latter "Inserted
   prompts (estimated)". [Request history](llm-requests.md#request-interception) counts inserted messages separately.
   Structured Memory owns [coverage](structured-memory/read.md#the-read-path) and
@@ -289,8 +270,6 @@ reserves and pins the chat. Trash cancels the flight, and permanent removal clea
   independently through [recovery drafts](draft-recovery.md#composer-api).
 - Draft hook results require the same display lifetime and `textRevision`. `runBtwHook` reads both boxes and keeps the
   last successful nonblank answer in `btwResults` across edits and chat switches.
-- OOC exchanges and segment anchors live in chat metadata. `useOwnOocToggles` replaces the whole preset map, even with
-  an empty map. Checkbox offer decisions stay on this device per preset (`oocToggleOfferHandled`).
 
 ## Coupling
 
@@ -315,12 +294,13 @@ reserves and pins the chat. Trash cancels the flight, and permanent removal clea
   the chat module.
 - Retrying a failed send reuses the `userMessageId` only when `createSendDrafts` matches the serialized input. A draft
   send that has yet to be placed back also requires the full snapshot to match. After placement, the sent box and
-  ordered attachments determine the match. Continue and in-place reroll take a fresh `requestId` per press.
+  ordered attachments determine the match. Continue and both reroll paths take a fresh `requestId` per press.
 - The server refuses every generation job for a chat with orphaned lore overrides at admission with 409
-  `chatLoreOverrideOrphaned` and `entries: [{ id, name }]`.
+  `chatLoreOverrideOrphaned` and `entries: [{ id, name }]`. [`/api/ooc/answer`](ooc-session.md#answer-route-flow)
+  refuses the same way.
 - The tab refuses first, with the same alert, wherever a send would write the chat before that admission: Send,
-  Continue, Reroll, the PO file run, DevTool autopilot, and plugin `sendChat`. The DevTool lore preview and token
-  counting do not refuse.
+  Continue, Reroll, an OOC question, the PO file run, DevTool autopilot, and plugin `sendChat`. The DevTool lore preview
+  and token counting do not refuse.
 - Requests that are not generation jobs run for such a chat: `/api/llm/request` with a `chatRef` (suggestions, MCP
   AIAccess), the detached memory and translation tasks, and the tab's plugin-provider and WebLLM requests. Most of them
   do not activate lore. Decision: Chat Lore Overrides, [archive](../archived-plan/README.md).
@@ -334,7 +314,8 @@ reserves and pins the chat. Trash cancels the flight, and permanent removal clea
 
 `shared/lore/activation.ts` defines matching and flag writes at `searchMatch`, `activateLore`, and `LoreBudget`.
 Activation drops orphaned overrides, while [admission](#invariants) refuses them. Child entries and keep or
-don't-activate decorators use matched-entry identities.
+don't-activate decorators use matched-entry identities. Key search reads `eligibleHistory`, so disabled messages and
+those before an `allBefore` cut never match.
 
 Server `preview` and `previewPrompt` jobs keep lore activation flags in a detached bindings-local overlay; repeated
 activations read those flags without writing chat metadata. The tab's `loadLoreBookV3Prompt` uses a fresh overlay per
@@ -362,7 +343,7 @@ lore.
 - Focused:
   `pnpm --silent test:agent src/ts/process src/ts/messageSearch.test.ts src/lib/ChatScreens/{DefaultChatScreen.{drafts,generation,controls},messageJump}.test.ts src/lib/SideBars/DevTool.test.ts`
   for the tab. `pnpm --silent test:agent shared/contextReport.test.ts shared/tests/inputHooks.test.ts` for report and
-  hook shapes. `pnpm --silent test:agent src/ts/ooc shared/ooc.test.ts` for OOC.
+  hook shapes.
 - Server:
   `pnpm --silent test:agent server/src/tests/{promptRunner*,assemble*,promptTail,lore,chatTemplate,postProcess}.test.ts`.
   See [memory](memory.md) for memory jobs.
@@ -373,7 +354,6 @@ lore.
 - `promptRunner*.test.ts` runs the send with real Lua/regex workers, a plugin hook, and a fake provider.
 - `mountComposer` in `src/lib/ChatScreens/tests/defaultChatScreenHarness.ts` runs composer suites with real stores,
   controlled clocks, `FakeResourceServer`, fake IndexedDB and Web Locks, and stubbed children.
-- `src/ts/ooc/oocSession.test.ts` uses the real chat store with the preview job and answer request mocked.
 - Browser checks: `util/playwright/checkServerSend.mjs`, `checkServerJobMatrix.mjs`, `checkSidebarChatStatus.mjs`, and
   `checkStreamingModes.mjs`. `checkJobProtocol.mjs` drives the job client with a real plugin provider
   ([test-harness](test-harness.md)).
@@ -389,8 +369,6 @@ lore.
 
 ### Limitations
 
-- Fallback inlay audio and video URLs can outgrow the separate 64 MiB `blobCache` budget. See `getInlayObjectUrl` and
-  `mediaObjectUrls` in `src/ts/process/files/inlays.ts`. Decision: Found Issues Decisions (owner, 2026-11-08).
 - A hook prompt fills only `{{slot::content}}`, `{{slot::draft}}`, `{{slot::history::N}}`, and
   `{{slot::historytrans::N}}`, with CBS left literal. The hook editor has no import or export. See the
   [decision in the archive](../archived-plan/README.md) at `00e88ceba`.
@@ -419,17 +397,13 @@ lore.
 - A reroll's restore cannot see another tab's job that holds no lock yet and was not met at this tab's create: the
   restored replies land while that job runs, like any other edit. Decision: owner, 2026-11-10 (known-issues review),
   together with the live-updates reservation window.
-- An OOC answer that is streaming when the page reloads is lost (Decision: OOC Session D5, owner, 2026-11-14).
-  `tools: []` disables dispatched tool calls and [configured web search](llm-requests.md#provider-responses-and-tools).
-  Providers can add tools of their own. An error a provider appends to the stream as reply text is stored as part of the
-  answer.
 - `disable_ui_prompt` lore decorators fill `disabledUIPrompts`, which nothing consumes. Decision: owner, 2026-11-10
   (known-issues review): upstream has no consumer either; the decorator is accepted and ignored.
 - See `renderChatTemplate` in `shared/prompt/chatTemplate.ts` for the synchronous Jinja rendering limit. Decision:
   owner, 2026-11-10 (known-issues review): worker isolation would be designed together with the server CBS thread
   (server-generation).
 - A removal reroll (a turn of several replies, or a one-reply turn whose `hello` did not come in time) can lose the
-  replies it removes: only this tab's memory holds them from the saved removal until its send brought a reply or the
+  replies it removes: only this tab's memory holds them from the job's removal until its send brought a reply or the
   restore ran. Leaving the page asks first; a crash, a killed page (a phone may not ask), or a confirmed leave before a
   failed send loses them. Reproduced: finding 6 of the
   [durable data loss audit](../reports/audits/codebase/durable-data-loss-2026-11-18.md). Decision: owner, 2026-11-22: an
@@ -438,7 +412,7 @@ lore.
   admission finds, such as a binding mismatch, leaves it in the transcript, visible and deletable, with the refusal
   shown. A job `input` would run the `input` trigger and `editinput`, which the raw append skips; a remove has no
   refusal outcome. Decision: Lore Popup Through a Fence D5, [archive](../archived-plan/README.md).
-  [PO translator](../../src/ts/process/files/multisend.ts#L76) · [autopilot](../../src/lib/SideBars/DevTool.svelte#L293)
+  [PO translator](../../src/ts/process/files/multisend.ts#L77) · [autopilot](../../src/lib/SideBars/DevTool.svelte#L294)
 - The screen's per-chat reroll history (the bundles of multi-reply tails) is in memory only; a single reply's reroll
   keeps the previous reply as that message's `candidates` on the server. Decision: owner, 2026-11-10 (known-issues
   review).
@@ -455,9 +429,9 @@ lore.
 
 ### Gotchas
 
+- The selected chat can hold only a window of its messages (`chatWindow`, [selection](chat-store.md#selection)).
+  `reroll` loads the full chat with `ensureFullChatLoaded` before it reads candidates and the turn's tail.
+
 - `editChat` and `editChatSync` in `src/ts/storage/chatEdits.ts` apply changes from a detached copy. Where both writers
   changed one field, the edit's value wins. A plugin's whole-chat setter prefers the retained baseline from its
   instance's last read ([whole-chat writers](chat-store.md#whole-chat-writers)).
-- Two devices that each prune a full `oocLog` and add an exchange at once can exceed `MAX_OOC_EXCHANGES`. The shared
-  validator accepts `OOC_LOG_CONCURRENCY_SLACK` more. The next question makes room or is refused when it cannot prune
-  enough entries.

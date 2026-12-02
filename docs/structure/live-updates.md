@@ -26,7 +26,7 @@ Identifiers the flows below name are not repeated here.
   `stagedMetaFields`, `feedLocks`, `canRefreshChat`, `finishIdleChatRefresh`.
 - `src/ts/process/generationProgress.svelte.ts`: the server's running generation jobs as the feed reports them;
   `replaceGenerations`, `noteGenerationFrame`, `resetGenerationProgress`, `runningGenerations`, `foreignGeneration`,
-  `generationTokensPerSecond`, `OUTPUT_SAMPLE_WINDOW_MS`.
+  `generationBadgeChatKeys`, `generationTokensPerSecond`, `OUTPUT_SAMPLE_WINDOW_MS`.
 
 ## Flows
 
@@ -35,6 +35,11 @@ Identifiers the flows below name are not repeated here.
 - `src/ts/bootstrap.ts` starts resource sync, imports browser-local data, registers the remote resource owners, then
   starts `/api/events/ws` with `startEventFeed`. See the `eventFeed.ts` module header for hello reconciliation,
   digest/replay fallback, read overlays, handoffs, registration, and reconnect timing.
+- The first connect starts from the boot revisions and cursor ([boot load](resource-sync.md#boot-load)), so a matching
+  digest needs no listing read. `seedEventFeedFromBoot` has no production caller; see the [gotcha](#gotchas).
+- A replay that matches the hello digest passes its entries to `reconcileRemote` as hints. A hint whose revision equals
+  the listed one keeps its patch or summary, so it applies without a read. The server retains these payloads only for a
+  while ([feed chat entries](live-update-feed.md#feed-chat-entries)).
 - A same-epoch `hello` installs feed locks before `reconcileRemote`. The hello-time listing reaches
   [memory task fences](memory.md#background-memory-task) before the resource adapter. See `reconcile` for both reads'
   shared deadline and the advertised-map overlay.
@@ -119,7 +124,8 @@ Identifiers the flows below name are not repeated here.
   generations. The job follow owns streamed text. See [locks and streaming](chat-store.md#locks-and-streaming).
 - `runningGenerations` describes current jobs even before they have a message lock. The
   [progress window](ui-theming.md#other-ui) uses each job's server-timestamped output samples for speed and the
-  connection's clock offset for elapsed time.
+  connection's clock offset for elapsed time. `generationBadgeChatKeys` keeps non-preview jobs' chat keys apart from
+  output samples, so [badge](chat-pipeline.md#state) membership does not change with token telemetry.
 - Translator and HypaV3 preset collections share their `selectedId` across tabs. Prompt preset, model preset and persona
   selections are local to each tab. See [chat binding](persistence.md#chat-binding).
 
@@ -165,6 +171,8 @@ Identifiers the flows below name are not repeated here.
 - `src/ts/network/tests/eventSocket.ts` (`FakeSocket`): the shared fake browser socket.
 - `resourceSyncLazyChats.test.ts` boots from summaries. `resourceSyncFeedPatches.test.ts` can also boot from summaries
   for individual cases. See [resource sync](resource-sync.md#tests) for the wider adapter's summary-boot coverage.
+- `src/ts/storage/tests/networkDeltaClient.test.ts` (persistence) covers the boot-seeded first connect and replay hints,
+  through `seedEventFeedFromBoot` rather than the boot path.
 
 ## Known Hazards
 
@@ -184,3 +192,8 @@ Identifiers the flows below name are not repeated here.
 - The same window decides when an observer refuses a permanent character delete or different-id replace
   (`isCharacterGenerating`). A fix would announce the job's chat reservation in the feed and read lock lists, locking
   the chat's tail. Decision: owner, 2026-11-10 (known-issues review), with the entry above.
+
+### Gotchas
+
+- `seedEventFeedFromBoot` in `eventFeed.ts` looks like the boot seed but only tests call it. Boot seeds the feed through
+  `seedResources` and `takeBootEventFeedSeed`, so a change to the boot listing goes there.

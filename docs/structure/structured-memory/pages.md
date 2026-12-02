@@ -55,8 +55,9 @@ provenance is treated.
 
 `renamedPage` and `aliasedPage` define title and alias admission. Alias editing replaces the list, so it can remove
 names. A merge can leave more aliases than the editor admits. See `renamedPage` for when rename accepts an over-cap
-list. A changed title or alias list sets `namedByUser` without adding a history entry. `closeOverrunNaming` checks a
-naming draft against the reread. See [What a rebuild keeps](rebuild.md#what-a-rebuild-keeps) for the mark's effect.
+list. A changed title or alias list sets `namedByUser` without adding a history entry. `closeOverrunNaming` closes a
+naming form whose base the reread changed and keeps its text as a conflicted draft. See
+[What a rebuild keeps](rebuild.md#what-a-rebuild-keeps) for the mark's effect.
 
 ### The trash
 
@@ -70,9 +71,8 @@ or run's saved label when present. [The Log](read.md#the-log) owns that lookup.
 `mergedPages` and `splitPages` leave heading blockers for [the revert route](records.md#the-revert-route). See
 `revertChange` for refusals. `withHistory` drops oldest first, so a blocker outlives what it blocks.
 
-`remappedEvent` rewrites stored event references on merge, including pending targets. It keeps malformed fields and
-members from native rows as stored, and takes the first reason when the remap makes two pending targets coincide.
-Historical runs keep their original references.
+`remappedEvent` rewrites stored event references on merge, including pending targets. Its comment owns what stays as
+stored and which reason wins when two pending targets coincide. Historical runs keep their original references.
 
 `reshaped` outlives history on a merge target and both split pages. See `seededPage` in
 `server/src/prompt/memory/structured/rebuild.ts` for the seed and [Limitations](#limitations) for how a branch treats
@@ -81,8 +81,7 @@ their text.
 ### Lorebook export
 
 `exportToLore` appends an inactive entry to the chat's `localLore`. Its comment gives the contract with `setChatMeta`,
-`aliasSeeds`, and the lore decorator parser. The panel disables export while read-only. The write itself uses the chat
-revision outside the memory fence.
+`aliasSeeds`, the lore decorator parser, the read-only button, and the chat revision it writes outside the memory fence.
 
 ### The import route
 
@@ -103,16 +102,20 @@ revision outside the memory fence.
 
 - The record holds the authoritative `trashedAt` and true type. `recordRow` derives the SQL type column, which `listing`
   uses to separate live and trashed pages without reading the bodies.
-- The tab holds a tool's form state per selected page, and the import report until another chat.
+- The tab holds a tool's form state per selected page, and the import report until another chat. The section, add,
+  rename, alias, split and new-page forms register as [editor drafts](../ui-theming.md#editor-drafts), so `select` asks
+  before leaving a changed form and a chat change keeps its text.
 
 ## Coupling
 
 - Trash is kept deliberately. A checkpoint, snapshot, and backup keep it, walking rows through `recordRow`. A rebuild
-  and a backfill leave it in storage. A copy, branch, chat file, and package omit it because they use `contents.pages`.
-  Copied events can still name an omitted page. [Chat-file restore](lifecycle.md#chat-files) accepts those references.
+  and a backfill leave it in storage. A JSON [chat file](lifecycle.md#chat-files) carries it. A copy, branch, and
+  Markdown package omit it because they use `contents.pages`, so their events can still name an omitted page; restore
+  and import accept those references.
 - Any `contents.trash` entry makes the target ineligible for `/inherit`, `/restore`, and `/import`.
   [Adoption](lifecycle.md#the-adoption-choice) ignores trashed pages and runs for eligibility.
-- A trashed name is unknown to the writer, which may create that name again.
+- A trashed name is unknown to the writer, which may create that name again. A pending page update naming a trashed page
+  waits until restore or purge ([settling a batch](page-updates.md#settling-a-batch)).
 - `parseRestoredRecords` in `restore.ts` checks named page fields, including `trashedAt`, `reshaped`, and `namedByUser`.
   Update its page shape check when changing the shared page contract.
 
@@ -159,6 +162,8 @@ revision outside the memory fence.
 
 ### Limitations
 
+Decisions: Structured Memory slice 7d, archive, unless an entry names another.
+
 - A rollback brings trash back quietly. An older build lists a `trashed` row in `contents.pages` and takes the true type
   from the record, so a trashed page reaches its sends and writer again, while its panel tree, which groups by known
   types, hides the row. A write there sets the column to the true type and keeps `trashedAt`; after rolling forward that
@@ -181,4 +186,10 @@ revision outside the memory fence.
   event, and a send shows that text.
 - The lorebook entry can be lost to a stale whole-array write of `localLore` from another tab, as any lore edit can.
 - Round-based export can produce a package that exceeds import's client Markdown cap or server JSON cap.
-- Hand edits have no round-trip guarantee: a mismatched body line count refuses the file.
+- Hand edits have no round-trip guarantee: a mismatched body line count refuses the file. Decision: Structured Memory
+  D5, archive.
+
+### Gotchas
+
+- `store.memory.trashStats` and `pruneTrashedPages` in `server/src/data/memoryStore.ts` have no production caller; only
+  `server/src/tests/storageGc.test.ts` calls them, so the trash [Limitation](#limitations) on size and expiry holds.

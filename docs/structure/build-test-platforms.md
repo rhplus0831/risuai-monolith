@@ -73,6 +73,10 @@
   `RISU_VITE_CACHE_DIR`, `risu-node-flag` for dev HTML injection, `risu-build-info` for build-only
   `dist/build-info.json`, and `define` for `__RISU_BUILD__`, read through `src/ts/buildInfo.ts`. Builds use
   `@rollup/plugin-strip` and minify with `oxc`. See `plugins` and `build` for the other settings.
+- `vite.config.ts` `boundedImageResources` redirects html-to-image's `dataurl` module to
+  `src/ts/process/files/htmlToImageDataUrl.ts`, a bounded resource cache that `globalApi.withFileSrcFetch` clears. Its
+  `optimizeDeps` excludes `html-to-image` so dev prebundling keeps the redirect. `vitest.config.ts` repeats the plugin
+  ([test side](test-harness.md#coupling)); change both together.
 - `server/src/buildInfo.ts` `resolveBuildInfo`: `RISU_BUILD_COMMIT`, `RISU_BUILD_DATE`, `RISU_BUILD_DIRTY` give the
   build id without git, as the `Dockerfile` build arguments do; otherwise git. The id's shape is in [State](#state).
 - `util/compressDist.mjs`: after Vite, writes the smaller `.br` and `.gz` siblings into `dist/`; its extensions are
@@ -243,8 +247,9 @@ the import before starting the router, which rewrites the URL. For module shares
 - The server's chat tag comes from `shared/notifications.ts` `COMPLETION_NOTIFICATION_TAG`. In `public/sw.js`,
   `showPushNow` owns the display, sound and close rules, including the page's `playMessage` interaction.
 - Before the display, the app's windows are posted `risu-push-completion` with the checked chat route, and
-  `src/ts/network/pushNotifications.ts` calls `refreshChatAfterPush` (`src/ts/process/serverCommands.ts`), which reads
-  the chat again unless a followed job covers it.
+  `src/ts/network/pushNotifications.ts` passes the parsed route to `onCompletionPush`. `bootstrap.ts` wires that to
+  `refreshChatAfterPush` (`src/ts/process/serverCommands.ts`), which reads the chat again unless a followed job covers
+  it.
 - `notificationclick` uses `openFromNotification` to focus an app window and, for a chat route, post `risu-open-route`.
   The page answers through a `MessageChannel`. Without a positive answer within 2 s, the worker navigates that window or
   opens one.
@@ -310,9 +315,11 @@ the import before starting the router, which rewrites the URL. For module shares
   - An SVG asset opened as a page runs no script under the CSP sandbox; an asset `<img>` in a frame with the plugin
     sandbox (no `allow-same-origin`) fails.
   - A screenshot and copy-to-HTML inline the images without a 401.
-- Upgrade a dependency: move the CDN pins that name its version in the same change. They are the KaTeX stylesheet and
-  its `sha384` in `index.html` and the `source-map` `lib/mappings.wasm` URL in `src/ts/sourcemap.ts`. The pdf.js
-  `cMapUrl` in `src/ts/process/dynamicutils/pdf.ts` follows `pdfjs.version`.
+- Upgrade a dependency: move the CDN pins that name its version in the same change. The pinned one is the `source-map`
+  `lib/mappings.wasm` URL in `src/ts/sourcemap.ts`. The pdf.js `cMapUrl` in `src/ts/process/dynamicutils/pdf.ts` follows
+  `pdfjs.version`.
+  - After an `html-to-image` bump, compare its `dataurl` module's exports with `htmlToImageDataUrl.ts`, which replaces
+    it (see [Config files](#config-files)).
   - `pnpm.overrides` in `package.json` holds `dompurify` (monaco-editor pins an exact older version), `source-map-js`,
     and `@tailwindcss/typography>postcss-selector-parser` (typography pins an unpatched 6.0); drop one when its reason
     is gone.

@@ -46,24 +46,22 @@ codes; the entries name the role and the identifiers to look up.
 
 ### Test inventory
 
-- `pnpm check:tests` runs `util/testInventory.mjs` in plain Node and bypasses the human gate. It checks runner patterns,
-  compares the [slow-test tables](#slow-tests) with source tags (`readSlowTable`, `compareSlowTable`), flags test
-  imports from product code, and enforces the [Vitest line budget](#test-file-size). Run it after adding, moving, or
-  tagging a test. Update the parser before using a new runner config shape.
-- `checkRunners` requires exactly one runner per test file. `testRunner` assigns `e2e/**/*.spec.ts` to Playwright and
-  all other test files to Vitest. The checker reads both configs as source and applies each runner's matchers.
+- `pnpm check:tests` runs `util/testInventory.mjs` in plain Node and bypasses the human gate. Its header lists the
+  checks: one runner per test file (`checkRunners`, `testRunner`), no Vitest-collected file outside `TEST_ROOTS` and the
+  root, the [slow-test tables](#slow-tests) against source tags (`readSlowTable`, `compareSlowTable`), no test imports
+  from product code, and the [Vitest line budget](#test-file-size). Run it after adding, moving, or tagging a test.
+  Update the parser before using a new runner config shape.
 - `util/testFileBudgets.json` is `{}`, so every Vitest file uses the standard line budget. The checker supports per-file
   ceilings for Vitest files over budget. Entries must map repository-relative POSIX paths to positive integers. Delete
   the entry when the file is removed or fits the standard budget.
-- `pnpm check:tests --report` prints file counts by runner, total test lines, and the Vitest line count, size bands,
-  files over the target, and small files. It reports line-budget problems without enforcing them or running the other
-  inventory checks.
+- `pnpm check:tests --report` prints runner totals and Vitest size bands (`formatReport`). It reports line-budget
+  problems without enforcing them or running the other inventory checks.
 
 ### Fixtures
 
 - `server/src/tests/testSupport.ts` provides `createTestServer` for in-process `app.request` and
   `createResourceTestClient` for authenticated requests carrying the last read resource epoch. Both accept
-  `chatHistoryPass` overrides for the clock, first delay, free-space check, database size, yield, and log.
+  `chatHistoryPass` overrides (`ChatHistoryPassTestOptions` in `server/src/data/chatHistoryPass.ts`).
 - Boot fixtures (`src/ts/storage/tests/fixtures/boot/`) are maintained by hand; no capture driver exists. Follow its
   `README.md` for fixture provenance and deliberate default updates.
 - Preserve the independent browser expectations in `server/src/tests/fixtures/tokens/browser-ids.json` and
@@ -74,31 +72,29 @@ codes; the entries name the role and the identifiers to look up.
 
 ### Test wrapper
 
-Use the [commands in Recipes](#recipes). The header of `util/agentTest.mjs` lists the wrapper flags and Vitest argument
-pass-through. See [Browser specs](playwright-harness.md#browser-specs) for the `--e2e` branch.
+Use the [commands in Recipes](#recipes). The header of `util/agentTest.mjs` lists the wrapper flags, the cache key, the
+locks, the reruns, and Vitest argument pass-through. See [Browser specs](playwright-harness.md#browser-specs) for the
+`--e2e` branch.
 
-The bare gate calls `gateScope`, which compares the working tree with the merge base of `HEAD` and local `dev`, falling
-back to `origin/dev`. It includes untracked files and ignores paths under `docs/`, `.claude/`, and `.github/`. When all
-counted changes are under `src/` or all are under `server/`, the gate keeps tests on the other side that name the
-changed side directly or through test helpers. A product import from the skipped side into the changed side makes the
-gate whole. `gateScope` also falls back to the full gate on `dev`, in CI, or when Git cannot determine the change. The
-wrapper reports the scope and includes it in the cache key. `--whole` requests the full gate.
+The bare gate calls `gateScope`. The `util/agentTestScope.mjs` header states which changed paths count (against the
+merge base with `dev`, else `origin/dev`), which tests of the unchanged side still run, and when the gate runs whole. It
+also runs whole when Git cannot read the change (the `catch` in `gateScope`). The wrapper prints the scope and includes
+it in the cache key. `--whole` requests the full gate.
 
-1. The wrapper shares `workingTreeFiles` and `programKey` with `util/typeCheckCache.mjs` for working-tree inputs,
-   including untracked files and ignored files under its source roots. A cache hit replays before either lock. A new
-   result is stored only if the key still matches after the run.
+1. The wrapper shares `workingTreeFiles` and `programKey` with `util/typeCheckCache.mjs` for its cache key. A cache hit
+   replays before either lock. A new result is stored only if the key still matches after the run.
 2. By default, runs without a file filter, including a narrowed gate, use the machine-wide lock in `acquireLock`.
    `--no-lock` skips it. See the
    [parallel run timings](../reports/measurements/toolchain/test-suite-lock-2026-10-30.md).
 3. The Vitest child gets `AGENT_TEST=1`. The wrapper holds its output, and the reporter writes per-file results to
    `RISU_REPORT_RESULTS_FILE` for `planRerun` and `mergeRerun`.
-4. `rerunFailedFiles` reruns failing files one at a time when at most five files failed and the reporter records zero
-   unhandled errors. A file that passes alone counts as passed and emits `FLAKY`. Use `--no-rerun` for a break-test or
-   probe whose failure is expected.
-5. `SLOW` reports passing tests over 10 s. `--slow-tests[=<ms>]` sets the threshold and defaults to 1 s. A plain
-   `--no-lock` run omits `SLOW`. `slowerLine` compares against the last cached result for the same arguments if it
-   passed. `SLOW` and `SLOWER` leave the exit code unchanged. Run a named test's file alone before attributing the
-   warning to machine load.
+4. `rerunFailedFiles` reruns failing files one at a time when at most `MAX_RERUN_FILES` (five) files failed and the
+   reporter records zero unhandled errors. A file that passes alone counts as passed and emits `FLAKY`. Use `--no-rerun`
+   for a break-test or probe whose failure is expected.
+5. `SLOW` reports passing tests over `DEFAULT_SLOW_TESTS_MS` (10 s). `--slow-tests[=<ms>]` sets the threshold and
+   defaults to 1 s. A plain `--no-lock` run omits `SLOW`. `slowerLine` compares against the last cached result for the
+   same arguments if it passed. `SLOW` and `SLOWER` leave the exit code unchanged. Run a named test's file alone before
+   attributing the warning to machine load.
 
 ### Overload runner
 
@@ -118,6 +114,9 @@ overrides it. The runner needs Linux `taskset` from util-linux.
 
 - `util/testInventory.mjs` `SLOW_TABLE_DOC` names this file and `readSlowTable` reads the
   [slow-test tables](#slow-tests).
+- `vitest.config.ts` repeats Vite's `boundedImageResources` [redirect](build-test-platforms.md#config-files) and inlines
+  `html-to-image` (`server.deps.inline`) so tests load `src/ts/process/files/htmlToImageDataUrl.ts` too. Change both
+  configs together, or tests and the app use different caches.
 - Domain guides hold their focused test paths and browser gaps: use
   [STRUCTURE's task router](../../STRUCTURE.md#choose-by-task).
 
@@ -160,15 +159,15 @@ recurring failures under the [overload runner](#overload-runner). Domain guides 
 - Setup, module reset, icon rewriting, and the network guard: `vitest.setup.test.ts`, `vitest.resetModules.test.ts`,
   `vitest.lucideImports.test.ts`, `vitest.testNetwork.test.ts` (happy-dom), and `vitest.testNetwork.node.test.ts`
   (Node). The guard suites use registered loopback listeners and controlled global stubs.
-- Wrapper CLI: `util/agentTest.test.ts` spawns the wrapper in a temporary Git repository with a stub Vitest child. It
-  covers the result cache, timing thresholds, one-sided gate, and merged verdict for a flaky file.
+- Wrapper CLI: `util/agentTest.test.ts` spawns the wrapper in a temporary Git repository with a stub Vitest child.
 - Wrapper helpers and inventory: `util/{agentTestResults,agentTestScope,testInventory}.test.ts` exercise result and
   selection logic and static test inventory.
 - Focused command:
   `pnpm --silent test:agent vitest.setup.test.ts vitest.resetModules.test.ts vitest.lucideImports.test.ts vitest.testNetwork util/agentTest util/testInventory.test.ts`.
   These files have no slow tags or e2e membership.
-- Not tested directly: the wrapper's actual Vitest subprocess integration, its machine-wide gate lock, and the
-  `util/overloadTest.mjs` supervisor. Verify those entrypoints manually when changing those contracts.
+- Not tested directly: the wrapper's actual Vitest subprocess integration, its machine-wide gate lock, the reporter
+  `util/agentTestReporter.ts`, the human gate `util/requireHuman.mjs`, and the `util/overloadTest.mjs` supervisor.
+  Verify those entrypoints manually when changing those contracts.
 
 ### Test rules
 
@@ -220,9 +219,11 @@ A module mocked in more than one test file gets one shared, typed factory in a `
 factories' doc comments say what their defaults answer. Load a factory inside the hoisted `vi.mock` factory and pass the
 file's own handles as `overrides`. A partial mock over `importOriginal` needs no factory.
 
-- `src/ts/tests/alertMock.ts` provides `createAlertMock` for client alerts.
-- `src/ts/tests/storesMock.ts` `createStoresMock(overrides)` provides the shared stores mock.
-- `src/ts/tests/bootMocks.ts` provides `createBootMock` for bootstrap services and whole `resourceSync` mocks.
+- Find the factories with `rg --files | rg '/tests/[^/]*Mocks?\.ts$'`. The single-module factories (`createAlertMock`,
+  `createStoresMock`, `createCollectorMock`, ...) replace the module their file is named after;
+  `src/ts/tests/bootMocks.ts` `createBootMock` covers the bootstrap services and whole `resourceSync` mocks.
+  `server/src/tests/exportRunnerMock.ts` overrides the real module's exports, and `jobChannelMocks.ts` and
+  `generationJobsTransportMocks.ts` under `src/ts/network/tests/` return one test file's handles plus hoisted factories.
 - `src/ts/storage/tests/serverAuthMock.ts` `createServerAuthMock` controls auth and its fetch boundary.
 - `src/ts/storage/tests/resourceClientMock.ts` `createResourceClientMock(overrides)`,
   `src/ts/storage/tests/chatStoreMock.ts` `createChatStoreMock(overrides)`, and `src/ts/tests/globalApiMock.ts`
@@ -236,8 +237,6 @@ file's own handles as `overrides`. A partial mock over `importOriginal` needs no
 - `src/ts/network/tests/generationJobsMock.ts` `createGenerationJobsMock(overrides)` covers the job transport (with
   `createFollowStub(jobId)` for a controllable follow, and the error classes in the real shape); new tests that mock
   `network/generationJobs` use it.
-- `src/ts/diagnostics/tests/collectorMock.ts` `createCollectorMock(overrides)` covers the diagnostics collector.
-- `src/ts/checkpoints/tests/chatHistoryMock.ts` `createChatHistoryMock(overrides)` covers the chat history client.
 
 ### Network guard
 

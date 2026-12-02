@@ -3,7 +3,7 @@
 ## Scope
 
 This guide owns the shared CBS evaluator and variables, the tab’s Markdown, sanitized HTML and scoped CSS, display
-transforms, rendered assets and inlays, ChatML, partial edits and editor highlighting. The static author docs are in
+transforms, rendered assets and inlays, ChatML, partial edits and code-fence highlighting. The static author docs are in
 `src/etc/airisu.cbs` and the search-excluded `src/etc/docs/{cbs_docs,cbs_intro,docs_text}.cbs`.
 
 Follow [scripts and triggers](scripts-triggers.md) for script execution,
@@ -35,6 +35,8 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
 - `src/ts/parser/chatStyles.ts`: the chat screen's shared row stylesheets (module header; `ChatStyleRegistry`,
   `ChatStyle`, `setChatStyleRegistry`/`getChatStyleRegistry`); `src/lib/ChatScreens/ChatRowStyles.svelte` holds a row's
   uses by value, so an equal re-render keeps them. See [Shared styles](#shared-styles).
+- `src/ts/parser/streamingRender.ts`: append-only reuse of a streaming row's settled blocks (module header;
+  `stableStreamingPrefix`, `StreamingRenderCache`, `StreamingPrePass`). See [Display](#display) for the callers.
 - `src/ts/parser/assetSearch.ts`: the bounded asset-name distance (`boundedDistance`) and
   `src/lib/ChatScreens/ChatBody.svelte`'s image prefix scan (`findAssetPrefix`).
 - `src/ts/parser/safeHtml.ts`: `escapeHtml` for scalar names and `sanitizeExportHtml`, the final HTML export policy
@@ -106,6 +108,13 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
 3. `ChatBody`'s `shownBody` sanitizes the result (`pruneEmptyBilingualPairs(trimMarkdown(...))`). Under the chat screen
    (`DefaultChatScreen` provides a `ChatStyleRegistry`), a body that holds a `<style>` or `<risu-style>` goes through
    `trimMarkdownSharingStyles` instead: [Shared styles](#shared-styles).
+
+- While a row streams, `displayPrePass` evaluates only the text after its stable prefix through `StreamingPrePass`,
+  keyed by message id, index and name. `markParsing` reuses settled block HTML through `StreamingRenderCache` on the
+  `notrim` path when no stored display or bilingual pairing applies and there is no transform or a locked one, since an
+  unlocked display script may rewrite earlier blocks. Its context holds the assets, `renderRevision`, the CSS import
+  policy version and the image and quote settings; a change resets it. Text that `stableStreamingPrefix` rejects takes
+  the full path.
 
 ### Display transform
 
@@ -181,7 +190,9 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
   when the same range is selected again. See [Message editors](chat-transcript.md#message-editors) for reply and range
   identity.
 - The row's `handlePartialEditSave` cancels the original edit's `save` event when the target is locked. The controller
-  keeps the draft on refusal. Translated selections use `savePartialTranslation` for either
+  keeps the draft on refusal. An original-text save carries the `TextEditExpectation` captured at selection
+  ([by-id ops](chat-store.md#by-id-ops)) into `setMessageText`, so an edit of a body that a Continue or candidate switch
+  replaced is refused. Translated selections use `savePartialTranslation` for either
   [translation path](translation.md#stored-display-and-edits).
 - `Chat.svelte` keys the controller by reply and source text and hides it during a lock or stored bilingual display.
 
@@ -199,8 +210,12 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
 ### Caches
 
 - Parser caches: `fileSrcCache` (2,000 entries, oldest inserted first), `scopeCss` (256 entries / 4 MiB),
-  `scopedEvaluators` and the `syncAssetsCache` maps. Controller loss in `src/ts/bootstrap.ts` clears `fileSrcCache`
-  through `invalidateFileSrcCache`. The tab caches inlay URLs in `mediaObjectUrls` in `src/ts/process/files/inlays.ts`.
+  `literalStyleSources` (the same bounds), `fenceHighlights` (256 entries / 4 MiB, keyed with the UI language's error
+  label), `scopedEvaluators` and the `syncAssetsCache` maps. Controller loss in `src/ts/bootstrap.ts` clears
+  `fileSrcCache` through `invalidateFileSrcCache`. `blob:` sources skip `fileSrcCache`: the fallback cache that owns
+  them can revoke them. The tab caches inlay URLs in `mediaObjectUrls` in `src/ts/process/files/inlays.ts`.
+- `decodeStyleContent` remembers style text with no `{{`, `{#` or `<user>`/`<char>`/`<bot>` in `literalStyleSources` and
+  skips CBS for it; other style text is evaluated on every render.
 - Scoped CSS entries include blocked host metadata, replayed on cache hits. A changed normalized `allowedCssImportHosts`
   snapshot clears the cache and advances `cssImportPolicyVersion`, including synchronized settings changes. Session
   prompts deduplicate by host and retain at most 20 entries; saved grants cap at 100.
@@ -239,6 +254,9 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
   keep raw names. HTML chat exports and rich copy also escape scalar names. Export bodies pass through
   `sanitizeExportHtml` after transformations.
 - An aborted render still meets `ChatBody`'s run guards and the `isCurrent` fences.
+- A new setting or input that changes rendered HTML must join `ChatBody`'s `streamContext`, and Markdown syntax that
+  reaches across blocks must make `stableStreamingPrefix` return `null`; otherwise a streaming row keeps stale settled
+  blocks until the stream ends.
 - Keep the DOMPurify hooks in `parser.svelte.ts` intact. They apply across the tab, including to class prefixing, links,
   the YouTube embed allowlist and blob media sources. The attribute hooks normalize `rel` and keep blob `src` only on
   their tag allowlist.
@@ -299,7 +317,9 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
 
 Runner, slow-test, and timing rules belong to [test-harness](test-harness.md).
 
-- Parser, rendering and tab transform: `pnpm --silent test:agent src/ts/parser/tests`.
+- Parser, rendering, streaming reuse, lazy KaTeX/Highlight.js and tab transform:
+  `pnpm --silent test:agent src/ts/parser` (the colocated `streamingRender.test.ts` and `parser.lazyMarkdown.test.ts`
+  sit beside `tests/`).
 - Server host and limits: `pnpm --silent test:agent server/src/tests/cbs*.test.ts`.
 - Server transform:
   `pnpm --silent test:agent server/src/tests/{transform,transformService,transformBudget,dynamicAssets}.test.ts`.
@@ -413,4 +433,7 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md).
 - A CSS-only change to a shared sheet does not mutate the row's DOM, so `Chats` does not re-observe a `.far` row. Its
   remembered `contain-intrinsic-block-size` updates when the row renders near the viewport through
   `content-visibility: auto`.
+- KaTeX and Highlight.js load on first use. The async renderers (`ParseMarkdown`, `postTranslationParse`) await KaTeX
+  when the text has `$$`, but the synchronous `parseMarkdownSafe` and `applyMarkdownToNode` leave `$$...$$` as written
+  until some render has loaded it; they only start the load.
 - See the `date`, `time`, and `lastmessage` registrations in `shared/cbs/registry.ts` for legacy output formats.

@@ -28,7 +28,8 @@
 - `src/lib/ChatScreens/Chat.svelte`: one message row, its theme branches, controls, and display and streaming props.
   Start at `updateRow` for in-place row changes and `minorIconButtonsBody` for the memo action.
 - `src/lib/ChatScreens/ChatBody.svelte`: sanitized body rendering. Read its component contract for abort, retry, pending
-  and held bodies, and `whenRendered` for render settlement.
+  and held bodies, and `whenRendered` for render settlement. A streaming row reuses settled blocks through
+  `StreamingRenderCache` ([CBS display](cbs-rendering.md#display)).
 - `src/lib/ChatScreens/TransitionImage.svelte`: cross-fades images. See `processSrc` for stale source handling.
 - `src/lib/ChatScreens/messageSelection.ts`: `trackMessageSelection` and `takeMessageSelection` retain selected body
   text through the message actions popup.
@@ -37,7 +38,9 @@
 
 - `Chat.svelte` owns original and translation editing, automatic popups, and `clickToEdit`. Start at
   `startOriginalEdit`, `loadTranslationForEdit`, and `saveTranslationEdit`. See [Editor viewport](#editor-viewport) for
-  scroll restoration and [State](#state) for draft retention.
+  scroll restoration and [State](#state) for draft retention. Automatic popups settle through `startPopupEditorSession`
+  ([dialogs](ui-theming.md#dialogs-popovers-and-portals)); see `openAutoPopupMessageEditor` for when a popup's text is
+  saved or kept in the draft.
 - `src/lib/ChatScreens/messageEditPopup.ts` owns automatic-popup eligibility and stable inline height.
 - `src/ts/storage/messageEditorDrafts.svelte.ts` owns retained drafts. See
   [chat-store draft lifetime](chat-store.md#message-editor-drafts) for eviction and deletion behavior.
@@ -46,8 +49,10 @@
 
 - Rows: `DefaultChatScreen` → `Chats` → `Chat` → `ChatBody`. The tree above it and the first greeting's row (`idx: -1`)
   are under [UI flows](ui-theming.md#flows).
-- `Chats.whenRendered` ends the staged mount and reveal and lays out held rows before awaiting each body's render.
-  Message jumps and screenshot capture use it before reading row geometry. See
+- `Chats` mounts the `loadPages` rows that end at `windowEnd`, or at the newest row when it is null.
+  [UI chat screen](ui-theming.md#chat-screen) sets both for paging and message jumps.
+- `Chats.whenRendered` ends the staged mount and reveal and lays out held rows before awaiting the bodies' render.
+  Screenshot capture awaits every mounted row. A message jump passes its index and awaits only that row's body. See
   [screenshot export](ui-theming.md#screenshot-export) for the screen's window and capture flags.
 - `Chats` owns anchors and reply-stream following. `DefaultChatScreen` uses `followsLatest` for swiped rerolls. A
   notification's `openRoute` sets `ShowLatestMessageStore` even for an already-open chat. The screen then calls
@@ -55,6 +60,11 @@
 - The memo action in `Chat` checks that the row belongs to the open chat, consumes the last usable selection for its
   `data-memo-source`, and passes the chat ref, message ID, and text to `MemoPanel`. `messageSelectionSource` keys the
   selection by character, chat, and message because branches can share message IDs.
+- Shift-click on remove calls `removeFromMessage`: it removes the message and every later one with only the lock check,
+  no prompt and no pin. Otherwise `rm` pins the chat across its prompts: `settings.ui.askRemoval` asks to confirm, and
+  with `instantRemove`, a long press, or a comment's remove button, `alertSelect` offers cancel, this message, or this
+  message and every later one. The later IDs are captured before the prompt. After the answer `rm` rechecks that the row
+  is still mounted, the chat owner, the message, locks, and `isChatBusy` before `removeMessages`.
 - Adding a bookmark pins the target chat across the name prompt. Before writing, `Chat.svelte` rechecks the chat owner
   and message, appends to the live bookmark list if needed, and merges the name by message ID.
 
@@ -94,17 +104,19 @@
 
 ## Invariants
 
-- Keep the structural effect independent of per-chunk text. Only the active row processes a stream chunk. See
-  `updateChatBody` for chat and message identity, including missing and repeated message IDs, and `createRow` for
-  remounts and in-place `Chat.updateRow` calls.
+- Keep the structural effect independent of per-chunk text. Only the active row processes a stream chunk, and only the
+  mounted window subscribes to row identity. See `updateChatBody` for chat and message identity, including missing and
+  repeated message IDs, and `createRow` for remounts and in-place `Chat.updateRow` calls.
 - The reader lock preserves the last measured row height through a scroll. The observer skips the locked size for both
   `rowHeights` and containment estimates. See `lockRowsAboveView` and the containment observer for the reads and
   [the CSS rule](#transcript-rows-and-the-mount-hold) for bottom alignment.
 - Keep `Chat.svelte`'s `isInteractiveBodyTarget` distinction. A click on plain form text can open the editor when
   `clickToEdit` is enabled. A `form[risu-form]` reserves its entire body for the form.
-- Preserve the [message lock and busy-chat rules](ui-theming.md#invariants). A refused save keeps the draft open.
-  Rendered-translation Save holds its guard through both the cache read and write. If Save discovers a cache value
-  different from the draft's base, it updates the overwrite notice and requires a fresh Save.
+- Preserve the [message lock and busy-chat rules](ui-theming.md#invariants). A refused save keeps the draft open. An
+  original-text save passes its draft's `textExpectation`. While the outside-change notice shows, it passes the shown
+  message's instead, so Save accepts that text and still refuses a further change. Rendered-translation Save holds its
+  guard through both the cache read and write. If Save discovers a cache value different from the draft's base, it
+  updates the overwrite notice and requires a fresh Save.
 
 ## Recipes
 
@@ -118,8 +130,9 @@
 - Focused: `pnpm --silent test:agent src/lib/ChatScreens`. No transcript tests are in the slow tier.
 - Browser spec: `pnpm --silent test:agent --e2e e2e/serverTransform.spec.ts` covers the row render lifecycle, including
   whole replies held through the generation tail.
-- `Chats.rows.svelte.test.ts` controls intersections, row sizes and animation frames with observer doubles.
-  `Chats.wholeReplyHold.test.ts` drives the generation lock and release with the job-event fixtures.
+- `Chats.rows*.svelte.test.ts` use `src/lib/ChatScreens/tests/chatsRowsHarness.ts`, which controls intersections, row
+  sizes and animation frames with observer doubles, and `chatsRowsFixtures.svelte.ts`, which stubs `Chat` and the
+  stores. `Chats.wholeReplyHold.test.ts` drives the generation lock and release with the job-event fixtures.
 - `ChatBody.svelte.test.ts` settles mocked `ParseMarkdown` promises by text. Use `Chat.draft.test.ts` and `Chat.test.ts`
   for remount retention and outside writes, and `messageSelection.test.ts` for selection capture and consumption.
 - `util/playwright/measureChats.mjs` measures production row counts, memory, and streaming cost.
@@ -156,8 +169,9 @@
 
 ### Gotchas
 
-- The reader lock covers eligible rows above the view at its first pass. A row that crosses above it later can still
-  grow during the scroll. A scrollbar drag takes no lock. Growth within an in-view row moves content below the growth
-  point, for example when `{{raw::...}}` or `checkImg`'s `.root-loaded-image` has no reserved height.
+- The reader lock covers eligible near rows above the view at its first pass. Near rows are those the containment
+  observer sees within two viewport heights. A row that crosses above it later can still grow during the scroll. A
+  scrollbar drag takes no lock. Growth within an in-view row moves content below the growth point, for example when
+  `{{raw::...}}` or `checkImg`'s `.root-loaded-image` has no reserved height.
 - A transcript scroll-animation jump reproduces with real wheel input. CDP-dispatched wheel events lack the native
   animation.

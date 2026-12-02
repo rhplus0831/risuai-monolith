@@ -27,6 +27,10 @@ entrypoints.
 - `src/ts/plugins/plugins.svelte.ts`: import and the serialized reload (module header): `importPlugin`, `loadPlugins`,
   `loadPluginsForBoot`, `captureBootGuests`, `reportUnsupportedPlugins`, `loadSignature`, `queueDeferredCheck`,
   `allowedDbKeys`, `handlePluginInstallViaPlugin`.
+- `src/ts/plugins/apiV3/runtime.ts`: the lazy entry to `v3.svelte.ts`: `loadV3Runtime`, `loadedV3Runtime`,
+  `registerV3Runtime`, `hasRunningV3Plugins`, and the permission wrappers the settings pages call.
+  `apiV3/providerMeta.ts` holds `customV3ProviderMetaStore`. `apiV3/permissionIdentity.ts` holds `pluginPermissions`,
+  `permissionTimeKeys` and `cleanPluginPermissionGrants`.
 - `shared/plugins.ts`: `RisuPlugin`, `PLUGIN_COMPLETION_QUIET_SECONDS`, `pluginCompletionQuietMs`. See
   [chat instance options](plugin-chat-instances.md#options) for `pluginInstanceLocalKeys` and
   `KNOWN_INSTANCE_LOCAL_KEYS`.
@@ -50,8 +54,8 @@ entrypoints.
 ### Sandbox host
 
 - `src/ts/plugins/apiV3/factory.ts`: sandbox RPC (`SandboxHost`, module header); `run`, `GuestStartup`, `startup`,
-  `isIdle`, `onActivityChanged`, `terminate`, `UNREAD_PLUGIN_STREAM_TIMEOUT_MS`, `deserializeArgs`,
-  `reconstructStreamsFromPorts`.
+  `isIdle`, `onActivityChanged`, `terminate`, `UNREAD_PLUGIN_STREAM_TIMEOUT_MS`, `PLUGIN_STREAM_READ_TIMEOUT_MS`,
+  `deserializeArgs`, `reconstructStreamsFromPorts`.
 
 ### Host API
 
@@ -61,23 +65,28 @@ entrypoints.
   `unloadV3Plugin`.
 - Lookup in `v3.svelte.ts`: `addProvider` (permission per call), `nativeFetch` (its response body is bridged:
   [Sandbox host](#sandbox-host)), `onStorageDiscarded`, `parseRisuChat`, `runLLMModel`, `loadV3Plugins`,
-  `unloadV3Plugin`, `pluginWorkIdle`, `onPluginWorkChange`, `pluginBusy`, `onPluginActivity`,
-  `customV3ProviderMetaStore`.
+  `pluginWorkIdle`, `onPluginWorkChange`, `pluginBusy`, `onPluginActivity`.
+- `src/ts/plugins/apiV3/pluginReadBaselines.ts`: `PLUGIN_STORAGE_REVISION`; its read tokens belong to
+  [plugin data access](plugin-data-access.md).
 
 ## Flows
 
 ### Load and reset
 
-- `PluginSettings.svelte` captures the plugin name before update confirmation, then passes a detached copy of the
-  matching row to `updatePlugin`. Removal while the dialog is open cancels the update.
-- `importPlugin` stops before review or persistence if TypeScript compilation fails. It takes the enabled state and
-  same-name, same-type argument values from the installed row after review. It calls `loadPlugins` after the scoped save
-  is acknowledged. A timeout reports a pending save when the mirror still holds the script, and skips that load.
+- `PluginSettings.svelte` resolves the row by name and `recordValueIdentity` after update confirmation, then passes a
+  detached copy to `updatePlugin`. Removing or replacing the row while the dialog is open cancels the update.
+- `importPlugin` stops before review or persistence if TypeScript compilation fails. An update to a disabled installed
+  plugin, or an import while safe boot turns plugins off, skips compilation and stores the source with
+  `scriptLanguage: "typescript"`. `executePluginV3` compiles that source at start. `importPlugin` takes the enabled
+  state and same-name, same-type argument values from the installed row after review. It calls `loadPlugins` after the
+  scoped save is acknowledged. A timeout reports a pending save when the mirror still holds the script, and skips that
+  load.
 - `bootstrap.ts:loadData` uses `loadPluginsForBoot` to capture main guest startup inside the reload chain. See
   `captureBootGuests` and [safe boot](app-shell.md#safe-boot). `loadPlugins` documents the local load contract and
   `safeBootOff("plugins")` behavior.
 - `applyPluginLoad` calls `clearPluginHooks` before `loadV3Plugins`. See `loadV3Plugins` for the order of unload,
   provider and DOM resets, and new starts. A failed `executePluginV3` start drains only that attempt's registrations.
+  With no enabled API 3.0 plugin listed and none running, it neither imports `v3.svelte.ts` nor clears hooks.
 - Remote host sends, late listener replay and takeover hold generation plugin work while awaiting `pluginsStarted` so a
   deferred reload cannot replace their hooks. Startup waits cover main instances.
 
@@ -115,7 +124,8 @@ instance's ambient context.
   permission reset of a running plugin, or an explicit host reload queues `queueDeferredCheck`.
 - `onPluginWorkChange` retries `queueDeferredCheck` when `pluginWorkIdle` may have changed. The check repeats inside the
   reload chain and includes chat instances until their sandboxes terminate. See `pluginWorkIdle` and
-  [Limitations](#limitations).
+  [Limitations](#limitations). Before the runtime loads, `plugins.svelte.ts` reads idleness from `anyLocalSend` and
+  `generationPluginWorkActive` instead.
 - Host plugin reload uses `reloadPluginsWhenIdle`, and host page reload reads `bootPluginLoadOutcome`. Both report
   `applied`, `failed` or `pluginsOff` independently of guest startup.
 
@@ -164,6 +174,10 @@ instance's ambient context.
 - `PluginSettings.svelte` edits `completionWait` and `completionQuietSeconds` on API `3.0` rows. The UI and remote host
   read them through `pluginCompletionQuietMs`. The server stores their raw values. `upsertPlugin` preserves the
   installed values across replacement. These fields are outside `loadSignature`, so changing them leaves guests running.
+- `allowLegacyUnsafeWrites` is host-owned. `PluginSettings.svelte` sets it on an API 3.0 row only after a data-loss
+  confirmation. `upsertPlugin` keeps the installed value, and the `plugins` key of `setDatabase` strips it from plugin
+  input. `v3.svelte.ts` reads it live through `pluginAllowsLegacyUnsafeWrites`, outside `loadSignature`. For the writes
+  it unlocks, see [plugin data access](plugin-data-access.md).
 - See [chat instance options](plugin-chat-instances.md#options) for the reload after `chatInstances` or
   `instanceLocalKeys` changes and [instance state](plugin-chat-instances.md#state) for their replacement rule.
 - Plugin storage:
@@ -173,6 +187,12 @@ instance's ambient context.
   - Writes resolve when queued. The record store copies plain values (`adoptPluginStorageValue`) and the save adapter
     [merges concurrent writes by key](resource-sync.md#record-merge). `onStorageDiscarded` reports each listener's own
     lost keys and legacy keys.
+  - `setItem` and `removeItem` on a key this instance has read or written expect that version and reject with
+    `MutationValidationError` if the key changed. `getItemWithVersion` returns the value, version and revision for an
+    explicit expectation (`readOwnedPluginStorageItem`).
+  - `getDatabase` attaches the storage revision as non-enumerable `PLUGIN_STORAGE_REVISION`. `factory.ts` carries it
+    outside the serialized value, on `getDatabase` results and the first argument of `setDatabase` and
+    `setDatabaseLite`. Replacing a supplied reserved namespace requires it (`replacePluginCustomStorage`).
   - `getLocalPluginStorage()` uses `SafeLocalPluginStorage`. The boot migration in `browserLocalImport.ts` brings its
     legacy browser-local values into the shared record.
   - String-key rules and the owner key cache (`pluginStorageRevision`): `pluginStorageStore.svelte.ts` module header;
@@ -188,8 +208,9 @@ instance's ambient context.
 
 ## Coupling
 
-- `modellist.ts` retains `customV3ProviderMetaStore` as the model list's plugin metadata. Provider names and options
-  also reach the model profile picker and [token counts](tokenizers.md#limitations) through `pluginHooks.ts`.
+- `modellist.ts` imports `customV3ProviderMetaStore` from `providerMeta.ts` as the model list's plugin metadata.
+  Provider names and options also reach the model profile picker and [token counts](tokenizers.md#limitations) through
+  `pluginHooks.ts`.
 - [Global API](global-api.md) owns the fetch transports. [MCP](mcp.md#callbacks-in-the-tab) owns registry lookup and
   tool dispatch. See [Hook entry points](#hook-entry-points) for plugin context at those boundaries.
 
@@ -197,6 +218,10 @@ instance's ambient context.
 
 - The plugin's internal `name` is its identity: storage, IPC allowlists, arguments and grant timestamps use it; grants
   use script hashes. Updates must keep the name.
+- Load `v3.svelte.ts` only through a dynamic import or `runtime.ts`. The plugin load (`applyPluginLoad`) skips it while
+  no API 3.0 plugin is enabled or running; the permission review and reset wrappers, a plugin import, and Remote Host
+  Mode's `prepareHostCompletionHold` still load it on demand. A module that needs provider metadata or permission names
+  imports `providerMeta.ts` or `permissionIdentity.ts`. `v3.svelte.ts` calls `registerV3Runtime` at module load.
 - The loader runs enabled API 3.0 scripts in `SandboxHost` iframes. See `getRootDocument` for the main instance's
   `mainDom` gate and `SafeDocument` wrapper. Chat instances have no root document.
 - Check the `factory.ts` header for its RPC boundary rules and `SandboxHost` for `RELEASE_INSTANCE`, `RELEASE_CALLBACK`
@@ -209,9 +234,9 @@ instance's ambient context.
 - `setDatabase`, `setDatabaseLite`, `setChar`, `setCharacter`, `setCharacterToIndex` and `setChatToIndex` need the
   `dbWrite` grant with `periodically` reconfirmation. `refuseDbWrite` checks it after `refuseTransformWrite` and before
   validation, chat loading or the install prompt. A refusal warns and writes nothing.
-- Capture the setter's context, settings write scope, target ids, owner tokens and hook `chatPage` match before the
-  `dbWrite` await so a change during the prompt cannot retarget the write. Route new permission checks through
-  `permission` for the [chat instance policy](plugin-chat-instances.md#what-a-chat-instance-sees).
+- Capture the setter's context, settings write scope, target ids, owner tokens, read baselines and hook `chatPage` match
+  before the `dbWrite` await so a change during the prompt cannot retarget the write. Route new permission checks
+  through `permission` for the [chat instance policy](plugin-chat-instances.md#what-a-chat-instance-sees).
 - Transform continuations refuse durable-data writes at host entry without throwing. `hasReadOnlyContext` checks every
   active context of the calling instance before any await. An overlapping job callback in the same instance inherits the
   refusal even if it supplies the innermost target. See the
@@ -300,9 +325,9 @@ instance's ambient context.
   passes. See the [decision in the archive](../archived-plan/README.md) at `41d8239df`.
 - The [deferred reload](#deferred-reload) never interrupts, so work that never ends defers it until this tab reloads or
   a local `loadPlugins` runs: a top-level script that never settles, a hook or guest callback that never answers, a
-  stream bridged either way never finished (a host stream the guest never pulls expires at 60 s), or a job this tab
-  never releases. Work that starts while a reload unloads the old sandboxes is not fenced: a job created then lists the
-  hooks registered at that time. Decision: RisuNest Small Wins D4, archive.
+  stream bridged either way that keeps flowing (a host stream ends after 60 s without a guest pull or a 60 s stalled
+  upstream read), or a job this tab never releases. Work that starts while a reload unloads the old sandboxes is not
+  fenced: a job created then lists the hooks registered at that time. Decision: RisuNest Small Wins D4, archive.
 - A cancelled hook that never settles keeps plugin `sendChat` refused (`channelCallbacksRunning`), and after the
   server's `CANCELLED_CALLBACK_DRAIN_MS` (60 s) a later job's root callbacks are refused on this tab, both until the
   page reloads; admitting another root while the cancelled hook can still write would let it overlap later work.
@@ -325,10 +350,11 @@ instance's ambient context.
 - `_setPluginStorage` JSON-normalizes input before validation, so supported RPC values can change shape, such as a `Map`
   becoming `{}`. `getLocalPluginStorage().setItem` validates before that round trip (`isJsonValue`). Both map a
   top-level `undefined` to `null`. Decision: upstream parity, Found Issues Decisions (owner, 2026-11-08).
-- Plugin storage is last-writer-wins per key once a remote value reaches the tab. A write from an older value can
-  overwrite it because the save uses the tab's current base. Different writes to the same key against an older base
-  conflict and trigger `onStorageDiscarded` when the local value is dropped. Decision: owner, 2026-11-17: refusing stale
-  writes would fail a plugin that writes from memory on every save, and a host merge cannot see inside string values.
+- A `pluginStorage` write to a key this instance has neither read nor written overwrites the tab's current value.
+  Different writes to the same key against an older base conflict at save and trigger `onStorageDiscarded` when the
+  local value is dropped; a host merge cannot see inside string values. Decision: owner, 2026-11-17: refusing stale
+  writes would fail a plugin that writes from memory on every save. The implicit check on a key the instance has read or
+  written contradicts it and is a [known issue](../backlog/known-issues.md#plugin-sandbox).
 - With `mainDom` consent a plugin can query and change the whole document (`getRootDocument`) and receives the keys
   typed into every field that is not a password input or marked `data-plugin-secret`; `nativeFetch` lets a plugin choose
   its request headers. Decision: owner, 2026-11-10 (known-issues review): the consent is the boundary, and plugin
@@ -336,8 +362,9 @@ instance's ambient context.
 
 ### Gotchas
 
-- Plugin argument popups include backing-row identity, position, name, and argument in their context; an outside row
-  replacement or move discards the draft even when names and text match.
+- `PluginSettings.svelte` resolves every row write by name and `recordValueIdentity`. An outside row replacement drops
+  an argument popup's or instance-key list's write-back and keeps the text as a preserved editor draft, even when names
+  and text match.
 - `SafeMutationObserver` wraps a non-element mutation target's parent element in `SafeElement`; parentless records are
   omitted without dropping the other records in the batch.
 - `PluginSettings.svelte` uses one `alertConfirmWithCheckbox` for removal; "Also delete its stored data" controls

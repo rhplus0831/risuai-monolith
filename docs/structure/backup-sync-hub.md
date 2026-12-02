@@ -47,8 +47,9 @@ and keeps what spans files.
   - both directions: `server/src/data/upstream/assetReferences.ts` (`collectUpstreamAssetReferences`,
     `collectAssetReferences`), `server/src/data/upstream/archive.ts` (`planUpstreamArchive`, `readColdRecord`,
     `readColdEntry`, `upstreamAssetRecordName`), `server/src/data/upstream/risuSave.ts` (`decodeUpstreamSave`,
-    `encodeUpstreamDatabase`);
-  - export: `server/src/data/upstream/exportDatabase.ts` (`buildUpstreamDatabase`, `METATRON_CHAT_FIELDS`).
+    `encodeUpstreamDatabase`, and the export's streaming `writeUpstreamDatabase`);
+  - export: `server/src/data/upstream/exportDatabase.ts` (`buildUpstreamDatabase`, `METATRON_CHAT_FIELDS`),
+    `server/src/data/upstream/exportStage.ts` (`stageUpstreamExport`).
 
 ## Flows
 
@@ -59,10 +60,11 @@ and keeps what spans files.
   failed or timed-out wait stops the request. A timeout stops only the caller's wait, so the shared write can still
   save. Leaving Storage cancels its wait. A successful flush can report discarded and refused edits. The backup or
   snapshot holds the server's copy and its UI reports the omitted edits.
-- Native export streams the server's version-2 archive. `SaveLocalBackup` compares the manifest with a tab inventory
-  captured before the flush. `SavePartialLocalBackup` labels the server's missing entries with that inventory.
-  `selectPartialBackupAssets` selects from the archived snapshot on the server. Full export includes regular asset files
-  within the archive size limit and lists keys it cannot archive as missing.
+- Native export streams the server's version-2 archive. `SaveLocalBackup` reports the manifest's `missing` keys and the
+  references of a tab inventory, captured before the flush, that are absent from the manifest's assets.
+  `SavePartialLocalBackup` labels the server's missing entries with that inventory. `selectPartialBackupAssets` selects
+  from the archived snapshot on the server. Full export includes regular asset files within the archive size limit and
+  lists keys it cannot archive as missing.
 - RisuAI-compatible export uses `SaveUpstreamLocalBackup` for the key choice and report confirmation. After the flush,
   `prepareUpstreamExport(tabExportRequest(...))` projects one server copy with `tabSelectionIds` and the open chat
   (`currentChatRef` as `selectedChat`). The export uses tab preset and persona selection independently of the chat's
@@ -75,12 +77,14 @@ and keeps what spans files.
   - A `409 changedSinceReview`, including writes saved by any device during stage verification, reopens the report.
     Restore resends with `acceptWrites` set to the reported count. The safety snapshot includes accepted writes. See
     [upstream backups](server-backups.md#upstream-backups) for the server's recheck and stage hand-back.
-  - Before each commit, `resourceSync.svelte.ts` `beforeRestoreReload` registers a synchronous hook that writes the
-    prepared selection with `selection.svelte.ts` `persistSelection` when a restore is detected, before the terminal
-    notice. A successful answer writes its own selection and reloads. A fresh review, a definite refusal, or a readable
-    answer of the wrong shape removes the hook. On an epoch refusal it is removed before `epochMismatch` runs.
+  - When each commit is dispatched (`commitUpstreamImport`'s `beforeDispatch`), `resourceSync.svelte.ts`
+    `beforeRestoreReload` registers a synchronous hook that writes the prepared selection with `selection.svelte.ts`
+    `persistSelection` when a restore is detected, before the terminal notice. A successful answer writes its own
+    selection and reloads. A fresh review, a definite refusal, or a readable answer of the wrong shape removes the hook.
+    On an epoch refusal it is removed before `epochMismatch` runs.
   - A missing answer, a success status with unreadable JSON, or a gateway status without a server JSON error keeps the
-    hook and says the restore may have happened. The client attempts to cancel any stage without a confirmed commit. See
+    hook and says the restore may have happened. The client attempts to cancel any stage without a confirmed commit and
+    removes the hook only when the server confirms the cancel with `UPSTREAM_IMPORT_CANCELLED_HEADER`. See
     `commitAnswerLost` and `failureText` for the classifications and proxy upload notice.
 - For native `.bin` restores, `restoreErrorText` asks the user to reload and check after a dispatched request loses its
   answer, its success body is unreadable, or a gateway status arrives without a server JSON error. The server can
@@ -137,23 +141,24 @@ and keeps what spans files.
 
 ### Upstream database export
 
-- The [export worker](server-backups.md#upstream-backups) passes the validated store copy to `buildUpstreamDatabase` and
-  writes the result as `database.risudat` with `encodeUpstreamDatabase`. The download route streams assets by basename
-  before the database.
+- The [export worker](server-backups.md#upstream-backups) runs `stageUpstreamExport`, which passes the validated store
+  copy to `buildUpstreamDatabase` and writes `database.risudat` with `writeUpstreamDatabase`. That writer streams
+  MessagePack through gzip and removes the partial file once the output passes `MAX_ARCHIVE_RECORD_BYTES`. The download
+  route streams assets by basename before the database.
 - `buildUpstreamDatabase` shares the section, collection, selection, and character helpers in
   `server/src/data/databaseProjection.ts` with `loadJobScope`.
 - See `upstreamPreset` and `upstreamHypaV3Presets` for preset projection and conversion to upstream memory ratios. The
   report names presets with customized Structured Memory settings under `structured-memory-presets`.
 - `upstreamCharacters` keeps archived group records and filters trashed chats before deriving `chatPage`, reporting the
-  count as `trashed-chats`. Native backups keep the trash mark. Any exported chat with memory enabled sets its owner's
-  `supaMemory`. A synthetic first chat inherits the owner's resolved default.
+  count as `trashed-chats`. Native backups keep the trash mark. Checkpoints are counted, not read, under `checkpoints`.
+  Any exported chat with memory enabled sets its owner's `supaMemory`. A synthetic first chat inherits the owner's
+  resolved default.
 - Existing HypaV3 summaries take priority over the
   [unsealed projection](structured-memory/projection.md#the-hypav3-projection) for eligible Structured Memory chats. The
   compatible export counts excluded pages and threads, and the confirmation points to the native backup.
 - `buildUpstreamDatabase` removes `METATRON_ONLY_SETTINGS` after forwarding roots. The `metatron-settings` report
-  compares these fields with fresh-boot values and skips names in `UNREPORTED_SETTINGS`. The list includes response
-  minima, context meter preferences, chat trash and history settings, `memoMarkdown`, and `realmTermsAccepted`. Module
-  and persona folders start empty on import from upstream.
+  compares these fields with fresh-boot values and skips names in `UNREPORTED_SETTINGS`. A new metatron-only setting
+  goes into `METATRON_ONLY_SETTINGS`. Module and persona folders start empty on import from upstream.
 - `upstreamCharacters` reports omitted `structuredMemoryInstructions` as `character-fields`. `upstreamChat` reports
   omitted memos as `chat-fields` and omitted translations and reroll candidates as `message-translations` and
   `message-candidates`. See the exporter's field lists for the rest of the projection.
@@ -176,7 +181,8 @@ and keeps what spans files.
   [Terminal and reload notices](global-api.md#terminal-and-reload-notices) stay visible independently of backup progress
   alerts.
 - `src/ts/storage/resourceClient.ts` owns native archive and snapshot requests. Prepared imports share
-  [NDJSON and cancelable waits](characters-modules.md#import-transports) through `importOverServer`.
+  [NDJSON and cancelable waits](characters-modules.md#import-transports) through `src/ts/storage/serverImportClient.ts`
+  `importOverServer`.
 - Realm listing, details, and legacy card resources use [the server's hub proxy](self-host-server.md#proxy-routes)
   through `hubURL`. Staged card downloads use [the Realm import route](server-backups.md#file-import-routes).
 
@@ -221,7 +227,11 @@ and keeps what spans files.
 - Client/Realm tests:
   `pnpm --silent test:agent src/ts/drive src/ts/alertUpstreamImportReport.test.ts src/ts/characterCardsRealmImport.test.ts src/ts/realmBlocking.test.ts src/lib/UI/Realm/RealmMain.test.ts shared/tests/backups.test.ts`.
 - Upstream conversion tests:
-  `pnpm --silent test:agent server/src/tests/{upstreamArchive,upstreamRisuSave,upstreamImportReport,upstreamImportSettings,upstreamImportCharacters,upstreamExport}.test.ts`.
+  `pnpm --silent test:agent server/src/tests/{upstreamArchive,upstreamRisuSave,upstreamImportReport,upstreamImportSettings,upstreamImportCharacters,upstreamExport,upstreamExport.credentials,upstreamExport.roundTrip}.test.ts`.
+- `server/src/tests/upstreamExportHarness.ts` controls the seeded library, the fake keys (`KEYS`), the export clock
+  (`NOW`), and the export-then-import round trip (`libraryRoundTrip`) for the `upstreamExport*.test.ts` files.
+- The streaming writer: `server/src/tests/serverPerfH1.test.ts` "streams upstream MessagePack compatibly..." decodes
+  `writeUpstreamDatabase` output against `encodeUpstreamDatabase` and checks the size cap.
 - Run the route and worker checks from [server backups](server-backups.md#tests). The
   [slow-test table](test-harness.md#slow-test-table) covers the worker files and the tagged conversion check in
   `upstreamImportCharacters.test.ts` for edits to `importCharacters.ts` or `importRecords.ts`.
@@ -246,8 +256,8 @@ and keeps what spans files.
 
 ### Limitations
 
-- A file referenced only by plugin data is outside the partial archive's categories. Both partial backup dialogs list
-  plugin files as excluded. Decision: owner, 2026-11-20.
+- A file referenced only by plugin data is outside the partial archive's categories. The first partial backup dialog
+  (`partialBackupFirstConfirm`) lists plugin files as excluded. Decision: owner, 2026-11-20.
 - Realm legacy JSON loads hub resources through `getHubResources` in the tab. A transient fetch failure ends the import.
   A CharX card's embedded `module.risum` uses the tab's `readModule` to store its assets. Decision: Large Asset Import
   and Export, kept limits, [archive](../archived-plan/README.md).
@@ -267,3 +277,10 @@ and keeps what spans files.
   Cancel. Passing `forceRedirect` to `downloadRisuHub` suppresses the initial prepare and commit waits. Commit progress
   still shows a wait with Cancel. Product callers use the visible waits. Decision: Bounded Client Waits D3 and D6,
   [archive](../archived-plan/README.md).
+
+### Gotchas
+
+- `risuSave.ts` has two upstream encoders. The export writes with `writeUpstreamDatabase`, its own incremental
+  MessagePack encoder. Tests, fixtures, and the synthetic checks of `util/upstream/checkBinCompat.mjs` use
+  `encodeUpstreamDatabase`. An encoding change must keep both decoding to the same value. Only `--bin` on a real export
+  checks the streaming writer against upstream.

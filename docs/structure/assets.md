@@ -6,8 +6,8 @@ Use this guide for the tab's logical asset keys, display URLs, thumbnails, previ
 and read queues, Storage cleanup client and shared batch framing. The [server](self-host-server.md#storage-routes) owns
 storage routes and caching. The [service worker](build-test-platforms.md#direct-assets) signs subresources. For the
 contents of an import, see [cards and modules](characters-modules.md). Their
-[limitations](characters-modules.md#limitations) cover card asset replay and character asset name filtering. See
-[chat pipeline](chat-pipeline.md#limitations) for fallback inlay URL retention.
+[limitations](characters-modules.md#limitations) cover card asset replay and character asset name filtering. Inlay
+storage and its media object URLs belong to [chat pipeline](chat-pipeline.md#inlays).
 
 ## Files
 
@@ -16,9 +16,14 @@ contents of an import, see [cards and modules](characters-modules.md). Their
 - `src/ts/globalApi.svelte.ts` exposes `getFileSrc` for display, `holdFileSrc` for releasable previews, `getThumbSrc`
   for thumbnail variants and `getDirectAssetSrc` for inlay media. `getFileSrc` and `loadFileSrc` document direct and
   fallback errors, chat render retries (`rejectFailedReads`), worker timeouts and source lifetime.
+- `getThumbSrc` asks for `?w=<size>&v=` plus `THUMBNAIL_VERSION` (`shared/assetThumbnails.ts`). Direct mode returns that
+  URL. Otherwise, a page with no controlling worker signs its own fetch for an `assets/` key (`authFetch`), keeps the
+  blob in `thumbnailSources`, and falls back to `getFileSrc` on failure. Other keys, and any controlled page without
+  direct capability, get the full image.
 - `fetchFileSrc` (rich copy) and `withFileSrcFetch` (screenshots) sign programmatic asset fetches of displayed URLs.
   Keep `SCREENSHOT_CAPTURE_OPTIONS` in `src/lib/ChatScreens/screenshotCapture.ts` when embedding assets so
-  `html-to-image` caches each thumbnail size and the original separately.
+  `html-to-image` caches each thumbnail size and the original separately. The outermost `withFileSrcFetch` run clears
+  that cache on exit (`clearHtmlToImageResourceCache` in `src/ts/process/files/htmlToImageDataUrl.ts`).
 
 ### Asset client
 
@@ -50,11 +55,12 @@ state admission, batching, settlement, and failure.
 1. `src/ts/bootstrap.ts` probes the worker at `/sw/init` during registration. Direct display requires the ready-worker
    flag (`setUsingSw`), a positive capability (`setDirectAssets`) and a controller. Otherwise display calls use
    `loadFileSrc` for a worker cache URL or an object URL.
-2. A controller change clears the capability. Loss of the controller also invalidates resolved `/sw/img` sources
-   (`invalidateWorkerFileSources`) and the parser's `fileSrcCache`. A replacement controller is probed again.
+2. A controller change clears the capability. Loss of the controller also invalidates resolved `/sw/img` sources and
+   fallback thumbnail blobs (`invalidateWorkerFileSources`) and the parser's `fileSrcCache`. A replacement controller is
+   probed again.
 3. If an existing direct image, audio, video or source element fails after capability loss, `recoverDirectAssetElement`
-   retries it once through the fallback. See [worker signing](build-test-platforms.md#direct-assets) and
-   [server caching](self-host-server.md#storage-routes).
+   retries it once through the fallback, keeping a `?w=` thumbnail size through `getThumbSrc`. See
+   [worker signing](build-test-platforms.md#direct-assets) and [server caching](self-host-server.md#storage-routes).
 
 - Before an upload skips an existing canonical asset, a verified `missingAssets` answer renews its one-hour sweep lease
   under the server's key lock. `saveAssets` checks the canonical keys again before the caller hands off the references.
@@ -69,6 +75,14 @@ state admission, batching, settlement, and failure.
 
 The server stores asset bytes by logical `assets/` key. Direct display uses the browser's private HTTP cache. In the
 fallback, `fileSources` in `src/ts/globalApi.svelte.ts` tracks pins and holds. See `holdFileSrc` for the release grace.
+
+- Plain fallback reads keep their `blob:` URLs in `pinnedBlobs`, ordered by last read and capped at `PINNED_BLOB_LIMIT`
+  (256) entries and `PINNED_BLOB_BYTE_LIMIT` (64 MiB). Trimming revokes the oldest URL no preview holds. The trim at a
+  read spares the URL just read; while held sources keep the cache over budget, a second trim
+  `FILE_SOURCE_RELEASE_GRACE_MS` later can revoke it. A blob larger than 64 MiB is not kept: it is revoked after
+  `FILE_SOURCE_RELEASE_GRACE_MS` unless a preview holds it.
+- The parser's `fileSrcCache` stores no `blob:` URL, so a render asks `getFileSrc` again instead of reusing an evicted
+  one.
 
 ## Coupling
 
@@ -118,13 +132,13 @@ fallback, `fileSources` in `src/ts/globalApi.svelte.ts` tracks pins and holds. S
 
 ### Limitations
 
-- Plain fallback `getFileSrc` reads can grow the page's pinned `blob:` URLs with every distinct asset rendered. See
-  `getFileSrc` and `holdFileSrc` for lifetime and `loadFileSrc` for the fallback MIME type. Audio and video tags get
-  their `<source type>` from `parseAdditionalAssets` and `parseInlayAssets` in `src/ts/parser/parser.svelte.ts`.
-  Decision: asset-scale D2b left open (2026-10-23), Audit Findings and Performance Leftovers,
-  [archive](../archived-plan/README.md).
 - Unanswered writes can fill all of the in-tab `CharXImporter`'s `AssetSaveQueue` slots and stop ZIP input. See
   `CharXImporter` for its admission rule and its tests-only input path. Decision: Bounded Client Waits Limitations,
   [archive](../archived-plan/README.md).
 - A thumbnail the server takes longer than 60 s to prepare shows as failed in the storage report. Decision: Bounded
   Client Waits D7, [archive](../archived-plan/README.md).
+
+### Gotchas
+
+- `loadFileSrc` types every fallback blob `image/png`. Audio and video tags get their `<source type>` from
+  `parseAdditionalAssets` and `parseInlayAssets` in `src/ts/parser/parser.svelte.ts` (`assetMimeType`).

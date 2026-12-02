@@ -53,16 +53,14 @@ Read the module header or the named entrypoint with its code.
 - `src/ts/persona.ts`: `changeUserPersona`, `selectUserImg`, `exportUserPersona`, and `importUserPersona`.
 - `src/lib/Setting/Pages/PersonaSettings.svelte`: the tab's persona editor and grid (`editedPersonaRecord`,
   `openFolderId`). `src/lib/Setting/Pages/personaGrid.ts` owns `reorderShown`.
-- The persona note field always shows without a `personaNote` toggle. `PersonaSettings.svelte` opens its popup as
-  `plaintext`, with no Preview or token count for the note.
 - `src/lib/Setting/listedPersona.svelte` is the separate flat picker, including when opened from a chat's binding panel.
   It passes its `chatRef` or `null` to `changeUserPersona`.
 
 ### Character editor
 
-- `src/lib/SideBars/CharConfig.svelte`: the character editor, including emotion and asset tables and the local
-  `customNotificationMessage` field. See [Web Push](network-jobs.md#web-push) and the `createBaseV2` comment for which
-  fields a private card hides or carries.
+- `src/lib/SideBars/CharConfig.svelte`: the character editor with its emotion and asset tables. Its header and the
+  `createBaseV2` comment say what a private card hides or carries; see [Web Push](network-jobs.md#web-push) for
+  `customNotificationMessage`.
 - `src/lib/Others/GridCatalog.svelte`: the character catalog.
 
 ### Lorebook editor
@@ -79,7 +77,7 @@ Read the module header or the named entrypoint with its code.
   owner's `globalLore` with an Original/Override/Off state per entry (`stateFor`) and On/Off per folder, matched by
   `mergeOwnerLore` (`shared/lore/overrides.ts`) and written through `useLoreOverridesDraft`
   (`src/ts/storage/loreOverridesDraft.svelte.ts`) after the loaded-chat and [send-fence](#lorebook-rows-and-writers)
-  checks. Their contracts hold pinning, folder states, bulk release, turn-off-all, the release recheck, and orphans.
+  checks. Their component contracts hold the state rules and orphans.
 
 ### Module settings
 
@@ -108,6 +106,16 @@ Read the module header or the named entrypoint with its code.
   alerts.
 
 ## Flows
+
+### Character trash
+
+- `CharConfig.svelte` and `GridCatalog.svelte` call `removeChar` (trash, or `permanent` from the trash list) and
+  `restoreChar`. They go through `trashCharacter`, `restoreCharacter`, and `deleteCharacterForever`
+  ([tab request](resource-sync.md#character-trash)); the server stamps `trashTime`, refuses trash and delete while a
+  reply is generated, and purges expired trash ([store side](server-resources.md#character-trash-store-side)).
+- A permanent delete captures the epoch, revision, and `trashTime` (`captureCharacterTrash`) before its two confirmation
+  dialogs (`permanentForce` skips them) and is refused as changed if another tab restores, re-trashes, or edits the
+  character. A completed trash or delete deselects the character.
 
 ### Card import
 
@@ -138,10 +146,13 @@ Follow [Realm download](backup-sync-hub.md#realm-download) for staging, the card
   the write, including running jobs from the feed.
 - A chat's JSON file carries its structured memory beside `data`, which `importChat` restores behind the action:
   [Chat files](structured-memory/lifecycle.md#chat-files).
-- `importChat` silently drops malformed `memos` using `chatMemosError` and validates every chat before adding folders or
-  chats. Valid memo maps are kept. Its v2 branch is `importChatEnvelope`, exported for the chat history's "new chat from
-  this capture": synchronous, it finds the character again before writing and answers `characterGone` without a write,
-  and an envelope with no folders leaves the character unwritten.
+- `importChat` repairs legacy `memos` with `normalizeLegacyChatMemos` (`shared/chatMemos.ts`), dropping the field only
+  when no entry survives, and validates every chat before adding folders or chats. Its v2 branch is
+  `importChatEnvelope`, exported for the chat history's "new chat from this capture": synchronous, it finds the
+  character again before writing and answers `characterGone` without a write, and an envelope with no folders leaves the
+  character unwritten.
+- The v2 branch shows its success notice only after `waitForChatMemoryTransfer` reports every created chat's memory
+  restore as ok; the other formats show it without a wait.
 - HTML export escapes the JSON in `.idat` with `escapeHtml`. `importChat` reads `textContent` and accepts an empty
   `note`, preserving literal entity text and angle brackets in the embedded chat.
 
@@ -157,7 +168,8 @@ compatible with existing readers ([card formats](#card-formats)).
   the [Trash](chat-store.md#chat-trash) before reading structured memory or deciding whether to ask about memos.
 - `exportChat` in JSON mode and `exportAllChats` use `confirmExportChatMemos` when any exported chat has a memo. The
   first choice is “Leave memos out,” and the answer applies to the whole file. The capture dialog reuses that prompt. An
-  HTML file always omits `memos` from `.idat`. TXT and HTML Embed export the conversation with its active greeting from
+  HTML file always omits `memos` from `.idat`, and its success notice says it carries no Structured Memory records when
+  the chat has records or their read failed. TXT and HTML Embed export the conversation with its active greeting from
   `shared/greetings.ts` `greetingText`.
 
 ### Drops and deep links
@@ -250,6 +262,11 @@ files. Both document the dispatch to the card, preset and module importers.
   module import clears the placeholder icon when the card carries `moduleNoneImage`.
 - `importCharacterCardSpec` maps a well-formed `extensions.depth_prompt` to the native field. `createBaseV2` omits
   emotions and additional assets. `createBaseV3` includes both. V2 export preserves regex lore keys via `use_regex`.
+  Both carry `structuredMemoryInstructions` in `extensions.risuai`.
+- `createBaseV3` writes a VITS character's files as `x-risu-vits` assets mapped by name in `extensions.risuai.vits`.
+  `exportCharacterCard` writes their bytes without `compressExportImage` and renames a CharX `.json` file to `.bin`,
+  since CharX readers skip non-card `.json` entries. Import rebuilds `vits` from the mapping and throws when a mapped
+  asset is missing.
 - Embedded card and module image assets take the `compressImage` path, which uses `db.imageCompression` and leaves
   stored originals alone. The outer portrait of a PNG card uses `reencodeImage` in `src/ts/process/files/inlays.ts`,
   preserving PNG bytes. See `doLossyCompression` in `src/ts/media/compressImage/lossyCompression.ts` for encoding, and
@@ -360,6 +377,7 @@ files. Both document the dispatch to the card, preset and module importers.
   `pnpm --silent test:agent shared/itemFolders.test.ts src/ts/storage/tests/collectionStore.test.ts src/ts/gui/itemFolderFold.test.ts`.
 - Focused server/shared tests:
   `pnpm --silent test:agent server/src/tests/{importCharx,importModule,importRealm,jobModules}.test.ts shared/tests/{rpack,personaModules}.test.ts`.
+  Character trash server tests are in [server resources](server-resources.md#tests).
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/{importPngCaps,importCharx}.test.ts`; `e2e`:
   `e2e/chatLoreOverrides.spec.ts`, `e2e/readersCharacters.spec.ts`, `e2e/recordsCharacters.spec.ts`,
   `e2e/personaBinding.spec.ts`, `e2e/chatBinding.spec.ts`, and `e2e/welcomeAndChatSettings.spec.ts`.
@@ -397,12 +415,11 @@ files. Both document the dispatch to the card, preset and module importers.
 - `CharConfig.svelte`'s additional-asset picker and `characters.ts` `addCharEmotion` call `savePickedFiles` without
   `onProgress`, so picked-file saves show no upload progress. Decision: Large Asset Import and Export, kept limits,
   [archive](../archived-plan/README.md).
-- The in-tab `CharXImporter` (tests only) runs fflate's streaming `Unzip`, which finds the end of a data-descriptor
-  entry (every `CharXWriter` entry) by scanning its bytes for the signatures `0x04034b50`, `0x08074b50`, and
-  `0x02014b50`: a stored entry whose bytes hold one is cut short and the parser goes on inside it (`unexpected EOF`, an
-  unknown compression type), losing the entries after it, `card.json` included. It also keeps a skipped entry's
-  compressed bytes in `Unzip` until it is dropped. Decision: Large Asset Import and Export, kept limits,
-  [archive](../archived-plan/README.md).
+- The in-tab `CharXImporter` (tests only) runs fflate's streaming `Unzip`, which ends a data-descriptor entry (every
+  `CharXWriter` entry) at the first `0x04034b50`, `0x08074b50`, or `0x02014b50` in its bytes. A stored entry holding one
+  is cut short and parsing continues inside it (`unexpected EOF`, an unknown compression type), losing the later
+  entries, `card.json` included. `Unzip` also keeps a skipped entry's compressed bytes until it is dropped. Decision:
+  Large Asset Import and Export, kept limits, [archive](../archived-plan/README.md).
 - A card reference (`embeded://` or `__asset:`) to an excluded CharX entry makes `importCharacterCardSpec` throw
   `asset … not found`. See `excludedBeforeReading` in `shared/charxImport.ts` for additional server-side exclusions.
   Decision: Large Asset Import and Export, [archive](../archived-plan/README.md).
@@ -444,8 +461,6 @@ files. Both document the dispatch to the card, preset and module importers.
 - In `src/ts/exportBatches.test.ts`, `afterEach` resets timers and mocks but does not cancel a timed-out async body;
   that body can resume against the next case's fakes, so later failures can be secondary.
 - There is no dedicated "duplicate character" API. Copies come from module→character conversion or re-import.
-- `LoreBookList.filterOwner` keeps a module's query across a same-owner replacement.
-- After a drag, `recreateStb` remounts all rows in that `LoreBookList` instance.
 - `characterStore.svelte.ts` imports `./selection.svelte` before anything that loads `../stores.svelte`; the other order
   makes the `stores` and parser module effects read state that is not initialized yet under Vitest (TDZ errors). An
   editor's import sorter can undo it.

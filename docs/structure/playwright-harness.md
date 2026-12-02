@@ -23,8 +23,8 @@
 - `playwright.config.ts`: worker, Chrome (`RISU_CHROME`), and stack setup in `util/playwright/globalSetup.mjs`.
 - `e2e/fixtures.ts`: the specs' `test`, `expect`, and `settle`. Call `clearSafeBootAttempts` before the first load in a
   separately created context. The fixture installs it only on the injected context.
-- `e2e/multiClient.ts`: the reusable two-client harness (`session`, `holdBatch`, `expectState`) used by
-  `e2e/multiClient.spec.ts` and `e2e/multiClientGeneration.spec.ts`.
+- `e2e/multiClient.ts`: the reusable two-client harness (`session`, `holdBatch`, `expectState`). `session` also isolates
+  its context and clears safe boot attempts.
 - `util/playwright/stack.mjs`: `startStack` and its `restartServer` and `deniedEgress` handles, `isolateContext`,
   `unexpectedEgress`, `openApp`, `openCharacterChat`, `clearSafeBootAttempts`, and `pluginFixtureOp`. See the comments
   on `startStack` and `egressGuard` before overriding `serverEnv.NODE_OPTIONS`.
@@ -130,8 +130,7 @@ entries. A failed spec has no isolated rerun because specs share one server stor
   (`modelFixtureOps` for the batch, `promptFixture` for the prompt half) or, in the page, `modelProfiles.browser.mjs`
   (`applyModelFixtureSettings`).
 - Send from a check: bind its chat ([chat bindings](persistence.md#chat-binding): a chat without a complete binding is
-  not sent): spread `chatBindingFixture(modelPresets, presets, personas)` (`util/playwright/modelProfiles.mjs`, the
-  first record of each list, the model preset `modelFixtureOps` points at the mock) into the seeded chat.
+  not sent). Spread `chatBindingFixture` (`util/playwright/modelProfiles.mjs`) into the seeded chat's `create` op.
 
 ## Tests
 
@@ -145,6 +144,7 @@ entries. A failed spec has no isolated rerun because specs share one server stor
 
 ### Gotchas
 
-- Run one browser dev stack per checkout, apart from Vitest. The stacks share `node_modules/.vite` by default, and
+- Run one browser dev stack per checkout, apart from Vitest. `startStack` stacks and `pnpm dev` share
+  `node_modules/.vite` unless `RISU_VITE_CACHE_DIR` is set (`vite.config.ts`; `pnpm dev:agent` sets its own), and
   dependency re-optimization reloads open pages. Keep the checkout unchanged during browser runs, including Markdown.
   Reloads can lengthen a run or fail a case with `Target page, context or browser has been closed`.

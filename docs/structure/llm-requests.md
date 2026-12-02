@@ -33,7 +33,7 @@ and what to look up.
 - `shared/llm/interception.ts`: rule shape and admission (`RequestInterception`, `MAX_REQUEST_INTERCEPTIONS`,
   `normalizeRequestInterceptions`) and insertion (`interceptionMessages`, `applyRequestInterceptions`).
 - `shared/llm/responseChecks.ts`: `responseRejection`, the per-kind `MIN_RESPONSE_LENGTH_FIELDS`, and the contracts for
-  `normalizeMinResponseLength` and `measureResponseLength`.
+  `normalizeBannedScripts`, `normalizeMinResponseLength` and `measureResponseLength`.
 - `src/ts/model/modellist.ts`: the tab's registry and lookups: `LLMModels`, `isDynamicModel`, `registerModelDynamic`
   (with a `profileId`, as the profile editor's `ModelList.svelte` passes on open, it discovers that profile's provider
   with the profile's credential), `getModelInfo`, `getModelInfoForMode`, `getModelList`. The server's lookup is
@@ -72,6 +72,8 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
   `requestDataArgument.requestIds`; their comments define the tab loop, chat pinning, and dispatch boundary.
 - `src/ts/process/request/transport.ts` `requestServer`: the tab half of `POST /api/llm/request`; the server half is
   `server/src/routes/llm.ts`. A plugin callback's `channelCall` parentage: [plugins](plugin-sandbox.md).
+  `requestServerOoc` posts an OOC answer to `POST /api/ooc/answer` and reads the same events
+  ([answer route](ooc-session.md#answer-route-flow)).
 - `src/ts/process/request/shared.ts` `applyParameters`, `applyAdditionalParameters`: the tab's copy of
   `server/src/llm/shared.ts` (`applyParameters` for Plugin requests, `applyAdditionalParameters` for WebLLM). The
   provider adapters exist only on the server; `src/ts/process/stringlize.ts` `unstringlizeChat` serves the tab's WebLLM
@@ -84,6 +86,8 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
   `resolveJobRequestModel`, and the per-format functions; the other adapters are `server/src/llm/anthropic.ts`,
   `server/src/llm/google.ts`, and `server/src/llm/openAI/` (helpers `server/src/llm/nai.ts`,
   `server/src/llm/openrouter.ts`). `server/src/llm/outer.ts` `requestChatDataOuter` is a job's outer loop.
+- `server/src/llm/claudeObserver.ts` `createClaudeObserver`: the server-wide Claude cache warmer. It sends extra
+  provider calls outside generation logs; its header owns the warm-call limits.
 - `server/src/llm/transport.ts` `createTransport`: provider HTTP, body interception, and exchange capture.
   `server/src/llm/providerFetch.ts` `providerFetch` is the default fetch and the local Ollama client's fetch. See
   `PROVIDER_RESPONSE_TIMEOUT_MS` for header and body idle deadlines on long generations.
@@ -134,6 +138,8 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   including its character's `request` trigger. Jobs run WebLLM through `ctx.localGeneration` and plugin providers
   through a callback to their owning tab. Both dispatchers use `applyReverseProxyOverride` in
   `shared/llm/reverseProxy.ts`.
+- An OOC answer on a server format with no registered plugin hooks goes through `requestServerOoc`, which skips
+  `requestChatData` ([OOC question](ooc-session.md#ooc-question)).
 - A plugin's `runLLMModel` calls `requestChatDataMain` directly. It skips the outer retry and replacer loop, still
   checks the chat binding and requires `allowPlugins` for any descriptor resolving to the Plugin format.
 - A chat request uses the chat's binding or its active job callback's captured IDs. See `chatRequestRefusal` in
@@ -142,9 +148,8 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 - `requestServer` captures the request IDs and arguments, then waits for pending saves with `waitForResourceFlush`
   before it rechecks chat ownership and collects tool records. Abort, a rejected flush, or the 30-second flush deadline
   prevents that attempt's POST. The shared save continues independently of the caller's wait.
-- The OpenRouter model grid reads discoveries through `getOpenRouterModels`. Its save timeout reaches
-  `ModelProfileEditor.svelte` and displays through `ModelGrid.loadError`. Other model-list errors return an empty list,
-  as do failures of the separate `getOpenRouterProviders` picker.
+- `ModelProfileEditor.svelte` shows a save timeout of `getOpenRouterModels` through `ModelGrid.loadError`. The comments
+  on `getOpenRouterModels` and `getOpenRouterProviders` own the empty-list failures.
 - Memory-host requests name a [stage connection](structured-memory/writer.md#a-writer-run), else the chat's captured
   `memoryProfileId`, else use the model preset's `memory` slot. `resolveScopeMemoryModel` in
   `server/src/jobs/jobScope.ts` serves fingerprints, task checks, and writer runs. The tab's HypaV3 `summarize` also
@@ -196,9 +201,11 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 
 - Server parsers produce cumulative `StreamResponseChunk` snapshots; `POST /api/llm/request` sends them as
   `set`/`append`/`remove` patches (legacy Ooba strings as `chunkText`), and `requestServer` rebuilds the snapshots. Job
-  requests read the snapshots directly. Adapter comments own parser details. A tab request's tool calls go through the
-  `mcpTool` callback (`mcp.ts` `callTool`), a job's through its job tool service; the adapter appends the results and
-  sends the follow-up request.
+  requests read the snapshots directly. Adapter comments own parser details.
+- A tab request's tool calls go through the `mcpTool` callback (`mcp.ts` `callTool`), a job's through its job tool
+  service; the adapter appends the results and sends the follow-up request. The callback runs against the chat that
+  supplied the tool list: the request's chat, else the chat selected when a chatless request discovered its tools
+  (`toolChatRef`), which stays pinned meanwhile.
 - `requestChatDataMain` dispatches only a tool name the request offered and answers any other as an unknown tool. An
   explicit `tools: []` also leaves out the configured Responses web search; an omitted or automatically listed empty set
   keeps it (`allowConfiguredTools`).
@@ -227,17 +234,19 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
     the tab's in-memory `LLMModels` list.
   - Prompt insertion and response thresholds are global `providers` fields edited on the
     [Request Rules page](settings-i18n.md#pages). The server's `normalizeProviders` normalizes the
-    `requestInterceptions` list and each minimum on write. The minimum fields merge independently across tabs.
+    `requestInterceptions` list, `banCharacterset` and each minimum on write. The minimum fields merge independently
+    across tabs.
 - `requestDataResponse` is `{type: 'success'|'fail'|'streaming'|'multiline', result, ...}`.
 
 ## Coupling
 
-- Depends on `database.svelte.ts`, `globalApi.svelte.ts` (`globalFetch`/`fetchNative`), `stringlize.ts`,
-  `templates/chatTemplate.ts`, `tokenizer.ts`, `mcp.ts`, plugin stores (`pluginHooks.ts`
-  `pluginHooks`/`customProviderStore`, `customV3ProviderMetaStore`), inlays, and `platform.ts`.
-- The settings pages (`Model/ProfileSlotSelect.svelte`, `Model/ModelProfileEditor.svelte`) write the slots through the
-  store actions (`setMainModelSlot`, `setSubModelSlot`, `setAuxModelSlot`) and edit profiles through
-  `profileForSlot`/`updateModelProfile` (`settingsViews.svelte.ts`, `collectionStore.svelte.ts`).
+- Depends on `database.svelte.ts`, `globalApi.svelte.ts` (`appendFetchLog`, discovery's `globalFetch`), `stringlize.ts`,
+  `templates/chatTemplate.ts`, `tokenizer.ts`, `mcp.ts`, `pluginHooks.ts` `pluginHooks`,
+  `src/ts/plugins/apiV3/providerMeta.ts` `customV3ProviderMetaStore`, and inlays.
+- `Model/ProfileSlotSelect.svelte` writes the slots through the store actions (`setMainModelSlot`, `setSubModelSlot`,
+  `setAuxModelSlot`). `Model/ModelProfileEditor.svelte` edits a profile through `profileForSlot`
+  (`settingsViews.svelte.ts`); Connections renames and copies through `updateModelProfile`
+  (`collectionStore.svelte.ts`).
 - Connections shows model and translator preset references, the count of chats using the memory profile, and HypaV3
   presets using it for a Structured Memory stage before confirming deletion. See `presetsUsingModelProfile`,
   `translatorPresetsUsingModelProfile`, and `deleteModelProfile` for preset lookup and last-profile protection.
@@ -274,6 +283,12 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 - Tool-call and overload retries stay bounded and abortable; the adapter and `outer.ts` comments own the retry limits. A
   job's own request reports each re-send right before it (`reportRetry` on `OuterRequestDeps` and `RequestContext`,
   supplied by `server/src/lua/bindings.ts`); the [job registry](server-generation.md#generation-channels) counts them.
+- One tab request (`createLlmRequests` `start`) has one cumulative budget of tool calls and generation POSTs across
+  adapter continuations and retries (`MAX_STANDALONE_TOOL_CALLS`, `MAX_STANDALONE_GENERATION_POSTS`); exhaustion ends
+  the request, as a `noRetry` failure when no stream was delivered. A job's tool budget is its own. Transport calls
+  marked `cleanup` are not charged.
+- A permanent provider failure fails with `noRetry`, and both outer loops stop on it. The OpenAI Chat and Responses
+  adapters classify by HTTP status and structured error codes (`server/src/llm/shared.ts` `providerFailureOptions`).
 
 ### Compatibility Model-Root Writes
 
@@ -311,7 +326,9 @@ and `credentialId` stay on the profile record.
   1. Add to `LLMParameter` (`shared/llm.ts`) and a model's `parameters` or a `shared/llm/types.ts` preset.
   2. Add its `Database`/`botPreset` fields (`shared/database.ts`) and `PRESET_DEFAULTS` (`shared/presets.ts`).
   3. Extend `applyParameters` in `server/src/llm/shared.ts` and `src/ts/process/request/shared.ts` (plugins), and the
-     adapters' fixed lists and `rename` maps; `-1000` is left out. WebLLM uses `transformersParams`.
+     adapters' fixed lists and `rename` maps; `-1000` is left out. WebLLM uses `transformersParams`. Reasoning modes
+     drop sampling fields afterwards (`normalizeGPT5Sampling` in `server/src/llm/shared.ts`, `normalizeThinkingSampling`
+     in `server/src/llm/anthropic.ts`); add a new sampling field there if those modes reject it.
   4. Add it to `allBasicParameterItems` (`src/ts/setting/botSettingsParamsData.ts`), gated by `modelInfo.parameters`.
 - Add a new wire format:
   1. Append the enum values in `shared/llm.ts`.
@@ -320,8 +337,8 @@ and `credentialId` stay on the profile record.
   4. Add a `requestChatDataMain` case.
   5. Call `applyParameters` and `applyAdditionalParameters`.
   6. Implement streaming, tools, reasoning, and images, plus a tokenizer mapping.
-  7. Add tests next to `server/src/tests/llmProviderAdapters*.test.ts` (the adapter's whole request and answer) and
-     `llmResponsesApi.test.ts` (the Responses API helpers).
+  7. Add tests next to the adapter tests over `llmProviderAdaptersHarness.ts` (the adapter's whole request and answer)
+     and `llmResponsesApi.test.ts` (the Responses API helpers).
 
 ## Tests
 
@@ -338,9 +355,9 @@ and `credentialId` stay on the profile record.
   ([test-harness](test-harness.md) `Slow-test table`).
 - `e2e`: `e2e/apiKeys.spec.ts` (key editing and profile binding through the real server); `e2e/chatBinding.spec.ts` (two
   bound chats reach a mock provider with their own model and `max_tokens`).
-- Adapter oracle: `server/src/tests/llmProviderAdapters*.test.ts` freeze time and ids and record upstream calls over
-  `llmProviderAdaptersHarness.ts`. The core file's reference values come from recorded browser output. Fake timers drive
-  the tool-call retry waits.
+- Adapter oracle: `server/src/tests/llmProviderAdapters*.test.ts`, `llmOpenAiAdapters.test.ts` and
+  `llmGoogleTools.test.ts` record upstream calls over `llmProviderAdaptersHarness.ts`. The core file freezes time and
+  ids, and its reference values come from recorded browser output. Fake timers drive the tool-call retry waits.
 - `server/src/tests/llmStreamParsing.test.ts` runs the adapters over the real transport with explicit upstream reads and
   checks the SSE and delta contract.
 - `server/src/tests/llmRequestsHarness.ts` `fakeStore` stands in for the `ResourceStore` under `createLlmRequests`, over

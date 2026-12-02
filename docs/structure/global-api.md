@@ -63,7 +63,7 @@
   with RisuAccess tools and uses `src/etc/Airisu.webp` for the portrait.
 - `src/ts/sourcemap.ts`'s `translateStackTrace` resolves original stack positions. `src/ts/licenses.ts`'s
   `CCLicenseData` maps Creative Commons licenses. `src/ts/util/inlayTokens.ts` re-exports `replaceInlayTokens` from
-  `shared/inlayTokens.ts` to scan chat inlays linearly.
+  `shared/inlayTokens.ts`, which HypaV3 summaries use to replace inlay tokens.
 - `shared/textHash.ts`: `textHash` specifies the hash and encodings. Preserve its output for the completion notification
   tag in `shared/notifications.ts` and `historyDigest` in `shared/contextReport.ts`.
 
@@ -99,13 +99,19 @@
 - `alertInput` takes `{ secret: true }` as its fourth argument. `AlertComp` passes it to `TextInput`, whose
   `data-plugin-secret` marker excludes credentials, including visibly typed text, from
   [plugin keyboard listeners](plugin-sandbox.md#limitations).
-- The save adapter emits `resourceReloaded`. Other writers use the same reload notice for chat trash, a refused memory
-  edit, or an OOC answer overtaken by another writer. At restore, `resourceSync.svelte.ts` waits for the terminal
-  notice's OK before reloading. The plugin key gate stays closed through the acknowledgement and reload.
+- The save adapter emits `resourceReloaded`. Other writers use the same reload notice for chat trash, a refused memory,
+  translation or OOC answer edit, and a character write refused in favor of character trash. At restore,
+  `resourceSync.svelte.ts` waits for the terminal notice's OK before reloading. The plugin key gate stays closed through
+  the acknowledgement and reload.
 - Review in `ReloadNotice` and Settings open the same [recovery dialog](draft-recovery.md#recovery-drafts).
   `ReloadNotice` renders `RecoveryDrafts.svelte` outside the notice panel, so Settings can open it after dismissal.
 - `alertChatOptions` offers Chat History. `SideChatList.svelte` rechecks the captured chat's active membership before
   opening its [capture dialog](chat-history.md#routes-and-client).
+- A popup editor opened from an alert records it as its parent (`parentAlertForElement` in `alertQueue.ts`, called by
+  `src/ts/popupEditorSession.svelte.ts`). The lookup finds a connected opener's `data-alert-dialog` ancestor registered
+  with `registerAlertLayer` whose handle is the visible alert; otherwise the editor has no parent.
+  `onVisibleAlertRemoval` closes that editor as `invalidate` when the alert leaves, and `alertLayerZIndex` paints other
+  alerts above the editor ([layers](ui-theming.md#dialogs-popovers-and-portals)).
 
 ## Invariants
 
@@ -123,7 +129,8 @@
 ## Recipes
 
 - Add an alert by extending `alertData` and its helper in `alert.ts`, then adding a render and answer branch in
-  `AlertComp.svelte`. Follow the first guard and layer comment above it. For a new Enter answer, update
+  `AlertComp.svelte`. Follow the first guard and layer comment above it. A new wrapper keeps `data-alert-dialog`,
+  `use:registerAlertLayer={shownHandle}`, and `style:z-index={alertZIndex}`. For a new Enter answer, update
   `answerDialogKey` in `src/ts/hotkey.ts`.
 - Change save behavior in [the save adapter](resource-sync.md#save-cycle) and `src/ts/storage/records.svelte.ts`. See
   [persisted records](persistence.md#scope).

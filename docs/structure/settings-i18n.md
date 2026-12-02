@@ -64,7 +64,9 @@ Look for contracts in module headers, export comments, and component `<script>` 
 
 ### Settings navigation
 
-- `src/lib/Setting/Settings.svelte`: `navGroups`, the search field (`language.settingsSearch`), and `runJump`.
+- `src/lib/Setting/Settings.svelte`: `navGroups`, the search field (`language.settingsSearch`), and `runJump`. Its
+  module-script `pages` table maps each menu index to a page imported on first open (`lazyComponent` in
+  `src/ts/gui/lazyComponent.svelte.ts`). The page container, and with it `runJump`, mounts only after that import.
 - `SettingsMenuIndex` selects the page: the named values in `src/ts/settingsMenu.ts` (re-exported by
   `src/ts/stores.svelte.ts`), the URL slugs in `src/ts/router/routes.ts` ([app-shell](app-shell.md)). Other pages go by
   number, such as 13, the prompt template editor.
@@ -86,6 +88,10 @@ Pages live in `src/lib/Setting/Pages/`.
 - Display's Notifications section holds `display.notification` (`NotificationToggle`) and then
   `display.completionWaitMaxSeconds`. See [Invariants](#invariants) for commits and
   [plugin sandbox](plugin-sandbox.md#state) for the remote completion hold.
+- Display's Custom CSS section includes `Display/CssImportHosts.svelte`. It validates exact domains or HTTPS URLs
+  through `shared/cssImportPolicy.ts`, then writes `ui.allowedCssImportHosts` through the CSS trust actions so chat
+  styles update immediately. The approval policy and session banner belong to
+  [CSS rendering](cbs-rendering.md#shared-styles).
 - `ModelSettings` and `PromptPresetSettings` combine handwritten preset controls with registry items. See
   [Model settings pages](llm-requests.md#settings-pages) and [aux selectors](media-aux.md#settings).
 - `ModelSettings` shows `saveSignatures` for a `geminiThinking` model regardless of streaming. See
@@ -183,9 +189,9 @@ Pages live in `src/lib/Setting/Pages/`.
   target before the file chooser. If that chat disappears, the newly imported preset stays in the list and the default
   selection stays put. Delete repairs `selectedId` only when it names the deleted preset.
 - See [backup flows](backup-sync-hub.md#flows) for the Storage page's snapshot wait, refusals and notices.
-- `bootstrap.ts` installs records before applying the UI locale. Its `watchRemoteRecords` reapplies the locale and
-  display settings after a remote `ui` record is installed. A local change uses `lang.uiLanguage`'s `onChange` in
-  `src/ts/setting/languageSettingsData.svelte.ts`.
+- `bootstrap.ts` installs records before applying the UI locale and awaits the locale before and after journal recovery.
+  Its `watchRemoteRecords` reapplies the locale and display settings after a remote `ui` record is installed. A local
+  change uses `lang.uiLanguage`'s `setValue` in `src/ts/setting/languageSettingsData.svelte.ts`.
 
 ## State
 
@@ -211,7 +217,9 @@ Pages live in `src/lib/Setting/Pages/`.
   (`oocToggleValues` in `shared/ooc.ts`) ignores non-string values. It travels in `.risup` files; the upstream export
   omits it.
 - `changeLanguage` replaces the exported `language` object. Read it at the point of use so module initialization cannot
-  capture stale strings.
+  capture stale strings. It is async: English is bundled and the other locales are imported on first use. Only the
+  latest call applies, and a failed import falls back to English. Await it before reading `language` for the new locale,
+  as the `lang.uiLanguage` setter and the `translang` export do.
 - `settingsOpen` and `SettingsMenuIndex` control the page. The picker stores `openPresetList`, `openModelPresetList`,
   and `openPersonaList` hold `false` when closed, `true` for a tab pick, or `{ chatRef }` for a chat binding.
 
@@ -240,19 +248,15 @@ Pages live in `src/lib/Setting/Pages/`.
   takes `componentProps: { noAccordion: true }` in a collapsible section.
 - Keep a conditional item with the item its condition reads. A page-wide gate such as `translator` or `translatorType`
   can span sections, including Translation's Behavior and Cache.
-- Display's Custom CSS section includes `Display/CssImportHosts.svelte`. It validates exact domains or HTTPS URLs
-  through `shared/cssImportPolicy.ts`, then writes `ui.allowedCssImportHosts` through the CSS trust actions so chat
-  styles update immediately. The approval policy and session banner belong to
-  [CSS rendering](cbs-rendering.md#shared-styles).
 - See `getSettingValue` and `setSettingValue` in `src/ts/setting/utils.ts` for read and write precedence.
 - `SettingCheck` leaves an absent optional field unset on mount, including in collapsed groups. `CheckInput` displays it
   as false until a user edit.
 - `SettingNumber` uses `clampOnCommit` for `display.completionWaitMaxSeconds`, `storage.chatTrashDays`, and the chat
   history numbers. While typing, non-finite input leaves the record alone. Commit restores the configured default on an
-  empty box and floors finite input before clamping for these whole-unit fields. Bounds and defaults come from
+  empty box. With `wholeNumber` (the first two) it floors finite input before clamping. Bounds and defaults come from
   `COMPLETION_WAIT_MAX_SECONDS`, `CHAT_TRASH_DAYS`, and the `CHAT_HISTORY_*` ranges in `shared/database.ts`.
-- A `clampOnCommit.normalize` commits through the server's own normalizer instead of the floor and clamp, so the box
-  shows what the server keeps: the chat history size cap keeps 0 (no cap) and raises other values to its minimum.
+- The chat history numbers commit through their `clampOnCommit.normalize`, the server's own normalizer, so the box shows
+  what the server keeps: the chat history size cap keeps 0 (no cap) and raises other values to its minimum.
 - See the `SettingSelect.svelte` and `SettingSegmented.svelte` module headers for option resets. A preset switch with
   the same visible option values preserves the new preset's stored value, even when its option is hidden.
 - Keep secrets out of preset fields. Use `llmSecrets` for profile credentials and `src/lib/UI/GUI/SecretInput.svelte`
@@ -280,8 +284,8 @@ Pages live in `src/lib/Setting/Pages/`.
 ## Recipes
 
 - Add a settings page: give it a menu index in `src/ts/settingsMenu.ts`, a slug in `SETTINGS_PAGES`, a navigation entry
-  and mount branch in `Settings.svelte`, and a page hit in `searchIndex.ts` (`PAGES`). Register its section arrays for
-  item search with `placeSections` or standalone arrays with `placeItems`. Check the route, page search and
+  and a `pages` entry in `Settings.svelte`, and a page hit in `searchIndex.ts` (`PAGES`). Register its section arrays
+  for item search with `placeSections` or standalone arrays with `placeItems`. Check the route, page search and
   `e2e/settingsPages.spec.ts`.
 - Add a declarative setting:
   1. Define and default its field using the [persisted field recipe](persistence.md#recipes).
@@ -343,9 +347,9 @@ Pages live in `src/lib/Setting/Pages/`.
   undone by one move, and it needs another tab's change inside one gesture.
 - A live update of the `providers` section installs new rule objects, so an unchanged rule's row identity changes
   (`recordValueIdentity` in `PromptDataItem.svelte`), `TextAreaInput.svelte` closes the popup session as stale, and text
-  typed in a rule's popup editor since it opened is not written back; removing an earlier rule also collapses the row.
-  Saved text and inline edits are kept. Decision: owner, 2026-11-21 (found-issues review): it needs the user's second
-  device, and a fix changes the shared popup guard.
+  typed in a rule's popup editor is not written back but kept as an unsaved draft (`src/ts/gui/editorDrafts.svelte.ts`).
+  Removing an earlier rule also collapses the row. Saved text and inline edits are kept. Decision: owner, 2026-11-21
+  (found-issues review): it needs the user's second device, and a fix changes the shared popup guard.
 
 ### Gotchas
 

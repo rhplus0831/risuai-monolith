@@ -74,7 +74,9 @@ A server job does not use the tab's registry (`createJobTools` has the rules; ch
   through the `mcpList` and `mcpTool` callbacks (`src/ts/network/jobChannel.ts`).
 - `internal:aiaccess`, `internal:risuai`, and `internal:graphmem` run on the server over the job's data (`shared/mcp/`).
 - See `createJobTools` for which servers are skipped. A failed listing after a remote handshake or a failed tab listing
-  propagates to `server/src/lua/bindings.ts`, which fails the request without retrying.
+  fails the request without retrying. A reply job other than `preview` lists first in prompt assembly
+  (`toolSchemaTokens` in `server/src/prompt/runner.ts`), and `server/src/lua/bindings.ts` reuses that set. A
+  detached-scope memory request passes `toolSet: null` and lists nothing; other requests list in the bindings.
 
 Standalone tab requests sent to `/api/llm/request` run their tool loops on the server:
 
@@ -112,7 +114,9 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 
 ## Coupling
 
-- MCP consumers: `request.ts` and the provider adapters, `PlaygroundMCP.svelte`, `IrisModal.svelte`/`iris.ts`.
+- MCP consumers in the tab: `request.ts` and `transport.ts`, `jobChannel.ts`, `PlaygroundMCP.svelte`,
+  `ModuleSettings.svelte` (`importMCPModule`), and `IrisModal.svelte`/`iris.ts` (`RisuAccessClient`). On the server, the
+  provider adapters reach job tools through the tool loop in `server/src/llm/requests.ts`.
 - Changes to plugin MCP registration or callbacks reach the plugin host's
   [load and reset](plugin-sandbox.md#load-and-reset) and [hook entry points](plugin-sandbox.md#hook-entry-points).
 - MCP discovery reads the enabled modules' `mcp.url` through `getModuleMcps` in the tab and `jobModules` on the server.
@@ -125,10 +129,11 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 - Both remote clients allow at most four outstanding ping replies per client, dropping excess pings without closing the
   session; success or failure releases a slot, and each admitted reply keeps its deadline.
 - Every `tools/list` page must have a successful HTTP status, no RPC error, and a `tools` array, which may be empty. A
-  failed page rejects the listing without caching a partial list; recovery fetches every page again.
+  failed page or a discovery limit below rejects the listing without caching a partial list; recovery fetches every page
+  again.
 - Keep the discovery limits aligned across clients: 32 pages, 512 entries, 1 MiB of JSON-encoded entries, and no
   repeated cursor. `mcplib.ts` `listEntries` measures raw tool and prompt entries. The server's `getToolList` measures
-  normalized tool descriptors after dropping invalid entries. Rejected listings leave no partial cache.
+  normalized tool descriptors after dropping invalid entries.
 - Tab RisuAccess writes use the mutation modules shared with [plugin writes](plugin-data-access.md#invariants). Job
   writes use the shared validation and a revision-checked resource batch in `createInternalMcps`. Both hosts return
   `Error:` for a refused value and leave the record untouched.
@@ -170,6 +175,9 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 - `mcplib.test.ts`: a fake `fetchNative`. `mcpLeases.test.ts`: a fake `MCPClient` with gated calls.
 - `server/src/tests/mcp.test.ts` covers client transports and OAuth with injected `fetch`. `mcp.jobTools.test.ts` covers
   the registry, job tool set, and owner callbacks. `mcpInternal.test.ts` covers internal tools over a real store.
+  `mcpSse.test.ts` covers the shared framing in `shared/mcp/sse.ts` alone.
+- `server/src/tests/mcpTestHarness.ts`: the scripted remote server of `mcp.test.ts` and `mcp.jobTools.test.ts`. Look up
+  `recorder` (a recording `fetch`), `streamable`, `legacy`, and `ioOf` (a stub `McpIo`).
 - `util/playwright/checkMcpFixes.mjs`: a manual browser check with a local MCP server that can refuse a token and rotate
   the refresh grant.
 - `filesystemclient.test.ts` covers filesystem tool advertisement and dispatch without a selected directory. Not tested:

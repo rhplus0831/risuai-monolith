@@ -17,7 +17,8 @@
 - `server/src/prompt/memory/memoryTasks.ts`: rebuild task execution and chaining; `createMemoryTasks`' rebuild comments,
   `rebuildWork`, `rebuildOpen`, `commitOfRebuild`, `commitRebuildFlush`, `swapRebuild`, `noteRebuildStop`.
 - `server/src/data/memoryStore.ts`: `MEMORY_STAGED_TABLES`, the shared `createRecordSet` write path, and the
-  `createMemoryTables` rebuild contract. Other surfaces: [records](records.md).
+  `createMemoryTables` rebuild contract; `chapters.planRemap` for the swap's chapter members. Other surfaces:
+  [records](records.md).
 - `server/src/data/chatStore.ts`: rebuild schema; `MEMORY_REBUILD_TABLES_SQL`, `CHAT_OPEN_SCHEMA_SQL`.
 - `server/src/data/resourceStore.ts`: rebuild transaction boundary and staged writer access; `store.memory.rebuild`,
   `staged`, `rebuilding`. Owner: [server resources](../server-resources.md).
@@ -91,8 +92,9 @@ cost preview shares planning through `rebuildEntryPlan`.
 `rebuildSeed` supplies pages and threads before the writer starts. `seededPage` owns page choices and marked sections,
 including the [reshaped mark](pages.md#what-a-merge-or-split-does-to-history). Stable page ids let writer patches
 address the seeded records. Events are never seeded. `rebuildChanges` compares live records at the swap, so a retraction
-during the run counts. `swappedEvent` owns the exact source match for corrected text and the transfer of trust marks and
-adoption lineage, including lineage through a retracted overlap.
+during the run counts. `swappedEvent` owns the transfer of corrected wording, trust marks and adoption lineage,
+including lineage through a retracted overlap. Corrected title and summary cross verbatim; several overlapping
+corrections are joined in live storage order, so writer length targets never shorten a person's text.
 
 `rebuildSeed` keeps only threads without `openedBy`, including their stored reminder answers and the ids of the pages
 their `who` names. Threads with `openedBy` lose those answers at the swap. A fresh rebuild removes all old threads and
@@ -108,10 +110,11 @@ job. `rebuildChanges` requires a staged event for an ordinary or fresh rebuild t
 A fresh rebuild (`fresh`, the panel's Start over) seeds an empty record set. A completed swap removes old records and
 page trash, while a regular rebuild and a backfill keep the page trash. See `rebuildChanges` for the write sets.
 
-During a run, chapters change only at a completed [swap](#the-swap). The store drops them for rebuild and fresh and
-keeps them for backfill. A fold can change event placement without changing event ids or text. Timeline's
-`memoryChapterOutOfDate` can then flag a chapter whose member order changed. The `chapterAuto` follow-up runs only after
-ordinary detached recording.
+During a run, chapters change only at a completed [swap](#the-swap). A rebuild's swap remaps the members of replaced
+events onto the staged events that cite the same sources and keeps the old synopsis marks, so a changed or unmatched
+member reads stale. A chapter left with no live member goes. Fresh deletes every chapter and backfill keeps them. A fold
+can change event placement without changing event ids or text. Timeline's `memoryChapterOutOfDate` can then flag a
+chapter whose member order changed. The `chapterAuto` follow-up runs only after ordinary detached recording.
 
 ### Backfill
 
@@ -134,8 +137,8 @@ the task with pending events available for resume and writes no flush row.
 
 `swapRebuild` rechecks the live hold, reads live records and their revision, builds `rebuildChanges`, then calls
 `store.memory.rebuild.swap`. `server/src/data/resourceStore.ts` wraps `server/src/data/memoryStore.ts`'s swap in one
-transaction. The live write moves the memory revision once. The store's `swap` contract owns chapter deletion by stored
-mode, staged-run transfer, prompt pruning, and rollback.
+transaction. The live write moves the memory revision once. The store's `swap` contract owns the chapter remap and
+deletion by stored mode, staged-run transfer, prompt pruning, and rollback.
 
 Each run tracks held candidates within its staged windows so repeat mentions can qualify for auto-promotion. A rebuild
 or backfill keeps live held candidates except those represented by a page after the swap. A fresh rebuild clears the
@@ -169,13 +172,13 @@ send could write live records through a gap run or hand-off that the swap would 
 | Checkpoint load                                        | Refused as `generating` via `loadLocked`; `busy` would also bar saves                                       |
 | Move chat to trash                                     | Invalidates the task and preserves the run and its resume flag. Generation and abandon refuse while trashed |
 | Permanent chat deletion or purge                       | `invalidate` ends the task. The chat cascade removes the run and staging                                    |
-| Whole-chat replace                                     | Task ends; `noteSourceReplaced` prevents resume; abandon still works                                        |
+| Whole-chat replace                                     | Task ends; `noteSourceReplaced` drops staging and prevents resume; abandon still works                      |
 | Message edit or confirmed delete                       | `reconcileMessageChanges` reacts on live records, then staging                                              |
 | In-flight window's source changed                      | Stops `windowChanged`; resume rereads that window                                                           |
 | Live writer past admission                             | `commitWindow` refuses `windowChanged`; staged `rebuildStore` reports no run                                |
 | Algorithm switched away                                | `rebuilding` releases job/load locks; run waits for the panel to return                                     |
 | Maintenance, shutdown, restart                         | Task ends, run stays; no automatic resume or startup scan                                                   |
-| Snapshot restore                                       | `DELETE FROM chats` cascades the run away                                                                   |
+| Snapshot restore                                       | `DELETE FROM chats` cascades the run away; the install also clears orphan staged rows                       |
 
 The job and checkpoint-load lock follows `rebuilding`, which uses the chat's stored mode and the global fallback for
 Legacy chats. A detached task checks the current algorithm in `rebuildOpen` at window, commit, advance, chain, and swap
@@ -261,16 +264,19 @@ beside the rebuild buttons. The comparison starts no work; a person must press. 
 
 ### Limitations
 
+Decisions: Structured Memory slice 6b, archive, unless an entry names another.
+
 - A staged event that is stale or marked for re-record waits through the pre-swap flush and keeps its pending field in
-  the live records. It takes part once eligible again or is replaced by re-recording.
+  the live records. It takes part once eligible again or is replaced by re-recording. Decision: Structured Memory Writer
+  Cost D28.
 
 - A stopped run keeps its lock across restarts while the chat selects Structured Memory. Pausing leaves the run in
   place.
 - Backfill leaves existing pages, the scene, and threads as they stand. See [Backfill](#backfill) for historical writes.
 - A rebuild forgets reverts on sections with no mark: such a section is written anew, its history goes, and the writer
-  can propose the change again.
+  can propose the change again. Decision: Structured Memory slice 7b, archive.
 - A fresh rebuild forgets everything a person did to the records, and the confirmation says so; it does not touch the
-  chat's stored HypaV3 summaries, which keep their own reset.
+  chat's stored HypaV3 summaries, which keep their own reset. Decision: owner, 2026-11-09.
 - A person's state change on a writer's thread does not survive a rebuild: only `openedBy` says whose a thread is.
 - Old receipts stay on their messages with their event and run ids. Fill gaps can record a reply while its receipt line
   still says failed. The context meter clears that writer state when [the health read](read.md#the-read-path) returns
@@ -281,12 +287,15 @@ beside the rebuild buttons. The comparison starts no work; a person must press. 
 - The cost preview's `record` mode has no cadence, so `everyK` above 2 overstates calls.
 - The analysis input estimate can run high in English and low in Korean. It excludes patches, compaction, and output.
   See the [measured range](../../reports/measurements/server/structured-memory-2026-11-03.md#the-cost-preview).
+  Decision: owner, 2026-11-08.
 - A build that predates the rebuild tables ignores them, including the run lock. A later swap can lose records that
   build writes while a run is stopped. Snapshot validation accepts the extra tables and restore drops their rows.
 
 ### Gotchas
 
 - A snapshot's size includes a stopped run's staged rows, prompts in `input` included, until the run ends.
+- Corrected wording spreads like a pin: each staged event overlapping a corrected event takes its title and summary, so
+  a regroup that splits one corrected event repeats that text on each part.
 - A rebuild's run rows join the Log, but prompt retention follows [the writer's replay rule](writer.md#a-writer-run):
   staged settlements prune staged prompts and the swap prunes the combined history. Checkpoint saves still read the
   remaining run text ([Limitations](lifecycle.md#limitations)).

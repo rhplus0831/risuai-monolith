@@ -65,10 +65,10 @@ there is no memory report. `loadJobScope` applies the chat's preset through `cha
 `shared/chatMemory.ts`; its comment owns fallback.
 
 1. `selectMemory` reconciles readable events against stored messages before retrieval
-   ([reconciliation](lifecycle.md#reconciliation-and-repairs)). `coveredMessages` decides which history can leave;
-   `recordedMessages` reads the stored events to prevent the writer repeating them. The greeting is outside the turn
-   count. An active unsuppressed citation can cover a changed greeting. Only a matching citation can supply its text as
-   evidence (`rawWindow` in `shared/structuredMemory.ts` and `evidenceItems` in `retrieve.ts`).
+   ([reconciliation](lifecycle.md#reconciliation-and-repairs)). The `step.ts` header owns what `coveredMessages` and
+   `recordedMessages` each decide. The greeting is outside the turn count. An active unsuppressed citation can cover a
+   changed greeting. Only a matching citation can supply its text as evidence (`rawWindow` in
+   `shared/structuredMemory.ts` and `evidenceItems` in `retrieve.ts`).
 2. `selectMemory` checks the card's required pages before retrieval can embed. Going over `requiredCap` or over the
    total budget with the required frame alone raises `memoryRequiredOverCap` with the pages and token counts, including
    in previews and after a gap run. `preflightMemoryCard` disables similarity if no enabled optional frame has room.
@@ -94,9 +94,10 @@ timeline, title-only flow at zero flow target, and full-event deduplication acro
 warming use `structuredMemoryEmbeddingLanes` independently of the applied maximum.
 
 `prepareRetrieval` anchors the story date to the newest **placed, dated** event, even in the raw window. Flow and event
-lines use `storyDateDistance` in `shared/structuredMemory.ts`. Under `volatileBeforeLastUser`, the volatile part repeats
-the anchor before its first heading if it carries an event with a generated relative label. `buildMemoryCard` charges
-both copies to the card budget.
+lines use `storyDateDistance` in `shared/structuredMemory.ts`. `volatileBeforeLastUser` is on unless a preset turns it
+off (`normalizeStructuredMemorySettings`). With it, every lane and the anchor go to the volatile part, and the stable
+part keeps only the rule header, so a changing card leaves the prompt prefix stable. The `card.ts` header owns the
+layout.
 
 The meter and Preview share `MemoryManifest`. Only the meter passes its report through `standingMemoryReport` with the
 open chat's [health facts](#the-health-badge) and newest reply's receipt. The helper's comment owns the replacement of a
@@ -121,7 +122,7 @@ The receipt line follows receipt-only feed patches in Structured Memory chats wi
 it in the `mobilechat` and `cardboard` footers. A local send or known job disables revert. On expansion,
 `MemoryReceiptLine` shows the input and output counts and uses `memoryModelLabel` for the model. It reads contents for
 an existing-page refusal and uses the saved receipt title when available. Changes open Pages through
-`requestMemoryPanelTarget`. A deferred receipt describes its window even after a later flush.
+`requestMemoryPanelTarget`.
 
 ### The Log
 
@@ -129,7 +130,8 @@ an existing-page refusal and uses the saved receipt title when available. Change
 caches its full record at the list revision until refresh. The first-page totals stay available across pagination.
 Without one, `memoryRunSummaryView` totals the loaded runs. Summary ratios use input and output tokens and available
 totals by kind and stage. The recording, flush, chapter/review, and issue filters apply to loaded rows. Issues include
-failures, warnings, and failed stages. JSON export reads the whole Log and includes any prompts still stored for
+failures, warnings, and failed stages. Cards mount in windows of `ROWS_PER_WINDOW`; moving the window or the filter
+drops expanded details. JSON export reads the whole Log and includes any prompts still stored for
 [writer retries](writer.md#a-writer-run).
 
 Cards show kind, trigger, local start time, resolved model, and stage chips, with legacy stage models as a fallback. A
@@ -147,8 +149,10 @@ then the saved name, and gives missing custom models a localized label.
 
 `hypaV3ModalOpen` mounts this panel when the selected chat uses Structured Memory. It starts on Pages unless
 `takeMemoryPanelTarget` names a tab. Components load as their tabs are selected, and tab state is keyed by chat
-identity. `beginContentsRead` sequences panel, Pages, Threads, and Held replies. Preview runs on demand.
-`chatEntry(ref)` supplies preset settings.
+identity. `beginContentsRead` sequences panel, Pages, Threads, and Held replies. Concurrent contents reads of one chat
+at the same resource epoch and settled write count share a request (`readStructuredMemoryContents`), and the last reader
+to leave aborts it ([the read routes](records.md#the-read-routes)). Each tab except Preview aborts its reads on teardown
+or a chat change; Preview ignores a stale answer. Preview runs on demand. `chatEntry(ref)` supplies preset settings.
 
 Contents from `server/src/routes/structuredMemory.ts` supplies `adoption`, `rebuild`, `recordedLanguage`, `health`,
 `unsupportedPages`, and `heldCandidates`; the tab's HypaV3 mirror decides none. A
@@ -360,57 +364,67 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
 
 ### Limitations
 
+- A deferred receipt describes its own window. A later flush updates records and leaves that receipt in place. Decision:
+  Structured Memory Writer Cost D34.
 - `verified` reads assembly's returned prompt. Plugin replacers and `request` triggers run later on every attempt, so
   removed lines still read verified; a provider gathering system entries (Ooba mode) undoes placement. A tag left in a
-  kept message (an old echo, a paste) verifies a lost line.
+  kept message (an old echo, a paste) verifies a lost line. Decision: D8, archive.
 - An ordinary preview runs the start trigger, whose edits can commit, and counts in `statics.messages`. An
-  [OOC preview](../server-generation.md#prompt-job-execution) skips the trigger and uses a detached chat.
+  [OOC preview](../server-generation.md#prompt-job-execution) skips the trigger and uses a detached chat. Decision:
+  Structured Memory slice 3c and OOC Session, archive.
 - A tab older than the `structuredMemory` kind reads such a report as none and shows an older one.
 - The receipt line knows nothing of the hold. On a held chat a newest reply with no receipt still offers record now, and
   the press gets the 409. After the choice an `awaitingAdoption` receipt keeps its words with no button until a run
-  replaces it, and Coverage reads it `skipped`. The panel's writer line is right throughout.
+  replaces it, and Coverage reads it `skipped`. The panel's writer line is right throughout. Decision: Structured Memory
+  slice 6c, archive.
 - Coverage's gap and leaving rows read the stored greeting and messages, where a send reads processed text: a reply a
   script blanks counts as a turn here, and uncovered history that no longer fits also trims at send time. The panel says
-  so, and a preview is the exact form.
+  so, and a preview is the exact form. Decision: Structured Memory D8, archive.
 - A press that re-records an event can also record ordinary windows open under its message if the re-record windows
   leave room under `maxWriterWindows`. The shared `pressMemoryRecord` cost preview and confirmation apply
-  ([cost preview](rebuild.md#the-cost-preview)).
+  ([cost preview](rebuild.md#the-cost-preview)). Decision: Structured Memory D3, archive.
 - Coverage counts tokens with the tab's scope, whose model settings fall back when a chat's binding is missing, and a
   refresh with unchanged texts does not recount after a tokenizer change.
 - Timeline rereads chapters only on `refresh` and after its own chapter actions and edits: a chapter change from another
-  tab, or one that lands while another fence keeps the panel read-only, shows on the next `refresh`.
+  tab, or one that lands while another fence keeps the panel read-only, shows on the next `refresh`. Decision: Timeline
+  Chapter Synopses C16, 2026-11-18.
 - A Timeline search hit opened while a coverage reread is out settles in Read from the held coverage. If that reread
-  marks the event retracted, Read keeps no row and shows no notice; the Manage segment lists the event.
+  marks the event retracted, Read keeps no row and shows no notice; the Manage segment lists the event. Decision: owner,
+  2026-11-21 (found-issues review): the window is narrow and nothing is lost.
 - A test run refuses Plugin models and request triggers that need a tab. It leaves request, diagnostics and job logs.
+  Decision: Structured Memory slice 7c, archive.
 - A test run replays over the records as they stand, so the window's own changes are already on the pages, and its
   answer can differ from what the run recorded. It costs up to two calls and asks first about neither.
 - A custom prompt may leave out `{{slot::rules}}`: `takenBack` still shows in the cast, without the rule that says to
   respect it. The test run lists the slot. `memoryWorkCost` does not know a custom prompt's size.
 - A seeded prompt is a copy: a later change of a default frame does not reach it, though a change of a slot's text does.
 - A chat too large for a health read (`unavailable`) lists no flagged page, so it shows no Evidence missing tab and its
-  flagged sections have no keep or one-press revert; the page history's revert still works.
+  flagged sections have no keep or one-press revert; the page history's revert still works. Decision: owner, 2026-11-10.
 - The badge is a last observation: memory writes publish nothing, so a writer run or another tab's repair shows at the
-  next read.
+  next read. Decision: Structured Memory slice 7e, archive.
 - The badge uses report-derived gap and stale exclusions only for the open chat. Without a held report it derives
-  staleness from stored stale events and pending repairs.
-- A reload loses the over-cap mark, and only the tab that followed the job holds it.
+  staleness from stored stale events and pending repairs. Decision: Structured Memory slice 7e, archive.
+- A reload loses the over-cap mark, and only the tab that followed the job holds it. Decision: Structured Memory slice
+  7e, archive.
 - Gap is the last send's dropped tokens, which a later recording does not rewrite, and a screened reply counts once it
-  trims.
+  trims. Decision: Structured Memory slice 7e, archive.
 - `overBudgetSections` counts code points, not `memorySectionOverBudget`'s UTF-16 units, so a body with astral
   characters near its budget can read differently.
 - A screened reply can stay in the writer's context-only `previous` slot, and a user message strands when the next reply
-  is already recorded.
+  is already recorded. Decision: Structured Memory slice 7e, archive.
 - Tokenization and cache reads dominate `selectMemory` in long chats. Recounting identical text within selection saved
-  little; assembly has counts that selection could reuse. Late lanes can starve at small contexts. See
-  [measurements](../../reports/measurements/server/structured-memory-2026-11-03.md).
+  little; assembly has counts that selection could reuse. Late lanes can starve at small contexts. Decision: Found
+  Issues Decisions, 2026-11-08 ([measurements](../../reports/measurements/server/structured-memory-2026-11-03.md)).
 - Measurements of the default lane shares (`STRUCTURED_MEMORY_LANE_SHARES`) cover only the fixture chats. A small share
   can starve a lane's core round. Lending and the timeline's extension can spend what a lane leaves. A preset sets
-  shares in `laneShares` under `auto` or token counts in `laneTargets` under `manual`.
+  shares in `laneShares` under `auto` or token counts in `laneTargets` under `manual`. Decision: Structured Memory
+  Recent Timeline D8 (owner, 2026-11-11); shares became a preset setting at the owner's request on 2026-11-12.
 - The timeline batch-counts full candidates. In nine-probe medians for 1,000-turn ko/en fixtures (2026-11-12,
   `bb2ede7d6`), on-demand counting saved 91–164 of about 2,600 tokenizer calls and 9–15 ms of about 600 ms at 3,276 and
   6,553 tokens, within run-to-run spread. At 50,000 tokens it saved no calls, and sequential counting could require up
-  to 200 network round trips. Small budgets can lose a long on-stage page at the default page share. See
-  [costs and lane shares](../../reports/measurements/server/structured-memory-timeline-2026-11-11.md).
+  to 200 network round trips. Small budgets can lose a long on-stage page at the default page share. Decision: Recent
+  Timeline D14, 2026-11-11
+  ([costs and lane shares](../../reports/measurements/server/structured-memory-timeline-2026-11-11.md)).
 - The story date can lag in an unrecorded or undated tail. Only Gregorian dates get distance labels, and a date without
   a year counts as within the past year of the story. See the
   [design review](../../reports/audits/plan-runner/structured-memory-story-dates-2026-11-18.md).

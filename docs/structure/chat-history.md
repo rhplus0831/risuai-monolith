@@ -28,13 +28,17 @@
   settles after the worker ended.
 - `server/src/data/contentPages.ts`: `cutRowPages`, `contentPageHash`, `MAX_PAGE_ROWS` and `MAX_PAGE_BYTES`, the
   page-cutting rule `checkpointStore.ts` and the history store both call.
-- `server/src/data/chatHistoryCapture.ts`: a private SQLite read snapshot, page validation, streaming chat JSON, import
-  sanitization against live settings, and atomic chat and memory restoration.
+- `server/src/data/chatHistoryCapture.ts`: the download and restore path. `openCapture` holds a private read snapshot of
+  one capture and validates and yields its pages; `captureStream` sends the chat JSON; `restoreCapture` sanitizes
+  against live settings and creates the chat; `CaptureRefusal` carries the refusal code. The store's `read` and
+  `compose` serve the store tests only: `compose` normalizes each message with `normalizeCandidateFields`, and `read`
+  answers `memoryRows` beside the envelope.
 - `server/src/data/chatHistoryFile/examineRunner.ts` and `examineWorker.ts`: one worker per pass, one outstanding
   examine request, with only capture results crossing threads and write-fence invalidation after commits or termination.
 - `shared/chatHistory.ts`: the reasons (`CHAT_HISTORY_REASONS`), lineage states, capture and lineage summaries,
-  `ChatHistoryEnvelope`, `ChatHistoryPassResult`, `ChatHistoryDeleteScope`, the list, pin and delete limits, and the
-  routes' paths (`CHAT_HISTORY_PATH` and one per route), request and answer types, and `ChatHistoryErrorCode`.
+  `ChatHistoryEnvelope`, `ChatHistoryPassResult`, `ChatHistoryDeleteScope`, the list, pin and delete limits, the
+  replacement token check `isChatHistoryGeneration`, the routes' paths (`CHAT_HISTORY_PATH` and one per route), answer
+  types, and `ChatHistoryErrorCode`.
 - `server/src/routes/chatHistory.ts`: `registerChatHistoryRoutes`. Its header states each route's answer and status
   codes, the query and body rules, why history reads have no epoch, restore's maintenance gate, and transfer lifetimes.
   `CHAT_HISTORY_POST_PATHS` are the six POST paths whose 64 KiB cap (`CHAT_HISTORY_BODY_BYTES`) replaces the app's body
@@ -47,15 +51,16 @@
   `ChatHistoryRunAnswer`.
 - `server/src/data/chatHistoryLoss.ts`: `createChatLossCapture`, the binding behind the resource store's
   `beforeChatLoss` hook. Its header states when it examines, what it never does, and why `enabled` is not caught.
-  `errors()` is what each pass reports as `hookErrors`.
+  `hasHeadroom` (or an injected `admit`) is its disk admission. `errors()` is what each pass reports as `hookErrors`.
 - `server/src/data/resourceStore.ts` `createResourceStore` option `beforeChatLoss`, which it hands to
   `createChatTables`; `chatStore.ts` calls it in `applyGroup`'s `replace` and `remove` cases, `deleteChat` and
   `deleteCharacter`.
 - `server/src/app.ts`: builds the store, the loss capture over it and the `ui` record's `chatHistoryEnabled`, and the
-  pass; registers the routes with the authenticated limiter, the same setting read, `snapshots.track`, and
-  `chatHistoryShutdown`; exempts the import from the body limit; classifies `/api/chat-history` with the request history
-  for shutdown and `no-store`; starts the pass in `startBackgroundTasks`, and closes the history file after the pass
-  drained, the tracked operations ended, and before the resource store in `dispose`.
+  pass, wiring `afterCapture` and `snapshots.onMaintenance` to the pass; registers the routes with the authenticated
+  limiter, the same setting read, `snapshots.track`, and `chatHistoryShutdown`; exempts the import from the body limit;
+  classifies `/api/chat-history` with the request history for shutdown and `no-store`; starts the pass in
+  `startBackgroundTasks`, and in `dispose` closes the history file after the pass and the tracked operations ended,
+  before the resource store.
 - `src/ts/checkpoints/chatHistory.svelte.ts`: the client. Its header states the request rule (sign-in, one 30 s deadline
   over the fetch and the body, `no-store`, no epoch header or save admission), why `runChatHistoryPass` has none, how a
   refusal keeps its `ChatHistoryErrorCode`, and what `newChatFromCapture` and `saveCaptureFile` do;
@@ -92,29 +97,34 @@
   as `first`.
 - The read transaction and the history write both run in one synchronous call, so a capture is the chat as last
   committed, also when called from inside an open resource-store write transaction.
+- Reading, page cutting and hashing finish before the history write takes its lock (`BEGIN IMMEDIATE`). The write reads
+  the lineage again and answers `upToDate` when the main connection or the pass's worker stored the same or a newer key
+  for that chat meanwhile.
 - Incremental capture reuses page hashes when page text is unchanged. Unchanged chat or memory revisions reuse their
   validated page manifests without rereading the corresponding source rows; damaged reusable pages are rebuilt.
-- `read(captureId)` composes the envelope `{ type: "risuChat", ver: 2, data, folders: [], structuredMemory? }`, with
-  each page checked against its hash. Candidates are normalized with `normalizeCandidateFields` as a checkpoint's
-  `compose` does. It answers `memoryRows` beside the envelope; removing memory receipts and a sealed `hypaV3Data` is
-  left to the client that writes the chat or file.
+- The memory manifest page also lists the capture's dependencies: the character's asset keys and the inlay records its
+  messages and metadata name. Restore uses them to recreate missing inlay records.
 
 ### Pass and cleanup
 
 - `chatKeys()` answers every chat's key with its lineage standing (`none`, `same`, `changed`) as a plain array, and
   `markOrphans()` stamps `orphanedAt` once when a lineage's chat is gone and clears it when the chat exists again.
   `recordPass` and `lastPass` keep a pass's result in `historyMeta`.
-- `cleanup({ days, maxMb })` first reads which chats exist; a failed read answers `failed` and deletes nothing.
-  Protected captures are every pinned one and the newest capture of every lineage whose chat exists, trashed or not.
-- In one write transaction, the cleanup's age rule deletes unprotected captures older than `days`; the newest capture of
-  a lineage whose chat is gone ages from `orphanedAt` instead, and is kept while that is unset. The size rule then
-  deletes the oldest unprotected captures (`createdAt`, then `seq`) one at a time while the counted bytes exceed `maxMb`
-  MiB (0: no cap), and sets the over-cap flag when only protected captures are left over it.
+- `cleanup({ days, maxMb, liveChats })` takes the chats `markOrphans()` found, or reads which chats exist; a failed read
+  answers `failed` and deletes nothing. Protected captures are every pinned one and the newest capture of every lineage
+  whose chat exists, trashed or not.
+- The age rule deletes unprotected captures older than `days` in write transactions of at most 256 captures
+  (`TRIM_BATCH`); the newest capture of a lineage whose chat is gone ages from `orphanedAt` instead, and is kept while
+  that is unset. The size rule then deletes unprotected captures while the counted bytes exceed `maxMb` MiB (0: no cap):
+  `timed` and `first` captures before `beforeLoss` ones, each group oldest first (`createdAt`, then `seq`).
+- Each size batch takes the shortest prefix whose freed pages bring the bytes under the cap, counting a shared page only
+  when every capture naming it goes. When only protected captures are left over the cap, it sets the over-cap flag.
 - Last, the cleanup removes lineages with no capture and an `orphanedAt`. Only a lineage whose newest capture went has
   its key cleared, so a lineage that lost older captures only is not read again.
-- `incrementalVacuum({ stepPages, shouldStop, yieldTurn })` runs `PRAGMA incremental_vacuum` in steps of one synchronous
-  turn each, yielding between them, until the free-page count is 0, `shouldStop` answers true, the store closes, or a
-  step frees nothing (a file without incremental auto-vacuum).
+- `incrementalVacuum({ stepPages, maxSteps, shouldStop, yieldTurn })` runs `PRAGMA incremental_vacuum` in steps of one
+  synchronous turn each, yielding between them. It stops at a free-page count of 0, after `maxSteps` steps (default 16),
+  when `shouldStop` answers true or the store closes, or when a step frees nothing (a file without incremental
+  auto-vacuum). The pass then checkpoints the history WAL unless the run was interrupted.
 - The pass runs two minutes after `startBackgroundTasks`, then, after each timed run ends, after the `ui` record's
   `chatHistoryMinutes` read at that moment. A manual `run` starts no timer. A run answers `running`, `closed`,
   `maintenance`, or `unavailable` without doing anything, otherwise `ran` with the result it kept through `recordPass`.
@@ -124,20 +134,30 @@
   failed size read is the pass's `error`.
 - A chat `chatHeld` holds is skipped and stays a candidate, since its key did not move. File-backed passes use
   `examineRunner.ts` / `examineWorker.ts` for each candidate's `examine`, keeping full-chat work off the serving thread.
-  The worker closes before cleanup or history replacement. Only `captured` counts as a capture.
-- On or off, the run then calls `markOrphans()`, `cleanup()` with the normalized `chatHistoryDays` and
-  `chatHistoryMaxMb`, and `incrementalVacuum()`, which stops when the run would.
+  Only `captured` counts as a capture. The worker is terminated and awaited when the run ends, before its result is
+  kept.
+- Maintenance (`snapshots.onMaintenance`) and a history file install call `pass.pause()`: it aborts the run, awaits its
+  worker, and refuses runs (`maintenance`) until the returned release.
+- On or off, the run then reads the settings again, and calls `markOrphans()`, `cleanup()` with the normalized
+  `chatHistoryDays` and `chatHistoryMaxMb`, and `incrementalVacuum()`, which stops when the run would.
+- After a capture before a loss, `requestCleanup()` coalesces one `markOrphans()` and `cleanup()` into a later turn,
+  after the resource write returned. It skips them while the pass is closed, paused, or running, during maintenance, or
+  after the epoch moved, and logs a failure once.
 
 ### Before a loss
 
 - The resource store calls `beforeChatLoss(characterId, chatId)` inside its write transaction before the first write of
   a `replace` op, of a `remove` op naming two or more ids, of a permanent delete (`changeChatTrash("delete")`, which the
-  trash purge calls too), and of each chat of a character's delete (`applyChanges` and `delete`). A one-id `remove`, the
-  other by-id and `meta` ops, the structured memory routes and `replaceAll` do not call it; the pass covers them.
-- With the store available and `chatHistoryEnabled` on, the hook calls `examine(characterId, chatId, "beforeLoss")`: the
-  capture is the chat as last committed, without the batch's earlier ops, and stays when the batch rolls back. A second
-  call for the chat in one batch answers `upToDate`. An examine that throws or answers `failed` adds one to `errors()`,
-  and only the first is logged; `unavailable` counts nothing.
+  trash purge calls too), and of each chat of a character's delete (`applyChanges`, `delete`, and
+  `changeCharacterTrash("delete")`). A one-id `remove`, the other by-id and `meta` ops, the structured memory routes and
+  `replaceAll` do not call it; the pass covers them.
+- With the store available and `chatHistoryEnabled` on, the hook first checks disk headroom beside the resource
+  database: free space of at least `max(256 MiB, 3 × database and WAL bytes)` plus `max(5%, 64 MiB)` of that. Without
+  it, the hook captures nothing and counts nothing.
+- Otherwise it calls `examine(characterId, chatId, "beforeLoss")`: the capture is the chat as last committed, without
+  the batch's earlier ops, and stays when the batch rolls back. A second call for the chat in one batch answers
+  `upToDate`. An examine or headroom check that throws, or an examine that answers `failed`, adds one to `errors()`, and
+  only the first is logged; `unavailable` counts nothing. Any other answer calls the pass's `requestCleanup()`.
 
 ### Routes and client
 
@@ -145,10 +165,10 @@
   `status()` with the `chatHistoryEnabled` setting, and an unavailable store as a 200 with its reason; `GET chats` is
   `listLineages` (`characterId`, `notConnected=1`), `GET captures` is `listCaptures`, and `POST pin` and `delete` call
   their store methods. A list's `limit` over `MAX_CHAT_HISTORY_LIST_LIMIT` is clamped to it.
-- The former full-envelope read endpoint is removed. `POST /api/chat-history/download` takes `{ id, includeMemos? }`;
-  `POST /api/chat-history/restore` takes `{ id, createdAtLabel? }`. Both validate fields, message pages, and the memory
-  manifest and pages against their hashes before success, yielding with `setImmediate` between pages. Missing captures
-  return 404 `missing`; corrupt pages or manifests return 422 `corrupt` before download headers or live writes.
+- `POST download` takes `{ id, includeMemos? }`; `POST restore` takes `{ id, createdAtLabel? }`. Both go through
+  `openCapture`, which validates fields, message pages, and the memory manifest and pages against their hashes before
+  success, yielding with `setImmediate` between pages. Missing captures return 404 `missing`; corrupt pages or manifests
+  return 422 `corrupt` before download headers or live writes.
 - Download holds a private SQLite snapshot through preflight and streaming, so concurrent deletion or history import
   cannot change its pages. It emits `application/json; charset=utf-8` as a `ReadableStream<Uint8Array>`, reading one
   page at a time with backpressure. Neither a whole chat envelope nor its full JSON string is assembled. Cancellation
@@ -161,7 +181,12 @@
   before preparation and again inside the transaction. It assigns a UUID, appends a non-empty date label to the captured
   name (lineage name fallback), removes pin and unknown folder, keeps valid memos, and applies imported binding,
   translator, toggle, and memory preset/profile checks against live settings.
-- `store.applyChanges` prepends the chat and publishes it to open tabs, leaving the current selection alone.
+- Restore reads `store.epoch()` at admission, before the body. An epoch that moved by the body read, by the end of
+  preparation, or inside the write (`assertEpoch`, `applyChanges`'s `epoch`) answers 409 `epochMismatch`, so a capture
+  never lands in a store restored meanwhile.
+- `store.applyChanges` creates the inlay records the capture's dependencies list and the live store lacks, prepends the
+  chat, and publishes both to open tabs, leaving the current selection alone. A downloaded file carries no inlay
+  records.
 - Restore validates memory in page-sized chunks with `parseRestoredRecords`, removing event `rerecord` and source
   revisions. Valid records restore atomically through `tx.restoreMemory` with fresh event revisions. The answer is
   `{ chatId, characterId, name, memoryOutcome }`: `none`, `restored`, or `skipped`. Refused memory still creates the
@@ -188,26 +213,27 @@
 
 ### History file
 
-- `POST export` checks free space for the live file and its WAL, then the worker writes a `VACUUM INTO` copy under
-  `save/.tmp` on a read-only connection of its own: one snapshot, so a capture committed meanwhile is wholly in or out,
-  with `user_version` and auto-vacuum kept and a rollback journal. The answer is that file with its `Content-Length`. A
-  second export returns 409 `running` until the first export's cleanup completes.
-- Its preparation and send are one `track`ed lifetime with one finalizer, which removes the copy once the worker ended
-  and the body closed, failed, or was cancelled. The client leaving or a shutdown terminates the worker, and during the
-  send errors the body instead of ending it, so a cut download never looks whole.
-- `POST import[?replace=1]` takes the file as the raw body under `maxImportBytes`, one import at a time. While the
-  history holds captures and `replace=1` is absent it answers 409 `replaceRequired` with their count before reading the
-  body. It then spools the body under `save/.tmp` and walks it in the worker; a refusal is 400 `invalidFile`.
+- `POST export` checks free space for the live file and its WAL, then the worker writes a one-snapshot copy under
+  `save/.tmp` (`copyChatHistoryFile`). The answer is that file with its `Content-Length`. A second export returns 409
+  `running` until the first export's cleanup completes.
+- The export's tracked lifetime, its one finalizer, and why a cut download never looks whole: see the header of
+  `server/src/routes/chatHistory.ts` and `stagedCopyStream`.
+- `POST import[?replace=1&generation=…]` takes the file as the raw body under `maxImportBytes`, one import at a time.
+  Before reading the body it answers 409 `replaceRequired` with the capture count and the current `generation` token
+  when the history holds captures and `replace=1` is absent, or when `replace=1` comes without that exact token. It then
+  spools the body under `save/.tmp` and walks it in the worker; a refusal is 400 `invalidFile`.
 - Import checks disk space for a declared length up front or in allowances of up to 4 MiB while spooling an
   unknown-length body. After validation it checks for twice the staged file size before install. Transfer disk shortages
   return 507 `insufficientStorage`, including `ENOSPC`.
-- After a last check of the shutdown and the client, with no await after it, `install` checks the file is the one walked
-  and attaches it read-only. One write transaction reads the capture count again (`replaceRequired` without `replace`),
-  deletes every row, copies the file's with their seqs, clears every pin and lineage key, and recounts the counted
-  bytes. It detaches after the transaction, and `writeCount` advances.
+- The route then calls `pass.pause()`, which drains the pass's worker, and, after a last check of the shutdown and the
+  client with no await after it, `install`. It checks the file is the one walked and attaches it read-only. One write
+  transaction answers `replaceRequired` again when the generation moved or captures exist without `replace`, refuses a
+  file over the pin cap, deletes every row, and copies the file's with their seqs and pins. It clears every lineage key,
+  recounts the counted bytes, and rotates the generation. It detaches after the transaction, and `writeCount` advances.
 - So the next pass examines every chat, and the next cleanup removes captures older than the retention; `lastPass` and
   `overCap` stay this server's. The panel sends the picked `File` once without `replace`, asks on `replaceRequired`
-  naming the count and the cleanup, then sends it again with `replace`. Neither transfer has a deadline.
+  naming the count and the cleanup, then sends it again once with `replace` and the answered generation. Neither
+  transfer has a deadline.
 
 ## State
 
@@ -221,20 +247,23 @@
   version change. Corrupt memo pages report false in lists and pin answers; download and restore still reject them.
 - Kept in `historyMeta`: the last cleanup's over-cap answer (`overCap`), which `status()` reports, false before any
   cleanup; neither a delete nor an import resets it.
+- Kept in `historyMeta`: the replacement `generation`, a random token that every commit changing captures, lineages,
+  pages or pins, or installing a file, replaces. `replacementState()` reads it with the capture count, and an import's
+  `replace` must name it, so a confirmation given for one history never replaces a changed one.
 - Settings, in the `ui` record (normalized by `normalizeUi`, read by the pass at each run, Metatron-only in an upstream
   export): `chatHistoryEnabled` (default on), `chatHistoryMinutes` (10 to 1440, default 60), `chatHistoryDays` (1 to
   3650, default 30), and `chatHistoryMaxMb` (0 for no cap, or 64 to 1048576; default 2048).
 - Process memory: `writeCount()`, from 0 at each open, advanced by each commit that adds or removes a capture or page
-  (an import's too); whether a history file import runs; the pass's timer, its running run, and the failure kinds it has
-  logged; the loss capture's error count and whether it logged one. A shortage is logged again only after a check that
-  found space.
+  (an import's too), and by `noteExternalWrite()` for a worker's commit or a terminated worker request; whether a
+  history file import runs; the pass's timer, its running run, and the failure kinds it has logged; the loss capture's
+  error count and whether it logged one. A shortage is logged again only after a check that found space.
 
 ## Coupling
 
 - [Asset mark](self-host-server.md#asset-mark): `createAssetLifecycle` takes the store as `history`. Everything a
-  capture holds that can name an asset (page texts, previews, field names) is a live root; a new place a capture keeps
-  text joins `readReferenceChunk`'s sources. An unavailable store leaves every scan incomplete, so no sweep runs, and
-  `writeCount()` is the sweep's second freshness baseline.
+  capture holds that can name an asset (page texts, the manifest's dependencies included, previews, field names) is a
+  live root; a new place a capture keeps text joins `readReferenceChunk`'s sources. An unavailable store leaves every
+  scan incomplete, so no sweep runs, and `writeCount()` is the sweep's second freshness baseline.
 - [Server resources](server-resources.md#checkpoint-tables): a change to the page-cutting rule in `contentPages.ts`
   changes checkpoint pages too; the checkpoint tests guard their stored format.
 - [Structured memory](structured-memory/records.md): a new record kind, or a renamed table, reaches the capture reader
@@ -243,8 +272,9 @@
 - [Chat store](chat-store.md): the downloaded envelope must stay one `importChatEnvelope` accepts
   ([characters](characters-modules.md)). Server restoration mirrors its import sanitization and publishes the created
   chat through the resource feed.
-- [Server backups](server-backups.md): the maintenance gate and the resource store's epoch stop a run; a restore gives
-  every chat another key, so the next pass examines every chat.
+- [Server backups](server-backups.md): maintenance pauses the pass, and the maintenance gate and the resource store's
+  epoch stop a run and refuse a restore; a whole-store restore gives every chat another key, so the next pass examines
+  every chat.
 - [Settings](settings-i18n.md#invariants): the Storage page commits each number through its shared normalizer, so the
   field shows what the server keeps; a change to a range or normalizer reaches both.
 
@@ -271,12 +301,15 @@
 - The pass never writes the resource store and nothing it does throws out of its timer: a `failed` or `unavailable`
   outcome is the pass's `error` (an unavailable store stops it), an unexpected error is caught at the run's boundary,
   and each kind is logged once.
-- A run stops before its next chat, and makes no orphan mark or cleanup, once the pass closes, maintenance is active, or
-  `store.epoch()` differs from the run's start: a whole maintenance window can begin and end during one await.
-- A settings read that fails runs nothing: the defaults could delete captures a longer retention keeps.
+- A run stops before its next chat, and makes no orphan mark or cleanup, once the pass closes or is paused, maintenance
+  is active, or `store.epoch()` differs from the run's start: a whole maintenance window can begin and end during one
+  await.
+- A settings read that fails runs nothing after it: the first read gates the captures, the second, after the last yield,
+  the orphan marks and the cleanup. The defaults could delete captures a longer retention keeps.
 - The routes carry no epoch header, since the history is not part of the store's epoch. History reads answer during
-  whole-store maintenance; restore refuses it because it writes a live chat. The admission middleware refuses them
-  during shutdown (the history file closes at dispose) and makes every answer `no-store`, a 429 or 413 included.
+  whole-store maintenance; restore refuses it, and a moved epoch, because it writes a live chat. The admission
+  middleware refuses them during shutdown (the history file closes at dispose) and makes every answer `no-store`, a 429
+  or 413 included.
 - A history store failure never fails or alters the write a capture before a loss precedes: it is caught, counted and
   logged once per server run. The `chatHistoryEnabled` read is on the resource store's connection inside that write and
   is not caught: SQLite can roll the transaction back on a read error, and a caught error would let the write's later
@@ -284,9 +317,10 @@
 
 ## Recipes
 
-- Capture another chat field or record kind: extend the reader in `examineChat` and the composer in `compose` together,
-  keep `contentHash` over everything a restore depends on, and raise `SCHEMA_VERSION` if stored rows change meaning.
-  Extend the import's walk in `chatHistoryFile/validate.ts` with it.
+- Capture another chat field or record kind: extend the reader in `examineChat`, `openCapture` and `restoreCapture` in
+  `chatHistoryCapture.ts`, and the store's `compose` together, keep `contentHash` over everything a restore depends on,
+  and raise `SCHEMA_VERSION` if stored rows change meaning. Extend the import's walk in `chatHistoryFile/validate.ts`
+  with it.
 - Change the history tables: the walk compares an uploaded file's layout with `HISTORY_TABLES_SQL`, so earlier exports
   are refused unless `SCHEMA_VERSION` rises and the walk and `install` take the earlier version too.
 - Add a route: register it in `registerChatHistoryRoutes`, add its path to `shared/chatHistory.ts` and its template to
@@ -300,8 +334,10 @@
 - Retention, the pin cap and the vacuum: `pnpm --silent test:agent server/src/tests/chatHistoryRetention.test.ts`, with
   a clock passed in.
 - The pass: `pnpm --silent test:agent server/src/tests/chatHistoryPass.test.ts`, with fake timers, an injected disk
-  check and yield, and a held yield for maintenance, epoch and drain cases; its last two tests run the whole server
-  context through `createResourceTestClient` (`chatHistoryPass` options).
+  check and yield, and a held yield for maintenance, epoch and drain cases; some tests run the whole server context
+  through `createResourceTestClient` (`chatHistoryPass` options), and the worker cases use a real worker.
+- Before-loss disk admission, the coalesced cleanup, and the size rule's `beforeLoss` priority:
+  `pnpm --silent test:agent server/src/tests/storageGc.test.ts`.
 - Captures before a loss: `pnpm --silent test:agent server/src/tests/chatHistoryLoss.test.ts`, on a real resource store
   and history file.
 - Asset roots: the chat history cases in `pnpm --silent test:agent server/src/tests/assetLifecycle.test.ts`, on a real
@@ -309,8 +345,6 @@
 - The routes: `pnpm --silent test:agent server/src/tests/chatHistoryRoutes.test.ts`, through `createResourceTestClient`
   with the pass's injected disk check and yield; the file routes' replace answers, caps, tracked lifetime, and
   staged-copy cleanup are there too, with the file worker held by a spy.
-- Capture routes cover preflight corruption, page yields, cancellation and shutdown, snapshots through deletion, import
-  sanitization, atomic memory restore, malformed-memory skipping, and captures exceeding 32 MiB of memory.
 - The history file: `pnpm --silent test:agent server/src/tests/chatHistoryFile.test.ts` (an export read back into an
   emptied store, each refused tampering, and the sweep after an import), through `createResourceTestClient`.
 - The settings: their normalizers in `server/src/tests/normalizeSections.test.ts`, the cap field's commit in
@@ -324,6 +358,7 @@
   client mock `createChatHistoryMock` (`src/ts/checkpoints/tests/chatHistoryMock.ts`), which the dialog's test shares.
 - The page-cutting rule: the checkpoint tests in [server resources](server-resources.md#tests) guard that checkpoint
   pages did not change.
+- E2E: `e2e/chatHistoryAndTrash.spec.ts` recovers a permanently deleted chat from its capture.
 
 ## Known Hazards
 
@@ -341,8 +376,10 @@
 - A chat brought back from a capture is an imported chat: no pin, bindings to review, and, when the chat held memory
   rows, no memory receipts. Its memory has no runs, its events lose source `createdRevision` and `rerecord`, and records
   refused by `parseRestoredRecords` or the memory store are skipped with a notice while the chat is created.
-- Before-loss capture still runs synchronously inside the resource write transaction, once per affected chat. Timed
-  passes use a worker, and incremental reuse avoids rewriting unchanged pages. A first capture still reads all content.
+- Before-loss capture runs synchronously inside the resource write transaction, once per affected chat, and a first
+  capture reads all content. Timed passes use a worker, and incremental reuse avoids rewriting unchanged pages.
+- A capture before a loss is skipped without a count or log line while disk headroom is short; the loss is then covered
+  only by the last timed capture (SRV2-7, `f22b83c39`).
 - Restore assembles the new chat and serialized memory rows page by page, yielding between pages; the final
   `applyChanges` transaction remains synchronous and its memory and write cost grow with the restored content. Download
   stays bounded by page size. A single oversized stored row is indivisible, and a long download keeps its WAL snapshot

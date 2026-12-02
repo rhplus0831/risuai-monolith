@@ -39,7 +39,8 @@
 
 - `src/ts/tokenizer.ts`: `tabTokenScope`, `tokenScopeKey`, `jobTokenScope`, `countTokens`, `countTokensInScope`,
   `tokenizeAccurate`, `tokenCountInput`, and `ChatTokenizer` for tab counts. See `countTokens` for batching, per-text
-  refusals, and isolated requests for cancellable counts.
+  refusals, and isolated requests for cancellable counts. `countTokensBatchInScope` counts a list under one signal, one
+  request at a time, for the input hooks' translator history (`src/ts/process/inputHooks.ts`).
 - `src/ts/tokenCountField.ts` `createTokenCountField`: the reusable UI count lifecycle. Editor call sites and component
   behavior are indexed in [UI](ui-theming.md#editor-token-counts).
 - `src/lib/Playground/PlaygroundTokenizer.svelte`: the inspector calls `encodeWithTokenizer` in `src/ts/tokenizer.ts`
@@ -54,10 +55,12 @@
   than `LONG_TEXT_UNITS` (131,072 UTF-16 units) uses the long worker. Shorter texts, texts at the threshold, and
   explicit `load` calls use the ordinary worker. See `workerHost.ts` for each queue, idle retirement, replacement after
   failure, disposal, and reconstruction of worker errors so the count route can recognize text refusals.
-- Both token routes forward disconnects to the worker set. For a running local count or encode, `createWorkerTokenizers`
-  terminates the long worker or discards the ordinary worker's eventual answer. `createTokenCounter` fences cache writes
-  and forwards the shared Google count's signal to its local fallback. `countLocal` takes no caller signal.
-- The count and encode routes share eight in-flight slots. Once those are full, another authenticated request gets 429.
+- `createWorkerTokenizers` shares concurrent `count` or `encode` calls with the same family and text as one worker call.
+  Each encode waiter gets its own copy of the ids.
+- Both token routes forward disconnects to the worker set. When the last caller of a running local count or encode
+  leaves, `createWorkerTokenizers` terminates the long worker or discards the ordinary worker's eventual answer.
+  `createTokenCounter` fences cache writes and forwards the shared Google count's signal to its local fallback.
+  `countLocal` takes no caller signal.
 - `count` looks up a local count in the in-memory id cache when enabled, then in the persistent cache. A miss fills the
   persistent cache. With `useTokenizerCaching` on, the worker returns ids that also fill the id cache. With it off, only
   the count crosses the worker boundary. Google counts, refusals, aborts, `encode`, and `countLocal` leave the
@@ -119,7 +122,8 @@
   ([slow-test table](test-harness.md#slow-test-table)). No tokenizer-focused e2e spec.
 - `tokenWorker.test.ts`: scripted worker ports and fake idle timers control queue and retirement ordering. The real
   worker's latch holds posted work until the test releases or terminates it.
-- `tokens.test.ts` injects a Google fetch to control replies and cancellation.
+- `tokens.test.ts` injects a Google fetch to control replies and cancellation. Its "shared cold worker calls" block
+  holds a scripted worker port to observe call sharing and per-caller aborts.
 - `tokenRoutes.test.ts` controls the request disconnect and holds token work to observe the signal.
 - `tokenCountCache.test.ts` uses a temporary SQLite file and an injected clock and trim budget.
   `tokenCountVersions.test.ts` pins the family counts used for cache versioning.
@@ -147,11 +151,11 @@
   including expensive texts below the threshold. See the
   [timing measurements](../reports/measurements/server/tokenizer-worker-2026-11-22.md#the-plans-in-process-figures).
   Decision: Tokenizer Worker D4 and D10 (owner, 2026-11-22).
-- Stopping a job or a memory task does not end the count it started: only the count route, the encode route, and the
-  runner's tool-schema count pass a signal ([deferred work](../backlog/deferred-work.md#tokenizer-worker)). A stopped
-  job's count over the limit holds the long worker, and the long calls behind it, until it ends, and a Google count
-  whose fallback is still encoding keeps one of the eight Google slots. Decision: Tokenizer Worker Q3 (owner,
-  2026-11-22).
+- Stopping a job or a memory task does not end the count it started: only the count route, the encode route, the
+  runner's tool-schema count, and the Structured Memory scene budget read (`savedSceneBudget`) pass a signal
+  ([deferred work](../backlog/deferred-work.md#tokenizer-worker)). A stopped job's count over the limit holds the long
+  worker, and the long calls behind it, until it ends, and a Google count whose fallback is still encoding keeps one of
+  the eight Google slots. Decision: Tokenizer Worker Q3 (owner, 2026-11-22).
 - Multimodal counts are estimates. See `shared/prompt/imageTokens.ts` for the GPT-4o image fallback and when
   `NON_IMAGE_TOKENS` applies. Decision: owner, 2026-11-10 (known-issues review).
 
