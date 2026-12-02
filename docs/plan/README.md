@@ -6,9 +6,9 @@ their last commit and path, and the [backlog](../README.md) holds what they left
 
 - [Structured Memory Quality and Latency](structured-memory-quality-and-latency.md): fix page-name matching,
   unavailable health masking, stuck pending-patch batching, and Korean copy gaps; include matched extra slots
-  on auto characters with per-send transparency and events-lane diagnostics; parallelize retrieval embeddings
-  and card tokenization with a job embeddings meter; and add thread title editing, compare-and-apply section
-  compaction, and explicit Page Trash pruning.
+  on auto characters with per-send transparency and events-lane diagnostics; parallelize card tokenization
+  with a job embeddings meter; and add thread title editing, compare-and-apply section compaction, and
+  explicit Page Trash pruning.
 
 When a plan is completed or retired, remove its file and active link and record it
 in the archive, following the archive's procedure for the plan's open items. Use `None`

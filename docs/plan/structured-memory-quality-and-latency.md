@@ -1,6 +1,8 @@
 # Structured Memory Quality and Latency (2026-12-03)
 
-Status: not started.
+Status: slices landed: 1 (350fa64c0). Audited before its run:
+[report](../reports/audits/plan-runner/structured-memory-quality-and-latency-2026-12-03.md) (no P1 open; A1, A4,
+A5, and A11 narrowed; A12 is a Limitation).
 
 Sources: the owner's 2026-12-02 Structured Memory review (evaluating user-visible behavior and RP quality
 apart from API billing), two read-only GPT-6-Astra adversarial reviews that pruned over-engineered or risky
