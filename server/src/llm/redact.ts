@@ -1,3 +1,6 @@
+import { secretValues, WRITE_ONLY_KINDS, type WriteOnlyKind } from "../../../shared/llmSecrets.ts";
+import type { Database } from "../../../shared/database.ts";
+import type { SECTION_FIELDS } from "../../../shared/sections.ts";
 import type { RequestDb } from "./settings.ts";
 import { redactUrlCredentials, REDACTED, SECRET_HEADERS } from "../../../shared/logRedaction.ts";
 
@@ -8,7 +11,7 @@ export { REDACTED, redactHeaderText } from "../../../shared/logRedaction.ts";
  * fail results, previews, callback payloads, and tool records. Never applied to the request sent
  * upstream.
  *
- * - Every credential value of the request (the `llmSecrets` keys, `google.accessToken`,
+ * - Every credential value of the request (the `llmSecrets` and auxiliary `secrets` keys, `google.accessToken`,
  *   `hordeConfig.apiKey`, `novelai.token`, `vertexPrivateKey`, `vertexAccessToken`, each
  *   `OaiCompAPIKeys` value, every named credential's key and client email, the parts of a
  *   Bedrock `accessKeyId:secretAccessKey:region` credential, and each Vertex token handed out) is
@@ -27,21 +30,6 @@ export { REDACTED, redactHeaderText } from "../../../shared/logRedaction.ts";
  * opaque callback/tool data rather than rewrite it. `trimPartial` removes a trailing secret prefix from bounded
  * captures after full-value redaction.
  */
-
-const STRING_SECRET_FIELDS = [
-    "openAIKey",
-    "claudeAPIKey",
-    "openrouterKey",
-    "nanogptKey",
-    "mistralKey",
-    "cohereAPIKey",
-    "ollamaApiKey",
-    "novellistAPI",
-    "mancerHeader",
-    "supaMemoryKey",
-    "vertexPrivateKey",
-    "vertexAccessToken",
-] as const;
 
 /** Per-request secret matching and deep string-value projection; `add` extends all later matching immediately. */
 export type Redactor = {
@@ -64,40 +52,17 @@ export type Redactor = {
 };
 
 /**
- * Collects stored provider credentials, compatibility keys, and named keys/client emails, including colon-separated
- * key components. Returns duplicates and empty strings unchanged; `createRedactor` deduplicates forms and ignores empties.
+ * Collects stored provider and auxiliary credentials, compatibility keys, and named keys/client emails,
+ * including colon-separated key components. Returns duplicates and empty strings unchanged; `createRedactor` deduplicates forms and ignores empties.
  */
-export function collectSecrets(db: Partial<RequestDb>): string[] {
-    const secrets: string[] = [];
-    const record = db as Record<string, unknown>;
-    for (const field of STRING_SECRET_FIELDS) {
-        const value = record[field];
-        if (typeof value === "string") {
-            secrets.push(value);
-        }
-    }
-    const google = db.google as { accessToken?: unknown } | undefined;
-    if (typeof google?.accessToken === "string") {
-        secrets.push(google.accessToken);
-    }
-    const horde = db.hordeConfig as { apiKey?: unknown } | undefined;
-    if (typeof horde?.apiKey === "string") {
-        secrets.push(horde.apiKey);
-    }
-    const novelai = db.novelai as { token?: unknown } | undefined;
-    if (typeof novelai?.token === "string") {
-        secrets.push(novelai.token);
-    }
-    if (db.OaiCompAPIKeys && typeof db.OaiCompAPIKeys === "object") {
-        for (const value of Object.values(db.OaiCompAPIKeys)) {
-            if (typeof value === "string") {
-                secrets.push(value);
-            }
-        }
-    }
+export function collectSecrets(
+    db: Partial<RequestDb> & Partial<Pick<Database, (typeof SECTION_FIELDS)["secrets"][number]>>,
+): string[] {
+    const secrets = (Object.keys(WRITE_ONLY_KINDS) as WriteOnlyKind[]).flatMap((kind) => secretValues(db, kind));
     for (const credential of Object.values(db.credentials ?? {})) {
         if (typeof credential?.key === "string") {
-            secrets.push(credential.key, ...credential.key.split(":"));
+            // The full value came from the shared leaf table; retain its component redaction too.
+            secrets.push(...credential.key.split(":"));
         }
         if (typeof credential?.clientEmail === "string") {
             secrets.push(credential.clientEmail);

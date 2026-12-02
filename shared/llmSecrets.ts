@@ -1,6 +1,5 @@
-// The write-only `llmSecrets` kind: which paths of the record are credentials, the path codec of
-// `/api/llm-secrets/*`, and the masked projection a client reads. Both runtimes compile this file;
-// keep it free of DOM types and runes.
+// Write-only settings kinds: credential paths, route families, and masked client projections.
+// Both runtimes compile this file; keep it free of DOM types and runes.
 
 /** The flat string credentials of the record (`SECTION_FIELDS.llmSecrets`). */
 export const FLAT_SECRET_FIELDS = [
@@ -34,8 +33,77 @@ export const SECRET_MAP_FIELDS = ["OaiCompAPIKeys"] as const;
  */
 export const SECRET_ENTRY_MAPS = { credentials: "key" } as const;
 
-export type FlatSecretField = (typeof FLAT_SECRET_FIELDS)[number];
-export type NestedSecretField = keyof typeof NESTED_SECRET_FIELDS;
+/** Auxiliary credentials remain in their existing stored section. */
+export const AUX_FLAT_SECRET_FIELDS = [
+    "NAIApiKey",
+    "elevenLabKey",
+    "voyageApiKey",
+    "huggingfaceKey",
+    "fishSpeechKey",
+    "stabilityKey",
+    "falToken",
+] as const;
+export const AUX_NESTED_SECRET_FIELDS = {
+    deeplOptions: "key",
+    deeplXOptions: "token",
+    hypaCustomSettings: "key",
+    openaiCompatImage: "key",
+    wavespeedImage: "key",
+    googleSearchCredentials: "apiKey",
+} as const;
+
+const RETIRED_SECRET_CONTAINERS = ["modelPresets", "customModels"] as const;
+
+export const WRITE_ONLY_KINDS = {
+    llmSecrets: {
+        route: "/api/llm-secrets",
+        flat: FLAT_SECRET_FIELDS,
+        nested: NESTED_SECRET_FIELDS,
+        maps: SECRET_MAP_FIELDS,
+        entries: SECRET_ENTRY_MAPS,
+        retired: [...RETIRED_SECRET_CONTAINERS, "proxyKey"],
+        refusedContainers: RETIRED_SECRET_CONTAINERS,
+        maskMissingNested: false,
+        trim: false,
+        merge: "whole",
+        discard: "path",
+    },
+    secrets: {
+        route: "/api/secrets",
+        flat: AUX_FLAT_SECRET_FIELDS,
+        nested: AUX_NESTED_SECRET_FIELDS,
+        maps: [],
+        entries: {},
+        retired: [],
+        refusedContainers: [],
+        maskMissingNested: true,
+        trim: true,
+        merge: "fields",
+        discard: "record",
+    },
+} as const;
+export type WriteOnlyKind = keyof typeof WRITE_ONLY_KINDS;
+export function isWriteOnlyKind(kind: string): kind is WriteOnlyKind {
+    return Object.hasOwn(WRITE_ONLY_KINDS, kind);
+}
+export function secretSpec(kind: WriteOnlyKind): {
+    route: string;
+    flat: readonly string[];
+    nested: Readonly<Record<string, string>>;
+    maps: readonly string[];
+    entries: Readonly<Record<string, string>>;
+    retired: readonly string[];
+    refusedContainers: readonly string[];
+    maskMissingNested: boolean;
+    trim: boolean;
+    merge: "whole" | "fields";
+    discard: "path" | "record";
+} {
+    return WRITE_ONLY_KINDS[kind];
+}
+
+export type FlatSecretField = (typeof FLAT_SECRET_FIELDS)[number] | (typeof AUX_FLAT_SECRET_FIELDS)[number];
+export type NestedSecretField = keyof typeof NESTED_SECRET_FIELDS | keyof typeof AUX_NESTED_SECRET_FIELDS;
 export type SecretEntryMap = keyof typeof SECRET_ENTRY_MAPS;
 
 /** One credential's place in the record. */
@@ -62,9 +130,9 @@ export function isMaskedLeaf(value: unknown): value is MaskedLeaf {
     );
 }
 
-/** A stored value's masked leaf: set only for a non-empty string; a hint only for a long one. */
-export function maskedLeaf(value: unknown): MaskedLeaf {
-    if (typeof value !== "string" || value === "") {
+/** A stored value's status: auxiliary keys must be nonblank; hints require a long string. */
+export function maskedLeaf(value: unknown, kind: WriteOnlyKind = "llmSecrets"): MaskedLeaf {
+    if (typeof value !== "string" || (secretSpec(kind).trim ? value.trim() : value) === "") {
         return { set: false, hint: "" };
     }
     return { set: true, hint: value.length >= HINT_MIN_LENGTH ? value.slice(-HINT_LENGTH) : "" };
@@ -98,21 +166,23 @@ function encodeId(id: string): string {
     return ID_PREFIX + encodeSegment(id);
 }
 
-export function encodeSecretPath(path: SecretPath): string {
+export function encodeSecretPath(path: SecretPath, kind: WriteOnlyKind = "llmSecrets"): string {
+    const spec = secretSpec(kind);
     switch (path.kind) {
         case "flat":
             return encodeSegment(path.field);
         case "nested":
-            return `${encodeSegment(path.field)}/${encodeSegment(NESTED_SECRET_FIELDS[path.field])}`;
+            return `${encodeSegment(path.field)}/${encodeSegment(spec.nested[path.field])}`;
         case "map":
             return `${encodeSegment(path.field)}/${encodeId(path.id)}`;
         case "entry":
-            return `${encodeSegment(path.field)}/${encodeId(path.id)}/${encodeSegment(SECRET_ENTRY_MAPS[path.field])}`;
+            return `${encodeSegment(path.field)}/${encodeId(path.id)}/${encodeSegment(spec.entries[path.field])}`;
     }
 }
 
 /** A path from its raw (still encoded) form, or `null` for anything outside the grammar. */
-export function parseSecretPath(raw: string): SecretPath | null {
+export function parseSecretPath(raw: string, kind: WriteOnlyKind = "llmSecrets"): SecretPath | null {
+    const spec = secretSpec(kind);
     const rawSegments = raw.split("/");
     let segments: string[];
     try {
@@ -136,25 +206,17 @@ export function parseSecretPath(raw: string): SecretPath | null {
             return null;
         }
     };
-    if (segments.length === 1 && (FLAT_SECRET_FIELDS as readonly string[]).includes(field)) {
+    if (segments.length === 1 && (spec.flat as readonly string[]).includes(field)) {
         return { kind: "flat", field: field as FlatSecretField };
     }
-    if (
-        segments.length === 2 &&
-        hasOwn(NESTED_SECRET_FIELDS, field) &&
-        NESTED_SECRET_FIELDS[field as NestedSecretField] === second
-    ) {
+    if (segments.length === 2 && hasOwn(spec.nested, field) && spec.nested[field as NestedSecretField] === second) {
         return { kind: "nested", field: field as NestedSecretField };
     }
-    if (segments.length === 2 && field === "OaiCompAPIKeys") {
+    if (segments.length === 2 && spec.maps.includes(field)) {
         const mapId = id();
-        return mapId === null ? null : { kind: "map", field, id: mapId };
+        return mapId === null ? null : { kind: "map", field: field as "OaiCompAPIKeys", id: mapId };
     }
-    if (
-        segments.length === 3 &&
-        hasOwn(SECRET_ENTRY_MAPS, field) &&
-        SECRET_ENTRY_MAPS[field as SecretEntryMap] === third
-    ) {
+    if (segments.length === 3 && hasOwn(spec.entries, field) && spec.entries[field as SecretEntryMap] === third) {
         const entryId = id();
         return entryId === null ? null : { kind: "entry", field: field as SecretEntryMap, id: entryId };
     }
@@ -171,7 +233,13 @@ export const secretPathKey = encodeSecretPath;
  * Returns a copy of `record` with `path` set to `value`; an empty value clears a leaf and removes a
  * map entry. The containers are copied, never mutated.
  */
-export function writeSecret(record: Record<string, any>, path: SecretPath, value: string): Record<string, any> {
+export function writeSecret(
+    record: Record<string, any>,
+    path: SecretPath,
+    value: string,
+    kind: WriteOnlyKind = "llmSecrets",
+): Record<string, any> {
+    const spec = secretSpec(kind);
     const next: Record<string, any> = { ...record };
     switch (path.kind) {
         case "flat":
@@ -181,7 +249,7 @@ export function writeSecret(record: Record<string, any>, path: SecretPath, value
             const container = {
                 ...(record[path.field] && typeof record[path.field] === "object" ? record[path.field] : {}),
             };
-            container[NESTED_SECRET_FIELDS[path.field]] = value;
+            container[spec.nested[path.field]] = value;
             next[path.field] = container;
             break;
         }
@@ -194,7 +262,7 @@ export function writeSecret(record: Record<string, any>, path: SecretPath, value
                 }
             }
             if (value !== "") {
-                defineOwn(map, path.id, path.kind === "map" ? value : { [SECRET_ENTRY_MAPS[path.field]]: value });
+                defineOwn(map, path.id, path.kind === "map" ? value : { [spec.entries[path.field]]: value });
             }
             next[path.field] = map;
             break;
@@ -204,39 +272,44 @@ export function writeSecret(record: Record<string, any>, path: SecretPath, value
 }
 
 /** Whether a plain write's data carries any credential path (in any shape: a string, a masked leaf). */
-export function carriesSecretPath(data: Record<string, unknown>): boolean {
-    for (const field of FLAT_SECRET_FIELDS) {
+export function carriesSecretPath(data: Record<string, unknown>, kind: WriteOnlyKind = "llmSecrets"): boolean {
+    const spec = secretSpec(kind);
+    for (const field of spec.flat) {
         if (hasOwn(data, field)) {
             return true;
         }
     }
-    for (const [field, leaf] of Object.entries(NESTED_SECRET_FIELDS)) {
+    for (const [field, leaf] of Object.entries(spec.nested)) {
         if (hasOwn(data[field], leaf)) {
             return true;
         }
     }
     return (
-        SECRET_MAP_FIELDS.some((field) => hasOwn(data, field)) ||
-        Object.keys(SECRET_ENTRY_MAPS).some((field) => hasOwn(data, field))
+        spec.maps.some((field) => hasOwn(data, field)) || Object.keys(spec.entries).some((field) => hasOwn(data, field))
     );
 }
 
 /** `data` with every credential of `stored` copied in (the readable siblings are `data`'s). */
-export function withStoredSecrets(data: Record<string, unknown>, stored: Record<string, any>): Record<string, unknown> {
+export function withStoredSecrets(
+    data: Record<string, unknown>,
+    stored: Record<string, any>,
+    kind: WriteOnlyKind = "llmSecrets",
+): Record<string, unknown> {
+    const spec = secretSpec(kind);
     const next: Record<string, unknown> = { ...data };
-    for (const field of FLAT_SECRET_FIELDS) {
+    for (const field of spec.flat) {
         if (hasOwn(stored, field)) {
             next[field] = stored[field];
         }
     }
-    for (const [field, leaf] of Object.entries(NESTED_SECRET_FIELDS)) {
+    for (const [field, leaf] of Object.entries(spec.nested)) {
         const container = { ...(data[field] && typeof data[field] === "object" ? (data[field] as object) : {}) };
         if (hasOwn(stored[field], leaf)) {
             (container as Record<string, unknown>)[leaf] = stored[field][leaf];
         }
         next[field] = container;
     }
-    for (const field of [...SECRET_MAP_FIELDS, ...Object.keys(SECRET_ENTRY_MAPS)]) {
+    for (const field of [...spec.maps, ...Object.keys(spec.entries)]) {
         if (hasOwn(stored, field)) {
             next[field] = stored[field];
         }
@@ -252,38 +325,43 @@ export type MaskedLlmSecrets = Record<string, unknown> & {
     credentials: Record<string, { key: MaskedLeaf }>;
 };
 
-/** What a client reads: every credential replaced by its masked leaf, the readable siblings as they are. */
-export function maskLlmSecrets(record: Record<string, any>): MaskedLlmSecrets {
+export type MaskedSecrets = Record<string, any>;
+
+/** What a client reads: credentials masked, with readable siblings kept. */
+
+export function maskSecrets(record: Record<string, any>, kind: WriteOnlyKind): MaskedSecrets {
+    const spec = secretSpec(kind);
+    const mask = (value: unknown) => maskedLeaf(value, kind);
     const masked: Record<string, unknown> = {};
     for (const [field, value] of Object.entries(record)) {
         // An old stored record must not expose retired keys through the readable-sibling branch.
-        if (field === "modelPresets" || field === "customModels" || field === "proxyKey") {
+        if (spec.retired.includes(field)) {
             continue;
         }
-        if ((FLAT_SECRET_FIELDS as readonly string[]).includes(field)) {
-            masked[field] = maskedLeaf(value);
-        } else if (hasOwn(NESTED_SECRET_FIELDS, field)) {
-            const leaf = NESTED_SECRET_FIELDS[field as NestedSecretField];
+        if ((spec.flat as readonly string[]).includes(field)) {
+            masked[field] = mask(value);
+        } else if (hasOwn(spec.nested, field)) {
+            const leaf = spec.nested[field as NestedSecretField];
             const container: Record<string, unknown> = {};
             for (const [key, entry] of ownEntries(value)) {
-                container[key] = key === leaf ? maskedLeaf(entry) : entry;
+                container[key] = key === leaf ? mask(entry) : entry;
             }
             if (!hasOwn(container, leaf)) {
-                container[leaf] = maskedLeaf(undefined);
+                container[leaf] = mask(undefined);
             }
             masked[field] = container;
-        } else if (field === "OaiCompAPIKeys") {
+        } else if (spec.maps.includes(field)) {
             const map: Record<string, unknown> = {};
             for (const [id, entry] of ownEntries(value)) {
-                defineOwn(map, id, maskedLeaf(entry));
+                defineOwn(map, id, mask(entry));
             }
             masked[field] = map;
-        } else if (hasOwn(SECRET_ENTRY_MAPS, field)) {
-            const leaf = SECRET_ENTRY_MAPS[field as SecretEntryMap];
+        } else if (hasOwn(spec.entries, field)) {
+            const leaf = spec.entries[field as SecretEntryMap];
             const map: Record<string, unknown> = {};
             for (const [id, entry] of ownEntries(value)) {
                 defineOwn(map, id, {
-                    [leaf]: maskedLeaf(hasOwn(entry, leaf) ? (entry as Record<string, unknown>)[leaf] : undefined),
+                    [leaf]: mask(hasOwn(entry, leaf) ? (entry as Record<string, unknown>)[leaf] : undefined),
                 });
             }
             masked[field] = map;
@@ -291,21 +369,36 @@ export function maskLlmSecrets(record: Record<string, any>): MaskedLlmSecrets {
             masked[field] = value;
         }
     }
-    for (const field of FLAT_SECRET_FIELDS) {
+    for (const field of spec.flat) {
         if (!hasOwn(masked, field)) {
-            masked[field] = maskedLeaf(undefined);
+            masked[field] = mask(undefined);
         }
     }
-    for (const field of ["OaiCompAPIKeys", ...Object.keys(SECRET_ENTRY_MAPS)]) {
+    for (const field of [...spec.maps, ...Object.keys(spec.entries)]) {
         if (!hasOwn(masked, field)) {
             masked[field] = {};
         }
     }
-    return masked as MaskedLlmSecrets;
+    if (spec.maskMissingNested) {
+        for (const [field, leaf] of Object.entries(spec.nested)) {
+            if (!hasOwn(masked, field)) masked[field] = { [leaf]: mask(undefined) };
+        }
+    }
+    return masked;
+}
+
+/** Compatibility entry point for the original kind. */
+export function maskLlmSecrets(record: Record<string, any>): MaskedLlmSecrets {
+    return maskSecrets(record, "llmSecrets") as MaskedLlmSecrets;
 }
 
 /** The masked leaf of `path` in a masked record (unset when absent). */
-export function maskedSecret(masked: Record<string, any> | null | undefined, path: SecretPath): MaskedLeaf {
+export function maskedSecret(
+    masked: Record<string, any> | null | undefined,
+    path: SecretPath,
+    kind: WriteOnlyKind = "llmSecrets",
+): MaskedLeaf {
+    const spec = secretSpec(kind);
     if (!masked) {
         return { set: false, hint: "" };
     }
@@ -315,8 +408,8 @@ export function maskedSecret(masked: Record<string, any> | null | undefined, pat
             value = masked[path.field];
             break;
         case "nested":
-            value = hasOwn(masked[path.field], NESTED_SECRET_FIELDS[path.field])
-                ? masked[path.field][NESTED_SECRET_FIELDS[path.field]]
+            value = hasOwn(masked[path.field], spec.nested[path.field])
+                ? masked[path.field][spec.nested[path.field]]
                 : undefined;
             break;
         case "map":
@@ -324,7 +417,7 @@ export function maskedSecret(masked: Record<string, any> | null | undefined, pat
             break;
         case "entry": {
             const entry = hasOwn(masked[path.field], path.id) ? masked[path.field][path.id] : undefined;
-            value = hasOwn(entry, SECRET_ENTRY_MAPS[path.field]) ? entry[SECRET_ENTRY_MAPS[path.field]] : undefined;
+            value = hasOwn(entry, spec.entries[path.field]) ? entry[spec.entries[path.field]] : undefined;
             break;
         }
     }
@@ -333,21 +426,26 @@ export function maskedSecret(masked: Record<string, any> | null | undefined, pat
 
 /**
  * The readable siblings of a record (masked, plaintext, or the client mirror's fields), as the text
- * a client writes and compares: the `SECTION_FIELDS.llmSecrets` order, a credential leaf and the
+ * a client writes and compares: the section field order, a credential leaf and the
  * credential maps left out, an `undefined` field left out (as JSON does).
  */
-export function llmSecretSiblings(record: Record<string, any>, fields: readonly string[]): Record<string, unknown> {
+export function llmSecretSiblings(
+    record: Record<string, any>,
+    fields: readonly string[],
+    kind: WriteOnlyKind = "llmSecrets",
+): Record<string, unknown> {
+    const spec = secretSpec(kind);
     const siblings: Record<string, unknown> = {};
     for (const field of fields) {
         if (
-            (FLAT_SECRET_FIELDS as readonly string[]).includes(field) ||
-            field === "OaiCompAPIKeys" ||
-            hasOwn(SECRET_ENTRY_MAPS, field)
+            (spec.flat as readonly string[]).includes(field) ||
+            spec.maps.includes(field) ||
+            hasOwn(spec.entries, field)
         ) {
             continue;
         }
-        if (hasOwn(NESTED_SECRET_FIELDS, field)) {
-            const leaf = NESTED_SECRET_FIELDS[field as NestedSecretField];
+        if (hasOwn(spec.nested, field)) {
+            const leaf = spec.nested[field as NestedSecretField];
             const container: Record<string, unknown> = {};
             for (const [key, entry] of ownEntries(record[field])) {
                 if (key !== leaf) {
@@ -360,4 +458,38 @@ export function llmSecretSiblings(record: Record<string, any>, fields: readonly 
         siblings[field] = record[field];
     }
     return siblings;
+}
+
+/** Enumerates credential paths without traversing readable siblings. */
+export function secretPaths(record: Record<string, any> | null, kind: WriteOnlyKind): SecretPath[] {
+    const spec = secretSpec(kind);
+    const paths: SecretPath[] = [
+        ...spec.flat.map((field): SecretPath => ({ kind: "flat", field: field as FlatSecretField })),
+        ...Object.keys(spec.nested).map((field): SecretPath => ({ kind: "nested", field: field as NestedSecretField })),
+    ];
+    for (const field of spec.maps) {
+        for (const id of Object.keys(record?.[field] ?? {}))
+            paths.push({ kind: "map", field: field as "OaiCompAPIKeys", id });
+    }
+    for (const field of Object.keys(spec.entries)) {
+        for (const id of Object.keys(record?.[field] ?? {}))
+            paths.push({ kind: "entry", field: field as SecretEntryMap, id });
+    }
+    return paths;
+}
+
+/** Stored values for server-only value redaction; never a client projection. */
+export function secretValues(record: Record<string, any>, kind: WriteOnlyKind): string[] {
+    const spec = secretSpec(kind);
+    return secretPaths(record, kind).flatMap((path) => {
+        const value =
+            path.kind === "flat"
+                ? record[path.field]
+                : path.kind === "nested"
+                  ? record[path.field]?.[spec.nested[path.field]]
+                  : path.kind === "map"
+                    ? record[path.field]?.[path.id]
+                    : record[path.field]?.[path.id]?.[spec.entries[path.field]];
+        return typeof value === "string" ? [value] : [];
+    });
 }

@@ -2,7 +2,12 @@
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { ChatOp } from "../../../shared/chats.ts";
-import { GENERATION_KINDS, NO_GENERATION_HOOKS, type GenerationEvent } from "../../../shared/jobs.ts";
+import {
+    GENERATION_KINDS,
+    HIDDEN_HYDRATION_KINDS,
+    NO_GENERATION_HOOKS,
+    type GenerationEvent,
+} from "../../../shared/jobs.ts";
 import type { ChangeFeedEvent } from "../data/changeFeed.ts";
 import { CommittedWriteError } from "../data/resourceStore.ts";
 import { GENERATION_PROGRESS_INTERVAL_MS, type RunningJob } from "../jobs/generationJobs.ts";
@@ -818,5 +823,39 @@ describe("the locks a job's writes and end publish", () => {
         await ended(jobId);
         expect(owner("r")).toBeNull();
         expect(locks(events.at(-1))).toEqual([chatK([])]);
+    });
+});
+
+describe("write-only auxiliary hydration", () => {
+    it("omits secrets records from generation hydration while still delivering readable resources", async () => {
+        const s = setup();
+        const kind = kinds.get("secrets")!;
+        const row = s.store.get(kind, "main")!;
+        s.store.put(kind, "main", { ...(row.data as object), NAIApiKey: "hydration-SENTINEL-ABCD" }, row.revision);
+        const started = withResolvers<RunningJob>();
+        s.run(async (job) => {
+            started.resolve(job);
+            await aborted(job);
+        });
+        const created = s.jobs.create(
+            { kind: "send", context: s.context(), clientId: "tab", hooks: NO_GENERATION_HOOKS },
+            s.store.epoch(),
+        );
+        if (!created.ok) throw new Error(JSON.stringify(created));
+        const job = await started.promise;
+        const owner = await s.follow(job.id, "tab");
+        await owner.fence();
+        owner.events.length = 0;
+        // An explicit attempt may be refused; either way it must emit no credential record.
+        try {
+            job.emitRecords({ refs: [{ kind: "secrets", id: "main" }] });
+        } catch {
+            // Hidden hydration is allowed to fail closed.
+        }
+        job.emitRecords({ refs: [{ kind: "ui", id: "main" }] });
+        await owner.fence();
+        expect(owner.events.filter((event) => event.type === "resource").map((event) => event.kind)).toEqual(["ui"]);
+        expect(JSON.stringify(owner.events)).not.toContain("hydration-SENTINEL");
+        expect(HIDDEN_HYDRATION_KINDS).toContain("secrets");
     });
 });

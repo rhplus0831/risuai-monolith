@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const deps = vi.hoisted(() => ({ auxFetch: vi.fn(), globalFetch: vi.fn(), auxSecretSet: vi.fn() }));
+const deps = vi.hoisted(() => ({
+    auxFetch: vi.fn(),
+    globalFetch: vi.fn(),
+    auxSecretSet: vi.fn(),
+    alertInput: vi.fn(),
+}));
 vi.mock("../../network/auxFetch", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../../network/auxFetch")>()),
     auxFetch: deps.auxFetch,
@@ -12,7 +17,9 @@ vi.mock("../../storage/auxSecrets", async (importOriginal) => ({
 vi.mock("../../globalApi.svelte", async () =>
     (await import("../../tests/globalApiMock")).createGlobalApiMock({ globalFetch: deps.globalFetch }),
 );
-vi.mock("../../alert", async () => (await import("../../tests/alertMock")).createAlertMock());
+vi.mock("../../alert", async () =>
+    (await import("../../tests/alertMock")).createAlertMock({ alertInput: deps.alertInput }),
+);
 vi.mock("../../stores.svelte", async () => (await import("../../tests/storesMock")).createStoresMock());
 vi.mock("../request/request", async () => (await import("../request/tests/requestMock")).createRequestMock());
 
@@ -67,4 +74,30 @@ describe("Google search auxiliary credentials", () => {
             expect(deps.globalFetch).not.toHaveBeenCalled();
         },
     );
+});
+
+it("queues the first-use Google Search key while keeping the engine id readable", async () => {
+    const { settings } = await import("../../storage/settingsViews.svelte");
+    const { llmSecretState } = await import("../../storage/llmSecrets.svelte");
+    llmSecretState.queue.splice(0);
+    settings.secrets.googleSearchCredentials = { apiKey: "", searchEngineId: "" };
+    deps.auxSecretSet.mockReturnValue(false);
+    deps.alertInput.mockResolvedValueOnce("  prompted-key-SENTINEL  ").mockResolvedValueOnce("  prompted-engine  ");
+    try {
+        await new GoogleSearchClient().checkHandshake();
+        expect(deps.alertInput).toHaveBeenCalledTimes(2);
+        expect(settings.secrets.googleSearchCredentials).toEqual({ apiKey: "", searchEngineId: "prompted-engine" });
+        expect(llmSecretState.queue.map(({ resourceKind, request }) => ({ resourceKind, request }))).toEqual([
+            {
+                resourceKind: "secrets",
+                request: {
+                    kind: "put",
+                    path: { kind: "nested", field: "googleSearchCredentials" },
+                    value: "prompted-key-SENTINEL",
+                },
+            },
+        ]);
+    } finally {
+        llmSecretState.queue.splice(0);
+    }
 });

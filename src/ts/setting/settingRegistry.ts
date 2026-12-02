@@ -1,3 +1,4 @@
+import SettingCredential from "src/lib/Setting/Wrappers/SettingCredential.svelte";
 import type { SettingType, SettingItem, SettingContext } from "./types";
 import type { Component } from "svelte";
 import SettingCheck from "src/lib/Setting/Wrappers/SettingCheck.svelte";
@@ -19,6 +20,7 @@ type WrapperComponent = Component<{ item: SettingItem; ctx: SettingContext }>;
 export const settingRegistry: Record<SettingType, WrapperComponent> = {
     check: SettingCheck,
     text: SettingText,
+    credential: SettingCredential,
     number: SettingNumber,
     textarea: SettingTextarea,
     slider: SettingSlider,

@@ -16,6 +16,8 @@ import { globalFetch } from "src/ts/globalApi.svelte";
 import { auxFetchJson } from "src/ts/network/auxFetch";
 import { globalFetchFromResponse } from "src/ts/tests/globalApiMock";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
+import { llmSecretState, setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
+import { maskSecrets } from "../../../shared/llmSecrets.ts";
 import { translate, translateHTML } from "./translator";
 
 const provider = vi.fn<typeof fetch>();
@@ -49,7 +51,13 @@ function render(texts: string[], signal?: AbortSignal) {
     return observe(translateHTML(html(texts), false, "", -1, false, null, signal));
 }
 
-function installTranslationSettings(overrides: object = {}) {
+/**
+ * Installs the settings; `storedKeys` is the plaintext the server holds for `secrets`, which the tab
+ * sees only as its masked status (the mirror's credential leaves stay `""`).
+ */
+function installTranslationSettings(overrides: object = {}, storedKeys: Record<string, unknown> = {}) {
+    llmSecretState.queue.length = 0;
+    setMaskedSecrets(maskSecrets(storedKeys, "secrets"), [], "secrets");
     installFlatDatabase({
         characters: [],
         enabledModules: [],
@@ -161,7 +169,10 @@ describe("provider request deadlines", () => {
     });
 
     it("ends a composer-first DeepL flight and its joined render at 60 s", async () => {
-        installTranslationSettings({ translatorType: "deepl", deeplOptions: { key: "fixture-key", freeApi: true } });
+        installTranslationSettings(
+            { translatorType: "deepl", deeplOptions: { key: "", freeApi: true } },
+            { deeplOptions: { key: "fixture-key" } },
+        );
         const source = "Silent composer translation";
         const composer = observe(translate(source, false));
         await vi.advanceTimersByTimeAsync(0);

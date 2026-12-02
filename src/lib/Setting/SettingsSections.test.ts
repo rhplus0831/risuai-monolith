@@ -205,3 +205,53 @@ describe("SettingsSections with a search jump", () => {
         expect(expanded(render([legacy()]), "test.legacy")).toBe("false");
     });
 });
+
+it("renders DeepL and DeepLX translation credential items as masked inputs that queue secrets writes", async () => {
+    const { translationSettingsItems } = await import("src/ts/setting/translationSettingsData");
+    const { llmSecretState, setMaskedSecrets } = await import("src/ts/storage/llmSecrets.svelte");
+    llmSecretState.queue.splice(0);
+    setMaskedSecrets(
+        { deeplOptions: { key: { set: true, hint: "ABCD" } }, deeplXOptions: { token: { set: false, hint: "" } } },
+        [],
+        "secrets",
+    );
+    settings.memoryTranslateMedia.translator = "en";
+    try {
+        for (const [id, translatorType, field, hint] of [
+            ["lang.deeplKey", "deepl", "deeplOptions", "ABCD"],
+            ["lang.deeplXToken", "deeplX", "deeplXOptions", ""],
+        ] as const) {
+            settings.memoryTranslateMedia.translatorType = translatorType;
+            const item = translationSettingsItems.find((item) => item.id === id)!;
+            expect(item.type).toBe("credential");
+            const target = render([{ id: `test.${id}`, labelKey: "translationSettings", items: [item] }]);
+            const input = target.querySelector<HTMLInputElement>("input")!;
+            expect(input).not.toBeNull();
+            expect(input.type).toBe("password");
+            expect(input.value).toBe("");
+            expect(target.textContent).toContain(hint ? `${language.secretSet} (…ABCD)` : language.secretNotSet);
+            input.value = `typed-${field}`;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            flushSync();
+            target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+            flushSync();
+            expect(input.value).toBe("");
+        }
+        expect(llmSecretState.queue.map(({ resourceKind, request }) => ({ resourceKind, request }))).toEqual([
+            {
+                resourceKind: "secrets",
+                request: { kind: "put", path: { kind: "nested", field: "deeplOptions" }, value: "typed-deeplOptions" },
+            },
+            {
+                resourceKind: "secrets",
+                request: {
+                    kind: "put",
+                    path: { kind: "nested", field: "deeplXOptions" },
+                    value: "typed-deeplXOptions",
+                },
+            },
+        ]);
+    } finally {
+        llmSecretState.queue.splice(0);
+    }
+});

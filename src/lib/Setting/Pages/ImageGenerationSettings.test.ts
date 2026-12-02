@@ -28,6 +28,8 @@ import * as globalApi from "src/ts/globalApi.svelte";
 import * as auxFetch from "src/ts/network/auxFetch";
 import * as util from "src/ts/util";
 import { applyRaw, recordData, setRecordWriteListener } from "src/ts/storage/records.svelte";
+import { llmSecretState, setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
+import { maskSecrets } from "../../../../shared/llmSecrets.ts";
 import { saving } from "src/ts/storage/resourceSync.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
@@ -44,8 +46,9 @@ const saved = () => {
     return loras === undefined ? undefined : (JSON.parse(JSON.stringify(loras)) as Lora[]);
 };
 const wavespeedKey = "wavespeed-fixture-key";
+/** The `secrets` mirror's WaveSpeed settings: the stored key is only in the mask (`beforeEach`). */
 const wavespeed = (loras: Lora[]) => ({
-    key: wavespeedKey,
+    key: "",
     model: "with-loras",
     reference_mode: "",
     loras: structuredClone(loras),
@@ -130,6 +133,8 @@ beforeEach(() => {
     saving.state = false;
     sync.revision = "secrets-1";
     installFlatDatabase({ characters: [], sdProvider: "wavespeed", wavespeedImage: wavespeed(initial) });
+    llmSecretState.queue.length = 0;
+    setMaskedSecrets(maskSecrets({ wavespeedImage: { key: wavespeedKey } }, "secrets"), [], "secrets");
     writes.mockClear();
     setRecordWriteListener((kind) => {
         if (kind === "secrets") writes(saved());

@@ -199,10 +199,11 @@ and keeps what spans files.
 - Restores replace resources and publish a new epoch, invalidating the tab's previous revisions. See the
   [server install contract](server-backups.md#invariants) and
   [asset repair rule](server-backups.md#backup-and-import-internals).
-- Full and partial native archives omit `llmSecrets` through the
-  [server scrub worker](server-backups.md#archive-export-and-import). They carry other private data, including
-  `googleSearchCredentials`, the Iris dialogue, auxiliary service keys, TTS keys, MCP OAuth secrets, plugin storage, and
-  plugin grants. Server snapshots keep the `llmSecrets` record.
+- Full and partial native archives omit `llmSecrets` and blank the auxiliary service keys of `secrets` through the
+  [server scrub worker](server-backups.md#archive-export-and-import); the readable `secrets` fields (the DeepLX URL,
+  WaveSpeed LoRAs, the search engine id) stay. They carry other private data, including the Iris dialogue, character TTS
+  keys, MCP OAuth secrets, plugin storage, and plugin grants. After a restore the user enters the auxiliary keys again.
+  Server snapshots keep both records.
 - RisuAI-compatible export follows `includeSecrets`. Choosing No omits provider keys, blanks auxiliary and character TTS
   keys, removes MCP OAuth secrets and request header overrides, and masks credentials in exported endpoint URLs. See
   `clearAuxiliaryKeys` and `clearRequestCredentials`.

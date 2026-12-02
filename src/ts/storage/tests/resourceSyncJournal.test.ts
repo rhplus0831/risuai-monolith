@@ -711,7 +711,9 @@ describe("resource save journal", () => {
         const secret = "journal-exclusion-sentinel";
         fake.holdNextBatch = true;
         settings.llmSecrets.vertexAccessTokenExpires = 12345;
-        settings.secrets.elevenLabKey = secret;
+        // A `secrets` credential is a queued credential write, never a record edit; the record's
+        // readable siblings are what the batch carries, and the record stays out of the journal.
+        settings.secrets.deeplXOptions.url = secret;
         collectionStore.addAuthRefresh({ url: "https://example.test", refreshToken: secret });
         collectionStore.setPluginArgument("plug", "a", secret);
         pluginStorageStore.setPluginStorageItem("key", secret);

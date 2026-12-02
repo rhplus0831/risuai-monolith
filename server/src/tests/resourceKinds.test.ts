@@ -260,15 +260,25 @@ const CASES: KindCase[] = [
     },
     {
         kind: "secrets",
+        // Write-only like `llmSecrets`: every read is the masked projection, a nested container
+        // always present with its masked leaf.
         fresh: expect.objectContaining({
-            NAIApiKey: "",
-            hypaCustomSettings: { url: "", key: "", model: "" },
-            deeplOptions: { key: "", freeApi: false },
+            NAIApiKey: masked(false),
+            hypaCustomSettings: { url: "", key: masked(false), model: "" },
+            deeplOptions: { key: masked(false), freeApi: false },
         }),
-        write: { NAIApiKey: "nai", hypaCustomSettings: { url: "u", key: 5 } },
-        stored: expect.objectContaining({ NAIApiKey: "nai", hypaCustomSettings: { url: "u", key: "", model: "" } }),
-        update: { NAIApiKey: "nai2" },
-        updated: expect.objectContaining({ NAIApiKey: "nai2", hypaCustomSettings: { url: "", key: "", model: "" } }),
+        // A wrong-kind readable field takes its default; the credential leaf stays stored (unset).
+        write: { hypaCustomSettings: { url: "u", model: 5 } },
+        stored: expect.objectContaining({
+            NAIApiKey: masked(false),
+            hypaCustomSettings: { url: "u", key: masked(false), model: "" },
+        }),
+        // A whole-record write: an omitted readable field is its default again.
+        update: { deeplOptions: { freeApi: true } },
+        updated: expect.objectContaining({
+            deeplOptions: { key: masked(false), freeApi: true },
+            hypaCustomSettings: { url: "", key: masked(false), model: "" },
+        }),
         invalid: "x",
         refused: "secrets must be an object",
     },

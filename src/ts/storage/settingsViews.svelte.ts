@@ -83,10 +83,9 @@ import { isJsonData } from "./mutationValidation";
  *
  * Profile views resolve a slot's profile by id; missing and bare slots serve schema defaults and
  * refuse changed writes. Every getter looks its record up when it runs (nothing is captured), so
- * templates and `$derived` track the record reads; every setter runs untracked. LLM key values stay
- * off these views: an `llmSecrets` credential written to a section field is routed or refused by
- * the records. The auxiliary credentials of the `secrets`
- * section are ordinary readable fields (`settings.secrets.<field>`), bound like any other.
+ * templates and `$derived` track the record reads; every setter runs untracked. Credential values stay
+ * off these views: write-only section leaves are blank in the mirror, and writes are routed or
+ * refused by the records. Readable siblings keep their `settings.secrets.<field>` bindings.
  */
 
 type SectionView<S extends SectionKind> = Pick<Database, (typeof SECTION_FIELDS)[S][number]>;

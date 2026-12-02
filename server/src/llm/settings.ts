@@ -1,3 +1,4 @@
+import { secretValues } from "../../../shared/llmSecrets.ts";
 import type { Credential, CredentialType, Database, ModelPreset } from "../../../shared/database.ts";
 import { LLMFlags, type LLMModel } from "../../../shared/llm.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
@@ -252,13 +253,22 @@ export function mergeCredentials(
     );
 }
 
+/** Auxiliary values for initial capture redaction, kept out of the provider's RequestDb. */
+export function loadAuxiliarySecrets(store: ResourceStore, kinds: ResourceKindRegistry): string[] {
+    const kind = kinds.get(RESOURCE_KIND.secrets);
+    if (!kind) throw new Error(`Unknown resource kind ${RESOURCE_KIND.secrets}`);
+    const { items } = store.readRefs([{ kind, id: SINGLETON_RESOURCE_ID }]);
+    // A missing row holds no credentials. A store read/parse failure still propagates.
+    return secretValues((items[0]?.data ?? {}) as Record<string, unknown>, "secrets");
+}
+
 /**
- * Every LLM credential the store holds now (`collectSecrets`' fields of the `providers` and
- * `llmSecrets` sections), for a second redaction pass over captured content (the request history's
- * shared copies). Unlike `loadRequestDb`, a named key is taken from the `llmSecrets.credentials`
+ * Every managed credential the store holds now, for a second pass over captured content (the request
+ * history's shared copies). Auxiliary keys stay in this server-only redaction input and never enter
+ * the provider request projection. Unlike `loadRequestDb`, a named key is taken from `llmSecrets.credentials`
  * map itself, whether or not the `credentials` collection still names it; the collection adds the
- * client emails. Throws when a record is missing or unreadable, so a caller never redacts with an
- * empty set by mistake.
+ * client emails. Missing auxiliary rows hold no keys; required provider/LLM metadata must exist,
+ * and unreadable records throw so a caller never redacts with an empty set by mistake.
  */
 export function loadStoredSecrets(store: ResourceStore, kinds: ResourceKindRegistry): string[] {
     const kind = (name: string) => {
@@ -271,19 +281,21 @@ export function loadStoredSecrets(store: ResourceStore, kinds: ResourceKindRegis
     const read = store.readRefs([
         { kind: kind(RESOURCE_KIND.providers), id: SINGLETON_RESOURCE_ID },
         { kind: kind(RESOURCE_KIND.llmSecrets), id: SINGLETON_RESOURCE_ID },
+        { kind: kind(RESOURCE_KIND.secrets), id: SINGLETON_RESOURCE_ID },
         { kind: kind(RESOURCE_KIND.credentials), id: SINGLETON_RESOURCE_ID },
     ]);
-    const [providers, llmSecrets, credentials] = read.items.map((item) => item.data as any);
+    const [providers, llmSecrets, secrets, credentials] = read.items.map((item) => item.data as any);
     if (
         !providers ||
         typeof providers !== "object" ||
         !llmSecrets ||
         typeof llmSecrets !== "object" ||
+        (secrets != null && (typeof secrets !== "object" || Array.isArray(secrets))) ||
         !Array.isArray(credentials)
     ) {
         throw new Error("The server has no settings records yet");
     }
-    const db: Record<string, unknown> = {};
+    const db: Record<string, unknown> = { ...secrets };
     for (const field of SECTION_FIELDS.providers) {
         if (Object.hasOwn(providers, field)) {
             db[field] = providers[field];

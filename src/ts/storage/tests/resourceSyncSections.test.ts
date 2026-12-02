@@ -1,7 +1,7 @@
 import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHypaV3Preset } from "../../../../shared/hypaV3Presets.ts";
-import { maskLlmSecrets, type SecretPath } from "../../../../shared/llmSecrets.ts";
+import { carriesSecretPath, isWriteOnlyKind, maskSecrets, type SecretPath } from "../../../../shared/llmSecrets.ts";
 import { newPersonaId } from "../../../../shared/presets.ts";
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import { COLLECTION_KIND, PERSONA_ROOT_KEYS, SECTION_FIELDS, SECTION_KIND } from "../../../../shared/sections.ts";
@@ -22,6 +22,8 @@ import { StoreBackedServer } from "./storeBackedServer";
 // both stand-ins answer it masked, the record's text is its readable siblings, the mirror's
 // credential fields are `""`, the status comes from the masked record (`llmSecretState`), and a
 // credential write goes through `/api/llm-secrets/*` after the cycle's batch, never in the record.
+// The auxiliary `secrets` record is write-only the same way (masked reads, the plain-write rule,
+// its credentials through `/api/secrets/*`), on both stand-ins.
 
 const { server, alerts } = vi.hoisted(() => ({
     server: { current: null as any },
@@ -446,7 +448,9 @@ describe("fixed point and no echo (the convergence rule) on the real server stor
             settings.llmSecrets.vertexClientEmail = "vertex@example.test";
             first.secrets.setSecret(credPath("__proto__"), "proto2");
             first.secrets.setSecret(credPath("key-1"), "q");
+            // A `secrets` credential is queued for `/api/secrets/*` too; its sibling is a record edit.
             settings.secrets.elevenLabKey = "el";
+            settings.secrets.deeplOptions.freeApi = true;
             settings.memoryTranslateMedia.sdSteps = 32;
             settings.globalChatVariables.y = "2";
             settings.togglePresets[0].values.title = "edited title";
@@ -533,6 +537,24 @@ describe("fixed point and no echo (the convergence rule) on the real server stor
                 "/api/llm-secrets/credentials/~__proto__/key",
                 "/api/llm-secrets/credentials/~key-1/key",
             ]);
+            // The `secrets` sibling write carried no credential either: the server kept the stored
+            // keys and holds the one written through its route.
+            const secretsOps = store
+                .batchBodies()
+                .flatMap((batch: { ops: any[] }) => batch.ops)
+                .filter((op: { kind: string }) => op.kind === "secrets");
+            expect(
+                secretsOps.every((op: { data: Record<string, unknown> }) => !carriesSecretPath(op.data, "secrets")),
+            ).toBe(true);
+            expect(store.record("secrets", "main")!.data).toMatchObject({
+                NAIApiKey: "nai",
+                elevenLabKey: "el",
+                deeplOptions: { freeApi: true },
+                googleSearchCredentials: { apiKey: "k", searchEngineId: "e" },
+            });
+            expect(store.secretRequests("secrets").map((request) => request.path)).toEqual([
+                "/api/secrets/elevenLabKey",
+            ]);
             expect(store.record("personas", "main")!.data[0].name).toBe("u2");
             expect(store.record("personas", "main")!.data[0]).not.toHaveProperty("username");
             expect(store.record("presets", "main")!.data[0]).toMatchObject({ name: "P2", temperature: 42 });
@@ -558,6 +580,10 @@ describe("fixed point and no echo (the convergence rule) on the real server stor
                 pending: false,
             });
             expect(second.secrets.isSecretSet(credPath("key-1"))).toBe(true);
+            expect(second.settings.secrets.elevenLabKey).toBe("");
+            expect(second.settings.secrets.deeplOptions.freeApi).toBe(true);
+            expect(second.secrets.isSecretSet({ kind: "flat", field: "elevenLabKey" }, "secrets")).toBe(true);
+            expect(second.secrets.isSecretSet({ kind: "flat", field: "NAIApiKey" }, "secrets")).toBe(true);
             expect(Object.hasOwn(plain(second.settings.presets[0].seperateParameters.overrides), "__proto__")).toBe(
                 true,
             );
@@ -702,6 +728,7 @@ describe("installBootRecords", () => {
             ...fake.data<Record<string, unknown>>("llmSecrets", "main")!,
             credentials: json('{"p":{"key":"x"},"__proto__":{"key":"y"}}'),
         });
+        fake.set("secrets", "main", { ...fake.data<Record<string, unknown>>("secrets", "main")!, NAIApiKey: "nai" });
         fake.set("characters", "a", { chaId: "a", name: "Alice", type: "character" });
         const { client, bootstrap, secrets, settings, records, characterList } = await fresh(fake);
         const snapshot = await client.readKinds(Object.values(RESOURCE_KIND));
@@ -711,9 +738,12 @@ describe("installBootRecords", () => {
         expectNoForwardedField(records);
         for (const [section, fields] of Object.entries(SECTION_FIELDS)) {
             const stored = fake.data<Record<string, unknown>>(section, "main")!;
-            // The write-only `llmSecrets` record (7b) is read masked and installed through
-            // `mirrorFields`: its siblings as stored, every credential field "".
-            const record = section === "llmSecrets" ? secrets.mirrorFields(maskLlmSecrets(stored)) : stored;
+            // The write-only records (`llmSecrets`, 7b, and `secrets`) are read masked and installed
+            // through `mirrorFields`: their siblings as stored, every credential field "" (each nested
+            // container present with its leaf "").
+            const record = isWriteOnlyKind(section)
+                ? secrets.mirrorFields(maskSecrets(stored, section), section)
+                : stored;
             const installed = plain(records.recordData(section as any));
             const view = (settings as any)[section];
             for (const field of fields) {
@@ -746,6 +776,9 @@ describe("installBootRecords", () => {
         expect(secrets.isSecretSet(credPath("p"))).toBe(true);
         expect(secrets.isSecretSet(credPath("__proto__"))).toBe(true);
         expect(secrets.isSecretSet(credPath("absent"))).toBe(false);
+        expect(settings.secrets.NAIApiKey).toBe("");
+        expect(secrets.isSecretSet({ kind: "flat", field: "NAIApiKey" }, "secrets")).toBe(true);
+        expect(secrets.isSecretSet({ kind: "flat", field: "elevenLabKey" }, "secrets")).toBe(false);
     });
 
     it("gives the optional module and plugin lists `[]` and leaves the plugin storage absent when the server has no record, and defaults nothing else", async () => {
@@ -835,7 +868,8 @@ describe("watchers", () => {
             // The `llmSecrets` siblings (7b): a credential is not a record edit (checked below).
             ["llmSecrets", () => (s.llmSecrets.vertexClientEmail = "vertex@example.test")],
             ["llmSecrets", () => (s.llmSecrets.google.projectId = "proj")],
-            ["secrets", () => (s.secrets.elevenLabKey = "el")],
+            // The `secrets` siblings: a credential is not a record edit (checked below).
+            ["secrets", () => (s.secrets.deeplOptions.freeApi = true)],
             ["memoryTranslateMedia", () => (s.memoryTranslateMedia.sdConfig.width = 640)],
             ["loreBook", () => s.loreBook[0].data.push({ key: "k", content: "c", comment: "", mode: "normal" })],
             ["globalscript", () => s.globalscript.push({ comment: "s", type: "editinput", in: "a", out: "b" })],
@@ -877,6 +911,20 @@ describe("watchers", () => {
         expect(fake.secretRequests().map((request) => request.path)).toEqual(["/api/llm-secrets/credentials/~p/key"]);
         expect(fake.data("llmSecrets", "main").credentials).toEqual({ p: { key: "k" } });
         expect(secrets.secretStatus(credPath("p"))).toEqual({ set: true, hint: "", pending: false });
+        // A `secrets` credential written through the settings view is queued the same way: no batch,
+        // one request to `/api/secrets`.
+        fake.requests.length = 0;
+        s.secrets.elevenLabKey = "el";
+        await sync.flushResources();
+        expect(fake.batchBodies()).toHaveLength(0);
+        expect(fake.secretRequests("secrets").map((request) => request.path)).toEqual(["/api/secrets/elevenLabKey"]);
+        expect(fake.data("secrets", "main").elevenLabKey).toBe("el");
+        expect(s.secrets.elevenLabKey).toBe("");
+        expect(secrets.secretStatus({ kind: "flat", field: "elevenLabKey" }, "secrets")).toEqual({
+            set: true,
+            hint: "",
+            pending: false,
+        });
     });
 
     it("send a selection change as the collection's { items, selectedId } record", async () => {

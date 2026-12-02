@@ -34,7 +34,13 @@ import { requireArrayOfObjects, requireObject } from "./normalize/shared.ts";
 import { normalizeModules } from "./normalize/modules.ts";
 import { normalizeCharacterRecord } from "./normalize/characters.ts";
 import { normalizeUi } from "./normalize/ui.ts";
-import { carriesSecretPath, maskLlmSecrets, withStoredSecrets } from "../../../shared/llmSecrets.ts";
+import {
+    carriesSecretPath,
+    maskSecrets,
+    withStoredSecrets,
+    isWriteOnlyKind,
+    secretSpec,
+} from "../../../shared/llmSecrets.ts";
 import { ResourceValidationError } from "./resourceStore.ts";
 
 /**
@@ -47,7 +53,8 @@ import { ResourceValidationError } from "./resourceStore.ts";
  * `materialize` kind is a singleton the store creates as `normalize(undefined)` whenever it is missing
  * (at startup and after a restore), so a client always finds it.
  *
- * A write-only kind (`llmSecrets`) has `project` and `prepareWrite`: the resource routes return
+ * The write-only kinds (`llmSecrets` and `secrets`) have `project` and `prepareWrite`, installed by
+ * `settingsKind` using `WRITE_ONLY_KINDS` in `shared/llmSecrets.ts`. The resource routes return
  * `project(data)` wherever a record reaches a client (the stored data stays as it is for the server),
  * and a plain write's data is `prepareWrite(incoming, stored)` before it is normalized (it may refuse
  * with `ResourceValidationError`). Both run in the same synchronous block as the write, so they are
@@ -109,11 +116,28 @@ function requireOptionalNumber(record: Record<string, unknown>, key: string, wha
 }
 
 /** A settings section or collection kind: a singleton the store materializes, normalized by `normalize`. */
-function settingsKind(
-    name: string,
-    normalize: (input: unknown) => unknown,
-    extra: Pick<ResourceKind, "project" | "prepareWrite"> = {},
-): ResourceKind {
+function settingsKind(name: string, normalize: (input: unknown) => unknown): ResourceKind {
+    let extra: Pick<ResourceKind, "project" | "prepareWrite"> = {};
+    if (isWriteOnlyKind(name)) {
+        extra = {
+            project: (data) => maskSecrets(data as Record<string, unknown>, name),
+            prepareWrite: (incoming, stored) => {
+                if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) {
+                    throw new ResourceValidationError(`${name} must be an object`);
+                }
+                if (carriesSecretPath(incoming as Record<string, unknown>, name)) {
+                    throw new ResourceValidationError(
+                        `${name} credentials are written through ${secretSpec(name).route}, not in the record`,
+                    );
+                }
+                return withStoredSecrets(
+                    incoming as Record<string, unknown>,
+                    (stored ?? {}) as Record<string, unknown>,
+                    name,
+                );
+            },
+        };
+    }
     return {
         name,
         schemaVersion: 1,
@@ -227,22 +251,7 @@ export const DEFAULT_RESOURCE_KINDS: readonly ResourceKind[] = [
     },
     settingsKind(RESOURCE_KIND.providers, normalizeProviders),
     settingsKind(RESOURCE_KIND.secrets, normalizeSecrets),
-    settingsKind(RESOURCE_KIND.llmSecrets, normalizeLlmSecrets, {
-        // Write-only (`shared/llmSecrets.ts`): a client reads masked leaves; a plain write keeps
-        // every stored credential and may not carry one (they are written through `/api/llm-secrets`).
-        project: (data) => maskLlmSecrets(data as Record<string, unknown>),
-        prepareWrite: (incoming, stored) => {
-            if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) {
-                throw new ResourceValidationError("llmSecrets must be an object");
-            }
-            if (carriesSecretPath(incoming as Record<string, unknown>)) {
-                throw new ResourceValidationError(
-                    "llmSecrets credentials are written through /api/llm-secrets, not in the record",
-                );
-            }
-            return withStoredSecrets(incoming as Record<string, unknown>, (stored ?? {}) as Record<string, unknown>);
-        },
-    }),
+    settingsKind(RESOURCE_KIND.llmSecrets, normalizeLlmSecrets),
     settingsKind(RESOURCE_KIND.ui, normalizeUi),
     settingsKind(RESOURCE_KIND.memoryTranslateMedia, normalizeMemoryTranslateMedia),
     settingsKind(RESOURCE_KIND.loreBook, normalizeLoreBook),

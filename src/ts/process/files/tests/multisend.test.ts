@@ -14,6 +14,8 @@ import * as serverAuth from "src/ts/storage/serverAuth";
 import { setResourceEpoch } from "src/ts/storage/resourceClient";
 import * as util from "src/ts/util";
 import { postInlayAsset } from "../inlays";
+import { llmSecretState, setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
+import { maskSecrets } from "../../../../../shared/llmSecrets.ts";
 
 // File retrieval (`postChatFile`'s TXT and XML branches) over the tab's `HypaProcesser` with an API embedding
 // model: the keyed embedding request (`auxFetchJson`, the stored Voyage key added by the server) and the
@@ -61,7 +63,10 @@ beforeEach(() => {
     vi.mocked(downloadFile).mockClear();
     vi.mocked(alertError).mockClear();
     vi.spyOn(console, "log").mockImplementation(() => {});
-    installFlatDatabase({ hypaModel: "voyage4", voyageApiKey: "voyage-key" }, "multisend-preset");
+    installFlatDatabase({ hypaModel: "voyage4", voyageApiKey: "" }, "multisend-preset");
+    // The server holds the Voyage key; the tab sees only its masked status.
+    llmSecretState.queue.length = 0;
+    setMaskedSecrets(maskSecrets({ voyageApiKey: "voyage-key" }, "secrets"), [], "secrets");
 });
 
 describe("postChatFile", () => {
@@ -231,7 +236,7 @@ describe("postChatFile with a PO file", () => {
                     },
                 ],
                 hypaModel: "voyage4",
-                voyageApiKey: "voyage-key",
+                voyageApiKey: "",
                 botPresets: [{ id: "multisend-po-preset", name: "Prompt" }],
                 personas: [{ id: "persona", name: "Persona" }],
             },

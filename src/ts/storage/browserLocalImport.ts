@@ -1,3 +1,5 @@
+import { maskedSecret } from "../../../shared/llmSecrets.ts";
+import { secretStatus, setSecret } from "./llmSecrets.svelte";
 import { readSettingsRoot, writeSettingsRoot } from "./settingsViews.svelte";
 import localforage from "localforage";
 import type { Database } from "../../../shared/database.ts";
@@ -24,7 +26,7 @@ import {
 import { readWithDeadline } from "./readDeadline";
 import { getResource, ResourceEpochMismatchError } from "./resourceClient";
 import { waitForResourceFlush } from "./resourceFlushWait";
-import { flushResources } from "./resourceSync.svelte";
+import { beginMutationScope, flushResources } from "./resourceSync.svelte";
 
 /**
  * Moves user data that older versions kept only in this browser to the server, once per boot:
@@ -218,6 +220,30 @@ async function importPermissions() {
     }
 }
 
+async function importGoogleCredentials() {
+    const legacy = store("google-search-credentials", "credentials");
+    const legacyKey = "google-search-creds";
+    const value = await legacy.getItem(legacyKey);
+    if (!isGoogleCredentials(value)) return;
+    const path = { kind: "nested", field: "googleSearchCredentials" } as const;
+    const status = secretStatus(path, "secrets");
+    const scope = beginMutationScope();
+    const importing = !status.set;
+    if (importing) {
+        writeSettingsRoot("googleSearchCredentials", { apiKey: "", searchEngineId: value.searchEngineId });
+        setSecret(path, value.apiKey, "secrets");
+    }
+    const result = await waitForResourceFlush(flushResources({ scope }));
+    if ([...result.discarded, ...result.refused].includes("secrets/main")) return;
+    const saved = await readServerField("googleSearchCredentials");
+    if (!saved || typeof saved !== "object") return;
+    const stored = saved as Record<string, unknown>;
+    const acknowledged = maskedSecret({ googleSearchCredentials: stored }, path, "secrets").set;
+    if (acknowledged && (!importing || stored.searchEngineId === value.searchEngineId)) {
+        await removeIfUnchanged(legacy, legacyKey, value);
+    }
+}
+
 async function importSectionField<K extends keyof typeof importedFieldSection>(
     field: K,
     legacy: LocalForage,
@@ -278,16 +304,7 @@ export async function importBrowserLocalData() {
                     isDialogue,
                 ),
         ],
-        [
-            "Google search credentials",
-            () =>
-                importSectionField(
-                    "googleSearchCredentials",
-                    store("google-search-credentials", "credentials"),
-                    "google-search-creds",
-                    isGoogleCredentials,
-                ),
-        ],
+        ["Google search credentials", importGoogleCredentials],
     ];
     for (const [name, step] of steps) {
         try {

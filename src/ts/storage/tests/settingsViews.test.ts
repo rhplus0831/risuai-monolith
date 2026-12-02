@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // writes, the read fallback that repairs the selection also inside a `$derived`, the dropped write,
 // the detached default of a missing field, the nullable `null`), `activePersona` (the four aliases,
 // the string defaults, a raw `largePortrait`), the record resolvers, the section and collection
-// views, the credential boundary (`llmSecrets` routed, `proxyKey` served by neither the views nor
+// views, the credential boundary (`llmSecrets` and `secrets` routed, `proxyKey` served by neither the views nor
 // the root resolver), `readSettingsRoot`/`writeSettingsRoot` over every root name and their refusal
 // of every other name, `selectedLoreBookPage`, and the registry functions over the real context:
 // every registry item's binding read and written through the views, `getValue`/`bindPath`/`bindKey`
@@ -836,6 +836,18 @@ describe("credentials", () => {
         expect(settings.llmSecrets.openAIKey).toBe(root("openAIKey"));
     });
 
+    it("routes a secrets credential written through its section view or the root writer to the credential queue, tagged with its kind", () => {
+        settings.secrets.NAIApiKey = "nai-view";
+        writeSettingsRoot("elevenLabKey", "el-root");
+        expect(llmSecretState.queue.map((op) => [op.resourceKind, op.request])).toEqual([
+            ["secrets", { kind: "put", path: { kind: "flat", field: "NAIApiKey" }, value: "nai-view" }],
+            ["secrets", { kind: "put", path: { kind: "flat", field: "elevenLabKey" }, value: "el-root" }],
+        ]);
+        expect(record("secrets").NAIApiKey).not.toBe("nai-view");
+        expect(record("secrets").elevenLabKey).not.toBe("el-root");
+        expect(readSettingsRoot("elevenLabKey")).not.toBe("el-root");
+    });
+
     it("serves no proxyKey: neither activePreset nor the root resolver reaches the preset's credential", () => {
         expect(Object.keys(activePreset)).not.toContain("proxyKey");
         expect(isSettingsRootKey("proxyKey")).toBe(false);
@@ -1048,18 +1060,19 @@ describe("the registry over the views", () => {
             bindKey: "theme",
         };
         expect(getSettingValue(getter, ctx)).toBe("from-getter");
+        // A readable sibling of a credential container (the leaf itself is a queued credential write).
         const path: SettingItem = {
             id: "t.path",
-            type: "text",
-            bindPath: "deeplOptions.key",
+            type: "check",
+            bindPath: "deeplOptions.freeApi",
             bindKey: "theme",
             onChange,
         };
-        setSettingValue(path, "path-wins", ctx);
-        expect((root("deeplOptions") as { key: string }).key).toBe("path-wins");
+        setSettingValue(path, true, ctx);
+        expect((root("deeplOptions") as { freeApi: boolean }).freeApi).toBe(true);
         expect(root("theme")).toBe("");
         expect(onChange).toHaveBeenCalledTimes(1);
-        expect(onChange).toHaveBeenCalledWith("path-wins", ctx);
+        expect(onChange).toHaveBeenCalledWith(true, ctx);
     });
 
     it("a bindPath into a null container creates it in the record and writes through it", () => {
@@ -1071,12 +1084,17 @@ describe("the registry over the views", () => {
         expect(probe.seen).toEqual([undefined]);
         setSettingValue(item, "https://new", ctx);
         flushSync();
-        expect(plainClone(root("deeplXOptions"))).toEqual({ url: "https://new" });
+        // The created container is a `secrets` credential container: it holds its leaf blank.
+        expect(plainClone(root("deeplXOptions"))).toEqual({ url: "https://new", token: "" });
         expect(getSettingValue(item, ctx)).toBe("https://new");
         expect(probe.seen.at(-1)).toBe("https://new");
         probe.dispose();
+        // Its credential leaf is a queued credential write, never a record write.
         setSettingValue({ id: "t.deeplx2", type: "text", bindPath: "deeplXOptions.token" }, "tok", ctx);
-        expect(plainClone(root("deeplXOptions"))).toEqual({ url: "https://new", token: "tok" });
+        expect(plainClone(root("deeplXOptions"))).toEqual({ url: "https://new", token: "" });
+        expect(llmSecretState.queue.map((op) => [op.resourceKind, op.request])).toEqual([
+            ["secrets", { kind: "put", path: { kind: "nested", field: "deeplXOptions" }, value: "tok" }],
+        ]);
         expect(new Set(notified)).toEqual(new Set(["secrets"]));
     });
 

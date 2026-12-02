@@ -1,3 +1,4 @@
+import { isWriteOnlyKind } from "../../../shared/llmSecrets.ts";
 import { SECTION_FIELDS, type SectionKind } from "../../../shared/sections.ts";
 import { llmSecretsText } from "src/ts/storage/llmSecrets.svelte";
 import type { RefusedItem } from "src/ts/storage/resourceSync.svelte";
@@ -28,8 +29,8 @@ export function refusedRecordExportText(item: RefusedRecordItem, record: unknown
     if (record === undefined) return undefined;
     let data = record;
     let text: string | undefined;
-    if (item.resourceKind === "llmSecrets") {
-        text = llmSecretsText(record as Record<string, unknown>);
+    if (isWriteOnlyKind(item.resourceKind)) {
+        text = llmSecretsText(record as Record<string, unknown>, item.resourceKind);
     } else {
         if (Object.hasOwn(SECTION_FIELDS, item.resourceKind)) {
             const fields = SECTION_FIELDS[item.resourceKind as SectionKind];

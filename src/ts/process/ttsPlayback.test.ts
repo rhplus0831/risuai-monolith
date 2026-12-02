@@ -8,19 +8,24 @@ const deps = vi.hoisted(() => ({
     fetch: vi.fn(),
     globalFetch: vi.fn(),
     auxFetch: vi.fn(),
-    isSecretSet: vi.fn(() => false),
+    isSecretSet: vi.fn((_path: { field: string }) => false),
+    // The stored auxiliary keys' masked status: the tab's mirror never holds the key itself.
+    auxSecretsSet: new Set(["elevenLabKey"]),
     translateVox: vi.fn(),
     alert: vi.fn(),
     settings: {
         memoryTranslateMedia: { voicevoxUrl: "https://voicevox.test/" },
-        secrets: { elevenLabKey: "eleven-fixture-key" },
+        secrets: { elevenLabKey: "" },
     },
 }));
 vi.mock("../storage/settingsViews.svelte", () => ({ settings: deps.settings }));
 vi.mock("../storage/characterStore.svelte", () => ({ selectedCharacter: () => null }));
 vi.mock("../storage/database.svelte", () => ({}));
 vi.mock("../network/auxFetch", () => ({ auxFetch: deps.auxFetch }));
-vi.mock("../storage/llmSecrets.svelte", () => ({ isSecretSet: deps.isSecretSet }));
+vi.mock("../storage/llmSecrets.svelte", () => ({
+    isSecretSet: (path: { field: string }, kind?: string) =>
+        kind === "secrets" ? deps.auxSecretsSet.has(path.field) : deps.isSecretSet(path),
+}));
 vi.mock("../alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertError: deps.alert,

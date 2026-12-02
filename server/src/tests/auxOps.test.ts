@@ -1004,10 +1004,20 @@ function providerRecords(row: ProviderRow, key = providerKey(row), storedUrl = r
     if (row.stored) setField(records[row.stored.record], row.stored.path, storedUrl!);
     return records;
 }
+/** Stores the row's readable settings by plain writes and its key through `/api/secrets/<path>` (write-only). */
 async function storeProvider(row: ProviderRow, key = providerKey(row), storedUrl = row.stored?.url) {
     const records = providerRecords(row, key, storedUrl);
-    await putCollection("secrets", records.secrets);
+    const readable: Record<string, unknown> = {};
+    if (row.stored?.record === "secrets") setField(readable, row.stored.path, storedUrl!);
+    await putCollection("secrets", readable);
     await putCollection("memoryTranslateMedia", records.memoryTranslateMedia);
+    const current = (await (await client.get("secrets", "main")).json()) as { revision: string };
+    const res = await client.json(
+        `/api/secrets/${row.keyPath.map(encodeURIComponent).join("/")}`,
+        { value: key, baseRevision: current.revision },
+        { method: "PUT" },
+    );
+    expect(res.status, await res.clone().text()).toBe(200);
 }
 
 // Only the test's contract table supplies methods, URLs, credential placements and expected values.

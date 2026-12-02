@@ -873,6 +873,25 @@ describe("the history observer (createHistoryObserver)", () => {
 // ---------------------------------------------------------------------------------------------
 
 describe("a request's row (over the request layer)", () => {
+    it("redacts auxiliary credential values in captured prompts, request bodies and responses", async () => {
+        const sentinel = "auxiliary-history-SENTINEL-ABCD";
+        const records = makeRecords();
+        records.secrets = { voyageApiKey: sentinel, deeplOptions: { key: sentinel } };
+        const { registry, history, calls } = harness(records, () => chat(`answer ${sentinel}`));
+        try {
+            const { id } = await run(registry, body({ formated: [{ role: "user", content: `question ${sentinel}` }] }));
+            expect(calls[0].body).toContain(sentinel);
+            const captured = history.get(id)!;
+            expect(captured.prompt).toBe(JSON.stringify([{ role: "user", content: "question [redacted]" }]));
+            expect(captured.exchanges).toHaveLength(1);
+            expect(captured.exchanges![0].body).toContain("question [redacted]");
+            expect(captured.exchanges![0].response).toContain("answer [redacted]");
+            expect(JSON.stringify(captured)).not.toContain(sentinel);
+        } finally {
+            await registry.dispose();
+        }
+    });
+
     it("masks URL credentials and the MCP session header in stored exchanges", async () => {
         const query = "?access_token=wire-token&%53ession_ID=wire-session&mode=chat";
         const url = `https://alice:wire-password@mock.test/v1/chat/completions${query}`;

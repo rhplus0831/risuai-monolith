@@ -38,7 +38,9 @@ vi.mock("../serverAuth", () => ({
     ensureAuth: vi.fn(async () => undefined),
 }));
 
+import { maskSecrets } from "../../../../shared/llmSecrets.ts";
 import { SECTION_FIELDS } from "../../../../shared/sections.ts";
+import { mirrorFields } from "../llmSecrets.svelte";
 import { normalizeModelPresets, normalizeModelProfiles, plainClone } from "../../../../shared/presets.ts";
 import { characterList } from "../characterStore.svelte";
 import { findChat } from "../chatStore.svelte";
@@ -457,17 +459,33 @@ describe("buildSettingsReport", () => {
             },
             googleSearchCredentials: { apiKey: "sample-token-value", searchEngineId: "sample-engine" },
         };
-        installFlatDatabaseWithChats({ ...fixture(), ...secrets });
+        // The tab never holds a `secrets` credential: the record is installed in the mirror form the
+        // boot gives it (`mirrorFields` of the masked record): every leaf "", each credential container
+        // present with its leaf "" and its readable siblings kept.
+        const auxiliary = Object.fromEntries(SECTION_FIELDS.secrets.map((field) => [field, secrets[field]]));
+        const mirror = mirrorFields(maskSecrets(auxiliary, "secrets"), "secrets");
+        expect(mirror).toMatchObject({
+            NAIApiKey: "",
+            deeplOptions: { key: "", freeApi: true },
+            deeplXOptions: { url: "https://translator.test", token: "" },
+            googleSearchCredentials: { apiKey: "", searchEngineId: "sample-engine" },
+        });
+        const installed = { ...secrets, ...mirror };
+        installFlatDatabaseWithChats({ ...fixture(), ...installed });
 
         const report = buildSettingsReport();
         expect(report.theme).toBe("dark");
         expect(JSON.stringify(report)).not.toContain("sample-token-value");
+        expect(JSON.stringify(report)).not.toContain("sample-engine");
         const fullSettings = rootSnapshot();
         for (const field of secretFields) {
             expect(Object.hasOwn(report, field), field).toBe(false);
-            expect(fullSettings[field], field).toEqual(secrets[field]);
-            expect(plainClone(readSettingsRoot(field)), field).toEqual(secrets[field]);
+            expect(fullSettings[field], field).toEqual(installed[field]);
+            expect(plainClone(readSettingsRoot(field)), field).toEqual(installed[field]);
         }
+        expect(JSON.stringify(SECTION_FIELDS.secrets.map((field) => fullSettings[field]))).not.toContain(
+            "sample-token-value",
+        );
     });
 
     it("is the root snapshot without the component's removal list, the secret section fields, and every key named like a credential, plus meta", () => {

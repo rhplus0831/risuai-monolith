@@ -60,6 +60,8 @@ import { CharEmotion } from "../stores.svelte";
 import { settings } from "../storage/settingsViews.svelte";
 import { installFlatDatabase } from "../storage/tests/installFlatDatabase";
 import * as resourceSync from "../storage/resourceSync.svelte";
+import { llmSecretState, setMaskedSecrets } from "../storage/llmSecrets.svelte";
+import { maskSecrets } from "../../../shared/llmSecrets.ts";
 import { endJobChannel, handleChannelEvent } from "../network/jobChannel";
 import { generateAIImage, stableDiff } from "./stableDiff";
 import * as inlays from "./files/inlays";
@@ -115,7 +117,8 @@ beforeEach(() => {
         NAIImgConfig: {},
         NAIImgUrl: "https://novelai.test",
         stabilityModel: "core",
-        stabilityKey,
+        // The mirror never holds a credential; the stored keys' status is the mask below.
+        stabilityKey: "",
         falModel: "fal-ai/flux-pro",
         comfyUiUrl: "https://comfy.test",
         comfyConfig: {
@@ -130,8 +133,10 @@ beforeEach(() => {
             timeout: 10,
         },
         openaiCompatImage: { url: "https://compat.test" },
-        wavespeedImage: { key: wavespeedKey, model: "image-model" },
+        wavespeedImage: { key: "", model: "image-model" },
     });
+    llmSecretState.queue.length = 0;
+    setMaskedSecrets(maskSecrets({ stabilityKey, wavespeedImage: { key: wavespeedKey } }, "secrets"), [], "secrets");
     deps.request.mockResolvedValue({ type: "success", result: "a quiet garden" });
     deps.auxFetchJson.mockResolvedValue(imagen);
     CharEmotion.set(structuredClone(original));

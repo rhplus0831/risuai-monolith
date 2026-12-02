@@ -10,6 +10,8 @@ import { serve } from "@hono/node-server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Chat, character, loreBook } from "../../../shared/database.ts";
 import { NO_GENERATION_HOOKS, type GenerationTerminalEvent } from "../../../shared/jobs.ts";
+import { llmSecretSiblings } from "../../../shared/llmSecrets.ts";
+import { SECTION_FIELDS } from "../../../shared/sections.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import { createAssetLifecycle } from "../data/assetLifecycle.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
@@ -212,18 +214,26 @@ beforeAll(async () => {
                     data: { ...memorySettings.data, hypaModel: "custom" },
                 },
                 {
+                    // Write-only: the record carries the readable fields; the key goes through `/api/secrets` below.
                     kind: "secrets",
                     id: "main",
                     baseRevision: secrets.revision,
-                    data: {
-                        ...secrets.data,
-                        hypaCustomSettings: { url: embedderUrl, key: "embed-key", model: "mock-embed" },
-                    },
+                    data: llmSecretSiblings(
+                        { ...secrets.data, hypaCustomSettings: { url: embedderUrl, model: "mock-embed" } },
+                        SECTION_FIELDS.secrets,
+                        "secrets",
+                    ),
                 },
             ],
         }),
     });
     expect(seeded.status).toBe(200);
+    const keyed = await api("/api/secrets/hypaCustomSettings/key", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ value: "embed-key", baseRevision: (await single("secrets")).revision }),
+    });
+    expect(keyed.status, JSON.stringify(keyed.body)).toBe(200);
 }, SLOW);
 
 afterAll(async () => {

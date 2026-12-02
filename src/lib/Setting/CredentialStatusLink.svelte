@@ -1,14 +1,13 @@
 <script lang="ts">
     import { language } from "src/lang";
     import { secretStatus } from "src/ts/storage/llmSecrets.svelte";
-    import { maskedLeaf } from "../../../shared/llmSecrets.ts";
     import { CREDENTIAL_OWNERS, openCredentialOwner, type SharedCredential } from "src/ts/setting/credentialLinks";
 
     /**
      * A shared credential where its owning page is not: the status `src/lib/UI/GUI/SecretInput.svelte` shows
      * (set, with its last characters when long enough; not set; saving) and an "Edit in …" button opening the
      * owner with the field shown. Nothing here edits the key.
-     * Plain `secrets.NAIApiKey` uses `shared/llmSecrets.ts`'s `maskedLeaf`. Consumers:
+     * Consumers:
      * `src/lib/Setting/Pages/VoiceSettings.svelte` (OpenAI, NovelAI),
      * `src/lib/Setting/Pages/ImageGenerationSettings.svelte` (DALL-E's OpenAI, Imagen's Google),
      * `src/lib/Playground/PlaygroundEmbedding.svelte` (`supaMemoryKey`).
@@ -22,7 +21,7 @@
     let { credential, label }: Props = $props();
 
     const owner = $derived(CREDENTIAL_OWNERS[credential]);
-    const status = $derived(owner.path ? secretStatus(owner.path) : { ...maskedLeaf(owner.value?.()), pending: false });
+    const status = $derived(secretStatus(owner.path, owner.kind));
 </script>
 
 <div class="flex flex-col mb-4" data-credential-status={credential}>

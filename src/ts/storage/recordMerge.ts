@@ -25,6 +25,7 @@ const SECTION_MERGE_GROUPS = {
         ["autoContinueChat", "autoContinueMinTokens"],
     ],
     secrets: [],
+    llmSecrets: [],
     ui: [
         ["colorScheme", "colorSchemeName", "customColorScheme"],
         ["textTheme", "customTextTheme"],
@@ -33,7 +34,7 @@ const SECTION_MERGE_GROUPS = {
         ["useAutoSuggestions", "autoSuggestClean"],
     ],
     memoryTranslateMedia: [["supaModelType", "hanuraiEnable", "hanuraiTokens", "hanuraiSplit", "hypav2", "hypaV3"]],
-} as const satisfies Record<Exclude<SectionKind, "llmSecrets">, Groups>;
+} as const satisfies Record<SectionKind, Groups>;
 
 /** Parallel arrays, permission/configuration pairs, and authoring selectors stay together. */
 const CHARACTER_MERGE_GROUPS: Groups = [
@@ -122,12 +123,7 @@ function mergeFields(
 }
 
 /** Sections merge unknown fields too; llmSecrets uses its separate sibling-body contract. */
-export function mergeSectionFields(
-    kind: Exclude<SectionKind, "llmSecrets">,
-    base: unknown,
-    theirs: unknown,
-    ours: unknown,
-): Fields | null {
+export function mergeSectionFields(kind: SectionKind, base: unknown, theirs: unknown, ours: unknown): Fields | null {
     if (!isPlainObject(base) || !isPlainObject(theirs) || !isPlainObject(ours)) return null;
     return mergeFields(base, theirs, ours, SECTION_MERGE_GROUPS[kind]);
 }

@@ -86,6 +86,8 @@ import { assembleChats, chatEntry, seedChats, selectChat } from "src/ts/storage/
 import { selectCharacter, selectModelPreset, selectPersona, selectPreset } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
+import { llmSecretState, setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
+import { maskSecrets } from "../../../shared/llmSecrets.ts";
 import { beginLocalSend } from "src/ts/process/localSends";
 import {
     exportLLMCacheAsJSON,
@@ -186,6 +188,9 @@ const sending = () => beginLocalSend({ chaId: "c", chatId: "k" })!;
 beforeEach(() => {
     request.requestChatData.mockReset();
     store.clear();
+    // No stored auxiliary key unless a test installs one in the mask.
+    llmSecretState.queue.length = 0;
+    setMaskedSecrets(maskSecrets({}, "secrets"), [], "secrets");
     installFlatDatabase({
         characters: [],
         ...SELECTABLE,
@@ -1412,8 +1417,10 @@ describe("Exclude Chain-of-Thought", () => {
             translatorType: "deepl",
             translator: "ko",
             translatorInputLanguage: "en",
-            deeplOptions: { key: "k", freeApi: true },
+            deeplOptions: { key: "", freeApi: true },
         } as any);
+        // The stored DeepL key is seen only through its masked status.
+        setMaskedSecrets(maskSecrets({ deeplOptions: { key: "k" } }, "secrets"), [], "secrets");
         vi.mocked(auxFetchJson).mockResolvedValueOnce({
             ok: true,
             data: { translations: [{ text: "X" }] },

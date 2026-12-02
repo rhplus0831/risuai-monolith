@@ -1,11 +1,14 @@
 import { flushSync, untrack } from "svelte";
 import {
-    FLAT_SECRET_FIELDS,
     isMaskedLeaf,
-    NESTED_SECRET_FIELDS,
+    isWriteOnlyKind,
+    maskSecrets,
+    secretSpec,
     type FlatSecretField,
-    type MaskedLlmSecrets,
+    type MaskedSecrets,
+    type NestedSecretField,
     type SecretPath,
+    type WriteOnlyKind,
 } from "../../../../shared/llmSecrets.ts";
 import { PRESET_ROOT_ALIASES } from "../../../../shared/presets.ts";
 import { compareRevision, RESOURCE_EPOCH_HEADER, SINGLETON_RESOURCE_ID } from "../../../../shared/resources.ts";
@@ -184,14 +187,15 @@ export function liveRecord<T = any>(kind: string, id: string = SINGLETON_RESOURC
 /**
  * The raw application path (boot, hydration, conflict reload): replaces the record's data and
  * never calls `queueRecordWrite`. Accessor views re-sync their accessors to the new field set.
- * A masked `llmSecrets` record from the server is split as the client does: its status goes to
- * `setMaskedSecrets`, the record holds the mirror form (`mirrorFields`: credentials read `""`).
+ * A masked write-only record (`llmSecrets`, `secrets`) from the server is split as the client does:
+ * its status goes to `setMaskedSecrets`, the record holds the mirror form (`mirrorFields`:
+ * credentials read `""`, each nested container present with its leaf `""`).
  */
 export function applyRaw(kind: string, id: string, data: unknown): void {
     const key = keyOf(kind, id);
-    if (kind === SECTION_KIND.llmSecrets && isObject(data) && isMaskedLeaf((data as any).openAIKey)) {
-        setMaskedSecrets(data as MaskedLlmSecrets);
-        data = mirrorFields(data as Record<string, unknown>);
+    if (isWriteOnlyKind(kind) && isObject(data) && isMaskedLeaf((data as any)[secretSpec(kind).flat[0]])) {
+        setMaskedSecrets(data as MaskedSecrets, [], kind);
+        data = mirrorFields(data as Record<string, unknown>, kind);
     }
     metaOf(key).epoch += 1;
     structureVersion += 1;
@@ -242,7 +246,7 @@ export const stats = {
     bodies: [] as string[],
     /** Records whose local edit a conflict discarded (`acceptRemote`'s `discarded`). */
     discarded: [] as string[],
-    /** Credential writes the wrappers routed to the `llmSecrets` queue (`setSecret`) instead of the record. */
+    /** Credential writes the wrappers routed to the credential queue (`setSecret`) instead of the record. */
     routedSecrets: [] as SecretPath[],
 };
 
@@ -285,14 +289,14 @@ export function persistedOf(kind: string, id: string = SINGLETON_RESOURCE_ID) {
 /**
  * A record's text as the client writes and compares it: the JSON of the live proxy (not
  * `$state.snapshot`, which drops an own `__proto__` key; `projectCollection`,
- * `resourceSync.svelte.ts`), except `llmSecrets`, whose text is its readable siblings
- * (`llmSecretsText`).
+ * `resourceSync.svelte.ts`), except a write-only kind (`llmSecrets`, `secrets`), whose text is its
+ * readable siblings (`llmSecretsText`).
  */
 function serialize(key: string): string {
     stats.serializations += 1;
     const { kind } = splitKey(key);
     const data = untrack(() => records[key]);
-    return kind === SECTION_KIND.llmSecrets ? llmSecretsText(data as Record<string, unknown>) : JSON.stringify(data);
+    return isWriteOnlyKind(kind) ? llmSecretsText(data as Record<string, unknown>, kind) : JSON.stringify(data);
 }
 
 /** Resets every piece of harness state (records, views, wrappers, queue, counters, selection). */
@@ -322,6 +326,8 @@ export function resetProjection(): void {
     llmSecretState.queue.splice(0);
     llmSecretState.masked = null;
     llmSecretState.versions = {};
+    // The `secrets` status has no exported reset: an empty mask (nothing set) stands for none.
+    setMaskedSecrets(maskSecrets({}, "secrets"), [], "secrets");
     resolveCache = false;
     mutatorDepth = 0;
     displacedReinsertion = true;
@@ -344,7 +350,7 @@ function adoptSaved(key: string, revision: string): void {
 }
 
 /**
- * Boot: reads the kinds from the server (`GET /api/resources`, the masked `llmSecrets` record
+ * Boot: reads the kinds from the server (`GET /api/resources`, the masked write-only records
  * included), applies each record raw, and records it as saved (`seedResources`).
  */
 export async function bootRecords(target: StoreBackedServer, kinds: readonly string[]): Promise<void> {
@@ -515,7 +521,7 @@ async function cycle(): Promise<FlushReport> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Credentials (`llmSecrets` is write-only: `shared/llmSecrets.ts`).
+// Credentials (`llmSecrets` and `secrets` are write-only: `WRITE_ONLY_KINDS`, `shared/llmSecrets.ts`).
 //
 // The boundary: through a record wrapper a credential is never stored in the record
 // and never silently lost. The record holds the mirror form (`mirrorFields`: every credential
@@ -524,21 +530,24 @@ async function cycle(): Promise<FlushReport> {
 // routed to those or refused (a `TypeError`) before any state changes:
 // - a flat credential (`openAIKey`, ...): a string is set (`""` clears), `null`/`undefined` clears,
 //   anything else is refused;
-// - a nested leaf (`google.accessToken`, `hordeConfig.apiKey`, `novelai.token`): the same;
+// - a nested leaf (`google.accessToken`, `hordeConfig.apiKey`, `novelai.token`; in `secrets`
+//   `deeplOptions.key`, `deeplXOptions.token`, ...): the same;
 // - a whole container (`google = { projectId, accessToken }`): the siblings go to the record (the
 //   leaf stored blank), a non-empty string leaf is set, a blank or absent leaf changes nothing (it
 //   is what the mirror reads, so `{ ...db.google, projectId }` never clears the key), any other
 //   leaf value refuses the whole write;
 // - `OaiCompAPIKeys.<id>` (and a whole `OaiCompAPIKeys` map, entry by entry): as a flat credential;
-// - the entry maps (`presets`, `customModels`) are not in the mirror record: a write of them is
+// - the `llmSecrets` entry maps (`presets`, `customModels`) are not in the mirror record: a write of them is
 //   refused; a preset's key goes through the facade's `proxyKey`;
 //   `customModels.<id>.key` is not modeled;
 // - `delete` of any credential path (a flat field, a leaf, a container holding a leaf, the map or
 //   one of its entries) is refused: use `clearSecret`.
 
-const flatSecretFields = new Set<string>(FLAT_SECRET_FIELDS);
-const nestedSecretLeaf: Record<string, string> = NESTED_SECRET_FIELDS;
-const ENTRY_MAP_FIELDS = new Set(["presets", "customModels"]);
+const flatSecretFields = (kind: WriteOnlyKind) => new Set<string>(secretSpec(kind).flat);
+const nestedSecretLeaf = (kind: WriteOnlyKind): Readonly<Record<string, string>> => secretSpec(kind).nested;
+const secretMapFields = (kind: WriteOnlyKind) => new Set<string>(secretSpec(kind).maps);
+const entryMapFields = (kind: WriteOnlyKind) =>
+    new Set(kind === "llmSecrets" ? ["presets", "customModels"] : ([] as string[]));
 
 class CredentialRefusedError extends TypeError {
     constructor(message: string) {
@@ -548,12 +557,12 @@ class CredentialRefusedError extends TypeError {
 }
 export { CredentialRefusedError };
 
-/** Routes one credential write to the `llmSecrets` queue (the plaintext never enters the record). */
-function routeSecret(path: SecretPath, value: string): void {
+/** Routes one credential write to the kind's credential queue (the plaintext never enters the record). */
+function routeSecret(path: SecretPath, value: string, kind: WriteOnlyKind = "llmSecrets"): void {
     if (value === "") {
-        clearSecret(path);
+        clearSecret(path, kind);
     } else {
-        setSecret(path, value);
+        setSecret(path, value, kind);
     }
     stats.routedSecrets.push(path);
 }
@@ -570,21 +579,22 @@ function credentialValue(value: unknown, what: string): string {
 }
 
 /**
- * The credential rule for a write of `field` on the `llmSecrets` record (`container` null: a
+ * The credential rule for a write of `field` on a write-only record of `kind` (`container` null: a
  * top-level field; else the top-level container it is in). Returns the value to store in the
  * record, or `NOT_STORED` when the write is fully routed. Validates everything before routing.
  */
 const NOT_STORED = Symbol("not stored");
-function credentialWrite(container: string | null, field: string, value: unknown): unknown {
+function credentialWrite(kind: WriteOnlyKind, container: string | null, field: string, value: unknown): unknown {
+    const nested = nestedSecretLeaf(kind);
     if (container === null) {
-        if (flatSecretFields.has(field)) {
-            routeSecret({ kind: "flat", field: field as FlatSecretField }, credentialValue(value, field));
+        if (flatSecretFields(kind).has(field)) {
+            routeSecret({ kind: "flat", field: field as FlatSecretField }, credentialValue(value, field), kind);
             return NOT_STORED;
         }
-        if (ENTRY_MAP_FIELDS.has(field)) {
+        if (entryMapFields(kind).has(field)) {
             throw new CredentialRefusedError(`${field}: credential entries are written through setSecret`);
         }
-        if (field === "OaiCompAPIKeys") {
+        if (secretMapFields(kind).has(field)) {
             if (!isObject(value) || Array.isArray(value)) {
                 throw new CredentialRefusedError("OaiCompAPIKeys must be a map");
             }
@@ -596,11 +606,11 @@ function credentialWrite(container: string | null, field: string, value: unknown
             }
             return NOT_STORED;
         }
-        if (Object.hasOwn(nestedSecretLeaf, field)) {
+        if (Object.hasOwn(nested, field)) {
             if (!isObject(value) || Array.isArray(value)) {
                 throw new CredentialRefusedError(`${field}: a credential container must be an object`);
             }
-            const leaf = nestedSecretLeaf[field];
+            const leaf = nested[field];
             let secret = "";
             if (Object.hasOwn(value, leaf)) {
                 const leafValue = (value as Record<string, unknown>)[leaf];
@@ -609,6 +619,12 @@ function credentialWrite(container: string | null, field: string, value: unknown
                 } else if (leafValue !== null && leafValue !== undefined) {
                     throw new CredentialRefusedError(`${field}.${leaf}: a credential must be a string`);
                 }
+            }
+            if (unwrapPlain(value) === value && !Object.hasOwn(value, leaf)) {
+                // A raw container without its leaf (`db.deeplXOptions ??= {}`) is stored as it is,
+                // its leaf blank, so the assigning caller's next write (`.url = ...`) reaches the record.
+                (value as Record<string, unknown>)[leaf] = "";
+                return value;
             }
             const stored: Record<string, unknown> = {};
             for (const [key, entry] of Object.entries(unwrapPlain(value) as object)) {
@@ -623,20 +639,21 @@ function credentialWrite(container: string | null, field: string, value: unknown
             }
             stored[leaf] = "";
             if (secret !== "") {
-                routeSecret({ kind: "nested", field: field as keyof typeof NESTED_SECRET_FIELDS }, secret);
+                routeSecret({ kind: "nested", field: field as NestedSecretField }, secret, kind);
             }
             return stored;
         }
         return value;
     }
-    if (Object.hasOwn(nestedSecretLeaf, container) && nestedSecretLeaf[container] === field) {
+    if (Object.hasOwn(nested, container) && nested[container] === field) {
         routeSecret(
-            { kind: "nested", field: container as keyof typeof NESTED_SECRET_FIELDS },
+            { kind: "nested", field: container as NestedSecretField },
             credentialValue(value, `${container}.${field}`),
+            kind,
         );
         return NOT_STORED;
     }
-    if (container === "OaiCompAPIKeys") {
+    if (secretMapFields(kind).has(container)) {
         routeSecret(
             { kind: "map", field: "OaiCompAPIKeys", id: field },
             credentialValue(value, `OaiCompAPIKeys.${field}`),
@@ -646,16 +663,16 @@ function credentialWrite(container: string | null, field: string, value: unknown
     return value;
 }
 
-/** Refuses a `delete` of a credential path on the `llmSecrets` record. */
-function credentialDelete(container: string | null, field: string): void {
+/** Refuses a `delete` of a credential path on a write-only record of `kind`. */
+function credentialDelete(kind: WriteOnlyKind, container: string | null, field: string): void {
+    const nested = nestedSecretLeaf(kind);
     const refused =
         container === null
-            ? flatSecretFields.has(field) ||
-              Object.hasOwn(nestedSecretLeaf, field) ||
-              field === "OaiCompAPIKeys" ||
-              ENTRY_MAP_FIELDS.has(field)
-            : (Object.hasOwn(nestedSecretLeaf, container) && nestedSecretLeaf[container] === field) ||
-              container === "OaiCompAPIKeys";
+            ? flatSecretFields(kind).has(field) ||
+              Object.hasOwn(nested, field) ||
+              secretMapFields(kind).has(field) ||
+              entryMapFields(kind).has(field)
+            : (Object.hasOwn(nested, container) && nested[container] === field) || secretMapFields(kind).has(container);
     if (refused) {
         throw new CredentialRefusedError(
             `${container ? `${container}.` : ""}${field}: delete a credential with clearSecret`,
@@ -680,7 +697,7 @@ function defineFieldAccessor(view: any, kind: string, id: string, field: string)
         },
         set(value: unknown) {
             // The top-level setter is the accessor mode's mutation: it applies the credential rule too.
-            const stored = kind === SECTION_KIND.llmSecrets ? credentialWrite(null, field, value) : value;
+            const stored = isWriteOnlyKind(kind) ? credentialWrite(kind, null, field, value) : value;
             if (stored === NOT_STORED) {
                 return;
             }
@@ -1166,9 +1183,9 @@ function childWrapper(parentNode: TrackedNode, parentTarget: any, prop: string, 
     return node.proxy;
 }
 
-/** The top-level container of `node` in the `llmSecrets` record (null for the root). */
+/** The top-level container of `node` in a write-only record (null for the root). */
 function llmContainer(node: TrackedNode): string | null | undefined {
-    if (node.kind !== SECTION_KIND.llmSecrets) {
+    if (!isWriteOnlyKind(node.kind)) {
         return undefined;
     }
     if (node.parent === null) {
@@ -1208,7 +1225,7 @@ function writeThrough(node: TrackedNode, prop: string, value: unknown): boolean 
     const container = llmContainer(node);
     let incoming = value;
     if (container !== undefined) {
-        incoming = credentialWrite(container, prop, value);
+        incoming = credentialWrite(node.kind as WriteOnlyKind, container, prop, value);
         if (incoming === NOT_STORED) {
             return true;
         }
@@ -1309,7 +1326,7 @@ function createNode(
                 const resolved = resolve(node);
                 const container = llmContainer(node);
                 if (container !== undefined && typeof prop === "string") {
-                    credentialDelete(container, prop);
+                    credentialDelete(node.kind as WriteOnlyKind, container, prop);
                 }
                 structureVersion += 1;
                 displace(node.meta, resolved[prop]);

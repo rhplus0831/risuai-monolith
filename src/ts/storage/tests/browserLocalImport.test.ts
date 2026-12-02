@@ -413,6 +413,11 @@ describe("Iris dialogue and Google credentials", () => {
         await importer.importBrowserLocalData();
         expect(fake.data("ui", "main").irisDialogue).toEqual([{ speaker: "Iris", text: "hi", tip: "t" }]);
         expect(fake.data("secrets", "main").googleSearchCredentials).toEqual({ apiKey: "k", searchEngineId: "e" });
+        // The key goes through the credential route; the record write carries only the engine id.
+        expect(
+            fake.requests.filter(({ path }) => path.startsWith("/api/secrets/")).map(({ path, body }) => [path, body]),
+        ).toEqual([["/api/secrets/googleSearchCredentials/apiKey", expect.objectContaining({ value: "k" })]]);
+        expect(JSON.stringify(fake.batchBodies())).not.toContain('"apiKey"');
         expect(table(IRIS).size).toBe(0);
         expect(table(GOOGLE).size).toBe(0);
     });

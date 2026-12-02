@@ -1,12 +1,14 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { bootMutations, warmMutationGraph } from "src/ts/storage/tests/mutationStoresHarness";
+import type { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
 
 // The MCP writers outside RisuAccess, against the real save adapter and the real server store
 // (`storeBackedServer.ts`), with the remote `MCPClient` stubbed. `importMCPModule` adds a module
 // with an id through `addModule` (an invalid URL adds nothing); the refresh callback
 // `initializeMCPs` installs stores the OAuth entry through `addAuthRefresh`; the Google credential
-// prompt writes the trimmed values through `updateSettings` into `secrets`, asks nothing when
-// credentials exist, and writes nothing for an empty input.
+// prompt writes the trimmed engine id into the `secrets` record and queues the trimmed key for
+// `/api/secrets/*` (the record holds the mirror form, `apiKey: ""`), asks nothing when credentials
+// exist, and writes nothing for an empty input.
 
 const { server, alerts, remote } = vi.hoisted(() => ({
     server: { current: null as any },
@@ -120,26 +122,32 @@ vi.mock("src/ts/process/mcp/filesystemclient", () => {
     return { FileSystemClient };
 });
 
-async function boot() {
+/** Boots the tab against the fake; `seed` writes server records first, as another tab would. */
+async function boot(seed?: (fake: StoreBackedServer) => void) {
     vi.resetModules();
     alerts.inputs.length = 0;
     remote.constructed.length = 0;
     remote.refresh = null;
     const booted = await bootMutations((fake) => {
         server.current = fake;
+        seed?.(fake);
     });
+    const credentialWrites = () => booted.fake.secretRequests("secrets");
     /** Runs `act`, then checks that neither the mirror nor the server changed and nothing was sent. */
     const unchanged = async (act: () => Promise<unknown>) => {
         const mirror = booted.mirrorText();
         const serverBefore = booted.serverText();
         const batches = booted.fake.batchCount();
+        const credentials = credentialWrites().length;
         await act();
         expect(booted.mirrorText()).toBe(mirror);
         await booted.sync.flushResources();
         expect(booted.serverText()).toBe(serverBefore);
         expect(booted.fake.batchCount()).toBe(batches);
+        expect(credentialWrites()).toHaveLength(credentials);
     };
-    return { ...booted, unchanged };
+    const { auxSecretSet } = await import("src/ts/storage/auxSecrets");
+    return { ...booted, unchanged, credentialWrites, auxSecretSet };
 }
 
 beforeAll(
@@ -278,9 +286,12 @@ describe("the tab clients shared with a server job (readyTabClient)", () => {
 
 describe("GoogleSearchClient credentials", () => {
     it("asks nothing when credentials exist", async () => {
-        const { collectionStore, unchanged, sync } = await boot();
-        collectionStore.updateSettings({ googleSearchCredentials: { apiKey: "k", searchEngineId: "e" } });
-        await sync.flushResources();
+        // The stored key reaches the tab only as its masked status.
+        const { unchanged, settings, auxSecretSet } = await boot((fake) =>
+            fake.set("secrets", "main", { googleSearchCredentials: { apiKey: "k", searchEngineId: "e" } }),
+        );
+        expect(settings.secrets.googleSearchCredentials).toEqual({ apiKey: "", searchEngineId: "e" });
+        expect(auxSecretSet("googleSearchCredentials.apiKey")).toBe(true);
         const { GoogleSearchClient } = await import("../googlesearchclient");
         const client = new GoogleSearchClient();
         await unchanged(() => client.checkHandshake());
@@ -288,15 +299,24 @@ describe("GoogleSearchClient credentials", () => {
         expect(alertInput).not.toHaveBeenCalled();
     });
 
-    it("writes the trimmed inputs into the secrets section", async () => {
-        const { sync, record, settings } = await boot();
+    it("writes the trimmed engine id into the secrets section and the trimmed key through /api/secrets", async () => {
+        const { sync, record, settings, fake, credentialWrites, auxSecretSet } = await boot();
         const { GoogleSearchClient } = await import("../googlesearchclient");
         const client = new GoogleSearchClient();
         alerts.inputs.push("  key  ", " cx ");
         await client.checkHandshake();
-        expect(settings.secrets.googleSearchCredentials).toEqual({ apiKey: "key", searchEngineId: "cx" });
+        // The mirror never holds the key; its queued write already counts as set.
+        expect(settings.secrets.googleSearchCredentials).toEqual({ apiKey: "", searchEngineId: "cx" });
+        expect(auxSecretSet("googleSearchCredentials.apiKey")).toBe(true);
         await sync.flushResources();
         expect(record("secrets").googleSearchCredentials).toEqual({ apiKey: "key", searchEngineId: "cx" });
+        expect(credentialWrites().map(({ method, path, body }) => [method, path, body.value])).toEqual([
+            ["PUT", "/api/secrets/googleSearchCredentials/apiKey", "key"],
+        ]);
+        // No resource batch carried the key.
+        expect(JSON.stringify(fake.batchBodies())).not.toContain('"key"');
+        expect(settings.secrets.googleSearchCredentials).toEqual({ apiKey: "", searchEngineId: "cx" });
+        expect(auxSecretSet("googleSearchCredentials.apiKey")).toBe(true);
         // Initialized once: a second handshake asks nothing more.
         await client.checkHandshake();
         expect(alerts.inputs).toEqual([]);
@@ -305,16 +325,19 @@ describe("GoogleSearchClient credentials", () => {
     });
 
     it("writes nothing for a cancelled or blank input, and asks again on the next handshake", async () => {
-        const { unchanged, settings } = await boot();
+        const { unchanged, settings, auxSecretSet } = await boot();
         const { GoogleSearchClient } = await import("../googlesearchclient");
         const client = new GoogleSearchClient();
         alerts.inputs.push(undefined);
         await unchanged(() => expect(client.checkHandshake()).rejects.toThrow("API Key is required"));
         alerts.inputs.push("key", "   ");
         await unchanged(() => expect(client.checkHandshake()).rejects.toThrow("Engine ID is required"));
-        expect(settings.secrets.googleSearchCredentials).toBeUndefined();
+        // The mirror's container always exists, with its credential leaf blank.
+        expect(settings.secrets.googleSearchCredentials).toEqual({ apiKey: "" });
+        expect(auxSecretSet("googleSearchCredentials.apiKey")).toBe(false);
         alerts.inputs.push("key", "cx");
         await client.checkHandshake();
-        expect(settings.secrets.googleSearchCredentials).toEqual({ apiKey: "key", searchEngineId: "cx" });
+        expect(settings.secrets.googleSearchCredentials).toEqual({ apiKey: "", searchEngineId: "cx" });
+        expect(auxSecretSet("googleSearchCredentials.apiKey")).toBe(true);
     });
 });

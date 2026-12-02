@@ -12,6 +12,7 @@
 </script>
 
 <script lang="ts">
+    import SecretInput from "src/lib/UI/GUI/SecretInput.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { language } from "src/lang";
     import TextInput from "../UI/GUI/TextInput.svelte";
@@ -73,7 +74,7 @@
     <span class="text-textcolor text-lg">URL</span>
     <TextInput size="sm" marginBottom bind:value={settings.secrets.hypaCustomSettings.url} />
     <span class="text-textcolor text-lg">Key/Password</span>
-    <TextInput secret size="sm" marginBottom bind:value={settings.secrets.hypaCustomSettings.key} />
+    <SecretInput size="sm" marginBottom kind="secrets" path={{ kind: "nested", field: "hypaCustomSettings" }} />
     <span class="text-textcolor text-lg">Request Model</span>
     <TextInput size="sm" marginBottom bind:value={settings.secrets.hypaCustomSettings.model} />
 {/if}

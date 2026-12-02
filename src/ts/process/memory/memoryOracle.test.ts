@@ -4,6 +4,8 @@ import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHypaV3Preset } from "../../../../shared/hypaV3Presets.ts";
 import { installFlatDatabase } from "../../storage/tests/installFlatDatabase";
+import { llmSecretState, setMaskedSecrets } from "../../storage/llmSecrets.svelte";
+import { maskSecrets } from "../../../../shared/llmSecrets.ts";
 import {
     countTokens,
     createWorld,
@@ -112,9 +114,19 @@ function settingsOf(scenario: Scenario): Record<string, unknown> {
 /**
  * The world's settings installed into the records (`installFlatDatabase`), since the memory
  * algorithms read the settings through the record views. They are the flat shape the server ports
- * read: the root preset fields become the one preset's.
+ * read: the root preset fields become the one preset's. The world's embedding keys are the server's
+ * stored keys: the tab holds only their masked status, and the `secrets` mirror reads `""`.
  */
 function installWorld(world: World) {
+    const custom = world.db.hypaCustomSettings as Record<string, unknown> | undefined;
+    llmSecretState.queue.length = 0;
+    setMaskedSecrets(
+        maskSecrets({ voyageApiKey: world.db.voyageApiKey, hypaCustomSettings: custom ?? {} }, "secrets"),
+        [],
+        "secrets",
+    );
+    world.db.voyageApiKey = "";
+    if (custom) world.db.hypaCustomSettings = { ...custom, key: "" };
     installFlatDatabase(world.db, "oracle-preset");
 }
 

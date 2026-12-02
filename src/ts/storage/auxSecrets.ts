@@ -1,29 +1,14 @@
-import { settings } from "./settingsViews.svelte";
+import { parseSecretPath, type WRITE_ONLY_KINDS } from "../../../shared/llmSecrets.ts";
+import { isSecretSet } from "./llmSecrets.svelte";
 
+type AuxiliarySpec = typeof WRITE_ONLY_KINDS.secrets;
 export type AuxSecretPath =
-    | "NAIApiKey"
-    | "elevenLabKey"
-    | "voyageApiKey"
-    | "huggingfaceKey"
-    | "fishSpeechKey"
-    | "stabilityKey"
-    | "falToken"
-    | "deeplOptions.key"
-    | "deeplXOptions.token"
-    | "hypaCustomSettings.key"
-    | "openaiCompatImage.key"
-    | "wavespeedImage.key"
-    | "googleSearchCredentials.apiKey";
+    | AuxiliarySpec["flat"][number]
+    | {
+          [Field in keyof AuxiliarySpec["nested"]]: `${Field}.${AuxiliarySpec["nested"][Field]}`;
+      }[keyof AuxiliarySpec["nested"]];
 
-/**
- * Whether the stored auxiliary credential is a nonblank string. This reads settings today;
- * a later change will answer from the masked credential status instead.
- */
+/** The masked status with queued writes applied; no stored credential value enters the tab. */
 export function auxSecretSet(path: AuxSecretPath): boolean {
-    let value: unknown = settings.secrets;
-    for (const part of path.split(".")) {
-        if (!value || typeof value !== "object") return false;
-        value = (value as Record<string, unknown>)[part];
-    }
-    return typeof value === "string" && value.trim().length > 0;
+    return isSecretSet(parseSecretPath(path.replace(".", "/"), "secrets")!, "secrets");
 }

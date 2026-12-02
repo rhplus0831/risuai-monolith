@@ -1,3 +1,4 @@
+import { carriesSecretPath } from "../../../shared/llmSecrets.ts";
 import {
     forwardedPresetField,
     isModelPresetRootKey,
@@ -121,6 +122,9 @@ function checkSettingKey(key: string, value: unknown): "preset" | "section" {
     if (field !== undefined) {
         checkPresetValue(key, field, value);
         return "preset";
+    }
+    if (carriesSecretPath({ [key]: value }, "secrets")) {
+        throw new MutationValidationError(key, "Credentials are not written through updateSettings");
     }
     if (sectionKeys.has(key)) {
         if (value === null || value === undefined) {

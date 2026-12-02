@@ -122,15 +122,24 @@ describe("updateSettings", () => {
     });
 
     it("writes a former keep-on-switch key into its owning preset and section keys into their sections, including absent optional fields", async () => {
-        const { sync, collectionStore, record, settings, selection } = await boot();
+        const { sync, collectionStore, record, settings, selection, refused, validation } = await boot();
         expect(settings.ui.guiHTML).toBeUndefined();
-        expect(settings.secrets.googleSearchCredentials).toBeUndefined();
+        // The write-only `secrets` mirror holds each credential container, with its leaf blank, even
+        // when the server record has none; the stored record has no such field.
+        expect(plain(settings.secrets.googleSearchCredentials)).toEqual({ apiKey: "" });
+        expect(record("secrets")).not.toHaveProperty("googleSearchCredentials");
+        // A credential leaf, even a blank one, is refused: it is written through `/api/secrets/*`.
+        await refused(
+            () => collectionStore.updateSettings({ googleSearchCredentials: { apiKey: "k", searchEngineId: "e" } }),
+            validation.MutationValidationError,
+        );
+        await refused(() => collectionStore.updateSettings({ NAIApiKey: "" }), validation.MutationValidationError);
         collectionStore.updateSettings({
             seperateModelsForAxModels: true,
             seperateParameters: { memory: { temperature: 1 }, emotion: {}, translate: {}, otherAx: {}, overrides: {} },
             theme: "waifu",
             guiHTML: "<div/>",
-            googleSearchCredentials: { apiKey: "k", searchEngineId: "e" },
+            googleSearchCredentials: { searchEngineId: "e" },
             hypaModel: "m",
         });
         await sync.flushResources();
@@ -142,7 +151,7 @@ describe("updateSettings", () => {
         const preset = record("presets").find((preset: any) => preset.id === selection.presetId);
         expect(preset.seperateParameters.memory).toEqual({ temperature: 1 });
         expect(record("ui")).toMatchObject({ theme: "waifu", guiHTML: "<div/>" });
-        expect(record("secrets").googleSearchCredentials).toEqual({ apiKey: "k", searchEngineId: "e" });
+        expect(record("secrets").googleSearchCredentials).toEqual({ searchEngineId: "e" });
         expect(record("memoryTranslateMedia").hypaModel).toBe("m");
         expect(record("presets").every((preset: any) => !("theme" in preset))).toBe(true);
         expect(record("presets").every((preset: any) => preset.seperateModelsForAxModels === undefined)).toBe(true);

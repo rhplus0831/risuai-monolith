@@ -1,14 +1,15 @@
 import { SECTION_FIELDS } from "../../../shared/sections.ts";
 import {
-    FLAT_SECRET_FIELDS,
-    NESTED_SECRET_FIELDS,
-    SECRET_ENTRY_MAPS,
+    secretSpec,
+    secretPaths,
+    maskedLeaf,
+    type WriteOnlyKind,
     llmSecretSiblings,
     type SecretEntryMap,
     maskedSecret,
     secretPathKey,
     type MaskedLeaf,
-    type MaskedLlmSecrets,
+    type MaskedSecrets,
     type SecretPath,
 } from "../../../shared/llmSecrets.ts";
 
@@ -21,15 +22,7 @@ import {
  * readable siblings and blank credential fields produced by `mirrorFields`.
  */
 
-/**
- * The tab's view of the write-only `llmSecrets` record (`shared/llmSecrets.ts`):
- * the masked record the server last answered (each credential's `{ set, hint }`; the readable
- * siblings are held in the `llmSecrets` record like any section field, the credential fields there
- * are always `""`), a version per credential path (bumped whenever its acknowledged status changes, so
- * a view that depends on a key refreshes when it is replaced), and the queue of credential writes
- * the save adapter sends (`resourceSync.svelte.ts`) through `/api/llm-secrets/*`. The status a view
- * shows is the masked record with the queued writes applied over it.
- */
+/** Credential writes share a queue; each operation names its owning settings kind. */
 export type SecretRequest =
     | { kind: "put"; path: SecretPath; value: string }
     /**
@@ -39,7 +32,7 @@ export type SecretRequest =
     | { kind: "cleanup"; path: Extract<SecretPath, { kind: "entry" }> };
 
 /** A queued credential request and its unique local id, used to remove the operation after saving or dropping it. */
-export type QueuedSecretOp = { id: number; request: SecretRequest };
+export type QueuedSecretOp = { id: number; resourceKind: WriteOnlyKind; request: SecretRequest };
 
 /** A credential's masked status with queued writes applied; `pending` marks an unacknowledged write. */
 export type SecretStatus = MaskedLeaf & {
@@ -48,14 +41,21 @@ export type SecretStatus = MaskedLeaf & {
 };
 
 /**
- * The tab's acknowledged mask, invalidation versions, and ordered write queue; queued put requests
- * retain plaintext until removed by `src/ts/storage/resourceSync.svelte.ts`.
+ * The original kind's status and the shared queue (the exported name is kept for its callers).
+ * Queued puts retain plaintext only until removed by `resourceSync.svelte.ts`.
  */
 export const llmSecretState: {
-    masked: MaskedLlmSecrets | null;
+    masked: MaskedSecrets | null;
     versions: Record<string, number>;
     queue: QueuedSecretOp[];
 } = $state({ masked: null, versions: {}, queue: [] });
+
+/** Kind-specific masks share one ordered queue and globally unique operation ids. */
+const auxiliarySecretState = $state<{ masked: MaskedSecrets | null; versions: Record<string, number> }>({
+    masked: null,
+    versions: {},
+});
+const secretStates = { llmSecrets: llmSecretState, secrets: auxiliarySecretState };
 
 let nextOpId = 1;
 let scheduler: () => void = () => {};
@@ -65,21 +65,21 @@ export function setSecretScheduler(schedule: () => void) {
     scheduler = schedule;
 }
 
-function enqueue(request: SecretRequest): number {
+function enqueue(request: SecretRequest, resourceKind: WriteOnlyKind = "llmSecrets"): number {
     const id = nextOpId++;
-    llmSecretState.queue.push({ id, request });
+    llmSecretState.queue.push({ id, resourceKind, request });
     scheduler();
     return id;
 }
 
 /** Sets a credential (an empty value clears it). The plaintext lives only in the queue until it is sent. */
-export function setSecret(path: SecretPath, value: string): number {
-    return enqueue({ kind: "put", path, value });
+export function setSecret(path: SecretPath, value: string, kind: WriteOnlyKind = "llmSecrets"): number {
+    return enqueue({ kind: "put", path, value }, kind);
 }
 
 /** Queues an empty-value write to clear a credential and returns the operation's local id. */
-export function clearSecret(path: SecretPath): number {
-    return setSecret(path, "");
+export function clearSecret(path: SecretPath, kind: WriteOnlyKind = "llmSecrets"): number {
+    return setSecret(path, "", kind);
 }
 
 /** The entry of a named credential the tab just deleted (not a clear of a live one). */
@@ -96,77 +96,50 @@ export function secretOpTarget(request: SecretRequest): SecretPath {
  * The status of `path`: the acknowledged masked leaf with the queued writes applied over it in
  * queue order, as the server applies them.
  */
-export function secretStatus(path: SecretPath): SecretStatus {
-    const wanted = secretPathKey(path);
-    const overlay = new Map<string, SecretStatus>();
-    const current = (target: SecretPath): SecretStatus =>
-        overlay.get(secretPathKey(target)) ?? { ...maskedSecret(llmSecretState.masked, target), pending: false };
+export function secretStatus(path: SecretPath, kind: WriteOnlyKind = "llmSecrets"): SecretStatus {
+    const wanted = secretPathKey(path, kind);
+    let status: SecretStatus = { ...maskedSecret(secretStates[kind].masked, path, kind), pending: false };
     for (const op of llmSecretState.queue) {
-        const request = op.request;
-        if (request.kind === "put") {
-            overlay.set(secretPathKey(request.path), { set: request.value !== "", hint: "", pending: true });
-        } else if (request.kind === "cleanup") {
-            overlay.set(secretPathKey(request.path), { set: false, hint: "", pending: true });
-        }
+        if (op.resourceKind !== kind || secretPathKey(op.request.path, kind) !== wanted) continue;
+        status = { ...maskedLeaf(op.request.kind === "put" ? op.request.value : "", kind), hint: "", pending: true };
     }
-    return overlay.get(wanted) ?? current(path);
+    return status;
 }
 
-/** Whether the credential is set after applying queued writes over the acknowledged mask. */
-export function isSecretSet(path: SecretPath): boolean {
-    return secretStatus(path).set;
+/** Whether the credential is set after queued writes. Auxiliary keys use the nonblank predicate. */
+export function isSecretSet(path: SecretPath, kind: WriteOnlyKind = "llmSecrets"): boolean {
+    return secretStatus(path, kind).set;
 }
 
-/** Bumped each time the acknowledged status of `path` changes. */
-export function secretVersion(path: SecretPath): number {
-    return llmSecretState.versions[secretPathKey(path)] ?? 0;
+export function secretVersion(path: SecretPath, kind: WriteOnlyKind = "llmSecrets"): number {
+    return secretStates[kind].versions[secretPathKey(path, kind)] ?? 0;
 }
 
-/** Every path a masked record names (the flat and nested leaves, the map and entry ids). */
-function pathsOf(masked: MaskedLlmSecrets | null): SecretPath[] {
-    const paths: SecretPath[] = [
-        ...FLAT_SECRET_FIELDS.map((field): SecretPath => ({ kind: "flat", field })),
-        ...(Object.keys(NESTED_SECRET_FIELDS) as (keyof typeof NESTED_SECRET_FIELDS)[]).map((field): SecretPath => ({
-            kind: "nested",
-            field,
-        })),
-    ];
-    if (masked) {
-        for (const id of Object.keys(masked.OaiCompAPIKeys ?? {})) {
-            paths.push({ kind: "map", field: "OaiCompAPIKeys", id });
-        }
-        for (const field of Object.keys(SECRET_ENTRY_MAPS) as (keyof typeof SECRET_ENTRY_MAPS)[]) {
-            for (const id of Object.keys((masked as Record<string, any>)[field] ?? {})) {
-                paths.push({ kind: "entry", field, id });
-            }
-        }
-    }
-    return paths;
-}
-
-/**
- * Adopts the masked record the server answered (boot, an acknowledgement, a reread). A path's
- * version is bumped when its status changed, and also for each path in `invalidate` (the target of
- * an acknowledged write: two keys can share a status) or, with `"all"`, for every path (a record
- * changed elsewhere, whose keys may have been replaced with the same status). Boot bumps nothing.
- */
-export function setMaskedSecrets(masked: MaskedLlmSecrets, invalidate: SecretPath[] | "all" = []) {
-    const before = llmSecretState.masked;
-    const forced = new Set(invalidate === "all" ? [] : invalidate.map(secretPathKey));
+/** Installs the authoritative mask; replacement invalidates even keys sharing the same hint. */
+export function setMaskedSecrets(
+    masked: MaskedSecrets,
+    invalidate: SecretPath[] | "all" = [],
+    kind: WriteOnlyKind = "llmSecrets",
+) {
+    const state = secretStates[kind];
+    const before = state.masked;
+    const forced = new Set(invalidate === "all" ? [] : invalidate.map((path) => secretPathKey(path, kind)));
     const seen = new Set<string>();
-    for (const path of [...pathsOf(before), ...pathsOf(masked), ...(invalidate === "all" ? [] : invalidate)]) {
-        const key = secretPathKey(path);
-        if (seen.has(key)) {
-            continue;
-        }
+    for (const path of [
+        ...secretPaths(before, kind),
+        ...secretPaths(masked, kind),
+        ...(invalidate === "all" ? [] : invalidate),
+    ]) {
+        const key = secretPathKey(path, kind);
+        if (seen.has(key)) continue;
         seen.add(key);
-        const a = maskedSecret(before, path);
-        const b = maskedSecret(masked, path);
+        const a = maskedSecret(before, path, kind);
+        const b = maskedSecret(masked, path, kind);
         if (before !== null && (invalidate === "all" || forced.has(key) || a.set !== b.set || a.hint !== b.hint)) {
-            llmSecretState.versions[key] = (llmSecretState.versions[key] ?? 0) + 1;
+            state.versions[key] = (state.versions[key] ?? 0) + 1;
         }
     }
-    llmSecretState.masked = masked;
+    state.masked = masked;
 }
 
 /** Removes an acknowledged or dropped write from the queue. */
@@ -178,25 +151,26 @@ export function removeSecretOp(id: number) {
 }
 
 /**
- * The fields the tab's `llmSecrets` record holds for a masked record: the readable siblings as they
+ * The fields a tab's write-only record holds for a masked record: the readable siblings as they
  * are, every flat credential `""`, each container's credential leaf `""`, `OaiCompAPIKeys` empty.
  */
-export function mirrorFields(masked: Record<string, any>): Record<string, unknown> {
-    const fields = SECTION_FIELDS.llmSecrets;
-    const out: Record<string, unknown> = llmSecretSiblings(masked, fields);
-    for (const field of FLAT_SECRET_FIELDS) {
+export function mirrorFields(masked: Record<string, any>, kind: WriteOnlyKind = "llmSecrets"): Record<string, unknown> {
+    const spec = secretSpec(kind);
+    const fields = SECTION_FIELDS[kind];
+    const out: Record<string, unknown> = llmSecretSiblings(masked, fields, kind);
+    for (const field of spec.flat) {
         if ((fields as readonly string[]).includes(field)) {
             out[field] = "";
         }
     }
-    for (const [field, leaf] of Object.entries(NESTED_SECRET_FIELDS)) {
+    for (const [field, leaf] of Object.entries(spec.nested)) {
         out[field] = { ...((out[field] as object) ?? {}), [leaf]: "" };
     }
-    out.OaiCompAPIKeys = {};
+    for (const field of spec.maps) out[field] = {};
     return out;
 }
 
 /** The text the save adapter writes and compares for the record: its readable siblings only. */
-export function llmSecretsText(record: Record<string, any>): string {
-    return JSON.stringify(llmSecretSiblings(record, SECTION_FIELDS.llmSecrets));
+export function llmSecretsText(record: Record<string, any>, kind: WriteOnlyKind = "llmSecrets"): string {
+    return JSON.stringify(llmSecretSiblings(record, SECTION_FIELDS[kind], kind));
 }

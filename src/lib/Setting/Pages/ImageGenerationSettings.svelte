@@ -1,4 +1,5 @@
 <script lang="ts">
+    import SecretInput from "src/lib/UI/GUI/SecretInput.svelte";
     import { recoverDirectAssetElement } from "src/ts/globalApi.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import Alert from "src/lib/UI/GUI/Alert.svelte";
@@ -313,7 +314,13 @@
 {#if revealNovelAIKey && settings.memoryTranslateMedia.sdProvider !== "novelai"}
     <div class="flex flex-col" data-credential="NAIApiKey">
         <span class="text-textcolor">Novel AI API Key</span>
-        <TextInput secret size="sm" marginBottom placeholder="pst-..." bind:value={settings.secrets.NAIApiKey} />
+        <SecretInput
+            size="sm"
+            marginBottom
+            placeholder="pst-..."
+            kind="secrets"
+            path={{ kind: "flat", field: "NAIApiKey" }}
+        />
     </div>
 {/if}
 
@@ -373,7 +380,13 @@
     />
     <div class="flex flex-col" data-credential="NAIApiKey">
         <span class="text-textcolor">API Key</span>
-        <TextInput secret size="sm" marginBottom placeholder="pst-..." bind:value={settings.secrets.NAIApiKey} />
+        <SecretInput
+            size="sm"
+            marginBottom
+            placeholder="pst-..."
+            kind="secrets"
+            path={{ kind: "flat", field: "NAIApiKey" }}
+        />
     </div>
 
     <span class="text-textcolor">Model</span>
@@ -789,7 +802,13 @@
 
 {#if settings.memoryTranslateMedia.sdProvider === "stability"}
     <span class="text-textcolor">Stability API Key</span>
-    <TextInput secret size="sm" marginBottom placeholder="..." bind:value={settings.secrets.stabilityKey} />
+    <SecretInput
+        size="sm"
+        marginBottom
+        placeholder="..."
+        kind="secrets"
+        path={{ kind: "flat", field: "stabilityKey" }}
+    />
 
     <span class="text-textcolor">Stability Model</span>
     <SelectInput className="mt-2 mb-4" bind:value={settings.memoryTranslateMedia.stabilityModel}>
@@ -920,7 +939,7 @@
 
 {#if settings.memoryTranslateMedia.sdProvider === "fal"}
     <span class="text-textcolor">Fal.ai API Key</span>
-    <TextInput secret size="sm" marginBottom placeholder="..." bind:value={settings.secrets.falToken} />
+    <SecretInput size="sm" marginBottom placeholder="..." kind="secrets" path={{ kind: "flat", field: "falToken" }} />
 
     <span class="text-textcolor mt-4">Width</span>
     <NumberInput size="sm" marginBottom min={0} max={2048} bind:value={settings.memoryTranslateMedia.sdConfig.width} />
@@ -992,13 +1011,12 @@
     />
 
     <span class="text-textcolor">API Key</span>
-    <TextInput
-        secret
+    <SecretInput
         size="sm"
         marginBottom
         placeholder="sk-..."
-        hideText={settings.ui.hideApiKey}
-        bind:value={settings.secrets.openaiCompatImage.key}
+        kind="secrets"
+        path={{ kind: "nested", field: "openaiCompatImage" }}
     />
 
     <span class="text-textcolor">Model</span>
@@ -1024,13 +1042,12 @@
 
 {#if settings.memoryTranslateMedia.sdProvider === "wavespeed"}
     <span class="text-textcolor">API Key</span>
-    <TextInput
-        secret
+    <SecretInput
         size="sm"
         marginBottom
         placeholder="sk-..."
-        hideText={settings.ui.hideApiKey}
-        bind:value={settings.secrets.wavespeedImage.key}
+        kind="secrets"
+        path={{ kind: "nested", field: "wavespeedImage" }}
     />
 
     <span class="text-textcolor">Model</span>

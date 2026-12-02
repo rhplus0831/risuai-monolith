@@ -29,7 +29,7 @@ const queued = () => llmSecretState.queue.map((op) => op.request);
 let target: HTMLElement;
 const mounted: ReturnType<typeof mount>[] = [];
 
-function render(props: { path: SecretPath; onchange?: () => void }) {
+function render(props: { kind?: "llmSecrets" | "secrets"; path: SecretPath; onchange?: () => void }) {
     const instance = mount(SecretInput, { target, props });
     mounted.push(instance);
     flushSync();
@@ -131,4 +131,34 @@ describe("SecretInput", () => {
         expect(status()).toBe("Not set");
         expect(button("Clear")).toBeNull();
     });
+});
+
+it("renders auxiliary status and queues replacement and clear in the secrets kind", () => {
+    llmSecretState.queue.splice(0);
+    setMaskedSecrets({ deeplOptions: { key: { set: true, hint: "ABCD" }, freeApi: true } }, [], "secrets");
+    const { input, status, type, enter, button } = render({
+        kind: "secrets",
+        path: { kind: "nested", field: "deeplOptions" },
+    });
+    expect(status()).toBe("Set (…ABCD)");
+    expect(input().type).toBe("password");
+    expect(input().value).toBe("");
+    type("replacement-SENTINEL");
+    enter();
+    expect(input().value).toBe("");
+    expect(status()).toBe("Set · saving");
+    button("Clear")!.click();
+    flushSync();
+    expect(llmSecretState.queue.map(({ resourceKind, request }) => ({ resourceKind, request }))).toEqual([
+        {
+            resourceKind: "secrets",
+            request: { kind: "put", path: { kind: "nested", field: "deeplOptions" }, value: "replacement-SENTINEL" },
+        },
+        {
+            resourceKind: "secrets",
+            request: { kind: "put", path: { kind: "nested", field: "deeplOptions" }, value: "" },
+        },
+    ]);
+    expect(status()).toBe("Not set · saving");
+    expect(target.innerHTML).not.toContain("replacement-SENTINEL");
 });

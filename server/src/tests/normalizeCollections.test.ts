@@ -68,14 +68,15 @@ function withoutIds(value: unknown): unknown {
 }
 
 describe("the registry", () => {
-    it("registers every section and collection kind as a materialized singleton, `llmSecrets` write-only", () => {
+    it("registers every section and collection kind as a materialized singleton, `llmSecrets` and `secrets` write-only", () => {
         for (const name of [...Object.values(SECTION_KIND), ...Object.values(COLLECTION_KIND)]) {
             const kind = kinds.get(name);
             expect(kind, name).toBeDefined();
             expect(kind, name).toMatchObject({ singleton: true, materialize: true, schemaVersion: 1 });
-            // Only `llmSecrets` projects its reads and prepares its plain writes.
-            expect(typeof kind!.project, name).toBe(name === "llmSecrets" ? "function" : "undefined");
-            expect(typeof kind!.prepareWrite, name).toBe(name === "llmSecrets" ? "function" : "undefined");
+            // Only the write-only kinds (`llmSecrets`, `secrets`) project their reads and prepare their plain writes.
+            const writeOnly = name === "llmSecrets" || name === "secrets";
+            expect(typeof kind!.project, name).toBe(writeOnly ? "function" : "undefined");
+            expect(typeof kind!.prepareWrite, name).toBe(writeOnly ? "function" : "undefined");
         }
     });
 

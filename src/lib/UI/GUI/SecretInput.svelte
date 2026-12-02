@@ -1,7 +1,7 @@
 <script lang="ts">
     import { language } from "src/lang";
     import { clearSecret, secretStatus, setSecret } from "src/ts/storage/llmSecrets.svelte";
-    import { encodeSecretPath, type SecretPath } from "../../../../shared/llmSecrets.ts";
+    import { encodeSecretPath, type SecretPath, type WriteOnlyKind } from "../../../../shared/llmSecrets.ts";
     import Button from "./Button.svelte";
     import TextInput from "./TextInput.svelte";
 
@@ -13,6 +13,7 @@
      */
     interface Props {
         path: SecretPath;
+        kind?: WriteOnlyKind;
         size?: "sm" | "md" | "lg" | "xl";
         placeholder?: string;
         marginBottom?: boolean;
@@ -20,10 +21,10 @@
         onchange?: () => void;
     }
 
-    let { path, size = "sm", placeholder = "", marginBottom = false, onchange }: Props = $props();
+    let { path, kind = "llmSecrets", size = "sm", placeholder = "", marginBottom = false, onchange }: Props = $props();
 
     let draft = $state("");
-    const target = $derived(encodeSecretPath(path));
+    const target = $derived(`${kind}/${encodeSecretPath(path, kind)}`);
     let draftTarget = "";
     $effect(() => {
         if (target !== draftTarget) {
@@ -31,7 +32,7 @@
             draft = "";
         }
     });
-    const status = $derived(secretStatus(path));
+    const status = $derived(secretStatus(path, kind));
 
     function submit(event?: Event) {
         event?.preventDefault();
@@ -40,13 +41,13 @@
         }
         const value = draft;
         draft = "";
-        setSecret(path, value);
+        setSecret(path, value, kind);
         onchange?.();
     }
 
     function clear() {
         draft = "";
-        clearSecret(path);
+        clearSecret(path, kind);
         onchange?.();
     }
 </script>

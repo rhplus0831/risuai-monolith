@@ -515,10 +515,16 @@ describe.each(CANDIDATES)("wrapper mode %s", (candidate) => {
                 "https://new",
                 ctx(),
             );
-            expect(liveRecord<any>("secrets").deeplXOptions).toEqual({ url: "https://new" });
+            // The mirror's container holds its credential leaf blank; the write sends only the readable sibling.
+            expect(liveRecord<any>("secrets").deeplXOptions).toEqual({ url: "https://new", token: "" });
             const section = await capture(SECRETS);
             expect(section.captured).toBe(true);
             expect(section.report.ops[0].data.deeplXOptions).toEqual({ url: "https://new" });
+            // The server keeps the stored credential leaf the write did not carry.
+            expect(getServer().record("secrets", "main")!.data.deeplXOptions).toEqual({
+                url: "https://new",
+                token: "",
+            });
         });
     });
 

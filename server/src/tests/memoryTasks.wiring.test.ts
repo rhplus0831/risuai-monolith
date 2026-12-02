@@ -10,6 +10,8 @@ import { WebSocket as WsClient } from "ws";
 import type { Chat } from "../../../shared/database.ts";
 import type { EventFeedFrame } from "../../../shared/events.ts";
 import type { MemoryTaskInput, MemoryTaskService } from "../../../shared/jobs.ts";
+import { llmSecretSiblings, secretSpec } from "../../../shared/llmSecrets.ts";
+import { SECTION_FIELDS } from "../../../shared/sections.ts";
 import type { SerializableHypaV3Data } from "../../../shared/memory.ts";
 import type { ChatInvalidation } from "../data/resourceStore.ts";
 import { createCheckpointService } from "../data/checkpointService.ts";
@@ -332,14 +334,34 @@ async function wiring(options: { limits?: Partial<MemoryTaskLimits> } = {}) {
         "secrets",
     ]) {
         const current = await w.api(`/api/resources/${name}/main`);
+        const data = local.store.get(kind(name), "main")!.data as Record<string, any>;
+        // `secrets` is write-only: the record carries its readable fields, each key goes through `/api/secrets`.
         const put = await w.api(`/api/resources/${name}/main`, {
             method: "PUT",
             body: JSON.stringify({
                 baseRevision: current.body.revision,
-                data: local.store.get(kind(name), "main")!.data,
+                data: name === "secrets" ? llmSecretSiblings(data, SECTION_FIELDS.secrets, "secrets") : data,
             }),
         });
         expect(put.status, name).toBe(200);
+        if (name !== "secrets") continue;
+        const spec = secretSpec("secrets");
+        const keys: [string, unknown][] = [
+            ...spec.flat.map((field): [string, unknown] => [field, data[field]]),
+            ...Object.entries(spec.nested).map(([field, leaf]): [string, unknown] => [
+                `${field}/${leaf}`,
+                data[field]?.[leaf],
+            ]),
+        ];
+        for (const [secretPath, value] of keys) {
+            if (typeof value !== "string" || value === "") continue;
+            const held = await w.api("/api/resources/secrets/main");
+            const written = await w.api(`/api/secrets/${secretPath}`, {
+                method: "PUT",
+                body: JSON.stringify({ value, baseRevision: held.body.revision }),
+            });
+            expect(written.status, secretPath).toBe(200);
+        }
     }
     const secrets = await w.api("/api/resources/llmSecrets/main");
     const credential = await w.api("/api/llm-secrets/credentials/~proxy/key", {

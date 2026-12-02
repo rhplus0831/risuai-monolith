@@ -37,6 +37,7 @@
         number: "field",
         slider: "field",
         text: "field",
+        credential: "field",
         select: "field",
         segmented: "field",
         textarea: "field",

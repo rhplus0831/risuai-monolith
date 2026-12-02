@@ -63,9 +63,9 @@ describe("createKindRegistry", () => {
             "presets",
             ...settingsKinds,
         ]);
-        // `llmSecrets` is write-only, the only kind with a projection and a write rule.
-        expect([...kinds.values()].filter((k) => k.project).map((k) => k.name)).toEqual(["llmSecrets"]);
-        expect([...kinds.values()].filter((k) => k.prepareWrite).map((k) => k.name)).toEqual(["llmSecrets"]);
+        // `llmSecrets` and `secrets` are write-only, the only kinds with a projection and a write rule.
+        expect([...kinds.values()].filter((k) => k.project).map((k) => k.name)).toEqual(["secrets", "llmSecrets"]);
+        expect([...kinds.values()].filter((k) => k.prepareWrite).map((k) => k.name)).toEqual(["secrets", "llmSecrets"]);
     });
 
     it("rejects invalid, reserved, and duplicate names and invalid schema versions", () => {

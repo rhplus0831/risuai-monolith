@@ -1,3 +1,4 @@
+import { secretValues } from "../../../shared/llmSecrets.ts";
 import { TAB_MCP_IDENTIFIERS } from "../../../shared/jobs.ts";
 import type { RPCToolCallContent, ToolDescriptor } from "../../../shared/llm/request.ts";
 import { isToolContentEntry } from "../../../shared/llm/validate.ts";
@@ -153,7 +154,7 @@ export function createJobTools(deps: {
 }): JobTools {
     const { job, scope, state, registry, services } = deps;
     // The identifier, the tool name, and the arguments never carry a stored LLM credential out.
-    const redactor = createRedactor(collectSecrets(scope.request.db));
+    const redactor = createRedactor([...collectSecrets(scope.request.db), ...secretValues(scope.db, "secrets")]);
     const warn = (message: string) => console.warn("[MCP]", redactor.text(message));
 
     const ioFor = (identifier: string, ctx: HostContext): McpIo => ({

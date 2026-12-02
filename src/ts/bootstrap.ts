@@ -3,7 +3,7 @@ import { sleep } from "./util";
 import { get } from "svelte/store";
 import { COLLECTION_KIND, COLLECTION_SELECTION_FIELDS, SECTION_FIELDS, SECTION_KIND } from "../../shared/sections.ts";
 import { mirrorFields, setMaskedSecrets } from "./storage/llmSecrets.svelte";
-import type { MaskedLlmSecrets } from "../../shared/llmSecrets.ts";
+import { isWriteOnlyKind, WRITE_ONLY_KINDS, type WriteOnlyKind, type MaskedSecrets } from "../../shared/llmSecrets.ts";
 import { loadSelection } from "./storage/selection.svelte";
 import { startRouter } from "./router/router.svelte";
 import { botMakerMode, loadedStore, LoadingStatusState } from "./stores.svelte";
@@ -240,7 +240,7 @@ export function installBootRecords(snapshot: ResourceReadKindsResult) {
     for (const section of Object.values(SECTION_KIND)) {
         // The write-only `llmSecrets` record arrives masked: its siblings into the record (the
         // credential fields `""`), its status into `llmSecretState`.
-        const record = section === SECTION_KIND.llmSecrets ? mirrorFields(required(section)) : required(section);
+        const record = isWriteOnlyKind(section) ? mirrorFields(required(section), section) : required(section);
         const data: Record<string, unknown> = {};
         let any = false;
         for (const field of SECTION_FIELDS[section]) {
@@ -255,7 +255,9 @@ export function installBootRecords(snapshot: ResourceReadKindsResult) {
             fields[section] = data;
         }
     }
-    setMaskedSecrets(required(RESOURCE_KIND.llmSecrets) as MaskedLlmSecrets);
+    for (const kind of Object.keys(WRITE_ONLY_KINDS) as WriteOnlyKind[]) {
+        setMaskedSecrets(required(kind) as MaskedSecrets, [], kind);
+    }
     for (const kind of Object.values(COLLECTION_KIND)) {
         const record = required(kind);
         fields[kind as RecordKind] = Object.hasOwn(COLLECTION_SELECTION_FIELDS, kind)

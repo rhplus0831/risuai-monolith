@@ -909,7 +909,7 @@ export function createServerContext(options: {
         const oocAnswer = c.req.path.replace(/\/+$/, "") === OOC_ANSWER_PATH;
         const resource =
             oocAnswer ||
-            /^\/api\/(?:resources|llm-secrets)(?:\/|$)/.test(c.req.path) ||
+            /^\/api\/(?:resources|llm-secrets|secrets)(?:\/|$)/.test(c.req.path) ||
             c.req.path.replace(/\/+$/, "") === MESSAGE_SEARCH_PATH ||
             memoryTask ||
             structuredMemory ||

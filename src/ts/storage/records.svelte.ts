@@ -1,7 +1,9 @@
 import { tick, untrack } from "svelte";
 import {
-    FLAT_SECRET_FIELDS,
-    NESTED_SECRET_FIELDS,
+    secretSpec,
+    isWriteOnlyKind,
+    type WriteOnlyKind,
+    type NestedSecretField,
     SECRET_ENTRY_MAPS,
     type FlatSecretField,
     type SecretEntryMap,
@@ -75,7 +77,7 @@ import { PLUGIN_STORAGE_DICTIONARIES } from "../../../shared/pluginStorage.ts";
  * - An own `__proto__` (or other inherited-name) key is rebuilt through `writeEntries`.
  * - Writes and replacements run untracked; comparisons use `Object.is` (in dev, Svelte compiles `===`
  *   in a `.svelte.ts` file to a check that reads through the wrapper's traps).
- * - Credentials never enter a record: on `llmSecrets` every credential path is routed to `setSecret`
+ * - Credentials never enter a record: on write-only kinds every credential path is routed to `setSecret`
  *   / `clearSecret` or refused (the record holds the mirror form, `mirrorFields`); a named credential's `key` likewise
  *   (`SECRET_ENTRY_MAPS`), on a leaf write and on any element or list written whole (a non-empty one
  *   is routed with the element's id, a blank or absent one changes nothing, a leaf assignment of `""`
@@ -853,8 +855,8 @@ export function resetRecords() {
  */
 export function replaceRecord(kind: RecordKind, value: unknown) {
     untrack(() => {
-        if (kind === SECTION_KIND.llmSecrets) {
-            assertNoLlmCredential(value);
+        if (isWriteOnlyKind(kind)) {
+            assertNoCredential(value, kind);
         }
         const prepared = prepareEntryCredentials(kind, value, true);
         const plain =
@@ -889,8 +891,8 @@ export function writeRecordField(kind: RecordKind, field: string, value: unknown
     untrack(() => {
         let stored: unknown = value;
         let route: () => void = () => {};
-        if (kind === SECTION_KIND.llmSecrets) {
-            const write = llmSecretWrite(null, field, value);
+        if (isWriteOnlyKind(kind)) {
+            const write = credentialWrite(null, field, value, kind);
             if (write === NOT_STORED) {
                 records[kind] = {};
                 return;
@@ -918,13 +920,20 @@ export function writeRecordField(kind: RecordKind, field: string, value: unknown
 }
 
 /**
- * Refuses a whole `llmSecrets` value that carries a credential (a non-blank flat field, nested leaf,
+ * Refuses a whole write-only section value that carries a credential (a non-blank flat field, nested leaf,
  * or `OaiCompAPIKeys` entry, or an entry map): a local replacement holds the mirror form only, and a
  * credential is written through `setSecret`.
  */
-function assertNoLlmCredential(value: unknown) {
+function assertNoCredential(value: unknown, kind: WriteOnlyKind) {
+    const {
+        flat: flatSecretFields,
+        nested: nestedSecretLeaf,
+        entries: entryLeaf,
+        refusedContainers: removedSecretMaps,
+        maps,
+    } = secretSpec(kind);
     if (!isObject(value) || Array.isArray(value)) {
-        throw new CredentialRefusedError("llmSecrets must be an object");
+        throw new CredentialRefusedError(`${kind} must be an object`);
     }
     const record = unwrapPlain(value) as Record<string, unknown>;
     for (const field of removedSecretMaps) {
@@ -950,12 +959,14 @@ function assertNoLlmCredential(value: unknown) {
             throw new CredentialRefusedError(`${field}.${leaf}: credentials are written through setSecret`);
         }
     }
-    const map = record.OaiCompAPIKeys;
-    if (map !== undefined && (!isObject(map) || Array.isArray(map))) {
-        throw new CredentialRefusedError("OaiCompAPIKeys must be a map");
-    }
-    if (isObject(map) && Object.values(map).some((entry) => !blank(entry))) {
-        throw new CredentialRefusedError("OaiCompAPIKeys: credentials are written through setSecret");
+    for (const field of maps) {
+        const map = record[field];
+        if (map !== undefined && (!isObject(map) || Array.isArray(map))) {
+            throw new CredentialRefusedError(`${field} must be a map`);
+        }
+        if (isObject(map) && Object.values(map).some((entry) => !blank(entry))) {
+            throw new CredentialRefusedError(`${field}: credentials are written through setSecret`);
+        }
     }
     for (const field of Object.keys(entryLeaf)) {
         if (record[field] !== undefined) {
@@ -965,7 +976,7 @@ function assertNoLlmCredential(value: unknown) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Credentials (`llmSecrets` is write-only: `shared/llmSecrets.ts`).
+// Credentials (write-only settings: `shared/llmSecrets.ts`).
 //
 // Through a wrapper a credential is never stored in a record and never silently lost:
 // - `llmSecrets` holds the mirror form (`mirrorFields`: every credential field reads `""`):
@@ -986,7 +997,7 @@ function assertNoLlmCredential(value: unknown) {
 /**
  * Thrown before anything changes when a write through a view or record wrapper would put a credential
  * into a record or cannot route it to `setSecret`: among others a credential value other than a
- * string, `null`, or `undefined`, a whole `llmSecrets` replacement that carries one (the record holds
+ * string, `null`, or `undefined`, a whole write-only section replacement that carries one (the record holds
  * the mirror form only), a removed credential map in `llmSecrets` (`customModels`, `modelPresets`), a
  * removed inline key (`customModels[].key`, `modelPresets[].proxyKey`, a profile's `key` or
  * `proxyKey`), or a credential `delete` (use `clearSecret`). It covers only writes through the views
@@ -1001,8 +1012,6 @@ class CredentialRefusedError extends TypeError {
 }
 export { CredentialRefusedError };
 
-const flatSecretFields = new Set<string>(FLAT_SECRET_FIELDS);
-const nestedSecretLeaf: Record<string, string> = NESTED_SECRET_FIELDS;
 const entryLeaf: Record<string, string> = SECRET_ENTRY_MAPS;
 // Removed inline keys are refused, so an old caller cannot turn a former secret into record data.
 const removedEntrySecrets: Readonly<Record<string, readonly string[]>> = {
@@ -1010,7 +1019,6 @@ const removedEntrySecrets: Readonly<Record<string, readonly string[]>> = {
     modelPresets: ["proxyKey"],
     modelProfiles: ["key", "proxyKey"],
 };
-const removedSecretMaps = new Set(["customModels", "modelPresets"]);
 
 function refuseRemovedEntrySecret(kind: TrackedKind, field: string) {
     if (removedEntrySecrets[kind]?.includes(field)) {
@@ -1018,11 +1026,11 @@ function refuseRemovedEntrySecret(kind: TrackedKind, field: string) {
     }
 }
 
-function routeSecret(path: SecretPath, value: string) {
+function routeSecret(path: SecretPath, value: string, kind: WriteOnlyKind = "llmSecrets") {
     if (value === "") {
-        clearSecret(path);
+        clearSecret(path, kind);
     } else {
-        setSecret(path, value);
+        setSecret(path, value, kind);
     }
 }
 
@@ -1040,29 +1048,37 @@ function credentialValue(value: unknown, what: string): string {
 const NOT_STORED = Symbol("not stored");
 
 /**
- * The credential rule for a write of `field` on the `llmSecrets` record (`container` null: a
+ * The credential rule for a write of `field` on a write-only record (`container` null: a
  * top-level field; else the top-level container it is in). Returns the value to store and the
  * routing to run once it is stored, or `NOT_STORED` when the write is only routed. Validates
  * everything before anything is routed.
  */
-function llmSecretWrite(
+function credentialWrite(
     container: string | null,
     field: string,
     value: unknown,
+    kind: WriteOnlyKind,
 ): { value: unknown; route: () => void } | typeof NOT_STORED {
+    const {
+        flat: flatSecretFields,
+        nested: nestedSecretLeaf,
+        entries: entryLeaf,
+        refusedContainers: removedSecretMaps,
+        maps,
+    } = secretSpec(kind);
     if (container === null) {
-        if (removedSecretMaps.has(field)) {
+        if (removedSecretMaps.includes(field)) {
             throw new CredentialRefusedError(`${field}: this credential map is no longer supported`);
         }
-        if (flatSecretFields.has(field)) {
+        if (flatSecretFields.includes(field)) {
             const secret = credentialValue(value, field);
-            routeSecret({ kind: "flat", field: field as FlatSecretField }, secret);
+            routeSecret({ kind: "flat", field: field as FlatSecretField }, secret, kind);
             return NOT_STORED;
         }
         if (Object.hasOwn(entryLeaf, field)) {
             throw new CredentialRefusedError(`${field}: credential entries are written through setSecret`);
         }
-        if (field === "OaiCompAPIKeys") {
+        if (maps.includes(field)) {
             if (!isObject(value) || Array.isArray(value)) {
                 throw new CredentialRefusedError("OaiCompAPIKeys must be a map");
             }
@@ -1070,7 +1086,7 @@ function llmSecretWrite(
                 ([id, entry]) => [id, credentialValue(entry, `OaiCompAPIKeys.${id}`)] as const,
             );
             for (const [id, entry] of entries) {
-                routeSecret({ kind: "map", field: "OaiCompAPIKeys", id }, entry);
+                routeSecret({ kind: "map", field: "OaiCompAPIKeys", id }, entry, kind);
             }
             return NOT_STORED;
         }
@@ -1105,7 +1121,7 @@ function llmSecretWrite(
                 value: stored,
                 route: () => {
                     if (secret !== "") {
-                        routeSecret({ kind: "nested", field: field as keyof typeof NESTED_SECRET_FIELDS }, secret);
+                        routeSecret({ kind: "nested", field: field as NestedSecretField }, secret, kind);
                     }
                 },
             };
@@ -1114,27 +1130,28 @@ function llmSecretWrite(
     }
     if (Object.hasOwn(nestedSecretLeaf, container) && nestedSecretLeaf[container] === field) {
         const secret = credentialValue(value, `${container}.${field}`);
-        routeSecret({ kind: "nested", field: container as keyof typeof NESTED_SECRET_FIELDS }, secret);
+        routeSecret({ kind: "nested", field: container as NestedSecretField }, secret, kind);
         return NOT_STORED;
     }
-    if (container === "OaiCompAPIKeys") {
+    if (container !== null && maps.includes(container)) {
         const secret = credentialValue(value, `OaiCompAPIKeys.${field}`);
-        routeSecret({ kind: "map", field: "OaiCompAPIKeys", id: field }, secret);
+        routeSecret({ kind: "map", field: "OaiCompAPIKeys", id: field }, secret, kind);
         return NOT_STORED;
     }
     return { value, route: () => {} };
 }
 
-/** Refuses a `delete` of a credential path on the `llmSecrets` record. */
-function llmSecretDelete(container: string | null, field: string) {
+/** Refuses a `delete` of a credential path on a write-only record. */
+function credentialDelete(container: string | null, field: string, kind: WriteOnlyKind) {
+    const { flat: flatSecretFields, nested: nestedSecretLeaf, entries: entryLeaf, maps } = secretSpec(kind);
     const refused =
         container === null
-            ? flatSecretFields.has(field) ||
+            ? flatSecretFields.includes(field) ||
               Object.hasOwn(nestedSecretLeaf, field) ||
-              field === "OaiCompAPIKeys" ||
+              maps.includes(field) ||
               Object.hasOwn(entryLeaf, field)
             : (Object.hasOwn(nestedSecretLeaf, container) && nestedSecretLeaf[container] === field) ||
-              container === "OaiCompAPIKeys";
+              (container !== null && maps.includes(container));
     if (refused) {
         throw new CredentialRefusedError(
             `${container ? `${container}.` : ""}${field}: delete a credential with clearSecret`,
@@ -2468,9 +2485,9 @@ function childWrapper(parentNode: TrackedNode, parentTarget: any, prop: string, 
     return node.proxy;
 }
 
-/** The top-level container of `node` in the `llmSecrets` record (null for the root; undefined elsewhere). */
-function llmContainer(node: TrackedNode): string | null | undefined {
-    if (node.kind !== SECTION_KIND.llmSecrets) {
+/** The top-level container of `node` in a write-only record (null for the root; undefined elsewhere). */
+function secretContainer(node: TrackedNode): string | null | undefined {
+    if (!isWriteOnlyKind(node.kind)) {
         return undefined;
     }
     if (node.parent === null) {
@@ -2598,9 +2615,9 @@ function writeThrough(node: TrackedNode, prop: string, value: unknown): boolean 
     }
     let incoming = value;
     let route: () => void = () => {};
-    const container = llmContainer(node);
+    const container = secretContainer(node);
     if (container !== undefined) {
-        const write = llmSecretWrite(container, prop, value);
+        const write = credentialWrite(container, prop, value, node.kind as WriteOnlyKind);
         if (write === NOT_STORED) {
             return true;
         }
@@ -2878,9 +2895,9 @@ function createNode(
                 if (isCharacterElement(node) && prop === "chaId") {
                     throw new TypeError("characters: deleting chaId; a character's id never changes");
                 }
-                const container = llmContainer(node);
+                const container = secretContainer(node);
                 if (container !== undefined && typeof prop === "string") {
-                    llmSecretDelete(container, prop);
+                    credentialDelete(container, prop, node.kind as WriteOnlyKind);
                 }
                 if (isEntryElement(node) && prop === entryLeaf[node.kind]) {
                     throw new CredentialRefusedError(`${node.kind}.${prop}: delete a credential with clearSecret`);
@@ -2921,7 +2938,7 @@ function createNode(
                 if (
                     typeof prop === "string" &&
                     "value" in descriptor &&
-                    (llmContainer(node) !== undefined ||
+                    (secretContainer(node) !== undefined ||
                         isEntryList(node) ||
                         isEntryElement(node) ||
                         (!Array.isArray(resolved) && assignsInheritedName(resolved, prop)))

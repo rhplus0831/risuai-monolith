@@ -1,3 +1,4 @@
+import { secretValues } from "../../../shared/llmSecrets.ts";
 import { randomUUID } from "node:crypto";
 import { createCbsEvaluator } from "../../../shared/cbs/evaluator.ts";
 import type { ChatBindingProblem } from "../../../shared/chatBinding.ts";
@@ -233,7 +234,7 @@ export function createTranslationRunner(deps: {
         const signal = controller.signal;
         const runId = `translate-${randomUUID()}`;
         const db = scope.request.db;
-        const redactor = createRedactor(collectSecrets(db));
+        const redactor = createRedactor([...collectSecrets(db), ...secretValues(scope.db, "secrets")]);
         const preset = selectedPreset(scope);
         const to = scope.db.translator || "en";
         const from = scope.db.translatorInputLanguage ?? "";

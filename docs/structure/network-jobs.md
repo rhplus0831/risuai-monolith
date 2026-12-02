@@ -98,9 +98,10 @@ browser to start the send and provide those callbacks.
   key as row data: a header with a prefix (`Authorization`, `x-api-key`, `xi-api-key`) or the `key` query parameter.
 - The `secrets` callers (ElevenLabs, NovelAI, Hugging Face, Fish Speech, Stability, fal.ai, WaveSpeed, Voyage, DeepL,
   DeepLX, custom embeddings, OpenAI-compatible images, Google Custom Search) decide keyed or keyless only through
-  `auxSecretSet` (`src/ts/storage/auxSecrets.ts`), which still reads the tab's `settings.secrets` copy. A keyed request
-  goes through `auxFetch`/`auxFetchJson` with no key; a keyless one keeps `globalFetch`/`fetchNative` and its
-  local-network behavior. WaveSpeed's `outputs[0]` download stays in the tab without a key.
+  `auxSecretSet` (`src/ts/storage/auxSecrets.ts`), which reads the masked `secrets` status with queued writes applied (a
+  whitespace-only key counts as not set). A keyed request goes through `auxFetch`/`auxFetchJson` with no key; a keyless
+  one keeps `globalFetch`/`fetchNative` and its local-network behavior. WaveSpeed's `outputs[0]` download stays in the
+  tab without a key.
 - Stored-target rows (`novelai-image`, `openai-compat-image`, `custom-embeddings`, `deeplx-translate`) build the
   endpoint from the stored URL with the `shared/auxTargets.ts` resolvers, which repeat the tab callers' URL building.
   The request URL must equal that endpoint after URL parsing; the stored endpoint is sent as stored, `http:` included.

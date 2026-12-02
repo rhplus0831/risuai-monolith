@@ -1,3 +1,4 @@
+import type { SecretPath, WriteOnlyKind } from "../../../shared/llmSecrets.ts";
 import type {
     ActiveModelPreset,
     ModelProfileView,
@@ -38,6 +39,7 @@ export interface SettingContext {
  */
 export type SettingType =
     | "check" // Checkbox (CheckInput)
+    | "credential" // Write-only credential input (SecretInput)
     | "text" // Text input (TextInput)
     | "number" // Number input (NumberInput)
     | "textarea" // Multiline text (TextAreaInput)
@@ -126,6 +128,9 @@ export interface SettingItem {
 
     /** UI component type */
     type: SettingType;
+
+    /** The write-only target; credential items never bind a readable value. */
+    credential?: { kind: WriteOnlyKind; path: SecretPath };
 
     /** Language key for label (language.xxx) */
     labelKey?: string;

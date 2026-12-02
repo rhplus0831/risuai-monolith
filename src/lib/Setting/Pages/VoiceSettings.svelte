@@ -1,4 +1,5 @@
 <script lang="ts">
+    import SecretInput from "src/lib/UI/GUI/SecretInput.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { language } from "src/lang";
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
@@ -21,7 +22,7 @@
     <CheckInput bind:check={settings.memoryTranslateMedia.ttsAutoSpeech} name="Auto Speech" className="mt-2" />
 
     <span class="text-textcolor mt-2">ElevenLabs API key</span>
-    <TextInput secret size="sm" marginBottom bind:value={settings.secrets.elevenLabKey} />
+    <SecretInput size="sm" marginBottom kind="secrets" path={{ kind: "flat", field: "elevenLabKey" }} />
 
     <span class="text-textcolor mt-2">VOICEVOX URL</span>
     <TextInput size="sm" marginBottom bind:value={settings.memoryTranslateMedia.voicevoxUrl} />
@@ -31,10 +32,16 @@
     <CredentialStatusLink credential="NAIApiKey" label="NovelAI API key" />
 
     <span class="text-textcolor">Huggingface Key</span>
-    <TextInput secret size="sm" marginBottom bind:value={settings.secrets.huggingfaceKey} placeholder="hf_..." />
+    <SecretInput
+        size="sm"
+        marginBottom
+        kind="secrets"
+        path={{ kind: "flat", field: "huggingfaceKey" }}
+        placeholder="hf_..."
+    />
 
     <span class="text-textcolor">fish-speech API Key</span>
-    <TextInput secret size="sm" marginBottom bind:value={settings.secrets.fishSpeechKey} />
+    <SecretInput size="sm" marginBottom kind="secrets" path={{ kind: "flat", field: "fishSpeechKey" }} />
 </section>
 
 <section class="mt-6 flex flex-col" aria-labelledby="{uid}-voice.emotion" data-settings-section="voice.emotion">

@@ -19,7 +19,13 @@ import type {
     ChatTrashRequest,
 } from "../../../../shared/chats.ts";
 import type { StreamingMessage } from "../../../../shared/jobs.ts";
-import { parseSecretPath, writeSecret } from "../../../../shared/llmSecrets.ts";
+import {
+    parseSecretPath,
+    secretSpec,
+    WRITE_ONLY_KINDS,
+    type WriteOnlyKind,
+    writeSecret,
+} from "../../../../shared/llmSecrets.ts";
 import {
     decodeModuleMain,
     MODULE_ASSET_MARK,
@@ -48,7 +54,7 @@ import {
  * 409 union, the 400 validation messages, and the request cap. The route layer is reduced to what
  * the client relies on: the epoch fence, the operation count, the error mapping, and the write-only
  * kinds' contract: a kind's `project` on every read, its `prepareWrite` on every plain write, and
- * `/api/llm-secrets/*` for the credential writes; and `POST /api/import/module`, the `.risum`
+ * each kind's credential route (`/api/llm-secrets/*`, `/api/secrets/*`) for its writes; and `POST /api/import/module`, the `.risum`
  * import's answer without its asset store, and `POST /api/import/charx`, the CharX import's answer
  * without its asset store, and `POST /api/assets/missing`, which answers every key present, since
  * these tests take the keys the import routes and `saveAsset` spies hand out as stored. The chat
@@ -404,12 +410,13 @@ export class StoreBackedServer {
         return this.batchBodies().length;
     }
 
-    /** The requests to `/api/llm-secrets/*` (the credential writes), in order. */
-    secretRequests() {
-        return this.requests.filter((request) => request.path.startsWith("/api/llm-secrets/"));
+    /** The requests to a write-only kind's credential route (`llmSecrets` by default), in order. */
+    secretRequests(kind: WriteOnlyKind = "llmSecrets") {
+        const prefix = `${secretSpec(kind).route}/`;
+        return this.requests.filter((request) => request.path.startsWith(prefix));
     }
 
-    /** What a client reads of a record: the kind's projection (the masked `llmSecrets` record). */
+    /** What a client reads of a record: the kind's projection (a write-only kind's masked record). */
     private project(kind: unknown, data: unknown): unknown {
         const hooks = kind as ProjectingKind;
         return hooks.project && data !== null && data !== undefined ? hooks.project(data) : data;
@@ -435,15 +442,16 @@ export class StoreBackedServer {
         throw error;
     }
 
-    /** `/api/llm-secrets/*`: one credential write on the record's revision, answered masked. */
+    /** A credential route (`/api/llm-secrets/*`, `/api/secrets/*`): one write on the record's revision, answered masked. */
     private writeSecretRoute(
+        resourceKind: WriteOnlyKind,
         baseRevision: unknown,
         change: (record: Record<string, any>) => Record<string, any>,
     ): Response {
         if (typeof baseRevision !== "string") {
             return Response.json({ error: "baseRevision required" }, { status: 400 });
         }
-        const kind = this.kind("llmSecrets");
+        const kind = this.kind(resourceKind);
         try {
             const current = this.store.get(kind, "main");
             if (!current) {
@@ -793,11 +801,17 @@ export class StoreBackedServer {
                 data: this.project(kind, current.data),
             });
         }
-        if (url.pathname.startsWith("/api/llm-secrets/")) {
+        const secretKind = (Object.keys(WRITE_ONLY_KINDS) as WriteOnlyKind[]).find((kind) =>
+            url.pathname.startsWith(`${secretSpec(kind).route}/`),
+        );
+        if (secretKind) {
             if (headers.get(RESOURCE_EPOCH_HEADER) !== this.store.epoch()) {
                 return Response.json({ error: "EpochMismatch", epoch: this.store.epoch() }, { status: 412 });
             }
-            const secretPath = parseSecretPath(url.pathname.slice("/api/llm-secrets/".length));
+            const secretPath = parseSecretPath(
+                url.pathname.slice(`${secretSpec(secretKind).route}/`.length),
+                secretKind,
+            );
             if (!secretPath) {
                 return Response.json({ error: "Unknown credential path" }, { status: 400 });
             }
@@ -808,13 +822,13 @@ export class StoreBackedServer {
                         { status: 400 },
                     );
                 }
-                return this.writeSecretRoute(body.baseRevision, (record) =>
-                    writeSecret(record, secretPath, body.value),
+                return this.writeSecretRoute(secretKind, body.baseRevision, (record) =>
+                    writeSecret(record, secretPath, body.value, secretKind),
                 );
             }
             if (method === "DELETE") {
-                return this.writeSecretRoute(url.searchParams.get("baseRevision") ?? undefined, (record) =>
-                    writeSecret(record, secretPath, ""),
+                return this.writeSecretRoute(secretKind, url.searchParams.get("baseRevision") ?? undefined, (record) =>
+                    writeSecret(record, secretPath, "", secretKind),
                 );
             }
         }

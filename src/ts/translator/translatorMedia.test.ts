@@ -45,6 +45,8 @@ vi.mock("src/ts/util", () => ({
 
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
+import { llmSecretState, setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
+import { maskSecrets } from "../../../shared/llmSecrets.ts";
 import type { CapturedTransform } from "src/ts/parser/transformClient";
 import { runTranslator, translate, translateHTML, translateVox } from "./translator";
 import { globalFetchFromResponse } from "src/ts/tests/globalApiMock";
@@ -68,10 +70,13 @@ function configure() {
         combineTranslation: false,
         useExperimentalGoogleTranslator: false,
         deeplXOptions: { url: "https://deeplx.test", token: "" },
-        deeplOptions: { key: "test", freeApi: true },
+        deeplOptions: { key: "", freeApi: true },
         translatorPresets: [createTranslatorPreset("Test", { id: "test" })],
         translatorPresetId: "test",
     });
+    // The server holds the DeepL key (DeepLX has none); the tab sees only the masked status.
+    llmSecretState.queue.length = 0;
+    setMaskedSecrets(maskSecrets({ deeplOptions: { key: "test" } }, "secrets"), [], "secrets");
 }
 
 function body(html: string) {

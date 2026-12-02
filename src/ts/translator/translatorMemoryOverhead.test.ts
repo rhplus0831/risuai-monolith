@@ -47,6 +47,8 @@ vi.mock("src/ts/util", () => ({
 import { globalFetch } from "src/ts/globalApi.svelte";
 import { auxFetchJson } from "src/ts/network/auxFetch";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
+import { llmSecretState, setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
+import { maskSecrets } from "../../../shared/llmSecrets.ts";
 import { translate } from "./translator";
 
 const fetches = () => vi.mocked(auxFetchJson).mock.calls.length;
@@ -59,8 +61,11 @@ beforeEach(() => {
         translatorType: "deepl",
         translator: "ko",
         translatorInputLanguage: "en",
-        deeplOptions: { key: "dk", freeApi: true },
+        deeplOptions: { key: "", freeApi: true },
     } as any);
+    // The server holds the DeepL key; the tab sees only its masked status.
+    llmSecretState.queue.length = 0;
+    setMaskedSecrets(maskSecrets({ deeplOptions: { key: "dk" } }, "secrets"), [], "secrets");
 });
 
 // Evict any earlier pair through the public boundary, including this oversized pair itself.

@@ -514,6 +514,7 @@ export const ROUTE_TEMPLATES = [
     "/api/resources/:kind/:id",
     "/api/resources/*",
     "/api/llm-secrets/*",
+    "/api/secrets/*",
     "/api/backups",
     "/api/backups/export",
     "/api/backups/import",

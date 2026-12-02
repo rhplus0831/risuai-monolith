@@ -1,3 +1,4 @@
+import { secretSpec, type WriteOnlyKind } from "../../../shared/llmSecrets.ts";
 import {
     isValidCharacterTrashTime,
     type CharacterTrashAction,
@@ -606,21 +607,22 @@ async function sendWriteJson<T>(
  * allowance. onDispatch runs after signing and admission, immediately before fetch.
  */
 export async function sendSecretRequest(
-    request: { kind: "put"; path: string; value: string },
+    request: { kind: "put"; path: string; value: string; resourceKind?: WriteOnlyKind },
     baseRevision: string,
     options: WriteOptions = {},
 ): Promise<{ revision: string; data: unknown }> {
+    const kind = request.resourceKind ?? "llmSecrets";
     const body = JSON.stringify({ value: request.value, baseRevision });
     try {
         const reply = await sendWriteJson<{ epoch?: string; revision: string; data: unknown }>(
-            `/api/llm-secrets/${request.path}`,
+            `${secretSpec(kind).route}/${request.path}`,
             "PUT",
             body,
             options,
         );
         return checkedEpoch(reply);
     } catch (error) {
-        throw singleConflict(error, "llmSecrets", "main");
+        throw singleConflict(error, kind, "main");
     }
 }
 

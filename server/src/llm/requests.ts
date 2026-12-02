@@ -32,7 +32,7 @@ import { messages } from "./messages.ts";
 import { collectSecrets, createRedactor, redactHeaderText, type Redactor } from "./redact.ts";
 import { providerCodeOf } from "./providerCode.ts";
 import { requestChatDataMain, type requestDataResponse, requestModelLookup } from "./request.ts";
-import { type LoadedRequestDb, loadRequestDb, RequestTargetGoneError } from "./settings.ts";
+import { type LoadedRequestDb, loadRequestDb, loadAuxiliarySecrets, RequestTargetGoneError } from "./settings.ts";
 import { createTransport, type ExchangeDetail, type FetchLogEntry, type TransportOptions } from "./transport.ts";
 import { hasNoRetry } from "./shared.ts";
 import type { VertexTokenCache } from "./vertexToken.ts";
@@ -816,7 +816,10 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             draining.delete(drained);
             resolveDrained();
         };
-        const redactor = createRedactor(collectSecrets(spec.loaded.db));
+        const redactor = createRedactor([
+            ...collectSecrets(spec.loaded.db),
+            ...loadAuxiliarySecrets(options.store, options.kinds),
+        ]);
         tracker.prompt(spec.arg.formated, redactor);
         const fatal = (message: string) => {
             const error = new FatalRequestError(message);
@@ -1473,7 +1476,10 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                 }
                 throw error;
             }
-            redactor = createRedactor(collectSecrets(loaded.db));
+            redactor = createRedactor([
+                ...collectSecrets(loaded.db),
+                ...loadAuxiliarySecrets(options.store, options.kinds),
+            ]);
             tracker.prompt(body.arg.formated, redactor);
             // The tab's captured `tabTokenScope` when the request started (its main model,
             // whatever preset the request uses), with the stored Google key for a remote count.

@@ -66,7 +66,8 @@ the reverse, to avoid a circular import.
 - Local settings writes in `records.svelte.ts` mark the adapter immediately. Character own-field writes at any depth,
   selected or not, do too (`setCharacterWriteListener`); `chats`, `chatPage`, `reloadKeys` are outside the record.
   Membership changes go only through `characterStore`, and chat work wakes the adapter through its listener.
-- `llmSecrets` projects readable siblings; credential values take the [separate queue](#credential-writes).
+- The write-only kinds (`llmSecrets`, `secrets`) project readable siblings; credential values take the
+  [separate queue](#credential-writes).
 
 ### Save cycle
 
@@ -195,9 +196,10 @@ the reverse, to avoid a circular import.
   by folder order. Differing edits to the same folder take [whole-record acceptance](#conflicts).
 - See `mergePluginStorage` and `mergePluginNamespace` for reserved dictionary and whole-key merge rules.
   `onPluginStorageDiscarded` hears replaced keys after acceptance settles the record.
-- `statics` counts are best effort: server counts plus local increments (`benignChanges`). `llmSecrets` sibling-body
-  rules live on `adoptSecretSiblings`, shared by save conflicts, credential replies and live updates; masked status
-  comes from the server.
+- `statics` counts are best effort: server counts plus local increments (`benignChanges`). Write-only sibling rules live
+  on `adoptSecretSiblings`, shared by save conflicts, credential replies and live updates: `llmSecrets` siblings are one
+  body, `secrets` merges three sibling-only projections by top-level field. Masked status always comes from the server,
+  on the conflict shortcuts too.
 - `customModels` and `modules` normalizers do not guarantee `itemIds`: merge admission checks all inputs.
 
 ### Chat and order conflicts
@@ -264,9 +266,11 @@ enter the chat module's [`hydrateChat`](chat-store.md#job-hydration); job patche
 ### Credential writes
 
 - After resource batches, `sendSecretOps` sends the captured `llmSecrets.svelte.ts` queue through `resourceClient.ts`'s
-  `/api/llm-secrets/*` transport. See `cycle` and `sendSecretOps` for owner ordering, cleanup and retry on the held
-  revision. Every attempt uses the [save deadline](#save-cycle). A late original on a stale base conflicts at the
-  server, while retry on a fresh base allows the last writer to the credential path to win.
+  credential transport: `/api/llm-secrets/*` or `/api/secrets/*` by each op's kind, on that record's revision. A refused
+  `secrets` write is reported as `secrets/main`, which `auxFetch` refuses on. See `cycle` and `sendSecretOps` for owner
+  ordering, cleanup and retry on the held revision. Every attempt uses the [save deadline](#save-cycle). A late original
+  on a stale base conflicts at the server, while retry on a fresh base allows the last writer to the credential path to
+  win.
 - `auxFetch` calls `awaitSecretWrites` before using a stored key. See its contract for the conditions that reject the
   barrier. The save loop can retry a queued op after the auxiliary call has failed.
 

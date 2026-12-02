@@ -15,6 +15,8 @@ import {
     NO_GENERATION_HOOKS,
 } from "../../../shared/jobs.ts";
 import { LLMFlags, LLMFormat, type LLMModel, LLMProvider, LLMTokenizer } from "../../../shared/llm.ts";
+import { llmSecretSiblings, secretSpec } from "../../../shared/llmSecrets.ts";
+import { SECTION_FIELDS } from "../../../shared/sections.ts";
 import { allowListenerOrigin, createSigner, createTestServer, json } from "./testSupport.ts";
 import type { Message } from "../../../shared/database.ts";
 import * as localModels from "../prompt/transformers.ts";
@@ -199,6 +201,11 @@ const SECTION_OF: Record<string, string> = {
     autoContinueChat: "providers",
     requestHistoryContent: "providers",
 };
+/**
+ * Patches settings fields by section in one batch. `secrets` is write-only: the batch carries its
+ * readable fields only, and each credential leaf in the patch is then written through
+ * `/api/secrets/<path>`.
+ */
 export async function patchSettings(fields: Record<string, unknown>) {
     const bySection = new Map<string, Record<string, unknown>>();
     for (const [key, value] of Object.entries(fields)) {
@@ -206,13 +213,34 @@ export async function patchSettings(fields: Record<string, unknown>) {
         expect(section, `the setting ${key} has a known section`).toBeDefined();
         bySection.set(section, { ...(bySection.get(section) ?? {}), [key]: value });
     }
+    const spec = secretSpec("secrets");
+    const credentials: [string, unknown][] = [];
     const ops: unknown[] = [];
     for (const [section, patch] of bySection) {
         const current = await single(section);
-        ops.push({ kind: section, id: "main", baseRevision: current.revision, data: { ...current.data, ...patch } });
+        let data = { ...current.data, ...patch };
+        if (section === "secrets") {
+            for (const [field, value] of Object.entries(patch)) {
+                const leaf = spec.nested[field];
+                if (spec.flat.includes(field)) credentials.push([field, value]);
+                else if (leaf && value && typeof value === "object" && leaf in value) {
+                    credentials.push([`${field}/${leaf}`, (value as Record<string, unknown>)[leaf]]);
+                }
+            }
+            data = llmSecretSiblings(data, SECTION_FIELDS.secrets, "secrets");
+        }
+        ops.push({ kind: section, id: "main", baseRevision: current.revision, data });
     }
     const res = await batch({ ops });
     expect(res.status, JSON.stringify(res.body).slice(0, 300)).toBe(200);
+    for (const [path, value] of credentials) {
+        const current = await single("secrets");
+        const put = await api(`/api/secrets/${path}`, {
+            method: "PUT",
+            body: JSON.stringify({ value, baseRevision: current.revision }),
+        });
+        expect(put.status, `${path}: ${JSON.stringify(put.body).slice(0, 300)}`).toBe(200);
+    }
 }
 /** Patches the selected prompt preset (`presets`), model preset (`modelPresets`), or its profile. */
 export async function patchPreset(kind: "presets" | "modelPresets" | "modelProfiles", patch: Record<string, unknown>) {

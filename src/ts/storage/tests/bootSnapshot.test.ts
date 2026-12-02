@@ -39,9 +39,10 @@ import { StoreBackedServer } from "./storeBackedServer";
 // 4. the translator and HypaV3 preset lists ignoring ids, with the first item selected;
 // 5. every other collection deep-equal.
 //
-// The only value differences are the four `llmSecrets` credential fields the server record leaves
-// absent while the write-only mirror holds them as `""` (`mirrorFields` reads every credential
-// field as `""`). A field intentionally absent from the fixture that is still `undefined` is equal.
+// The only value differences are the credential fields the server records leave absent while the
+// write-only mirrors hold them blank (`mirrorFields` reads every credential field as `""` and
+// creates each nested container with its leaf `""`): four `llmSecrets` fields and three `secrets`
+// leaves. A field intentionally absent from the fixture that is still `undefined` is equal.
 // Anything else is a regression.
 
 const { server } = vi.hoisted(() => ({ server: { current: null as any } }));
@@ -70,6 +71,15 @@ const fixture: Record<string, any> = JSON.parse(
  * the write-only `llmSecrets` client mirror reads every credential field as `""`.
  */
 const EMPTY_CREDENTIALS = ["claudeAPIKey", "mistralKey", "cohereAPIKey", "novellistAPI"];
+/**
+ * The `secrets` credential leaves the fresh server record leaves absent, as the write-only
+ * `secrets` mirror holds them: a flat leaf `""`, a nested container with only its leaf `""`.
+ */
+const EMPTY_AUX_CREDENTIALS: Record<string, unknown> = {
+    stabilityKey: "",
+    falToken: "",
+    googleSearchCredentials: { apiKey: "" },
+};
 
 /** The lists stored as records of their own (`ITEM_RECORD_FIELDS`). */
 const ITEM_RECORD_LISTS = ["botPresets", "characters", "modules", "plugins", "pluginCustomStorage"];
@@ -167,6 +177,11 @@ describe("the boot snapshot of a fresh store against the fresh-boot fixture", ()
                     absentNowUndefined.push(key);
                 } else if (EMPTY_CREDENTIALS.includes(key) && snapshot[key] === "") {
                     absentNowEmptyCredential.push(key);
+                } else if (
+                    Object.hasOwn(EMPTY_AUX_CREDENTIALS, key) &&
+                    isDeepStrictEqual(snapshot[key], EMPTY_AUX_CREDENTIALS[key])
+                ) {
+                    absentNowEmptyCredential.push(key);
                 } else {
                     unexpected.push({ rule: 1, key, before: "(absent)", after: snapshot[key] });
                 }
@@ -236,8 +251,10 @@ describe("the boot snapshot of a fresh store against the fresh-boot fixture", ()
             }
 
             expect(unexpected).toEqual([]);
-            // The write-only mirror's `""` for the four credentials the server leaves absent.
-            expect(absentNowEmptyCredential.sort()).toEqual([...EMPTY_CREDENTIALS].sort());
+            // The write-only mirrors' blank leaves for the credentials the server leaves absent.
+            expect(absentNowEmptyCredential.sort()).toEqual(
+                [...EMPTY_CREDENTIALS, ...Object.keys(EMPTY_AUX_CREDENTIALS)].sort(),
+            );
             // Every declared section field is an accessor onto its record: the snapshot lists it,
             // `undefined` when the record lacks it. Each such field is one its record does not hold.
             const sectionOf = new Map<string, string>(

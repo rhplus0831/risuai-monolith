@@ -68,8 +68,9 @@ Proxies must preserve encoded ids ([Gotchas](self-host-server.md#gotchas)). Shap
 
 ### Credential routes
 
-`server/src/routes/llmSecrets.ts` `registerLlmSecretRoutes`: JWT + epoch, authenticated limiter.
-`PUT /api/llm-secrets/<path>` sets and `DELETE` clears one credential; both answer the masked record.
+`server/src/routes/llmSecrets.ts` `registerLlmSecretRoutes`: JWT + epoch, authenticated limiter, one family per
+`WRITE_ONLY_KINDS` entry. `PUT /api/llm-secrets/<path>` (or `/api/secrets/<path>`) sets and `DELETE` clears one
+credential; both answer the masked record.
 
 ### Message search route
 
@@ -98,8 +99,8 @@ limiter, `no-store`; writes also need the epoch. `GET /api/chat-checkpoints` and
   shutdown admission in `app.ts` also covers reads. A typed store-closed error maps to the same retryable response in
   `storeErrorResponse`.
 - `registerResourceRoutes` sets `Cache-Control: no-store` on responses that reach its middleware. An earlier body
-  refusal can bypass it. `/api/llm-secrets` sets it on success. Resource data returned by reads and PUT uses the kind's
-  `project`, including masked `llmSecrets`.
+  refusal can bypass it. The credential routes set it on success. Resource data returned by reads and PUT uses the
+  kind's `project`, including masked `llmSecrets` and `secrets`.
 - Every whole chat or chat window a read returns (`/api/resources/read` `chats`, `chatWindows` and `chatCollections`,
   `/api/resources?chats=1`) carries `streaming`, the chat's generation locks taken from
   `generationJobs.streamingSnapshot()` in the same synchronous step as the store read (`ChatReadRecord`), so the list
@@ -326,8 +327,10 @@ receipts, the vector cache and the [token count cache](tokenizers.md#state) keep
   ([Publication budget](live-update-feed.md#publication-budget)).
 - Write live chat metadata and its matching projection through `chatStore.ts` `writeChatMeta`. Its comment identifies
   the restore writers.
-- `llmSecrets` is write-only: reads return the masked projection, never credential values. Provider requests resolve
-  them [server-side](server-generation.md#invariants).
+- `llmSecrets` and `secrets` are write-only: reads, boot and PUT answers return the masked projection, never credential
+  values, and job hydration never sends them (`HIDDEN_HYDRATION_KINDS`). A plain write carrying a credential leaf is
+  refused; trusted server writers (upstream import) still store values. Provider and auxiliary requests resolve them
+  [server-side](server-generation.md#invariants).
 
 ## Recipes
 

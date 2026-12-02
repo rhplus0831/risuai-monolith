@@ -361,7 +361,7 @@ export const BOOT_CACHE_ELIGIBILITY = {
     pluginStorage: { decision: "never", reason: "Plugin values stay out of the boot cache." },
     pluginPermissions: { decision: "never", reason: "Host consent grants stay out of the boot cache." },
     providers: { decision: "never", reason: "additionalParams header lines can carry credentials." },
-    secrets: { decision: "never", reason: "Client-readable auxiliary credentials." },
+    secrets: { decision: "never", reason: "Managed auxiliary credentials and a masked server projection." },
     llmSecrets: { decision: "never", reason: "Managed credentials and a masked server projection." },
     memoryTranslateMedia: {
         decision: "never",

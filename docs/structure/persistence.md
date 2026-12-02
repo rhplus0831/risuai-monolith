@@ -47,8 +47,8 @@ Client entry modules re-export `shared/` modules: `src/ts/storage/database.svelt
   fallback rules are in [Chat binding](#chat-binding).
 - `src/ts/storage/presets.svelte.ts`: the preset list operations (`changeToPreset`, `copyPreset`, `importPreset`,
   `downloadPreset`, `applyPresetTemplate`, `copyModelPreset`, `removeModelPreset`).
-- `src/ts/storage/llmSecrets.svelte.ts`: masked state and credential write queue (`setSecret`, `clearSecret`,
-  `deleteEntrySecret`, `setMaskedSecrets`, `mirrorFields`).
+- `src/ts/storage/llmSecrets.svelte.ts`: masked state per write-only kind and the one credential write queue
+  (`setSecret`, `clearSecret`, `deleteEntrySecret`, `setMaskedSecrets`, `mirrorFields`), each op tagged with its kind.
 - `src/ts/storage/snapshots.svelte.ts`: legacy shape builders and `buildSettingsReport`. `src/ts/storage/serverAuth.ts`:
   `ensureAuth`, `authFetch`, and `getNodeServerProxyAuth`. `src/ts/storage/exportAsDataset.ts`: `dataset.json` export.
 
@@ -105,9 +105,11 @@ Kinds (`shared/resources.ts`):
 - `providers.requestInterceptions` is a single field and conflict unit. `normalizeRequestInterceptions` in
   `shared/llm/interception.ts` defines admission and defaults. Native backups retain the rules. Settings reports and the
   plugin database projection omit them. See [LLM requests](llm-requests.md).
-- `llmSecrets` reads are masked. The named credential metadata lives in `credentials`, and each value is stored by id in
-  `llmSecrets.credentials` (`SECRET_ENTRY_MAPS`). See [credential writes](resource-sync.md#credential-writes) and
-  `normalizeLlmSecrets` in `server/src/data/normalize/llmSecrets.ts`.
+- `llmSecrets` and `secrets` reads are masked; `WRITE_ONLY_KINDS` in `shared/llmSecrets.ts` lists each kind's credential
+  leaves. The `secrets` readable siblings (URLs, models, LoRAs, `freeApi`, `searchEngineId`) stay ordinary fields. The
+  named credential metadata lives in `credentials`, and each value is stored by id in `llmSecrets.credentials`
+  (`SECRET_ENTRY_MAPS`). See [credential writes](resource-sync.md#credential-writes) and `normalizeLlmSecrets` in
+  `server/src/data/normalize/llmSecrets.ts`.
 - Read `normalizeUi` in `server/src/data/normalize/ui.ts` for `blockedRealmCreators` and `COMPLETION_WAIT_MAX_SECONDS`.
   The `ui` record also owns [Chat Trash retention](settings-i18n.md#pages), [memo display](settings-i18n.md#state), and
   the [chat history settings](chat-history.md#state), whose numeric defaults and ranges come from `shared/database.ts`.
@@ -138,8 +140,8 @@ local deletion, permission revocations, and restore handling.
 - For full plugin database reads, `buildDatabaseSubset` uses the character ids captured before chat preparation and
   filters `characterOrder` to the surviving ids. See [plugin data access](plugin-data-access.md).
 - Named credential values never reach a plugin projection. `applyPluginKey` in `src/ts/plugins/apiV3/v3.svelte.ts`
-  routes a root `credentials` key to plain `pluginCustomStorage` data. `updateSettings` refuses `llmSecrets` fields.
-  Direct view and wrapper writes follow the [credential boundary](#record-wrappers).
+  routes a root `credentials` key to plain `pluginCustomStorage` data. `updateSettings` refuses `llmSecrets` fields and
+  any `secrets` credential leaf. Direct view and wrapper writes follow the [credential boundary](#record-wrappers).
 - `exportAsDataset` snapshots character fields before awaiting `readChatsDetached`, which flushes pending saves and
   refuses a stale read on a relevant discard or save refusal. The export skips archived groups and trashed chats.
 - Requests share the first sign-in check (`checkAuth` in `serverAuth.ts`). A caller's signal can end its wait

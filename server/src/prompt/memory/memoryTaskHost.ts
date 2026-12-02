@@ -1,3 +1,4 @@
+import { secretValues } from "../../../../shared/llmSecrets.ts";
 import { randomUUID } from "node:crypto";
 import { createCbsEvaluator } from "../../../../shared/cbs/evaluator.ts";
 import { CbsLimitError } from "../../../../shared/cbs/limits.ts";
@@ -138,7 +139,7 @@ export function createMemoryTaskHost(arg: {
         supaMemoryKey: requestDb.supaMemoryKey ?? "",
         signal,
     });
-    const requestRedactor = createRedactor(collectSecrets(requestDb));
+    const requestRedactor = createRedactor([...collectSecrets(requestDb), ...secretValues(scope.db, "secrets")]);
     const redact = (text: string) => embeddingEnv.redact(requestRedactor.text(text));
     const fail = (message: string): MemoryHostFailure => {
         const failure = new MemoryHostFailure(redact(message));

@@ -140,7 +140,7 @@ const CHAT_PREFIXES = [
     "/api/llm/",
     "/api/tokens/",
 ];
-const DATA_PREFIXES = ["/api/resources", "/api/llm-secrets/", "/api/character-trash/"];
+const DATA_PREFIXES = ["/api/resources", "/api/llm-secrets/", "/api/secrets/", "/api/character-trash/"];
 
 /**
  * The group a key is shown under: `data` (records and settings), `chat` (chat bodies, generation, chat

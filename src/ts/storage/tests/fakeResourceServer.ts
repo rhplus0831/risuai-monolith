@@ -1,8 +1,12 @@
 import {
     carriesSecretPath,
-    maskLlmSecrets,
+    isWriteOnlyKind,
+    maskSecrets,
     parseSecretPath,
+    secretSpec,
     withStoredSecrets,
+    WRITE_ONLY_KINDS,
+    type WriteOnlyKind,
     writeSecret,
 } from "../../../../shared/llmSecrets.ts";
 import {
@@ -18,10 +22,11 @@ import { isValidResourceId, RESOURCE_EPOCH_HEADER, type ResourceConflict } from 
 /**
  * An in-memory stand-in for the server's `/api/resources` routes, with the same contract the client
  * relies on: revisions, the epoch fence (412), batch atomicity with every conflict listed (409),
- * single-record conflicts as `{ revision }`, and a body limit (413). The write-only `llmSecrets`
- * record follows the server's contract too: it is stored as plaintext (what a test puts in it, or
- * what `/api/llm-secrets/*` writes) and answered masked on every read; a plain write may carry no
- * credential path (400) and keeps the stored credentials. A batch op may be a record patch: a field
+ * single-record conflicts as `{ revision }`, and a body limit (413). The write-only kinds
+ * (`llmSecrets`, `secrets`: `WRITE_ONLY_KINDS`) follow the server's contract too: each is stored as
+ * plaintext (what a test puts in it, or what its credential route, `/api/llm-secrets/*` or
+ * `/api/secrets/*`, writes) and answered masked on every read; a plain write may carry no credential
+ * path (400) and keeps the stored credentials. A batch op may be a record patch: a field
  * patch of outer fields and declared nested dictionaries, or an item patch of a list with unique
  * item ids (optionally names for plugins), applied with the shared helpers (`shared/recordPatch.ts`)
  * to the record at its base revision and refused (400 naming the op) as the store refuses it; the fake has
@@ -96,19 +101,20 @@ export class FakeResourceServer {
             .map((request) => request.body as { ops: any[] });
     }
 
-    /** The requests to `/api/llm-secrets/*` (the credential writes), in order. */
-    secretRequests() {
-        return this.requests.filter((request) => request.path.startsWith("/api/llm-secrets/"));
+    /** The requests to a write-only kind's credential route (`llmSecrets` by default), in order. */
+    secretRequests(kind: WriteOnlyKind = "llmSecrets") {
+        const prefix = `${secretSpec(kind).route}/`;
+        return this.requests.filter((request) => request.path.startsWith(prefix));
     }
 
-    /** What a client reads of a record: the masked `llmSecrets` record, any other as stored. */
+    /** What a client reads of a record: a write-only kind's masked record, any other as stored. */
     private project(kind: string, data: unknown): unknown {
-        return kind === "llmSecrets" && data && typeof data === "object"
-            ? maskLlmSecrets(data as Record<string, unknown>)
+        return isWriteOnlyKind(kind) && data && typeof data === "object"
+            ? maskSecrets(data as Record<string, unknown>, kind)
             : data;
     }
 
-    /** A plain write's data: an `llmSecrets` write may carry no credential and keeps the stored ones. */
+    /** A plain write's data: a write-only kind's write may carry no credential and keeps the stored ones. */
     private prepareWrite(kind: string, id: string, data: unknown): unknown {
         if (kind === "characters" && data && typeof data === "object") {
             const next = { ...data } as Record<string, unknown>;
@@ -119,33 +125,34 @@ export class FakeResourceServer {
             else delete next.trashTime;
             return next;
         }
-        if (kind !== "llmSecrets") {
+        if (!isWriteOnlyKind(kind)) {
             return data;
         }
         if (!data || typeof data !== "object" || Array.isArray(data)) {
-            throw new FakeValidationError("llmSecrets must be an object");
+            throw new FakeValidationError(`${kind} must be an object`);
         }
-        if (carriesSecretPath(data as Record<string, unknown>)) {
+        if (carriesSecretPath(data as Record<string, unknown>, kind)) {
             throw new FakeValidationError(
-                "llmSecrets credentials are written through /api/llm-secrets, not in the record",
+                `${kind} credentials are written through ${secretSpec(kind).route}, not in the record`,
             );
         }
         return withStoredSecrets(
             data as Record<string, unknown>,
             (this.data(kind, id) ?? {}) as Record<string, unknown>,
+            kind,
         );
     }
 
     /**
      * A patch op's result over the stored record (the store's `preparePatch` + `writePatch`, without
      * a normalizer): outer/nested fields, or items addressed by id or an explicitly allowed name;
-     * never for `llmSecrets` (a kind with `project`/`prepareWrite`), never mixed with `data`/`delete`.
+     * never for a write-only kind (a kind with `project`/`prepareWrite`), never mixed with `data`/`delete`.
      */
     private applyPatch(op: { kind: string; id: string; patch?: unknown; data?: unknown; delete?: unknown }): unknown {
         if (Object.hasOwn(op, "data") || Object.hasOwn(op, "delete")) {
             throw new FakeValidationError("a patch has no data and no deletion");
         }
-        if (op.kind === "llmSecrets") {
+        if (isWriteOnlyKind(op.kind)) {
             throw new FakeValidationError(`${op.kind} takes no patch`);
         }
         const patch = op.patch;
@@ -168,12 +175,13 @@ export class FakeResourceServer {
         }
     }
 
-    /** `/api/llm-secrets/*`: one credential write on the record's revision, answered masked. */
+    /** A credential route (`/api/llm-secrets/*`, `/api/secrets/*`): one write on the record's revision, answered masked. */
     private writeSecretRoute(
+        kind: WriteOnlyKind,
         baseRevision: unknown,
         change: (record: Record<string, any>) => Record<string, any>,
     ): Response {
-        const current = this.get("llmSecrets", "main");
+        const current = this.get(kind, "main");
         if (typeof baseRevision !== "string") {
             return Response.json({ error: "baseRevision required" }, { status: 400 });
         }
@@ -181,8 +189,8 @@ export class FakeResourceServer {
             return Response.json({ error: "Revision conflict", revision: current?.revision ?? null }, { status: 409 });
         }
         const next = change(current.data as Record<string, any>);
-        const revision = this.set("llmSecrets", "main", next);
-        return Response.json({ epoch: this.epoch, revision, data: this.project("llmSecrets", next) });
+        const revision = this.set(kind, "main", next);
+        return Response.json({ epoch: this.epoch, revision, data: this.project(kind, next) });
     }
 
     readonly fetch = async (path: string, init: RequestInit = {}): Promise<Response> => {
@@ -371,7 +379,7 @@ export class FakeResourceServer {
             }
             // Prepared apart from the recorded body, which stays what the client sent; a refusal
             // applies nothing (the batch is one unit). As on the server, a refused patch names its
-            // op (`ops[i]: ...`), a refused plain write of `llmSecrets` does not.
+            // op (`ops[i]: ...`), a refused plain write of a write-only kind does not.
             let prepared: unknown[];
             try {
                 prepared = ops.map((op, index) => {
@@ -465,12 +473,18 @@ export class FakeResourceServer {
                 return Response.json({ success: true, epoch: this.epoch });
             }
         }
-        if (url.pathname.startsWith("/api/llm-secrets/") && (method === "PUT" || method === "DELETE")) {
+        const secretKind = (Object.keys(WRITE_ONLY_KINDS) as WriteOnlyKind[]).find((kind) =>
+            url.pathname.startsWith(`${secretSpec(kind).route}/`),
+        );
+        if (secretKind && (method === "PUT" || method === "DELETE")) {
             const mismatch = assertEpoch();
             if (mismatch) {
                 return mismatch;
             }
-            const secretPath = parseSecretPath(url.pathname.slice("/api/llm-secrets/".length));
+            const secretPath = parseSecretPath(
+                url.pathname.slice(`${secretSpec(secretKind).route}/`.length),
+                secretKind,
+            );
             if (!secretPath) {
                 return Response.json({ error: "Unknown credential path" }, { status: 400 });
             }
@@ -481,12 +495,12 @@ export class FakeResourceServer {
                         { status: 400 },
                     );
                 }
-                return this.writeSecretRoute(body.baseRevision, (record) =>
-                    writeSecret(record, secretPath, body.value),
+                return this.writeSecretRoute(secretKind, body.baseRevision, (record) =>
+                    writeSecret(record, secretPath, body.value, secretKind),
                 );
             }
-            return this.writeSecretRoute(url.searchParams.get("baseRevision") ?? undefined, (record) =>
-                writeSecret(record, secretPath, ""),
+            return this.writeSecretRoute(secretKind, url.searchParams.get("baseRevision") ?? undefined, (record) =>
+                writeSecret(record, secretPath, "", secretKind),
             );
         }
         return Response.json({ error: `Unhandled ${method} ${url.pathname}` }, { status: 500 });

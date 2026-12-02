@@ -70,8 +70,9 @@ Realm bodies capped at 4 KiB).
 ### Archive export and import
 
 - See the version-2 route comments in `server/src/routes/backups.ts` for manifest checks, the restore queue and install.
-  Export scrubs `llmSecrets` from the copy with `runExportScrubWorker`; server snapshots keep the record. For a full
-  export the worker also returns the asset keys the archived rows name, so `manifest.missing` lists absent files.
+  Export scrubs the copy with `runExportScrubWorker`: it deletes `llmSecrets` and blanks the `secrets` credential
+  leaves, keeping their readable fields. Server snapshots keep both records. For a full export the worker also returns
+  the asset keys the archived rows name, so `manifest.missing` lists absent files.
 - An archive can supply mismatching bytes for a missing content-named asset. `restoreValidated` links the file and
   records the failed verification. Repair of an existing asset requires matching bytes.
 - Both exports acquire a shared sweep hold under `snapshots.exclusive` before copying the store, narrow it to named

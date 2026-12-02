@@ -2,6 +2,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
 import { selectPartialBackupAssets } from "../../../../shared/backups.ts";
+import { secretPaths, writeSecret } from "../../../../shared/llmSecrets.ts";
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import { isAssetStorageKey } from "../../routes/storage.ts";
 import { collectAssetReferences } from "../upstream/assetReferences.ts";
@@ -16,6 +17,13 @@ try {
     const staged = new DatabaseSync(source);
     try {
         staged.prepare("DELETE FROM resources WHERE kind = ?").run(RESOURCE_KIND.llmSecrets);
+        for (const row of staged.prepare("SELECT id, data FROM resources WHERE kind = ?").all(RESOURCE_KIND.secrets)) {
+            let data = JSON.parse(row.data as string);
+            for (const path of secretPaths(data, "secrets")) data = writeSecret(data, path, "", "secrets");
+            staged
+                .prepare("UPDATE resources SET data = ? WHERE kind = ? AND id = ?")
+                .run(JSON.stringify(data), RESOURCE_KIND.secrets, row.id);
+        }
         staged.prepare("VACUUM INTO ?").run(output);
     } finally {
         staged.close();

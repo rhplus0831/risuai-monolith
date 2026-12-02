@@ -5,7 +5,7 @@ import { auxFetch } from "../../network/auxFetch";
 import { auxSecretSet } from "../../storage/auxSecrets";
 import { alertInput } from "../../alert";
 import type { PluginCallContext } from "../../plugins/apiV3/pluginContext";
-import { updateSettings } from "../../storage/collectionStore.svelte";
+import { setSecret } from "../../storage/llmSecrets.svelte";
 
 interface WebSearchArgs {
     query: string;
@@ -26,11 +26,6 @@ interface ImageSearchArgs {
     imageType?: "clipart" | "face" | "lineart" | "stock" | "photo" | "animated";
     imageColorType?: "color" | "gray" | "mono" | "trans";
     safe?: "active" | "off";
-}
-
-interface GoogleSearchCredentials {
-    apiKey: string;
-    searchEngineId: string;
 }
 
 export class GoogleSearchClient extends MCPClientLike {
@@ -81,12 +76,8 @@ export class GoogleSearchClient extends MCPClientLike {
             throw new Error("Google Custom Search Engine ID is required");
         }
 
-        const credentials: GoogleSearchCredentials = {
-            apiKey: apiKey.trim(),
-            searchEngineId: searchEngineId.trim(),
-        };
-
-        updateSettings({ googleSearchCredentials: credentials });
+        settings.secrets.googleSearchCredentials = { apiKey: "", searchEngineId: searchEngineId.trim() };
+        setSecret({ kind: "nested", field: "googleSearchCredentials" }, apiKey.trim(), "secrets");
     }
 
     async getToolList(): Promise<MCPTool[]> {

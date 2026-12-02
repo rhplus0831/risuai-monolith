@@ -4,6 +4,8 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { llmSecretSiblings } from "../../../shared/llmSecrets.ts";
+import { SECTION_FIELDS } from "../../../shared/sections.ts";
 import { allowListenerOrigin, createSigner, createTestServer, json } from "./testSupport.ts";
 import { UNHURRIED_CBS, UNHURRIED_SCRIPT_WORKERS } from "./unhurriedLimits.ts";
 
@@ -81,8 +83,17 @@ const patchChat = async (characterId: string, chatId: string, set: Record<string
 };
 async function patchSection(section: string, patch: Record<string, unknown>) {
     const current = await single(section);
+    const data = { ...current.data, ...patch };
     await batch({
-        ops: [{ kind: section, id: "main", baseRevision: current.revision, data: { ...current.data, ...patch } }],
+        ops: [
+            {
+                kind: section,
+                id: "main",
+                baseRevision: current.revision,
+                // A write-only record's masked leaves are never written back; only its readable fields are.
+                data: section === "secrets" ? llmSecretSiblings(data, SECTION_FIELDS.secrets, "secrets") : data,
+            },
+        ],
     });
 }
 
@@ -218,7 +229,15 @@ beforeAll(async () => {
     modelPresetId = (await single("modelPresets")).data[0].id;
     personaId = (await single("personas")).data[0].id;
     await patchSection("memoryTranslateMedia", { hypaModel: "custom" });
-    await patchSection("secrets", { hypaCustomSettings: { url: embedderUrl, key: EMBED_KEY, model: "emb" } });
+    // `secrets` is write-only: the record carries the readable fields, the key goes through `/api/secrets`.
+    await patchSection("secrets", { hypaCustomSettings: { url: embedderUrl, model: "emb" } });
+    const secrets = await single("secrets");
+    const keyed = await api(
+        "/api/secrets/hypaCustomSettings/key",
+        { value: EMBED_KEY, baseRevision: secrets.revision },
+        { method: "PUT" },
+    );
+    expect(keyed.status, JSON.stringify(keyed.body)).toBe(200);
 }, HANG_GUARD);
 
 beforeEach(() => {

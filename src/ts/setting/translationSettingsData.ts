@@ -75,10 +75,9 @@ export const translationSettingsItems: SettingItem[] = [
     // Translator Specific Configurations
     {
         id: "lang.deeplKey",
-        type: "text",
+        type: "credential",
         labelKey: "deeplKey",
-        bindPath: "deeplOptions.key",
-        options: { secret: true },
+        credential: { kind: "secrets", path: { kind: "nested", field: "deeplOptions" } },
         condition: (ctx) =>
             !!ctx.settings.memoryTranslateMedia.translator &&
             ctx.settings.memoryTranslateMedia.translatorType === "deepl",
@@ -106,10 +105,9 @@ export const translationSettingsItems: SettingItem[] = [
 
     {
         id: "lang.deeplXToken",
-        type: "text",
+        type: "credential",
         labelKey: "deeplXToken",
-        bindPath: "deeplXOptions.token",
-        options: { secret: true },
+        credential: { kind: "secrets", path: { kind: "nested", field: "deeplXOptions" } },
         condition: (ctx) =>
             !!ctx.settings.memoryTranslateMedia.translator &&
             ctx.settings.memoryTranslateMedia.translatorType === "deeplX",

@@ -8,6 +8,8 @@ import type { character, customscript } from "../../../shared/database.ts";
 import { createScriptWorkerPool } from "../scripts/workerPool.ts";
 import { createScriptProcessor, runScriptTail } from "../prompt/scripts.ts";
 import type { RunSetup } from "../jobs/runSetup.ts";
+import { llmSecretSiblings } from "../../../shared/llmSecrets.ts";
+import { SECTION_FIELDS } from "../../../shared/sections.ts";
 import { allowListenerOrigin, createResourceTestClient } from "./testSupport.ts";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
@@ -214,8 +216,17 @@ describe("dynamic assets through /api/transform", () => {
         (await (await client.request(`/api/resources/${kind}/main`)).json()) as { revision: string; data: T };
     async function patch(kind: string, fields: Record<string, unknown>) {
         const current = await record(kind);
+        const data = { ...current.data, ...fields };
         const response = await client.json("/api/resources/batch", {
-            ops: [{ kind, id: "main", baseRevision: current.revision, data: { ...current.data, ...fields } }],
+            ops: [
+                {
+                    kind,
+                    id: "main",
+                    baseRevision: current.revision,
+                    // A write-only record's masked leaves are never written back; only its readable fields are.
+                    data: kind === "secrets" ? llmSecretSiblings(data, SECTION_FIELDS.secrets, "secrets") : data,
+                },
+            ],
         });
         expect(response.status, JSON.stringify(await response.json())).toBe(200);
     }
@@ -234,10 +245,16 @@ describe("dynamic assets through /api/transform", () => {
         await patch("secrets", {
             hypaCustomSettings: {
                 url: `http://127.0.0.1:${(embedder.address() as { port: number }).port}/v1/embeddings`,
-                key: "test",
                 model: "test",
             },
         });
+        // The embedding key is write-only: it goes through `/api/secrets`, not the record.
+        const keyed = await client.json(
+            "/api/secrets/hypaCustomSettings/key",
+            { value: "test", baseRevision: (await record("secrets")).revision },
+            { method: "PUT" },
+        );
+        expect(keyed.status, await keyed.clone().text()).toBe(200);
         const created = await client.json("/api/resources/batch", {
             ops: [
                 {

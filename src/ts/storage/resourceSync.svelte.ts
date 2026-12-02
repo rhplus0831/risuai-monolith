@@ -62,7 +62,10 @@ import {
 } from "./llmSecrets.svelte";
 import {
     encodeSecretPath,
-    type MaskedLlmSecrets,
+    isWriteOnlyKind,
+    secretSpec,
+    type WriteOnlyKind,
+    type MaskedSecrets,
     type SecretEntryMap,
     type SecretPath,
 } from "../../../shared/llmSecrets.ts";
@@ -1485,11 +1488,11 @@ export function adoptRecoveredChat(
 
 /**
  * A record's text as this client writes and compares it: the JSON of its data, except the
- * write-only `llmSecrets` record, whose text is its readable siblings (the server keeps the
+ * write-only settings records, whose text is its readable siblings (the server keeps the
  * credentials and answers them masked).
  */
 function recordText(kind: string, data: unknown): string {
-    return kind === SECTION_KIND.llmSecrets ? llmSecretsText(data as Record<string, unknown>) : JSON.stringify(data);
+    return isWriteOnlyKind(kind) ? llmSecretsText(data as Record<string, unknown>, kind) : JSON.stringify(data);
 }
 
 /**
@@ -2000,9 +2003,9 @@ function projectCollection(collection: Collection): string | undefined {
         return undefined;
     }
     if (isSection(collection)) {
-        if (collection === SECTION_KIND.llmSecrets) {
-            // Its readable siblings only: the credentials are written through `/api/llm-secrets`.
-            return llmSecretsText(record);
+        if (isWriteOnlyKind(collection)) {
+            // Its readable siblings only: credentials use the kind's credential route.
+            return llmSecretsText(record, collection);
         }
         const ordered: Record<string, unknown> = {};
         for (const field of SECTION_FIELDS[collection]) {
@@ -2159,7 +2162,7 @@ function collectionProjection(collection: Collection): Projection | undefined {
     if (record === undefined) {
         return undefined;
     }
-    if (collection === SECTION_KIND.llmSecrets) {
+    if (isWriteOnlyKind(collection)) {
         // The server refuses patches of a projecting/prepareWrite kind, even its readable siblings.
         return { text: projectCollection(collection)!, parts: null };
     }
@@ -2756,7 +2759,7 @@ function pendingOp(op: Omit<PendingOp, "part" | "bytes">, patch?: string): Pendi
 
 /**
  * The parts of a held record's text (`RecordParts`), computed once from the text and cached on the
- * entry; null when it has none (`llmSecrets`, a list without unique item keys, a `toJSON` hook). The
+ * entry; null when it has none (a write-only kind, a list without unique item keys, a `toJSON` hook). The
  * kind selects nested dictionaries and allows plugins' name fallback, just as for live parts. Parts
  * rebuilt from a parse are spans of the held text when the rebuilt text equals it, else of the rebuilt
  * text: a parse may order nested integer keys differently from the live
@@ -2769,7 +2772,7 @@ function baseParts(kind: string, entry: Persisted): RecordParts | null {
     let projection: Projection | null = null;
     try {
         const data: unknown = JSON.parse(entry.text);
-        if (kind !== SECTION_KIND.llmSecrets) {
+        if (!isWriteOnlyKind(kind)) {
             projection = isPlainObject(data)
                 ? objectProjection(data, kind === RESOURCE_KIND.pluginStorage ? PLUGIN_STORAGE_DICTIONARIES : [])
                 : itemProjection(data, kind);
@@ -2903,7 +2906,7 @@ function recordPatchText(base: RecordParts, local: RecordParts): string | null {
  * by id or plugins' explicit name fallback), unless it is not smaller in UTF-8
  * bytes than the whole data; otherwise the whole record. Null when only key order differs: the local
  * text is held as the saved one (the same JSON values at the same revision), and nothing is sent.
- * Creates and records without parts go whole; `llmSecrets` never has patch parts. A changed own
+ * Creates and records without parts go whole; write-only kinds never have patch parts. A changed own
  * `__proto__` forces the object record, affected dictionary field, or affected item whole. Dictionary
  * shape/order fallbacks and item-key changes are handled by `recordPatchText`. Hooks detected by
  * `hasJsonHook` at a serialization boundary disable those parts; `Date.prototype.toJSON` is excluded.
@@ -3513,11 +3516,14 @@ async function cycle() {
     if (halted) {
         return;
     }
+    const secretKinds = new Set(
+        llmSecretState.queue.filter((op) => capturedSecretOps.has(op.id)).map((op) => op.resourceKind),
+    );
     try {
-        sendingKeys.add(collectionKey(SECTION_KIND.llmSecrets));
+        for (const kind of secretKinds) sendingKeys.add(collectionKey(kind));
         await sendSecretOps(capturedSecretOps);
     } finally {
-        sendingKeys.delete(collectionKey(SECTION_KIND.llmSecrets));
+        for (const kind of secretKinds) sendingKeys.delete(collectionKey(kind));
     }
     if (halted) {
         return;
@@ -3579,7 +3585,7 @@ function awaitsOwnerDeletion(op: QueuedSecretOp): boolean {
 
 /** What a credential write is called in a discard report (never its value). */
 function secretOpLabel(op: QueuedSecretOp): string {
-    return encodeSecretPath(secretOpTarget(op.request));
+    return encodeSecretPath(secretOpTarget(op.request), op.resourceKind);
 }
 
 function settleSecretOp(id: number) {
@@ -3588,59 +3594,78 @@ function settleSecretOp(id: number) {
 }
 
 /**
- * Adopts the server's `llmSecrets` record after a credential write or a reread: its revision, its
+ * Adopts the server's write-only record after a credential write or a reread: its revision, its
  * masked status, and its siblings, judged by text against the saved siblings (a dirty mark alone
  * is no edit). Mirror siblings equal to the saved text take the server's; a local edit over
  * unchanged server siblings is kept (written next, on this revision); a local edit where the
  * server's siblings changed too is the normal conflict: the server's copy wins, the local edit is
  * reported as discarded, and the reload notice is shown.
  */
-function adoptSecretRecord(revision: string, masked: MaskedLlmSecrets, invalidate: SecretPath[] | "all") {
-    const key = collectionKey(SECTION_KIND.llmSecrets);
+function adoptSecretRecord(
+    kind: WriteOnlyKind,
+    revision: string,
+    masked: MaskedSecrets,
+    invalidate: SecretPath[] | "all",
+) {
+    const key = collectionKey(kind);
     const held = persisted.get(key);
     if (held && (compareRevision(revision, held.revision) ?? 0) < 0) {
         return;
     }
-    if (!adoptSecretSiblings(revision, masked, invalidate)) {
+    if (!adoptSecretSiblings(kind, revision, masked, invalidate)) {
         // Through `applySettingsRecord`, which invalidates every credential path.
-        acceptRemote({ kind: SECTION_KIND.llmSecrets, id: SINGLETON_RESOURCE_ID, revision, data: masked });
+        acceptRemote({ kind, id: SINGLETON_RESOURCE_ID, revision, data: masked });
         showReloadedNotice();
     }
 }
 
 /**
- * The readable siblings are one unit for credential replies, live updates, and save conflicts:
- * unchanged local siblings take remote; unchanged remote siblings keep local. Two changed bodies
- * conflict without touching the mirror. Credential status is always the actual masked server copy.
+ * Credential replies, feed updates and save conflicts share the kind's sibling merge policy.
+ * Unchanged local siblings take remote; unchanged remote siblings keep local. Otherwise `secrets`
+ * merges by top-level field and `llmSecrets` conflicts as one body. The mask always comes from the server.
  */
-function adoptSecretSiblings(revision: string, masked: MaskedLlmSecrets, invalidate: SecretPath[] | "all"): boolean {
-    const key = collectionKey(SECTION_KIND.llmSecrets);
+function adoptSecretSiblings(
+    kind: WriteOnlyKind,
+    revision: string,
+    masked: MaskedSecrets,
+    invalidate: SecretPath[] | "all",
+): boolean {
+    const key = collectionKey(kind);
     const saved = persisted.get(key)?.text;
-    const remote = llmSecretsText(masked);
-    const local = projectCollection(SECTION_KIND.llmSecrets);
+    const remote = llmSecretsText(masked, kind);
+    const local = projectCollection(kind);
     if (local === saved) {
         persisted.set(key, { revision, text: remote });
-        applySettingsRecord(SECTION_KIND.llmSecrets, masked, invalidate);
+        applySettingsRecord(kind, masked, invalidate);
         return true;
     }
     if (remote === saved) {
         persisted.set(key, { revision, text: remote });
-        setMaskedSecrets(masked, invalidate);
+        setMaskedSecrets(masked, invalidate, kind);
         return true;
+    }
+    if (secretSpec(kind).merge === "fields" && saved !== undefined && local !== undefined) {
+        // All three inputs omit credentials. A whole nested object remains one top-level merge unit.
+        const merged = mergeSectionFields(kind, JSON.parse(saved), JSON.parse(remote), JSON.parse(local));
+        if (merged) {
+            applyRaw(kind, mirrorFields(structuredClone(merged), kind));
+            setMaskedSecrets(masked, invalidate, kind);
+            persisted.set(key, { revision, text: remote });
+            markKey(key);
+            return true;
+        }
     }
     return false;
 }
 
-async function rereadSecrets() {
-    const item = await deadlineRead((signal) =>
-        getResource<MaskedLlmSecrets>(SECTION_KIND.llmSecrets, SINGLETON_RESOURCE_ID, { signal }),
-    );
+async function rereadSecrets(kind: WriteOnlyKind) {
+    const item = await deadlineRead((signal) => getResource<MaskedSecrets>(kind, SINGLETON_RESOURCE_ID, { signal }));
     if (halted) {
         return;
     }
     if (item) {
-        const before = persisted.get(collectionKey(SECTION_KIND.llmSecrets))?.revision;
-        adoptSecretRecord(item.revision, item.data, item.revision === before ? [] : "all");
+        const before = persisted.get(collectionKey(kind))?.revision;
+        adoptSecretRecord(kind, item.revision, item.data, item.revision === before ? [] : "all");
     }
 }
 
@@ -3651,13 +3676,15 @@ async function rereadSecrets() {
  * a few times per cycle; a refused write (400, 404) is dropped and reported as a discard; any
  * other failure keeps the queue for the next cycle (the save backoff; 412 halts for a restore).
  * Each attempt has a size-based deadline. Expiry is a lost answer and leaves the op queued.
- * `SECRET_CONFLICT_RETRIES` permits two reread/retries per op/cycle. Refusals report `llmSecrets/<path>`
- * without exposing values. Cleanup sends only after the owner leaves both mirror and saved copy;
+ * `SECRET_CONFLICT_RETRIES` permits two reread/retries per op/cycle. Auxiliary refusals report
+ * `secrets/main` so a resource flush can block `auxFetch`; LLM refusals keep their path identity.
+ * Alerts name the credential path without exposing values. Cleanup sends only after the owner leaves both mirror and saved copy;
  * a restored live owner drops it, an unsaved deletion holds it without scheduling another cycle.
  */
 async function sendSecretOps(captured: ReadonlySet<number>) {
-    const key = collectionKey(SECTION_KIND.llmSecrets);
     for (const op of llmSecretState.queue.filter((entry) => captured.has(entry.id))) {
+        const kind = op.resourceKind;
+        const key = collectionKey(kind);
         if (op.request.kind === "cleanup") {
             const owner = entryOwnerState(op.request.path.field, op.request.path.id);
             if (owner === "live") {
@@ -3677,7 +3704,7 @@ async function sendSecretOps(captured: ReadonlySet<number>) {
             }
             const base = persisted.get(key)?.revision;
             if (!base) {
-                throw new Error("The llmSecrets record is not loaded");
+                throw new Error(`The ${kind} record is not loaded`);
             }
             saving.state = true;
             cycleWrote = true;
@@ -3688,7 +3715,8 @@ async function sendSecretOps(captured: ReadonlySet<number>) {
                 const reply = await sendSecretRequest(
                     {
                         kind: "put",
-                        path: encodeSecretPath(op.request.path),
+                        path: encodeSecretPath(op.request.path, kind),
+                        resourceKind: kind,
                         value: op.request.kind === "put" ? op.request.value : "",
                     },
                     base,
@@ -3700,7 +3728,7 @@ async function sendSecretOps(captured: ReadonlySet<number>) {
                     return;
                 }
                 settleSecretOp(op.id);
-                adoptSecretRecord(reply.revision, reply.data as MaskedLlmSecrets, [secretOpTarget(op.request)]);
+                adoptSecretRecord(kind, reply.revision, reply.data as MaskedSecrets, [secretOpTarget(op.request)]);
                 break;
             } catch (error) {
                 saveAttempt.answered = true;
@@ -3713,15 +3741,21 @@ async function sendSecretOps(captured: ReadonlySet<number>) {
                     return;
                 }
                 if (error instanceof ResourceConflictError && attempt < SECRET_CONFLICT_RETRIES) {
-                    await rereadSecrets();
+                    await rereadSecrets(kind);
                     continue;
                 }
                 if (error instanceof ResourceRequestError && (error.status === 400 || error.status === 404)) {
                     settleSecretOp(op.id);
                     failedSecretOps.add(op.id);
                     discardSequence += 1;
-                    discarded.set(recordKey(SECTION_KIND.llmSecrets, secretOpLabel(op)), discardSequence);
-                    alertError(`${language.resourceRecordRefused}\nllmSecrets/${secretOpLabel(op)}: ${error.message}`);
+                    discarded.set(
+                        recordKey(
+                            kind,
+                            secretSpec(kind).discard === "record" ? SINGLETON_RESOURCE_ID : secretOpLabel(op),
+                        ),
+                        discardSequence,
+                    );
+                    alertError(`${language.resourceRecordRefused}\n${kind}/${secretOpLabel(op)}: ${error.message}`);
                     break;
                 }
                 const lost =
@@ -4415,8 +4449,8 @@ function mergeSectionChange(item: RemoteItem, key: string): boolean {
     if (!base || item.revision === null || projected === undefined || !isSection(item.kind)) {
         return false;
     }
-    if (item.kind === SECTION_KIND.llmSecrets) {
-        if (!adoptSecretSiblings(item.revision, item.data as MaskedLlmSecrets, "all")) {
+    if (isWriteOnlyKind(item.kind)) {
+        if (!adoptSecretSiblings(item.kind, item.revision, item.data as MaskedSecrets, "all")) {
             return false;
         }
         adoptMergedBase(item, item.revision, key, projected !== projectCollection(item.kind));
@@ -4718,6 +4752,7 @@ async function recoverConflictedWork(
         if (text !== null && op?.text != null && sameJson(op.text, text)) {
             // A retry after a lost response: the server holds what was sent (a patch's result keeps
             // the server's key order, so the text may differ in order only).
+            if (isWriteOnlyKind(item.kind)) setMaskedSecrets(item.data as MaskedSecrets, "all", item.kind);
             inDoubt.delete(key);
             persisted.set(key, { revision: item.revision!, text: op.text, parts: op.parts });
             acknowledgeRecoveryValue(key, op.text);
@@ -4728,6 +4763,7 @@ async function recoverConflictedWork(
             continue;
         }
         if (text !== null && adoptInDoubt(key, item.revision!, text)) {
+            if (isWriteOnlyKind(item.kind)) setMaskedSecrets(item.data as MaskedSecrets, "all", item.kind);
             // An earlier lost write landed (this op, say a delete, is newer): its text is the base,
             // and this client's newer change goes next cycle.
             continue;
@@ -5155,11 +5191,11 @@ function applySettingsRecord(
         // Singletons: the server never deletes them.
         return;
     }
-    if (kind === SECTION_KIND.llmSecrets) {
+    if (isWriteOnlyKind(kind)) {
         // The masked record: its mirror form (credential fields `""`) into the record, its status
         // into `llmSecretState`.
-        applyRaw(kind, mirrorFields(data as Record<string, unknown>));
-        setMaskedSecrets(data as MaskedLlmSecrets, secretInvalidate);
+        applyRaw(kind, mirrorFields(data as Record<string, unknown>, kind));
+        setMaskedSecrets(data as MaskedSecrets, secretInvalidate, kind);
         return;
     }
     applyRaw(kind, data);
@@ -5263,7 +5299,7 @@ function runOwner(kind: string, run: (owner: RemoteResourceOwner) => void) {
  * this client holds when it arrives, and one that is not newer is dropped (this client's own save,
  * or a job event that applied it first). A field patch this client can take now is applied at once
  * (`applyRemotePatch`), with no read. A newer record waits for the refresh queue, which applies it
- * only without local edits, except preserved `llmSecrets` siblings (`applyRemoteUpdates`); a
+ * only without local edits, except preserved write-only siblings (`applyRemoteUpdates`); a
  * missing character or a singleton absent at boot (such as pluginStorage) can be inserted remotely,
  * but a locally created unsaved record waits for its save's 409 instead of adopting another create.
  * A chat goes to `src/ts/storage/chatStore.svelte.ts` with its optional by-id change (`rowDelta`, else
@@ -5438,7 +5474,7 @@ export function reconcileRemote(listing: ResourceRevisionListing, replayChanges?
  * patch on a proven clean mirror installs fresh dictionaries and splices held entry texts, preserving
  * parts for the next update (`applyPluginStorageEntryPatch`). Otherwise a character's field patch
  * goes in raw (`patchRawCharacter`: no mark, no echo); another mirrored record patch (except
- * `llmSecrets`) is applied to a detached copy of the held text, then through `applyToMirror` as a read
+ * write-only kinds) is applied to a detached copy of the held text, then through `applyToMirror` as a read
  * would. Its saved text is projected from the mirror afterwards. A waiting notice the update covers
  * is settled, and the remote-change listeners hear of every changed field. Returns false, changing
  * nothing, for anything else (another
@@ -5456,7 +5492,7 @@ function applyRemotePatch(ref: {
     const patch = ref.patch;
     if (
         !patch ||
-        ref.kind === SECTION_KIND.llmSecrets ||
+        isWriteOnlyKind(ref.kind) ||
         (ref.kind !== RESOURCE_KIND.characters && !COLLECTIONS.includes(ref.kind as Collection)) ||
         ref.revision === null ||
         !matchesPatchRevision(patch, ref.revision)
@@ -5831,7 +5867,7 @@ function applyCollectionPatch(kind: string, id: string, heldText: string, patch:
  * Admission for ordinary live updates: never overwrite a local edit, in-flight/doubt write,
  * quarantine or job-blocked delete. An unheld record may enter only as a missing remote character
  * or an absent singleton; a local unsaved creation must reach its save/conflict outcome instead.
- * Character generation alone is no blocker. llmSecrets is checked against server siblings after
+ * Character generation alone is no blocker. Write-only kinds are checked against server siblings after
  * reading; blockedLocal prevents rereading the same conflicting local text while its 409 is
  * pending. Immediate nested-only plugin storage patches can instead use a proven clean baseline
  * (`applyPluginStorageEntryPatch`); queued refresh work still compares the whole projection here.
@@ -5849,7 +5885,7 @@ function canApplyRemote(key: string, entry: { kind: string; id: string; blockedL
             : isAbsentMirroredSingleton(entry);
     }
     const local = projectRecord(entry.kind, entry.id);
-    if (entry.kind === SECTION_KIND.llmSecrets) {
+    if (isWriteOnlyKind(entry.kind)) {
         // Decided against the server's siblings once read (`adoptRemoteSecretRecord`).
         return local !== entry.blockedLocal;
     }
@@ -5887,13 +5923,13 @@ function hasRemoteWork(): boolean {
 }
 
 /**
- * Adopts the server's `llmSecrets` record from a live update: its revision, masked status, and
+ * Adopts the server's write-only record from a live update: its revision, masked status, and
  * siblings, judged by text against the saved siblings, as `adoptSecretRecord` does, with every
  * credential path invalidated (two keys can share a status). Where a local sibling edit meets a
  * changed server sibling, nothing is applied and false is returned: the save's 409 decides.
  */
-function adoptRemoteSecretRecord(revision: string, masked: MaskedLlmSecrets): boolean {
-    return adoptSecretSiblings(revision, masked, "all");
+function adoptRemoteSecretRecord(kind: WriteOnlyKind, revision: string, masked: MaskedSecrets): boolean {
+    return adoptSecretSiblings(kind, revision, masked, "all");
 }
 
 /**
@@ -5944,10 +5980,10 @@ function applyRemotePatches() {
  * only the notice it was issued for, or a later one its answer covers. A deletion applies only if
  * the held revision is unchanged since the read was issued; otherwise it is read again. Returns
  * whether a character deletion discarded unsent chat work (the refresh queue shows the reload
- * notice). Already-held revisions drop without a read. Adoptions except `llmSecrets` save the
+ * notice). Already-held revisions drop without a read. Adoptions except write-only kinds save the
  * mirror's projection, so watchers do not echo it; ordinary adoption discards no work, settles no
  * resource key and shows no notice. A deleted character's chat-work discard is the exception.
- * llmSecrets adopts the masked status and siblings as a credential reply does; conflicting
+ * Write-only kinds adopt the masked status and siblings as a credential reply does; conflicting
  * local/server siblings apply nothing and block on that local text until its save or 409 decides.
  */
 async function applyRemoteUpdates(): Promise<boolean> {
@@ -6026,9 +6062,9 @@ async function applyRemoteUpdates(): Promise<boolean> {
         if (!canApplyRemote(key, entry)) {
             continue;
         }
-        if (item.kind === SECTION_KIND.llmSecrets) {
-            if (!adoptRemoteSecretRecord(item.revision, item.data as MaskedLlmSecrets)) {
-                entry.blockedLocal = projectCollection(SECTION_KIND.llmSecrets);
+        if (isWriteOnlyKind(item.kind)) {
+            if (!adoptRemoteSecretRecord(item.kind, item.revision, item.data as MaskedSecrets)) {
+                entry.blockedLocal = projectCollection(item.kind);
                 continue;
             }
             notifyRemoteListeners(item.kind, item.id);
@@ -6092,7 +6128,7 @@ export type HydrationRecord = {
  * delete the server refused for a generating message (`isRecordJobBlocked`), nor `inDoubt`. A
  * generating character's record is applied at once. A record refused for a local change is kept
  * (the newest) and checked again after the next save cycle. A record this client does not hold,
- * a deletion, `llmSecrets`, and `authRefreshes` are not hydrated. A chat goes to `hydrateChat`.
+ * a deletion and the hidden credential kinds are not hydrated. A chat goes to `hydrateChat`.
  * Returns whether it applied.
  */
 export function applyHydration(record: HydrationRecord): boolean {
@@ -6539,6 +6575,8 @@ export const restoreCharacter = (characterId: string) => changeCharacterTrashMem
 export async function flushResources(
     options: { scope?: MutationScope } = {},
 ): Promise<{ discarded: string[]; refused: string[] }> {
+    const firstDiscard = (options.scope?.resource ?? discardSequence) + 1;
+    const firstChatDiscard = options.scope?.chat ?? chatDiscardSequence();
     if (characterTrashWrite) await characterTrashWrite.done;
     await tick();
     assertSaveAdmission();
@@ -6555,8 +6593,6 @@ export async function flushResources(
     }
     const chatObligations = captureChatObligations();
     const membershipTarget = membershipGeneration;
-    const firstDiscard = (options.scope?.resource ?? discardSequence) + 1;
-    const firstChatDiscard = options.scope?.chat ?? chatDiscardSequence();
     const unsettled = () =>
         [...obligations].filter(([key, marked]) => (acked.get(key) ?? 0) < marked).map(([key]) => key);
     const secretTarget = new Set(llmSecretState.queue.map((op) => op.id));

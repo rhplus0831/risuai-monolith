@@ -68,14 +68,12 @@ export async function auxFetch(
     };
     checkAbort();
     const profileId = init.profileId;
-    if (profileId !== undefined) {
-        await waitForResourceFlush(flushResources(), signal);
-        checkAbort();
-    }
-    if (auxiliarySettingsOps.has(op)) {
+    const auxiliarySettings = auxiliarySettingsOps.has(op);
+    if (profileId !== undefined || auxiliarySettings) {
         const result = await waitForResourceFlush(flushResources(), signal);
         checkAbort();
         if (
+            auxiliarySettings &&
             [...result.discarded, ...result.refused].some(
                 (key) => key === "secrets/main" || (op === "novelai-image" && key === "memoryTranslateMedia/main"),
             )

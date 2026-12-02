@@ -262,8 +262,9 @@ Pages live in `src/lib/Setting/Pages/`.
 - Keep secrets out of preset fields. Use `llmSecrets` for profile credentials and `src/lib/UI/GUI/SecretInput.svelte`
   with a `SecretPath` for replacements and clears. See [API Keys](llm-requests.md#settings-pages) and `downloadPreset`
   in `src/ts/storage/presets.svelte.ts`.
-- Bind auxiliary credentials through `settings.secrets.<field>`. LLM credential values read as `""` through the settings
-  views and require the masked credential API.
+- Render an auxiliary credential as `<SecretInput kind="secrets" path=…>`, or a data-driven `credential` setting item
+  (`SettingCredential.svelte`). Bind only the readable `secrets` siblings through `settings.secrets.<field>`. Every
+  credential value reads as `""` through the settings views; ask `auxSecretSet` or `secretStatus` whether one is set.
 - Bind a Connections field through `profileForSlot(() => ({ profileId }))`, as in `Model/ModelProfileEditor.svelte`. A
   root binding would edit the main slot instead of the connection on screen.
 - A setting textarea tied to a selected record passes its id as `popupEditorContext`, including Memory's preset

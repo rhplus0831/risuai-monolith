@@ -978,4 +978,4 @@ export type GenerationStatus = {
 };
 
 /** Record kinds a job never sends as `resource` events (credentials stay on the server). */
-export const HIDDEN_HYDRATION_KINDS: readonly string[] = ["llmSecrets", "authRefreshes"];
+export const HIDDEN_HYDRATION_KINDS: readonly string[] = ["llmSecrets", "secrets", "authRefreshes"];

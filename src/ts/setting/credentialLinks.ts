@@ -1,7 +1,6 @@
 import { tick } from "svelte";
 import { language } from "src/lang";
-import type { SecretPath } from "../../../shared/llmSecrets.ts";
-import { settings } from "../storage/settingsViews.svelte";
+import type { SecretPath, WriteOnlyKind } from "../../../shared/llmSecrets.ts";
 import {
     API_KEYS_SETTINGS_MENU,
     IMAGE_GENERATION_SETTINGS_MENU,
@@ -21,9 +20,9 @@ import {
 export type SharedCredential = "openAIKey" | "google" | "NAIApiKey" | "supaMemoryKey";
 
 interface CredentialOwner {
-    /** The write-only `llmSecrets` path; or, for a plain `secrets` field, its current value. */
-    path?: SecretPath;
-    value?: () => unknown;
+    /** The write-only credential path and its owning section. */
+    path: SecretPath;
+    kind?: WriteOnlyKind;
     menu: number;
     /** The owning page, as the link names it. */
     place: () => string;
@@ -45,7 +44,8 @@ export const CREDENTIAL_OWNERS: Record<SharedCredential, CredentialOwner> = {
         place: () => `${language.model} › ${language.apiKeys}`,
     },
     NAIApiKey: {
-        value: () => settings.secrets.NAIApiKey,
+        path: { kind: "flat", field: "NAIApiKey" },
+        kind: "secrets",
         menu: IMAGE_GENERATION_SETTINGS_MENU,
         place: () => `${language.imageGeneration} › Novel AI`,
     },
