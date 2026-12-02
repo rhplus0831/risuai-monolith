@@ -1,20 +1,10 @@
-<script module lang="ts">
-    import { memoPanelOpen } from "src/ts/screenVisibility";
-    import type { ChatRef } from "src/ts/storage/chatStore.svelte";
-
-    let pendingSource = $state<{ ref: ChatRef; messageId: string; text: string } | null>(null);
-
-    export function openMemoPanelWithSource(ref: ChatRef, messageId: string, text: string): void {
-        pendingSource = { ref: { ...ref }, messageId, text };
-        memoPanelOpen.set(true);
-    }
-</script>
-
 <script lang="ts">
     import { PencilIcon, PinIcon, PinOffIcon, PlusIcon, TrashIcon, XIcon } from "@lucide/svelte";
     import { onDestroy, onMount, setContext, untrack } from "svelte";
     import { get } from "svelte/store";
     import { MAX_CHAT_MEMO_TEXT } from "../../../shared/chatMemos.ts";
+    import { memoPanelOpen } from "src/ts/screenVisibility";
+    import { memoPanelSource } from "src/ts/gui/memoPanelSource.svelte";
     import { language } from "src/lang";
     import { alertConfirm, alertError, doingAlert, terminalNotice } from "src/ts/alert";
     import {
@@ -118,8 +108,8 @@
     });
 
     $effect(() => {
-        const request = pendingSource;
-        pendingSource = null;
+        const request = memoPanelSource.pending;
+        memoPanelSource.pending = null;
         if (!request || !isCurrent() || request.ref.chaId !== ref?.chaId || request.ref.chatId !== ref?.chatId) {
             return;
         }
@@ -152,7 +142,7 @@
     onDestroy(() => {
         draftScope.dispose();
         destroyed = true;
-        pendingSource = null;
+        memoPanelSource.pending = null;
         memoPanelOpen.set(false);
     });
 

@@ -43,6 +43,7 @@ vi.mock("./apiV3/permissionStore", async () =>
 );
 vi.mock("./apiV3/v3.svelte", () => ({
     loadV3Plugins: mocks.loadV3Plugins,
+    getV3PluginInstance: () => undefined,
     pluginWorkIdle: () => mocks.idle,
     onPluginWorkChange: (listener: () => void) => {
         mocks.workListeners.add(listener);
@@ -584,6 +585,10 @@ describe("reload outcomes on a fresh boot", () => {
         "publishes the boot plugin load outcome %s",
         async (outcome) => {
             const plugins = await freshBoot(outcome === "pluginsOff");
+            if (outcome !== "pluginsOff") {
+                const { settings } = await import("../storage/settingsViews.svelte");
+                settings.plugins = [plugin("boot")];
+            }
             const outcomes: string[] = [];
             void plugins.bootPluginLoadOutcome.then((result) => outcomes.push(result));
             await settle();
@@ -595,7 +600,7 @@ describe("reload outcomes on a fresh boot", () => {
             try {
                 await settle();
                 if (outcome !== "pluginsOff") {
-                    expect(loads()).toEqual([[]]);
+                    expect(loads()).toEqual([["boot"]]);
                     expect(outcomes).toEqual([]);
                 }
                 if (outcome === "failed") gate.reject(new Error("boot loader failed"));

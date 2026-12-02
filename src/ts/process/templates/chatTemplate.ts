@@ -4,17 +4,28 @@ import type { ModelProfile } from "../../../../shared/database.ts";
 import { presetFieldValue } from "../../../../shared/presets.ts";
 import type { OpenAIChat } from "../index.svelte";
 import { getUserName } from "src/ts/util";
-import { chatTemplates, renderChatTemplate, templateEffect } from "../../../../shared/prompt/chatTemplate.ts";
+export { chatTemplates, templateEffect } from "../../../../shared/prompt/chatTemplateMetadata.ts";
+
+type TemplateRenderer = typeof import("../../../../shared/prompt/chatTemplate.ts").renderChatTemplate;
+let renderTemplate: TemplateRenderer | undefined;
+let rendererImport: Promise<TemplateRenderer> | undefined;
+
+function loadRenderer() {
+    return (rendererImport ??= import("../../../../shared/prompt/chatTemplate.ts").then(
+        ({ renderChatTemplate }) => (renderTemplate = renderChatTemplate),
+        (error: unknown) => {
+            rendererImport = undefined;
+            throw error;
+        },
+    ));
+}
 
 /**
  * Tab adapter for `shared/prompt/chatTemplate.ts`, re-exporting its built-in templates and effects.
  * Explicit request profile and names override the active main profile and selected names; null
  * profile uses preset defaults. Missing template selection throws, and shared Jinja errors propagate.
- * Server rendering uses its own adapter in `server/src/llm/chatTemplate.ts`.
+ * The first render loads Jinja. Server rendering uses its own adapter in `server/src/llm/chatTemplate.ts`.
  */
-
-/** Re-exports the shared instruct templates and their preprocessing effects. */
-export { chatTemplates, templateEffect };
 
 /**
  * `renderChatTemplate` (`shared/prompt/chatTemplate.ts`) with the tab's settings: `type` defaults to
@@ -35,7 +46,7 @@ export const applyChatTemplate = (
         characterName?: string;
         userName?: string;
     } = {},
-) => {
+): string | Promise<string> => {
     const currentChar = selectedCharacter();
     const field = (name: "instructChatTemplate" | "JinjaTemplate") =>
         arg.profile === undefined
@@ -45,10 +56,11 @@ export const applyChatTemplate = (
     if (!type) {
         throw new Error("Template type is not set");
     }
-    return renderChatTemplate(messages, {
+    const input = {
         type,
         jinjaTemplate: arg.custom ?? field("JinjaTemplate"),
         characterName: () => arg.characterName ?? currentChar.name,
         userName: () => arg.userName ?? getUserName(),
-    });
+    };
+    return renderTemplate ? renderTemplate(messages, input) : loadRenderer().then((render) => render(messages, input));
 };

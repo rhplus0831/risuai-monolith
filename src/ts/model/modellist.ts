@@ -23,7 +23,7 @@ import type { ModelModeExtended } from "../../../shared/llm/request.ts";
 import { presetFieldValue } from "../../../shared/presets.ts";
 import { auxFetch } from "../network/auxFetch";
 import { isSecretSet } from "../storage/llmSecrets.svelte";
-import { customV3ProviderMetaStore } from "../plugins/apiV3/v3.svelte";
+import { customV3ProviderMetaStore } from "../plugins/apiV3/providerMeta";
 
 /**
  * The tab's model catalogue, discovery registry, and picker grouping over `shared/llm/models.ts`.

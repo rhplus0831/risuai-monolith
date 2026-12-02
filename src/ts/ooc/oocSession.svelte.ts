@@ -4,7 +4,7 @@ import { isOocId, oocExchangeError, oocPrune, type OocExchange, type OocLog } fr
 import type { DeepReadonly } from "../../../shared/readonly.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { alertReloadNotice } from "../alert";
-import { chatBinding } from "../storage/chatBinding.svelte";
+import { chatBinding, chatContextIds } from "../storage/chatBinding.svelte";
 import { characterList } from "../storage/characterStore.svelte";
 import {
     chatOwnerToken,
@@ -26,12 +26,16 @@ import { beginLocalSend } from "../process/localSends";
 import { refuseOrphanedOverrides } from "../process/loreOverrides";
 import { requestChatData, type requestDataResponse, type StreamResponseChunk } from "../process/request/request";
 import { runServerJob } from "../process/serverCommands";
+import { getModelInfoForMode, LLMFormat } from "../model/modellist";
+import { registeredHooks } from "../network/jobChannel";
+import { getResourceEpoch } from "../storage/resourceClient";
+import { requestServerOoc } from "../process/request/transport";
 
 /**
  * Owns the tab's OOC questions, retries, cancellation, segment refresh, log removals, attachment
  * picks, and panel readers. Only segments and exchanges are persisted, through chat metadata.
- * Each question pins its captured chat through its final write. The server preview assembles its
- * prompt; a separate tab request streams the answer without holding the main composer's send slot.
+ * Each question pins its captured chat through its final write. The server assembles the prompt
+ * and streams the answer directly when no tab provider or hook needs the prompt.
  * Partial text stays in memory on failure or stop, and is cleared after the answer is stored.
  */
 
@@ -255,53 +259,100 @@ async function answerQuestion(
     const signal = flight.controller.signal;
     const releaseSend = beginLocalSend(ref);
     if (!releaseSend) return problem(state, "busy", "refused", id);
-    let preview: Awaited<ReturnType<typeof runServerJob>>;
+    const held = () => sameChat(ref, owner);
+    let response: Promise<requestDataResponse> | undefined;
     try {
-        preview = await runServerJob(
-            characterList().find((char) => char.chaId === ref.chaId)!,
-            ref,
-            { kind: "preview", label: "send", context: { oocExchangeId: id }, callerErrorCodes },
-            { signal },
-        );
+        const binding = chatBinding(ref);
+        if (!binding?.ok) return problem(state, "binding", "refused", id);
+        const scope = chatContextIds(binding.ids);
+        const epoch = getResourceEpoch();
+        if (epoch) {
+            const model = getModelInfoForMode("model", scope);
+            if (model.format !== LLMFormat.Plugin && model.format !== LLMFormat.WebLLM) {
+                const hooks = await registeredHooks(scope);
+                if (
+                    !hooks.replacers.beforeRequest &&
+                    !hooks.replacers.afterRequest &&
+                    !hooks.interceptors &&
+                    !hooks.scripts.length &&
+                    !hooks.providers.length &&
+                    !hooks.mcpTools.length
+                ) {
+                    const { discarded, refused } = await waitForResourceFlush(flushResources(), signal);
+                    if (!held() || getResourceEpoch() !== epoch) return problem(state, "chatGone", "failed", id);
+                    if (discarded.some(affectsChat(ref)) || refused.some(affectsChat(ref))) {
+                        return problem(state, "saveFailed", "failed", id);
+                    }
+                    const result = await requestServerOoc(ref, id, scope, model, signal, held);
+                    if (result.kind === "answer") response = result.answer;
+                    if (result.kind === "error") {
+                        if (!held()) return problem(state, "chatGone", "failed", id);
+                        const code = callerErrorCodes.find((value) => value === result.code);
+                        if (code) return problem(state, code, "failed", id);
+                        if (result.code === "chatGone") return problem(state, "chatGone", "failed", id);
+                        if (result.code === "chatBusy") return problem(state, "busy", "refused", id);
+                        if (result.code === "chatLoreOverrideOrphaned")
+                            return problem(state, "loreOrphans", "refused", id);
+                        if (result.code === "chatBindingIncomplete" || result.code === "chatBindingMismatch") {
+                            return problem(state, "binding", "refused", id, result.message);
+                        }
+                        const kind = result.code === "requestFailed" ? "requestFailed" : "previewFailed";
+                        return problem(state, kind, "failed", id, result.message);
+                    }
+                }
+            }
+        }
+
+        if (!response) {
+            if (signal.aborted) return problem(state, "stopped", "failed", id);
+            if (!held()) return problem(state, "chatGone", "failed", id);
+            const { outcome, terminal } = await runServerJob(
+                characterList().find((char) => char.chaId === ref.chaId)!,
+                ref,
+                { kind: "preview", label: "send", context: { oocExchangeId: id }, callerErrorCodes },
+                { signal },
+            );
+            if (signal.aborted) return problem(state, "stopped", "failed", id);
+            if (outcome !== "started" && outcome !== "replayed") return problem(state, "previewFailed", "failed", id);
+            if (terminal && terminal !== "lost" && terminal.type === "error") {
+                for (const code of callerErrorCodes) {
+                    if (terminal.code === code) return problem(state, code, "failed", id);
+                }
+            }
+            if (!terminal || terminal === "lost" || terminal.type !== "done" || terminal.stopped) {
+                return problem(state, "previewFailed", "failed", id);
+            }
+            const result = terminal.result;
+            if (!isPlainObject(result) || !Array.isArray(result.messages)) {
+                return problem(state, "previewFailed", "failed", id);
+            }
+            if (result.ooc !== true) return problem(state, "olderServer", "failed", id);
+            if (!held()) return problem(state, "chatGone", "failed", id);
+            releaseSend();
+            response = requestChatData(
+                {
+                    formated: result.messages,
+                    chatRef: ref,
+                    chatOwner: owner,
+                    bias: {},
+                    tools: [],
+                    noMultiGen: true,
+                    useStreaming: true,
+                },
+                "model",
+                signal,
+            );
+        }
     } finally {
         releaseSend();
     }
-    if (signal.aborted) return problem(state, "stopped", "failed", id);
-    const { outcome, terminal } = preview;
-    if (outcome !== "started" && outcome !== "replayed") return problem(state, "previewFailed", "failed", id);
-    if (terminal && terminal !== "lost" && terminal.type === "error") {
-        for (const code of callerErrorCodes) {
-            // The state records it even when an earlier lifecycle already showed its global alert.
-            if (terminal.code === code) return problem(state, code, "failed", id);
-        }
-    }
-    if (!terminal || terminal === "lost" || terminal.type !== "done" || terminal.stopped) {
-        return problem(state, "previewFailed", "failed", id);
-    }
-    const result = terminal.result;
-    if (!isPlainObject(result) || !Array.isArray(result.messages)) return problem(state, "previewFailed", "failed", id);
-    if (result.ooc !== true) return problem(state, "olderServer", "failed", id);
-    if (!sameChat(ref, owner)) return problem(state, "chatGone", "failed", id);
 
     let answer: string;
     try {
-        const response = await requestChatData(
-            {
-                formated: result.messages,
-                chatRef: ref,
-                chatOwner: owner,
-                bias: {},
-                tools: [],
-                noMultiGen: true,
-                useStreaming: true,
-            },
-            "model",
-            signal,
-        );
-        answer = await readAnswer(response, state, flight);
+        answer = await readAnswer(await response, state, flight);
     } catch (error) {
         if (signal.aborted) return problem(state, "stopped", "failed", id);
-        if (!sameChat(ref, owner)) return problem(state, "chatGone", "failed", id);
+        if (!held()) return problem(state, "chatGone", "failed", id);
         return problem(state, "requestFailed", "failed", id, error instanceof Error ? error.message : String(error));
     }
     if (signal.aborted) return problem(state, "stopped", "failed", id);
@@ -322,14 +373,7 @@ async function answerQuestion(
         mergeChatMeta(ref, "oocLog", { [id]: exchange }, [], id);
         // Keep the pin and full answer until saving confirms this chat still holds it.
         const { discarded, refused } = await waitForResourceFlush(flushResources({ scope }), signal);
-        const affected = (key: string) => {
-            const normalized = key.replaceAll("\u0000", "/");
-            return (
-                normalized === `chats/${ref.chaId}/${ref.chatId}` ||
-                normalized === `chats/${ref.chaId}` ||
-                normalized === `characters/${ref.chaId}`
-            );
-        };
+        const affected = affectsChat(ref);
         if (
             signal.aborted ||
             discarded.some(affected) ||
@@ -346,6 +390,17 @@ async function answerQuestion(
     state.streamingExchangeId = null;
     state.error = null;
     return { status: "done", exchangeId: id };
+}
+
+function affectsChat(ref: ChatRef) {
+    return (key: string) => {
+        const normalized = key.replaceAll("\u0000", "/");
+        return (
+            normalized === `chats/${ref.chaId}/${ref.chatId}` ||
+            normalized === `chats/${ref.chaId}` ||
+            normalized === `characters/${ref.chaId}`
+        );
+    };
 }
 
 async function readAnswer(response: requestDataResponse, state: OocSessionState, flight: Flight): Promise<string> {

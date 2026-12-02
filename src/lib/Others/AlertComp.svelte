@@ -1,4 +1,9 @@
 <script module lang="ts">
+    import { lazyComponent } from "src/ts/gui/lazyComponent.svelte";
+
+    const requestLogsPopupScreen = lazyComponent(() => import("./RequestLogs/RequestLogsPopup.svelte"));
+    const upstreamImportReportScreen = lazyComponent(() => import("../Setting/Pages/UpstreamImportReport.svelte"));
+    const moduleChatMenuScreen = lazyComponent(() => import("../Setting/Pages/Module/ModuleChatMenu.svelte"));
     import { tick } from "svelte";
     import { alertLayerZIndex, topEscapeOwner, canRestoreLayerFocus } from "src/ts/gui/dialogLayers";
     import { alertStore } from "src/ts/stores.svelte";
@@ -44,16 +49,13 @@
     import { REALM_PRIVACY_URL, REALM_TERMS_URL } from "src/ts/realmTerms";
     import Button from "../UI/GUI/Button.svelte";
     import { XIcon, CopyIcon, CheckIcon } from "@lucide/svelte";
-    import RequestLogsPopup from "./RequestLogs/RequestLogsPopup.svelte";
     import AlertToast from "./AlertToast.svelte";
-    import UpstreamImportReport from "../Setting/Pages/UpstreamImportReport.svelte";
     import SelectInput from "../UI/GUI/SelectInput.svelte";
     import OptionInput from "../UI/GUI/OptionInput.svelte";
     import { language } from "src/lang";
     import { getFetchData } from "src/ts/globalApi.svelte";
     import { tokenize } from "src/ts/tokenizer";
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
-    import ModuleChatMenu from "../Setting/Pages/Module/ModuleChatMenu.svelte";
     import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
     import { getChatBranches } from "src/ts/gui/branches";
     import { type Chat } from "src/ts/storage/database.svelte";
@@ -1107,12 +1109,14 @@
     {/each}
 {:else if $alertStore.type === "selectModule"}
     <div data-alert-dialog use:registerAlertLayer={shownHandle} style:z-index={alertZIndex} class="fixed inset-0">
-        <ModuleChatMenu
-            alertMode
-            close={(d) => {
-                alertStore.answer(d);
-            }}
-        />
+        {#if moduleChatMenuScreen.component}
+            <moduleChatMenuScreen.component
+                alertMode
+                close={(d) => {
+                    alertStore.answer(d);
+                }}
+            />
+        {/if}
     </div>
 {:else if $alertStore.type === "pukmakkurit"}
     <!-- Log Generator by dootaang, GPL3 -->
@@ -1211,11 +1215,15 @@
     </div>
 {:else if $alertStore.type === "requestlogs"}
     <div data-alert-dialog use:registerAlertLayer={shownHandle} style:z-index={alertZIndex} class="fixed inset-0">
-        <RequestLogsPopup />
+        {#if requestLogsPopupScreen.component}
+            <requestLogsPopupScreen.component />
+        {/if}
     </div>
 {:else if $alertStore.type === "upstreamImportReport"}
     <div data-alert-dialog use:registerAlertLayer={shownHandle} style:z-index={alertZIndex} class="fixed inset-0">
-        <UpstreamImportReport />
+        {#if upstreamImportReportScreen.component}
+            <upstreamImportReportScreen.component />
+        {/if}
     </div>
 {/if}
 

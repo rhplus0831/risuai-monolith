@@ -42,6 +42,7 @@ import {
     settle,
     setupStructuredMemoryPanel,
     target,
+    timelineCoverageRoute,
     typePageField,
     typeSection,
 } from "./tests/panelHarness";
@@ -615,6 +616,7 @@ it.each(["retract", "purge", "merge", "split"] as const)(
         await open();
         if (action === "retract") {
             await chooseTab("timeline");
+            expect(reads().map(([url]) => url)).toEqual([timelineCoverageRoute]);
             await chooseTimelineView("manage");
             click('[data-memory-event="e"] > button');
         } else {

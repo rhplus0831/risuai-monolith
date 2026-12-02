@@ -1,9 +1,28 @@
+<script module lang="ts">
+    import { lazyComponent } from "src/ts/gui/lazyComponent.svelte";
+
+    import type { Component } from "svelte";
+    import type { MemoryPanelTabProps } from "src/ts/process/structuredMemory.svelte";
+
+    const tabLoaders = {
+        pages: lazyComponent(() => import("./PagesTab.svelte")),
+        held: lazyComponent(() => import("./HeldTab.svelte")),
+        timeline: lazyComponent(() => import("./TimelineTab.svelte")),
+        threads: lazyComponent(() => import("./ThreadsTab.svelte")),
+        unsupported: lazyComponent(() => import("./UnsupportedTab.svelte")),
+        coverage: lazyComponent(() => import("./CoverageTab.svelte")),
+        preview: lazyComponent(() => import("./PreviewTab.svelte")),
+        log: lazyComponent(() => import("./LogTab.svelte")),
+        settings: lazyComponent(() => import("./SettingsTab.svelte")),
+    };
+</script>
+
 <script lang="ts">
     import { chatEntry } from "src/ts/storage/chatStore.svelte";
     import { chatHypaV3Preset, chatMemoryEnabled } from "../../../../shared/chatMemory.ts";
     import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
     import { RefreshCcwIcon, XIcon } from "@lucide/svelte";
-    import { onDestroy, setContext, untrack, type Component } from "svelte";
+    import { onDestroy, setContext, untrack } from "svelte";
     import { get } from "svelte/store";
     import { hostMode } from "src/ts/network/remoteHost";
     import { topEscapeOwner } from "src/ts/gui/dialogLayers";
@@ -32,7 +51,6 @@
         readStructuredMemoryContents,
         resetStructuredMemorySummaries,
         takeMemoryPanelTarget,
-        type MemoryPanelTabProps,
         type MemoryPanelTarget,
         type StructuredMemoryResult,
     } from "src/ts/process/structuredMemory.svelte";
@@ -60,9 +78,6 @@
         type StructuredMemoryRebuildMode,
     } from "../../../../shared/structuredMemory.ts";
     import { memoryTaskStatusLine } from "../HypaV3Modal/taskStatusLine";
-    import CoverageTab from "./CoverageTab.svelte";
-    import HeldTab from "./HeldTab.svelte";
-    import LogTab from "./LogTab.svelte";
     import {
         pressMemoryFlush,
         pressMemoryRebuild,
@@ -70,12 +85,6 @@
         pressMemoryRecord,
     } from "./memoryRecordPress";
     import { memoryReadFailureText, memoryReasonText } from "./memoryText";
-    import PagesTab from "./PagesTab.svelte";
-    import PreviewTab from "./PreviewTab.svelte";
-    import SettingsTab from "./SettingsTab.svelte";
-    import ThreadsTab from "./ThreadsTab.svelte";
-    import TimelineTab from "./TimelineTab.svelte";
-    import UnsupportedTab from "./UnsupportedTab.svelte";
 
     /**
      * The memory panel mounted by src/App.svelte under the shared `hypaV3ModalOpen` store. Each `TABS`
@@ -127,16 +136,16 @@
     const adoptText = language.structuredMemory.adopt;
     const rebuildText = language.structuredMemory.rebuild;
     type TabProps = MemoryPanelTabProps & { beginContentsRead?: typeof beginContentsRead };
-    const TABS: { value: string; label: string; component: Component<TabProps> }[] = [
-        { value: "pages", label: text.pages, component: PagesTab },
-        { value: "held", label: text.held, component: HeldTab },
-        { value: "timeline", label: text.timeline, component: TimelineTab },
-        { value: "threads", label: text.threads, component: ThreadsTab },
-        { value: "unsupported", label: text.unsupported, component: UnsupportedTab },
-        { value: "coverage", label: text.coverage, component: CoverageTab },
-        { value: "preview", label: text.preview, component: PreviewTab },
-        { value: "log", label: text.log, component: LogTab },
-        { value: "settings", label: text.settings, component: SettingsTab },
+    const TABS: { value: keyof typeof tabLoaders; label: string }[] = [
+        { value: "pages", label: text.pages },
+        { value: "held", label: text.held },
+        { value: "timeline", label: text.timeline },
+        { value: "threads", label: text.threads },
+        { value: "unsupported", label: text.unsupported },
+        { value: "coverage", label: text.coverage },
+        { value: "preview", label: text.preview },
+        { value: "log", label: text.log },
+        { value: "settings", label: text.settings },
     ];
 
     let tab = $state<string | number>(TABS[0].value);
@@ -156,6 +165,9 @@
     );
     const activeTab = $derived(tabs.find(({ value }) => value === tab) ?? tabs[0]);
     const chatRef = $derived(currentChatRef());
+    const ActiveTab: Component<TabProps> | undefined = $derived(
+        chatRef ? tabLoaders[activeTab.value].component : undefined,
+    );
     const chatKey = $derived(chatRef ? chatStatusKey(chatRef) : null);
     const installVersion = $derived(chatRef ? chatInstallVersion(chatRef) : 0);
     const chatIdentity = $derived.by(() => {
@@ -832,9 +844,9 @@
             {/if}
 
             <div class="flex flex-col flex-1 min-h-0 overflow-y-auto" tabindex="-1">
-                {#if chatRef}
+                {#if chatRef && ActiveTab}
                     {#key chatIdentity}
-                        <activeTab.component
+                        <ActiveTab
                             {chatRef}
                             {readOnly}
                             {refresh}

@@ -125,11 +125,12 @@ an existing-page refusal and uses the saved receipt title when available. Change
 
 ### The Log
 
-`LogTab` reads newest-first run pages, restarting at cursor 0 on a revision conflict. It keeps a valid first-page
-summary across pagination. Without one, `memoryRunSummaryView` totals the loaded runs. Summary ratios use input and
-output tokens and available totals by kind and stage. The recording, flush, chapter/review, and issue filters apply to
-loaded rows. Issues include failures, warnings, and failed stages. JSON export reads the whole Log and includes any
-prompts still stored for [writer retries](writer.md#a-writer-run).
+`LogTab` requests newest-first summary rows, restarting at cursor 0 on a revision conflict. Expanding a row reads and
+caches its full record at the list revision until refresh. The first-page totals stay available across pagination.
+Without one, `memoryRunSummaryView` totals the loaded runs. Summary ratios use input and output tokens and available
+totals by kind and stage. The recording, flush, chapter/review, and issue filters apply to loaded rows. Issues include
+failures, warnings, and failed stages. JSON export reads the whole Log and includes any prompts still stored for
+[writer retries](writer.md#a-writer-run).
 
 Cards show kind, trigger, local start time, resolved model, and stage chips, with legacy stage models as a fallback. A
 deferred receipt and the current event's pending mark distinguish past deferral from waiting work. `RunTokenBreakdown`
@@ -145,8 +146,9 @@ then the saved name, and gives missing custom models a localized label.
 ### The memory panel
 
 `hypaV3ModalOpen` mounts this panel when the selected chat uses Structured Memory. It starts on Pages unless
-`takeMemoryPanelTarget` names a tab. Tab state is keyed by chat identity. `beginContentsRead` sequences panel, Pages,
-Threads, and Held replies. Preview runs on demand. `chatEntry(ref)` supplies preset settings.
+`takeMemoryPanelTarget` names a tab. Components load as their tabs are selected, and tab state is keyed by chat
+identity. `beginContentsRead` sequences panel, Pages, Threads, and Held replies. Preview runs on demand.
+`chatEntry(ref)` supplies preset settings.
 
 Contents from `server/src/routes/structuredMemory.ts` supplies `adoption`, `rebuild`, `recordedLanguage`, `health`,
 `unsupportedPages`, and `heldCandidates`; the tab's HypaV3 mirror decides none. A
@@ -185,18 +187,20 @@ record even if counting fails. Two other reads cross the server boundary:
   Manage loads it when the event disclosure opens. The server orders by current message positions before it caps the
   list. `PagesTab.svelte` owns display of recent and important events and rejection of stale answers.
 
-Timeline Read joins `readStructuredMemoryStory` to coverage by event id and keeps the titles if that read fails. The
-story reader keeps valid dates without time text. Manage rereads an already open event and checks the editor's base.
-Timeline and Log share `MemoryEventFacts` and `storyTimeText`. Facts localize section headings and resolve page and
-thread references from maps or resolvers. An open callback makes a live reference navigable.
+Timeline starts with a bounded newest-first coverage window. Showing more loads older windows at the same revision, and
+a jump can continue until its event appears. Read requests stories by loaded event id and keeps the titles if that
+request fails. The story reader keeps valid dates without time text. Manage rereads an already open event and checks the
+editor's base. Timeline and Log share `MemoryEventFacts` and `storyTimeText`. Facts localize section headings and
+resolve page and thread references from maps or resolvers. An open callback makes a live reference navigable.
 
 Manage can [delete retracted events](records.md#the-remove-route) after confirmation. It warns when removing a citation
 would leave messages or the greeting unrecorded. The bulk action sweeps orphaned events in revision-bound batches of
 `MEMORY_REMOVE_EVENTS_MAX`. With no loaded transcript, only individual removals are offered and each warns.
 
-Timeline Read joins chapters, story, and coverage, checking `memoryChapterOutOfDate` only at a shared revision.
-`pressMemoryChapters` requires memory on. A batch checks `/chapters/cost` and asks before two or more calls. Remake
-sends directly. After either action, the newest applicable chapters read releases the controls.
+Timeline Read joins chapters, story, and coverage. It checks `memoryChapterOutOfDate` at a shared revision after all
+members of that chapter are loaded or coverage is exhausted. `pressMemoryChapters` requires memory on. A batch checks
+`/chapters/cost` and asks before two or more calls. Remake sends directly. After either action, the newest applicable
+chapters read releases the controls.
 
 See [Threads](threads.md) for panel targets, quiet-thread reports, composer reminders, and review.
 

@@ -94,6 +94,11 @@ function open(shell = false) {
     instance = mount(shell ? App : MemoPanel, { target });
     flushSync();
 }
+async function openApp() {
+    open(true);
+    await vi.dynamicImportSettled();
+    flushSync();
+}
 const dialog = () => target.querySelector<HTMLElement>(`[role="dialog"][aria-label="${labels.title}"]`);
 const buttons = (label: string) =>
     [...target.querySelectorAll<HTMLButtonElement>("button")].filter(
@@ -404,7 +409,7 @@ it.each(["keep", "discard"] as const)(
 it.each(["Close button", "scrim", "Escape"])(
     "Stay blocks %s, then Keep preserves the memo before closing",
     async (action) => {
-        open(true);
+        await openApp();
         click(button(labels.add));
         await type("Keep this draft");
         const close = () => {
@@ -429,7 +434,7 @@ it.each(["Close button", "scrim", "Escape"])(
 );
 
 it("Discard closes a dirty memo without leaving a recovery copy", async () => {
-    open(true);
+    await openApp();
     click(button(labels.add));
     await type("Discard this draft");
     vi.mocked(alertSelect).mockResolvedValueOnce("2");
@@ -442,7 +447,7 @@ it("Discard closes a dirty memo without leaving a recovery copy", async () => {
 
 it("preserves a dirty memo before a forced selection change closes its panel", async () => {
     install({ original });
-    open(true);
+    await openApp();
     click(button(labels.edit));
     await type("Typed for the first chat");
     chatStore.selectChat("c", "other");
@@ -500,9 +505,9 @@ it("yields Escape to alerts, terminal notices and binding layers, then closes be
     }
 });
 
-it("closes when the selected chat changes instead of showing the next chat's memos", () => {
+it("closes when the selected chat changes instead of showing the next chat's memos", async () => {
     install({ original });
-    open(true);
+    await openApp();
     expect(dialog()?.textContent).toContain(original.text);
     chatStore.selectChat("c", "other");
     flushSync();
@@ -510,7 +515,7 @@ it("closes when the selected chat changes instead of showing the next chat's mem
     expect(dialog()).toBeNull();
 });
 
-it("App waits for the selected chat to load and keeps the panel closed after switching to a loading chat", () => {
+it("App waits for the selected chat to load and keeps the panel closed after switching to a loading chat", async () => {
     const assemble = (loaded: string[]) =>
         chatStore.assembleChats(
             [{ chaId: "c" }],
@@ -527,10 +532,12 @@ it("App waits for the selected chat to load and keeps the panel closed after swi
         );
     assemble([]);
     expect(chatStore.selectedChat()).toBeNull();
-    open(true);
+    await openApp();
     expect(dialog()).toBeNull();
     expect(get(memoPanelOpen)).toBe(true);
     assemble(["k", "other"]);
+    flushSync();
+    await vi.dynamicImportSettled();
     flushSync();
     expect(dialog()?.textContent).toContain("Memo for k");
     chatStore.selectChat("c", "other");
@@ -547,7 +554,7 @@ it("App waits for the selected chat to load and keeps the panel closed after swi
     expect(get(memoPanelOpen)).toBe(false);
 });
 
-it("moves focus into the dialog on open and restores the opener on close without stealing moved focus", () => {
+it("moves focus into the dialog on open and restores the opener on close without stealing moved focus", async () => {
     const opener = document.createElement("button");
     opener.textContent = "Open Memos";
     const other = document.createElement("button");
@@ -555,7 +562,7 @@ it("moves focus into the dialog on open and restores the opener on close without
     document.body.append(opener, other);
     try {
         opener.focus();
-        open(true);
+        await openApp();
         expect(document.activeElement).toBe(dialog());
 
         escape();
@@ -564,7 +571,7 @@ it("moves focus into the dialog on open and restores the opener on close without
 
         // If focus already moved elsewhere before teardown, closing leaves that focus alone.
         opener.focus();
-        open(true);
+        await openApp();
         other.focus();
         memoPanelOpen.set(false);
         flushSync();

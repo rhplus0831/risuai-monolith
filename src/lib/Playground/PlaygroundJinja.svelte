@@ -1,5 +1,4 @@
 <script lang="ts">
-    import { Template } from "@huggingface/jinja";
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
 
     /**
@@ -30,8 +29,9 @@
         ),
     );
     let output = $state("");
-    const onInput = () => {
+    const onInput = async () => {
         try {
+            const { Template } = await import("@huggingface/jinja");
             const template = new Template(input);
             const values = JSON.parse(json);
             output = template.render(values);

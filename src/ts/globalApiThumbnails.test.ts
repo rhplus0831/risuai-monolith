@@ -11,12 +11,14 @@ vi.mock("./storage/serverAuth", async () => (await import("./storage/tests/serve
 let api: typeof import("./globalApi.svelte");
 let getCharImage: typeof import("./characters").getCharImage;
 let assets: typeof import("./storage/assetClient");
+let authFetch: ReturnType<typeof vi.mocked<typeof import("./storage/serverAuth").authFetch>>;
 let records: typeof import("./storage/records.svelte");
 
 beforeAll(async () => {
     api = await import("./globalApi.svelte");
     ({ getCharImage } = await import("./characters"));
     assets = await import("./storage/assetClient");
+    authFetch = vi.mocked((await import("./storage/serverAuth")).authFetch);
     records = await import("./storage/records.svelte");
 });
 
@@ -31,10 +33,12 @@ let revoke: ReturnType<typeof vi.spyOn>;
 let serial = 0;
 const path = () => `assets/thumbnail-${++serial}.png`;
 const directUrl = (loc: string) => `/api/asset/${Buffer.from(loc, "utf8").toString("hex")}`;
+const variantUrl = (loc: string, size: 256 | 512) => `${directUrl(loc)}?w=${size}&v=2`;
 
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     worker.controller = {};
+    authFetch.mockReset().mockResolvedValue(new Response(null, { status: 404 }));
     vi.stubGlobal("navigator", { serviceWorker: worker });
     vi.stubGlobal("fetch", fetchMock.mockReset().mockRejectedValue(new Error("worker unavailable")));
     vi.stubGlobal("caches", { open: openCache.mockReset().mockRejectedValue(new Error("cache unavailable")) });
@@ -50,6 +54,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    api.invalidateWorkerFileSources();
     api.setUsingSw(false);
     api.setDirectAssets(false);
     records.applyRaw("ui", undefined);
@@ -130,6 +135,50 @@ describe("direct asset element recovery", () => {
 });
 
 describe("thumbnail sources", () => {
+    it("shares the signed variant request and cached blob when the page has no worker controller", async () => {
+        worker.controller = null;
+        const loc = path();
+        let answer!: (response: Response) => void;
+        const variant = new Promise<Response>((resolve) => (answer = resolve));
+        authFetch.mockReturnValueOnce(variant);
+
+        const first = api.getThumbSrc(loc, 256);
+        const second = api.getThumbSrc(loc, 256);
+        expect(authFetch).toHaveBeenCalledExactlyOnceWith(variantUrl(loc, 256), { mode: "same-origin" });
+        answer(new Response(new Blob(["webp"], { type: "image/webp" })));
+        const src = await first;
+        expect(src).toMatch(/^blob:thumbnail-/);
+        expect(await second).toBe(src);
+        expect(await api.getThumbSrc(loc, 256)).toBe(src);
+        expect(authFetch).toHaveBeenCalledTimes(1);
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(assets.readAsset).not.toHaveBeenCalled();
+    });
+
+    it("uses the original file if the signed variant fails", async () => {
+        worker.controller = null;
+        const loc = path();
+        authFetch.mockRejectedValueOnce(new Error("variant unavailable"));
+        const thumb = await api.getThumbSrc(loc, 512);
+        expect(thumb).toMatch(/^blob:thumbnail-/);
+        expect(await api.getFileSrc(loc)).toBe(thumb);
+        expect(await api.getThumbSrc(loc, 512)).toBe(thumb);
+        expect(authFetch).toHaveBeenCalledExactlyOnceWith(variantUrl(loc, 512), { mode: "same-origin" });
+        expect(assets.readAsset).toHaveBeenCalledExactlyOnceWith(loc);
+    });
+
+    it("retries the variant after an empty original fallback", async () => {
+        worker.controller = null;
+        const loc = path();
+        vi.mocked(assets.readAsset).mockResolvedValueOnce(Buffer.alloc(0));
+        expect(await api.getThumbSrc(loc, 256)).toBe("");
+
+        authFetch.mockResolvedValueOnce(new Response(new Blob(["webp"], { type: "image/webp" })));
+        expect(await api.getThumbSrc(loc, 256)).toMatch(/^blob:thumbnail-/);
+        expect(authFetch.mock.calls.map(([url]) => url)).toEqual([variantUrl(loc, 256), variantUrl(loc, 256)]);
+        expect(assets.readAsset).toHaveBeenCalledExactlyOnceWith(loc);
+    });
+
     it("resolves direct variants and empty paths immediately without I/O, allocation, or a retained pin", async () => {
         const loc = "assets/한글 image.png";
         const resolved = vi.fn();
@@ -139,8 +188,8 @@ describe("thumbnail sources", () => {
         void api.getThumbSrc("", 256).then((src) => resolved("empty", src));
         await Promise.resolve();
         expect(resolved.mock.calls).toEqual([
-            [256, `${directUrl(loc)}?w=256`],
-            [512, `${directUrl(loc)}?w=512`],
+            [256, variantUrl(loc, 256)],
+            [512, variantUrl(loc, 512)],
             ["empty", ""],
         ]);
         expect(assets.readAsset).not.toHaveBeenCalled();
@@ -159,10 +208,9 @@ describe("thumbnail sources", () => {
         expect(revoke).toHaveBeenCalledExactlyOnceWith(src);
     });
 
-    it.each(["controller is absent", "capability is absent", "worker use is off"])(
+    it.each(["capability is absent", "worker use is off"])(
         "shares getFileSrc's promise and original load when the %s",
         async (missing) => {
-            if (missing === "controller is absent") worker.controller = null;
             if (missing === "capability is absent") api.setDirectAssets(false);
             if (missing === "worker use is off") api.setUsingSw(false);
 
@@ -204,7 +252,7 @@ describe("character image thumbnails", () => {
     it("uses the requested variant in every output form and the original URL when thumb is omitted", async () => {
         const loc = path();
         for (const thumb of [undefined, 256, 512] as const) {
-            const expected = directUrl(loc) + (thumb === undefined ? "" : `?w=${thumb}`);
+            const expected = thumb === undefined ? directUrl(loc) : variantUrl(loc, thumb);
             for (const type of types) {
                 const image = await getCharImage(loc, type, thumb);
                 if (type === "plain") expect(image).toBe(expected);

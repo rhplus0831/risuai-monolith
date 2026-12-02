@@ -45,10 +45,7 @@ import { findCharacterbyId, getPersonaPrompt, getUserIcon, getUserName, pickHash
 import { PluginTargetGoneError } from "../plugins/apiV3/pluginContext";
 import { getInlayMedia, getInlayObjectUrl } from "../process/files/inlays";
 import { getModuleAssets, getModuleLorebooks, getModules } from "../process/modules";
-import hljs from "highlight.js/lib/core";
-import "highlight.js/styles/atom-one-dark.min.css";
 import { language } from "src/lang";
-import katex from "katex";
 import { getModelInfo } from "../model/modellist";
 import {
     createCbsEvaluator,
@@ -191,6 +188,34 @@ DOMPurify.addHook("uponSanitizeAttribute", (node, data) => {
 
 export { risuEscape, risuUnescape };
 
+let katex = $state.raw<typeof import("katex").default>();
+let katexLoad: Promise<void> | undefined;
+let highlightLoad: Promise<typeof import("highlight.js/lib/core").default> | undefined;
+
+function loadMath(data: string) {
+    if (katex || !data.includes("$$")) return;
+    return (katexLoad ??= import("katex")
+        .then((module) => {
+            katex = module.default;
+        })
+        .catch((error: unknown) => {
+            katexLoad = undefined;
+            console.error("KaTeX load error:", error);
+        }));
+}
+
+function loadHighlight() {
+    return (highlightLoad ??= Promise.all([
+        import("highlight.js/lib/core"),
+        import("highlight.js/styles/atom-one-dark.min.css"),
+    ])
+        .then(([module]) => module.default)
+        .catch((error: unknown) => {
+            highlightLoad = undefined;
+            throw error;
+        }));
+}
+
 /**
  * markdown-it with curly quotes in the input made straight and typographer quotes rendered as the quote set
  * (`customQuotes`), wrapped in `<mark risu-mark>` for styling unless `unformatQuotes`. `$$...$$` becomes KaTeX
@@ -201,7 +226,9 @@ function renderMarkdown(md: MarkdownIt, data: string) {
     if (settings.ui.customQuotes) {
         quotes = settings.ui.customQuotesData ?? quotes;
     }
+    if (data.includes("$$") && !katex) void loadMath(data);
     data = data.replace(/\$\$(.*?)\$\$/gs, (match: string, content: string) => {
+        if (!katex) return match;
         try {
             content = content
                 .replace(/\uE9b8/gu, "{")
@@ -257,6 +284,9 @@ function renderMarkdown(md: MarkdownIt, data: string) {
  * Checks the render signal before each fence and after each language import; cancellation propagates to the caller.
  */
 async function renderHighlightableMarkdown(data: string, signal?: AbortSignal) {
+    const math = loadMath(data);
+    if (math) await math;
+    signal?.throwIfAborted();
     let rendered = renderMarkdown(mdHighlight, data);
     const highlightPlaceholders = rendered.match(/<pre-hljs-placeholder lang="(.+?)">(.+?)<\/pre-hljs-placeholder>/gms);
     if (!highlightPlaceholders) {
@@ -266,6 +296,8 @@ async function renderHighlightableMarkdown(data: string, signal?: AbortSignal) {
     for (const placeholder of highlightPlaceholders) {
         signal?.throwIfAborted();
         try {
+            const hljs = await loadHighlight();
+            signal?.throwIfAborted();
             let lang = placeholder.match(/lang="(.+?)"/)?.[1];
             const code = placeholder.match(/<pre-hljs-placeholder lang=".+?">(.+?)<\/pre-hljs-placeholder>/ms)?.[1];
             if (!lang || !code) {

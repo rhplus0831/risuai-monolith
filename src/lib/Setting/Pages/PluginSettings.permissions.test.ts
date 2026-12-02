@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { flushSync, mount, unmount } from "svelte";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { RisuPlugin } from "src/ts/plugins/plugins.svelte";
 
 const mocks = vi.hoisted(() => ({
@@ -35,9 +35,14 @@ import { settings } from "src/ts/storage/settingsViews.svelte";
 import { applyRaw } from "src/ts/storage/records.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import PluginSettings from "./PluginSettings.svelte";
+import { loadV3Runtime } from "src/ts/plugins/apiV3/runtime";
 
 let target: HTMLDivElement;
 let instance: ReturnType<typeof mount>;
+
+beforeAll(async () => {
+    await loadV3Runtime();
+});
 
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout"] });

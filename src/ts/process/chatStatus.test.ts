@@ -1555,7 +1555,7 @@ const threadRound = (threads: MemoryThread[], next: number | null = null) =>
 /** The visibility watcher also reads health. Count only reads of this chat's thread records. */
 function serveQuietReads(path = threadsPath, threads: MemoryThread[] = []) {
     stubs.healthFetch.mockImplementation(async (url) => {
-        if (url === path) return threadRound(threads);
+        if (url.startsWith(`${path}?ids=`)) return threadRound(threads);
         if (url === "/api/memory/structured/health") return Response.json({ health: [healthy] });
         throw new Error(`Unexpected request: ${url}`);
     });
@@ -1608,7 +1608,7 @@ describe("standing quiet threads", () => {
         expect(stubs.healthFetch).not.toHaveBeenCalled();
     });
 
-    it("subtracts ineligible thread records across rounds and keeps the result after a failed reread", async () => {
+    it("subtracts ineligible thread records by ID and keeps the result after a failed reread", async () => {
         const listed = ["gone", "done", "cancelled", "held", "muted", "at", "after", "before", "untouched"].map(
             (id, index) => ({ id, turns: 20 - index }),
         );
@@ -1626,12 +1626,10 @@ describe("standing quiet threads", () => {
             threadRecord("after", "open", { from: "m3" }),
             threadRecord("untouched", "progress"),
         ];
-        stubs.healthFetch
-            .mockResolvedValueOnce(threadRound(first, first.length))
-            .mockResolvedValueOnce(threadRound(second));
+        stubs.healthFetch.mockResolvedValueOnce(threadRound([...first, ...second]));
         expect(await status.readMemoryQuietThreads(a)).toEqual({
             outcome: "ok",
-            value: { revision: "threads-r1", threads: [...first, ...second], rebuild: null },
+            value: { revision: "threads-r1", threads: [...first, ...second], rebuild: null, next: null },
         });
         const remaining = [
             { id: "before", turns: 13 },
@@ -1642,6 +1640,26 @@ describe("standing quiet threads", () => {
         stubs.healthFetch.mockRejectedValueOnce(new Error("offline"));
         expect((await status.readMemoryQuietThreads(a)).outcome).toBe("failed");
         expect(status.memoryQuietThreads(a)).toEqual(remaining);
+    });
+
+    it("shares one bounded lookup for concurrent readers of the same report", async () => {
+        const listed = Array.from({ length: 20 }, (_, index) => ({ id: `thread-${index}`, turns: 20 }));
+        chat.patchMessage(a, "m2", { generationInfo: { context: quietReport(listed, 22) } });
+        const { answer, pending } = holdThreadRead();
+        const concurrent = status.readMemoryQuietThreads(a);
+        await settleHealth();
+        const ids = listed.map(({ id }) => id);
+        expect(stubs.healthFetch.mock.calls.map(([url]) => url)).toEqual([
+            `${threadsPath}?${new URLSearchParams({ ids: ids.join(",") })}`,
+        ]);
+        const threads = ids.map((id) => threadRecord(id));
+        answer(threadRound(threads));
+        expect(await Promise.all([pending, concurrent])).toEqual(
+            Array.from({ length: 2 }, () => ({
+                outcome: "ok",
+                value: { revision: "threads-r1", threads, rebuild: null, next: null },
+            })),
+        );
     });
 
     it("waits for a loaded chat to open before reading its thread records", async () => {
@@ -1818,7 +1836,7 @@ describe("standing quiet threads", () => {
         expect(status.memoryQuietThreads(a)).toEqual(list(15));
         chat.removeMessagesUnasked(a, ["m3"]);
         expect(status.memoryQuietThreads(a)).toEqual(list(11));
-        expect(stubs.healthFetch.mock.calls.filter(([url]) => url === threadsPath)).toHaveLength(1);
+        expect(stubs.healthFetch.mock.calls.filter(([url]) => url.startsWith(`${threadsPath}?ids=`))).toHaveLength(1);
     });
 
     it.each(["a chat switch", "a later report"])("drops a thread read that finishes after %s", async (change) => {

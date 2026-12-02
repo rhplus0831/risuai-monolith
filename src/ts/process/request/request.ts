@@ -914,7 +914,7 @@ async function requestWebLLM(arg: RequestDataArgumentExtended): Promise<requestD
     // Resolved internal ids carry proxy request models and custom internal ids; catalogue entries
     // default to hf::: ids. Fall back to the id suffix if unresolved, then strip a leading hf:::.
     const realModel = (arg.modelInfo.internalID || aiModel.split(":::")[1])?.replace(/^hf:::/, "");
-    const prompt = applyChatTemplate(formated, { profile: arg.modelProfile ?? null, characterName, userName });
+    const prompt = await applyChatTemplate(formated, { profile: arg.modelProfile ?? null, characterName, userName });
 
     if (arg.previewBody) {
         return {

@@ -5,15 +5,16 @@ import { alertConfirm, alertError } from "../alert";
 import { selectSingleFile } from "../util";
 import { globalFetch } from "../globalApi.svelte";
 import { hotReloading } from "../stores.svelte";
+import { get } from "svelte/store";
+import { anyLocalSend } from "../process/localSends";
+import { generationPluginWorkActive, onGenerationPluginWork } from "../network/generationJobs";
 import {
-    getV3PluginInstance,
-    loadV3Plugins,
-    onPluginWorkChange,
-    pluginGuestsSettled,
-    pluginWorkIdle,
+    hasRunningV3Plugins,
+    loadedV3Runtime,
+    loadV3Runtime,
     reviewPluginPermissions,
-} from "./apiV3/v3.svelte";
-import { pluginCodeTranspiler } from "./apiV3/transpiler";
+    type V3Runtime,
+} from "./apiV3/runtime";
 import { onPermissionGrantsRemoved } from "./apiV3/permissionStore";
 import { clearPluginHooks } from "./pluginHooks";
 import { ResourceFlushTimeoutError, waitForResourceFlush } from "../storage/resourceFlushWait";
@@ -38,6 +39,19 @@ import { pluginInstanceLocalKeys, type RisuPlugin, type ProviderPluginCustomLink
  * capabilities it already obtained. Safe boot leaves persistence available but starts no guest and
  * installs neither listener (`src/ts/safeBoot.ts`).
  */
+
+let transpilerImport: Promise<typeof import("./apiV3/transpiler")> | undefined;
+
+function loadTranspiler() {
+    return (transpilerImport ??= import("./apiV3/transpiler").catch((error: unknown) => {
+        transpilerImport = undefined;
+        throw error;
+    }));
+}
+
+function getV3PluginInstance(name: string) {
+    return loadedV3Runtime()?.getV3PluginInstance(name);
+}
 
 export type { RisuPlugin } from "../../../shared/plugins.ts";
 
@@ -355,9 +369,11 @@ export async function importPlugin(
             return;
         }
 
-        if (isTypescript) {
+        const installed = settings.plugins?.find((plugin: RisuPlugin) => plugin.name === name);
+        const deferredScript = isTypescript && ((installed && !installed.enabled) || safeBootOff("plugins"));
+        if (isTypescript && !deferredScript) {
             try {
-                jsFile = await pluginCodeTranspiler(jsFile);
+                jsFile = await (await loadTranspiler()).pluginCodeTranspiler(jsFile);
             } catch (error) {
                 showError("Failed to transpile TypeScript code: " + error.message);
                 return;
@@ -372,6 +388,7 @@ export async function importPlugin(
         let pluginData: RisuPlugin = {
             name: name,
             script: jsFile,
+            ...(deferredScript ? { scriptLanguage: "typescript" as const } : {}),
             realArg: realArg,
             arguments: arg,
             displayName: displayName,
@@ -539,6 +556,7 @@ function loadSignature(plugins: readonly RisuPlugin[]): string {
         plugins.map((p) => [
             p.name,
             p.script,
+            p.scriptLanguage,
             p.allowedIPC ?? [],
             p.chatInstances === true,
             pluginInstanceLocalKeys(p),
@@ -567,9 +585,16 @@ async function applyPluginLoad(plugins: RisuPlugin[], capture?: (plugins: RisuPl
     const waiters = reloadWaiters.splice(0);
     try {
         appliedSignature = null;
-        runningPluginNames = new Set(plugins.map((plugin) => plugin.name));
-        clearPluginHooks();
-        await loadV3Plugins(plugins);
+        const loaded = loadedV3Runtime();
+        if (plugins.length > 0 || runningPluginNames.size > 0 || hasRunningV3Plugins()) {
+            const runtime = loaded ?? (await loadV3Runtime());
+            if (watchingPluginWork && !watchingRuntimeWork) watchRuntimeWork(runtime);
+            // Keep the old names until a teardown succeeds so a failed load can be retried.
+            for (const { name } of plugins) runningPluginNames.add(name);
+            clearPluginHooks();
+            await runtime.loadV3Plugins(plugins);
+            runningPluginNames = new Set(plugins.map(({ name }) => name));
+        }
         capture?.(plugins);
         appliedSignature = loadSignature(plugins);
         for (const resolve of waiters) resolve("applied");
@@ -640,6 +665,20 @@ let deferredCheckQueued = false;
 let deferredGeneration = 0;
 let watchingPluginWork = false;
 
+let stopWatchingWork: (() => void) | undefined;
+let watchingRuntimeWork = false;
+
+function watchRuntimeWork(runtime: Pick<V3Runtime, "onPluginWorkChange">) {
+    watchingRuntimeWork = true;
+    stopWatchingWork?.();
+    stopWatchingWork = runtime.onPluginWorkChange(queueDeferredCheck);
+}
+
+function pluginWorkIdle() {
+    const runtime = loadedV3Runtime();
+    return runtime ? runtime.pluginWorkIdle() : !get(anyLocalSend) && !generationPluginWorkActive();
+}
+
 /**
  * Installs the remote `plugins` listener and the permission reset listener once. While a local load
  * is queued or running, every remote change requests a deferred check; only the comparison inside
@@ -676,7 +715,17 @@ function requestDeferredReload() {
     deferredWanted = true;
     if (!watchingPluginWork) {
         watchingPluginWork = true;
-        onPluginWorkChange(queueDeferredCheck);
+        const runtime = loadedV3Runtime();
+        if (runtime) {
+            watchRuntimeWork(runtime);
+        } else {
+            const offSend = anyLocalSend.subscribe(queueDeferredCheck);
+            const offJobs = onGenerationPluginWork(queueDeferredCheck);
+            stopWatchingWork = () => {
+                offSend();
+                offJobs();
+            };
+        }
     }
     queueDeferredCheck();
 }
@@ -695,7 +744,7 @@ export function reloadPluginsWhenIdle(): Promise<PluginReloadOutcome> {
 }
 
 function loadablePlugins(): RisuPlugin[] {
-    return safeStructuredClone(settings.plugins).filter((p: RisuPlugin) => p.enabled && p.version === "3.0");
+    return safeStructuredClone(settings.plugins.filter((p: RisuPlugin) => p.enabled && p.version === "3.0"));
 }
 
 /**
@@ -766,7 +815,7 @@ export async function loadPlugins(): Promise<void> {
  */
 export async function pluginsStarted(): Promise<void> {
     await pluginReload;
-    await pluginGuestsSettled();
+    await loadedV3Runtime()?.pluginGuestsSettled();
 }
 
 /**
@@ -805,7 +854,7 @@ async function reloadPlugins(capture?: (plugins: RisuPlugin[]) => void) {
     deferredForced = false;
     deferredGeneration++;
 
-    const enabled = safeStructuredClone(settings.plugins).filter((p: RisuPlugin) => p.enabled);
+    const enabled = safeStructuredClone(settings.plugins.filter((p: RisuPlugin) => p.enabled));
     const enabledPlugins = enabled.filter((p: RisuPlugin) => p.version === "3.0");
     const report = reportUnsupportedPlugins(enabled.filter((p: RisuPlugin) => p.version !== "3.0")).catch((error) =>
         console.error(error),

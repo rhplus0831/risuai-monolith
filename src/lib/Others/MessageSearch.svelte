@@ -25,7 +25,7 @@
     import { makeCharacterAgoText } from "../UI/mainMenuProjection";
 
     /**
-     * The message search panel. `src/App.svelte` keeps it mounted once loaded, so its query and results survive a
+     * The message search panel. `src/App.svelte` keeps it mounted after its first open, so its query and results survive a
      * close; the open flag and scope are `messageSearchPanel` (`src/ts/messageSearch.svelte.ts`). Snippets render
      * as plain text, never as HTML. A hit opens its chat through `openPinnedChat` and then requests the guarded
      * message jump (`requestMessageJump`) only when that chat became the current one.

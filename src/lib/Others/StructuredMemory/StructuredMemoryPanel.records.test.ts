@@ -154,12 +154,13 @@ it("rereads contents and the active tab when the open chat is installed, and whe
         return fetch(url, init, options);
     });
     await open();
+    const beforeCoverage = contentsRequests().length;
     await chooseTab("coverage");
-    expect(contentsRequests()).toHaveLength(1);
+    expect(contentsRequests()).toHaveLength(beforeCoverage);
     expect(reads("coverage")).toHaveLength(1);
     await chooseTab("log");
-    expect(contentsRequests()).toHaveLength(2);
-    expect(reads("runs")).toHaveLength(1);
+    const beforeInstall = contentsRequests().length;
+    expect(reads("runs").map(([url]) => url)).toEqual([`${contentsPath}/runs?cursor=0&view=summary`]);
     expect(query('[data-memory-panel="log"]')?.textContent).toContain("before-load");
     expect(query("[data-memory-adopt]")).not.toBeNull();
 
@@ -169,7 +170,7 @@ it("rereads contents and the active tab when the open chat is installed, and whe
     await loadChat(ref);
     await settle();
     expect(findChat(ref)?.note).toBe("Loaded checkpoint");
-    expect(contentsRequests()).toHaveLength(3);
+    expect(contentsRequests()).toHaveLength(beforeInstall + 1);
     expect(reads("runs")).toHaveLength(2);
     expect(query('[data-memory-panel="log"]')?.textContent).toContain("loaded-record");
     expect(target.textContent).not.toContain("before-load");

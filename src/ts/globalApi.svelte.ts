@@ -1,3 +1,4 @@
+import { THUMBNAIL_VERSION } from "../../shared/assetThumbnails.ts";
 import { selectedCharacter } from "./storage/characterStore.svelte";
 import { settings } from "./storage/settingsViews.svelte";
 import { checkNullish, sleep } from "./util";
@@ -46,7 +47,7 @@ import { language } from "src/lang";
 import { updateGuisize } from "./gui/guisize";
 import { moduleUpdate } from "./process/modules";
 import { isLocalNetworkUrl } from "./network/localNetwork";
-import { getNodeServerProxyAuth } from "./storage/serverAuth";
+import { authFetch, getNodeServerProxyAuth } from "./storage/serverAuth";
 import { aiDisclosureEnabled } from "./platform";
 import { redactBodyText, redactHeaderText, redactUrlCredentials } from "../../shared/logRedaction.ts";
 
@@ -154,6 +155,7 @@ type FileSource = {
  * Terminal failures are retained on the source for opt-in readers without rejecting its shared promise.
  */
 const fileSources = new Map<string, FileSource>();
+const thumbnailSources = new Map<string, { src: Promise<string>; blobUrl?: string }>();
 /** Let rows shifted by a list edit re-hold their sources before releasing their blobs. */
 const FILE_SOURCE_RELEASE_GRACE_MS = 100;
 
@@ -161,11 +163,15 @@ const FILE_SOURCE_RELEASE_GRACE_MS = 100;
 const SW_REQUEST_TIMEOUT_MS = 10_000;
 let swCache: Promise<Cache> | undefined;
 
-/** Drops resolved worker URLs on controller loss, preserving blobs and pending loads and their holds. */
+/** Drops worker URLs and thumbnail variants while preserving held original blobs. */
 export function invalidateWorkerFileSources(): void {
     for (const [loc, source] of fileSources) {
         if (source.url?.startsWith("/sw/img/")) fileSources.delete(loc);
     }
+    for (const { blobUrl } of thumbnailSources.values()) {
+        if (blobUrl) URL.revokeObjectURL(blobUrl);
+    }
+    thumbnailSources.clear();
 }
 
 /**
@@ -226,6 +232,7 @@ export async function recoverDirectAssetElement(element: EventTarget | null): Pr
     const failedSrc = element.getAttribute("src");
     if (!failedSrc) return false;
     let key: string;
+    let thumbnailSize: 256 | 512 | undefined;
     try {
         const url = new URL(failedSrc, location.href);
         if (url.origin !== location.origin) return false;
@@ -233,11 +240,13 @@ export async function recoverDirectAssetElement(element: EventTarget | null): Pr
         if (!hex) return false;
         key = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.from(hex, "hex"));
         if (!key.startsWith("assets/")) return false;
+        const width = url.searchParams.get("w");
+        if (width === "256" || width === "512") thumbnailSize = width === "256" ? 256 : 512;
     } catch {
         return false;
     }
     recoveredDirectElements.add(element);
-    const src = await getFallbackFileSrc(key);
+    const src = await (thumbnailSize === undefined ? getFallbackFileSrc(key) : getThumbSrc(key, thumbnailSize));
     if (!src || element.getAttribute("src") !== failedSrc) return false;
     element.setAttribute("src", src);
     if (element instanceof HTMLSourceElement && element.parentElement instanceof HTMLMediaElement) {
@@ -269,17 +278,41 @@ export function holdFileSrc(loc: string): { src: Promise<string>; release(): voi
     };
 }
 
-/**
- * Direct mode adds `?w=<size>`: `server/src/routes/storage.ts` serves a WebP thumbnail or a 307 to
- * the query-free original, followed by `public/sw.js`. Otherwise returns `getFileSrc`'s own promise
- * for the full image: pages without a worker, uncontrolled pages, and fallback loads get no
- * decoded-memory saving, an accepted trade-off.
- */
+/** Uses a signed thumbnail fetch when there is no worker to authenticate the element's URL. */
 export function getThumbSrc(loc: string, size: 256 | 512): Promise<string> {
-    if (canUseDirectAssets()) {
-        return Promise.resolve(loc ? directAssetSrc(loc) + "?w=" + size : "");
-    }
-    return getFileSrc(loc);
+    if (!loc) return Promise.resolve("");
+    const url = `${directAssetSrc(loc)}?w=${size}&v=${THUMBNAIL_VERSION}`;
+    if (canUseDirectAssets()) return Promise.resolve(url);
+    if (!loc.startsWith("assets/") || navigator.serviceWorker?.controller) return getFileSrc(loc);
+
+    const key = `${loc}\0w${size}\0v${THUMBNAIL_VERSION}`;
+    const cached = thumbnailSources.get(key);
+    if (cached) return cached.src;
+    const source = {
+        blobUrl: undefined as string | undefined,
+        src: (async () => {
+            try {
+                const response = await authFetch(url, { mode: "same-origin" });
+                if (response.ok) {
+                    const blob = await response.blob();
+                    if (blob.size && thumbnailSources.get(key) === source) {
+                        return (source.blobUrl = URL.createObjectURL(blob));
+                    }
+                    if (thumbnailSources.get(key) !== source) return "";
+                }
+            } catch {
+                // The original file is still usable if the variant request failed.
+            }
+            if (thumbnailSources.get(key) !== source) return "";
+            const fallback = await getFileSrc(loc);
+            if (fallback === "" && thumbnailSources.get(key) === source) {
+                thumbnailSources.delete(key);
+            }
+            return fallback;
+        })(),
+    };
+    thumbnailSources.set(key, source);
+    return source.src;
 }
 
 /**

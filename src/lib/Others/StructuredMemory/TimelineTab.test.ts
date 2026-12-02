@@ -110,14 +110,15 @@ it.each(["first read failed", "first read succeeded"])(
         let count = 0;
         const record = { id: "e", title: "Event", summary: "Original summary", participants: [], keyLines: [] };
         authFetch.mockImplementation(async (url) => {
-            if (url === route + "/coverage")
+            if (url === route + "/coverage?direction=desc&limit=200")
                 return Response.json({
                     revision: "r1",
                     events: [{ id: "e", title: "Event", status: "active", messageIds: [], sources: [] }],
                     runs: [],
                     next: null,
                 });
-            if (url === route + "/story") return Response.json({ revision: "r1", events: [{ ...record }], next: null });
+            if (url.startsWith(route + "/story?ids="))
+                return Response.json({ revision: "r1", events: [{ ...record }], next: null });
             if (url === route + "/chapters") return Response.json({ revision: "r1", chapters: [] });
             if (url === route) return Response.json({ revision: "r1", pages: [], events: [], threads: [], runs: [] });
             if (url === route + "/records/events/e") {
@@ -172,14 +173,15 @@ it.each(["Manage segment", "Open in Manage link"])(
         let count = 0;
         const record = { id: "e", title: "Event", summary: "Original summary", participants: [], keyLines: [] };
         authFetch.mockImplementation(async (url) => {
-            if (url === route + "/coverage")
+            if (url === route + "/coverage?direction=desc&limit=200")
                 return Response.json({
                     revision: "r1",
                     events: [{ id: "e", title: "Event", status: "active", messageIds: [], sources: [] }],
                     runs: [],
                     next: null,
                 });
-            if (url === route + "/story") return Response.json({ revision: "r1", events: [{ ...record }], next: null });
+            if (url.startsWith(route + "/story?ids="))
+                return Response.json({ revision: "r1", events: [{ ...record }], next: null });
             if (url === route + "/chapters") return Response.json({ revision: "r1", chapters: [] });
             if (url === route) return Response.json({ revision: "r1", pages: [], events: [], threads: [], runs: [] });
             if (url === route + "/records/events/e") {
@@ -256,14 +258,15 @@ it.each([undefined, null])(
         const record: Record<string, unknown> = { id: "e", title: "Event", participants: [], keyLines: [] };
         if (stored === null) record.summary = null;
         authFetch.mockImplementation(async (url) => {
-            if (url === route + "/coverage")
+            if (url === route + "/coverage?direction=desc&limit=200")
                 return Response.json({
                     revision: "r1",
                     events: [{ id: "e", title: "Event", status: "active", messageIds: [], sources: [] }],
                     runs: [],
                     next: null,
                 });
-            if (url === route + "/story") return Response.json({ revision: "r1", events: [{ ...record }], next: null });
+            if (url.startsWith(route + "/story?ids="))
+                return Response.json({ revision: "r1", events: [{ ...record }], next: null });
             if (url === route + "/chapters") return Response.json({ revision: "r1", chapters: [] });
             if (url === route) return Response.json({ revision: "r1", pages: [], events: [], threads: [], runs: [] });
             if (url === route + "/records/events/e") {
@@ -357,7 +360,7 @@ async function openTimelineEditor() {
     let rereading = false;
     let saveSignal: AbortSignal | null | undefined;
     authFetch.mockImplementation(async (url, init) => {
-        if (url === route + "/coverage")
+        if (url === route + "/coverage?direction=desc&limit=200")
             return Response.json({
                 revision,
                 events: events.map(({ id, title, status, staleReason }) => ({
@@ -371,7 +374,7 @@ async function openTimelineEditor() {
                 runs: [],
                 next: null,
             });
-        if (url === route + "/story") return Response.json({ revision, events, next: null });
+        if (url.startsWith(route + "/story?ids=")) return Response.json({ revision, events, next: null });
         if (url === route + "/chapters") return Response.json({ revision, chapters: [] });
         if (url === route) return Response.json({ revision, pages: [], events: [], threads: [], runs: [] });
         if (url === route + "/records/events/other") return Response.json({ revision, data: events[1] });
@@ -494,4 +497,71 @@ it("displays the corrected summary and allows another edit when the save answers
     timeline.edit().click();
     await settle();
     expect(target.querySelector("[data-memory-event-editor]")).not.toBeNull();
+});
+
+it("shows more loaded groups before fetching older coverage and only reads the stories in each window", async () => {
+    vi.useFakeTimers();
+    document.body.append(target);
+    installFlatDatabaseWithChats({
+        characters: [{ chaId: ref.chaId, name: "Owner", type: "character", chats: [{ id: ref.chatId, message: [] }] }],
+    });
+    const revision = "r1";
+    const first = Array.from({ length: 31 }, (_, index) => ({
+        id: `event-${31 - index}`,
+        title: `Event ${31 - index}`,
+        status: "active",
+        messageIds: [],
+        sourceIndex: 31 - index,
+    }));
+    const older = { id: "older", title: "Older event", status: "active", messageIds: [], sourceIndex: 0 };
+    const coverage = `${route}/coverage?direction=desc&limit=200`;
+    const olderCoverage = `${route}/coverage?direction=desc&cursor=1&limit=200&revision=${revision}`;
+    const story = (ids: string[]) => `${route}/story?${new URLSearchParams({ ids: ids.join(","), revision })}`;
+    const firstStory = story(first.map(({ id }) => id).reverse());
+    const olderStory = story([older.id]);
+    authFetch.mockImplementation(async (url) => {
+        if (url === coverage) return Response.json({ revision, events: first, runs: [], next: 1 });
+        if (url === olderCoverage) return Response.json({ revision, events: [older], runs: [], next: null });
+        if (url === firstStory || url === olderStory) {
+            const events = url === firstStory ? first : [older];
+            return Response.json({
+                revision,
+                next: null,
+                events: events.map(({ id, title, sourceIndex }) => ({
+                    id,
+                    summary: title,
+                    storyTime: { text: "", date: sourceIndex ? { month: 3, day: sourceIndex } : { month: 1, day: 1 } },
+                    participants: [],
+                })),
+            });
+        }
+        if (url === route + "/chapters") return Response.json({ revision, chapters: [] });
+        throw new Error(`Unexpected request: ${url}`);
+    });
+    const windowReads = () =>
+        authFetch.mock.calls.map(([url]) => url).filter((url) => /\/(coverage|story)\?/.test(url));
+    const show = async (label: string) => {
+        const button = [...target.querySelectorAll("button")].find((entry) => entry.textContent?.trim() === label);
+        expect(button).toBeDefined();
+        button!.click();
+        await settle();
+    };
+
+    mounted = mount(TimelineTab, {
+        target,
+        props: { chatRef: ref, readOnly: false, refresh: 0, focus: null, open: vi.fn(), jump: vi.fn() },
+    });
+    flushSync();
+    await settle();
+    expect(windowReads()).toEqual([coverage, firstStory]);
+    expect(target.querySelectorAll("[data-memory-group]")).toHaveLength(30);
+
+    await show(language.structuredMemory.panel.showMore(1));
+    expect(target.querySelectorAll("[data-memory-group]")).toHaveLength(31);
+    expect(windowReads()).toEqual([coverage, firstStory]);
+
+    await show(language.structuredMemory.log.loadMore);
+    expect(target.querySelectorAll("[data-memory-group]")).toHaveLength(32);
+    expect(windowReads()).toEqual([coverage, firstStory, olderCoverage, olderStory]);
+    expect(target.textContent).toContain("01-01");
 });

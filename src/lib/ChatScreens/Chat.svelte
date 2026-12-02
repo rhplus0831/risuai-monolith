@@ -144,7 +144,7 @@
     import MemoryReceiptLine from "./MemoryReceiptLine.svelte";
     import { waitForSettledRender } from "./settledRender.svelte";
     import { messageSelectionSource, takeMessageSelection, trackMessageSelection } from "./messageSelection";
-    import { openMemoPanelWithSource } from "../Others/MemoPanel.svelte";
+    import { openMemoPanelWithSource } from "src/ts/gui/memoPanelSource.svelte";
     import PopupButton from "../UI/PopupButton.svelte";
     import PartialEditController from "./PartialEditController.svelte";
     import { chatFolderOf } from "../SideBars/chatFolders";

@@ -127,8 +127,9 @@ function render() {
     flushSync();
 }
 
-/** The jump's DOM step waits a tick, then its finish settles a microtask later. */
+/** Wait for the destination page and its jump effects. */
 async function settle() {
+    await vi.dynamicImportSettled();
     await tick();
     await tick();
     flushSync();
@@ -228,6 +229,7 @@ describe("a search jump", () => {
         render();
         search("retrys");
         key("Enter");
+        await settle();
         const mounted = page()!;
         const section = mounted.querySelector('[data-settings-section="model.advanced"]');
         expect(expanded(section)).toBe("true");
@@ -251,6 +253,7 @@ describe("a search jump", () => {
         hit(search("Custom CSS"), language.settingsSectionCustomCSS, language.display, language.theme).click();
         flushSync();
         expect(get(SettingsMenuIndex)).toBe(DISPLAY_MENU);
+        await settle();
         expect(pressedTab()).toEqual([language.theme]);
         const customCSS = () => page()!.querySelector('[data-settings-section="display.theme.customCSS"]');
         expect(expanded(customCSS())).toBe("true");
@@ -298,6 +301,7 @@ describe("a search jump", () => {
         hidden.click();
         flushSync();
         expect(get(SettingsMenuIndex)).toBe(DISPLAY_MENU);
+        await settle();
         const note = page()!.querySelector('[role="status"]');
         expect(note?.textContent).toContain(language.settingsSearch.hiddenNote);
         expect(page()!.firstElementChild).toBe(note);
@@ -314,6 +318,7 @@ describe("a search jump", () => {
             .click();
         flushSync();
         expect(get(SettingsMenuIndex)).toBe(MODEL_SETTINGS_MENU);
+        await settle();
         expect(page()!.querySelector('[role="status"]')).toBeNull();
     });
 
@@ -322,6 +327,7 @@ describe("a search jump", () => {
         hit(search(language.additionalPrompt), language.additionalPrompt, language.prompt, language.others).click();
         flushSync();
         expect(get(SettingsMenuIndex)).toBe(PROMPT_SETTINGS_MENU);
+        await settle();
         const TAB_LABELS = [language.parameters, language.prompt, language.others];
         const tabButtons = (pressed: boolean) =>
             [...page()!.querySelectorAll<HTMLButtonElement>("button")]
@@ -348,6 +354,7 @@ describe("a search jump", () => {
         // Connections last showed the spare profile.
         SettingsMenuIndex.set(MODEL_PROFILES_SETTINGS_MENU);
         flushSync();
+        await settle();
         page()!.querySelector<HTMLElement>("[data-profile-id=spare]")!.click();
         flushSync();
         expect(page()!.querySelector("[data-profile-id=spare]")?.getAttribute("aria-pressed")).toBe("true");

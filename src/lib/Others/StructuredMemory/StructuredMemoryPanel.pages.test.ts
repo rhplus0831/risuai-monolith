@@ -46,6 +46,7 @@ import {
     setupStructuredMemoryPanel,
     storyAnswer,
     storyRoute,
+    timelineCoverageRoute,
     target,
     typeSection,
     typePageField,
@@ -172,6 +173,10 @@ it("searches page and event text, selects hits, and restores the tree when clear
     click('[data-memory-find-id="event"]');
     await settle();
     expect(query('[data-memory-panel="timeline"]')).not.toBeNull();
+    expect(reads("coverage?").map(([url]) => url)).toEqual([timelineCoverageRoute]);
+    expect(reads("story").map(([url]) => url)).toEqual([
+        `${storyRoute}?${new URLSearchParams({ ids: "event", revision: state.revision })}`,
+    ]);
     expect(query('[data-memory-event="event"] > button')?.getAttribute("aria-expanded")).toBe("true");
     expect(query('[data-memory-event="event"]')?.textContent).toContain("The gate opened");
 });

@@ -3,7 +3,7 @@
     import { language } from "src/lang";
     import { alertConfirm, alertError } from "src/ts/alert";
     import { SafeLocalStorage } from "src/ts/plugins/pluginSafeClass";
-    import { removeOrphanPluginPermissionGrants } from "src/ts/plugins/apiV3/v3.svelte";
+    import { removeOrphanPluginPermissionGrants } from "src/ts/plugins/apiV3/runtime";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import {
         assignLegacyPluginStorageItem,

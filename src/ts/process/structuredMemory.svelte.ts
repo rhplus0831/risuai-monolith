@@ -806,9 +806,20 @@ function parseRound(body: AnswerBody, cursor: number): StructuredMemoryPackageRo
         : null;
 }
 
-function parseCoverageRound(body: AnswerBody, cursor: number): StructuredMemoryCoverageRound | null {
+function isDescendingCursor(next: unknown, cursor: number): boolean {
+    return next === null || (isNonnegativeCount(next) && next > 0 && (cursor === 0 || next < cursor));
+}
+
+function parseCoverageRound(
+    body: AnswerBody,
+    cursor: number,
+    descending = false,
+): StructuredMemoryCoverageRound | null {
     const { revision, events, runs, next } = body;
-    return typeof revision === "string" && Array.isArray(events) && Array.isArray(runs) && isForward(next, cursor)
+    return typeof revision === "string" &&
+        Array.isArray(events) &&
+        Array.isArray(runs) &&
+        (descending ? isDescendingCursor(next, cursor) : isForward(next, cursor))
         ? (body as StructuredMemoryCoverageRound)
         : null;
 }
@@ -1076,7 +1087,7 @@ function parseRunsRound(body: AnswerBody, cursor: number): StructuredMemoryRunsR
         typeof total !== "number" ||
         !Number.isFinite(total) ||
         !Array.isArray(runs) ||
-        (next !== null && (!isNonnegativeCount(next) || next === 0 || (cursor !== 0 && next >= cursor)))
+        !isDescendingCursor(next, cursor)
     ) {
         return null;
     }
@@ -1635,8 +1646,20 @@ export function memoryThreadGroup(state: MemoryThread["state"]): "unresolved" | 
 /** Every thread at one revision, with the rebuild status from the last round (staging can change independently). */
 export async function readThreads(
     ref: ChatRef,
-    options?: RoundsOptions,
+    options?: RoundsOptions & { ids?: readonly string[] },
 ): Promise<StructuredMemoryResult<Omit<StructuredMemoryThreadsRound, "next">>> {
+    if (options?.ids !== undefined) {
+        const { ids, revision, signal, deadlineMs } = options;
+        if (!ids.length) return { outcome: "ok", value: { revision: revision ?? "", threads: [], rebuild: null } };
+        const params = new URLSearchParams({ ids: ids.join(",") });
+        if (revision !== undefined) params.set("revision", revision);
+        return readAnswer(
+            `${chatPath(ref)}/threads?${params}`,
+            (body) => (body.next === null ? parseThreadsRound(body, 0) : null),
+            roundRefusalOf,
+            { signal, deadlineMs },
+        );
+    }
     const threads: MemoryThread[] = [];
     let rebuild: StructuredMemoryRebuild | null = null;
     const read = await readRounds(
@@ -1680,6 +1703,53 @@ export function readStructuredMemoryCoverage(
         );
         return read.outcome === "ok" ? { outcome: "ok", value: { revision: read.value, events, runs } } : read;
     });
+}
+
+/** One indexed coverage window, with the cursor and revision for its next page. */
+export function readStructuredMemoryCoverageWindow(
+    ref: ChatRef,
+    options: RoundsOptions & { cursor?: number; limit?: number; direction?: "asc" | "desc" } = {},
+): Promise<StructuredMemoryResult<StructuredMemoryCoverageRound>> {
+    const { cursor = 0, direction = "asc", limit, revision, signal, deadlineMs } = options;
+    const params = new URLSearchParams({ direction });
+    if (cursor !== 0) params.set("cursor", String(cursor));
+    if (limit !== undefined) params.set("limit", String(limit));
+    if (revision !== undefined) params.set("revision", revision);
+    return readAnswer(
+        `${chatPath(ref)}/coverage?${params}`,
+        (body) => parseCoverageRound(body, cursor, direction === "desc"),
+        roundRefusalOf,
+        { signal, deadlineMs },
+    );
+}
+
+/** Reads only the selected summaries, tying every batch to the same revision. */
+export async function readStructuredMemoryStoryByIds(
+    ref: ChatRef,
+    ids: readonly string[],
+    options: Pick<RoundsOptions, "revision" | "signal"> = {},
+): Promise<StructuredMemoryResult<StructuredMemoryStory>> {
+    let { revision } = options;
+    const uniqueIds = [...new Set(ids)];
+    const events: StructuredMemoryStoryEvent[] = [];
+    for (let i = 0; i < uniqueIds.length; i += 200) {
+        const batch = uniqueIds.slice(i, i + 200);
+        const params = new URLSearchParams({ ids: batch.join(",") });
+        if (revision !== undefined) params.set("revision", revision);
+        const round = await readAnswer(
+            `${chatPath(ref)}/story?${params}`,
+            (body) => (body.next === null ? parseStoryRound(body, 0) : null),
+            roundRefusalOf,
+            { signal: options.signal, deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS },
+        );
+        if (round.outcome !== "ok") return round;
+        if (revision !== undefined && round.value.revision !== revision)
+            return { outcome: "refused", reason: "changed" };
+        revision = round.value.revision;
+        const wanted = new Set(batch);
+        events.push(...round.value.events.filter(({ id }) => wanted.has(id)));
+    }
+    return { outcome: "ok", value: { revision: revision ?? "", events } };
 }
 
 /** Every event's story at one revision; a changed round restarts the read with nothing kept. */
@@ -1960,12 +2030,31 @@ export function readStructuredMemoryRuns(
     ref: ChatRef,
     cursor = 0,
     revision?: string,
+    options?: { summary?: boolean },
 ): Promise<StructuredMemoryResult<StructuredMemoryRunsRound>> {
     const tied = revision === undefined ? "" : `&revision=${encodeURIComponent(revision)}`;
     return readAnswer(
-        `${chatPath(ref)}/runs?cursor=${cursor}${tied}`,
+        `${chatPath(ref)}/runs?cursor=${cursor}${tied}${options?.summary ? "&view=summary" : ""}`,
         (body) => parseRunsRound(body, cursor),
         roundRefusalOf,
+    );
+}
+
+export function readStructuredMemoryRunDetail(
+    ref: ChatRef,
+    runId: string,
+    options: Pick<RoundsOptions, "revision" | "signal"> = {},
+): Promise<StructuredMemoryResult<{ revision: string; run: StructuredMemoryLogRun }>> {
+    const { revision, signal } = options;
+    const query = revision === undefined ? "" : `?revision=${encodeURIComponent(revision)}`;
+    return readAnswer(
+        `${chatPath(ref)}/runs/${encodeURIComponent(runId)}${query}`,
+        (body) =>
+            typeof body.revision === "string" && isPlainObject(body.run) && body.run.id === runId
+                ? { revision: body.revision, run: body.run as unknown as StructuredMemoryLogRun }
+                : null,
+        roundRefusalOf,
+        { signal },
     );
 }
 

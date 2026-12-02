@@ -22,7 +22,7 @@
     import TextAreaInput from "src/lib/UI/GUI/TextAreaInput.svelte";
     import { hotReloadPluginFiles } from "src/ts/plugins/apiV3/developMode";
     import { safeBootOff } from "src/ts/safeBoot";
-    import { resetPluginPermissions, reviewPluginPermissions } from "src/ts/plugins/apiV3/v3.svelte";
+    import { resetPluginPermissions, reviewPluginPermissions } from "src/ts/plugins/apiV3/runtime";
     import PluginDataSettings from "./PluginDataSettings.svelte";
     import { deleteOwnedPluginStorage } from "src/ts/storage/pluginStorageStore.svelte";
     import { recordValueIdentity } from "src/ts/storage/records.svelte";

@@ -57,8 +57,9 @@ export function deferred<T>() {
     });
     return { promise, resolve };
 }
-// Drain the known promise-only transport and Svelte effects. No clock or polling deadline.
+// Wait for lazy tabs, then drain the promise-only transport and Svelte effects.
 export async function settle() {
+    await vi.dynamicImportSettled();
     for (let i = 0; i < 80; i++) {
         await Promise.resolve();
         flushSync();
@@ -173,6 +174,8 @@ const editableThread = (): MemoryThread => ({
     openedBy: "event",
     closedBy: "event",
 });
+export const coverageRoute = "/api/memory/structured/c/k/coverage";
+export const timelineCoverageRoute = `${coverageRoute}?direction=desc&limit=200`;
 export const storyRoute = "/api/memory/structured/c/k/story";
 /** One story round carrying each stored event's display fields as stored. */
 export const storyAnswer = (revision: string, events: readonly Partial<MemoryEvent>[]) =>
@@ -201,6 +204,7 @@ export function serveMemory(
     };
     const fetch = io.authFetch.getMockImplementation()!;
     io.authFetch.mockImplementation(async (url, init, options) => {
+        if (url === timelineCoverageRoute) return Response.json({ ...facts(), revision: state.revision });
         if (url === "/api/memory/structured/c/k")
             return Response.json({
                 revision: state.revision,
@@ -232,7 +236,7 @@ export function serveMemory(
         if (url.endsWith("/records/events/event"))
             return Response.json({ revision: state.revision, data: state.event });
         if (url === chaptersRoute) return Response.json({ revision: state.revision, chapters: [] });
-        if (url.startsWith(storyRoute)) return storyAnswer(state.revision, [state.event]);
+        if (url.startsWith(storyRoute + "?ids=")) return storyAnswer(state.revision, [state.event]);
         return fetch(url, init, options);
     });
     return state;
@@ -335,7 +339,7 @@ export function serveAnchoredEvent() {
             });
         if (url.endsWith("/records/events/e")) return Response.json({ revision: state.revision, data: state.event });
         if (url === chaptersRoute) return Response.json({ revision: state.revision, chapters: [] });
-        if (url.startsWith(storyRoute)) return storyAnswer(state.revision, [state.event]);
+        if (url.startsWith(storyRoute + "?ids=")) return storyAnswer(state.revision, [state.event]);
         if (url === "/api/memory/structured/c/k")
             return Response.json({
                 revision: state.revision,

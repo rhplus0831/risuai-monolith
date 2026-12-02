@@ -70,7 +70,7 @@
             } else {
                 const formated = await previewChat("preview", ref ?? undefined);
                 if (formated !== null) {
-                    showPreviewMessages(formated, join, mode, template);
+                    await showPreviewMessages(formated, join, mode, template);
                 }
             }
         } finally {
@@ -88,7 +88,7 @@
         alertMd(md);
     }
 
-    function showPreviewMessages(
+    async function showPreviewMessages(
         result: OpenAIChat[],
         join: string,
         mode: string,
@@ -121,7 +121,7 @@
         }
 
         if (mode === "instruct") {
-            const instructed = applyChatTemplate(formated, template);
+            const instructed = await applyChatTemplate(formated, template);
 
             md += "### Instruction\n";
             md += "```\n" + instructed.replaceAll("```", "\\`\\`\\`") + "\n```\n";

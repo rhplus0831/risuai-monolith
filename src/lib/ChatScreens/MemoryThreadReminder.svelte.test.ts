@@ -21,7 +21,7 @@ vi.mock("src/ts/storage/serverAuth", async () =>
 );
 
 const ref = { chaId: "c", chatId: "k" };
-const threadsPath = "/api/memory/structured/c/k/threads";
+const threadsPath = (ids = "key") => `/api/memory/structured/c/k/threads?${new URLSearchParams({ ids })}`;
 const editsPath = "/api/memory/structured/c/k/edits";
 const fetch = vi.mocked(authFetch);
 const labels = language.structuredMemory.threads;
@@ -183,7 +183,9 @@ it("counts listed threads and reads their current titles, states and quiet turns
     );
     await settle();
 
-    expect(fetch.mock.calls.map(([url, init]) => [init?.method ?? "GET", url])).toEqual([["GET", threadsPath]]);
+    expect(fetch.mock.calls.map(([url, init]) => [init?.method ?? "GET", url])).toEqual([
+        ["GET", threadsPath("map,ended,key")],
+    ]);
     expect(chip()?.textContent.trim()).toBe("2");
     expect(rowIds()).toEqual(["map", "key"]);
     const [first, second] = rows();
@@ -285,7 +287,7 @@ it("disables reminder writes for a stopped rebuild and can still open the memory
     );
     await open();
 
-    expect(paths()).toEqual([threadsPath]);
+    expect(paths()).toEqual([threadsPath()]);
     expect(rowIds()).toEqual([key.id]);
     expect(button(labels.done, rows()[0]).disabled).toBe(true);
     expect([...rows()[0].querySelectorAll("button")].every((action) => action.disabled)).toBe(true);
@@ -311,7 +313,7 @@ it("keeps the popover open when Ask for suggestions is clicked during a local se
         expect(get(alertStore)).toMatchObject({ type: "none" });
         expect(dialog()).not.toBeNull();
         expect(get(hypaV3ModalOpen)).toBe(false);
-        expect(paths()).toEqual([threadsPath]);
+        expect(paths()).toEqual([threadsPath()]);
     } finally {
         release();
         alertStore.answer("");
@@ -326,7 +328,7 @@ it("disables Ask for suggestions and row actions while a row edit awaits its res
     try {
         button("Done", rows()[0]).click();
         await settle();
-        expect(paths()).toEqual([threadsPath, editsPath]);
+        expect(paths()).toEqual([threadsPath(), editsPath]);
         expect(rowIds()).toEqual([key.id]);
         expect(rows()[0].querySelector("button:enabled")).toBeNull();
         expect(button("Ask for suggestions").disabled).toBe(true);
@@ -349,7 +351,7 @@ it("shows an edit refusal and rereads the current thread", async () => {
             type: "error",
             msg: language.structuredMemory.panel.readRefused.changed,
         });
-        expect(paths()).toEqual([threadsPath, editsPath, threadsPath]);
+        expect(paths()).toEqual([threadsPath(), editsPath, threadsPath()]);
         // The alert receives pointer and focus events outside the popover.
         const dismiss = document.createElement("button");
         document.body.append(dismiss);
@@ -386,8 +388,9 @@ it("lists twenty of twenty-one quiet threads and retires the chip after all twen
         listed.map(({ id }) => id),
         21,
     );
-    fetch.mockResolvedValueOnce(threadRead(records, "r0"));
+    fetch.mockResolvedValueOnce(threadRead(listed, "r0"));
     await open();
+    expect(paths()).toEqual([threadsPath(listed.map(({ id }) => id).join(","))]);
     expect(chip()?.textContent.trim()).toBe("20");
     expect(rowIds()).toEqual(listed.map(({ id }) => id));
     expect(dialog()?.textContent).toContain(labels.reminder.unlisted(1));

@@ -26,6 +26,7 @@ import {
     press,
     previewAnswer,
     query,
+    reads,
     ref,
     releases,
     sentEdits,
@@ -153,6 +154,7 @@ it("groups threads newest first, filters titles as typed and marks used and quie
     await open();
     const filters = language.structuredMemory.threads.filters;
     expect(threadTabLabel()).toBe("Threads (3)");
+    expect(reads("threads")).toEqual([]);
     await chooseTab("threads");
     expect(threadFilters()).toEqual([
         `${filters.unresolved} (3)`,

@@ -30,6 +30,7 @@ import {
     chooseTab,
     chooseTimelineView,
     click,
+    coverageRoute,
     deferred,
     facts,
     install,
@@ -51,6 +52,7 @@ import {
     setupStructuredMemoryPanel,
     storyAnswer,
     storyRoute,
+    timelineCoverageRoute,
     target,
     timelineViewButton,
     typePageField,
@@ -92,22 +94,35 @@ function serveTimelineEvents(events: (Partial<MemoryEvent> & { id: string; sourc
     );
     const fetch = io.authFetch.getMockImplementation()!;
     io.authFetch.mockImplementation(async (url, init, options) => {
-        if (url.includes("/coverage"))
+        if (url.startsWith(`${coverageRoute}?direction=desc`)) {
+            const cursor = new URL(url, "http://test.invalid").searchParams.get("cursor");
+            const end = cursor === null ? events.length : Number(cursor);
+            const start = Math.max(0, end - 200);
             return Response.json({
                 revision,
                 runs: [],
-                next: null,
-                events: events.map(({ id, title = id, status = "active", sources = [], sourceIndex, rerecord }) => ({
-                    id,
-                    title,
-                    status,
-                    sources,
-                    rerecord,
-                    messageIds: sources.map(({ messageId }) => messageId),
-                    sourceIndex: sourceIndex ?? sources[0]?.index ?? null,
-                })),
+                next: start || null,
+                events: events
+                    .slice(start, end)
+                    .reverse()
+                    .map(({ id, title = id, status = "active", sources = [], sourceIndex, rerecord }) => ({
+                        id,
+                        title,
+                        status,
+                        sources,
+                        rerecord,
+                        messageIds: sources.map(({ messageId }) => messageId),
+                        sourceIndex: sourceIndex ?? sources[0]?.index ?? null,
+                    })),
             });
-        if (url.startsWith(storyRoute)) return storyAnswer(revision, events);
+        }
+        if (url.startsWith(storyRoute + "?ids=")) {
+            const ids = new URL(url, "http://test.invalid").searchParams.get("ids")!.split(",");
+            return storyAnswer(
+                revision,
+                events.filter(({ id }) => ids.includes(id)),
+            );
+        }
         if (url.includes("/records/events/")) {
             const event = events.find(({ id }) => url.endsWith(`/records/events/${id}`));
             if (event) return Response.json({ revision, data: event });
@@ -474,7 +489,12 @@ it("withholds the out-of-date label until coverage, story and chapters agree on 
     let chapterRevision = state.revision;
     let storyRevision = state.revision;
     serveResponseAt(chaptersRoute, () => Response.json({ revision: chapterRevision, chapters: [stored] }));
-    serveResponseAt(storyRoute, () => storyAnswer(storyRevision, [state.event]));
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation((url, init, options) =>
+        url.startsWith(storyRoute + "?ids=")
+            ? Promise.resolve(storyAnswer(storyRevision, [state.event]))
+            : fetch(url, init, options),
+    );
     await open();
     await chooseTab("timeline");
     expect(query("[data-memory-chapter-stale]")?.textContent?.trim()).toBe(
@@ -1032,21 +1052,27 @@ it("scrolls a focus to its dated group beyond the first 30 and opens the same ev
     await chooseTimelineView("manage");
     expect(target.querySelectorAll("li[data-memory-event]")).toHaveLength(200);
     expect(query(timelineRow("e0"))).toBeNull();
+    expect(reads().map(([url]) => url)).toEqual([timelineCoverageRoute]);
     await unmount(instance!);
 
     const story = deferred<Response>();
     const fetch = io.authFetch.getMockImplementation()!;
     io.authFetch.mockImplementation((url, init, options) =>
-        url.startsWith(storyRoute) ? story.promise : fetch(url, init, options),
+        url.startsWith(storyRoute + "?ids=e11%2C") ? story.promise : fetch(url, init, options),
     );
     const scroll = spyOnRowScroll();
     requestMemoryPanelTarget(ref, { tab: "timeline", id: "e0" });
     await open();
     // Count scrolls to the final dated row even if it reuses a node from the undated list.
     scroll.mockClear();
-    story.resolve(storyAnswer(revision, events));
+    story.resolve(storyAnswer(revision, events.slice(11)));
     await settle();
 
+    expect(
+        reads()
+            .slice(1)
+            .map(([url]) => url),
+    ).toEqual([timelineCoverageRoute, `${coverageRoute}?direction=desc&cursor=11&limit=200&revision=${revision}`]);
     expect(timelineViewButton("read")?.getAttribute("aria-pressed")).toBe("true");
     const row = query(timelineRow("e0"));
     expect(query(eventToggle("e0"))?.getAttribute("aria-expanded"), "focused Read event e0").toBe("true");
@@ -1084,7 +1110,7 @@ it("opens a focused retracted event in Manage when the coverage reread finds it"
 it.each([
     {
         outcome: "confirms the event is gone",
-        response: () => Response.json(facts()),
+        response: (revision: string) => Response.json({ ...facts(), revision }),
         gone: ["This event is no longer recorded."],
         failure: null,
     },
@@ -1095,7 +1121,7 @@ it.each([
         failure: language.structuredMemory.panel.readFailed("Coverage offline"),
     },
 ])("rereads coverage for a missing focus and $outcome", async ({ response, gone, failure }) => {
-    serveMemory();
+    const { revision } = serveMemory();
     const reread = deferred<Response>();
     const fetch = io.authFetch.getMockImplementation()!;
     io.authFetch.mockImplementation((url, init, options) =>
@@ -1105,7 +1131,7 @@ it.each([
     await open();
     expect(reads()).toHaveLength(2);
     expect(query("[data-memory-event-gone]")).toBeNull();
-    reread.resolve(response());
+    reread.resolve(response(revision));
     await settle();
     expect([...target.querySelectorAll("[data-memory-event-gone]")].map((line) => line.textContent?.trim())).toEqual(
         gone,

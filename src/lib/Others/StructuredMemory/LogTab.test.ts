@@ -37,7 +37,7 @@ setupStructuredMemoryPanel(io);
 
 const { log, pages, receipt, warningKinds } = language.structuredMemory;
 const contentsPath = "/api/memory/structured/c/k";
-const runsPath = `${contentsPath}/runs?cursor=0`;
+const runsPath = `${contentsPath}/runs?cursor=0&view=summary`;
 const summary = () => query("[data-memory-log-summary]")!;
 const row = (kind = "record") => query(`[data-memory-run-kind="${kind}"]`)!;
 const runHeader = (kind = "record") => row(kind).querySelector("button[aria-expanded]")!;
@@ -114,7 +114,7 @@ it("opens run details while current titles load and resolves live, trashed and s
             { total: 2, next: 1 },
         ),
     );
-    serveResponseAt(`${contentsPath}/runs?cursor=1&revision=r1`, () =>
+    serveResponseAt(`${contentsPath}/runs?cursor=1&revision=r1&view=summary`, () =>
         round([{ id: "older", result: "skipped" }], { total: 2 }),
     );
     await chooseTab("log");
@@ -124,10 +124,12 @@ it("opens run details while current titles load and resolves live, trashed and s
     expect(row().textContent).toContain("Snapshot only");
     expect(row().textContent).toContain(log.deletedThread);
 
+    const titleReads = () => io.authFetch.mock.calls.filter(([url]) => url === contentsPath).length;
+    const readsBeforePaging = titleReads();
     pressButton(target, log.loadMore);
     await settle();
     expect(target.querySelectorAll("[data-memory-run]")).toHaveLength(2);
-    expect(io.authFetch.mock.calls.filter(([url]) => url === contentsPath)).toHaveLength(2);
+    expect(titleReads()).toBe(readsBeforePaging);
 
     contents.pages = [{ id: live, title: "Renamed live page", type: "location", bytes: 1 }];
     contents.trash = [{ id: trashed, title: "In the trash", bytes: 1 }];
@@ -423,7 +425,7 @@ it("retains the whole-chat summary across pages and aggregates loaded runs after
     };
     let reported: StructuredMemoryRunsSummary | "unavailable" | undefined = wholeChat;
     serveResponseAt(runsPath, () => round([first], { total: 5, next: 1, summary: reported }));
-    serveResponseAt(`${contentsPath}/runs?cursor=1&revision=r1`, () => round([older], { total: 5 }));
+    serveResponseAt(`${contentsPath}/runs?cursor=1&revision=r1&view=summary`, () => round([older], { total: 5 }));
     await open();
     await chooseTab("log");
     for (const value of [
@@ -540,4 +542,38 @@ it("renders unparsed model answers as plain text", async () => {
     expect(runHeader().textContent).toContain(literal);
     expect(query("[data-memory-run-answer]")?.textContent).toBe(literal);
     expect(row().querySelector("img, strong, [onerror]")).toBeNull();
+});
+
+it("loads a summary first and reuses its details after collapsing the card", async () => {
+    const summary = { id: "on-demand", result: "failed", model: "Writer", detailOmitted: true };
+    const detailPath = `${contentsPath}/runs/on-demand?revision=r1`;
+    const detail = deferred<Response>();
+    serveResponseAt(runsPath, () => round([summary]));
+    serveResponseAt(detailPath, () => detail.promise);
+    const requests = () => reads("runs").map(([url]) => url);
+
+    await open();
+    await chooseTab("log");
+    expect(runHeader().textContent).toContain("Writer");
+    expect(requests()).toEqual([runsPath]);
+
+    click("[data-memory-run] button[aria-expanded]");
+    await settle();
+    expect(requests()).toEqual([runsPath, detailPath]);
+    expect(query("[data-memory-run-answer]")).toBeNull();
+    detail.resolve(
+        Response.json({
+            revision: "r1",
+            run: { id: summary.id, result: summary.result, model: summary.model, answer: "Stored diagnostic detail" },
+        }),
+    );
+    await settle();
+    expect(query("[data-memory-run-answer]")?.textContent).toBe("Stored diagnostic detail");
+
+    click("[data-memory-run] button[aria-expanded]");
+    expect(query("[data-memory-run-answer]")).toBeNull();
+    click("[data-memory-run] button[aria-expanded]");
+    await settle();
+    expect(query("[data-memory-run-answer]")?.textContent).toBe("Stored diagnostic detail");
+    expect(requests()).toEqual([runsPath, detailPath]);
 });

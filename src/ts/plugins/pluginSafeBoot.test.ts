@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
     loadError: null as Error | null,
     instances: new Map<string, { host: { startup: Promise<Startup>; settle: (result: Startup) => void } }>(),
     loads: [] as string[][],
+    applied: null as (() => void) | null,
     remoteListeners: new Set<(kind: string, id: string) => void>(),
 }));
 
@@ -32,15 +33,15 @@ vi.mock("./apiV3/transpiler", () => ({ pluginCodeTranspiler: vi.fn(async (code: 
 vi.mock("src/ts/safeBoot", () => ({ safeBootOff: (category: string) => mocks.off.has(category) }));
 vi.mock("./apiV3/v3.svelte", () => ({
     loadV3Plugins: async (plugins: { name: string }[]) => {
-        // As the real loader: terminate what runs (their start ends `stopped`), wait for the unload
-        // callbacks and the termination (a task, not a microtask), then start the list.
+        // Terminate the running guests, then install the replacement list.
         for (const [name, instance] of mocks.instances) {
             instance.host.settle("stopped");
             mocks.instances.delete(name);
         }
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await Promise.resolve();
         if (mocks.loadError) throw mocks.loadError;
         mocks.loads.push(plugins.map((plugin) => plugin.name));
+        mocks.applied?.();
         if (!mocks.register) return;
         for (const plugin of plugins) {
             let settle!: (result: Startup) => void;
@@ -55,8 +56,7 @@ vi.mock("./apiV3/v3.svelte", () => ({
 
 const plugin = (name: string, overrides: Record<string, unknown> = {}) =>
     ({ name, version: "3.0", enabled: true, script: `script of ${name}`, ...overrides }) as any;
-/** Lets every queued microtask and chain step run. */
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => vi.dynamicImportSettled();
 /** Whether `promise` is still pending after the queued work ran. */
 const pending = (promise: Promise<unknown>) => Promise.race([promise.then(() => false), settle().then(() => true)]);
 const guest = (name: string) => mocks.instances.get(name)!.host;
@@ -77,7 +77,8 @@ async function fresh() {
     const { installFlatDatabase } = await import("src/ts/storage/tests/installFlatDatabase");
     installFlatDatabase({ characters: [], plugins: [] });
     const { loadPlugins, loadPluginsForBoot } = await import("./plugins.svelte");
-    return { settings, loadPlugins, loadPluginsForBoot };
+    const { loadedV3Runtime } = await import("./apiV3/runtime");
+    return { settings, loadPlugins, loadPluginsForBoot, loadedV3Runtime };
 }
 
 beforeAll(
@@ -98,6 +99,7 @@ beforeEach(() => {
     mocks.loadError = null;
     mocks.instances.clear();
     mocks.loads.length = 0;
+    mocks.applied = null;
     mocks.remoteListeners.clear();
     vi.spyOn(console, "log").mockImplementation(() => {});
 });
@@ -108,10 +110,36 @@ afterEach(() => {
 
 describe("loadPluginsForBoot", () => {
     it("resolves true at once without plugins", async () => {
-        const { loadPluginsForBoot } = await fresh();
+        const { loadPluginsForBoot, loadedV3Runtime } = await fresh();
         const boot = await loadPluginsForBoot();
         await expect(boot.guestsStarted).resolves.toBe(true);
-        expect(mocks.loads).toEqual([[]]);
+        expect(mocks.loads).toEqual([]);
+        expect(loadedV3Runtime()).toBeUndefined();
+    });
+
+    it("loads the runtime only when enabled and tears down the last running plugin", async () => {
+        const { settings, loadPlugins, loadPluginsForBoot, loadedV3Runtime } = await fresh();
+        settings.plugins = [plugin("solo", { enabled: false })];
+        const boot = await loadPluginsForBoot();
+        await expect(boot.guestsStarted).resolves.toBe(true);
+        await loadPlugins();
+        expect(loadedV3Runtime()).toBeUndefined();
+        expect(mocks.loads).toEqual([]);
+
+        settings.plugins[0].enabled = true;
+        await loadPlugins();
+        expect(loadedV3Runtime()).toBeDefined();
+        expect(mocks.loads).toEqual([["solo"]]);
+        const running = guest("solo");
+
+        settings.plugins[0].enabled = false;
+        await loadPlugins();
+        await expect(running.startup).resolves.toBe("stopped");
+        expect(mocks.instances.size).toBe(0);
+        expect(mocks.loads).toEqual([["solo"], []]);
+
+        await loadPlugins();
+        expect(mocks.loads).toEqual([["solo"], []]);
     });
 
     it("waits for its guests, true when every one reported ready, false at the first failed", async () => {
@@ -137,9 +165,10 @@ describe("loadPluginsForBoot", () => {
         let hashed!: (digest: ArrayBuffer) => void;
         vi.spyOn(crypto.subtle, "digest").mockImplementation(() => new Promise((resolve) => (hashed = resolve)));
         settings.plugins = [plugin("a"), plugin("old", { version: "2.0" })];
+        const applied = new Promise<void>((resolve) => (mocks.applied = resolve));
         const booting = loadPluginsForBoot();
-        // The boot's own load lands (the loader's task); the boot call still waits for the report.
-        await vi.waitFor(() => expect(mocks.loads).toEqual([["a"]]));
+        await applied;
+        expect(mocks.loads).toEqual([["a"]]);
         expect(await pending(booting)).toBe(true);
         guest("a").settle("failed");
         settings.plugins = [];

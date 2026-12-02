@@ -1,4 +1,27 @@
 <script module lang="ts">
+    import { lazyComponent } from "src/ts/gui/lazyComponent.svelte";
+
+    const settingsScreen = lazyComponent(() => import("./lib/Setting/Settings.svelte"));
+    const structuredMemoryPanelScreen = lazyComponent(
+        () => import("./lib/Others/StructuredMemory/StructuredMemoryPanel.svelte"),
+    );
+    const hypaV3ModalScreen = lazyComponent(() => import("./lib/Others/HypaV3Modal.svelte"));
+    const remoteHostView = lazyComponent(() => import("./lib/Others/RemoteHostScreen.svelte"));
+    const gridCatalog = lazyComponent(() => import("./lib/Others/GridCatalog.svelte"));
+    const bookmarkListScreen = lazyComponent(() => import("./lib/Others/BookmarkList.svelte"));
+    const memoPanelScreen = lazyComponent(() => import("./lib/Others/MemoPanel.svelte"));
+    const messageSearchScreen = lazyComponent(() => import("./lib/Others/MessageSearch.svelte"));
+    const oocPanelScreen = lazyComponent(() => import("./lib/Others/OocPanel.svelte"));
+    const chatCheckpointsDialogScreen = lazyComponent(() => import("./lib/Others/ChatCheckpointsDialog.svelte"));
+    const chatHistoryDialogScreen = lazyComponent(() => import("./lib/Others/ChatHistoryDialog.svelte"));
+    const chatBindingDialogScreen = lazyComponent(() => import("./lib/Others/ChatBindingDialog.svelte"));
+    const loreBudgetStopDialogScreen = lazyComponent(() => import("./lib/Others/LoreBudgetStopDialog.svelte"));
+    const popupEditorScreen = lazyComponent(() => import("./lib/Others/PopupEditor.svelte"));
+    const irisModalScreen = lazyComponent(() => import("./lib/Others/IrisModal.svelte"));
+    const botpresetScreen = lazyComponent(() => import("./lib/Setting/botpreset.svelte"));
+    const listedPersonaScreen = lazyComponent(() => import("./lib/Setting/listedPersona.svelte"));
+    const realmPopUpScreen = lazyComponent(() => import("./lib/UI/Realm/RealmPopUp.svelte"));
+    const unsavedEditorDraftsScreen = lazyComponent(() => import("./lib/Others/UnsavedEditorDrafts.svelte"));
     import { createKeepAliveAudio } from "./ts/keepAliveAudio";
 
     const keepAliveAudio = createKeepAliveAudio();
@@ -31,28 +54,17 @@
     import ChatScreen from "./lib/ChatScreens/ChatScreen.svelte";
     import AlertComp from "./lib/Others/AlertComp.svelte";
     import HandoffStatus from "./lib/Others/HandoffStatus.svelte";
-    import RemoteHostScreen from "./lib/Others/RemoteHostScreen.svelte";
+    import { messageSearchPanel } from "src/ts/messageSearch.svelte";
+    import { oocPanel } from "src/ts/ooc/oocPanel.svelte";
+    import { editorDrafts } from "src/ts/gui/editorDrafts.svelte";
     import { hostMode } from "./ts/network/remoteHost";
     import ReloadNotice from "./lib/Others/ReloadNotice.svelte";
     import RefusedDataBanner from "./lib/UI/RefusedDataBanner.svelte";
     import TerminalNotice from "./lib/Others/TerminalNotice.svelte";
     import PushPrompt from "./lib/Others/PushPrompt.svelte";
-    import RealmPopUp from "./lib/UI/Realm/RealmPopUp.svelte";
-    import GridChars from "./lib/Others/GridCatalog.svelte";
-    import BookmarkList from "./lib/Others/BookmarkList.svelte";
-    import MemoPanel from "./lib/Others/MemoPanel.svelte";
-    import MessageSearch from "./lib/Others/MessageSearch.svelte";
-    import OocPanel from "./lib/Others/OocPanel.svelte";
-    import Settings from "./lib/Setting/Settings.svelte";
     import { showRealmInfoStore, importDroppedFile } from "./ts/characterCards";
     import SavePopupIconComp from "./lib/Others/SavePopupIcon.svelte";
-    import Botpreset from "./lib/Setting/botpreset.svelte";
-    import ListedPersona from "./lib/Setting/listedPersona.svelte";
-    import ChatBindingDialog from "./lib/Others/ChatBindingDialog.svelte";
-    import LoreBudgetStopDialog from "./lib/Others/LoreBudgetStopDialog.svelte";
-    import ChatCheckpointsDialog from "./lib/Others/ChatCheckpointsDialog.svelte";
     import { chatCheckpointsDialog } from "./ts/checkpoints/chatCheckpoints.svelte";
-    import ChatHistoryDialog from "./lib/Others/ChatHistoryDialog.svelte";
     import { chatHistoryDialog } from "./ts/checkpoints/chatHistory.svelte";
     import { ArrowUpIcon, GlobeIcon, PlusIcon } from "@lucide/svelte";
     import {
@@ -62,16 +74,11 @@
         memoryProgressFor,
         memoryProgressStore,
     } from "./ts/stores.svelte";
-    import HypaV3Modal from "./lib/Others/HypaV3Modal.svelte";
-    import StructuredMemoryPanel from "./lib/Others/StructuredMemory/StructuredMemoryPanel.svelte";
     import { STRUCTURED_MEMORY_ALGORITHM } from "../shared/structuredMemory.ts";
     import { currentChatRef, selectedChat } from "./ts/storage/chatStore.svelte";
     import HypaV3Progress from "./lib/Others/HypaV3Progress.svelte";
     import GenerationProgressWindow from "./lib/Others/GenerationProgressWindow.svelte";
     import PopupList from "./lib/UI/PopupList.svelte";
-    import UnsavedEditorDrafts from "./lib/Others/UnsavedEditorDrafts.svelte";
-    import PopupEditor from "./lib/Others/PopupEditor.svelte";
-    import IrisModal from "./lib/Others/IrisModal.svelte";
     import { RISU_APP_INTERNAL_DRAG_TYPE, RISU_SIDEBAR_DRAG_TYPE } from "./ts/dragTypes";
 
     /**
@@ -122,6 +129,14 @@
     const markAppInternalDrag = (e: DragEvent) => {
         e.dataTransfer?.setData(RISU_APP_INTERNAL_DRAG_TYPE, "true");
     };
+    // Keep drafts and searches mounted across a close once the panel has first been opened.
+    let openedOoc = $state(false);
+    let openedMessageSearch = $state(false);
+    $effect(() => {
+        if (!$loadedStore) return;
+        if (oocPanel.open) openedOoc = true;
+        if (messageSearchPanel.open) openedMessageSearch = true;
+    });
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -259,14 +274,18 @@
                 <span class="text-sm mt-2 text-textcolor2">{LoadingStatusState.text}</span>
             </div>
         {:else if $settingsOpen}
-            <Settings />
+            {#if settingsScreen.component}
+                <settingsScreen.component />
+            {/if}
         {:else}
             {#if $gridOpenStore}
-                <GridChars
-                    endGrid={() => {
-                        $gridOpenStore = false;
-                    }}
-                />
+                {#if gridCatalog.component}
+                    <gridCatalog.component
+                        endGrid={() => {
+                            $gridOpenStore = false;
+                        }}
+                    />
+                {/if}
             {:else}
                 {#if !$DynamicGUI}
                     <Sidebar
@@ -298,7 +317,9 @@
         <AlertComp />
     {/if}
     {#if locked}
-        <RemoteHostScreen />
+        {#if remoteHostView.component}
+            <remoteHostView.component />
+        {/if}
     {/if}
     <div class="contents" inert={locked}>
         <RefusedDataBanner form="app" />
@@ -313,88 +334,117 @@
             <PushPrompt />
         {/if}
         {#if $showRealmInfoStore}
-            <RealmPopUp bind:openedData={$showRealmInfoStore} />
+            {#if realmPopUpScreen.component}
+                <realmPopUpScreen.component bind:openedData={$showRealmInfoStore} />
+            {/if}
         {/if}
         <!-- Before the picker lists: a list opened from the binding dialog's rows paints on top of it. -->
         {#if $chatBindingDialog}
-            <ChatBindingDialog
-                chatRef={$chatBindingDialog}
-                close={() => {
-                    $chatBindingDialog = null;
-                }}
-            />
+            {#if chatBindingDialogScreen.component}
+                <chatBindingDialogScreen.component
+                    chatRef={$chatBindingDialog}
+                    close={() => {
+                        $chatBindingDialog = null;
+                    }}
+                />
+            {/if}
         {/if}
         {#if $chatCheckpointsDialog}
             {#key `${$chatCheckpointsDialog.chaId}\u0000${$chatCheckpointsDialog.chatId}`}
-                <ChatCheckpointsDialog
-                    chatRef={$chatCheckpointsDialog}
-                    close={() => {
-                        $chatCheckpointsDialog = null;
-                    }}
-                />
+                {#if chatCheckpointsDialogScreen.component}
+                    <chatCheckpointsDialogScreen.component
+                        chatRef={$chatCheckpointsDialog}
+                        close={() => {
+                            $chatCheckpointsDialog = null;
+                        }}
+                    />
+                {/if}
             {/key}
         {/if}
         {#if $chatHistoryDialog}
             {#key `${$chatHistoryDialog.characterId}\u0000${$chatHistoryDialog.chatId}`}
-                <ChatHistoryDialog
-                    target={$chatHistoryDialog}
-                    close={() => {
-                        $chatHistoryDialog = null;
-                    }}
-                />
+                {#if chatHistoryDialogScreen.component}
+                    <chatHistoryDialogScreen.component
+                        target={$chatHistoryDialog}
+                        close={() => {
+                            $chatHistoryDialog = null;
+                        }}
+                    />
+                {/if}
             {/key}
         {/if}
         {#if $openPresetList}
-            <Botpreset
-                chatRef={typeof $openPresetList === "object" ? $openPresetList.chatRef : undefined}
-                close={() => {
-                    $openPresetList = false;
-                }}
-            />
+            {#if botpresetScreen.component}
+                <botpresetScreen.component
+                    chatRef={typeof $openPresetList === "object" ? $openPresetList.chatRef : undefined}
+                    close={() => {
+                        $openPresetList = false;
+                    }}
+                />
+            {/if}
         {/if}
         {#if $openModelPresetList}
-            <Botpreset
-                kind="model"
-                chatRef={typeof $openModelPresetList === "object" ? $openModelPresetList.chatRef : undefined}
-                close={() => {
-                    $openModelPresetList = false;
-                }}
-            />
+            {#if botpresetScreen.component}
+                <botpresetScreen.component
+                    kind="model"
+                    chatRef={typeof $openModelPresetList === "object" ? $openModelPresetList.chatRef : undefined}
+                    close={() => {
+                        $openModelPresetList = false;
+                    }}
+                />
+            {/if}
         {/if}
         {#if $openPersonaList}
-            <ListedPersona
-                chatRef={typeof $openPersonaList === "object" ? $openPersonaList.chatRef : undefined}
-                close={() => {
-                    $openPersonaList = false;
-                }}
-            />
+            {#if listedPersonaScreen.component}
+                <listedPersonaScreen.component
+                    chatRef={typeof $openPersonaList === "object" ? $openPersonaList.chatRef : undefined}
+                    close={() => {
+                        $openPersonaList = false;
+                    }}
+                />
+            {/if}
         {/if}
         <!-- After the picker lists: a stop can arrive while one is open, and its dialog paints on top. Keyed: one
          instance per request. -->
         {#if $loreBudgetStopDialog}
             {#key $loreBudgetStopDialog}
-                <LoreBudgetStopDialog request={$loreBudgetStopDialog} />
+                {#if loreBudgetStopDialogScreen.component}
+                    <loreBudgetStopDialogScreen.component request={$loreBudgetStopDialog} />
+                {/if}
             {/key}
         {/if}
         {#if $bookmarkListOpen}
-            <BookmarkList />
+            {#if bookmarkListScreen.component}
+                <bookmarkListScreen.component />
+            {/if}
         {/if}
-        <!-- Always mounted: it keeps its query and results across a close (it renders only while open). -->
-        {#if $loadedStore}
-            <OocPanel />
-            <MessageSearch />
+        {#if $loadedStore && openedOoc}
+            {#if oocPanelScreen.component}
+                <oocPanelScreen.component />
+            {/if}
+        {/if}
+        {#if $loadedStore && openedMessageSearch}
+            {#if messageSearchScreen.component}
+                <messageSearchScreen.component />
+            {/if}
         {/if}
         <!-- The selected chat's memory: shown once that chat is loaded. -->
         {#if $hypaV3ModalOpen && selectedChat()}
             {#if chatMemoryAlgorithm(chatMemorySettings(), selectedChat()) === STRUCTURED_MEMORY_ALGORITHM}
-                <StructuredMemoryPanel />
+                {#if structuredMemoryPanelScreen.component}
+                    <structuredMemoryPanelScreen.component />
+                {/if}
             {:else}
-                <HypaV3Modal />
+                {#if hypaV3ModalScreen.component}
+                    <hypaV3ModalScreen.component />
+                {/if}
             {/if}
         {/if}
         <!-- The selected chat's memos: shown once that chat is loaded. -->
         {#if $memoPanelOpen && selectedChat()}
-            <MemoPanel />
+            {#if memoPanelScreen.component}
+                <memoPanelScreen.component />
+            {/if}
         {/if}
         <SavePopupIconComp />
         <!-- The selected chat's own memory run, else the legacy overlay. -->
@@ -407,14 +457,22 @@
         {#if popupStore.children}
             <PopupList />
         {/if}
-        <UnsavedEditorDrafts />
+        {#if editorDrafts.records.some((record) => record.state !== "editing")}
+            {#if unsavedEditorDraftsScreen.component}
+                <unsavedEditorDraftsScreen.component />
+            {/if}
+        {/if}
         {#if popUpEditorStore.open}
             {#key popUpEditorStore.sessionId}
-                <PopupEditor />
+                {#if popupEditorScreen.component}
+                    <popupEditorScreen.component />
+                {/if}
             {/key}
         {/if}
         {#if irisStore.open}
-            <IrisModal />
+            {#if irisModalScreen.component}
+                <irisModalScreen.component />
+            {/if}
         {/if}
     </div>
 </main>

@@ -57,21 +57,23 @@ afterEach(async () => {
     window.innerWidth = initialWidth;
 });
 
-function render(width: number) {
+async function render(width: number) {
     window.innerWidth = width;
     component = mount(Settings, { target });
+    flushSync();
+    await vi.dynamicImportSettled();
     flushSync();
 }
 
 describe("Settings Hotkey page", () => {
-    it.each([390, 767])("shows the small-screen message at %i px", (width) => {
-        render(width);
+    it.each([390, 767])("shows the small-screen message at %i px", async (width) => {
+        await render(width);
         expect(target.textContent).toContain(language.screenTooSmall);
         expect(target.querySelector("table")).toBeNull();
     });
 
-    it.each([768, 1024])("shows one row per active hotkey at %i px", (width) => {
-        render(width);
+    it.each([768, 1024])("shows one row per active hotkey at %i px", async (width) => {
+        await render(width);
         const hotkeys = activeHotkeys(settings.hotkeys, settings.ui);
         expect(hotkeys.length).toBeGreaterThan(0);
         expect(target.textContent).not.toContain(language.screenTooSmall);

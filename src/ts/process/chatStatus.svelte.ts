@@ -330,7 +330,8 @@ type QuietKnowledge = {
 };
 const quietKnowledge = new SvelteMap<string, QuietKnowledge>();
 // Each read gets its own anchor object. Replacing or deleting it invalidates that request.
-const pendingQuietReads = new SvelteMap<string, QuietAnchor>();
+type QuietReadResult = Awaited<ReturnType<typeof readThreads>> | { outcome: "superseded" };
+const pendingQuietReads = new SvelteMap<string, { anchor: QuietAnchor; promise: Promise<QuietReadResult> }>();
 
 function quietAnchor(ref: ChatRef, report: MemoryReport | null): QuietAnchor {
     const earlierIds = new Set<string>();
@@ -357,7 +358,7 @@ function expireQuietObservations(ref: ChatRef, report: MemoryReport | null) {
     const knowledge = quietKnowledge.get(key);
     if (knowledge && laterReport(ref, report, knowledge.anchor)) quietKnowledge.delete(key);
     const pending = pendingQuietReads.get(key);
-    if (pending && laterReport(ref, report, pending)) pendingQuietReads.delete(key);
+    if (pending && laterReport(ref, report, pending.anchor)) pendingQuietReads.delete(key);
 }
 
 function quietReport(ref: ChatRef) {
@@ -409,34 +410,37 @@ export function noteMemoryThreadEdit(ref: ChatRef, thread: MemoryThread): void {
     });
 }
 
-/** Reads for the selected chat only. Only the latest still-applicable request returns records and a revision. */
-export async function readMemoryQuietThreads(
-    ref: ChatRef,
-): Promise<Awaited<ReturnType<typeof readThreads>> | { outcome: "superseded" }> {
+/** Badge and reminder reads share one request while the selected chat still has the same report anchor. */
+export async function readMemoryQuietThreads(ref: ChatRef): Promise<QuietReadResult> {
     const key = chatStatusKey(ref);
     const current = currentChatRef();
     const base = quietReport(ref);
     if (!current || chatStatusKey(current) !== key || !base?.memory?.quietThreads?.length)
         return { outcome: "superseded" };
     expireQuietObservations(ref, base);
-    const request = quietAnchor(ref, base);
-    pendingQuietReads.set(key, request);
-    const result = await readThreads(ref);
-    const report = reportFor(ref);
-    expireQuietObservations(ref, report);
-    if (pendingQuietReads.get(key) !== request) return { outcome: "superseded" };
-    pendingQuietReads.delete(key);
-    const open = currentChatRef();
-    if (!open || chatStatusKey(open) !== key || !findChat(ref)) return { outcome: "superseded" };
-    if (result.outcome === "ok") {
-        const prior = quietKnowledge.get(key);
-        quietKnowledge.set(key, {
-            anchor: prior?.anchor ?? request,
-            edited: prior?.edited ?? new Set(),
-            records: new Map(result.value.threads.map(({ id, state, reminder }) => [id, { state, reminder }])),
-        });
-    }
-    return result;
+    const pending = pendingQuietReads.get(key);
+    if (pending && pending.anchor.messageId === base.messageId) return pending.promise;
+
+    const anchor = quietAnchor(ref, base);
+    const ids = [...new Set(base.memory.quietThreads.slice(0, 20).map(({ id }) => id))];
+    const promise = readThreads(ref, { ids }).then((result): QuietReadResult => {
+        expireQuietObservations(ref, reportFor(ref));
+        if (pendingQuietReads.get(key)?.anchor !== anchor) return { outcome: "superseded" };
+        pendingQuietReads.delete(key);
+        const open = currentChatRef();
+        if (!open || chatStatusKey(open) !== key || !findChat(ref)) return { outcome: "superseded" };
+        if (result.outcome === "ok") {
+            const prior = quietKnowledge.get(key);
+            quietKnowledge.set(key, {
+                anchor: prior?.anchor ?? anchor,
+                edited: prior?.edited ?? new Set(),
+                records: new Map(result.value.threads.map(({ id, state, reminder }) => [id, { state, reminder }])),
+            });
+        }
+        return result;
+    });
+    pendingQuietReads.set(key, { anchor, promise });
+    return promise;
 }
 
 const healthStates = $derived.by(() => {

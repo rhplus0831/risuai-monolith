@@ -1,3 +1,9 @@
+<script module lang="ts">
+    import { lazyComponent } from "src/ts/gui/lazyComponent.svelte";
+
+    const devToolScreen = lazyComponent(() => import("./DevTool.svelte"));
+</script>
+
 <script lang="ts">
     import { selectCharacter, selection } from "src/ts/storage/selection.svelte";
     import { selectedCharacter, characterList } from "src/ts/storage/characterStore.svelte";
@@ -68,7 +74,6 @@
     } from "./chatStatus";
     import OpenChatPanel from "./OpenChatPanel.svelte";
     import { sideBarSize } from "src/ts/gui/guisize";
-    import DevTool from "./DevTool.svelte";
     import PluginDefinedIcon from "../Others/PluginDefinedIcon.svelte";
     import { RISU_SIDEBAR_DRAG_TYPE } from "src/ts/dragTypes";
 
@@ -1227,7 +1232,9 @@
                 {/if}
             </div>
             {#if devTool}
-                <DevTool />
+                {#if devToolScreen.component}
+                    <devToolScreen.component />
+                {/if}
             {:else if $botMakerMode}
                 <CharConfig />
             {:else if selection.chatOpen}

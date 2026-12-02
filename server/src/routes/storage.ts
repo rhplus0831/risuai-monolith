@@ -664,6 +664,11 @@ export function registerStorageRoutes(
         if (widths !== undefined && (widths.length !== 1 || (widths[0] !== "256" && widths[0] !== "512"))) {
             return c.json({ error: "Invalid thumbnail width" }, 400);
         }
+        const versions = c.req.queries("v");
+        if (versions && (versions.length !== 1 || !/^\d+$/.test(versions[0]) || !/[1-9]/.test(versions[0]))) {
+            return c.json({ error: "Invalid thumbnail version" }, 400);
+        }
+        const staleVersion = versions !== undefined && versions[0] !== String(THUMBNAIL_VERSION);
         const thumbnailSize = widths === undefined ? undefined : widths[0] === "256" ? 256 : 512;
         const hex = c.req.path.slice("/api/asset/".length);
         if (!hex) {
@@ -720,10 +725,11 @@ export function registerStorageRoutes(
             }
             const suffix = `-w${thumbnailSize}-v${THUMBNAIL_VERSION}`;
             const weakEtag = `W/"${stat.size}-${stat.mtimeNs}-${stat.ino}-${stat.dev}${suffix}"`;
+            const thumbnailCacheControl = staleVersion ? "private, no-cache" : cacheControl;
             const representation: AssetRepresentation = {
                 etag: verified ? `"sha256-${expectedHex}${suffix}"` : weakEtag,
                 weakEtag: verified ? weakEtag : undefined,
-                cacheControl,
+                cacheControl: thumbnailCacheControl,
                 contentType: "image/webp",
                 disposition: "inline",
             };
@@ -738,7 +744,7 @@ export function registerStorageRoutes(
                 await handle.close();
             }
             if (thumbnail.kind === "original") {
-                return thumbnailRedirect(c, hex, "original", cacheControl);
+                return thumbnailRedirect(c, hex, "original", thumbnailCacheControl);
             }
             if (thumbnail.kind === "missing") {
                 return c.json({ error: "Not found" }, 404);

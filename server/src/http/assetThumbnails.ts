@@ -1,3 +1,4 @@
+import { THUMBNAIL_VERSION } from "../../../shared/assetThumbnails.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
@@ -21,7 +22,7 @@ import { isMissingFileError } from "./recordStream.ts";
  */
 
 /** Bump when the encoder, sizing, format, animation policy, or input caps change. */
-export const THUMBNAIL_VERSION = 2;
+export { THUMBNAIL_VERSION } from "../../../shared/assetThumbnails.ts";
 const MAX_INPUT_BYTES = 32n * 1024n * 1024n;
 const MAX_INPUT_PIXELS = 40_000_000;
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);

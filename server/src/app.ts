@@ -112,6 +112,7 @@ import { registerTranslateRoutes, TRANSLATE_MESSAGE_PATH } from "./routes/transl
 import { createTranslationRunner } from "./translation/runner.ts";
 import { createTransformService } from "./prompt/transform.ts";
 import { registerLlmRoutes } from "./routes/llm.ts";
+import { OOC_ANSWER_PATH, registerOocRoutes } from "./routes/ooc.ts";
 import { registerTokenRoutes, TOKEN_COUNT_PATH, TOKEN_ENCODE_PATH } from "./routes/tokens.ts";
 import { registerLlmSecretRoutes } from "./routes/llmSecrets.ts";
 import { limitedBody } from "./routes/limitedBody.ts";
@@ -454,6 +455,8 @@ export function createServerContext(options: {
     // Ends the chat history's file export and import: a worker is terminated, a send errors, and an
     // import stops before its install.
     const chatHistoryShutdown = new AbortController();
+    const oocShutdown = new AbortController();
+    let oocMaintenance = new AbortController();
     // The upstream exports prepared and waiting for their download (`routes/backupsUpstreamExport.ts`).
     const upstreamExportStaging = createUpstreamExportStaging({ ttlMs: options.upstreamExport?.stagedTtlMs });
     // Before every other maintenance listener, so its start is the first thing recorded; it never
@@ -465,6 +468,13 @@ export function createServerContext(options: {
             diagnostics.record({ kind: "lifecycle", phase: "maintenanceEnd", replaced: resources.epoch() !== epoch });
     });
     const maxImportBytes = options.maxImportBytes ?? parseMaxImportBytes(process.env.RISU_MAX_IMPORT_BYTES);
+    snapshots.onMaintenance(async () => {
+        oocMaintenance.abort();
+        return () => {
+            oocMaintenance = new AbortController();
+        };
+    });
+
     // The server translations' maintenance listener comes right after the diagnostics one (the
     // runner is built below; a maintenance runs only once the context exists): admission closes and
     // every run ends (503) before the jobs' listener waits for their end, and before the request
@@ -744,6 +754,7 @@ export function createServerContext(options: {
             return;
         }
         shuttingDown = true;
+        oocShutdown.abort();
         thumbnailSweepController.abort();
         assetLifecycle.beginShutdown();
         chatTrashPurge.beginShutdown();
@@ -846,7 +857,9 @@ export function createServerContext(options: {
         const characterTrash = c.req.path === CHARACTER_TRASH_PATH || c.req.path.startsWith(`${CHARACTER_TRASH_PATH}/`);
         const chatTrash = c.req.path === CHAT_TRASH_PATH || c.req.path.startsWith(`${CHAT_TRASH_PATH}/`);
         const remoteCommand = c.req.path === REMOTE_COMMANDS_PATH || c.req.path.startsWith(`${REMOTE_COMMANDS_PATH}/`);
+        const oocAnswer = c.req.path.replace(/\/+$/, "") === OOC_ANSWER_PATH;
         const resource =
+            oocAnswer ||
             /^\/api\/(?:resources|llm-secrets)(?:\/|$)/.test(c.req.path) ||
             c.req.path.replace(/\/+$/, "") === MESSAGE_SEARCH_PATH ||
             memoryTask ||
@@ -920,6 +933,7 @@ export function createServerContext(options: {
                 chatTrash ||
                 characterTrash ||
                 assetLifecycleRoute ||
+                oocAnswer ||
                 remoteCommand
             ) {
                 c.header("Cache-Control", "no-store");
@@ -1133,6 +1147,17 @@ export function createServerContext(options: {
         store: resources,
         auth,
         limiter: authenticatedRouteLimiter.middleware,
+    });
+    registerOocRoutes(app, {
+        requests: llmRequests,
+        store: resources,
+        auth,
+        limiter: authenticatedRouteLimiter.middleware,
+        maintenance: snapshots.gate,
+        shutdown: oocShutdown.signal,
+        maintenanceSignal: () => oocMaintenance.signal,
+        runner: options.generationRunner ?? defaultRunner,
+        chatHeld,
     });
     registerTokenRoutes(app, {
         counter: tokenCounter,

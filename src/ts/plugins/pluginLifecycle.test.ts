@@ -4,6 +4,7 @@ import type { RisuPlugin } from "./plugins.svelte";
 
 type Api = Record<string, (...args: any[]) => any>;
 const harness = vi.hoisted(() => ({
+    transpilerLoaded: vi.fn(),
     hosts: [] as any[],
     mcps: [] as string[],
     fetch: vi.fn<typeof import("src/ts/storage/serverAuth").authFetch>(),
@@ -11,6 +12,10 @@ const harness = vi.hoisted(() => ({
 vi.mock("src/ts/storage/serverAuth", async () =>
     (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({ authFetch: harness.fetch }),
 );
+vi.mock("./apiV3/transpiler", async (importOriginal) => {
+    harness.transpilerLoaded();
+    return importOriginal<typeof import("./apiV3/transpiler")>();
+});
 vi.mock("./apiV3/factory", () => ({
     SandboxHost: class {
         startup = Promise.resolve("ready");
@@ -50,7 +55,7 @@ vi.mock("./apiV3/permissionStore", async () =>
     }),
 );
 
-import { loadPlugins } from "./plugins.svelte";
+import { importPlugin, loadPlugins } from "./plugins.svelte";
 import { SandboxHost } from "./apiV3/factory";
 import {
     createPluginInstanceRecord,
@@ -150,6 +155,37 @@ afterEach(async () => {
     vi.restoreAllMocks();
     vi.clearAllTimers();
     vi.useRealTimers();
+});
+
+it("stores a disabled TypeScript update as source and transpiles it when enabled", async () => {
+    settings.plugins = [
+        {
+            ...plugin("typed", "original", false),
+            scriptLanguage: "typescript",
+        },
+    ];
+    const source = '//@name typed\n//@api 3.0\n//@version 2.0.0\nconst version: string = "updated";\nreturn version;';
+    const saved = await importPlugin(source, {
+        isUpdate: true,
+        originalPluginName: "typed",
+        isTypescript: true,
+        skipPermissionReview: true,
+    });
+    expect(saved).toBe(true);
+    expect(settings.plugins[0]).toMatchObject({
+        script: source,
+        scriptLanguage: "typescript",
+        enabled: false,
+        versionOfPlugin: "2.0.0",
+    });
+    expect(harness.transpilerLoaded).not.toHaveBeenCalled();
+    expect(harness.hosts).toHaveLength(0);
+
+    settings.plugins[0].enabled = true;
+    await loadPlugins();
+    expect(harness.transpilerLoaded).toHaveBeenCalledTimes(1);
+    expect(host("typed").result).toBe("updated");
+    expect(settings.plugins[0].script).toBe(source);
 });
 
 describe("chat instance registrations", () => {

@@ -20,9 +20,9 @@
         memoryTimelineRows,
         readStructuredMemoryChapters,
         readStructuredMemoryContents,
-        readStructuredMemoryCoverage,
+        readStructuredMemoryCoverageWindow,
         readStructuredMemoryRecord,
-        readStructuredMemoryStory,
+        readStructuredMemoryStoryByIds,
         reconcileMemoryCoverage,
         removeStructuredMemoryChapters,
         removeStructuredMemoryEvents,
@@ -96,7 +96,7 @@
      * explicit Manage link. In Read the reveal waits for both the story and chapter reads to settle,
      * then pages to the containing chapter or group, expands it (a chapter and its events) and
      * scrolls to the open event.
-     * Manage can reveal its row as soon as coverage places it. An absent id gets one coverage reread.
+     * Manage can reveal its row as soon as coverage places it. A jump reads older windows until its row appears.
      * Only an accepted, successful answer can establish that the event is gone. All record text stays plain.
      *
      * Repairs name the coverage revision and reread whether accepted or refused: a record answer alone
@@ -127,7 +127,10 @@
     /** The route's answer, whose `revision` the next edit or repair names. */
     let facts = $state.raw<StructuredMemoryCoverage | null>(null);
     let failure = $state<string | null>(null);
-    let readNumber = 0;
+    let coverageNext = $state<number | null>(null);
+    let coverageRevision: string | undefined;
+    let coverageController: AbortController | undefined;
+    let loadingCoverage = $state(false);
     type CoverageOutcome = "ok" | "failed" | "ignored";
     let coverageRead = $state.raw<Promise<CoverageOutcome>>();
     let view = $state<"read" | "manage">("read");
@@ -146,7 +149,8 @@
     let storyRevision = $state<string | null>(null);
     /** The refresh at which Read last requested both the story and the chapters, including failures. */
     let readAtRefresh: number | null = null;
-    let storyNumber = 0;
+    let storyController: AbortController | undefined;
+    let requestedStories = new Set<string>();
     let readingStory = $state(false);
     let chapterAnswer = $state.raw<StructuredMemoryChaptersAnswer | null>(null);
     let chapterFailure = $state<string | null>(null);
@@ -159,6 +163,8 @@
     let mounted = true;
     onDestroy(() => {
         mounted = false;
+        coverageController?.abort();
+        storyController?.abort();
     });
     /** One edit or repair at a time: while one is out the buttons are off. */
     let sending = $state(false);
@@ -260,6 +266,7 @@
             });
         return memoryChapterLayout(events, chapterAnswer?.chapters ?? [], eventsPerGroup).reverse();
     });
+    const coveredEventIds = $derived(new Set(rows.map(({ event }) => event.id)));
     const revisionsMatch = $derived(
         storyRevision !== null && storyRevision === facts?.revision && storyRevision === chapterAnswer?.revision,
     );
@@ -328,26 +335,78 @@
         return start === end ? start : text.chapters.dates(start, end);
     }
 
-    /** Reads the facts. An answer for another chat, or one a newer read replaced, changes nothing. */
-    async function readCoverage(): Promise<CoverageOutcome> {
+    /** A later page is valid only for the revision that produced its cursor. */
+    async function readCoverage(cursor: number, revision?: string): Promise<CoverageOutcome> {
         const ref = chatRef;
-        const number = ++readNumber;
-        const result = await readStructuredMemoryCoverage(ref, CHAT_MEMORY_WRITE_DEADLINE_MS);
-        if (number !== readNumber || !sameChat(ref)) {
-            return "ignored";
+        const controller = new AbortController();
+        coverageController?.abort();
+        coverageController = controller;
+        loadingCoverage = true;
+        const result = await readStructuredMemoryCoverageWindow(ref, {
+            cursor,
+            revision,
+            limit: ROWS_AT_ONCE,
+            direction: "desc",
+            deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS,
+            signal: controller.signal,
+        });
+        if (!mounted || controller.signal.aborted || !sameChat(ref)) return "ignored";
+        if (result.outcome === "refused" && result.reason === "changed" && revision !== undefined) {
+            if (view === "read") void readChapters();
+            resetCoverage();
+            return readCoverage(0);
         }
-        if (result.outcome === "ok") {
-            facts = result.value;
-            failure = null;
-            return "ok";
+        loadingCoverage = false;
+        if (result.outcome !== "ok") {
+            failure = memoryReadFailureText(result);
+            return "failed";
         }
-        failure = memoryReadFailureText(result);
-        return "failed";
+        const { next, events, runs, revision: currentRevision } = result.value;
+        coverageNext = next;
+        coverageRevision = currentRevision;
+        facts = {
+            revision: currentRevision,
+            // The chapter layout breaks ties in storage order.
+            events: [...events].reverse().concat(cursor === 0 ? [] : (facts?.events ?? [])),
+            runs: cursor === 0 ? runs : (facts?.runs ?? []),
+        };
+        failure = null;
+        if (view === "read") void readStory();
+        return "ok";
     }
 
-    async function read() {
-        coverageRead = readCoverage();
-        await coverageRead;
+    function resetCoverage() {
+        coverageNext = null;
+        coverageRevision = undefined;
+        storyController?.abort();
+        storyController = undefined;
+        requestedStories = new Set();
+        stories = new Map();
+        storyRevision = null;
+        storyFailure = null;
+        readingStory = false;
+    }
+
+    function read() {
+        resetCoverage();
+        coverageRead = readCoverage(0);
+        return coverageRead;
+    }
+
+    function readOlder() {
+        if (!loadingCoverage && coverageNext !== null && coverageRevision !== undefined) {
+            coverageRead = readCoverage(coverageNext, coverageRevision);
+        }
+        return coverageRead;
+    }
+
+    async function showMore(remaining: number) {
+        const mode = view;
+        const ref = chatRef;
+        if (remaining <= 0 && (await readOlder()) !== "ok") return;
+        if (!mounted || !sameChat(ref) || view !== mode) return;
+        if (mode === "read") elementsShown += GROUPS_AT_ONCE;
+        else shown += ROWS_AT_ONCE;
     }
 
     async function readTitles() {
@@ -360,22 +419,31 @@
         }
     }
 
-    /** A story failure keeps the coverage rows readable as titles. Only the newest read can fill them. */
+    /** Request the summaries that have entered the window since the last successful story read. */
     async function readStory() {
+        if (coverageRevision === undefined || !facts || storyController) return;
         const ref = chatRef;
-        const number = ++storyNumber;
-        readingStory = true;
-        const result = await readStructuredMemoryStory(ref);
-        if (number !== storyNumber || !sameChat(ref)) {
+        const revision = coverageRevision;
+        const ids = facts.events.map(({ id }) => id).filter((id) => !requestedStories.has(id));
+        if (ids.length === 0) {
+            storyRevision = revision;
             return;
         }
+        const controller = new AbortController();
+        storyController = controller;
+        storyRevision = null;
+        readingStory = true;
+        const result = await readStructuredMemoryStoryByIds(ref, ids, { revision, signal: controller.signal });
+        if (!mounted || controller.signal.aborted || !sameChat(ref)) return;
+        storyController = undefined;
         readingStory = false;
         if (result.outcome === "ok") {
-            stories = new Map(result.value.events.map((event) => [event.id, event]));
+            for (const id of ids) requestedStories.add(id);
+            stories = new Map([...stories, ...result.value.events.map((event) => [event.id, event] as const)]);
             storyRevision = result.value.revision;
             storyFailure = null;
+            if (view === "read" && facts?.events.some(({ id }) => !requestedStories.has(id))) void readStory();
         } else {
-            stories = new Map();
             storyRevision = null;
             storyFailure = memoryReadFailureText(result);
         }
@@ -406,14 +474,9 @@
             await Promise.all([coverage, readStoryAndChapters()]);
         } else {
             readAtRefresh = null;
-            storyNumber++;
             chaptersNumber++;
-            readingStory = false;
             readingChapters = false;
-            storyRevision = null;
-            storyFailure = null;
             chapterFailure = null;
-            stories = new Map();
             chapterAnswer = null;
             await coverage;
         }
@@ -492,6 +555,8 @@
 
     $effect(() => {
         refresh;
+        chatRef.chaId;
+        chatRef.chatId;
         untrack(() => {
             void read();
             if (openId !== null) {
@@ -507,6 +572,7 @@
         }
         untrack(() => {
             if (readAtRefresh !== atRefresh) void readStoryAndChapters();
+            else void readStory();
         });
     });
 
@@ -706,8 +772,13 @@
     /** Only the retracted events nothing in the chat stands behind: removing them changes no recording. */
     function removeOrphaned() {
         const ref = chatRef;
-        const ids = orphanedRetracted.map(({ id }) => id);
         return repairing(async () => {
+            // The bulk removal covers the chat, so finish reading coverage before counting its candidates.
+            while (coverageNext !== null && mounted && sameChat(ref) && !readOnly) {
+                if ((await readOlder()) !== "ok") return;
+            }
+            if (!mounted || !sameChat(ref) || readOnly) return;
+            const ids = orphanedRetracted.map(({ id }) => id);
             if (
                 ids.length > 0 &&
                 (await alertConfirm(repairText.removeOrphansConfirm(ids.length))) &&
@@ -752,7 +823,9 @@
             void latest?.then((outcome) => {
                 if (signal.aborted || pending !== target || latest !== coverageRead || outcome === "ignored") return;
                 if (rows.some(({ event }) => event.id === target.id)) return;
-                if (target.retried) {
+                if (outcome === "ok" && coverageNext !== null) {
+                    void readOlder();
+                } else if (target.retried) {
                     eventGone = outcome === "ok";
                     pending = null;
                 } else {
@@ -1209,7 +1282,11 @@
                             {#if element.kind === "chapter"}
                                 {@const { chapter, events } = element}
                                 {@const eventsOpen = chapterEventPresses.get(chapter.id) ?? false}
-                                {@const outOfDate = revisionsMatch && memoryChapterOutOfDate(chapter, rows, stories)}
+                                {@const outOfDate =
+                                    revisionsMatch &&
+                                    (coverageNext === null ||
+                                        chapter.events.every(({ id }) => coveredEventIds.has(id))) &&
+                                    memoryChapterOutOfDate(chapter, rows, stories)}
                                 {@const dates = chapterDates(events)}
                                 <li
                                     class="flex flex-col min-w-0 border rounded-md border-darkborderc"
@@ -1366,16 +1443,14 @@
                 </ul>
             {/if}
             {@const remaining = view === "read" ? elements.length - elementsShown : manageRows.length - shown}
-            {#if remaining > 0}
+            {#if remaining > 0 || coverageNext !== null}
                 <button
                     type="button"
                     class="self-start px-2 py-1 my-1 transition-colors border rounded-md border-darkborderc text-textcolor2 hover:text-textcolor"
-                    onclick={() => {
-                        if (view === "read") elementsShown += GROUPS_AT_ONCE;
-                        else shown += ROWS_AT_ONCE;
-                    }}
+                    disabled={loadingCoverage}
+                    onclick={() => void showMore(remaining)}
                 >
-                    {panelText.showMore(remaining)}
+                    {remaining > 0 ? panelText.showMore(remaining) : logText.loadMore}
                 </button>
             {/if}
         {/if}

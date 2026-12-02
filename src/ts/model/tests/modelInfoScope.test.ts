@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // selection as before; a captured model preset that is gone throws `PresetTargetGoneError` (the request is
 // refused, never redirected to the selection).
 
-vi.mock("src/ts/plugins/apiV3/v3.svelte", () => ({ customV3ProviderMetaStore: [] }));
+vi.mock("src/ts/plugins/apiV3/providerMeta", () => ({ customV3ProviderMetaStore: [] }));
 vi.mock("src/ts/network/auxFetch", async (importOriginal) => {
     const original = await importOriginal<typeof import("src/ts/network/auxFetch")>();
     return { ...original, auxFetch: vi.fn<typeof original.auxFetch>() };
@@ -20,7 +20,7 @@ import { trackedRecord } from "src/ts/storage/records.svelte";
 import { PresetTargetGoneError } from "src/ts/storage/settingsViews.svelte";
 import { normalizeModelPreset, normalizeModelProfile } from "../../../../shared/presets";
 
-import { customV3ProviderMetaStore } from "src/ts/plugins/apiV3/v3.svelte";
+import { customV3ProviderMetaStore } from "src/ts/plugins/apiV3/providerMeta";
 
 const CATALOGUE_FLAGS = [LLMFlags.hasFullSystemPrompt, LLMFlags.hasStreaming];
 

@@ -1,3 +1,55 @@
+<script module lang="ts">
+    import { lazyComponent } from "src/ts/gui/lazyComponent.svelte";
+
+    import type { Component } from "svelte";
+    import {
+        STORAGE_SETTINGS_MENU,
+        MODEL_SETTINGS_MENU,
+        MODEL_PROFILES_SETTINGS_MENU,
+        API_KEYS_SETTINGS_MENU,
+        PROMPT_SETTINGS_MENU,
+        MEMORY_SETTINGS_MENU,
+        IMAGE_GENERATION_SETTINGS_MENU,
+        VOICE_SETTINGS_MENU,
+        TRANSLATION_SETTINGS_MENU,
+        INPUT_HOOKS_SETTINGS_MENU,
+        REQUEST_INTERCEPTION_SETTINGS_MENU,
+        INTERACTION_SETTINGS_MENU,
+        DEVICE_LINK_SETTINGS_MENU,
+        CREDITS_SETTINGS_MENU,
+    } from "src/ts/stores.svelte";
+
+    const promptPresets = lazyComponent(() => import("./Pages/PromptPresetSettings.svelte"));
+    const promptTemplate = lazyComponent(() => import("./Pages/PromptSettings.svelte"));
+    const pages: Partial<Record<number, { readonly component: Component<Record<string, never>> | undefined }>> = {
+        0: lazyComponent(() => import("./Pages/UserSettings.svelte")),
+        [STORAGE_SETTINGS_MENU]: lazyComponent(() => import("./Pages/StorageSettings.svelte")),
+        [MODEL_SETTINGS_MENU]: lazyComponent(() => import("./Pages/ModelSettings.svelte")),
+        [MODEL_PROFILES_SETTINGS_MENU]: lazyComponent(() => import("./Pages/ModelProfilesSettings.svelte")),
+        [API_KEYS_SETTINGS_MENU]: lazyComponent(() => import("./Pages/ApiKeysSettings.svelte")),
+        [PROMPT_SETTINGS_MENU]: promptPresets,
+        [MEMORY_SETTINGS_MENU]: lazyComponent(() => import("./Pages/MemorySettings.svelte")),
+        [IMAGE_GENERATION_SETTINGS_MENU]: lazyComponent(() => import("./Pages/ImageGenerationSettings.svelte")),
+        [VOICE_SETTINGS_MENU]: lazyComponent(() => import("./Pages/VoiceSettings.svelte")),
+        3: lazyComponent(() => import("./Pages/DisplaySettings.svelte")),
+        4: lazyComponent(() => import("./Pages/PluginSettings.svelte")),
+        6: lazyComponent(() => import("./Pages/AdvancedSettings.svelte")),
+        10: lazyComponent(() => import("./Pages/LanguageSettings.svelte")),
+        [TRANSLATION_SETTINGS_MENU]: lazyComponent(() => import("./Pages/TranslationSettings.svelte")),
+        [INPUT_HOOKS_SETTINGS_MENU]: lazyComponent(() => import("./Pages/InputHookSettings.svelte")),
+        [REQUEST_INTERCEPTION_SETTINGS_MENU]: lazyComponent(() => import("./Pages/RequestInterceptionSettings.svelte")),
+        [INTERACTION_SETTINGS_MENU]: lazyComponent(() => import("./Pages/InteractionSettings.svelte")),
+        [DEVICE_LINK_SETTINGS_MENU]: lazyComponent(() => import("./Pages/DeviceLinkSettings.svelte")),
+        11: lazyComponent(() => import("./Pages/AccessibilitySettings.svelte")),
+        12: lazyComponent(() => import("./Pages/PersonaSettings.svelte")),
+        14: lazyComponent(() => import("./Pages/Module/ModuleSettings.svelte")),
+        13: promptTemplate,
+        15: lazyComponent(() => import("./Pages/HotkeySettings.svelte")),
+        77: lazyComponent(() => import("./Pages/ThanksPage.svelte")),
+        [CREDITS_SETTINGS_MENU]: lazyComponent(() => import("./Pages/CreditsPage.svelte")),
+    };
+</script>
+
 <script lang="ts">
     import { editedScope, settings } from "src/ts/storage/settingsViews.svelte";
     import {
@@ -27,7 +79,7 @@
     } from "@lucide/svelte";
     import { language } from "src/lang";
     import Alert from "src/lib/UI/GUI/Alert.svelte";
-    import { untrack, type Component } from "svelte";
+    import { untrack } from "svelte";
     import type { Attachment } from "svelte/attachments";
     import { getModelInfoForMode } from "src/ts/model/modellist";
     import { settingContext } from "src/ts/setting/utils";
@@ -40,50 +92,7 @@
         scrollToSection,
         scrollToSetting,
     } from "src/ts/setting/settingJump.svelte";
-    import DisplaySettings from "./Pages/DisplaySettings.svelte";
-    import UserSettings from "./Pages/UserSettings.svelte";
-    import StorageSettings from "./Pages/StorageSettings.svelte";
-    import ModelSettings from "./Pages/ModelSettings.svelte";
-    import ModelProfilesSettings from "./Pages/ModelProfilesSettings.svelte";
-    import ApiKeysSettings from "./Pages/ApiKeysSettings.svelte";
-    import PromptPresetSettings from "./Pages/PromptPresetSettings.svelte";
-    import MemorySettings from "./Pages/MemorySettings.svelte";
-    import ImageGenerationSettings from "./Pages/ImageGenerationSettings.svelte";
-    import VoiceSettings from "./Pages/VoiceSettings.svelte";
-    import PluginSettings from "./Pages/PluginSettings.svelte";
-    import AdvancedSettings from "./Pages/AdvancedSettings.svelte";
-    import {
-        additionalSettingsMenu,
-        MODEL_SETTINGS_MENU,
-        API_KEYS_SETTINGS_MENU,
-        MODEL_PROFILES_SETTINGS_MENU,
-        PROMPT_SETTINGS_MENU,
-        TRANSLATION_SETTINGS_MENU,
-        INPUT_HOOKS_SETTINGS_MENU,
-        REQUEST_INTERCEPTION_SETTINGS_MENU,
-        DEVICE_LINK_SETTINGS_MENU,
-        MEMORY_SETTINGS_MENU,
-        IMAGE_GENERATION_SETTINGS_MENU,
-        VOICE_SETTINGS_MENU,
-        INTERACTION_SETTINGS_MENU,
-        STORAGE_SETTINGS_MENU,
-        CREDITS_SETTINGS_MENU,
-        SettingsMenuIndex,
-        settingsOpen,
-    } from "src/ts/stores.svelte";
-    import LanguageSettings from "./Pages/LanguageSettings.svelte";
-    import TranslationSettings from "./Pages/TranslationSettings.svelte";
-    import InputHookSettings from "./Pages/InputHookSettings.svelte";
-    import RequestInterceptionSettings from "./Pages/RequestInterceptionSettings.svelte";
-    import InteractionSettings from "./Pages/InteractionSettings.svelte";
-    import DeviceLinkSettings from "./Pages/DeviceLinkSettings.svelte";
-    import AccessibilitySettings from "./Pages/AccessibilitySettings.svelte";
-    import PersonaSettings from "./Pages/PersonaSettings.svelte";
-    import PromptSettings from "./Pages/PromptSettings.svelte";
-    import ThanksPage from "./Pages/ThanksPage.svelte";
-    import CreditsPage from "./Pages/CreditsPage.svelte";
-    import ModuleSettings from "./Pages/Module/ModuleSettings.svelte";
-    import HotkeySettings from "./Pages/HotkeySettings.svelte";
+    import { additionalSettingsMenu, SettingsMenuIndex, settingsOpen } from "src/ts/stores.svelte";
     import PluginDefinedIcon from "../Others/PluginDefinedIcon.svelte";
 
     /**
@@ -262,6 +271,12 @@
     if (window.innerWidth >= 900 && $SettingsMenuIndex === -1) {
         $SettingsMenuIndex = MODEL_SETTINGS_MENU;
     }
+    const page = $derived(pages[$SettingsMenuIndex]);
+    const Page = $derived(page?.component);
+    const PromptPresets = $derived(page === promptPresets ? promptPresets.component : undefined);
+    const PromptTemplate = $derived(page === promptTemplate ? promptTemplate.component : undefined);
+    const goPromptTemplate = () => ($SettingsMenuIndex = 13);
+    const onGoBack = () => ($SettingsMenuIndex = PROMPT_SETTINGS_MENU);
 </script>
 
 <div class="h-full w-full flex justify-center rs-setting-cont setting-bg">
@@ -358,77 +373,27 @@
         {#if window.innerWidth >= 700 || $SettingsMenuIndex !== -1}
             <!-- Keyed by the jump version too (never by the pending jump), so a jump remounts its page. -->
             {#key `${$SettingsMenuIndex}:${jumpVersion()}`}
-                <div
-                    class="grow py-6 px-4 bg-bgcolor flex flex-col text-textcolor overflow-y-auto relative rs-setting-cont-4 min-w-0"
-                    {@attach runJump}
-                >
-                    {#if jumpNotice}
-                        <Alert status="info" className="mb-4">
-                            {jumpNotice === "noMainProfile"
-                                ? language.settingsSearch.noMainProfileNote
-                                : language.settingsSearch.hiddenNote}
-                        </Alert>
-                    {/if}
-                    {#if $SettingsMenuIndex === 0}
-                        <UserSettings />
-                    {:else if $SettingsMenuIndex === STORAGE_SETTINGS_MENU}
-                        <StorageSettings />
-                    {:else if $SettingsMenuIndex === MODEL_SETTINGS_MENU}
-                        <ModelSettings />
-                    {:else if $SettingsMenuIndex === MODEL_PROFILES_SETTINGS_MENU}
-                        <ModelProfilesSettings />
-                    {:else if $SettingsMenuIndex === API_KEYS_SETTINGS_MENU}
-                        <ApiKeysSettings />
-                    {:else if $SettingsMenuIndex === PROMPT_SETTINGS_MENU}
-                        <PromptPresetSettings
-                            goPromptTemplate={() => {
-                                $SettingsMenuIndex = 13;
-                            }}
-                        />
-                    {:else if $SettingsMenuIndex === MEMORY_SETTINGS_MENU}
-                        <MemorySettings />
-                    {:else if $SettingsMenuIndex === IMAGE_GENERATION_SETTINGS_MENU}
-                        <ImageGenerationSettings />
-                    {:else if $SettingsMenuIndex === VOICE_SETTINGS_MENU}
-                        <VoiceSettings />
-                    {:else if $SettingsMenuIndex === 3}
-                        <DisplaySettings />
-                    {:else if $SettingsMenuIndex === 4}
-                        <PluginSettings />
-                    {:else if $SettingsMenuIndex === 6}
-                        <AdvancedSettings />
-                    {:else if $SettingsMenuIndex === 10}
-                        <LanguageSettings />
-                    {:else if $SettingsMenuIndex === TRANSLATION_SETTINGS_MENU}
-                        <TranslationSettings />
-                    {:else if $SettingsMenuIndex === INPUT_HOOKS_SETTINGS_MENU}
-                        <InputHookSettings />
-                    {:else if $SettingsMenuIndex === REQUEST_INTERCEPTION_SETTINGS_MENU}
-                        <RequestInterceptionSettings />
-                    {:else if $SettingsMenuIndex === INTERACTION_SETTINGS_MENU}
-                        <InteractionSettings />
-                    {:else if $SettingsMenuIndex === DEVICE_LINK_SETTINGS_MENU}
-                        <DeviceLinkSettings />
-                    {:else if $SettingsMenuIndex === 11}
-                        <AccessibilitySettings />
-                    {:else if $SettingsMenuIndex === 12}
-                        <PersonaSettings />
-                    {:else if $SettingsMenuIndex === 14}
-                        <ModuleSettings />
-                    {:else if $SettingsMenuIndex === 13}
-                        <PromptSettings
-                            onGoBack={() => {
-                                $SettingsMenuIndex = PROMPT_SETTINGS_MENU;
-                            }}
-                        />
-                    {:else if $SettingsMenuIndex === 15}
-                        <HotkeySettings />
-                    {:else if $SettingsMenuIndex === 77}
-                        <ThanksPage />
-                    {:else if $SettingsMenuIndex === CREDITS_SETTINGS_MENU}
-                        <CreditsPage />
-                    {/if}
-                </div>
+                {#if Page}
+                    <div
+                        class="grow py-6 px-4 bg-bgcolor flex flex-col text-textcolor overflow-y-auto relative rs-setting-cont-4 min-w-0"
+                        {@attach runJump}
+                    >
+                        {#if jumpNotice}
+                            <Alert status="info" className="mb-4">
+                                {jumpNotice === "noMainProfile"
+                                    ? language.settingsSearch.noMainProfileNote
+                                    : language.settingsSearch.hiddenNote}
+                            </Alert>
+                        {/if}
+                        {#if PromptPresets}
+                            <PromptPresets {goPromptTemplate} />
+                        {:else if PromptTemplate}
+                            <PromptTemplate {onGoBack} />
+                        {:else}
+                            <Page />
+                        {/if}
+                    </div>
+                {/if}
             {/key}
             <button
                 class="absolute top-2 right-2 hover:text-green-500 text-textcolor"

@@ -409,6 +409,31 @@ describe("asset thumbnails", () => {
         }
     });
 
+    it("caches a verified current variant immutably and revalidates stale versions", async () => {
+        const s = await server();
+        const bytes = await png();
+        const key = `assets/${digest(bytes)}.png`;
+        await s.write(key, bytes);
+        await assetVerification.idle();
+
+        const current = await s.request(`${variantUrl(key)}&v=2`);
+        expect(current.status).toBe(200);
+        expect(current.headers.get("content-type")).toBe("image/webp");
+        expect(current.headers.get("cache-control")).toBe(immutable);
+        const body = await current.arrayBuffer();
+
+        const stale = await s.request(`${variantUrl(key)}&v=1`);
+        expect(stale.status).toBe(200);
+        expect(stale.headers.get("cache-control")).toBe(revalidate);
+        expect(await stale.arrayBuffer()).toEqual(body);
+
+        for (const version of ["", "0", "latest", "2&v=1"]) {
+            const invalid = await s.request(`${variantUrl(key)}&v=${version}`);
+            expect(invalid.status).toBe(400);
+            expect(invalid.headers.get("cache-control")).toBe("no-store");
+        }
+    });
+
     it("shortcuts exact variant matches without loading or encoding and upgrades a weak tag to immutable", async () => {
         const observed = encoder();
         let s = await server({ loadSharp: observed.loadSharp });

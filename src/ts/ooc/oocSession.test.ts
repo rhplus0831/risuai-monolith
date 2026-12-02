@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Chat, Message } from "../../../shared/database.ts";
 import { MAX_OOC_EXCHANGES, type OocExchange, type OocLog } from "../../../shared/ooc.ts";
 import type { requestDataResponse, StreamResponseChunk } from "../process/request/request";
@@ -6,6 +6,7 @@ import type { ServerJobResult } from "../process/serverCommands";
 import { plain, warmModules } from "../storage/tests/mutationStoresHarness";
 
 const io = vi.hoisted(() => ({
+    authFetch: vi.fn<typeof import("../storage/serverAuth").authFetch>(),
     job: vi.fn<typeof import("../process/serverCommands").runServerJob>(),
     request: vi.fn<typeof import("../process/request/request").requestChatData>(),
     flush: vi.fn<typeof import("../storage/resourceSync.svelte").flushResources>(),
@@ -13,6 +14,9 @@ const io = vi.hoisted(() => ({
     alertJobError: vi.fn<typeof import("../alert").alertJobError>(),
     alertReloadNotice: vi.fn<typeof import("../alert").alertReloadNotice>(),
 }));
+vi.mock("../storage/serverAuth", async () =>
+    (await import("../storage/tests/serverAuthMock")).createServerAuthMock({ authFetch: io.authFetch }),
+);
 vi.mock("../process/serverCommands", async () =>
     (await import("../process/tests/serverCommandsMock")).createServerCommandsMock({ runServerJob: io.job }),
 );
@@ -74,6 +78,7 @@ beforeEach(async () => {
     vi.resetModules();
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    io.authFetch.mockReset().mockRejectedValue(new Error("Unexpected signed request"));
     io.job.mockReset().mockImplementation(async () => preview());
     io.request.mockReset().mockResolvedValue({ type: "success", result: "Buffered answer" });
     io.flush.mockReset().mockResolvedValue({ discarded: [], refused: [] });
@@ -93,7 +98,7 @@ afterEach(() => {
 });
 
 /** Real store and binding records; no save loop or provider transport runs in this tab fixture. */
-function seed(patch: Partial<Chat> = {}, type = "character", extraChats = 0, secondOwner = false) {
+function seed(patch: Partial<Chat> = {}, type = "character", extraChats = 0, secondOwner = false, modelId?: string) {
     const chats = [ref.chatId, other.chatId, ...Array.from({ length: extraChats }, (_, i) => `idle-${i}`)].map(
         (id) => ({
             id,
@@ -118,7 +123,7 @@ function seed(patch: Partial<Chat> = {}, type = "character", extraChats = 0, sec
         });
     }
     m.fixtures.installFlatDatabaseWithChats({
-        botPresets: [{ id: "preset", name: "Preset" }],
+        botPresets: [{ id: "preset", name: "Preset", ...(modelId ? { aiModel: modelId } : {}) }],
         personas: [{ id: "persona", name: "Persona", personaPrompt: "", icon: "", note: "" }],
         characters: characters.map((character) => ({ ...character })),
     });
@@ -830,4 +835,106 @@ describe("OOC segments and attachments", () => {
         expect(io.job).not.toHaveBeenCalled();
         expect(io.request).not.toHaveBeenCalled();
     });
+});
+
+describe("server OOC transport", () => {
+    beforeEach(async () => {
+        const { setResourceEpoch } = await import("../storage/resourceClient");
+        setResourceEpoch(chatEpoch);
+        onTestFinished(() => setResourceEpoch(""));
+    });
+
+    it("posts the exchange ID and saves the streamed answer without asking for the prompt", async () => {
+        seed({}, "character", 0, false, "gpt-4o");
+        const frames = [
+            { type: "accepted", id: "request" },
+            { type: "streaming" },
+            { type: "chunk", append: { "0": "The brass " } },
+            { type: "chunk", append: { "0": "key was missing." } },
+            { type: "end" },
+        ];
+        io.authFetch.mockImplementationOnce(async (url, init, options) => {
+            expect(url).toBe("/api/ooc/answer");
+            expect(init?.method).toBe("POST");
+            expect(new Headers(init?.headers).get("x-resource-epoch")).toBe(chatEpoch);
+            expect(JSON.parse(init!.body as string)).toMatchObject({
+                characterId: ref.chaId,
+                chatId: ref.chatId,
+                oocExchangeId: onlyExchange().id,
+                mode: "model",
+            });
+            expect(init!.body).not.toContain("Why was the door locked?");
+            expect(init!.body).not.toContain("Someone enters.");
+            expect(io.flush).toHaveBeenCalled();
+            options?.beforeDispatch?.();
+            return new Response(
+                frames
+                    .map(
+                        (frame) => `data: ${JSON.stringify(frame)}
+
+`,
+                    )
+                    .join(""),
+                {
+                    headers: { "content-type": "text/event-stream" },
+                },
+            );
+        });
+
+        expect(await m.ooc.askOoc(ref, "Why was the door locked?")).toEqual({
+            status: "done",
+            exchangeId: onlyExchange().id,
+        });
+        expect(onlyExchange().answer).toBe("The brass key was missing.");
+        expect(io.authFetch).toHaveBeenCalledTimes(1);
+        expect(io.job).not.toHaveBeenCalled();
+        expect(io.request).not.toHaveBeenCalled();
+    });
+
+    it.each(["Plugin", "WebLLM", "a registered client hook", "a route-missing 404"] as const)(
+        "uses a preview and the tab request for %s",
+        async (reason) => {
+            const { getModelInfo, LLMFormat } = await import("../model/modellist");
+            let modelId = "gpt-4o";
+            if (reason === "WebLLM") modelId = "hf:::Xenova/opt-350m";
+            if (reason === "Plugin") {
+                const { customV3ProviderMetaStore } = await import("../plugins/apiV3/providerMeta");
+                modelId = "pluginmodel:::test";
+                customV3ProviderMetaStore.push({ ...getModelInfo("gpt-4o"), id: modelId, format: LLMFormat.Plugin });
+                onTestFinished(() => {
+                    customV3ProviderMetaStore.pop();
+                });
+            }
+            if (reason === "a registered client hook") {
+                const { pluginHooks } = await import("../plugins/pluginHooks");
+                const hook: import("../plugins/pluginHooks").ReplacerFunction = (messages) => messages;
+                // A replacer can read or change the messages, so the prompt must go through the tab.
+                pluginHooks.replacerbeforeRequest.add(hook);
+                onTestFinished(() => {
+                    pluginHooks.replacerbeforeRequest.delete(hook);
+                });
+            }
+            if (reason === "a route-missing 404") {
+                io.authFetch.mockResolvedValueOnce(new Response("404 Not Found", { status: 404 }));
+            }
+            seed({}, "character", 0, false, modelId);
+
+            expect(await m.ooc.askOoc(ref, "What happened?")).toEqual({
+                status: "done",
+                exchangeId: onlyExchange().id,
+            });
+            expect(io.authFetch.mock.calls.map(([url]) => url)).toEqual(
+                reason === "a route-missing 404" ? ["/api/ooc/answer"] : [],
+            );
+            expect(io.job).toHaveBeenCalledExactlyOnceWith(
+                expect.anything(),
+                ref,
+                expect.objectContaining({ kind: "preview", context: { oocExchangeId: onlyExchange().id } }),
+                expect.anything(),
+            );
+            expect(io.request.mock.calls).toHaveLength(1);
+            expect(io.request.mock.calls[0][0]).toMatchObject({ formated: prompt, chatRef: ref });
+            expect(onlyExchange().answer).toBe("Buffered answer");
+        },
+    );
 });

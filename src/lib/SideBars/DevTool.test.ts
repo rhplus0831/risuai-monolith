@@ -101,6 +101,7 @@ it("renders instruct preview with the starting chat's character and user after s
     await vi.advanceTimersByTimeAsync(0);
     flushSync();
 
+    await vi.dynamicImportSettled();
     expect(alertMd).toHaveBeenCalledExactlyOnceWith("### Instruction\n```\nLuna speaks to Alice: Hello.\n```\n");
 });
 

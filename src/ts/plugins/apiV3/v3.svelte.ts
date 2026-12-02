@@ -175,7 +175,6 @@ import { get } from "svelte/store";
 import { registerMCPModule, registeredCustomPluginMCPs, unregisterMCPModule } from "src/ts/process/mcp/pluginmcp";
 import { getInlayAsset } from "src/ts/process/files/inlays";
 import { getLLMCache, searchLLMCache } from "src/ts/translator/translator";
-import { hasher, risuChatParser, risuChatParserScoped, type CbsConditions } from "src/ts/parser/parser.svelte";
 import {
     getLastGrantTime,
     getPermissionResetCount,
@@ -187,6 +186,11 @@ import {
     setStandingPermissionGrants,
     StalePermissionListError,
 } from "./permissionStore";
+import { hasher, risuChatParser, risuChatParserScoped, type CbsConditions } from "src/ts/parser/parser.svelte";
+import { customV3ProviderMetaStore } from "./providerMeta";
+import { registerV3Runtime } from "./runtime";
+import { cleanPluginPermissionGrants, permissionTimeKeys, pluginPermissions } from "./permissionIdentity";
+export { customV3ProviderMetaStore } from "./providerMeta";
 import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer, type LLMModel } from "src/ts/model/types";
 import { sendChat as processSendChat } from "src/ts/process/index.svelte";
 import { isChatBusy } from "src/ts/process/chatStatus.svelte";
@@ -1013,17 +1017,6 @@ export function onPluginWorkChange(listener: () => void): () => void {
     };
 }
 
-const pluginPermissions = [
-    "fetchLogs",
-    "db",
-    "dbWrite",
-    "mainDom",
-    "replacer",
-    "provider",
-    "sendChat",
-    "inlay",
-    "globalStyle",
-] as const;
 type PluginPermission = (typeof pluginPermissions)[number];
 
 /** The plugin as it was loaded: the hash of this script, not of the database copy, keys its grants. */
@@ -1060,8 +1053,6 @@ const forgetPluginPermissions = (pluginName: string) => {
     }
 };
 
-const permissionTimeKeys = (name: string) =>
-    pluginPermissions.map((permission) => `${name}_${permission}_lastGrantTime`);
 const scriptHash = (script: string) => hasher(new TextEncoder().encode(script));
 
 /**
@@ -1091,22 +1082,12 @@ export async function resetPluginPermissions(name: string, script: string): Prom
 
 /** Keeps grants for installed scripts and scripts still running during a deferred reload. */
 export async function removeOrphanPluginPermissionGrants(): Promise<void> {
-    const identities = [...(settings.plugins ?? []), ...v3PluginInstances];
-    const scripts = new Set(identities.map(({ script }) => script));
-    const timeKeys = new Set(identities.flatMap(({ name }) => permissionTimeKeys(name)));
-    const hashes = new Set(await Promise.all([...scripts].map(scriptHash)));
-    await revokePermissionGrants(
-        (key) => !hashes.has(key.split("_", 1)[0]),
-        (key) => !timeKeys.has(key),
-    );
+    return cleanPluginPermissionGrants([...(settings.plugins ?? []), ...v3PluginInstances], scriptHash);
 }
 
 type PluginV3ProviderOptions = PluginProviderOptions & {
     model?: LLMModel;
 };
-
-/** Provider model metadata; reset this array in place after unload because model-list consumers retain it. */
-export const customV3ProviderMetaStore: LLMModel[] = [];
 
 /** Read at prompt time so consent uses the current UI language. */
 const permissionConsentTexts: Record<PluginPermission, () => string> = {
@@ -4609,6 +4590,7 @@ export const makeRisuaiAPIV3 = (
 export type V3PluginInstance = PluginIdentity & {
     /** The entry the instance was loaded with: its API reads the name and `allowedIPC` there. */
     plugin: RisuPlugin;
+    executableScript: string;
     host: SandboxHost;
     record: PluginInstanceRecord;
 };
@@ -4874,7 +4856,7 @@ export function startChatInstance(main: V3PluginInstance, chatRef: ChatRef): Cha
     });
     startReadyDeadline(instance, life);
     try {
-        host.run(iframe, identity.script, {
+        host.run(iframe, main.executableScript, {
             ...(settings.ui.enableDevTools ? { guestPrelude: databaseAccessRecorderScript(identity.name) } : {}),
             modals: false,
         });
@@ -5167,12 +5149,14 @@ export async function loadV3Plugins(plugins: RisuPlugin[]) {
  * that guest startup settled; boot observes `SandboxHost.startup` separately.
  */
 export async function executePluginV3(plugin: RisuPlugin) {
-    const alreadyRunning = v3PluginInstances.find((p) => p.name === plugin.name);
-    if (alreadyRunning) {
+    const executableScript =
+        plugin.scriptLanguage === "typescript"
+            ? await (await import("./transpiler")).pluginCodeTranspiler(plugin.script)
+            : plugin.script;
+    if (v3PluginInstances.some(({ name }) => name === plugin.name)) {
         console.log(`[RisuAI Plugin: ${plugin.name}] Plugin is already running. Skipping load.`);
         return;
     }
-
     const iframe = document.createElement("iframe");
     iframe.style.display = "none";
     document.body.appendChild(iframe);
@@ -5188,7 +5172,7 @@ export async function executePluginV3(plugin: RisuPlugin) {
         // Developer diagnostics are selected at load time; changing the setting applies on the next load.
         host.run(
             iframe,
-            identity.script,
+            executableScript,
             settings.ui.enableDevTools ? { guestPrelude: databaseAccessRecorderScript(plugin.name) } : undefined,
         );
     } catch (error) {
@@ -5206,6 +5190,7 @@ export async function executePluginV3(plugin: RisuPlugin) {
     v3PluginInstances.push({
         ...identity,
         plugin,
+        executableScript,
         host,
         record,
     });
@@ -5229,3 +5214,15 @@ globalThis.__debugV3Plugin = (code: string | Function, pluginName: string = "") 
     }
     return instance.host.executeInIframe(code);
 };
+
+registerV3Runtime(
+    {
+        getV3PluginInstance,
+        loadV3Plugins,
+        onPluginWorkChange,
+        pluginGuestsSettled,
+        pluginWorkIdle,
+        removeOrphanPluginPermissionGrants,
+    },
+    () => v3PluginInstances.length > 0,
+);

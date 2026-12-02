@@ -489,9 +489,9 @@ it("restarts Log pagination on a changed revision without keeping older rows", a
     more.click();
     await settle();
     expect(reads("runs").map(([url]) => url)).toEqual([
-        "/api/memory/structured/c/k/runs?cursor=0",
-        "/api/memory/structured/c/k/runs?cursor=1&revision=r1",
-        "/api/memory/structured/c/k/runs?cursor=0",
+        "/api/memory/structured/c/k/runs?cursor=0&view=summary",
+        "/api/memory/structured/c/k/runs?cursor=1&revision=r1&view=summary",
+        "/api/memory/structured/c/k/runs?cursor=0&view=summary",
     ]);
     expect(target.textContent).toContain("replacement");
     expect(target.textContent).not.toContain("discarded");

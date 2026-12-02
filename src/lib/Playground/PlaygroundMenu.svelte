@@ -1,24 +1,31 @@
+<script module lang="ts">
+    import { lazyComponent } from "src/ts/gui/lazyComponent.svelte";
+
+    const tools: Partial<Record<number, ReturnType<typeof lazyComponent<import("svelte").Component>>>> = {
+        3: lazyComponent(() => import("./PlaygroundEmbedding.svelte")),
+        4: lazyComponent(() => import("./PlaygroundTokenizer.svelte")),
+        5: lazyComponent(() => import("./PlaygroundSyntax.svelte")),
+        6: lazyComponent(() => import("./PlaygroundJinja.svelte")),
+        7: lazyComponent(() => import("./PlaygroundImageGen.svelte")),
+        8: lazyComponent(() => import("./PlaygroundParser.svelte")),
+        9: lazyComponent(() => import("./PlaygroundSubtitle.svelte")),
+        10: lazyComponent(() => import("./PlaygroundImageTrans.svelte")),
+        11: lazyComponent(() => import("./PlaygroundTranslation.svelte")),
+        12: lazyComponent(() => import("./PlaygroundMCP.svelte")),
+        13: lazyComponent(() => import("./PlaygroundDocs.svelte")),
+        14: lazyComponent(() => import("./PlaygroundInlayExplorer.svelte")),
+        101: lazyComponent(() => import("./ToolConversion.svelte")),
+    };
+</script>
+
 <script lang="ts">
     import { ArrowLeft } from "@lucide/svelte";
     import { language } from "src/lang";
     import { PlaygroundStore, SizeStore } from "src/ts/stores.svelte";
-    import PlaygroundEmbedding from "./PlaygroundEmbedding.svelte";
-    import PlaygroundTokenizer from "./PlaygroundTokenizer.svelte";
-    import PlaygroundJinja from "./PlaygroundJinja.svelte";
-    import PlaygroundSyntax from "./PlaygroundSyntax.svelte";
     import { createBlankChar } from "src/ts/characters";
     import { ensureChat } from "src/ts/storage/chatStore.svelte";
     import { addCharacter, characterList, type ClientCharacter } from "src/ts/storage/characterStore.svelte";
     import { selectCharacter } from "src/ts/storage/selection.svelte";
-    import PlaygroundImageGen from "./PlaygroundImageGen.svelte";
-    import PlaygroundParser from "./PlaygroundParser.svelte";
-    import ToolConversion from "./ToolConversion.svelte";
-    import PlaygroundSubtitle from "./PlaygroundSubtitle.svelte";
-    import PlaygroundImageTrans from "./PlaygroundImageTrans.svelte";
-    import PlaygroundTranslation from "./PlaygroundTranslation.svelte";
-    import PlaygroundMcp from "./PlaygroundMCP.svelte";
-    import PlaygroundDocs from "./PlaygroundDocs.svelte";
-    import PlaygroundInlayExplorer from "./PlaygroundInlayExplorer.svelte";
 
     let easterEggTouch = $state(0);
 
@@ -43,6 +50,7 @@
 
         playgroundChat();
     };
+    const Tool = $derived(tools[$PlaygroundStore]?.component);
 </script>
 
 <div class="h-full w-full flex flex-col overflow-y-auto items-center">
@@ -189,47 +197,8 @@
                 </button>
             </div>
 
-            {#if $PlaygroundStore === 2}
-                <!-- <PlaygroundChat/> -->
-            {/if}
-            {#if $PlaygroundStore === 3}
-                <PlaygroundEmbedding />
-            {/if}
-            {#if $PlaygroundStore === 4}
-                <PlaygroundTokenizer />
-            {/if}
-            {#if $PlaygroundStore === 5}
-                <PlaygroundSyntax />
-            {/if}
-            {#if $PlaygroundStore === 6}
-                <PlaygroundJinja />
-            {/if}
-            {#if $PlaygroundStore === 7}
-                <PlaygroundImageGen />
-            {/if}
-            {#if $PlaygroundStore === 8}
-                <PlaygroundParser />
-            {/if}
-            {#if $PlaygroundStore === 9}
-                <PlaygroundSubtitle />
-            {/if}
-            {#if $PlaygroundStore === 10}
-                <PlaygroundImageTrans />
-            {/if}
-            {#if $PlaygroundStore === 11}
-                <PlaygroundTranslation />
-            {/if}
-            {#if $PlaygroundStore === 12}
-                <PlaygroundMcp />
-            {/if}
-            {#if $PlaygroundStore === 13}
-                <PlaygroundDocs />
-            {/if}
-            {#if $PlaygroundStore === 14}
-                <PlaygroundInlayExplorer />
-            {/if}
-            {#if $PlaygroundStore === 101}
-                <ToolConversion />
+            {#if Tool}
+                <Tool />
             {/if}
         </div>
     {/if}

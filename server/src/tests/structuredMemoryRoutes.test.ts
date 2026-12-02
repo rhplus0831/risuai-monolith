@@ -1564,3 +1564,102 @@ it("exports trashed pages only when the package explicitly includes trash", asyn
         next: null,
     });
 });
+
+it("continues a bounded newest-first coverage window without gaps or repeated rows", async () => {
+    const s = await server();
+    const revision = s.write({ events: ["z", "a", "m"].map((id) => event(id)) });
+    const url = `${base}/coverage?direction=desc&limit=2`;
+    const first = await answer(await s.request(url));
+    expect(first.events.map(({ id }: { id: string }) => id)).toEqual(["m", "a"]);
+    expect(first).toMatchObject({ revision, next: expect.any(Number) });
+    const second = await answer(
+        await s.request(`${url}&${new URLSearchParams({ cursor: String(first.next), revision })}`),
+    );
+    expect(second.events.map(({ id }: { id: string }) => id)).toEqual(["z"]);
+    expect(second).toMatchObject({ revision, next: null });
+
+    for (const query of ["direction=newest", "direction=desc&direction=asc", "limit=0", "limit=501", "limit=1.5"]) {
+        expect((await s.request(`${base}/coverage?${query}`)).status, query).toBe(400);
+    }
+});
+
+it("returns only the requested story summaries and validates the selection", async () => {
+    const s = await server();
+    const revision = s.write({ events: [event("unrequested"), event("gate/one", "The gate opened.")] });
+    const url = (ids: string) => `${base}/story?${new URLSearchParams({ ids })}`;
+    expect(await answer(await s.request(url("missing,gate/one")))).toEqual({
+        revision,
+        next: null,
+        events: [{ id: "gate/one", summary: "The gate opened.", storyTime: { text: "Morning" }, participants: [] }],
+    });
+    for (const ids of ["", "gate/one,..", Array.from({ length: 201 }, (_, i) => `e${i}`).join(",")]) {
+        expect((await s.request(url(ids))).status).toBe(400);
+    }
+});
+
+it("looks up only the requested threads, skipping missing IDs and rejecting invalid selections", async () => {
+    const s = await server();
+    const wanted: MemoryThread = { id: "t/1", title: "The promise", who: [], state: "paused" };
+    const revision = s.write({ threads: [{ ...wanted, id: "unrequested" }, wanted] });
+    const url = (ids: string) => `${base}/threads?${new URLSearchParams({ ids })}`;
+    expect(await answer(await s.request(url("missing,t/1")))).toEqual({
+        revision,
+        next: null,
+        rebuild: null,
+        threads: [wanted],
+    });
+    for (const ids of ["t/1,", ".", Array.from({ length: 21 }, (_, i) => `t${i}`).join(",")]) {
+        expect((await s.request(url(ids))).status).toBe(400);
+    }
+});
+
+it("lists slim Log rows and returns the full public run by ID", async () => {
+    const s = await server();
+    const baseRun = run("run/one", "recorded");
+    const row = {
+        ...baseRun,
+        eventId: "event",
+        analysis: { event: { title: "Analysis title" } } as NonNullable<MemoryRun["analysis"]>,
+        patches: [],
+        patchInput: "Patch input",
+        rawAnalysis: "Raw analysis",
+        rawPatch: "Raw patch",
+        receipt: {
+            state: "recorded" as const,
+            eventId: "event",
+            patchDeferred: true as const,
+            pages: [{ pageId: "gate", title: "The gate", created: true, sections: [] }],
+            refused: [],
+            unverified: [],
+            warnings: [],
+        },
+    };
+    const revision = s.write({ runs: [row] });
+    const summary = await answer(await s.request(`${base}/runs?view=summary`));
+    expect(summary).toMatchObject({ revision, total: 1, next: null });
+    expect(summary.runs).toEqual([
+        {
+            id: row.id,
+            result: row.result,
+            model: row.model,
+            eventId: row.eventId,
+            window: row.window,
+            inputTokens: row.inputTokens,
+            outputTokens: row.outputTokens,
+            durationMs: row.durationMs,
+            error: row.error,
+            receipt: { state: "recorded", eventId: "event", patchDeferred: true, warnings: [] },
+            detailOmitted: true,
+        },
+    ]);
+    expect((await s.request(`${base}/runs?view=unknown`)).status).toBe(400);
+
+    const publicRun = { ...row };
+    delete publicRun.input;
+    delete publicRun.settingsFingerprint;
+    expect(await answer(await s.request(`${base}/runs/${encodeURIComponent(row.id)}`))).toEqual({
+        revision,
+        run: publicRun,
+    });
+    expect(await answer(await s.request(`${base}/runs/missing`), 404)).toMatchObject({ reason: "recordGone" });
+});

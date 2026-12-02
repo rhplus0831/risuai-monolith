@@ -4,6 +4,8 @@ interface ProviderPlugin {
     name: string;
     displayName?: string;
     script: string;
+    /** Source saved before it can be compiled, such as an update to a disabled plugin. */
+    scriptLanguage?: "typescript";
     arguments: { [key: string]: "int" | "string" | string[] };
     realArg: { [key: string]: number | string };
     version?: "3.0";

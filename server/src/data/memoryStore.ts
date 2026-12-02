@@ -1310,7 +1310,7 @@ export function createMemoryTables(db: DatabaseSync, tokens: TokenFunctions) {
         readKindPage(
             characterId: string,
             chatId: string,
-            kind: "runs" | "threads",
+            kind: "events" | "runs" | "threads",
             { cursor, direction, byteBudget, rowCap = Infinity }: MemoryPageOptions,
         ): MemoryContentsPage | null {
             const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;

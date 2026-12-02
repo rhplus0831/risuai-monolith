@@ -1,3 +1,9 @@
+<script module lang="ts">
+    import { lazyComponent } from "src/ts/gui/lazyComponent.svelte";
+
+    const moduleChatMenu = lazyComponent(() => import("../Setting/Pages/Module/ModuleChatMenu.svelte"));
+</script>
+
 <script lang="ts">
     import { untrack } from "svelte";
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
@@ -12,7 +18,6 @@
     import TransitionImage from "./TransitionImage.svelte";
     import BackgroundDom from "./BackgroundDom.svelte";
     import SideBarArrow from "../UI/GUI/SideBarArrow.svelte";
-    import ModuleChatMenu from "../Setting/Pages/Module/ModuleChatMenu.svelte";
 
     /**
      * The chat screen's layout around `DefaultChatScreen.svelte`: the `waifu` theme puts the selected character's
@@ -99,8 +104,8 @@
             openChatList = false;
         }}
     />
-{:else if openModuleList}
-    <ModuleChatMenu
+{:else if openModuleList && moduleChatMenu.component}
+    <moduleChatMenu.component
         close={() => {
             openModuleList = false;
         }}

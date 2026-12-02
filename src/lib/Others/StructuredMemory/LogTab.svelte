@@ -12,6 +12,7 @@
         memoryRunView,
         readStructuredMemoryContents,
         readStructuredMemoryRuns,
+        readStructuredMemoryRunDetail,
         type MemoryPanelTabProps,
         type MemoryRunView,
     } from "src/ts/process/structuredMemory.svelte";
@@ -67,6 +68,9 @@
     let filter = $state<(typeof filters)[number]>("all");
 
     let runs = $state.raw<StructuredMemoryLogRun[]>([]);
+    type Detail = StructuredMemoryLogRun | { error: string } | "loading";
+    let details = $state.raw(new Map<string, Detail>());
+    let detailController = new AbortController();
     let contents = $state.raw<StructuredMemoryContentsAnswer | null>(null);
     let summary = $state.raw<StructuredMemoryRunsSummary | "unavailable" | undefined>(undefined);
     let total = $state(0);
@@ -83,6 +87,7 @@
     let mounted = true;
     onDestroy(() => {
         mounted = false;
+        detailController.abort();
     });
 
     const views = $derived(runs.map((run) => memoryRunView(run)));
@@ -145,8 +150,14 @@
         const ref = chatRef;
         const number = ++readNumber;
         reading = true;
-        if (cursor === 0) void readContents(ref);
-        const result = await readStructuredMemoryRuns(ref, cursor, tiedTo);
+        if (cursor === 0) {
+            detailController.abort();
+            detailController = new AbortController();
+            details = new Map();
+            expanded = new Set();
+            void readContents(ref);
+        }
+        const result = await readStructuredMemoryRuns(ref, cursor, tiedTo, { summary: true });
         if (!mounted || number !== readNumber || !sameChat(ref)) return;
         if (result.outcome === "refused" && result.reason === "changed" && tiedTo !== undefined) {
             void readRound(0, [], undefined);
@@ -168,12 +179,34 @@
 
     $effect(() => {
         refresh;
+        chatRef.chaId;
+        chatRef.chatId;
         untrack(() => void readRound(0, [], undefined));
     });
 
+    function setDetail(id: string, detail: Detail) {
+        details = new Map(details).set(id, detail);
+    }
+
+    async function loadDetail(id: string) {
+        const ref = chatRef;
+        const signal = detailController.signal;
+        setDetail(id, "loading");
+        const result = await readStructuredMemoryRunDetail(ref, id, { revision, signal });
+        if (signal.aborted || !sameChat(ref)) return;
+        setDetail(id, result.outcome === "ok" ? result.value.run : { error: memoryReadFailureText(result) });
+    }
+
     function toggle(id: string) {
         const nextExpanded = new Set(expanded);
-        if (!nextExpanded.delete(id)) nextExpanded.add(id);
+        if (!nextExpanded.delete(id)) {
+            nextExpanded.add(id);
+            const row = runs.find((run) => run.id === id);
+            const detail = details.get(id);
+            if (row && "detailOmitted" in row && (!detail || (detail !== "loading" && !("id" in detail)))) {
+                void loadDetail(id);
+            }
+        }
         expanded = nextExpanded;
     }
 
@@ -594,27 +627,35 @@
                         </span>
                     </button>
                     {#if isExpanded}
-                        {@const sources = { contents, receipt: { pages: view.changes }, run: view }}
-                        {@const resolvePage = memoryEntityResolver("page", sources)}
-                        {@const resolveThread = memoryEntityResolver("thread", sources)}
-                        <div class="flex min-w-0 flex-col gap-3 border-t border-darkborderc p-2">
-                            <section class="space-y-2">
-                                <h3 class="font-semibold">{text.tokenBreakdown}</h3>
-                                <RunTokenBreakdown
-                                    input={view.inputTokens}
-                                    output={view.outputTokens}
-                                    usage={view.usage}
-                                    showStages
-                                />
-                            </section>
-                            {@render appliedChanges(view, resolvePage)}
-                            {#if hasDetails(view)}
-                                <section class="flex min-w-0 flex-col gap-1 border-t border-darkborderc pt-2">
-                                    <h3 class="font-semibold">{text.details}</h3>
-                                    {@render extraction(view, resolvePage, resolveThread)}
+                        {@const detail = details.get(view.id)}
+                        {#if detail === "loading"}
+                            <p class="p-2 text-textcolor2" role="status">{panelText.loading}</p>
+                        {:else if detail && !("id" in detail)}
+                            <p class="p-2 text-draculared" role="alert">{detail.error}</p>
+                        {:else}
+                            {@const fullView = detail ? memoryRunView(detail) : view}
+                            {@const sources = { contents, receipt: { pages: fullView.changes }, run: fullView }}
+                            {@const resolvePage = memoryEntityResolver("page", sources)}
+                            {@const resolveThread = memoryEntityResolver("thread", sources)}
+                            <div class="flex min-w-0 flex-col gap-3 border-t border-darkborderc p-2">
+                                <section class="space-y-2">
+                                    <h3 class="font-semibold">{text.tokenBreakdown}</h3>
+                                    <RunTokenBreakdown
+                                        input={fullView.inputTokens}
+                                        output={fullView.outputTokens}
+                                        usage={fullView.usage}
+                                        showStages
+                                    />
                                 </section>
-                            {/if}
-                        </div>
+                                {@render appliedChanges(fullView, resolvePage)}
+                                {#if hasDetails(fullView)}
+                                    <section class="flex min-w-0 flex-col gap-1 border-t border-darkborderc pt-2">
+                                        <h3 class="font-semibold">{text.details}</h3>
+                                        {@render extraction(fullView, resolvePage, resolveThread)}
+                                    </section>
+                                {/if}
+                            </div>
+                        {/if}
                     {/if}
                 </li>
             {/each}

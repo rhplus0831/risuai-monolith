@@ -25,6 +25,7 @@ import {
     type StreamResponseChunk,
     type ToolCallRecord,
 } from "../../../../shared/llm/request.ts";
+import { isPlainObject } from "../../../../shared/valueKinds.ts";
 import { RESOURCE_EPOCH_HEADER } from "../../../../shared/resources.ts";
 import { language } from "src/lang";
 import { alertError } from "src/ts/alert";
@@ -369,6 +370,110 @@ export async function requestServer(
         scope,
         targetsHeld,
     });
+}
+
+type OocTransportResult =
+    | { kind: "answer"; answer: Promise<ClientResponse> }
+    | { kind: "olderServer" }
+    | { kind: "error"; message: string; code?: string };
+
+/** Requests the answer after the caller has saved the exchange. The existing SSE reader owns stream cancellation. */
+export async function requestServerOoc(
+    ref: ChatRef,
+    exchangeId: string,
+    scope: { presetId: string; modelPresetId: string; personaId: string },
+    model: LLMModel,
+    signal: AbortSignal,
+    targetsHeld: () => boolean,
+): Promise<OocTransportResult> {
+    signal.throwIfAborted();
+    const controller = new AbortController();
+    const abort = () => controller.abort(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    const detach = () => signal.removeEventListener("abort", abort);
+    const clientId = generationClientId();
+    try {
+        const response = await authFetch(
+            "/api/ooc/answer",
+            {
+                method: "POST",
+                headers: { "content-type": "application/json", [RESOURCE_EPOCH_HEADER]: getResourceEpoch() },
+                body: JSON.stringify({
+                    characterId: ref.chaId,
+                    chatId: ref.chatId,
+                    oocExchangeId: exchangeId,
+                    clientId,
+                    mode: "model",
+                    context: {
+                        ...scope,
+                        selectedPersonaId: scope.personaId,
+                        selectedCharacterId: ref.chaId,
+                        speakerId: null,
+                        mainModel: { imageInput: model.flags.includes(LLMFlags.hasImageInput) },
+                        tokenizer: tabTokenScope(scope, model),
+                        client: {
+                            viewport: { width: window.innerWidth, height: window.innerHeight },
+                            browserLanguage: navigator.language,
+                        },
+                    },
+                    ...(isDynamicModel(model.id) ? { dynamicModel: model } : {}),
+                }),
+                signal: controller.signal,
+                cache: "no-store",
+            },
+            {
+                beforeDispatch: () => {
+                    if (!targetsHeld()) throw new Error("The chat this request is for no longer exists");
+                },
+            },
+        );
+        if (response.ok && response.body) {
+            return {
+                kind: "answer",
+                answer: readEvents(response.body, {
+                    controller,
+                    detach,
+                    clientId,
+                    chatRef: ref,
+                    parseChatRef: ref,
+                    toolChatRef: ref,
+                    scope,
+                    targetsHeld,
+                }),
+            };
+        }
+        detach();
+        const parsed = await response.json().catch(() => null);
+        const error = isPlainObject(parsed) ? parsed : {};
+        const code =
+            typeof error.code === "string" ? error.code : typeof error.reason === "string" ? error.reason : undefined;
+        const message = typeof error.error === "string" ? error.error : `HTTP ${response.status}`;
+        if (response.status === 412 && error.error === "EpochMismatch" && typeof error.epoch === "string") {
+            throw epochMismatch(error.epoch);
+        }
+        if (
+            response.status === 404 &&
+            !code &&
+            (error.error === undefined || error.error === "Not found" || error.error === "Not Found")
+        ) {
+            return { kind: "olderServer" };
+        }
+        if (error.error === "chatBindingMismatch") {
+            void loadChat(ref).catch((loadError) => console.error("[Request]", loadError));
+            return { kind: "error", message: language.chatBinding.mismatch, code: "chatBindingMismatch" };
+        }
+        if (error.error === "chatBindingIncomplete") {
+            return {
+                kind: "error",
+                message: chatBindingRefusalText(Array.isArray(error.problems) ? error.problems : []),
+                code: "chatBindingIncomplete",
+            };
+        }
+        return { kind: "error", message, code };
+    } catch (error) {
+        detach();
+        throw error;
+    }
 }
 
 /**

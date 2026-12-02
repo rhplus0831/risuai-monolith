@@ -1,3 +1,9 @@
+<script module lang="ts">
+    import { lazyComponent } from "src/ts/gui/lazyComponent.svelte";
+
+    const realmPopUpScreen = lazyComponent(() => import("./RealmPopUp.svelte"));
+</script>
+
 <script lang="ts">
     import { downloadRisuHub, getRisuHub, hubAdditionalHTML, type hubType } from "src/ts/characterCards";
     import { ArrowLeft, ArrowRight, MenuIcon, SearchIcon, XIcon } from "@lucide/svelte";
@@ -5,7 +11,6 @@
     import { language } from "src/lang";
     import { trimMarkdown } from "src/ts/parser/parser.svelte";
     import RisuHubIcon from "./RealmHubIcon.svelte";
-    import RealmPopUp from "./RealmPopUp.svelte";
     import RealmBlockedCreators from "./RealmBlockedCreators.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { filterBlockedRealmCards } from "src/ts/realmBlocking";
@@ -185,7 +190,9 @@
 {/if}
 
 {#if openedData}
-    <RealmPopUp bind:openedData />
+    {#if realmPopUpScreen.component}
+        <realmPopUpScreen.component bind:openedData />
+    {/if}
 {/if}
 
 {#if blockedCreatorsOpen}
