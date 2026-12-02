@@ -1,6 +1,6 @@
 # Auxiliary Secrets Write-Only (2026-12-02)
 
-Status: slices landed: 1 (3f8fac17d). Audited before its run:
+Status: slices landed: 1 (3f8fac17d), 2 (7694016f9). Audited before its run:
 [report](../reports/audits/plan-runner/auxiliary-secrets-write-only-2026-12-02.md) (no P1 open; A4 is a
 Limitation and A7 narrowed D10).
 
