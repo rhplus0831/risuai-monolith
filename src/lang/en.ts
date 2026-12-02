@@ -1977,6 +1977,8 @@ export const languageEnglish = {
     chatCreateRefused:
         "This chat could not be created. Your local messages were kept—retry, export, or discard them from the refusal banner.",
     resourceSaveTimedOut: "Save request timed out. Try again shortly.",
+    auxSettingsSaveFailed:
+        "Request stopped because the service settings could not be saved. Check your settings and try again.",
     resourceSaveUnconfirmed: "Save not confirmed yet; retrying. Keep this page open.",
     resourceRecordRefused: "This item could not be saved. Other items continue saving; edit it to try again.",
     chatSaveRefused: "This chat change was refused. Retry, export, or discard it from the refusal banner.",

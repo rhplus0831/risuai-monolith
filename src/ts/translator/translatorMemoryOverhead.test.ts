@@ -26,14 +26,16 @@ vi.mock("src/ts/process/modules", () => ({
     getModuleRegexScripts: vi.fn(() => []),
 }));
 vi.mock("src/ts/model/modellist", () => ({ getModelInfoForMode: vi.fn(() => ({ id: "gpt-test" })) }));
-vi.mock("src/ts/globalApi.svelte", async () =>
-    (await import("src/ts/tests/globalApiMock")).createGlobalApiMock({
-        globalFetch: vi.fn(async (_url: string, init: { body: { text: string[] } }) => ({
-            ok: true,
-            data: { translations: [{ text: `T:${init.body.text[0]}` }] },
-        })),
-    }),
-);
+vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
+// The stored DeepL key makes every request an auxiliary operation sent through the server.
+vi.mock("src/ts/network/auxFetch", () => ({
+    auxFetch: vi.fn(),
+    auxFetchJson: vi.fn(async (_op: string, _url: string, init: { body: { text: string[] } }) => ({
+        ok: true,
+        data: { translations: [{ text: `T:${init.body.text[0]}` }] },
+        status: 200,
+    })),
+}));
 vi.mock("src/ts/util", () => ({
     getNodetextToSentence: vi.fn(),
     sleep: vi.fn(async () => undefined),
@@ -43,12 +45,14 @@ vi.mock("src/ts/util", () => ({
 }));
 
 import { globalFetch } from "src/ts/globalApi.svelte";
+import { auxFetchJson } from "src/ts/network/auxFetch";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { translate } from "./translator";
 
-const fetches = () => vi.mocked(globalFetch).mock.calls.length;
+const fetches = () => vi.mocked(auxFetchJson).mock.calls.length;
 
 beforeEach(() => {
+    vi.mocked(auxFetchJson).mockClear();
     vi.mocked(globalFetch).mockClear();
     installFlatDatabase({
         characters: [],
@@ -62,7 +66,7 @@ beforeEach(() => {
 // Evict any earlier pair through the public boundary, including this oversized pair itself.
 async function emptyCache() {
     await translate("clear".repeat(400_001), false);
-    vi.mocked(globalFetch).mockClear();
+    vi.mocked(auxFetchJson).mockClear();
 }
 const tiny = (i: number) => `p${String(i).padStart(4, "0")}`;
 

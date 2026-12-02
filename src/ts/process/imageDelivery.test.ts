@@ -10,6 +10,7 @@ const deps = vi.hoisted(() => ({
     globalFetch: vi.fn(),
     fetchNative: vi.fn(),
     fetch: vi.fn(),
+    auxFetch: vi.fn(),
     auxFetchJson: vi.fn(),
     request: vi.fn(),
     zip: vi.fn(),
@@ -22,7 +23,8 @@ vi.mock("../globalApi.svelte", async () =>
         fetchNative: deps.fetchNative,
     }),
 );
-vi.mock("../network/auxFetch", () => ({ auxFetchJson: deps.auxFetchJson }));
+// Requests that use a stored key (OpenAI, Gemini, Stability, WaveSpeed, a NovelAI key) go through the server.
+vi.mock("../network/auxFetch", () => ({ auxFetch: deps.auxFetch, auxFetchJson: deps.auxFetchJson }));
 vi.mock("./request/request", () => ({ requestChatData: deps.request }));
 vi.mock("./processzip", () => ({ processZip: deps.zip }));
 vi.mock("../alert", async () =>
@@ -76,6 +78,17 @@ const imagen = {
     status: 200,
     data: { predictions: [{ bytesBase64Encoded: "AQID", mimeType: "image/png" }] },
 };
+const stabilityKey = "stability-fixture-key";
+const wavespeedKey = "wavespeed-fixture-key";
+const wavespeedOutput = "https://images.test/file";
+/** WaveSpeed's submit and result poll, both auxiliary operations with the stored key. */
+function wavespeedTask(url: string) {
+    if (url === "https://api.wavespeed.ai/api/v3/image-model")
+        return { ok: true, status: 200, data: { data: { id: "generated" } } };
+    if (url === "https://api.wavespeed.ai/api/v3/predictions/generated/result")
+        return { ok: true, status: 200, data: { data: { status: "completed", outputs: [wavespeedOutput] } } };
+    throw new Error(`Unexpected WaveSpeed operation URL ${url}`);
+}
 const jobs: string[] = [];
 function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -102,7 +115,7 @@ beforeEach(() => {
         NAIImgConfig: {},
         NAIImgUrl: "https://novelai.test",
         stabilityModel: "core",
-        stabilityKey: "test",
+        stabilityKey,
         falModel: "fal-ai/flux-pro",
         comfyUiUrl: "https://comfy.test",
         comfyConfig: {
@@ -117,7 +130,7 @@ beforeEach(() => {
             timeout: 10,
         },
         openaiCompatImage: { url: "https://compat.test" },
-        wavespeedImage: { key: "test", model: "image-model" },
+        wavespeedImage: { key: wavespeedKey, model: "image-model" },
     });
     deps.request.mockResolvedValue({ type: "success", result: "a quiet garden" });
     deps.auxFetchJson.mockResolvedValue(imagen);
@@ -139,7 +152,8 @@ describe("generated image delivery", () => {
         settings.memoryTranslateMedia.sdProvider = "stability";
         const pending = deferred<Response>();
         const error = new Error("Image provider unavailable");
-        deps.fetchNative
+        // The stored Stability key sends both runs through the server's auxiliary operation.
+        deps.auxFetch
             .mockReturnValueOnce(pending.promise)
             .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3])));
         deps.clickResult.mockImplementation((result: Promise<void>) => result.catch(() => {}));
@@ -162,7 +176,9 @@ describe("generated image delivery", () => {
             button.click();
             await deps.clickResult.mock.lastCall![0];
             flushSync();
-            expect(deps.fetchNative).toHaveBeenCalledTimes(2);
+            expect(deps.auxFetch).toHaveBeenCalledTimes(2);
+            expect(deps.auxFetch.mock.calls.map(([op]) => op)).toEqual(["stability-image", "stability-image"]);
+            expect(deps.fetchNative).not.toHaveBeenCalled();
             expect(target.querySelector("img")?.getAttribute("src")).toBe(uri);
         } finally {
             await unmount(component);
@@ -280,12 +296,8 @@ describe("generated image delivery", () => {
                     case "openai-compat":
                         return delayed({ ok: true, data: { data: [{ b64_json: "AQID" }] } });
                     case "wavespeed":
-                        if (url.endsWith("/image-model")) return { ok: true, data: { data: { id: "generated" } } };
-                        if (url.endsWith("/result"))
-                            return {
-                                ok: true,
-                                data: { data: { status: "completed", outputs: ["https://images.test/file"] } },
-                            };
+                        // Only the output download, which carries no key, stays on globalFetch.
+                        if (url !== wavespeedOutput) throw new Error(`Unexpected WaveSpeed globalFetch ${url}`);
                         return delayed({
                             ok: true,
                             data: new Uint8Array([1, 2, 3]),
@@ -296,9 +308,17 @@ describe("generated image delivery", () => {
                 }
             });
             deps.zip.mockImplementation(() => delayed(uri));
-            deps.auxFetchJson.mockImplementation(() =>
-                delayed(provider === "Imagen" ? imagen : { ok: true, data: { data: [{ b64_json: "AQID" }] } }),
+            deps.auxFetchJson.mockImplementation(async (_op: string, url: string) =>
+                provider === "wavespeed"
+                    ? wavespeedTask(url)
+                    : delayed(provider === "Imagen" ? imagen : { ok: true, data: { data: [{ b64_json: "AQID" }] } }),
             );
+            deps.auxFetch.mockImplementation(async (op: string) => {
+                if (provider !== "stability" || op !== "stability-image") {
+                    throw new Error(`Unexpected auxFetch ${op} for ${provider}`);
+                }
+                return delayed(bytes());
+            });
             deps.fetchNative.mockImplementation(async (url: string) =>
                 new URL(url).pathname === "/history/generated"
                     ? Response.json({
@@ -362,22 +382,32 @@ describe("image orientation", () => {
         },
     );
 
-    it("sends the NovelAI key only in the request header and never to the console", async () => {
+    it("sends no NovelAI key in the request and none to the console", async () => {
         const key = "pst-console-leak-check";
         settings.secrets.NAIApiKey = key;
         const consoleMethods = ["log", "info", "warn", "error", "debug"] as const;
         const spies = consoleMethods.map((method) => vi.spyOn(console, method).mockImplementation(() => {}));
+        deps.auxFetch.mockImplementation(async () => new Response(new Uint8Array([1, 2, 3])));
 
         for (const img2img of [false, true]) {
             settings.memoryTranslateMedia.NAII2I = img2img;
             settings.memoryTranslateMedia.NAIImgConfig.image = img2img ? "configured.png" : "";
             settings.memoryTranslateMedia.NAIImgConfig.base64image = img2img ? "AQID" : "";
-            deps.globalFetch.mockClear();
+            deps.auxFetch.mockClear();
+            deps.zip.mockClear();
             await expect(generateAIImage("garden", char, "blurry", "inlay")).resolves.toBe(uri);
-            const request = deps.globalFetch.mock.lastCall?.[1];
-            expect(request?.headers.Authorization, `NAII2I=${img2img}`).toBe(`Bearer ${key}`);
-            expect(request?.body.action, `NAII2I=${img2img}`).toBe(img2img ? "img2img" : "generate");
+            // The stored key stays on the server: not in the headers, the URL or the body.
+            expect(deps.auxFetch, `NAII2I=${img2img}`).toHaveBeenCalledOnce();
+            const [op, url, request] = deps.auxFetch.mock.lastCall!;
+            expect(op, `NAII2I=${img2img}`).toBe("novelai-image");
+            expect(url, `NAII2I=${img2img}`).toBe("https://novelai.test");
+            expect(request.headers?.Authorization, `NAII2I=${img2img}`).toBeUndefined();
+            expect(JSON.stringify(deps.auxFetch.mock.lastCall), `NAII2I=${img2img}`).not.toContain(key);
+            expect(request.body.action, `NAII2I=${img2img}`).toBe(img2img ? "img2img" : "generate");
+            // The zip bytes are read from the server's Response.
+            expect([...deps.zip.mock.lastCall![0]], `NAII2I=${img2img}`).toEqual([1, 2, 3]);
         }
+        expect(deps.globalFetch).not.toHaveBeenCalled();
 
         const printed = spies.flatMap((spy) => spy.mock.calls).map((args) => JSON.stringify(args));
         expect(printed.filter((line) => line.includes(key))).toEqual([]);
@@ -489,7 +519,7 @@ describe("cancellable image generation", () => {
         for (const delivery of ["", "inlay"]) {
             deps.alert.mockClear();
             // A successful HTTP status still does not make a JSON body an image.
-            deps.fetchNative.mockResolvedValueOnce(
+            deps.auxFetch.mockResolvedValueOnce(
                 new Response(errorBody, {
                     status: 200,
                     headers: { "Content-Type": "application/json; charset=utf-8" },
@@ -499,22 +529,31 @@ describe("cancellable image generation", () => {
 
             await expect(generateAIImage("garden", char, "blurry", delivery)).resolves.toBe(false);
             expect(deps.alert).toHaveBeenCalledOnce();
+            expect(deps.auxFetch.mock.lastCall![0]).toBe("stability-image");
             expect(get(CharEmotion)).toBe(before);
         }
+        expect(deps.fetchNative).not.toHaveBeenCalled();
     });
 
     it("sends Stability's form as multipart bytes with the boundary they were encoded with", async () => {
         settings.memoryTranslateMedia.sdProvider = "stability";
-        deps.fetchNative.mockResolvedValueOnce(
+        deps.auxFetch.mockResolvedValueOnce(
             new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "image/png" } }),
         );
 
         await expect(generateAIImage("garden", char, "blurry", "inlay")).resolves.toBe(uri);
-        const [url, init] = deps.fetchNative.mock.calls[0];
+        expect(deps.fetchNative).not.toHaveBeenCalled();
+        expect(deps.auxFetch).toHaveBeenCalledOnce();
+        const [op, url, init] = deps.auxFetch.mock.calls[0];
+        expect(op).toBe("stability-image");
         expect(url).toBe("https://api.stability.ai/v2beta/stable-image/generate/core");
         expect(init.method).toBe("POST");
-        expect(init.headers).toMatchObject({ authorization: "Bearer test", accept: "image/*" });
+        expect(init.headers).toMatchObject({ accept: "image/*" });
         expect(init.body).toBeInstanceOf(Uint8Array);
+        // The stored key stays on the server: not in the headers, the URL or the body.
+        expect(Object.keys(init.headers).map((name) => name.toLowerCase())).not.toContain("authorization");
+        expect(JSON.stringify([url, init.headers])).not.toContain(stabilityKey);
+        expect(new TextDecoder().decode(init.body)).not.toContain(stabilityKey);
         // The bytes read back as the form only under the boundary in the header sent with them.
         const form = await new Response(init.body, {
             headers: { "content-type": init.headers["content-type"] },
@@ -589,18 +628,26 @@ describe("cancellable image generation", () => {
         });
     });
 
+    const viaGlobalFetch = [[deps.globalFetch, "abortSignal", 1]] as const;
     it.each([
-        ["webui", deps.globalFetch, "abortSignal", 1],
-        ["novelai", deps.globalFetch, "abortSignal", 1],
-        ["dalle", deps.auxFetchJson, "signal", 1],
-        ["stability", deps.fetchNative, "signal", 1],
-        ["comfy", deps.globalFetch, "abortSignal", 1],
-        ["comfyui", deps.globalFetch, "abortSignal", 1],
-        ["fal", deps.globalFetch, "abortSignal", 1],
-        ["Imagen", deps.auxFetchJson, "signal", 1],
-        ["openai-compat", deps.globalFetch, "abortSignal", 1],
-        ["wavespeed", deps.globalFetch, "abortSignal", 3],
-    ] as const)("passes the caller's signal to every %s request", async (provider, transport, signalKey, requests) => {
+        ["webui", viaGlobalFetch],
+        ["novelai", viaGlobalFetch],
+        ["dalle", [[deps.auxFetchJson, "signal", 1]]],
+        ["stability", [[deps.auxFetch, "signal", 1]]],
+        ["comfy", viaGlobalFetch],
+        ["comfyui", viaGlobalFetch],
+        ["fal", viaGlobalFetch],
+        ["Imagen", [[deps.auxFetchJson, "signal", 1]]],
+        ["openai-compat", viaGlobalFetch],
+        // Submit and result poll go through the server; the keyless output download stays on globalFetch.
+        [
+            "wavespeed",
+            [
+                [deps.auxFetchJson, "signal", 2],
+                [deps.globalFetch, "abortSignal", 1],
+            ],
+        ],
+    ] as const)("passes the caller's signal to every %s request", async (provider, transports) => {
         settings.memoryTranslateMedia.sdProvider = provider;
         const { signal } = new AbortController();
         deps.globalFetch.mockImplementation(async (url: string) => {
@@ -617,31 +664,45 @@ describe("cancellable image generation", () => {
                 case "openai-compat":
                     return { ok: true, data: { data: [{ b64_json: "AQID" }] } };
                 case "wavespeed":
-                    if (url.endsWith("/image-model")) return { ok: true, data: { data: { id: "generated" } } };
-                    if (url.endsWith("/result"))
-                        return {
-                            ok: true,
-                            data: { data: { status: "completed", outputs: ["https://images.test/file"] } },
-                        };
+                    if (url !== wavespeedOutput) throw new Error(`Unexpected WaveSpeed globalFetch ${url}`);
                     return { ok: true, data: new Uint8Array([1, 2, 3]), headers: { "content-type": "image/png" } };
                 default:
                     throw new Error(`Unexpected transport for ${provider}`);
             }
         });
         deps.zip.mockResolvedValue(uri);
-        deps.auxFetchJson.mockResolvedValue(
-            provider === "Imagen" ? imagen : { ok: true, data: { data: [{ b64_json: "AQID" }] } },
+        deps.auxFetchJson.mockImplementation(async (_op: string, url: string) =>
+            provider === "wavespeed"
+                ? wavespeedTask(url)
+                : provider === "Imagen"
+                  ? imagen
+                  : { ok: true, data: { data: [{ b64_json: "AQID" }] } },
         );
-        if (provider === "stability") deps.fetchNative.mockResolvedValue(bytes());
-        else deps.fetchNative.mockResolvedValueOnce(Response.json(completedHistory)).mockResolvedValueOnce(bytes());
+        deps.auxFetch.mockImplementation(async () => bytes());
+        deps.fetchNative.mockResolvedValueOnce(Response.json(completedHistory)).mockResolvedValueOnce(bytes());
 
         await expect(generateAIImage("garden", char, "blurry", "inlay", { signal })).resolves.toBe(
             provider === "fal" ? "https://images.test/result.png" : uri,
         );
-        expect(transport).toHaveBeenCalledTimes(requests);
-        const optionsIndex = transport === deps.auxFetchJson ? 2 : 1;
-        for (const call of transport.mock.calls) {
-            expect(call[optionsIndex][signalKey]).toBe(signal);
+        for (const [transport, signalKey, requests] of transports) {
+            expect(transport).toHaveBeenCalledTimes(requests);
+            const optionsIndex = transport === deps.globalFetch ? 1 : 2;
+            for (const call of transport.mock.calls) {
+                expect(call[optionsIndex][signalKey]).toBe(signal);
+            }
+        }
+        if (provider === "stability") {
+            expect(deps.auxFetch.mock.calls[0][0]).toBe("stability-image");
+            expect(deps.fetchNative).not.toHaveBeenCalled();
+        }
+        if (provider === "wavespeed") {
+            expect(deps.auxFetchJson.mock.calls.map(([op]) => op)).toEqual(["wavespeed-submit", "wavespeed-result"]);
+            // No request the tab sends carries the WaveSpeed key, including the output download.
+            expect(deps.globalFetch.mock.calls[0][0]).toBe(wavespeedOutput);
+            expect(deps.globalFetch.mock.calls[0][1].headers?.Authorization).toBeUndefined();
+            expect(JSON.stringify([deps.auxFetchJson.mock.calls, deps.globalFetch.mock.calls])).not.toContain(
+                wavespeedKey,
+            );
         }
         if (provider === "comfy" || provider === "comfyui") {
             expect(deps.fetchNative).toHaveBeenCalledTimes(2);

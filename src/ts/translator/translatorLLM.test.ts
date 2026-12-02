@@ -68,6 +68,8 @@ vi.mock("src/ts/process/modules", () => ({
 }));
 vi.mock("src/ts/model/modellist", () => ({ getModelInfoForMode: vi.fn(() => ({ id: "gpt-test" })) }));
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
+// A stored DeepL key sends the DeepL request through the server's auxiliary operation.
+vi.mock("src/ts/network/auxFetch", () => ({ auxFetch: vi.fn(), auxFetchJson: vi.fn() }));
 vi.mock("src/ts/util", () => ({
     getNodetextToSentence: vi.fn(),
     sleep: vi.fn(async () => undefined),
@@ -78,6 +80,7 @@ vi.mock("src/ts/util", () => ({
 
 import type { Chat as ChatRecord } from "../../../shared/database.ts";
 import { globalFetch } from "src/ts/globalApi.svelte";
+import { auxFetchJson } from "src/ts/network/auxFetch";
 import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
 import { assembleChats, chatEntry, seedChats, selectChat } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter, selectModelPreset, selectPersona, selectPreset } from "src/ts/storage/selection.svelte";
@@ -1411,9 +1414,15 @@ describe("Exclude Chain-of-Thought", () => {
             translatorInputLanguage: "en",
             deeplOptions: { key: "k", freeApi: true },
         } as any);
-        vi.mocked(globalFetch).mockResolvedValueOnce({ ok: true, data: { translations: [{ text: "X" }] } } as never);
+        vi.mocked(auxFetchJson).mockResolvedValueOnce({
+            ok: true,
+            data: { translations: [{ text: "X" }] },
+            status: 200,
+        });
         await expect(runTranslator("<think>r</think>Hello", false, "ko", "en")).resolves.toBe("X");
-        expect(vi.mocked(globalFetch).mock.calls[0][1]).toMatchObject({ body: { text: ["<think>r</think>Hello"] } });
+        expect(vi.mocked(auxFetchJson).mock.calls[0][0]).toBe("deepl-free-translate");
+        expect(vi.mocked(auxFetchJson).mock.calls[0][2]).toMatchObject({ body: { text: ["<think>r</think>Hello"] } });
+        expect(globalFetch).not.toHaveBeenCalled();
         expect(request.requestChatData).not.toHaveBeenCalled();
         expect(await exportLLMCacheAsJSON()).toEqual({});
     });

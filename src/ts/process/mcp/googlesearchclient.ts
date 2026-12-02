@@ -1,7 +1,8 @@
 import { settings } from "../../storage/settingsViews.svelte";
 import { MCPClientLike } from "./internalmcp";
 import type { MCPTool, RPCToolCallContent } from "./mcplib";
-import { fetchNative } from "../../globalApi.svelte";
+import { auxFetch } from "../../network/auxFetch";
+import { auxSecretSet } from "../../storage/auxSecrets";
 import { alertInput } from "../../alert";
 import type { PluginCallContext } from "../../plugins/apiV3/pluginContext";
 import { updateSettings } from "../../storage/collectionStore.svelte";
@@ -36,10 +37,6 @@ export class GoogleSearchClient extends MCPClientLike {
     private initialized: boolean = false;
 
     // Read from the root settings on every use, so a change from another tab applies.
-    private get API_KEY() {
-        return settings.secrets.googleSearchCredentials?.apiKey ?? "";
-    }
-
     private get SEARCH_ENGINE_ID() {
         return settings.secrets.googleSearchCredentials?.searchEngineId ?? "";
     }
@@ -61,14 +58,14 @@ export class GoogleSearchClient extends MCPClientLike {
     }
 
     /**
-     * Reuses stored `googleSearchCredentials` when both fields are truthy. When prompting, missing,
+     * Reuses stored `googleSearchCredentials` when the key is set and the engine id is truthy. When prompting, missing,
      * cancelled, or whitespace-only API keys and engine ids reject before either value is written;
      * both accepted values are trimmed before the credentials are saved together.
      */
     private async initializeCredentials(): Promise<void> {
         const storedCredentials = settings.secrets.googleSearchCredentials;
 
-        if (storedCredentials && storedCredentials.apiKey && storedCredentials.searchEngineId) {
+        if (auxSecretSet("googleSearchCredentials.apiKey") && storedCredentials?.searchEngineId) {
             return;
         }
 
@@ -191,7 +188,7 @@ export class GoogleSearchClient extends MCPClientLike {
         ];
     }
 
-    /** Runs searches with the caller signal forwarded to fetchNative. */
+    /** Runs searches with the caller signal forwarded to auxFetch. */
     async callTool(
         toolName: string,
         args: any,
@@ -218,7 +215,6 @@ export class GoogleSearchClient extends MCPClientLike {
     private buildSearchUrl(query: string, extraParams: Record<string, string>): string {
         const baseUrl = "https://customsearch.googleapis.com/customsearch/v1";
         const params = new URLSearchParams({
-            key: this.API_KEY,
             cx: this.SEARCH_ENGINE_ID,
             q: query.trim(),
             ...extraParams,
@@ -233,7 +229,7 @@ export class GoogleSearchClient extends MCPClientLike {
             return [{ type: "text", text: "Search query cannot be empty." }];
         }
 
-        if (!this.API_KEY || !this.SEARCH_ENGINE_ID) {
+        if (!auxSecretSet("googleSearchCredentials.apiKey") || !this.SEARCH_ENGINE_ID) {
             return [{ type: "text", text: "Google Custom Search API key and Search Engine ID must be configured." }];
         }
 
@@ -250,7 +246,7 @@ export class GoogleSearchClient extends MCPClientLike {
             if (language) extraParams.hl = language;
 
             const url = this.buildSearchUrl(query, extraParams);
-            const response = await fetchNative(url, {
+            const response = await auxFetch("google-search", url, {
                 method: "GET",
                 headers: { Accept: "application/json" },
                 signal,
@@ -297,7 +293,7 @@ export class GoogleSearchClient extends MCPClientLike {
             return [{ type: "text", text: "Search query cannot be empty." }];
         }
 
-        if (!this.API_KEY || !this.SEARCH_ENGINE_ID) {
+        if (!auxSecretSet("googleSearchCredentials.apiKey") || !this.SEARCH_ENGINE_ID) {
             return [{ type: "text", text: "Google Custom Search API key and Search Engine ID must be configured." }];
         }
 
@@ -314,7 +310,7 @@ export class GoogleSearchClient extends MCPClientLike {
             if (imageColorType) extraParams.imgColorType = imageColorType;
 
             const url = this.buildSearchUrl(query, extraParams);
-            const response = await fetchNative(url, {
+            const response = await auxFetch("google-search", url, {
                 method: "GET",
                 headers: { Accept: "application/json" },
                 signal,

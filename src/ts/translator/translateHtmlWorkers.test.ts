@@ -6,12 +6,14 @@ import { createTranslatorPreset } from "../../../shared/translatorPresets.ts";
 vi.mock("src/ts/stores.svelte", async () => (await import("src/ts/tests/storesMock")).createStoresMock());
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
+vi.mock("src/ts/network/auxFetch", () => ({ auxFetch: vi.fn(), auxFetchJson: vi.fn() }));
 vi.mock("src/ts/process/request/request", async () =>
     (await import("src/ts/process/request/tests/requestMock")).createRequestMock(),
 );
 
 import { isTransient } from "src/ts/parser/renderErrors";
 import { globalFetch } from "src/ts/globalApi.svelte";
+import { auxFetchJson } from "src/ts/network/auxFetch";
 import { globalFetchFromResponse } from "src/ts/tests/globalApiMock";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { translate, translateHTML } from "./translator";
@@ -87,6 +89,16 @@ beforeEach(() => {
     vi.mocked(globalFetch)
         .mockReset()
         .mockImplementation((url, arg) => globalFetchFromResponse(provider, url, arg));
+    // A provider whose key is stored goes through the server's auxiliary operation instead.
+    vi.mocked(auxFetchJson)
+        .mockReset()
+        .mockImplementation((_op, url, init = {}) =>
+            globalFetchFromResponse(provider, url, {
+                method: init.method,
+                headers: init.headers,
+                abortSignal: init.signal,
+            }),
+        );
     installTranslationSettings();
 });
 
@@ -153,14 +165,17 @@ describe("provider request deadlines", () => {
         const source = "Silent composer translation";
         const composer = observe(translate(source, false));
         await vi.advanceTimersByTimeAsync(0);
-        expect(globalFetch).toHaveBeenCalledExactlyOnceWith(
+        expect(auxFetchJson).toHaveBeenCalledExactlyOnceWith(
+            "deepl-free-translate",
             "https://api-free.deepl.com/v2/translate",
             expect.anything(),
         );
+        expect(JSON.stringify(vi.mocked(auxFetchJson).mock.calls[0])).not.toContain("fixture-key");
         const joined = render([source]);
 
         await vi.advanceTimersByTimeAsync(59_999);
-        expect(globalFetch).toHaveBeenCalledOnce();
+        expect(auxFetchJson).toHaveBeenCalledOnce();
+        expect(globalFetch).not.toHaveBeenCalled();
         expect(composer).toEqual({});
         expect(joined).toEqual({});
 

@@ -1,3 +1,6 @@
+import { auxFetchJson } from "../network/auxFetch";
+import { auxSecretSet } from "../storage/auxSecrets";
+import { resolveDeepLXTarget } from "../../../shared/auxTargets.ts";
 import { getModelInfoForMode } from "../model/modellist";
 import { type AnyClientCharacter, selectedCharacter } from "../storage/characterStore.svelte";
 import {
@@ -177,12 +180,10 @@ function memoryTranslationContext() {
         useExperimentalGoogleTranslator: settings.memoryTranslateMedia.useExperimentalGoogleTranslator,
         noWaitForTranslate: settings.memoryTranslateMedia.noWaitForTranslate,
         deeplOptions: {
-            key: settings.secrets.deeplOptions?.key,
             freeApi: settings.secrets.deeplOptions?.freeApi,
         },
         deeplXOptions: {
             url: settings.secrets.deeplXOptions?.url,
-            token: settings.secrets.deeplXOptions?.token,
         },
     };
     const key = JSON.stringify([
@@ -453,8 +454,12 @@ async function translateUnbatchedLines(
 
 const TRANSLATION_PROVIDER_DEADLINE_MS = 60_000;
 
-/** Rejects on timeout or caller abort even if globalFetch returns a failure or keeps waiting after abort. */
-async function fetchTranslationProvider(url: string, { abortSignal: signal, ...options }: GlobalFetchArgs) {
+/** Rejects on timeout or caller abort even if the transport returns a failure or keeps waiting after abort. */
+async function fetchTranslationProvider(
+    url: string,
+    { abortSignal: signal, ...options }: GlobalFetchArgs,
+    transport: typeof globalFetch = globalFetch,
+) {
     signal?.throwIfAborted();
     const controller = new AbortController();
     let stop!: (reason: unknown) => void;
@@ -470,11 +475,29 @@ async function fetchTranslationProvider(url: string, { abortSignal: signal, ...o
         stop(markTransient(new Error("Translation provider request timed out"), signal));
     }, TRANSLATION_PROVIDER_DEADLINE_MS);
     try {
-        return await Promise.race([stopped, globalFetch(url, { ...options, abortSignal: controller.signal })]);
+        return await Promise.race([stopped, transport(url, { ...options, abortSignal: controller.signal })]);
     } finally {
         clearTimeout(timer);
         signal?.removeEventListener("abort", onAbort);
     }
+}
+
+/** Adapts the auxiliary JSON response to the provider transport's buffered failure contract. */
+function auxiliaryTranslationTransport(op: string): typeof globalFetch {
+    return async (url, options = {}) => {
+        try {
+            const result = await auxFetchJson(op, url, {
+                signal: options.abortSignal,
+                method: options.method === "GET" ? "GET" : "POST",
+                headers: options.headers,
+                body: options.body,
+            });
+            return { ...result, headers: {} };
+        } catch (error) {
+            options.abortSignal?.throwIfAborted();
+            return { ok: false, data: `${error}`, status: 400, headers: {} };
+        }
+    };
 }
 
 /**
@@ -532,14 +555,19 @@ async function translateMain(
         let url = provider.deeplOptions.freeApi
             ? "https://api-free.deepl.com/v2/translate"
             : "https://api.deepl.com/v2/translate";
-        const f = await fetchTranslationProvider(url, {
-            abortSignal: arg.signal,
-            headers: {
-                Authorization: "DeepL-Auth-Key " + provider.deeplOptions.key,
-                "Content-Type": "application/json",
+        const f = await fetchTranslationProvider(
+            url,
+            {
+                abortSignal: arg.signal,
+                headers: { "Content-Type": "application/json" },
+                body: body,
             },
-            body: body,
-        });
+            auxSecretSet("deeplOptions.key")
+                ? auxiliaryTranslationTransport(
+                      provider.deeplOptions.freeApi ? "deepl-free-translate" : "deepl-translate",
+                  )
+                : globalFetch,
+        );
 
         if (!f.ok) {
             return "ERR::DeepL API Error" + (await f.data);
@@ -558,32 +586,21 @@ async function translateMain(
         }
         arg.signal?.throwIfAborted();
 
-        let url = provider.deeplXOptions.url ?? "http://localhost:1188";
-
-        if (url.endsWith("/")) {
-            url = url.slice(0, -1);
-        }
-
-        if (!url.endsWith("/translate")) {
-            url += "/translate";
-        }
-
-        let headers = { "Content-Type": "application/json" };
-
+        const url = resolveDeepLXTarget(provider.deeplXOptions.url ?? "http://localhost:1188");
         const body = { text: text, target_lang: arg.to.toLocaleUpperCase(), source_lang: arg.from.toLocaleUpperCase() };
 
-        if (provider.deeplXOptions.token.trim() !== "") {
-            headers["Authorization"] = "Bearer " + provider.deeplXOptions.token;
-        }
-
-        //Since the DeepLX API is non-CORS restricted, we can use the plain fetch function
-        const f = await fetchTranslationProvider(url, {
-            abortSignal: arg.signal,
-            method: "POST",
-            headers: headers,
-            body: body,
-            plainFetchForce: true,
-        });
+        // Keyless DeepLX retains its direct, non-CORS-restricted transport.
+        const f = await fetchTranslationProvider(
+            url,
+            {
+                abortSignal: arg.signal,
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: body,
+                plainFetchForce: true,
+            },
+            auxSecretSet("deeplXOptions.token") ? auxiliaryTranslationTransport("deeplx-translate") : globalFetch,
+        );
 
         if (!f.ok) {
             return "ERR::DeepLX API Error" + (await f.data);
@@ -702,7 +719,7 @@ export function isExpTranslator() {
  * `MAX_TRANSLATION_WORKERS` slots (10), including each DeepLX batch and fallback call. Flights are
  * joinable by configuration, direction and exact text, even while queued. The last caller leaving
  * aborts the flight and removes it from the joinable entries. Admitted producers release their permit
- * on settlement. Each non-LLM call to `globalFetch` has a 60 s deadline after any DeepLX slot wait. Experimental
+ * on settlement. Each non-LLM provider call has a 60 s deadline after any DeepLX slot wait. Experimental
  * Google can fall back to regular Google with a fresh deadline. A timeout that reaches the producer
  * is a transient failure and leaves no pair-cache entry. On a worker attempt's first failure, its
  * workers take no new job or chunk and its subscriptions leave before the failed producer releases

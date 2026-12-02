@@ -401,8 +401,11 @@ lookahead starts at stored coverage and does not defer summaries.
   Memory, "Modes of the V3 step" and D10, [archive](../archived-plan/README.md).
 - The catalogued Transformers.js generation models use Node's `fp32` weights and do not load in the browser because they
   publish no `model_quantized.onnx`. Decision: `server/src/prompt/transformersWorker.ts` header.
-- `voyageApiKey` and `hypaCustomSettings.key` are in the client-readable `secrets` section: the tab reads them, and the
-  job's settings projection holds them. Only `supaMemoryKey` is write-only. Decision: `shared/sections.ts` `secrets`.
+- `voyageApiKey` and `hypaCustomSettings.key` are in the client-readable `secrets` section: the tab holds them, and the
+  job's settings projection holds them. Only `supaMemoryKey` is write-only. The tab's keyed Voyage and custom embedding
+  requests go through the `voyage-embeddings`, `voyage-contextual-embeddings`, and `custom-embeddings`
+  [auxiliary operations](network-jobs.md#auxiliary-credentials), which add the key on the server; a custom server with
+  no key keeps `globalFetch`. Decision: `shared/sections.ts` `secrets`.
 - The server and the tab do not share vectors or model files, and their local models can differ in weights revision and
   kernels: a ranking near a tie can differ between the two paths. Decision: `server/src/prompt/embeddings.ts` header.
 - The Transformers.js child process has no memory limit of its own; queue caps do not bound running model allocations.

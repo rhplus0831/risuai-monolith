@@ -26,6 +26,9 @@
   snapshot and chunk contract: LLM chunks go through `translateProtectingLines` batching, while non-LLM providers use
   `translateUnbatchedLines`. See `fetchTranslationProvider` for per-fetch deadlines, and `translateHTML` for traversal,
   cancellation, and publication.
+- DeepL and a DeepLX with a token send through their [auxiliary operations](network-jobs.md#auxiliary-credentials) under
+  the same deadline, with the key added by the server and the DeepLX URL from `resolveDeepLXTarget`; a DeepLX without a
+  token keeps the direct `plainFetchForce` request.
 - `src/ts/characters.ts`: chat export consumer of `translateHTML` (`exportChat`).
 - `server/src/data/normalize/memoryTranslateMedia.ts`: persisted translator normalization;
   `normalizeMemoryTranslateMedia` documents the `bergamot` migration.

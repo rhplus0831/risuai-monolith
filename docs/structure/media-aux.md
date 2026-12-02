@@ -105,10 +105,14 @@ aux-model selector, and playground tools.
 - `runVITS` in `src/ts/process/transformers.ts` returns WAV bytes to `tts.ts`, which owns playback and Stop.
 - OpenAI TTS's per-character `oaiTTSConfig` and stored-key path, DALL-E/Imagen, and Whisper follow
   [network jobs: Auxiliary credentials](network-jobs.md#auxiliary-credentials), including the custom TTS URL/key rule.
-- ElevenLabs and Hugging Face speech use `globalFetch` for audio bytes. `sayTTS`'s doc comment owns Hugging Face's
-  translation, 503 retry, and HTTP alert. The retry also accepts a JSON media type with parameters such as a charset.
-- For Stability multipart, see the `fetchNative` call in `generateAIImageForProvider` and the
-  [network wrappers](network-jobs.md).
+- ElevenLabs, NovelAI, Hugging Face, and Fish Speech speech, their voice and model lists, and the NovelAI, Stability,
+  fal.ai, OpenAI-compatible, and WaveSpeed image requests send a stored `secrets` key through `auxFetch` rows
+  ([auxiliary credentials](network-jobs.md#auxiliary-credentials)); without a key they keep `globalFetch` (Stability
+  `fetchNative`). `fetchAuxiliaryAudio` in `tts.ts` buffers the keyed audio as `globalFetch` does. `sayTTS`'s doc
+  comment owns Hugging Face's translation, 503 retry, and HTTP alert. The retry also accepts a JSON media type with
+  parameters such as a charset.
+- Stability sends the serialized multipart bytes and their `content-type` unchanged on both transports; see
+  `generateAIImageForProvider` and the [network wrappers](network-jobs.md).
 - VITS model import uses `registerOnnxModel` in `src/ts/process/transformers.ts` and the
   [asset queue](assets.md#asset-queues). See `MAX_ONNX_MEMBER_BYTES` for the batch framing allowance.
 
@@ -165,7 +169,8 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
 - Browser specs: `e2e/welcomeAndChatSettings.spec.ts` mounts the playground pages and `e2e/recordsCharacters.spec.ts`
   creates and reopens playground chat.
 - TTS: `pnpm --silent test:agent src/ts/process/tts*.test.ts`.
-- Image generation: `pnpm --silent test:agent src/ts/process/imageDelivery.test.ts`.
+- Image generation: `pnpm --silent test:agent src/ts/process/{imageDelivery,imageAuxCredentials}.test.ts`.
+- Keyed and keyless transports per provider: `ttsAuxCredentials.test.ts` and `imageAuxCredentials.test.ts`.
 - Job notices and image callbacks: `pnpm --silent test:agent src/ts/network/jobChannel*.test.ts` and
   `pnpm --silent test:agent server/src/tests/{promptTail,luaBindings}.test.ts`.
 - Media: `pnpm --silent test:agent src/ts/media`.

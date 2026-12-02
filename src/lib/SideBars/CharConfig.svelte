@@ -1,4 +1,6 @@
 <script lang="ts">
+    import { auxSecretSet } from "src/ts/storage/auxSecrets";
+    import { auxFetchJson } from "src/ts/network/auxFetch";
     import { chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
     import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
     import { currentChatRef, selectedChat } from "src/ts/storage/chatStore.svelte";
@@ -343,12 +345,10 @@
 
     async function getFishSpeechModels() {
         try {
-            const res = await globalFetch(`https://api.fish.audio/model?self=true`, {
-                method: "GET",
-                headers: {
-                    Authorization: `Bearer ${settings.secrets.fishSpeechKey}`,
-                },
-            });
+            const url = "https://api.fish.audio/model?self=true";
+            const res = auxSecretSet("fishSpeechKey")
+                ? await auxFetchJson("fishspeech-models", url, { method: "GET" })
+                : await globalFetch(url, { method: "GET" });
             const data = res.ok ? res.data : {};
 
             if (Array.isArray(data.items)) {

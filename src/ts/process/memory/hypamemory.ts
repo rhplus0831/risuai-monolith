@@ -1,3 +1,5 @@
+import { auxSecretSet } from "../../storage/auxSecrets";
+import { resolveCustomEmbeddingsTarget } from "../../../../shared/auxTargets.ts";
 import { settings } from "../../storage/settingsViews.svelte";
 import { auxFetchJson } from "../../network/auxFetch";
 import localforage from "localforage";
@@ -53,24 +55,22 @@ export const localModels = {
 
 /**
  * The Voyage `/v1/embeddings` request for a `VOYAGE_EMBEDDING_MODELS` model (Voyage 4 Large, 4, and
- * 4 Lite), with `voyageApiKey` through `globalFetch`. `inputType` is `document` for stored texts and
- * `query` for a search; the two give different vectors. The answer has the OpenAI shape
+ * 4 Lite), with the stored key added by the server through `auxFetchJson`. `inputType` is `document`
+ * for stored texts and `query` for a search; the two give different vectors. The answer has the OpenAI shape
  * (`data[].embedding`). It sends what it is given and counts no tokens: `HypaProcesser.getEmbeds`
  * (including `embedDocuments`) and `HypaProcessorV2`'s API batches pass at most 50 texts.
  */
 export async function voyageEmbeds(model: string, input: string[] | string, inputType: "query" | "document") {
-    const apiKey = settings.secrets.voyageApiKey?.trim();
-    if (!apiKey) {
+    if (!auxSecretSet("voyageApiKey")) {
         throw voyageKeyMissing(model);
     }
-    return await globalFetch("https://api.voyageai.com/v1/embeddings", {
-        headers: { Authorization: "Bearer " + apiKey },
+    return await auxFetchJson("voyage-embeddings", "https://api.voyageai.com/v1/embeddings", {
         body: {
             input: input,
             model: VOYAGE_EMBEDDING_MODELS[model].id,
             input_type: inputType,
         },
-    });
+    }).catch((error) => ({ ok: false, data: `${error}`, status: 400 }));
 }
 
 /**
@@ -117,8 +117,8 @@ export class HypaProcesser {
     /**
      * The vectors of `input`, uncached, by the model, in this order: a contextual Voyage model
      * (`contextualEmbedding.ts`; a document is a group of one); a `localModels` model (Transformers.js,
-     * `runEmbedding`); else `custom` (`hypaCustomSettings`, through `globalFetch`), OpenAI (the
-     * processor's `oaikey` through `globalFetch`, else `auxFetchJson("openai-embeddings")`, which
+     * `runEmbedding`); else `custom` (`hypaCustomSettings`, through `auxFetchJson` when keyed, else
+     * `globalFetch`), OpenAI (the processor's `oaikey` through `globalFetch`, else `auxFetchJson("openai-embeddings")`, which
      * uses the stored memory key on the server), or a Voyage `/v1/embeddings` model (`voyageEmbeds`).
      * A failed answer of the custom, OpenAI, or `/v1/embeddings` branch throws its body's JSON text (a
      * string, not an `Error`); the contextual provider throws an `Error`.
@@ -161,11 +161,6 @@ export class HypaProcesser {
                 : appendLastPath(customEmbeddingUrl, "embeddings");
 
             const fetchArgs = {
-                headers: {
-                    ...(settings.secrets.hypaCustomSettings?.key?.trim()
-                        ? { Authorization: "Bearer " + settings.secrets.hypaCustomSettings.key.trim() }
-                        : {}),
-                },
                 body: {
                     input: input,
                     ...(settings.secrets.hypaCustomSettings?.model?.trim()
@@ -174,7 +169,13 @@ export class HypaProcesser {
                 },
             };
 
-            gf = await globalFetch(replaceUrl.toString(), fetchArgs);
+            gf = auxSecretSet("hypaCustomSettings.key")
+                ? await auxFetchJson(
+                      "custom-embeddings",
+                      resolveCustomEmbeddingsTarget(this.customEmbeddingUrl),
+                      fetchArgs,
+                  ).catch((error) => ({ ok: false, data: `${error}`, status: 400 }))
+                : await globalFetch(replaceUrl.toString(), fetchArgs);
         }
         if (this.model === "ada" || this.model === "openai3small" || this.model === "openai3large") {
             const models = {

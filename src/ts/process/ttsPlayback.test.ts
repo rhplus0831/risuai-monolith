@@ -11,7 +11,10 @@ const deps = vi.hoisted(() => ({
     isSecretSet: vi.fn(() => false),
     translateVox: vi.fn(),
     alert: vi.fn(),
-    settings: { memoryTranslateMedia: { voicevoxUrl: "https://voicevox.test/" }, secrets: { elevenLabKey: "test" } },
+    settings: {
+        memoryTranslateMedia: { voicevoxUrl: "https://voicevox.test/" },
+        secrets: { elevenLabKey: "eleven-fixture-key" },
+    },
 }));
 vi.mock("../storage/settingsViews.svelte", () => ({ settings: deps.settings }));
 vi.mock("../storage/characterStore.svelte", () => ({ selectedCharacter: () => null }));
@@ -121,6 +124,9 @@ const globalJson = (body: unknown, status: number) => ({
 });
 const globalSignal = (urlPart: string): AbortSignal =>
     deps.globalFetch.mock.calls.findLast(([url]) => String(url).includes(urlPart))![1].abortSignal;
+// The stored ElevenLabs key sends synthesis through the server's auxiliary operation.
+const elevenCalls = () => deps.auxFetch.mock.calls.filter(([op]) => op === "elevenlabs-tts");
+const auxSignal = (op: string): AbortSignal => deps.auxFetch.mock.calls.findLast(([name]) => name === op)![2].signal;
 
 beforeEach(() => {
     clearTTSCache();
@@ -181,7 +187,13 @@ describe("sayTTS and stopTTS", () => {
             const speaker = character("elevenlab");
             await sayTTS(speaker, "Hello");
             await sayTTS(speaker, "Hello");
-            expect(deps.globalFetch).toHaveBeenCalledTimes(1);
+            expect(elevenCalls()).toHaveLength(1);
+            // The tab sends no key: not in the headers, the URL or the body.
+            const [[, url, init]] = elevenCalls();
+            expect(url).toBe("https://api.elevenlabs.io/v1/text-to-speech/42");
+            expect(init).toMatchObject({ method: "POST", body: { text: "Hello" } });
+            expect(JSON.stringify(elevenCalls()[0])).not.toContain("eleven-fixture-key");
+            expect(deps.globalFetch).not.toHaveBeenCalled();
             expect(seen).toEqual([
                 [1, 2, 3],
                 [1, 2, 3],
@@ -191,7 +203,7 @@ describe("sayTTS and stopTTS", () => {
             expect(buffers.map((buffer) => buffer.byteLength)).toEqual([0, 0]);
             expect(sources).toHaveLength(2);
             await sayTTS({ ...speaker, ttsSpeech: "another voice" }, "Hello");
-            expect(deps.globalFetch).toHaveBeenCalledTimes(2);
+            expect(elevenCalls()).toHaveLength(2);
         } finally {
             unregisterTTSPostprocessor(post);
         }
@@ -200,10 +212,10 @@ describe("sayTTS and stopTTS", () => {
     it.each(["neither", "one", "all"] as const)(
         "coalesces concurrent synthesis and cancels the provider when %s waiters leave",
         async (cancelled) => {
-            const response = deferred<ReturnType<typeof globalResponse>>();
+            const response = deferred<Response>();
             const started = deferred<AbortSignal>();
-            deps.globalFetch.mockImplementation((_url, init) => {
-                const signal = init.abortSignal as AbortSignal;
+            deps.auxFetch.mockImplementation((_op, _url, init) => {
+                const signal = init.signal as AbortSignal;
                 signal.addEventListener("abort", () => response.reject(signal.reason), { once: true });
                 started.resolve(signal);
                 return response.promise;
@@ -213,18 +225,18 @@ describe("sayTTS and stopTTS", () => {
             const first = sayTTS(character("elevenlab"), "Shared", left.signal);
             const second = sayTTS(character("elevenlab"), "Shared", right.signal);
             const providerSignal = await started.promise;
-            expect(deps.globalFetch).toHaveBeenCalledTimes(1);
+            expect(elevenCalls()).toHaveLength(1);
             if (cancelled !== "neither") {
                 left.abort(new Error("first listener left"));
                 await first;
                 expect(providerSignal.aborted).toBe(false);
             }
             if (cancelled === "all") right.abort(new Error("last listener left"));
-            else response.resolve(globalResponse());
+            else response.resolve(audioResponse());
             await Promise.all([first, second]);
             expect(providerSignal.aborted).toBe(cancelled === "all");
             expect(sources).toHaveLength(cancelled === "all" ? 0 : cancelled === "one" ? 1 : 2);
-            expect(deps.globalFetch).toHaveBeenCalledTimes(1);
+            expect(elevenCalls()).toHaveLength(1);
             expect(deps.alert).not.toHaveBeenCalled();
         },
     );
@@ -233,15 +245,15 @@ describe("sayTTS and stopTTS", () => {
         const speaker = character("elevenlab");
         for (let i = 0; i < 32; i++) await sayTTS(speaker, `entry ${i}`);
         await sayTTS(speaker, "entry 0"); // Refresh the oldest entry so entry 1 must leave next.
-        expect(deps.globalFetch).toHaveBeenCalledTimes(32);
+        expect(elevenCalls()).toHaveLength(32);
         await sayTTS(speaker, "entry 32");
         await sayTTS(speaker, "entry 0");
-        expect(deps.globalFetch).toHaveBeenCalledTimes(33);
+        expect(elevenCalls()).toHaveLength(33);
         await sayTTS(speaker, "entry 1");
-        expect(deps.globalFetch).toHaveBeenCalledTimes(34);
+        expect(elevenCalls()).toHaveLength(34);
         clearTTSCache();
         await sayTTS(speaker, "entry 0");
-        expect(deps.globalFetch).toHaveBeenCalledTimes(35);
+        expect(elevenCalls()).toHaveLength(35);
     });
 
     it.each([false, true])(
@@ -267,14 +279,15 @@ describe("sayTTS and stopTTS", () => {
                 await started.promise;
                 await vi.advanceTimersByTimeAsync(LLM_CALLBACK_TIMEOUT_MS - 1);
                 expect(next).not.toHaveBeenCalled();
-                expect(deps.globalFetch).not.toHaveBeenCalled();
+                expect(deps.auxFetch).not.toHaveBeenCalled();
                 await vi.advanceTimersByTimeAsync(1);
                 expect(seen).toEqual([{ text: "Hello", ttsMode: "elevenlab", characterId: "speaker" }]);
                 await work;
                 if (skip) {
-                    expect(deps.globalFetch).not.toHaveBeenCalled();
+                    expect(deps.auxFetch).not.toHaveBeenCalled();
                 } else {
-                    expect(deps.globalFetch.mock.lastCall![1].body.text).toBe("Hello next");
+                    expect(deps.auxFetch.mock.lastCall![0]).toBe("elevenlabs-tts");
+                    expect(deps.auxFetch.mock.lastCall![2].body.text).toBe("Hello next");
                 }
                 expect(sources).toHaveLength(skip ? 0 : 1);
                 expect(vi.getTimerCount()).toBe(0);
@@ -455,20 +468,23 @@ describe("sayTTS and stopTTS", () => {
     });
 
     it("prevents provider requests pending at Stop from starting audio, while allowing later speech", async () => {
-        const normal = deferred<ReturnType<typeof globalResponse>>();
+        const normal = deferred<Response>();
         const gain = deferred<ReturnType<typeof globalResponse>>();
-        deps.globalFetch.mockImplementation((url: string) =>
-            url.includes("elevenlabs") ? normal.promise : gain.promise,
-        );
+        deps.auxFetch.mockImplementation(() => normal.promise);
+        deps.globalFetch.mockImplementation(() => gain.promise);
         const work = Promise.all([
             sayTTS(character("elevenlab"), "pending"),
             sayTTS(character("gptsovits"), "pending gain"),
         ]);
-        await vi.waitFor(() => expect(deps.globalFetch).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() => {
+            expect(elevenCalls()).toHaveLength(1);
+            expect(deps.globalFetch).toHaveBeenCalledTimes(1);
+        });
         stopTTS();
-        normal.resolve(globalResponse());
+        normal.resolve(audioResponse());
         gain.resolve(globalResponse());
         await work;
+        deps.auxFetch.mockImplementation(async () => audioResponse());
         deps.globalFetch.mockImplementation(async () => globalResponse());
         expect(sources.filter((source) => source.start.mock.calls.length)).toHaveLength(0);
         for (const context of contexts) expect(context.close).toHaveBeenCalledOnce();
@@ -488,13 +504,14 @@ describe("sayTTS and stopTTS", () => {
                 throw new DOMException("Request aborted", "AbortError");
             });
         });
-        let globalCalls = 0;
         deps.globalFetch.mockImplementation(() => {
-            if (++globalCalls === 2) globalStarted.resolve(undefined);
+            globalStarted.resolve(undefined);
             return cancelled.promise.then(() => ({ ok: false, status: 400, headers: {}, data: "Request aborted" }));
         });
-        deps.auxFetch.mockImplementationOnce(() => {
-            auxStarted.resolve(undefined);
+        // Both keyed providers, ElevenLabs and OpenAI, go through the auxiliary transport.
+        let auxCalls = 0;
+        deps.auxFetch.mockImplementation(() => {
+            if (++auxCalls === 2) auxStarted.resolve(undefined);
             return cancelled.promise.then(() => {
                 throw new DOMException("Request aborted", "AbortError");
             });
@@ -504,9 +521,9 @@ describe("sayTTS and stopTTS", () => {
         const work = Promise.all(speakers.map((speaker) => sayTTS(speaker, "pending speech")));
         const requestSignals = (): AbortSignal[] => [
             deps.fetch.mock.lastCall![1].signal,
-            globalSignal("elevenlabs"),
+            auxSignal("elevenlabs-tts"),
             globalSignal("sovits.test"),
-            deps.auxFetch.mock.lastCall![2].signal,
+            auxSignal("openai-tts"),
         ];
         await Promise.all([directStarted.promise, globalStarted.promise, auxStarted.promise]);
         const signals = requestSignals();
@@ -522,6 +539,7 @@ describe("sayTTS and stopTTS", () => {
             cancelled.resolve(undefined);
             await work;
         }
+        deps.auxFetch.mockImplementation(async () => audioResponse());
         deps.globalFetch.mockImplementation(async () => globalResponse());
         expect(deps.alert).not.toHaveBeenCalled();
         expect(sources).toHaveLength(0);

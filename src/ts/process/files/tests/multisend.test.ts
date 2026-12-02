@@ -16,7 +16,8 @@ import * as util from "src/ts/util";
 import { postInlayAsset } from "../inlays";
 
 // File retrieval (`postChatFile`'s TXT and XML branches) over the tab's `HypaProcesser` with an API embedding
-// model: the embedding request (`globalFetch`) and the vector store (LocalForage) are faked. The
+// model: the keyed embedding request (`auxFetchJson`, the stored Voyage key added by the server) and the
+// vector store (LocalForage) are faked. The
 // search must rank the file's lines, which are embedded before the query is searched.
 
 const requests = vi.hoisted(() => [] as { input_type: string; input: string[] | string }[]);
@@ -32,15 +33,19 @@ function gate<T>() {
     return { promise, resolve, reject };
 }
 
-vi.mock("src/ts/globalApi.svelte", async () =>
-    (await import("src/ts/tests/globalApiMock")).createGlobalApiMock({
-        globalFetch: async (_url: string, arg: { body: { input: string[] | string; input_type: string } }) => {
-            requests.push(arg.body);
-            const inputs = Array.isArray(arg.body.input) ? arg.body.input : [arg.body.input];
-            return { ok: true, data: { data: inputs.map((text) => ({ embedding: [1, text.length] })) } };
-        },
-    }),
-);
+vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
+vi.mock("src/ts/network/auxFetch", () => ({
+    auxFetchJson: async (
+        op: string,
+        _url: string,
+        init: { body: { input: string[] | string; input_type: string } },
+    ) => {
+        if (op !== "voyage-embeddings") throw new Error(`unexpected operation ${op}`);
+        requests.push(init.body);
+        const inputs = Array.isArray(init.body.input) ? init.body.input : [init.body.input];
+        return { ok: true, status: 200, data: { data: inputs.map((text) => ({ embedding: [1, text.length] })) } };
+    },
+}));
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 vi.mock("localforage", () => ({
     default: { createInstance: () => ({ getItem: async () => null, setItem: async () => {} }) },

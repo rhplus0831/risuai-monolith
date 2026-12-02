@@ -87,8 +87,8 @@ server.
   `src/main.ts`. See [boot](docs/structure/app-shell.md#boot).
 - P2. Generation jobs run on the server and plugin providers in the owner's tab. Tab requests other than Plugin and
   WebLLM go through the server. The tab reads masked credential status and writes `llmSecrets`; keep it write-only. Use
-  `auxFetch` for stored LLM credentials and `globalFetch`/`fetchNative` for other remote calls. See
-  [request flows](docs/structure/llm-requests.md#flows) and [transport](docs/structure/network-jobs.md#invariants).
+  `auxFetch` for stored LLM and auxiliary service credentials and `globalFetch`/`fetchNative` for other remote calls.
+  See [request flows](docs/structure/llm-requests.md#flows) and [transport](docs/structure/network-jobs.md#invariants).
 
 ### Security
 

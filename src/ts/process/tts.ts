@@ -1,7 +1,8 @@
+import { auxSecretSet } from "../storage/auxSecrets";
 import { LLM_CALLBACK_TIMEOUT_MS } from "../../../shared/llm/request.ts";
 import { type ClientCharacter, selectedCharacter } from "../storage/characterStore.svelte";
 import { settings } from "../storage/settingsViews.svelte";
-import { auxFetch } from "../network/auxFetch";
+import { auxFetch, auxFetchJson } from "../network/auxFetch";
 import { isSecretSet } from "../storage/llmSecrets.svelte";
 import { alertError } from "../alert";
 import { type character } from "../storage/database.svelte";
@@ -514,6 +515,24 @@ export async function sayTTS(character: ClientCharacter, text: string, abortSign
     }
 }
 
+/** Buffers auxiliary audio like globalFetch, including transport and body-read failures. */
+async function fetchAuxiliaryAudio(op: string, url: string, init: Parameters<typeof auxFetch>[2]) {
+    try {
+        const response = await auxFetch(op, url, init);
+        const data = new Uint8Array(await response.arrayBuffer());
+        init.signal?.throwIfAborted();
+        return {
+            ok: response.ok,
+            status: response.status,
+            data,
+            headers: { "content-type": response.headers.get("content-type") },
+        };
+    } catch (error) {
+        init.signal?.throwIfAborted();
+        return { ok: false, status: 400, data: new TextEncoder().encode(`${error}`), headers: {} };
+    }
+}
+
 /** Buffered providers synthesize raw bytes; every caller applies its own playback hooks later. */
 async function synthesize(
     character: SynthesisCharacter,
@@ -524,19 +543,12 @@ async function synthesize(
     signal.throwIfAborted();
     switch (character.ttsMode) {
         case "elevenlab": {
-            const da = await globalFetch(`https://api.elevenlabs.io/v1/text-to-speech/${character.ttsSpeech}`, {
-                abortSignal: signal,
-                body: {
-                    text: text,
-                    model_id: "eleven_multilingual_v2",
-                },
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    "xi-api-key": settings.secrets.elevenLabKey || undefined,
-                },
-                rawResponse: true,
-            });
+            const url = `https://api.elevenlabs.io/v1/text-to-speech/${character.ttsSpeech}`;
+            const body = { text: text, model_id: "eleven_multilingual_v2" };
+            const headers = { "Content-Type": "application/json" };
+            const da = auxSecretSet("elevenLabKey")
+                ? await fetchAuxiliaryAudio("elevenlabs-tts", url, { signal, method: "POST", body, headers })
+                : await globalFetch(url, { abortSignal: signal, method: "POST", body, headers, rawResponse: true });
             signal.throwIfAborted();
             if (da.ok) {
                 const mimeType = da.headers["content-type"] || "audio/mpeg";
@@ -665,14 +677,9 @@ async function synthesize(
 
             const url = `https://api.novelai.net/ai/generate-voice?text=${encodedText}&voice=-1&seed=${encodedSeed}&opus=false&version=${character.naittsConfig.version}`;
 
-            const response = await globalFetch(url, {
-                abortSignal: signal,
-                method: "GET",
-                headers: {
-                    Authorization: "Bearer " + settings.secrets.NAIApiKey,
-                },
-                rawResponse: true,
-            });
+            const response = auxSecretSet("NAIApiKey")
+                ? await fetchAuxiliaryAudio("novelai-tts", url, { signal, method: "GET" })
+                : await globalFetch(url, { abortSignal: signal, method: "GET", rawResponse: true });
             signal.throwIfAborted();
 
             if (response.ok) {
@@ -689,21 +696,12 @@ async function synthesize(
             }
             while (true) {
                 signal.throwIfAborted();
-                const response = await globalFetch(
-                    `https://api-inference.huggingface.co/models/${character.hfTTS.model}`,
-                    {
-                        abortSignal: signal,
-                        method: "POST",
-                        headers: {
-                            Authorization: "Bearer " + settings.secrets.huggingfaceKey,
-                            "Content-Type": "application/json",
-                        },
-                        body: {
-                            inputs: text,
-                        },
-                        rawResponse: true,
-                    },
-                );
+                const url = `https://api-inference.huggingface.co/models/${character.hfTTS.model}`;
+                const body = { inputs: text };
+                const headers = { "Content-Type": "application/json" };
+                const response = auxSecretSet("huggingfaceKey")
+                    ? await fetchAuxiliaryAudio("huggingface-tts", url, { signal, method: "POST", body, headers })
+                    : await globalFetch(url, { abortSignal: signal, method: "POST", body, headers, rawResponse: true });
                 signal.throwIfAborted();
 
                 if (response.status >= 400) {
@@ -822,16 +820,11 @@ async function synthesize(
                 mp3_bitrate: 192,
             };
 
-            const response = await globalFetch(`https://api.fish.audio/v1/tts`, {
-                abortSignal: signal,
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    Authorization: `Bearer ${settings.secrets.fishSpeechKey}`,
-                },
-                body: body,
-                rawResponse: true,
-            });
+            const url = "https://api.fish.audio/v1/tts";
+            const headers = { "Content-Type": "application/json" };
+            const response = auxSecretSet("fishSpeechKey")
+                ? await fetchAuxiliaryAudio("fishspeech-tts", url, { signal, method: "POST", headers, body })
+                : await globalFetch(url, { abortSignal: signal, method: "POST", headers, body, rawResponse: true });
             signal.throwIfAborted();
 
             if (response.ok) {
@@ -882,17 +875,20 @@ export function getWebSpeechTTSVoices() {
 
 /** Returns ElevenLabs voice records for `src/lib/SideBars/CharConfig.svelte`. */
 export async function getElevenTTSVoices() {
-    const res = await globalFetch("https://api.elevenlabs.io/v1/voices", {
-        method: "GET",
-        headers: {
-            "xi-api-key": settings.secrets.elevenLabKey || undefined,
-        },
-    });
-    if (!res.ok) {
-        console.error("ElevenLabs voices:", res.status, res.data);
+    try {
+        const url = "https://api.elevenlabs.io/v1/voices";
+        const res = auxSecretSet("elevenLabKey")
+            ? await auxFetchJson("elevenlabs-voices", url, { method: "GET" })
+            : await globalFetch(url, { method: "GET" });
+        if (!res.ok) {
+            console.error("ElevenLabs voices:", res.status, res.data);
+            return [];
+        }
+        return res.data.voices;
+    } catch (error) {
+        console.error("ElevenLabs voices:", error);
         return [];
     }
-    return res.data.voices;
 }
 
 /** Returns VOICEVOX speakers with JSON style lists and a None entry for `src/lib/SideBars/CharConfig.svelte`. */

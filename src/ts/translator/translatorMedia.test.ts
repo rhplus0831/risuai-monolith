@@ -5,6 +5,7 @@ import { createTranslatorPreset } from "../../../shared/translatorPresets.ts";
 
 const deps = vi.hoisted(() => ({
     globalFetch: vi.fn(),
+    auxFetchJson: vi.fn(),
     fetch: vi.fn(),
     request: vi.fn(),
     alert: vi.fn(),
@@ -17,6 +18,8 @@ vi.mock("localforage", () => ({
 vi.mock("src/ts/globalApi.svelte", async () =>
     (await import("src/ts/tests/globalApiMock")).createGlobalApiMock({ globalFetch: deps.globalFetch }),
 );
+// The stored DeepL key sends DeepL through the server's auxiliary operation, not `globalFetch`.
+vi.mock("src/ts/network/auxFetch", () => ({ auxFetch: vi.fn(), auxFetchJson: deps.auxFetchJson }));
 vi.mock("src/ts/process/request/request", () => ({ requestChatData: deps.request }));
 vi.mock("src/ts/alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
@@ -107,8 +110,9 @@ function reply(url: string, init: Request = {}) {
               },
           };
 }
-// Every provider request goes through `globalFetch`; `deps.fetch` is the direct Google adapter's transport behind it.
-const calls = () => deps.globalFetch.mock.calls.length;
+// Keyed DeepL goes through `auxFetchJson`; every other provider request goes through `globalFetch`, and
+// `deps.fetch` is the direct Google adapter's transport behind it.
+const calls = () => deps.globalFetch.mock.calls.length + deps.auxFetchJson.mock.calls.length;
 
 it("suppresses translator failures after speech is Stopped while signal-free translator calls still alert", async () => {
     media.translatorType = "llm";
@@ -159,6 +163,7 @@ beforeEach(() => {
             ? globalFetchFromResponse(deps.fetch, url, init)
             : reply(url, init),
     );
+    deps.auxFetchJson.mockImplementation(async (_op: string, url: string, init: Request) => reply(url, init));
     deps.fetch.mockImplementation(async (url: string) => {
         const query = new URL(url).searchParams;
         return Response.json([[[`${query.get("tl").toUpperCase()}:${query.get("q")}`]]]);
@@ -258,7 +263,7 @@ describe("translateHTML media regressions", () => {
             const gate = deferred<void>();
             let active = 0;
             let peak = 0;
-            const transport = provider === "deepl" ? deps.globalFetch : deps.fetch;
+            const transport = provider === "deepl" ? deps.auxFetchJson : deps.fetch;
             const implementation = transport.getMockImplementation()!;
             transport.mockImplementation(async (...args: unknown[]) => {
                 peak = Math.max(peak, ++active);
@@ -388,17 +393,20 @@ describe("translate memory cache ownership", () => {
         const deeplXResult = "DeepLX:provider-first\n{{img::provider-switch}}\nDeepLX:provider-second";
         const started = deferred<void>();
         const release = deferred<void>();
-        deps.globalFetch.mockImplementation(async (url: string, init: Request) => {
+        const answer = async (url: string, init: Request) => {
             const deepl = new URL(url).host === "api-free.deepl.com";
             const text = Array.isArray(init.body.text) ? init.body.text[0] : init.body.text;
-            if (deps.globalFetch.mock.calls.length === 1) {
+            if (calls() === 1) {
                 started.resolve();
                 await release.promise;
             }
             return deepl
                 ? { ok: true, data: { translations: [{ text: `DeepL:${text}` }] } }
                 : { ok: true, data: { data: `DeepLX:${text}` } };
-        });
+        };
+        // Keyed DeepL goes through the auxiliary operation; keyless DeepLX keeps `globalFetch`.
+        deps.auxFetchJson.mockImplementation(async (_op: string, url: string, init: Request) => answer(url, init));
+        deps.globalFetch.mockImplementation(answer);
 
         const work = translate(source, false);
         try {
@@ -408,15 +416,17 @@ describe("translate memory cache ownership", () => {
             release.resolve();
         }
         await expect(work).resolves.toBe(deeplResult);
-        expect(deps.globalFetch).toHaveBeenCalledTimes(2);
+        expect(deps.auxFetchJson).toHaveBeenCalledTimes(2);
+        expect(deps.globalFetch).not.toHaveBeenCalled();
 
         // The new configuration must not reuse the producer's old-provider result.
         await expect(translate(source, false)).resolves.toBe(deeplXResult);
-        expect(deps.globalFetch).toHaveBeenCalledTimes(4);
+        expect(deps.globalFetch).toHaveBeenCalledTimes(2);
+        expect(calls()).toBe(4);
         media.translatorType = "deepl";
         await expect(translate(source, false)).resolves.toBe(deeplResult);
         await expect(translate(deeplResult, true)).resolves.toBe(source);
-        expect(deps.globalFetch).toHaveBeenCalledTimes(4);
+        expect(calls()).toBe(4);
     });
 
     it("invalidates both lookup directions when either language or a non-LLM provider option changes", async () => {
@@ -516,11 +526,19 @@ describe("translate memory cache ownership", () => {
             await expect(translate(old, true)).resolves.toBe(`EN:${old}`);
             await expect(translate(source, false)).resolves.toBe(`${scenario.target}:${source}`);
             expect(calls(), scenario.name).toBe(count + 2);
+            const keyedDeepL = scenario.host.endsWith("deepl.com");
             const [url] =
                 scenario.host === "translate.googleapis.com"
                     ? deps.fetch.mock.lastCall!
-                    : deps.globalFetch.mock.lastCall!;
+                    : keyedDeepL
+                      ? deps.auxFetchJson.mock.lastCall!.slice(1)
+                      : deps.globalFetch.mock.lastCall!;
             expect(new URL(url).host, scenario.name).toBe(scenario.host);
+            if (keyedDeepL) {
+                expect(deps.auxFetchJson.mock.lastCall![0], scenario.name).toBe(
+                    scenario.host === "api.deepl.com" ? "deepl-translate" : "deepl-free-translate",
+                );
+            }
             if (scenario.name === "source") expect(new URL(url).searchParams.get("sl")).toBe("ja");
             await expect(translate(source, false)).resolves.toBe(`${scenario.target}:${source}`);
             await expect(translate(`${scenario.target}:${source}`, true)).resolves.toBe(source);

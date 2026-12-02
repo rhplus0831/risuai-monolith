@@ -25,6 +25,7 @@ vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).cre
 import { changeLanguage, language } from "src/lang";
 import { alertError } from "src/ts/alert";
 import * as globalApi from "src/ts/globalApi.svelte";
+import * as auxFetch from "src/ts/network/auxFetch";
 import * as util from "src/ts/util";
 import { applyRaw, recordData, setRecordWriteListener } from "src/ts/storage/records.svelte";
 import { saving } from "src/ts/storage/resourceSync.svelte";
@@ -42,8 +43,9 @@ const saved = () => {
     const loras = settings.secrets.wavespeedImage.loras;
     return loras === undefined ? undefined : (JSON.parse(JSON.stringify(loras)) as Lora[]);
 };
+const wavespeedKey = "wavespeed-fixture-key";
 const wavespeed = (loras: Lora[]) => ({
-    key: "test-key",
+    key: wavespeedKey,
     model: "with-loras",
     reference_mode: "",
     loras: structuredClone(loras),
@@ -69,8 +71,21 @@ async function render() {
     const button = (name: string) =>
         [...target.querySelectorAll("button")].find((candidate) => candidate.textContent?.trim() === name)!;
     button("Refresh Models").click();
-    await tick();
     flushSync();
+    // The model list arrives after a few promise hops; its loading label ends with it. No timers are involved.
+    for (let turn = 0; turn < 10 && !button("Refresh Models"); turn++) await tick();
+    flushSync();
+    expect(button("Refresh Models"), "the model list finished loading").toBeDefined();
+    // The stored key makes the model list an auxiliary operation; the tab sends no key with it.
+    expect(auxFetch.auxFetchJson).toHaveBeenLastCalledWith(
+        "wavespeed-models",
+        "https://api.wavespeed.ai/api/v3/models",
+        {
+            method: "GET",
+        },
+    );
+    expect(JSON.stringify(vi.mocked(auxFetch.auxFetchJson).mock.lastCall)).not.toContain(wavespeedKey);
+    expect(globalApi.globalFetch).not.toHaveBeenCalled();
     const inputs = () => [...target.querySelectorAll<HTMLInputElement>('input[placeholder^="LoRA "]')];
     const sliders = () => [...target.querySelectorAll<HTMLElement>('[role="slider"]')];
     return {
@@ -119,10 +134,10 @@ beforeEach(() => {
     setRecordWriteListener((kind) => {
         if (kind === "secrets") writes(saved());
     });
-    vi.spyOn(globalApi, "globalFetch").mockResolvedValue({
+    vi.spyOn(globalApi, "globalFetch").mockRejectedValue(new Error("Unexpected globalFetch"));
+    vi.spyOn(auxFetch, "auxFetchJson").mockResolvedValue({
         ok: true,
         status: 200,
-        headers: {},
         data: {
             code: 200,
             data: [

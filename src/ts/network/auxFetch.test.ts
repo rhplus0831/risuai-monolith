@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { languageEnglish } from "src/lang/en";
+import * as resourceFlushWait from "../storage/resourceFlushWait";
 
 // `auxFetch`, the browser's transport for a call that uses a stored LLM credential through
 // `/proxy2`'s auxiliary operations. It waits for the queued credential writes first (a failed save
@@ -77,7 +78,7 @@ function answering(response: () => Response) {
 
 beforeEach(() => {
     deps.awaitSecretWrites.mockResolvedValue(undefined);
-    deps.flushResources.mockResolvedValue(undefined);
+    deps.flushResources.mockResolvedValue({ discarded: [], refused: [] });
     deps.assertSaveAdmission.mockImplementation(() => {});
     deps.interceptors.length = 0;
     answering(() => Response.json({ data: [{ id: "m" }] }, { headers: { "x-upstream": "aux" } }));
@@ -463,7 +464,7 @@ describe("auxFetch profile binding", () => {
         expect(deps.flushResources).toHaveBeenCalledTimes(1);
         expect(deps.awaitSecretWrites).not.toHaveBeenCalled();
         expect(deps.authFetch).not.toHaveBeenCalled();
-        resources.resolve(undefined);
+        resources.resolve({ discarded: [], refused: [] });
         await settle();
         expect(deps.awaitSecretWrites).toHaveBeenCalledTimes(1);
         expect(deps.authFetch).not.toHaveBeenCalled();
@@ -522,5 +523,113 @@ describe("auxFetch profile binding", () => {
         expect(deps.flushResources).not.toHaveBeenCalled();
         expect(deps.awaitSecretWrites).toHaveBeenCalledTimes(1);
         expect(sent()!.init.headers).not.toHaveProperty("risu-aux-profile");
+    });
+});
+
+// These operations read keys or targets from auxiliary settings, even with no profile or
+// queued llmSecrets write. Keep this list independent of the implementation's private set.
+const settingsOperations = [
+    "elevenlabs-tts",
+    "elevenlabs-voices",
+    "novelai-tts",
+    "huggingface-tts",
+    "fishspeech-tts",
+    "fishspeech-models",
+    "stability-image",
+    "fal-image",
+    "wavespeed-models",
+    "wavespeed-submit",
+    "wavespeed-result",
+    "voyage-embeddings",
+    "voyage-contextual-embeddings",
+    "deepl-translate",
+    "deepl-free-translate",
+    "google-search",
+    "novelai-image",
+    "openai-compat-image",
+    "custom-embeddings",
+    "deeplx-translate",
+] as const;
+
+describe("auxFetch auxiliary settings", () => {
+    it("waits for newly edited settings to flush even when no credential write is queued", async () => {
+        vi.useFakeTimers();
+        const wait = vi.spyOn(resourceFlushWait, "waitForResourceFlush");
+        const resources = deferred<Awaited<ReturnType<typeof deps.flushResources>>>();
+        deps.flushResources.mockReturnValue(resources.promise);
+        const controller = new AbortController();
+        const calls = settingsOperations.map((op) =>
+            auxFetch(op, "https://provider.test/edited-target", {
+                signal: controller.signal,
+            }),
+        );
+        try {
+            // Drain continuations deterministically without advancing the save deadline.
+            await vi.advanceTimersByTimeAsync(0);
+            expect(deps.flushResources).toHaveBeenCalledTimes(settingsOperations.length);
+            expect(wait).toHaveBeenCalledTimes(settingsOperations.length);
+            expect(wait).toHaveBeenCalledWith(resources.promise, controller.signal);
+            expect(deps.awaitSecretWrites).not.toHaveBeenCalled();
+            expect(deps.authFetch).not.toHaveBeenCalled();
+            resources.resolve({ discarded: [], refused: [] });
+            await Promise.all(calls);
+            expect(deps.awaitSecretWrites).toHaveBeenCalledTimes(settingsOperations.length);
+            expect(deps.authFetch.mock.calls.map(([, init]) => init.headers["risu-aux-op"])).toEqual(
+                settingsOperations,
+            );
+            expect(
+                deps.authFetch.mock.calls.every(
+                    ([path, init]) => path === "/proxy2" && init.signal === controller.signal,
+                ),
+            ).toBe(true);
+        } finally {
+            resources.resolve({ discarded: [], refused: [] });
+            await Promise.allSettled(calls);
+            wait.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    it.each(["discarded", "refused"] as const)("sends nothing when secrets/main is %s", async (outcome) => {
+        deps.flushResources.mockResolvedValue({ discarded: [], refused: [], [outcome]: ["secrets/main"] });
+        for (const op of settingsOperations) {
+            await expect(auxFetch(op, "https://provider.test/endpoint")).rejects.toThrow(
+                languageEnglish.auxSettingsSaveFailed,
+            );
+        }
+        expect(deps.awaitSecretWrites).not.toHaveBeenCalled();
+        expect(deps.authFetch).not.toHaveBeenCalled();
+    });
+
+    it.each(["discarded", "refused"] as const)(
+        "a %s memoryTranslateMedia/main blocks only novelai-image",
+        async (outcome) => {
+            deps.flushResources.mockResolvedValue({
+                discarded: [],
+                refused: [],
+                [outcome]: ["memoryTranslateMedia/main"],
+            });
+            await expect(auxFetch("novelai-image", "https://novelai.test/image")).rejects.toThrow(
+                languageEnglish.auxSettingsSaveFailed,
+            );
+            expect(deps.authFetch).not.toHaveBeenCalled();
+            for (const op of settingsOperations.filter((op) => op !== "novelai-image")) {
+                await auxFetch(op, "https://provider.test/endpoint");
+            }
+            expect(deps.authFetch).toHaveBeenCalledTimes(settingsOperations.length - 1);
+        },
+    );
+
+    it("forwards Stability multipart bytes and their single content type unchanged", async () => {
+        const contentType = "multipart/form-data; boundary=stability-test";
+        const bytes = new TextEncoder().encode(
+            '--stability-test\r\nContent-Disposition: form-data; name="prompt"\r\n\r\na garden\r\n--stability-test--\r\n',
+        );
+        await auxFetch("stability-image", "https://api.stability.ai/v2beta/stable-image/generate/core", {
+            body: bytes,
+            headers: { "content-type": contentType, accept: "image/*" },
+        });
+        expect(sent()!.init.body).toBe(bytes);
+        expect(upstreamHeaders(sent()!.init)).toEqual({ "content-type": contentType, accept: "image/*" });
     });
 });

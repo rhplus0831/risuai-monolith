@@ -6,7 +6,9 @@
     import { language } from "src/lang";
     import Help from "src/lib/Others/Help.svelte";
     import { selectSingleFile } from "src/ts/util";
-    import { saveAsset, globalFetch } from "src/ts/globalApi.svelte";
+    import { saveAsset } from "src/ts/globalApi.svelte";
+    import { auxFetchJson } from "src/ts/network/auxFetch";
+    import { auxSecretSet } from "src/ts/storage/auxSecrets";
     import NumberInput from "src/lib/UI/GUI/NumberInput.svelte";
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
     import TextAreaInput from "src/lib/UI/GUI/TextAreaInput.svelte";
@@ -152,19 +154,16 @@
      * https://wavespeed.ai/docs/docs-common-api/models
      */
     async function fetchWavespeedModels() {
-        if (!settings.secrets.wavespeedImage.key || settings.secrets.wavespeedImage.key.trim() === "") {
+        if (!auxSecretSet("wavespeedImage.key")) {
             alertError("WaveSpeed API Key not set");
             return [];
         }
 
         isWavespeedLoading = true;
         try {
-            const result = await globalFetch("https://api.wavespeed.ai/api/v3/models", {
+            const result = await auxFetchJson("wavespeed-models", "https://api.wavespeed.ai/api/v3/models", {
                 method: "GET",
-                headers: {
-                    Authorization: `Bearer ${settings.secrets.wavespeedImage.key}`,
-                },
-            });
+            }).catch((error) => ({ ok: false, data: `${error}`, status: 400 }));
 
             if (!result.ok || !result.data) {
                 alertError("Failed to fetch WaveSpeed models");

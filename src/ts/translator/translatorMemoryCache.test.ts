@@ -28,14 +28,16 @@ vi.mock("src/ts/process/modules", () => ({
     getModuleRegexScripts: vi.fn(() => []),
 }));
 vi.mock("src/ts/model/modellist", () => ({ getModelInfoForMode: vi.fn(() => ({ id: "gpt-test" })) }));
-vi.mock("src/ts/globalApi.svelte", async () =>
-    (await import("src/ts/tests/globalApiMock")).createGlobalApiMock({
-        globalFetch: vi.fn(async (_url: string, init: { body: { text: string[] } }) => ({
-            ok: true,
-            data: { translations: [{ text: `T:${init.body.text[0]}` }] },
-        })),
-    }),
-);
+vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
+// The stored DeepL key makes every request an auxiliary operation sent through the server.
+vi.mock("src/ts/network/auxFetch", () => ({
+    auxFetch: vi.fn(),
+    auxFetchJson: vi.fn(async (_op: string, _url: string, init: { body: { text: string[] } }) => ({
+        ok: true,
+        data: { translations: [{ text: `T:${init.body.text[0]}` }] },
+        status: 200,
+    })),
+}));
 vi.mock("src/ts/util", () => ({
     getNodetextToSentence: vi.fn(),
     sleep: vi.fn(async () => undefined),
@@ -45,12 +47,14 @@ vi.mock("src/ts/util", () => ({
 }));
 
 import { globalFetch } from "src/ts/globalApi.svelte";
+import { auxFetchJson } from "src/ts/network/auxFetch";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { translate } from "./translator";
 
-const fetches = () => vi.mocked(globalFetch).mock.calls.length;
+const fetches = () => vi.mocked(auxFetchJson).mock.calls.length;
 
 beforeEach(() => {
+    vi.mocked(auxFetchJson).mockClear();
     vi.mocked(globalFetch).mockClear();
     installFlatDatabase({
         characters: [],
@@ -65,6 +69,13 @@ describe("the in-memory translate cache", () => {
     it("serves a translation again, and its source from the translation, without a request", async () => {
         await expect(translate("Hello", false)).resolves.toBe("T:Hello");
         expect(fetches()).toBe(1);
+        // The stored key stays on the server: the free-API operation is sent without it.
+        expect(vi.mocked(auxFetchJson).mock.calls[0].slice(0, 2)).toEqual([
+            "deepl-free-translate",
+            "https://api-free.deepl.com/v2/translate",
+        ]);
+        expect(JSON.stringify(vi.mocked(auxFetchJson).mock.calls[0])).not.toContain("dk");
+        expect(globalFetch).not.toHaveBeenCalled();
         await expect(translate("Hello", false)).resolves.toBe("T:Hello");
         await expect(translate("T:Hello", true)).resolves.toBe("Hello");
         expect(fetches()).toBe(1);
@@ -82,10 +93,9 @@ describe("the in-memory translate cache", () => {
         const response = {
             ok: true,
             data: { translations: [{ text: sharedTranslation }] },
-            headers: {},
             status: 200,
         };
-        vi.mocked(globalFetch).mockResolvedValueOnce(response).mockResolvedValueOnce(response);
+        vi.mocked(auxFetchJson).mockResolvedValueOnce(response).mockResolvedValueOnce(response);
 
         await expect(translate(olderSource, false)).resolves.toBe(sharedTranslation);
         await expect(translate(newestSource, false)).resolves.toBe(sharedTranslation);

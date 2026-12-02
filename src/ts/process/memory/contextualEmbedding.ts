@@ -1,13 +1,13 @@
-import { settings } from "../../storage/settingsViews.svelte";
-import { globalFetch } from "src/ts/globalApi.svelte";
+import { auxSecretSet } from "../../storage/auxSecrets";
+import { auxFetchJson } from "../../network/auxFetch";
 import { contextHash, type VectorArray } from "./hypamemory";
 import { VOYAGE_CONTEXT_MODELS, isVoyageContextModel, voyageKeyMissing } from "../../../../shared/memory.ts";
 
 /**
  * The tab's contextual embedding providers: a document is embedded with its group (the other chunks
  * of the same summary) as context. The Voyage contextual models (Context 3 and 4, by
- * `VOYAGE_CONTEXT_MODELS`, with `voyageApiKey` through `globalFetch`) are the only providers. Document
- * groups are batched at most 1,000 groups and 16,000 chunks per request, except that one group over
+ * `VOYAGE_CONTEXT_MODELS`, with the stored key added by the server through `auxFetchJson`) are the only
+ * providers. Document groups are batched at most 1,000 groups and 16,000 chunks per request, except that one group over
  * the chunk limit is sent whole; queries go in one request, unbatched. Nothing counts tokens, and the
  * answer's counts are not checked here (the server's port in `server/src/prompt/embeddings.ts`
  * checks a document answer's).
@@ -48,24 +48,21 @@ class VoyageContextProvider implements ContextualEmbeddingProvider {
         this.modelId = VOYAGE_CONTEXT_MODELS[model].id;
     }
 
-    private getApiKey(): string {
-        const apiKey = settings.secrets.voyageApiKey?.trim();
-        if (!apiKey) {
+    private requireApiKey(): void {
+        if (!auxSecretSet("voyageApiKey")) {
             throw voyageKeyMissing(this.model);
         }
-        return apiKey;
     }
 
     async embedDocumentGroups(groups: string[][]): Promise<VectorArray[][]> {
-        const apiKey = this.getApiKey();
+        this.requireApiKey();
         const batches = this.batchGroups(groups);
         const allResults: VectorArray[][] = new Array(groups.length);
 
         let groupOffset = 0;
         for (const batch of batches) {
-            const response = await globalFetch(VOYAGE_API_URL, {
+            const response = await auxFetchJson("voyage-contextual-embeddings", VOYAGE_API_URL, {
                 headers: {
-                    Authorization: "Bearer " + apiKey,
                     "Content-Type": "application/json",
                 },
                 body: {
@@ -73,7 +70,7 @@ class VoyageContextProvider implements ContextualEmbeddingProvider {
                     inputs: batch,
                     input_type: "document",
                 },
-            });
+            }).catch((error) => ({ ok: false, data: `${error}`, status: 400 }));
 
             if (!response.ok || !response.data.data) {
                 throw new Error(JSON.stringify(response.data));
@@ -93,10 +90,9 @@ class VoyageContextProvider implements ContextualEmbeddingProvider {
     }
 
     async embedQueries(queries: string[]): Promise<VectorArray[]> {
-        const apiKey = this.getApiKey();
-        const response = await globalFetch(VOYAGE_API_URL, {
+        this.requireApiKey();
+        const response = await auxFetchJson("voyage-contextual-embeddings", VOYAGE_API_URL, {
             headers: {
-                Authorization: "Bearer " + apiKey,
                 "Content-Type": "application/json",
             },
             body: {
@@ -104,7 +100,7 @@ class VoyageContextProvider implements ContextualEmbeddingProvider {
                 model: this.modelId,
                 input_type: "query",
             },
-        });
+        }).catch((error) => ({ ok: false, data: `${error}`, status: 400 }));
 
         if (!response.ok || !response.data.data) {
             throw new Error(JSON.stringify(response.data));

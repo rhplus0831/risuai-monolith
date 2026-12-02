@@ -1,3 +1,5 @@
+import { auxSecretSet } from "../../../storage/auxSecrets";
+import { resolveCustomEmbeddingsTarget } from "../../../../../shared/auxTargets.ts";
 import { settings } from "../../../storage/settingsViews.svelte";
 import { auxFetchJson } from "../../../network/auxFetch";
 import localforage from "localforage";
@@ -453,11 +455,6 @@ export class HypaProcessorV2<TMetadata> {
                 : appendLastPath(this.options.customEmbeddingUrl, "embeddings");
 
             const fetchArgs = {
-                headers: {
-                    ...(settings.secrets.hypaCustomSettings?.key?.trim()
-                        ? { Authorization: "Bearer " + settings.secrets.hypaCustomSettings.key.trim() }
-                        : {}),
-                },
                 body: {
                     input: contents,
                     ...(settings.secrets.hypaCustomSettings?.model?.trim()
@@ -466,7 +463,13 @@ export class HypaProcessorV2<TMetadata> {
                 },
             };
 
-            response = await globalFetch(replaceUrl, fetchArgs);
+            response = auxSecretSet("hypaCustomSettings.key")
+                ? await auxFetchJson(
+                      "custom-embeddings",
+                      resolveCustomEmbeddingsTarget(this.options.customEmbeddingUrl),
+                      fetchArgs,
+                  ).catch((error) => ({ ok: false, data: `${error}`, status: 400 }))
+                : await globalFetch(replaceUrl, fetchArgs);
         } else if (["ada", "openai3small", "openai3large"].includes(this.options.model)) {
             const models = {
                 ada: "text-embedding-ada-002",

@@ -22,7 +22,8 @@ browser to start the send and provide those callbacks.
   own routing, proxy headers, timeouts, and log limits.
 - `shared/localNetwork.ts`: host classification shared with the server request layer; `isLocalNetworkHost`,
   `isLocalNetworkUrl`. `src/ts/network/localNetwork.ts` is the client re-export.
-- `src/ts/network/auxFetch.ts`: transport for stored LLM credentials; `auxFetch`, `auxFetchJson` and their contracts.
+- `src/ts/network/auxFetch.ts`: transport for stored LLM and auxiliary service credentials; `auxFetch`, `auxFetchJson`
+  and their contracts.
 - `src/ts/network/channelCallSource.ts`: lookup of a captured callback's live targets; `channelCallTargets`,
   `setChannelCallSource` and the module header.
 - `src/ts/network/eventFeed.ts`: `/api/events/ws` client, owned by [live-updates](live-updates.md#feed-connection);
@@ -87,17 +88,25 @@ browser to start the send and provide those callbacks.
 
 ### Auxiliary credentials
 
-- `auxFetch` waits for the stored profile's resource flush first, bounded by `waitForResourceFlush`, then calls
-  `awaitSecretWrites` for [queued credential writes](resource-sync.md#credential-writes) before dispatch. See its
-  contract for profile routing and cancellation, and [transport](resource-sync.md#transport) for the shared auth check.
+- `auxFetch` waits for the resource flush first, bounded by `waitForResourceFlush`, for a stored profile and for every
+  operation that reads the `secrets` record (`auxiliarySettingsOps`), then calls `awaitSecretWrites` for
+  [queued credential writes](resource-sync.md#credential-writes) before dispatch. See its contract for profile routing,
+  cancellation, and the refusal when the flush discards or refuses the settings a row reads, and
+  [transport](resource-sync.md#transport) for the shared auth check.
 - `AuxOpName` in `server/src/llm/auxOps.ts` names the credentialed operations and their tab callers. Rows read the
   stored `llmSecrets`, `secrets`, and `memoryTranslateMedia` records (`server/src/app.ts` `auxRecords`) and inject the
-  key as row data: a header with a prefix (`Authorization`, `x-api-key`, `xi-api-key`) or the `key` query parameter. The
-  `secrets` rows (ElevenLabs, NovelAI, Hugging Face, Fish Speech, Stability, fal.ai, WaveSpeed, Voyage, DeepL, Google
-  Custom Search) have no tab caller yet: those callers still send the key from the tab.
+  key as row data: a header with a prefix (`Authorization`, `x-api-key`, `xi-api-key`) or the `key` query parameter.
+- The `secrets` callers (ElevenLabs, NovelAI, Hugging Face, Fish Speech, Stability, fal.ai, WaveSpeed, Voyage, DeepL,
+  DeepLX, custom embeddings, OpenAI-compatible images, Google Custom Search) decide keyed or keyless only through
+  `auxSecretSet` (`src/ts/storage/auxSecrets.ts`), which still reads the tab's `settings.secrets` copy. A keyed request
+  goes through `auxFetch`/`auxFetchJson` with no key; a keyless one keeps `globalFetch`/`fetchNative` and its
+  local-network behavior. WaveSpeed's `outputs[0]` download stays in the tab without a key.
 - Stored-target rows (`novelai-image`, `openai-compat-image`, `custom-embeddings`, `deeplx-translate`) build the
   endpoint from the stored URL with the `shared/auxTargets.ts` resolvers, which repeat the tab callers' URL building.
   The request URL must equal that endpoint after URL parsing; the stored endpoint is sent as stored, `http:` included.
+  The tab callers use the same resolvers; a stale tab URL is refused with 400, shown as the provider error.
+- A keyed request resolves its URL from the server's network: a loopback or browser-only address that works keyless can
+  fail keyed when the server runs elsewhere (a Docker install).
 - OpenAI TTS with a custom URL, a stored key, and no key of its own alerts `ttsCustomUrlNeedsKey` in
   `src/ts/process/tts.ts`.
 
@@ -267,7 +276,8 @@ browser to start the send and provide those callbacks.
 ## Invariants
 
 - Route outbound tab requests through `globalFetch` or `fetchNative` so their routing and logs apply. Use `auxFetch`
-  with a `server/src/llm/auxOps.ts` row for a stored LLM credential, which stays on the server.
+  with a `server/src/llm/auxOps.ts` row for a stored LLM or auxiliary service credential, which stays on the server. A
+  request with no stored key keeps `globalFetch`/`fetchNative`.
 - Preserve proxy authentication. See [Proxying](self-host-server.md#proxying) and the `server/src/routes/proxy.ts`
   contract for the relay's target rules.
 - The job channel's rules (UI order, the barrier, one root callback) are in the `jobChannel.ts` header; its failure

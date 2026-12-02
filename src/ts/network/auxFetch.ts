@@ -3,13 +3,40 @@ import { authFetch } from "../storage/serverAuth";
 import { waitForResourceFlush } from "../storage/resourceFlushWait";
 import { assertSaveAdmission, awaitSecretWrites, flushResources } from "../storage/resourceSync.svelte";
 import { bodyIntercepterStore } from "../stores.svelte";
+import { language } from "src/lang";
+
+/** Operations whose keys or targets come from the stored auxiliary settings. */
+const auxiliarySettingsOps = new Set([
+    "elevenlabs-tts",
+    "elevenlabs-voices",
+    "novelai-tts",
+    "huggingface-tts",
+    "fishspeech-tts",
+    "fishspeech-models",
+    "stability-image",
+    "fal-image",
+    "wavespeed-models",
+    "wavespeed-submit",
+    "wavespeed-result",
+    "voyage-embeddings",
+    "voyage-contextual-embeddings",
+    "deepl-translate",
+    "deepl-free-translate",
+    "google-search",
+    "novelai-image",
+    "openai-compat-image",
+    "custom-embeddings",
+    "deeplx-translate",
+]);
 
 /**
- * A call that uses a stored LLM credential, through `/proxy2`'s auxiliary operations
- * (`server/src/llm/auxOps.ts`): the server sends it to the operation's fixed endpoint with the
- * stored key; the tab never holds the key. The operation's method is kept (a GET carries no body).
+ * A call that uses a stored LLM or auxiliary credential, through `/proxy2`'s auxiliary operations
+ * (`server/src/llm/auxOps.ts`): the server sends it to the operation's fixed or stored endpoint with the
+ * stored key; the tab sends no key. The operation's method is kept (a GET carries no body).
  * With a profileId it first waits up to 30 seconds for resource writes (including the profile and named-key metadata),
  * sending `risu-aux-profile` for the discovery/account operations that support profile resolution.
+ * Auxiliary settings operations also wait up to 30 seconds for resource writes and refuse to send
+ * if the credential or target settings were discarded or refused during that save.
  * It then waits for credential writes this tab queued (a key entered just before is used), runs
  * the plugin body interceptors for `interceptor` as `globalFetch` does, and logs the request (its
  * headers carry no credential; the JWT is in the outer request only). Returns the `Response`; a
@@ -44,6 +71,17 @@ export async function auxFetch(
     if (profileId !== undefined) {
         await waitForResourceFlush(flushResources(), signal);
         checkAbort();
+    }
+    if (auxiliarySettingsOps.has(op)) {
+        const result = await waitForResourceFlush(flushResources(), signal);
+        checkAbort();
+        if (
+            [...result.discarded, ...result.refused].some(
+                (key) => key === "secrets/main" || (op === "novelai-image" && key === "memoryTranslateMedia/main"),
+            )
+        ) {
+            throw new Error(language.auxSettingsSaveFailed);
+        }
     }
     await untilAborted(awaitSecretWrites(), signal);
     const method = init.method ?? "POST";

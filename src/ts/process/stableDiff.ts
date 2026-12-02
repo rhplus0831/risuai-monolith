@@ -1,3 +1,5 @@
+import { auxSecretSet } from "../storage/auxSecrets";
+import { resolveNovelAIImageTarget, resolveOpenAICompatImageTarget } from "../../../shared/auxTargets.ts";
 import { debugLog } from "../diagnostics/debugLog";
 import { settings } from "../storage/settingsViews.svelte";
 import { type character } from "../storage/database.svelte";
@@ -8,7 +10,7 @@ import type { ChatRef } from "../storage/chatStore.svelte";
 import { alertError } from "../alert";
 import { fetchNative, globalFetch } from "../globalApi.svelte";
 import { readAsset } from "../storage/assetClient";
-import { auxFetchJson } from "../network/auxFetch";
+import { auxFetch, auxFetchJson } from "../network/auxFetch";
 import { CharEmotion } from "../stores.svelte";
 import type { OpenAIChat } from "./index.svelte";
 import { processZip } from "./processzip";
@@ -184,6 +186,16 @@ export async function generateAIImage(
     }
 }
 
+/** Keeps buffered JSON transport failures on the provider's alert/return path. */
+async function fetchAuxiliaryImageJson(op: string, url: string, init: Parameters<typeof auxFetch>[2]) {
+    try {
+        return await auxFetchJson(op, url, init);
+    } catch (error) {
+        init.signal?.throwIfAborted();
+        return { ok: false, status: 400, data: `${error}` };
+    }
+}
+
 async function generateAIImageForProvider(
     genPrompt: string,
     currentChar: character,
@@ -328,9 +340,6 @@ async function generateAIImageForProvider(
                     director_reference_information_extracted: [],
                     director_reference_strength_values: [],
                 },
-            },
-            headers: {
-                Authorization: "Bearer " + settings.secrets.NAIApiKey,
             },
             rawResponse: true,
         };
@@ -544,10 +553,26 @@ async function generateAIImageForProvider(
             reqlist.body.action = "generate";
         }
         try {
-            const da = await globalFetch(settings.memoryTranslateMedia.NAIImgUrl, {
-                ...reqlist,
-                abortSignal: signal,
-            });
+            let da: { ok: boolean; data: any };
+            if (auxSecretSet("NAIApiKey")) {
+                try {
+                    const response = await auxFetch(
+                        "novelai-image",
+                        resolveNovelAIImageTarget(settings.memoryTranslateMedia.NAIImgUrl),
+                        {
+                            method: "POST",
+                            body: reqlist.body,
+                            signal,
+                        },
+                    );
+                    da = { ok: response.ok, data: new Uint8Array(await response.arrayBuffer()) };
+                } catch (error) {
+                    signal?.throwIfAborted();
+                    da = { ok: false, data: `${error}` };
+                }
+            } else {
+                da = await globalFetch(settings.memoryTranslateMedia.NAIImgUrl, { ...reqlist, abortSignal: signal });
+            }
             signal?.throwIfAborted();
 
             if (!da.ok) {
@@ -620,16 +645,19 @@ async function generateAIImageForProvider(
         const multipart = new Response(formData);
         const multipartBody = new Uint8Array(await multipart.arrayBuffer());
         signal?.throwIfAborted();
-        const da = await fetchNative("https://api.stability.ai/v2beta/stable-image/generate/" + uri, {
+        const url = "https://api.stability.ai/v2beta/stable-image/generate/" + uri;
+        const request = {
             signal,
             body: multipartBody,
             headers: {
-                authorization: "Bearer " + settings.secrets.stabilityKey,
                 accept: "image/*",
                 "content-type": multipart.headers.get("content-type"),
             },
-            method: "POST",
-        });
+            method: "POST" as const,
+        };
+        const da = auxSecretSet("stabilityKey")
+            ? await auxFetch("stability-image", url, request)
+            : await fetchNative(url, request);
         signal?.throwIfAborted();
 
         const res = await da.arrayBuffer();
@@ -784,7 +812,6 @@ async function generateAIImageForProvider(
     }
     if (settings.memoryTranslateMedia.sdProvider === "fal") {
         const model = settings.memoryTranslateMedia.falModel;
-        const token = settings.secrets.falToken;
 
         let body: { [key: string]: any } = {
             prompt: genPrompt,
@@ -814,15 +841,11 @@ async function generateAIImageForProvider(
             delete body.enable_safety_checker;
         }
 
-        const res = await globalFetch("https://fal.run/" + model, {
-            abortSignal: signal,
-            headers: {
-                Authorization: "Key " + token,
-                "Content-Type": "application/json",
-            },
-            method: "POST",
-            body: body,
-        });
+        const url = "https://fal.run/" + model;
+        const headers = { "Content-Type": "application/json" };
+        const res = auxSecretSet("falToken")
+            ? await fetchAuxiliaryImageJson("fal-image", url, { signal, method: "POST", headers, body })
+            : await globalFetch(url, { abortSignal: signal, method: "POST", headers, body });
         signal?.throwIfAborted();
 
         if (!res.ok) {
@@ -914,15 +937,13 @@ async function generateAIImageForProvider(
             "Content-Type": "application/json",
         };
 
-        if (config.key) {
-            headers["Authorization"] = "Bearer " + config.key;
-        }
-
-        const da = await globalFetch(config.url, {
-            abortSignal: signal,
-            body: body,
-            headers: headers,
-        });
+        const da = auxSecretSet("openaiCompatImage.key")
+            ? await fetchAuxiliaryImageJson("openai-compat-image", resolveOpenAICompatImageTarget(config.url), {
+                  signal,
+                  body,
+                  headers,
+              })
+            : await globalFetch(config.url, { abortSignal: signal, body, headers });
         signal?.throwIfAborted();
 
         if (returnSdData === "inlay") {
@@ -949,7 +970,7 @@ async function generateAIImageForProvider(
     }
     if (settings.memoryTranslateMedia.sdProvider === "wavespeed") {
         const config = settings.secrets.wavespeedImage;
-        if (!config.key) {
+        if (!auxSecretSet("wavespeedImage.key")) {
             alertError("Please enter wavespeed API key");
             return false;
         }
@@ -993,12 +1014,11 @@ async function generateAIImageForProvider(
         try {
             // First: submit task
             const requestEndpoint = `https://api.wavespeed.ai/api/v3/${config.model}`;
-            const requestResponse = await globalFetch(requestEndpoint, {
-                abortSignal: signal,
+            const requestResponse = await fetchAuxiliaryImageJson("wavespeed-submit", requestEndpoint, {
+                signal,
                 body: body,
                 headers: {
                     "Content-Type": "application/json",
-                    Authorization: "Bearer " + config.key,
                 },
             });
             signal?.throwIfAborted();
@@ -1032,12 +1052,9 @@ async function generateAIImageForProvider(
                     alertError(`Task timeout after ${MAX_WAIT_TIME / 1000}s`);
                     break;
                 }
-                const taskResponse = await globalFetch(taskEndpoint, {
-                    abortSignal: signal,
+                const taskResponse = await fetchAuxiliaryImageJson("wavespeed-result", taskEndpoint, {
+                    signal,
                     method: "GET",
-                    headers: {
-                        Authorization: "Bearer " + config.key,
-                    },
                 });
                 signal?.throwIfAborted();
                 if (taskResponse.ok) {
@@ -1076,9 +1093,6 @@ async function generateAIImageForProvider(
             const resultResponse = await globalFetch(resultEndpoint, {
                 abortSignal: signal,
                 method: "GET",
-                headers: {
-                    Authorization: "Bearer " + config.key,
-                },
                 rawResponse: true,
             });
             signal?.throwIfAborted();
