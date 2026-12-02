@@ -66,7 +66,6 @@
     };
 
     const toggleFlag = (flag: string) => {
-        console.log(flag, checkFlagContain(flag, value.flag), value.flag);
         if (checkFlagContain(flag, value.flag)) {
             value.flag = value.flag.replace(flag, "");
         } else {

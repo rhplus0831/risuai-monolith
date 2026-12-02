@@ -191,7 +191,6 @@ export function unstringlizeAIN(data: string, formated: OpenAIChat[], char: stri
     for (const n of chunksResult.extChunk) {
         if (data.endsWith(n)) {
             data = data.substring(0, data.length - n.length);
-            console.log("trimed");
         }
     }
 

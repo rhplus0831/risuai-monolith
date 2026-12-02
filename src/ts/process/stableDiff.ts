@@ -1,3 +1,4 @@
+import { debugLog } from "../diagnostics/debugLog";
 import { settings } from "../storage/settingsViews.svelte";
 import { type character } from "../storage/database.svelte";
 import type { ImageOrientation } from "../../../shared/jobs.ts";
@@ -577,8 +578,6 @@ async function generateAIImageForProvider(
         });
         signal?.throwIfAborted();
 
-        console.log(da);
-
         if (returnSdData === "inlay") {
             let res = da?.data?.data?.[0]?.b64_json;
             if (!res) {
@@ -668,11 +667,10 @@ async function generateAIImageForProvider(
         };
 
         const fetchWrapper = async (url: string, options = {}) => {
-            console.log(url);
+            debugLog(url);
             const response = await globalFetch(url, { ...options, abortSignal: signal });
             signal?.throwIfAborted();
             if (!response.ok) {
-                console.log(JSON.stringify(response.data));
                 throw new Error(JSON.stringify(response.data));
             }
             return response.data;
@@ -712,7 +710,7 @@ async function generateAIImageForProvider(
             });
             signal?.throwIfAborted();
             const id = submitted.prompt_id;
-            console.log(`prompt id: ${id}`);
+            debugLog(`prompt id: ${id}`);
 
             let item;
             let scopedHistory = true;
@@ -751,7 +749,6 @@ async function generateAIImageForProvider(
                 if (item) {
                     break;
                 }
-                console.log("Checking /history...");
                 await pollingDelay(1000, signal);
                 signal?.throwIfAborted();
             } // Check history until the generation is complete.

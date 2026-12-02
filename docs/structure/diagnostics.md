@@ -62,6 +62,10 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
   log of console output, toasts, and error alerts, with their text, in IndexedDB. `src/boot.ts` starts it after the
   collector; `alertToast` and `errorAlert` in `src/ts/alert.ts` record into it. The module header owns the switch,
   console wrapping, flush, masking, and limits. `BrowserLogPanel.svelte` is its switch, Download, and Clear.
+- `src/ts/diagnostics/debugLog.ts` `debugLog`, `setDebugLogEnabled`: the opt-in debug output switch. Developer traces
+  that print request bodies, provider responses, or parsed values call `debugLog` instead of `console.log`, so they
+  print only while this browser's switch is on; `console.warn` and `console.error` always print. Its checkbox is in
+  `BrowserLogPanel.svelte`.
 - `src/ts/diagnostics/trafficMeter.ts` `startTrafficMeter`, `meterFetch`, `meterSocketFrame`, `meterFeedFrame`,
   `noteBatchSplit`, `trafficGroup`, `summarizeTraffic`: the opt-in traffic meter, this browser's bytes by route template
   or frame kind as daily rows in IndexedDB. The module header owns what is counted and where, the keys, the groups, and
@@ -152,8 +156,9 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
   details.
 - Browser storage contracts are in `src/ts/diagnostics/collector.ts` and `src/ts/diagnostics/workerRecords.ts`;
   `public/sw.js` writes the push records that reports read. The browser log keeps its switch in `localStorage` and its
-  entries in its own IndexedDB database (`browserLog.ts`); reports never read it. The traffic meter does the same with
-  its own switch and database (`trafficMeter.ts`), shared by the browser's tabs.
+  entries in its own IndexedDB database (`browserLog.ts`); reports never read it. The debug output switch is
+  `localStorage['risu-debug-log']` (`debugLog.ts`), read once per page load. The traffic meter does the same with its
+  own switch and database (`trafficMeter.ts`), shared by the browser's tabs.
 
 ## Coupling
 

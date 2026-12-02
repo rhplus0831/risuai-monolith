@@ -1,3 +1,4 @@
+import { debugLog } from "../diagnostics/debugLog";
 import type { ChatCompletionMessageParam, ChatCompletionRequestNonStreaming, MLCEngine } from "@mlc-ai/web-llm";
 
 let engine: MLCEngine = null;
@@ -13,7 +14,7 @@ export async function chatCompletion(
             if (engine) await engine.unload();
 
             const initProgressCallback = (progress) => {
-                console.log("[WebLLM]", progress);
+                debugLog("[WebLLM]", progress);
             };
 
             const { CreateMLCEngine } = await import("@mlc-ai/web-llm");

@@ -147,7 +147,6 @@ export async function selectCharImg(chaId: string) {
                     continue;
                 }
                 if (allowedChunk.includes(chunk.key)) {
-                    console.log(chunk.key, chunk.value);
                     pngExif[chunk.key] = chunk.value;
                 }
             }

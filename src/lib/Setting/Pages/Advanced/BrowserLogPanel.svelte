@@ -11,6 +11,7 @@
         readBrowserLog,
         setBrowserLogEnabled,
     } from "src/ts/diagnostics/browserLog";
+    import { isDebugLogEnabled, setDebugLogEnabled } from "src/ts/diagnostics/debugLog";
     import { downloadFile } from "src/ts/globalApi.svelte";
 
     /**
@@ -18,9 +19,12 @@
      * `src/ts/diagnostics/browserLog.ts` (console output, toasts, and error dialogs, with their text, in
      * this browser's IndexedDB). The switch applies at once and to later page loads. The count is read on
      * open and after each action; Download writes the stored entries as text, Clear deletes them.
+     * The debug output switch (`src/ts/diagnostics/debugLog.ts`) sits here too: it decides whether
+     * developer traces print to the console at all, which the browser log then records when it is on.
      */
 
     let enabled = $state(isBrowserLogEnabled());
+    let debugEnabled = $state(isDebugLogEnabled());
     let count: number | null | undefined = $state(undefined);
     let busy = $state(false);
     let notice: string | null = $state(null);
@@ -33,6 +37,11 @@
         setBrowserLogEnabled(check);
         enabled = isBrowserLogEnabled();
         void refreshCount();
+    }
+
+    function toggleDebug(check: boolean) {
+        setDebugLogEnabled(check);
+        debugEnabled = isDebugLogEnabled();
     }
 
     async function download() {
@@ -94,4 +103,6 @@
     {#if notice}
         <span class="text-draculared text-sm">{notice}</span>
     {/if}
+    <CheckInput check={debugEnabled} onChange={toggleDebug} name={language.debugLogEnable} />
+    <span class="text-textcolor2 text-xs">{language.debugLogDesc}</span>
 </div>

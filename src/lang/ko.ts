@@ -4195,6 +4195,9 @@ export const languageKorean = {
     browserLogCountUnavailable: "저장된 로그를 읽지 못했습니다.",
     browserLogEmpty: "로그가 비어 있습니다.",
     browserLogFailed: "저장된 로그를 읽거나 지우지 못했습니다.",
+    debugLogEnable: "디버그 출력 표시",
+    debugLogDesc:
+        "문제 해결을 위해 요청·응답 상세를 이 브라우저의 콘솔에 출력합니다. 대화나 프롬프트 원문이 포함될 수 있습니다.",
     traffic: "트래픽 사용량",
     trafficDesc:
         "이 브라우저와 서버 간 트래픽을 경로별 일일 합계로 90일간 로컬에 기록합니다. 전송 횟수와 용량만 저장하며 주소·ID·내용은 남기지 않습니다.",

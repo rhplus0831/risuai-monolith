@@ -1,3 +1,4 @@
+import { debugLog } from "../../diagnostics/debugLog";
 import { resolveModelSlot, settings as appSettings } from "../../storage/settingsViews.svelte";
 import { parseChatML } from "src/ts/parser/chatML";
 import type { OpenAIChat } from "../index.svelte";
@@ -97,7 +98,7 @@ export async function summarizeWithSettings(
         } catch {
             // A gone model preset or named connection: the request below refuses it.
         }
-        console.log(logPrefix, `Using ax model ${modelId} for summarization.`);
+        debugLog(logPrefix, `Using ax model ${modelId} for summarization.`);
 
         const response = await requestChatData(
             {

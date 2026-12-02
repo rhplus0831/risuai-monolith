@@ -850,7 +850,6 @@ export function simplifySchema(
         schema.type = (schema.type as string[]).filter((v) => v !== "null")[0];
     }
 
-    console.log("schema", schema);
     const result: any = {};
 
     if (schema.type) {
@@ -902,7 +901,6 @@ export function simplifySchema(
     }
 
     if (schema.anyOf && schema.anyOf.length > 0) {
-        console.log("anyOf", schema.anyOf);
         result.anyOf = schema.anyOf.map((v: any) => simplifySchema(v, args));
     }
 

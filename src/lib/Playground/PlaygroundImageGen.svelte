@@ -18,7 +18,6 @@
     let img = $state("");
     let generating = $state(false);
     const run = async () => {
-        console.log("running");
         if (generating) {
             return;
         }

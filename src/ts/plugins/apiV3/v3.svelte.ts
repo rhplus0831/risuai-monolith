@@ -1,3 +1,4 @@
+import { debugLog } from "../../diagnostics/debugLog";
 import { textHash } from "../../../../shared/textHash.ts";
 import {
     chatMemoryAlgorithm,
@@ -5279,7 +5280,7 @@ export async function executePluginV3(plugin: RisuPlugin) {
             ? await (await import("./transpiler")).pluginCodeTranspiler(plugin.script)
             : plugin.script;
     if (v3PluginInstances.some(({ name }) => name === plugin.name)) {
-        console.log(`[RisuAI Plugin: ${plugin.name}] Plugin is already running. Skipping load.`);
+        debugLog(`[RisuAI Plugin: ${plugin.name}] Plugin is already running. Skipping load.`);
         return;
     }
     const iframe = document.createElement("iframe");
@@ -5319,7 +5320,7 @@ export async function executePluginV3(plugin: RisuPlugin) {
         host,
         record,
     });
-    console.log(`[RisuAI Plugin: ${plugin.name}] Loaded API V3 plugin.`);
+    debugLog(`[RisuAI Plugin: ${plugin.name}] Loaded API V3 plugin.`);
 }
 
 export function getV3PluginInstance(name: string) {

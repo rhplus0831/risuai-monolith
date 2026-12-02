@@ -1,3 +1,4 @@
+import { debugLog } from "../diagnostics/debugLog";
 import { preservePluginArguments } from "../../../shared/plugins.ts";
 import { settings } from "../storage/settingsViews.svelte";
 import { language } from "../../lang";
@@ -298,7 +299,6 @@ export async function importPlugin(
                         .slice(3)
                         .join(" ")
                         .replace(/{{(.+?)(::?(.+?))?}}/g, (a, g1: string, g2, g3: string) => {
-                            console.log(g1, g3);
                             meta[g1] = g3 || "1";
                             return "";
                         })
@@ -485,7 +485,7 @@ export async function importPlugin(
             hotReloading.push(pluginData.name);
         }
 
-        console.log(`Imported plugin: ${pluginData.name} (API v3.0)`);
+        debugLog(`Imported plugin: ${pluginData.name} (API v3.0)`);
 
         loadPlugins();
         return true;
@@ -840,7 +840,7 @@ async function reloadPlugins(capture?: (plugins: RisuPlugin[]) => void) {
         console.log("Plugins are off for this page load (safe boot).");
         return;
     }
-    console.log("Loading plugins...");
+    debugLog("Loading plugins...");
     watchRemotePlugins();
     // This load reads the list as it is now, remote changes included, and restarts every running plugin
     // (dropping capabilities a permission reset revoked): a waiting deferred reload is not needed.

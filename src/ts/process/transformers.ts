@@ -1,3 +1,4 @@
+import { debugLog } from "../diagnostics/debugLog";
 import type {
     SummarizationOutput,
     TextToAudioPipeline,
@@ -53,7 +54,7 @@ async function initTransformers() {
         },
     };
     tfLoaded = true;
-    console.log("transformers loaded");
+    debugLog("transformers loaded");
 }
 
 /** Text generation with a local model (`requestWebLLM` in `request/request.ts`): the first output, prompt included. */
@@ -103,7 +104,6 @@ export const runEmbedding = async (
     device: "webgpu" | "wasm",
 ): Promise<Float32Array[]> => {
     await initTransformers();
-    console.log("running embedding");
     let embeddingModelQuery = model + device;
     const { pipeline } = await import("@huggingface/transformers");
     if (!extractor || embeddingModelQuery !== lastEmbeddingModelQuery) {
@@ -116,22 +116,19 @@ export const runEmbedding = async (
             dtype: "q8",
             device: device,
             progress_callback: (progress) => {
-                console.log(progress);
+                debugLog(progress);
             },
         });
         lastEmbeddingModelQuery = embeddingModelQuery;
-        console.log("extractor loaded");
+        debugLog("extractor loaded");
     }
     let result = await extractor(texts, { pooling: "mean", normalize: true });
-    console.log(texts, result);
     const data = result.data as Float32Array;
-    console.log(data);
     const lenPerText = data.length / texts.length;
     let res: Float32Array[] = [];
     for (let i = 0; i < texts.length; i++) {
         res.push(data.subarray(i * lenPerText, (i + 1) * lenPerText));
     }
-    console.log(res);
     return res ?? [];
 };
 

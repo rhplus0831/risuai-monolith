@@ -350,8 +350,6 @@
                 },
             });
             const data = res.ok ? res.data : {};
-            console.log(data.items);
-            console.log(currentCharacter);
 
             if (Array.isArray(data.items)) {
                 fishSpeechModels = data.items.map((item) => ({

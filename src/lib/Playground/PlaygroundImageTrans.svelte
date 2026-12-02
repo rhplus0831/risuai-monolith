@@ -218,8 +218,6 @@
 
             if (mode === "manual") {
                 let outputObj: any[] = [];
-                console.log(d.result);
-                console.log(jsonOutputTrimmer(d.result));
                 const resultParsed = JSON.parse(jsonOutputTrimmer(d.result));
                 if (output) {
                     try {
@@ -238,7 +236,6 @@
                     center: true,
                     fontSize: fontSize, //0 = auto
                 });
-                console.log(outputObj);
                 output = JSON.stringify(outputObj, null, 2);
                 loading = false;
                 render();
@@ -343,8 +340,6 @@
                 ctx.fillText(textLine, x, y);
             }
         }
-
-        console.log("rendered");
     }
 
     $effect(() => {
@@ -426,7 +421,6 @@
                 selection.style.height = `${Math.abs(height)}px`;
                 selection.style.left = `${Math.min(currentX, parseFloat(selection.style.left))}px`;
                 selection.style.top = `${Math.min(currentY, parseFloat(selection.style.top))}px`;
-                console.log(selection.style.left, selection.style.top, selection.style.width, selection.style.height);
             }
         }}
         onpointerup={() => {

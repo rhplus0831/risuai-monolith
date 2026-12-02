@@ -70,14 +70,12 @@ async function processPinnedCommands(command: string, ref: ChatRef | null) {
         }
     }
     splited.push(command.slice(lastIndex));
-    console.log(splited);
     for (let i = 0; i < splited.length; i++) {
         if (ref && !findChat(ref)) {
             // The chat went away while an earlier command waited: the line is consumed, not sent.
             return "";
         }
         const result = await processCommand(splited[i].trim(), pipe, ref);
-        console.log(pipe);
         if (result === false) {
             return false;
         } else {

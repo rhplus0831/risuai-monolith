@@ -1,3 +1,4 @@
+import { debugLog } from "../diagnostics/debugLog";
 import { language } from "../../lang";
 import { encode as encodeMsgpack, decode as decodeMsgpack } from "msgpackr/index-no-eval";
 import * as fflate from "fflate";
@@ -200,7 +201,6 @@ export async function importPreset(
             data = await decodeRPack(data);
         }
         const decoded = await decodeMsgpack(fflate.decompressSync(data));
-        console.log(decoded);
         if ((decoded?.presetVersion === 0 || decoded?.presetVersion === 2) && decoded.type === "preset") {
             pre = {
                 ...presetTemplate,
@@ -213,7 +213,6 @@ export async function importPreset(
         }
     } else {
         pre = { ...presetTemplate, ...JSON.parse(Buffer.from(f.data).toString("utf-8")) };
-        console.log(pre);
     }
     if (pre?.promptTemplate !== undefined) {
         pre.promptTemplate = normalizePromptTemplate(pre.promptTemplate);
@@ -315,7 +314,7 @@ export async function importPreset(
                         break;
                     }
                     default: {
-                        console.log(p);
+                        debugLog(p);
                         pr.promptTemplate.push({
                             type: "plain",
                             type2: "normal",
@@ -325,7 +324,7 @@ export async function importPreset(
                     }
                 }
             } else {
-                console.log("Prompt not found", prompt);
+                debugLog("Prompt not found", prompt);
             }
         }
         if (pre?.assistant_prefill) {

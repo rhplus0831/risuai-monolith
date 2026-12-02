@@ -257,7 +257,17 @@ export const advancedSettingsItems: SettingItem[] = [
         id: "adv.browserLog",
         labelKey: "browserLog",
         componentId: "BrowserLogPanel",
-        keywords: ["browser log", "console", "toast", "debug", "브라우저 로그", "콘솔", "토스트"],
+        keywords: [
+            "browser log",
+            "console",
+            "toast",
+            "debug",
+            "debug output",
+            "브라우저 로그",
+            "콘솔",
+            "토스트",
+            "디버그 출력",
+        ],
     },
     {
         type: "custom",

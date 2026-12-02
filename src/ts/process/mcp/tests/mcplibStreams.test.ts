@@ -108,6 +108,7 @@ function deferred<T>() {
     return { promise, resolve };
 }
 import { MCPClient, type RPCRequestResult } from "../mcplib";
+import { setDebugLogEnabled } from "../../../diagnostics/debugLog";
 const clients: MCPClient[] = [];
 function newClient(token?: string) {
     const client = new MCPClient("http://mcp.test/mcp", { accessToken: token });
@@ -180,6 +181,7 @@ beforeEach(() => {
     vi.spyOn(document, "removeEventListener");
 });
 afterEach(async () => {
+    setDebugLogEnabled(false);
     for (const client of clients.splice(0)) client.destroy();
     // Also remove listeners when a deliberate production mutation strands them.
     for (const [type, listener] of vi.mocked(document.addEventListener).mock.calls) {
@@ -473,7 +475,24 @@ function legacyServer(session: ReturnType<typeof streamOf>) {
 const endpoint = "event:endpoint\ndata:/messages\n\n";
 
 describe("MCP legacy session lifetime", () => {
-    it("logs a redacted handshake URL and only the name of the legacy endpoint event", async () => {
+    it("prints no handshake or event lines while debug output is off", async () => {
+        const client = new MCPClient("http://user:pass@mcp.test/mcp?token=private");
+        clients.push(client);
+        const session = streamOf(["event:endpoint\ndata:/messages?session_id=private\n\n"], { open: true });
+        server.handle = (call) => {
+            if (call.method === "GET") return reply({ stream: session.stream });
+            if (new URL(call.url).pathname === "/mcp") return reply({ status: 404 });
+            if (call.body.method === "initialize") send(session, call, INFO);
+            return reply({ status: 202 });
+        };
+
+        await client.checkHandshake();
+
+        expect(vi.mocked(console.log).mock.calls.filter(([label]) => String(label).startsWith("MCP "))).toEqual([]);
+    });
+
+    it("with debug output on, logs a redacted handshake URL and only the name of the legacy endpoint event", async () => {
+        setDebugLogEnabled(true);
         const client = new MCPClient("http://user:pass@mcp.test/mcp?token=private");
         clients.push(client);
         const session = streamOf(["event:endpoint\ndata:/messages?session_id=private\n\n"], { open: true });

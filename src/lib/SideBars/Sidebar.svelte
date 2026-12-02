@@ -282,8 +282,6 @@
                     folder.data.splice(ind, 1);
                 }
                 order[mainFolderIndex] = folder;
-            } else {
-                console.log("folder not found");
             }
         } else if (movingFolder) {
             let idList: string[] = [];

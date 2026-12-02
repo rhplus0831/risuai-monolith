@@ -606,7 +606,6 @@ function isTextEntry(element: Element | null): boolean {
 
 function clickQuery(query: string) {
     let ele = document.querySelector(query) as HTMLElement;
-    console.log(ele);
     if (ele) {
         ele.click();
     }

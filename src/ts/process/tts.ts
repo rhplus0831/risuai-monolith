@@ -765,7 +765,6 @@ async function synthesize(
             }
 
             if (character.gptSoVitsConfig.use_auto_path) {
-                console.log("auto");
                 const path = await globalFetch(`${character.gptSoVitsConfig.url}/get_path`, {
                     abortSignal: signal,
                     method: "GET",
@@ -776,7 +775,6 @@ async function synthesize(
                     plainFetchDeforce: true,
                 });
                 signal.throwIfAborted();
-                console.log(path);
                 if (path.ok) {
                     body.ref_audio_path =
                         path.data.message + "/public/audio/" + character.gptSoVitsConfig.ref_audio_data.fileName;
@@ -789,7 +787,6 @@ async function synthesize(
                     "/public/audio/" +
                     character.gptSoVitsConfig.ref_audio_data.fileName;
             }
-            console.log(body);
 
             const response = await globalFetch(`${character.gptSoVitsConfig.url}/tts`, {
                 abortSignal: signal,
@@ -801,7 +798,6 @@ async function synthesize(
                 rawResponse: true,
             });
             signal.throwIfAborted();
-            console.log(response);
 
             if (response.ok) {
                 return rawAudio(response.data, "audio/wav");
@@ -826,8 +822,6 @@ async function synthesize(
                 mp3_bitrate: 192,
             };
 
-            console.log(body);
-
             const response = await globalFetch(`https://api.fish.audio/v1/tts`, {
                 abortSignal: signal,
                 method: "POST",
@@ -839,7 +833,6 @@ async function synthesize(
                 rawResponse: true,
             });
             signal.throwIfAborted();
-            console.log(response);
 
             if (response.ok) {
                 return rawAudio(response.data, "audio/mpeg");

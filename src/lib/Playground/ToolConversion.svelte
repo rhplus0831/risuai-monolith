@@ -26,7 +26,6 @@
             });
         }
 
-        console.log(files);
         files = files;
     };
 </script>

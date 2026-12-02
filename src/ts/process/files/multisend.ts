@@ -155,7 +155,6 @@ async function sendPDFFile(arg: sendFileArg) {
             texts.push(item.str);
         }
     }
-    console.log(texts);
     const hypa = new HypaProcesser();
     await hypa.addText(texts);
     const result = await hypa.similaritySearch(arg.query);
@@ -166,7 +165,6 @@ async function sendPDFFile(arg: sendFileArg) {
             break;
         }
     }
-    console.log(message);
     return Buffer.from(`<File>\n${message}\n</File>\n`).toString("base64");
 }
 
@@ -184,7 +182,6 @@ async function sendTxtFile(arg: sendFileArg) {
             break;
         }
     }
-    console.log(message);
     return Buffer.from(`<File>\n${message}\n</File>\n`).toString("base64");
 }
 
@@ -206,7 +203,6 @@ async function sendXMLFile(arg: sendFileArg) {
             break;
         }
     }
-    console.log(message);
     return Buffer.from(`<File>\n${message}\n</File>\n`).toString("base64");
 }
 
@@ -286,7 +282,6 @@ export async function postChatFile(
 
         for (const file of files) {
             const extention = file.name.split(".").at(-1);
-            console.log(extention);
 
             switch (extention) {
                 case "po": {

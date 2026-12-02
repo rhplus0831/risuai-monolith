@@ -1,3 +1,4 @@
+import { debugLog } from "../../diagnostics/debugLog";
 import { v4 } from "uuid";
 import { redactUrlCredentials } from "../../../../shared/logRedaction.ts";
 import { fetchNative, openURL } from "../../globalApi.svelte";
@@ -301,7 +302,7 @@ export class MCPClient {
         if (!data) {
             return;
         }
-        console.log("MCP SSE Data", eventName === "endpoint" ? { eventName } : { eventName, data });
+        debugLog("MCP SSE Data", eventName === "endpoint" ? { eventName } : { eventName, data });
 
         if (eventName === "endpoint") {
             const sseEventDetail: SseEventDetail = {
@@ -745,7 +746,7 @@ export class MCPClient {
         signal?.throwIfAborted();
         this.assertOpen();
         let legacySession: AbortController | null = null;
-        console.log("MCP Handshake", redactUrlCredentials(this.url), this.mcpClientObjectId);
+        debugLog("MCP Handshake", redactUrlCredentials(this.url), this.mcpClientObjectId);
         this.protocolVersion = "2025-03-26"; //default to latest version
         let { rpc: d, http } = await this.request(
             "initialize",
@@ -828,7 +829,7 @@ export class MCPClient {
                 this.protocolVersion = d.result.protocolVersion;
             }
 
-            console.log("MCP Handshake Successful", this.serverInfo, this.mcpClientObjectId);
+            debugLog("MCP Handshake Successful", this.serverInfo, this.mcpClientObjectId);
             this.initialized = true;
 
             return this.serverInfo;

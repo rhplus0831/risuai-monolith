@@ -34,7 +34,6 @@
         try {
             const processer = new HypaProcesser(draft.model as any, draft.customEmbeddingUrl);
             await processer.addText(draft.data);
-            console.log(processer.vectors);
             draft.dataresult = await processer.similaritySearchScored(draft.query);
         } finally {
             draft.running = false;

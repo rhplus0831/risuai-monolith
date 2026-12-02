@@ -4216,6 +4216,9 @@ export const languageEnglish = {
     browserLogCountUnavailable: "Could not read stored log.",
     browserLogEmpty: "Log is empty.",
     browserLogFailed: "Could not read or clear stored log.",
+    debugLogEnable: "Print debug output",
+    debugLogDesc:
+        "Prints request and response details to this browser's console for troubleshooting. May include message or prompt text.",
     traffic: "Traffic usage",
     trafficDesc:
         "Tracks daily bytes exchanged with the server by route in this browser for 90 days (counts only—no URLs, IDs, or content).",

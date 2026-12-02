@@ -1,3 +1,4 @@
+import { debugLog } from "../../diagnostics/debugLog";
 import { MCPClientLike } from "./internalmcp";
 import type { MCPTool, RPCToolCallContent } from "./mcplib";
 
@@ -38,7 +39,7 @@ export class FileSystemClient extends MCPClientLike {
             if (!this.directoryHandle) {
                 throw new Error("Directory selection was cancelled or failed.");
             }
-            console.log(`FileSystemClient: Selected directory: ${this.directoryHandle.name}`);
+            debugLog(`FileSystemClient: Selected directory: ${this.directoryHandle.name}`);
         } catch (error) {
             throw new Error("Directory selection cancelled or failed. Please try again.");
         }

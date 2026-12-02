@@ -1,3 +1,4 @@
+import { debugLog } from "./diagnostics/debugLog";
 import { settings } from "./storage/settingsViews.svelte";
 import { filterBlockedRealmCards, isRealmCreatorBlocked } from "./realmBlocking";
 import { ensureRealmTerms } from "./realmTerms";
@@ -321,7 +322,6 @@ export async function importCharacterProcess<T extends boolean = false>(f: {
         let moduleData: Buffer | null = null;
         let assets: { [key: string]: string } = {};
         if (f.data instanceof Uint8Array || f.data instanceof ReadableStream) {
-            console.log("reading charx");
             alertStore.set({
                 type: "wait",
                 msg: "Loading... (Reading)",
@@ -1197,7 +1197,7 @@ async function importCharacterCardSpec<T extends boolean = false>(
         return undefined;
     }
 
-    console.log(`Importing ${card.spec}, mode is ${mode}`);
+    debugLog(`Importing ${card.spec}, mode is ${mode}`);
 
     const data = card.data;
     // A string is the key the server already stored the image under (the Realm download).
@@ -2501,7 +2501,6 @@ export async function downloadRisuHub(
         }
     } catch (error) {
         console.error(error);
-        console.log(error.stack);
         alertError("Error while importing");
     }
 }

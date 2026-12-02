@@ -1738,7 +1738,6 @@
                     <button
                         class="text-blue-500 hover:underline"
                         onclick={() => {
-                            console.log(parts);
                             changeChatTo(parts[2] ?? "");
                             foldChatToMessage(parts[4]);
                         }}

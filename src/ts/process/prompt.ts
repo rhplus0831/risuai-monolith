@@ -1,3 +1,4 @@
+import { debugLog } from "../diagnostics/debugLog";
 import { settings } from "../storage/settingsViews.svelte";
 import { tokenizeAccurate } from "../tokenizer";
 import { presetTemplate } from "../storage/database.svelte";
@@ -178,7 +179,7 @@ export function stChatConvert(pre: any) {
                     break;
                 }
                 default: {
-                    console.log(p);
+                    debugLog(p);
                     promptTemplate.push({
                         type: "plain",
                         type2: "normal",
@@ -188,7 +189,7 @@ export function stChatConvert(pre: any) {
                 }
             }
         } else {
-            console.log("Prompt not found", prompt);
+            debugLog("Prompt not found", prompt);
         }
     }
     if (pre?.assistant_prefill) {

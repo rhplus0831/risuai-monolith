@@ -1,3 +1,4 @@
+import { debugLog } from "../diagnostics/debugLog";
 import {
     activeMainProfile,
     resolveModelSlot,
@@ -81,7 +82,7 @@ export async function registerModelDynamic(profileId?: string) {
                 profileId,
             });
             const json = await res.json();
-            console.log("Google models response", json);
+            debugLog("Google models response", json);
             const models = json?.models || [];
             for (let model of models) {
                 if (
@@ -120,7 +121,7 @@ export async function registerModelDynamic(profileId?: string) {
             });
 
             const json = await res.json();
-            console.log("Anthropic models response", json);
+            debugLog("Anthropic models response", json);
             const models: {
                 id: string;
                 display_name: string;
@@ -150,7 +151,7 @@ export async function registerModelDynamic(profileId?: string) {
                 profileId,
             });
             const json = await res.json();
-            console.log(json);
+            debugLog(json);
             if (!json.data) {
                 throw "Invaild Openai Model Response";
             }

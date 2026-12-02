@@ -4,10 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The browser log panel: the switch shows and sets the log's state; the stored count is read on open
 // and after each action; Download writes the formatted entries (or says the log is empty); Clear deletes
-// them; a failed read or clear shows a fixed notice.
+// them; a failed read or clear shows a fixed notice. The debug output switch shows and sets its own state.
 
 const deps = vi.hoisted(() => ({
     enabled: false,
+    debugEnabled: false,
+    setDebugLogEnabled: vi.fn<(on: boolean) => void>(),
     setBrowserLogEnabled: vi.fn<(on: boolean) => void>(),
     browserLogCount: vi.fn<() => Promise<number | null>>(),
     readBrowserLog: vi.fn<() => Promise<unknown[]>>(),
@@ -24,6 +26,13 @@ vi.mock("src/ts/diagnostics/browserLog", () => ({
     readBrowserLog: () => deps.readBrowserLog(),
     clearBrowserLog: () => deps.clearBrowserLog(),
     formatBrowserLog: (entries: unknown[]) => `formatted ${entries.length}`,
+}));
+vi.mock("src/ts/diagnostics/debugLog", () => ({
+    isDebugLogEnabled: () => deps.debugEnabled,
+    setDebugLogEnabled: (on: boolean) => {
+        deps.setDebugLogEnabled(on);
+        deps.debugEnabled = on;
+    },
 }));
 vi.mock("src/ts/globalApi.svelte", async () =>
     (await import("src/ts/tests/globalApiMock")).createGlobalApiMock({
@@ -44,7 +53,9 @@ const mounted: object[] = [];
 beforeEach(() => {
     vi.useFakeTimers();
     deps.enabled = false;
+    deps.debugEnabled = false;
     for (const mock of [
+        deps.setDebugLogEnabled,
         deps.setBrowserLogEnabled,
         deps.browserLogCount,
         deps.readBrowserLog,
@@ -73,6 +84,7 @@ async function open() {
         [...target.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!;
     return {
         checkbox: () => target.querySelector<HTMLInputElement>("input[type=checkbox]")!,
+        debugCheckbox: () => target.querySelectorAll<HTMLInputElement>("input[type=checkbox]")[1],
         download: () => button(language.browserLogDownload),
         clear: () => button(language.browserLogClear),
         text: () => target.textContent ?? "",
@@ -96,6 +108,18 @@ describe("BrowserLogPanel", () => {
         expect(deps.setBrowserLogEnabled).toHaveBeenCalledExactlyOnceWith(true);
         expect(view.checkbox().checked).toBe(true);
         expect(view.text()).toContain(language.browserLogCount.replace("{{count}}", "0"));
+    });
+
+    it("turns debug output on from its own switch without touching the browser log", async () => {
+        const view = await open();
+        expect(view.debugCheckbox().checked).toBe(false);
+        view.debugCheckbox().click();
+        await settle();
+        expect(deps.setDebugLogEnabled).toHaveBeenCalledExactlyOnceWith(true);
+        expect(deps.setBrowserLogEnabled).not.toHaveBeenCalled();
+        expect(view.debugCheckbox().checked).toBe(true);
+        expect(view.checkbox().checked).toBe(false);
+        expect(view.text()).toContain(language.debugLogDesc);
     });
 
     it("downloads the formatted entries", async () => {

@@ -67,7 +67,6 @@
                 }
 
                 output = translatedChunks.join("\n\n");
-                console.log(output);
             };
             let preChunks = [];
             let prContexts: string[] = [];
@@ -88,7 +87,6 @@
                 jsonMode = false;
             }
 
-            console.log(preChunks, jsonMode);
             let pvc =
                 "Previous Content is the content that was translated before the current content. This is used to keep the context of the translation. do not retranslate or return it.";
 
