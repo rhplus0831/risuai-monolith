@@ -25,9 +25,9 @@ add three narrowly scoped manual conveniences that never alter automatic memory 
   when an `auto` character page matches on `identity`, `goals`, `inventory`, `openContinuity`, or `knowledge`,
   without adding new `contextMode` tiers or decision inboxes; show per-send included and omitted character
   slots and the `events` lane's exact open/closed reason in the manifest and Preview.
-- **Measured send latency and observability:** parallelize independent embedding calls in `retrieveLanes`,
-  parallelize candidate tokenization across lanes and `plain` variants in `buildMemoryCard`, and add an
-  `embeddings` meter to job timing and the Job Timeline UI so external and local embedding time is visible.
+- **Measured send latency and observability:** parallelize candidate tokenization across lanes and `plain`
+  variants in `buildMemoryCard`, and add an `embeddings` meter to job timing and the Job Timeline UI so external
+  and local embedding time is visible.
 - **Manual conveniences (independently droppable before the run):** inline thread title editing, two-step
   compare-and-apply single-section compaction preview, and Page Trash byte size readout with explicit
   user-triggered pruning.
@@ -50,20 +50,26 @@ Defaults below apply unless the owner overrides them before the run starts.
   `server/src/prompt/memory/structured/retrieve.ts`) into a shared helper in
   `server/src/prompt/memory/structured/pages.ts`. Replace `pageNamedInTexts`'s
   `searchMatch(..., fullWordMatching: false)` call with whitespace-collapsed, lowercased `namesKey` matching
-  over `title` and `aliases`. Space-separated scripts require word boundaries (`"eve"` does not match
-  `"evening"`), while Hangul, Kana, and Han characters remain allowed adjacent to particles and affixes
-  (`"알이"`, `"엘레나를"`). Rejected alternative: turning on lorebook `fullWordMatching: true`, which breaks
-  Korean particles and Japanese/Chinese affixes.
+  over `title` and `aliases`, after removing `{{// ...}}` and `{{comment: ...}}` from the texts exactly as
+  `searchMatch` does today (`shared/lore/activation.ts`), so a name inside a CBS comment still names no page.
+  A name that contains a space also matches in its space-free form (`"MARY Ann"` names `"maryann"`,
+  `"Blue Bird"` names `"BLUEBIRD"`, `"붉은 탑"` names `"붉은탑"`), each form at `namesKey` boundaries.
+  Space-separated scripts require word boundaries (`"eve"` does not match `"evening"`), while Hangul, Kana,
+  and Han characters remain allowed adjacent to particles and affixes (`"알이"`, `"엘레나를"`). Rejected
+  alternative: turning on lorebook `fullWordMatching: true`, which breaks Korean particles and
+  Japanese/Chinese affixes.
 - **D2. Keep `"unavailable"` health distinct from zero issues, without bypassing byte budgets.** When
   `store.memory.readHealth` answers `"unavailable"` for a chat over `MEMORY_HEALTH_ROUND_BYTES` (16 MiB
-  across live pages, events, and runs), `StructuredMemoryPanel.svelte` stores `null` and
-  `healthUnavailable: true` instead of coercing `unsupportedSections` and `pendingRepairs` to `0`. On
+  across live pages, events, and runs), `StructuredMemoryPanel.svelte` stores `null` counts (the banner
+  reads `health === "unavailable"` itself) instead of coercing `unsupportedSections` and `pendingRepairs` to
+  `0`. On
   `GET /api/memory/structured/:characterId/:chatId`, run `store.memory.readUnsupportedPages` whenever live
   non-trash `pages` alone stay within `MEMORY_HEALTH_ROUND_BYTES`, even if `events + runs` pushed `health`
   over the cap; only when live `pages` itself exceeds the cap keep `unsupportedPages: []` and set optional
   `unsupportedPagesUnavailable: true` on `StructuredMemoryContentsAnswer`. The panel surfaces an explicit
   unavailable notice and keeps an inspection/recovery path to Pages/Unsupported instead of silently hiding
-  the tab.
+  the tab; while the unsupported scan is unavailable, it offers the ordinary Pages list rather than an empty
+  Unsupported filter that reads as "nothing unsupported".
 - **D3. Count only actionable live non-scene writable targets toward patch batching, and skip empty flushes.**
   Resolves the `found-issues.md` entry "Retained pending targets defeat patch batching". In
   `server/src/prompt/memory/structured/writer.ts`:
@@ -81,7 +87,9 @@ Defaults below apply unless the owner overrides them before the run starts.
   - On `GET /api/memory/structured/:characterId/:chatId`, when `health !== "unavailable"`, include optional
     `pendingPatchStatus?: { actionable: number; held: number }` computed from active stored pending events
     and their target live pages (`writablePage`, zero chat message scans) so the panel distinguishes
-    actionable updates from updates held on trashed or `allLocked` pages. Keep `readHealth` free of chat
+    actionable updates from updates held on trashed or `allLocked` pages. It is a stored-target status, not
+    `pendingBatch`'s freshness check: a target whose page no longer exists counts as neither (it settles on
+    the next flush), and the panel never disables the flush that settles it. Keep `readHealth` free of chat
     message scans and JS record parsing.
   - Also clear the second open Structured Memory entry in `found-issues.md` ("Three Structured Memory
     messages reach Korean users in English"): localize the HTML export notice (`src/ts/characters.ts`),
@@ -109,43 +117,48 @@ Defaults below apply unless the owner overrides them before the run starts.
   with stored reports.**
   - Extend `MemoryManifestItem` (`shared/structuredMemory.ts`) with optional
     `slots?: { included: CharacterSectionSlot[]; omitted?: Partial<Record<CharacterSectionSlot, MemorySlotOmissionReason>> }`
-    (populated only on character page items; keys from `CHARACTER_SECTION_SLOTS`; closed reason set
-    `"not-matched"`, `"empty"`, `"filtered"`, `"cold"`, `"budget"`). **Never store section body text in
-    `slots`.**
-  - Extend `MemorySendManifest` (`step.ts`) and `ContextReport["memory"]` (`shared/contextReport.ts`) with
-    optional `eventsStatus` using the closed union `"open"`, `"off"`, `"closed"`, `"no-match"`, `"budget"`,
-    `"embedding-failed"`, `"embedding-cold"`. Keep `CONTEXT_MEMORY_EXCLUSIONS` unchanged, do not change
-    retrieval thresholds, and do not include near-miss candidate score lists.
-  - `isContextReport` / `isMemoryItems` (`shared/contextReport.ts`) accept stored reports without `slots` or
+    (populated only on character page items that reach the card; keys from `CHARACTER_SECTION_SLOTS`;
+    closed reason set `"not-matched"`, `"empty"`, `"filtered"`, `"cold"`; a suppressed section is in neither
+    list). The card drops whole items, never single sections, so a page excluded for budget shows in the
+    existing exclusions and carries no `slots`. **Never store section body text in `slots`.**
+  - Extend `MemorySendManifest` (`step.ts`) and `ContextReport["memory"]` (`shared/contextReport.ts`) with optional
+    `eventsStatus`, the closed union `"off"`, `"open"`, `"closed"`, `"no-match"`, `"embedding-cold"`,
+    `"embedding-failed"`. `rankEvents` returns it beside `open` and `ranked`, and its own control flow is the
+    precedence: `"off"` for a target of 0 (configured off, or an events target that floors to zero); `"open"` whenever
+    the lane opens, by similarity or by a past-tense reading; after opening on a past-reading cue, an embedding
+    failure selects candidates by participant overlap (its items' `reason` says which; an open lane with no candidate
+    leaves the applicable placed events `not-relevant`, while stale and suppressed events keep their own exclusions);
+    for a closed lane, `"embedding-failed"` when `embeddings.state.similarity` is `"failed"` at ranking, `"closed"`
+    when nothing could be scored otherwise (embeddings off for the send, no query text, or no eligible event),
+    `"embedding-cold"` when an eligible event text had no vector, else `"no-match"`. It states the lane's decision
+    only: what reached the card stays in `items`, and an open-lane event the card or the 48-candidate bound dropped
+    stays in `excluded` as `budget`. A later evidence pass that fails does not change it. Keep
+    `CONTEXT_MEMORY_EXCLUSIONS` unchanged, do not change retrieval thresholds, and do not include near-miss candidate
+    score lists.
+  - `parseContextReport` / `isMemoryItems` (`shared/contextReport.ts`) accept stored reports without `slots` or
     `eventsStatus`, and reject malformed values when present. UI shows nothing / unknown for pre-plan reports
     rather than guessing from current pages. `verified` keeps its exact meaning (prompt tag survival).
-- **D6. Parallelize retrieval embeddings and card tokenization without changing scores, ranking, budgets, or
-  failure semantics, and add an `embeddings` job meter.**
+- **D6. Parallelize card tokenization without changing the card, and add an `embeddings` job meter.**
   - Note on current code: `assemble.ts` already memoizes `tokenizeChat` per send in `chatTokenCache` and
     passes `{ tokenizeChat }` into `structuredMemoryStep`, so `window.dropped` already reuses `stage1`
     message token counts. Never add cross-send token reuse by message id.
-  - In `server/src/prompt/memory/structured/retrieve.ts`:
-    1. Start `getCachedQueries(queries)` concurrently with `embeddings.records(...)` (zero data dependency;
-       `getCachedQueries` never touches `processor.vectors`).
-    2. When `targets.evidence > 0` and embeddings are enabled, precompute the baseline `window.dropped`
-       lexical candidate excerpts (with `used = ∅`) and warm their vectors in parallel with `records` and
-       queries, using disjoint text batches so nothing is embedded twice and keeping `records`'s
-       `allowance.remaining` and `deferred` accounting strictly separate from evidence excerpts. Never let a
-       speculative baseline-excerpt failure poison `rankEvents` or `relatedPages`: capture it and let
-       `evidenceItems` retry/surface only if its post-`used` lexical matches actually require embedding.
-    3. `evidenceItems` still runs its exact post-`rankEvents` `used` exclusion and `lexicalMatches(pool, ...)`
-       IDF calculation, hitting already-warmed vectors for every matching excerpt so scores and order are
-       bit-for-bit identical to serial execution.
-  - In `server/src/prompt/memory/structured/card.ts` and `step.ts`: count all lanes' candidate items and
-    `plain` forms concurrently with `Promise.all` instead of awaiting lanes and `plain` lines serially, and
-    memoize per-line counts inside one `selectMemory` call so the post-trim evidence rebuild and direct
-    non-assemble callers avoid duplicate counting. Keep prompt text (`turnsAgo` etc.) unchanged.
+  - Retrieval embeddings in `retrieve.ts` keep their order (see Limitations): on a send whose record texts the
+    writer already warmed, `embeddings.records` makes no provider call, so overlapping the query embedding with
+    it saves nothing there.
+  - In `server/src/prompt/memory/structured/card.ts`: submit all lanes' candidate items and `plain` forms
+    concurrently with `Promise.all` instead of awaiting lanes and `plain` lines serially. `assemble.ts`'s
+    per-send `tokenizeChat` memo already removes duplicate counts on sends, so no second line-count cache is
+    added. Local tokenizer counts still run one at a time in the tokenizer worker, so the gain is measured
+    per tokenizer, not promised. Keep prompt text (`turnsAgo` etc.) unchanged.
   - Job timing meter: add `"embeddings"` to `REQUEST_HISTORY_JOB_METERS` (`shared/requestHistory.ts`), add
     `embeddingsMs: count` to `shared/diagnostics.ts`, wrap `deps.embeddings.forJob` in `meteredDeps`
-    (`server/src/jobs/jobTiming.ts`) so the returned `EmbeddingEnv` meters `fetchImpl` and
+    (`server/src/jobs/jobTiming.ts`) so the returned `EmbeddingEnv` meters remote requests and
     `transformers.runEmbedding` under `"embeddings"` (the only two provider I/O boundaries in
-    `server/src/prompt/embeddings.ts`), and add an Embeddings column to `JobTimeline.svelte` (showing `"-"`
-    for stored rows without the meter).
+    `server/src/prompt/embeddings.ts`). A remote request is metered through reading its body, not only until
+    `fetchImpl` settles (`embeddings.ts` awaits `response.text()` after it), for example by reading the body
+    inside the metered span and returning an equivalent response, keeping abort and redaction; cache hits
+    stay unmetered. Add an Embeddings column to `JobTimeline.svelte` (showing `"-"` for stored rows without
+    the meter).
 - **D7. Thread title editing uses the existing `/edits` route and `threadAdd` uniqueness rule.** Add optional
   `title?: string` to `{ kind: "thread" }` in `StructuredMemoryEdit` (`shared/structuredMemory.ts`) and
   `parseMemoryEdit` (`server/src/prompt/memory/structured/edits.ts`), trimmed, non-blank, and bounded by
@@ -168,10 +181,14 @@ Defaults below apply unless the owner overrides them before the run starts.
     `fromChars`, `body`, and `bodyChars` (or `outcome: "notSmaller"` when the answer did not shorten the body).
   - Applying the preview uses a new `sectionCompact` edit on
     `POST /api/memory/structured/:characterId/:chatId/edits` (`kind: "sectionCompact"`, `pageId`, `heading`,
-    `expectedBodyHash`, `body`, optional `allowUserCorrected`), verifying the section is still eligible and
-    its body hash still matches `expectedBodyHash` (409 `changed` if stale), keeping
-    `provenance`/`sources`/`unsupported`, preserving (never falsely adding) `userCorrected`, and appending a
-    `kind: "compact"` history entry so existing Revert undoes it cleanly.
+    `expectedBodyHash`, `body`, optional `allowUserCorrected`), verifying the section is still eligible and its
+    body hash still matches `expectedBodyHash` (409 `changed` if stale). It applies through a person's body edit
+    (`editBody` in `edits.ts`: `provenance`/`sources`/`unsupported` stay, and a `kind: "edit"` history entry
+    keeps the prior text in `before`), except that `userCorrected` stays as it stood instead of being set, so
+    applying changes no automatic behavior. Like a person's other section edits, it has no one-click Revert:
+    section history shows the change as a word diff, and the person restores the prior text by editing the
+    section, which marks it `userCorrected` until released. An earlier writer change of that section can no
+    longer be reverted past it (`superseded`), as for any person's edit.
 - **D9. Page Trash exposes byte size and explicit user-triggered pruning, with no default auto-expiry.** Keep
   `trashStats` and `pruneTrashedPages` strictly manual (never auto-deleting trash on a timer).
   - `GET /api/memory/structured/:characterId/:chatId` includes optional `trashBytes?: number` (0 when
@@ -191,6 +208,9 @@ Defaults below apply unless the owner overrides them before the run starts.
     an explicit user-edited marker on thread state and conservative source-based matching, not loose title
     matching).
   - Changing `events` / `evidence` retrieval thresholds or adding near-miss candidate score lists.
+  - Overlapping the query embedding with record misses in `retrieveLanes`: it pays only on sends with record
+    misses, and its shared query promise needs a rejection handler from creation, because an unobserved
+    rejection ends the server (`server/src/main.ts`).
   - Feeding display-only Timeline chapters into prompts, promoting `pinned` into the `required` lane,
     per-event splitting of batched patch history for rewind, loosening Markdown package line-count validation,
     automatic Page Trash expiry, and manual section deletion / page type changes / link editing / thread
@@ -211,10 +231,18 @@ Defaults below apply unless the owner overrides them before the run starts.
 - **Cold or failed embeddings still limit extra-slot matching.** Extra non-base character slots rely on cached
   or foreground-embedded section vectors (`best`). When embeddings are off, failed, or deferred past the
   foreground `recordTexts` allowance, non-base slots do not match and report `"cold"` in `slots.omitted`.
-- **Baseline excerpt pre-warming can occasionally do one extra follow-up embed.** When `events` opens and
-  moves 1–3 event-source indices into `used`, `lexicalMatches` over the shrunk pool can promote a new excerpt
-  into top 16 that was not in the baseline pre-warm set; `evidenceItems` embeds that remainder normally,
-  trading a tiny second call on open-event turns for single-round-trip latency on all closed-event turns.
+- **Retrieval embeddings stay sequential.** The query embedding still waits for the send's record misses (up to the
+  100-text foreground allowance, sent in chunks of 50 one after another), and evidence excerpts are embedded after
+  `rankEvents`. Record misses are expected to be rare once the writer has warmed what it wrote (warming can fail and
+  leave them cold): they come on the first sends after embeddings are enabled or their model changes, after a rebuild
+  (which warms no section text), or after a person's page or event edit. The Embeddings meter shows that time.
+- **A one-word title does not match text that splits it with a space.** `"MaryAnn"` no longer names
+  `"Mary Ann"` (today's lore matcher removes spaces on both sides). Adding the spaced form as an alias
+  restores it.
+- **An applied manual compaction is undone by editing, not by Revert.** Its history entry keeps the prior text, shown
+  as a word diff against the compacted text, until the page's 60-entry history drops it. Restoring it by editing marks
+  the section `userCorrected` until the person releases it. A section over the 4,000-character editor limit, which
+  only already-oversized imported or restored data holds, cannot be restored by editing.
 - **Chats whose live `pages` alone exceed `MEMORY_HEALTH_ROUND_BYTES` (16 MiB).** Even with the pages-only
   check in D2, an extreme chat whose live pages alone exceed 16 MiB cannot run the single-pass SQLite
   `unsupportedPages` scan synchronously on contents load; the panel states this honestly instead of showing
@@ -231,14 +259,14 @@ Wave structure and file overlaps:
   overlap is preferred, run `1 → 2`.
 - **Wave 2 (`3 → 4`):** `3` depends on `1` and `2` (shares `retrieve.ts` with `1`; shares
   `shared/structuredMemory.ts`, `src/ts/process/structuredMemory.svelte.ts`, `src/lang/{en,ko}.ts`, and
-  `read.md` with `2`). `4` depends on `3` (shares `retrieve.ts`, `step.ts`, `card.ts`, `assemble.ts`,
-  `retrieve.test.ts`, `src/lang/{en,ko}.ts`, and `read.md` with `3`).
+  `read.md` with `2`). `4` depends on `3` (shares `card.ts`, `card.test.ts`,
+  `src/lang/{en,ko}.ts`, and `read.md` with `3`).
 - **Wave 3 (`5 → 6 → 7`, optional manual conveniences):** Each depends on `4` (or on `2` if running without
   Wave 2) and is serialized because `5`, `6`, and `7` share `shared/structuredMemory.ts`,
-  `server/src/routes/structuredMemory.ts`, `src/ts/process/structuredMemory.svelte.ts`, and
-  `src/lang/{en,ko}.ts`; `6` and `7` also share `PagesTab.svelte`, and `4` and `7` share
-  `shared/diagnostics.ts`. Any subset of `5`, `6`, `7` may be dropped before execution without affecting
-  `1`–`4` or each other.
+  `server/src/routes/structuredMemory.ts`, and `src/lang/{en,ko}.ts`; `6` and `7` also share
+  `src/ts/process/structuredMemory.svelte.ts`, `PagesTab.svelte`, `memoryStore.ts`, and
+  `memoryStore.test.ts`, and `4` and `7` share `shared/diagnostics.ts`. Any subset of `5`, `6`, `7` may be
+  dropped before execution without affecting `1`–`4` or each other (dropping `5` makes `6` depend on `4`).
 
 ## Checks
 
@@ -269,16 +297,18 @@ Depends on nothing.
 - Design:
   - Implement D1: move `namesKey` (with `WORD_CHAR`, `CJK_CHAR`, `joinsWord`) into `pages.ts` and export it
     for `retrieve.ts` (`relationshipBody`), so both paths share one boundary rule.
-  - Rewrite `pageNamedInTexts` in `pages.ts` to normalize whitespace and case on `texts` and
-    `[title, ...aliases]` (skipping blank/non-string aliases defensively) and match via `namesKey`, removing
-    the `searchMatch(..., fullWordMatching: false)` dependency from `pages.ts` if nothing else in `pages.ts`
-    uses it.
+  - Rewrite `pageNamedInTexts` in `pages.ts` to remove CBS comments (`{{// ...}}`, `{{comment: ...}}`) from
+    `texts` as `searchMatch` does today, normalize whitespace and case on `texts` and `[title, ...aliases]`
+    (skipping blank/non-string aliases defensively), and match via `namesKey`, trying a spaced name also in
+    its space-free form; remove the `searchMatch(..., fullWordMatching: false)` dependency from `pages.ts` if
+    nothing else in `pages.ts` uses it.
   - Preserve matching for multi-word titles (`"Red Tower"`), punctuation-adjacent names (`"Eve,"`, `"(Al)"`),
     Korean particles (`"알이"`, `"이브에게"`), and Japanese/Han affixes; reject Latin interior substrings
     (`"Eve"` in `"The evening ended."`, `"Al"` in `"also"`).
 - Tests: V6 regressions in `pages.test.ts` and `retrieve.test.ts` covering Latin false-positive rejection,
-  punctuation boundaries, multi-word titles, mixed case, Korean particles, and CJK adjacent text; confirm
-  existing `pages.test.ts` and `retrieve.test.ts` pass.
+  punctuation boundaries, multi-word titles and their space-free spelling, mixed case, Korean particles, and
+  CJK adjacent text; confirm existing `pages.test.ts` and `retrieve.test.ts` pass unchanged (they pin
+  space-free spellings and comment exclusion).
 - Guides: [read.md](../structure/structured-memory/read.md) (update the `pageNamedInTexts` note/gotcha; keep
   under the byte ceiling).
 
@@ -295,8 +325,8 @@ Depends on nothing (shares only `docs/structure/structured-memory/read.md` in a 
   `server/src/tests/memoryTasks.batch.test.ts`, `server/src/tests/memoryStore.test.ts`,
   `server/src/tests/structuredMemoryRoutes.test.ts`, `server/src/tests/memoryTasks.test.ts`,
   `src/lib/Others/StructuredMemory/StructuredMemoryPanel.test.ts`,
-  `src/lib/Others/StructuredMemory/tests/panelHarness.ts`, and tests covering `taskStatusLine` and HTML
-  export notice; `docs/backlog/found-issues.md`.
+  `src/lib/Others/StructuredMemory/tests/panelHarness.ts`, `src/lib/Others/HypaV3Modal/taskStatusLine.test.ts`
+  (new), `src/ts/charactersImportChat.test.ts` (pins the HTML export notice); `docs/backlog/found-issues.md`.
 - Design:
   - Unavailable health (D2):
     - In `memoryStore.ts`, expose a cheap live-pages byte sum (or bounded `readUnsupportedPages` taking
@@ -314,16 +344,20 @@ Depends on nothing (shares only `docs/structure/structured-memory/read.md` in a 
       flushing (`!deferred`), still pass full `pending` to `earlier` so permanently purged targets settle.
     - In `flushPendingPatches`, when `shown.rows.length === 0` and
       `settlePendingTargets(events, fresh, shown.seen)` changes no event, skip `store.memory.write` and
-      commit no empty `flush` run.
+      commit no empty `flush` run. `settlePendingTargets` returns an event for every input, so "changes no
+      event" is compared by value, not by array length or identity. `commitFresh` knows only committed and
+      skipped, and `flushJob.ts` turns skipped into an error: the no-op is its own outcome, not a skip, and
+      keeps the `refused` list (an `overBudget` refusal included) visible.
     - On `GET /api/memory/structured/:characterId/:chatId`, when `health !== "unavailable"`, compute optional
       `pendingPatchStatus: { actionable: number; held: number }` from stored active pending events and their
       target live pages (zero chat message reads); surface actionable vs. held counts in
-      `StructuredMemoryPanel.svelte` and disable or explain "Apply now" when only held targets remain.
+      `StructuredMemoryPanel.svelte` and explain (never disable) "Apply now" when only held targets remain.
   - Three English-only notices (D3):
     - Replace the hardcoded English literal at `src/ts/characters.ts` HTML export with `language` keys in
       `en.ts` and `ko.ts`.
     - Add optional `count?: number` to `MemoryTaskStatus` (`shared/jobs.ts`), populate it on `repairGap` and
-      `usageLogFailed` in `memoryTasks.ts`, add both reasons to `language.memoryTasks.reasons` (with count
+      `usageLogFailed` in `memoryTasks.ts` (through both `TerminalDetails` and `terminalStatus`, which copies
+      only reason and error today), add both reasons to `language.memoryTasks.reasons` (with count
       interpolation or parameterized helper), and update `taskStatusLine.ts` so localized reason strings are
       preferred over server-built English `status.error` for those reasons.
 - Tests: V6 regressions proving (a) two stuck trashed/`allLocked` pending events do not break
@@ -367,85 +401,65 @@ Depends on 1 and 2. Shares `retrieve.ts` with slice 1, and `shared/structuredMem
       reason codes only, never body text) on character `LaneCandidate` items through `card.ts` into
       `MemoryManifestItem.slots`, populated both in `requiredPages` (`always` characters) and `relatedPages`
       (`auto` characters, distinguishing `"empty"`, `"filtered"` when `relationshipBody` drops every line,
-      `"cold"` when embeddings were off, failed, or lacked that section's vector, and `"not-matched"` when
-      scored below threshold or outranked by another extra slot).
-    - Derive `eventsStatus` (`"open"`, `"off"`, `"closed"`, `"no-match"`, `"budget"`, `"embedding-failed"`,
-      or `"embedding-cold"`) in `selectMemory` (`step.ts`) from `targets.events`, `preflight.embeddings`,
-      `retrieved.eventsOpen`, `retrieved.similarity`, `retrieved.deferredRecordTexts`, `card.items`, and
-      `excluded`; forward it through `MemorySendManifest` and `memoryManifestFields` (`assemble.ts`) into
-      `ContextReport["memory"]`.
+      `"cold"` when embeddings were off, failed, or lacked that section's vector (`best.has` of its text), and
+      `"not-matched"` when scored below threshold or outranked by another extra slot). No slot is omitted
+      for budget: the card drops whole items.
+    - Return `eventsStatus` from `rankEvents` (`retrieve.ts`) as D5 states it, expose it on `RetrievedLanes`
+      beside `eventsOpen`, and forward it unchanged through `MemorySelected`, `MemorySendManifest`, and
+      `memoryManifestFields` (`assemble.ts`) into `ContextReport["memory"]`. `selectMemory` derives nothing from
+      `card.items`, `excluded`, Flow, or the send-wide `similarity`.
     - Validate `slots` and `eventsStatus` in `shared/contextReport.ts` while accepting pre-plan reports that
       omit both fields.
     - Render per-item character slot breakdown and `eventsStatus` cleanly in `MemoryManifest.svelte` (used
       by both `PreviewTab.svelte` and `ContextMeter.svelte`), and surface the latest send's slot breakdown on
       the selected character page in `PagesTab.svelte` via a helper next to `memoryItemsUsed` in
       `src/ts/process/structuredMemory.svelte.ts` (showing nothing for pre-plan reports).
-- Tests: V6 regressions in `retrieve.test.ts` verifying (a) an `auto` character with only `inventory` is
-  included on a key query instead of dropped as `not-relevant`, (b) an `auto` character with `currentState` +
-  `inventory` includes both on a matching query and omits `inventory` below threshold, (c) a directly matched
-  `knowledge` slot is included, (d) cold/disabled embeddings report `"cold"` without false positives, and
-  (e) every `eventsStatus` branch is accurately reported; `shared/contextReport.test.ts` backward-compatibility
-  and invalid-shape rejection tests; UI rendering tests in `StructuredMemoryPanel.test.ts` and
-  `StructuredMemoryPanel.pages.test.ts`.
+- Tests: V6 regressions in `retrieve.test.ts` verifying (a) an `auto` character with only `inventory` is included on a
+  key query instead of dropped as `not-relevant`, (b) an `auto` character with `currentState` + `inventory` includes
+  both on a matching query and omits `inventory` below threshold, (c) a directly matched `knowledge` slot is included,
+  (d) cold/disabled embeddings report `"cold"` without false positives, and (e) each `eventsStatus` from its
+  `rankEvents` branch: target 0, open by similarity, open on a past-reading cue with candidates chosen by participants
+  after an embedding failure, closed after a failure without that cue (participants on stage), closed with embeddings
+  off, closed with a cold event text, closed with every text below `0.6`, and a failure only the later evidence pass
+  hits leaving it unchanged; `shared/contextReport.test.ts` backward-compatibility and invalid-shape rejection tests;
+  UI rendering tests in `StructuredMemoryPanel.test.ts` and `StructuredMemoryPanel.pages.test.ts`.
 - Guides: [read.md](../structure/structured-memory/read.md),
   [records.md](../structure/structured-memory/records.md).
 
-### 4. Parallel retrieval embeddings, concurrent card tokenization, and job embeddings meter (_hard_)
+### 4. Concurrent card tokenization and job embeddings meter (_hard_)
 
-Depends on 3. Shares `retrieve.ts`, `step.ts`, `card.ts`, `assemble.ts`, `retrieve.test.ts`,
-`src/lang/{en,ko}.ts`, and `read.md` with slice 3.
+Depends on 3. Shares `card.ts`, `card.test.ts`, `src/lang/{en,ko}.ts`, and `read.md` with slice 3.
 
-- Files: `shared/requestHistory.ts`, `shared/diagnostics.ts`,
-  `server/src/jobs/jobTiming.ts`, `server/src/prompt/memory/structured/retrieve.ts`,
-  `server/src/prompt/memory/structured/card.ts`, `server/src/prompt/memory/structured/step.ts`,
-  `src/lib/Others/RequestLogs/JobTimeline.svelte`, `src/lang/en.ts`, `src/lang/ko.ts`,
-  `server/src/prompt/memory/structured/retrieve.test.ts`,
-  `server/src/prompt/memory/structured/card.test.ts`, `server/src/tests/jobTiming.test.ts`,
-  `server/src/tests/requestHistoryJobs.test.ts`, `shared/tests/diagnostics.test.ts`,
-  `src/lib/Others/RequestLogs/ServerJobHistory.test.ts`.
+- Files: `shared/requestHistory.ts`, `shared/diagnostics.ts`, `server/src/jobs/jobTiming.ts`,
+  `server/src/prompt/memory/structured/card.ts`, `src/lib/Others/RequestLogs/JobTimeline.svelte`,
+  `src/lang/en.ts`, `src/lang/ko.ts`, `server/src/prompt/memory/structured/card.test.ts`,
+  `server/src/tests/jobTiming.test.ts`, `server/src/tests/requestHistoryJobs.test.ts`,
+  `shared/tests/diagnostics.test.ts`, `src/lib/Others/RequestLogs/ServerJobHistory.test.ts`.
 - Design:
-  - Parallel retrieval embeddings (D6):
-    - In `sendEmbeddings` and `retrieveLanes` (`retrieve.ts`), start `processor.getCachedQueries(queries)`
-      concurrently with `embeddings.records(...)` once `processor` is constructed and cached docs are loaded.
-    - When `targets.evidence > 0` and embeddings are enabled, compute the baseline `window.dropped` lexical
-      matches (for `used = ∅`) and start warming their uncached excerpt texts concurrently with `records` and
-      queries, deduplicating against `selected` record texts so no text is embedded twice and keeping
-      `records`'s `allowance.remaining` / `deferred` accounting unchanged.
-    - Isolate speculative baseline-excerpt errors so a failure on an excerpt later excluded by `used` cannot
-      poison `rankEvents` or `relatedPages`; `evidenceItems` still runs its exact post-`rankEvents` `used` +
-      `lexicalMatches(pool, ...)` calculation and calls `embeddings.best(excerpts, true)`, hitting warmed
-      vectors immediately and keeping bit-for-bit identical ranking, scores, and failure fallback.
-    - Preserve `host.fence()` checks before and after every awaited operation.
   - Concurrent card tokenization (D6):
     - In `buildMemoryCard` (`card.ts`), replace the sequential `for (const lane of lanes)` loop and sequential
       `item.line` / `plain.line` awaits in `countItems` with concurrent `Promise.all` (preserving input order
-      and deterministic output).
-    - Wrap `tokenizer` inside `selectMemory` (`step.ts`) with a single-selection line-count cache so direct
-      callers and post-trim evidence card rebuilds never recount identical card lines.
+      and deterministic output). No extra line-count cache: `assemble.ts`'s per-send memo covers sends.
   - Job embeddings meter (D6):
     - Add `"embeddings"` to `REQUEST_HISTORY_JOB_METERS` (`shared/requestHistory.ts`) and `embeddingsMs: count`
       to `shared/diagnostics.ts`.
     - In `meteredDeps` (`server/src/jobs/jobTiming.ts`), wrap `deps.embeddings.forJob` so each job's
-      `EmbeddingEnv` wraps `fetchImpl` and `transformers.runEmbedding` with `metered("embeddings", ...)`,
-      preserving return promises, abort behavior, and `redact`/`carries`.
+      `EmbeddingEnv` meters remote requests through their body read (see D6) and `transformers.runEmbedding`
+      with `metered("embeddings", ...)`, preserving return promises, abort behavior, and `redact`/`carries`.
     - Add an Embeddings column to `JobTimeline.svelte` with `language.requestHistoryJobs.embeddings` in
       `en.ts` and `ko.ts`, showing `"-"` when absent in older stored job timings.
 - Tests:
-  - V3 deterministic deferred-promise test in `retrieve.test.ts` proving record misses, query vectors, and
-    baseline evidence excerpts start concurrently (not serially), plus bit-for-bit parity assertions for
-    `events`, `evidence`, and `pages` scores/order against serial outputs, speculative-error isolation, and
-    `host.fence()` abort behavior.
-  - Concurrency and caching tests in `card.test.ts` verifying identical card output and zero duplicate counts
-    on rebuild.
+  - A concurrency test in `card.test.ts` verifying identical card output and order.
   - `jobTiming.test.ts`, `requestHistoryJobs.test.ts`, `shared/tests/diagnostics.test.ts`, and
     `ServerJobHistory.test.ts` verifying remote (`fetchImpl`) and local (`transformers.runEmbedding`)
-    embedding calls report overlapping wall-clock `ms` and `calls` under `meters.embeddings`, `embeddingsMs`
-    projects cleanly, and legacy rows without `embeddings` render `"-"`.
+    embedding calls (a remote one through its body read) report overlapping wall-clock `ms` and `calls`
+    under `meters.embeddings`, `embeddingsMs` projects cleanly, and legacy rows without `embeddings` render
+    `"-"`.
 - Guides: [read.md](../structure/structured-memory/read.md),
   [diagnostics.md](../structure/diagnostics.md),
   [server-generation.md](../structure/server-generation.md) (if job meters are listed there).
 - Manual checks: Send a turn on a ~50-turn chat with an external embedding API and confirm the Job Timeline
-  shows the new Embeddings column and reduced wall-clock memory stage duration.
+  shows the new Embeddings column, and compare the memory stage duration with a send before the slice.
 
 ### 5. Thread title editing (_small_)
 
@@ -462,14 +476,17 @@ Depends on 4 (or on 2 if Wave 2 is skipped). Optional Wave 3 manual convenience 
     `LIMITS.threadTitleChars`, allowing an edit that sets `title` alone or alongside `state`/`reminder`.
   - Update `applyThreadEdit` to take `threads` (passed from `routes/structuredMemory.ts` via
     `store.memory.readContents(characterId, chatId)?.threads ?? []`) and throw a `MemoryEditRefusal` with
-    reason `"invalid"` if the target resulting state is unresolved and another unresolved thread
-    (`other.id !== thread.id`) shares `threadTitleKey(nextTitle)`. Return `null` on no-op.
+    reason `"invalid"` when the edit changes the title or reopens the thread, the resulting state is
+    unresolved, and another unresolved thread (`other.id !== thread.id`) shares `threadTitleKey(nextTitle)`.
+    A state- or reminder-only edit of an unresolved thread is never refused for a duplicate title that
+    already exists. Return `null` on no-op.
   - Add inline title editing in `ThreadsTab.svelte` (updating `ThreadEdit` local pick type, preserving drafts
     while editing, surfacing validation and revision conflicts cleanly).
 - Tests: `edits.test.ts`, `structuredMemoryRoutes.edits.test.ts`, and
   `StructuredMemoryPanel.threads.test.ts` covering title-only edit, combined state+title edit, duplicate
-  unresolved title refusal, allowing reuse of an ended thread's title, blank/over-limit refusal, and no-op
-  unchanged title.
+  unresolved title refusal (rename and reopen), a reminder-only edit beside an existing duplicate title
+  still applying, allowing reuse of an ended thread's title, blank/over-limit refusal, and no-op unchanged
+  title.
 - Guides: [threads.md](../structure/structured-memory/threads.md).
 
 ### 6. Manual single-section compaction preview and compare-apply (_hard_)
@@ -487,7 +504,8 @@ with slice 5). Optional Wave 3 manual convenience (D8).
   `src/lib/Others/StructuredMemory/memoryRecordPress.ts`,
   `src/lib/Others/StructuredMemory/PagesTab.svelte`, `src/lib/Others/StructuredMemory/LogTab.svelte`,
   `src/lang/en.ts`, `src/lang/ko.ts`,
-  `server/src/prompt/memory/structured/compact.test.ts`,
+  `server/src/prompt/memory/structured/compact.test.ts`, `server/src/tests/memoryStore.test.ts`,
+  `server/src/tests/memoryStore.history.test.ts`,
   `server/src/prompt/memory/structured/edits.test.ts`, `server/src/tests/generations.test.ts`,
   `server/src/tests/memoryJobs.structuredCommands.test.ts`,
   `server/src/tests/structuredMemoryRoutes.edits.test.ts`,
@@ -508,25 +526,33 @@ with slice 5). Optional Wave 3 manual convenience (D8).
       `body`, and `bodyChars` (or `outcome: "notSmaller"`).
     - Add `"compact"` to `MEMORY_RUN_KINDS` and a corresponding `MemoryRunSubject` variant in
       `shared/structuredMemory.ts`, and render it in `LogTab.svelte` and
-      `src/ts/process/structuredMemory.svelte.ts`.
+      `src/ts/process/structuredMemory.svelte.ts`. `memoryStore.ts` interpolates `MEMORY_RUN_KINDS` into
+      the predicate of three partial `writer_*` indexes created `IF NOT EXISTS` under fixed names, so an
+      existing database keeps the old definition: give the derived indexes a lifecycle (for example renamed
+      or dropped and recreated on open) and cover reopening an existing database.
+    - The preview result's `kind` discriminator is new (thread review returns `{ reviews }` without one):
+      extend `ServerJobLabel` and its localized labels in `serverCommands.ts`, and keep the existing
+      lost-result handling; Apply needs a received preview.
     - Add a `sectionCompact` variant (`kind: "sectionCompact"`, `pageId`, `heading`, `expectedBodyHash`,
       `body`, optional `allowUserCorrected`) to `StructuredMemoryEdit`, `parseMemoryEdit`, and `applyPageEdit`
       (`edits.ts`): verify eligibility and `expectedBodyHash` match (409 `changed` if body changed since
-      preview), keep `provenance`/`sources`/`unsupported`, do not newly set `userCorrected`, and append a
-      `kind: "compact"` history entry so Revert restores the prior text.
+      preview; `pages.ts`'s private `bodyHash` is the hash, exported or extracted for this), then apply it
+      through `editBody` with `userCorrected` kept as it stood instead of set, so
+      `provenance`/`sources`/`unsupported` stay and a `kind: "edit"` history entry keeps the prior text (D8).
     - In `PagesTab.svelte`, add a "Compact preview" action on eligible sections (with explicit confirmation
       prompt if `userCorrected`), displaying before-and-after character counts and text with Apply and Discard
       buttons.
 - Tests: unit and route/job tests covering command validation, eligibility refusals (`scene`, trashed,
   `locked`, `disputed`, `userCorrected` without flag), `notSmaller` result, auxiliary run logging in LogTab,
   `sectionCompact` hash-mismatch 409 refusal, `userCorrected` preservation (not added on writer-owned text),
-  and Revert undoing an applied compaction; UI tests in `StructuredMemoryPanel.pages.test.ts` and
-  `LogTab.test.ts`.
+  the applied compaction's history entry keeping the prior text, the `compact` run kind in the run listing
+  and rollups, and the `writer_*` indexes after reopening a database created before the new kind; UI tests in
+  `StructuredMemoryPanel.pages.test.ts` and `LogTab.test.ts`.
 - Guides: [pages.md](../structure/structured-memory/pages.md),
   [page-updates.md](../structure/structured-memory/page-updates.md),
   [records.md](../structure/structured-memory/records.md).
 - Manual checks: Run manual compaction preview on a long character section against a live model, verify
-  before/after comparison, apply it, and undo it via section history Revert.
+  before/after comparison, apply it, and restore the prior text from section history.
 
 ### 7. Page Trash size readout and explicit user-triggered prune (_small_)
 
@@ -538,6 +564,7 @@ Depends on 6 (shares `shared/structuredMemory.ts`, `server/src/routes/structured
   `server/src/data/resourceStore.ts`, `server/src/routes/structuredMemory.ts`,
   `src/ts/process/structuredMemory.svelte.ts`, `src/lib/Others/StructuredMemory/PagesTab.svelte`,
   `src/lang/en.ts`, `src/lang/ko.ts`, `server/src/tests/memoryStore.test.ts`,
+  `server/src/tests/storageGc.test.ts` (holds today's `pruneTrashedPages` coverage),
   `server/src/tests/structuredMemoryRoutes.pages.test.ts`, `shared/tests/diagnostics.test.ts`,
   `src/lib/Others/StructuredMemory/StructuredMemoryPanel.pageTools.test.ts`.
 - Design:
@@ -549,15 +576,15 @@ Depends on 6 (shares `shared/structuredMemory.ts`, `server/src/routes/structured
     - Add a revision- and epoch-checked prune path on `store.memory` (supporting both `maxAgeMs` and
       `purgeAll: true`, checking `assertWritable`, `assertEpoch`, `checkedBase`, refusing during an active
       rebuild `selectRun`, bumping revision and `countWrite()` only when `removed > 0`, and returning
-      `{ revision, removed, trashBytes }`), keeping existing `memoryStore.test.ts` `pruneTrashedPages`
-      coverage intact.
+      `{ revision, removed, trashBytes }`), keeping the existing `pruneTrashedPages` coverage in
+      `storageGc.test.ts` intact.
     - Add `POST /api/memory/structured/:characterId/:chatId/trash/prune` in `routes/structuredMemory.ts`
       (and add the route template to `shared/diagnostics.ts`), validating `revision`, `mode` (`"all"` or
       `"olderThan"`), and `maxAgeDays` (integer `1..3650` when `"olderThan"`), enforcing `epoch`,
       `fenced(characterId, chatId)`, and `maintenance.assertOpen()`.
     - In `PagesTab.svelte` trash view, show trashed page count and formatted byte size, with explicit
-      "Empty trash" and "Prune older than 30 days" actions behind confirmation prompts (zero automatic
-      deletion).
+      "Empty trash" and "Prune older than 30 days" actions behind confirmation prompts that say the pages
+      and their history are deleted permanently (zero automatic deletion).
 - Tests: store and route tests verifying `trashBytes`, epoch/revision/fence/rebuild refusals, `olderThan`
   boundary accuracy (with deterministic `now`), `all` purge, no-op when 0 rows qualify (no spurious revision
   bump), diagnostics route template coverage, and `PagesTab.svelte` trash controls in
