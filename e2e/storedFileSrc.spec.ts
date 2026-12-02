@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { expect, test, type Page, type Request } from "./fixtures";
+import { THUMBNAIL_VERSION } from "../shared/assetThumbnails.ts";
 import { openApp } from "../util/playwright/stack.mjs";
 
 // `getFileSrc` (the uncontrolled-page fix, `assets.md`) in the real app against the isolated
@@ -10,22 +11,22 @@ import { openApp } from "../util/playwright/stack.mjs";
 // so the uncontrolled case is a page whose worker script failed to load (the boot continues without
 // the worker). What only the browser shows:
 // - on a page without a worker: an object URL (`blob:`) that displays, one storage read and one URL
-//   for concurrent and later reads, a missing file answers "" and is read again once it exists;
+//   for concurrent and later reads, a cached blob from the signed thumbnail fetch with a fallback
+//   to the original blob, and a missing file that is read again once it exists;
 // - on a page the worker controls, with its direct-asset capability: `/api/asset/<hex>`, signed by the
 //   worker and kept in the browser's HTTP cache, so a reload loads a content-named image with no
-//   server request;
+//   server request, and thumbnail URLs carry the variant width and version;
 // - on a page the worker controls, with the direct-asset capability off: `/sw/img/<hex>`, looked up in
 //   the worker's Cache Storage from the page (no `/sw/check` request since 2fe139df4; that request is
 //   only the fallback when the lookup fails) and registered once for concurrent reads; a missing file
 //   is never registered; a refused registration, a registration that never answers (bounded at
 //   10 s), and no worker at all fall back to an object URL that displays.
-// The worker's own requests are faulted through the page's `fetch`, which `getFileSrc` and the
-// storage reads call.
+// The page's worker registration requests can be faulted through its `fetch`.
 
 const PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
 /**
- * Wraps the page's `fetch`: records the worker requests and the storage reads (by path), and
+ * Wraps the page's `fetch`: records worker requests, thumbnail requests, and storage reads, and
  * applies `window.__fileSrcFault` to a registration: `{ path, register: status }` answers it with
  * that status, `{ path, register: "stall" }` never answers it (until aborted).
  */
@@ -61,6 +62,9 @@ async function instrument(page: Page) {
             if (url.pathname === "/api/read") {
                 const headers = new Headers(init?.headers);
                 w.__fileSrcLog.push(`read ${decode(headers.get("file-path") ?? "")}`);
+            }
+            if (url.pathname.startsWith("/api/asset/") && url.searchParams.has("w")) {
+                w.__fileSrcLog.push(`thumbnail ${url.pathname}${url.search}`);
             }
             return real(input as RequestInfo, init);
         };
@@ -215,7 +219,7 @@ test("a controlled page displays a content-named direct asset and reloads it fro
             return await getThumbSrc(path, 256);
         }, portrait);
         const original = `/api/asset/${hex(portrait)}`;
-        expect(thumbnail).toBe(`${original}?w=256`);
+        expect(thumbnail).toBe(`${original}?w=256&v=${THUMBNAIL_VERSION}`);
         const response = context.waitForEvent("response", {
             predicate: (response) =>
                 response.url() === new URL(thumbnail, baseURL).href && response.request().serviceWorker() !== null,
@@ -231,7 +235,7 @@ test("a controlled page displays a content-named direct asset and reloads it fro
     }
 });
 
-test("on a page without a worker: an object URL that displays, one read for concurrent and later reads, and a missing file read again", async ({
+test("on a page without a worker: originals and thumbnails reuse object URLs, failed thumbnails reuse the original, and missing files are read again", async ({
     page,
     baseURL,
 }) => {
@@ -257,14 +261,42 @@ test("on a page without a worker: an object URL that displays, one read for conc
     expect(count(await log(page), `read ${path}`)).toBe(1);
 
     const portrait = await storePortrait(page, 1024, 1536);
-    const [thumbnail, original] = await page.evaluate(async (path) => {
+    const [thumbnail, duplicate, original] = await page.evaluate(async (path) => {
+        const { getThumbSrc, getFileSrc } = await import("/src/ts/globalApi.svelte.ts");
+        return await Promise.all([getThumbSrc(path, 256), getThumbSrc(path, 256), getFileSrc(path)]);
+    }, portrait);
+    expect(thumbnail).toMatch(/^blob:/);
+    expect(duplicate).toBe(thumbnail);
+    expect(original).toMatch(/^blob:/);
+    expect(thumbnail).not.toBe(original);
+    expect(await displayedWidth(page, thumbnail)).toBe(256);
+    expect(await displayedWidth(page, original)).toBe(1024);
+    expect(
+        await page.evaluate(async (path) => {
+            const { getThumbSrc } = await import("/src/ts/globalApi.svelte.ts");
+            return await getThumbSrc(path, 256);
+        }, portrait),
+    ).toBe(thumbnail);
+    const entries = await log(page);
+    expect(count(entries, `thumbnail /api/asset/${hex(portrait)}?w=256&v=${THUMBNAIL_VERSION}`)).toBe(1);
+    expect(count(entries, `read ${portrait}`)).toBe(1);
+
+    const fallbackPortrait = await storePortrait(page, 1024, 1536);
+    const fallbackAsset = `/api/asset/${hex(fallbackPortrait)}`;
+    await page.route(
+        (url) => url.pathname === fallbackAsset,
+        (route) => route.fulfill({ status: 503 }),
+    );
+    const [fallbackThumbnail, fallbackOriginal] = await page.evaluate(async (path) => {
         const { getThumbSrc, getFileSrc } = await import("/src/ts/globalApi.svelte.ts");
         return await Promise.all([getThumbSrc(path, 256), getFileSrc(path)]);
-    }, portrait);
-    expect(thumbnail).toBe(original);
-    expect(thumbnail).toMatch(/^blob:/);
-    expect(await displayedWidth(page, thumbnail)).toBe(1024);
-    expect(count(await log(page), `read ${portrait}`)).toBe(1);
+    }, fallbackPortrait);
+    expect(fallbackThumbnail).toBe(fallbackOriginal);
+    expect(fallbackThumbnail).toMatch(/^blob:/);
+    expect(await displayedWidth(page, fallbackThumbnail)).toBe(1024);
+    const fallbackEntries = await log(page);
+    expect(count(fallbackEntries, `thumbnail ${fallbackAsset}?w=256&v=${THUMBNAIL_VERSION}`)).toBe(1);
+    expect(count(fallbackEntries, `read ${fallbackPortrait}`)).toBe(1);
 
     // A missing file answers "" and is not kept: once it exists, the next read answers it.
     const missingId = id("missing");

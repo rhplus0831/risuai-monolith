@@ -41,8 +41,8 @@ test.afterAll(async () => {
 interface Session {
     page: Page;
     errors: string[];
-    /** The `/api/resources/read` bodies the page posted (the chats and summary lists each asked for). */
-    reads: { chats: string[]; summaries: string[] }[];
+    /** The full chats, chat windows, and summary collections requested through `/api/resources/read`. */
+    reads: { chats: string[]; chatWindows: string[]; summaries: string[] }[];
     /**
      * The boot reads: `POST /api/resources/boot` (`bootCache.ts`) or its fallback, the plain
      * `GET /api/resources`, each with what it asked for besides the records.
@@ -87,10 +87,12 @@ async function session(context: BrowserContext, baseURL: string): Promise<Sessio
         if (request.method() === "POST" && url.pathname === "/api/resources/read") {
             const body = JSON.parse(request.postData() ?? "{}") as {
                 chats?: { characterId: string; id: string }[];
+                chatWindows?: { characterId: string; id: string }[];
                 chatSummaryCollections?: string[];
             };
             s.reads.push({
                 chats: (body.chats ?? []).map((entry) => `${entry.characterId}/${entry.id}`),
+                chatWindows: (body.chatWindows ?? []).map((entry) => `${entry.characterId}/${entry.id}`),
                 summaries: body.chatSummaryCollections ?? [],
             });
         }
@@ -124,6 +126,7 @@ async function session(context: BrowserContext, baseURL: string): Promise<Sessio
 }
 
 const CHATS = ["big", ...Array.from({ length: 11 }, (_, i) => `s${i + 1}`)];
+const readChatRefs = (reads: Session["reads"]) => reads.flatMap((read) => [...read.chats, ...read.chatWindows]);
 const message = (id: string, i: number) => ({
     role: i % 2 === 0 ? "user" : "char",
     data: `${id} message ${i}`,
@@ -280,6 +283,12 @@ test("boot holds summaries, chats load when selected, the trim keeps eight idle 
     const a = await session(context, baseURL!);
     const chaId = await seed(a);
     const ref = (chatId: string) => `${chaId}/${chatId}`;
+    const expectWindowReads = (ids: string[]) => {
+        expect(a.reads.flatMap((read) => read.chats)).toEqual([]);
+        expect(a.reads.map((read) => read.chatWindows).filter((windows) => windows.length > 0)).toEqual(
+            ids.map((id) => [ref(id)]),
+        );
+    };
 
     // The boot: summaries, no chat; nothing loaded at home.
     a.reads.length = 0;
@@ -292,7 +301,7 @@ test("boot holds summaries, chats load when selected, the trim keeps eight idle 
     expect(view.list.map((entry) => entry.id)).toEqual(CHATS);
     expect(view.list[2]).toEqual({ id: "s2", name: "S2", folderId: "folder-1" });
     expect(view.loaded).toEqual([]);
-    expect(a.reads.filter((read) => read.chats.length > 0)).toEqual([]);
+    expect(readChatRefs(a.reads)).toEqual([]);
     const batchesAtBoot = a.batches;
 
     // Selecting the character loads its selected chat only, and its button on the closed chat opens it.
@@ -303,7 +312,7 @@ test("boot holds summaries, chats load when selected, the trim keeps eight idle 
     view = await store(a.page, chaId);
     expect(view.selected).toBe("big");
     expect(view.loaded).toEqual(["big"]);
-    expect(a.reads.filter((read) => read.chats.length > 0).map((read) => read.chats)).toEqual([[ref("big")]]);
+    expectWindowReads(["big"]);
     await expect(a.page.locator(".risu-chat[data-chat-id='big-m59']")).toBeVisible({ timeout: 20_000 });
 
     // A cold switch: the selection is immediate, the chat loads, the screen shows it.
@@ -312,13 +321,11 @@ test("boot holds summaries, chats load when selected, the trim keeps eight idle 
     await expect(a.page.locator(".risu-chat[data-chat-id='s5-m1']")).toBeVisible({ timeout: 20_000 });
     view = await store(a.page, chaId);
     expect(view.loaded).toEqual(["big", "s5"]);
-    expect(a.reads.filter((read) => read.chats.length > 0).map((read) => read.chats)).toEqual([
-        [ref("big")],
-        [ref("s5")],
-    ]);
+    expectWindowReads(["big", "s5"]);
 
     // Through every other chat: each loads once; the trim keeps eight idle ones beside the selected.
-    for (const id of CHATS.filter((id) => id !== "big" && id !== "s5")) {
+    const remainingChats = CHATS.filter((id) => id !== "big" && id !== "s5");
+    for (const id of remainingChats) {
         await selectChat(a.page, chaId, id);
         await expect(a.page.locator(`.risu-chat[data-chat-id='${id}-m1']`)).toBeVisible({ timeout: 20_000 });
     }
@@ -329,9 +336,7 @@ test("boot holds summaries, chats load when selected, the trim keeps eight idle 
     expect(view.loaded.length).toBe(9);
     expect(view.loaded).not.toContain("big");
     expect(view.list.map((entry) => entry.id)).toEqual(CHATS);
-    const chatReads = a.reads.filter((read) => read.chats.length > 0).map((read) => read.chats);
-    expect(chatReads).toHaveLength(CHATS.length);
-    expect(new Set(chatReads.flat()).size).toBe(CHATS.length);
+    expectWindowReads(["big", "s5", ...remainingChats]);
     expect(a.batches).toBe(batchesAtBoot);
 
     // A rename of a chat that is not loaded (the chat list's write): saved without reading the chat.
@@ -345,7 +350,7 @@ test("boot holds summaries, chats load when selected, the trim keeps eight idle 
     });
     expect(saved.body.chats[0].data.name).toBe("S1 renamed");
     expect(saved.body.chats[0].data.message).toHaveLength(2);
-    expect(a.reads.flatMap((read) => read.chats)).not.toContain(ref("s1"));
+    expect(readChatRefs(a.reads)).not.toContain(ref("s1"));
     view = await store(a.page, chaId);
     expect(view.loaded).not.toContain("s1");
     expect(view.list.find((entry) => entry.id === "s1")?.name).toBe("S1 renamed");
@@ -369,13 +374,14 @@ test("boot holds summaries, chats load when selected, the trim keeps eight idle 
     viewB = await store(b.page, chaId);
     expect(viewB.loaded).toEqual([]);
     expect(viewB.list.find((entry) => entry.id === "s2")?.folderId).toBe("folder-1");
-    expect(b.reads.flatMap((read) => read.chats)).toEqual([]);
+    expect(readChatRefs(b.reads)).toEqual([]);
     expect(b.reads.some((read) => read.summaries.includes(chaId))).toBe(false);
     expect(b.batches).toBe(0);
 
     // A send while `big` is not loaded: the reply streams into the selected chat; `big` stays unloaded.
     await selectChat(a.page, chaId, "s3");
     await expect(a.page.locator(".risu-chat[data-chat-id='s3-m1']")).toBeVisible({ timeout: 20_000 });
+    const readsBeforeSend = a.reads.length;
     const input = a.page.locator("textarea.input-text").first();
     await input.fill("Send please");
     await input.press("Enter");
@@ -386,15 +392,26 @@ test("boot holds summaries, chats load when selected, the trim keeps eight idle 
     view = await store(a.page, chaId);
     expect(view.selected).toBe("s3");
     expect(view.loaded).not.toContain("big");
+    expect(readChatRefs(a.reads.slice(readsBeforeSend))).not.toContain(ref("big"));
     const sent = await a.api("/api/resources/read", {
         method: "POST",
         body: JSON.stringify({ chats: [{ characterId: chaId, id: "s3" }] }),
     });
     const texts = sent.body.chats[0].data.message.map((entry: any) => entry.data);
     expect(texts.slice(-2)).toEqual(["Send please", "Hello lazy reply."]);
-    // The other client sees the reply through the summary list (a notice for an unloaded chat), not a chat read.
-    await expect.poll(async () => (await store(b.page, chaId)).loaded, { timeout: 15_000 }).toEqual([]);
-    expect(b.reads.flatMap((read) => read.chats)).toEqual([]);
+    // The other client reaches the saved revision through the summary for an unloaded chat.
+    await expect
+        .poll(
+            () =>
+                b.page.evaluate(async (chaId) => {
+                    const { heldChatRevision } = await import("/src/ts/storage/chatStore.svelte.ts");
+                    return heldChatRevision({ chaId, chatId: "s3" });
+                }, chaId),
+            { timeout: 15_000 },
+        )
+        .toBe(sent.body.chats[0].revision);
+    expect((await store(b.page, chaId)).loaded).toEqual([]);
+    expect(readChatRefs(b.reads)).toEqual([]);
 
     // The MCP chat history host reads a character's selected chat loaded on demand; the dataset export
     // reads every chat detached (complete, nothing loaded for it); the HypaV3 modal survives a cold switch.

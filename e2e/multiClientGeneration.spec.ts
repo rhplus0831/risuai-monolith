@@ -13,6 +13,7 @@ import http from "node:http";
 import type { WebSocketRoute } from "@playwright/test";
 import type { ChatOp } from "../shared/chats";
 import { EVENT_FEED_PATH, type EventFeedFrame } from "../shared/events";
+import { textHash } from "../shared/textHash.ts";
 import { modelFixtureOps } from "../util/playwright/modelProfiles.mjs";
 import { openCharacterChat } from "../util/playwright/stack.mjs";
 import { expect, settle, test } from "./fixtures";
@@ -519,7 +520,8 @@ test("an edit before the continue lock frame is refused with a reload notice and
             },
         )
         .toBe(true);
-    const continuedFirst = seed!.chats.s1.message[3].data + FIRST_CHUNK;
+    const baseText = seed!.chats.s1.message[3].data;
+    const continuedFirst = baseText + FIRST_CHUNK;
     await expect
         .poll(async () => (await serverChat(a, chaId, "s1")).data!.message[3].data, { timeout: CONVERGENCE_TIMEOUT })
         .toBe(continuedFirst);
@@ -605,7 +607,17 @@ test("an edit before the continue lock frame is refused with a reload notice and
                     resend: expect.objectContaining({
                         value: expect.objectContaining({
                             inDoubt: false,
-                            ops: [{ op: "setText", id: "m4", text: localText }],
+                            ops: [
+                                {
+                                    op: "setText",
+                                    id: "m4",
+                                    text: localText,
+                                    expectBaseLength: baseText.length,
+                                    expectBaseHash: textHash(baseText),
+                                    expectCandidateId: null,
+                                    expectCandidatesRevision: 0,
+                                },
+                            ],
                         }),
                     }),
                 },

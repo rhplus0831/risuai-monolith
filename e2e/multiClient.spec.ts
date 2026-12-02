@@ -8,6 +8,7 @@
  */
 import { expect, settle, test } from "./fixtures";
 import { isChatOrderConflict } from "../shared/resources.ts";
+import { textHash } from "../shared/textHash.ts";
 import {
     BATCH_URL,
     CONVERGENCE_TIMEOUT,
@@ -138,17 +139,17 @@ test("a stale client merges independent edits and recovers its edit of a deleted
     const expected = seedState(seed!);
     const local = "A offline description";
     const gone = "A offline text in the deleted chat";
+    const earlierMessage = "B earlier message";
     await a.context.setOffline(true);
     await edits(a, chaId, [
         { type: "character", patch: { desc: local } },
         { type: "text", chatId: "s1", id: "m1", text: "A offline first" },
-        { type: "text", chatId: "s1", id: "m2", text: "A offline same message" },
         { type: "text", chatId: "s2", id: "m1", text: gone },
     ]);
     await expect.poll(() => a.batches.some((batch) => batch.failure), { timeout: 30_000 }).toBe(true);
     await edits(b, chaId, [
         { type: "character", patch: { name: "B renamed character" } },
-        { type: "text", chatId: "s1", id: "m2", text: "B earlier same message" },
+        { type: "text", chatId: "s1", id: "m2", text: earlierMessage },
         { type: "text", chatId: "s1", id: "m3", text: "B third message" },
         { type: "append", chatId: "s1", message: { chatId: "b-append", role: "char", data: "B appended reply" } },
         { type: "create", chat: emptyChat("s5", binding) },
@@ -165,7 +166,7 @@ test("a stale client merges independent edits and recovers its edit of a deleted
 
     expected.character = { name: "B renamed character", desc: local };
     text(expected, "s1", "m1", "A offline first");
-    text(expected, "s1", "m2", "A offline same message");
+    text(expected, "s1", "m2", earlierMessage);
     text(expected, "s1", "m3", "B third message");
     expected.chats.s1.messages.push({ id: "b-append", role: "char", text: "B appended reply" });
     delete expected.chats.s2;
@@ -345,11 +346,12 @@ test("overlapping edits to different messages both survive a stale chat revision
     expect([...a.batches, ...b.batches].filter((batch) => batch.response?.status === 409)).toEqual([]);
 });
 
-test("overlapping edits to the same message converge to the later accepted text", async () => {
+test("overlapping edits to the same message keep the first edit and preserve the refused edit as a recovery draft", async () => {
     const { chaId } = seed!;
     const expected = seedState(seed!);
-    const earlier = "A accepted text replaced by the later by-id write";
-    const later = "B later accepted text";
+    const baseText = seed!.chats.s3.message[1].data;
+    const earlier = "A accepted text";
+    const later = "B later edit of the same message";
     const before = (await serverChat(a, chaId, "s3")).revision;
     const ah = await holdBatch(a, (body) => hasText(body, "s3", "m2", earlier));
     const bh = await holdBatch(b, (body) => hasText(body, "s3", "m2", later));
@@ -360,20 +362,73 @@ test("overlapping edits to the same message converge to the later accepted text"
         expect(ab.chats!.find((group) => group.chatId === "s3")!.baseRevision).toBe(before);
         expect(bb.chats!.find((group) => group.chatId === "s3")!.baseRevision).toBe(before);
         expect((await serverChat(a, chaId, "s3")).revision).toBe(before);
-        applied(await ah.release(), "s3");
+        const accepted = await ah.release();
+        expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+        applied(accepted, "s3");
         expect((await serverChat(a, chaId, "s3")).data!.message.find((message) => message.chatId === "m2")!.data).toBe(
             earlier,
         );
-        applied(await bh.release(), "s3");
+        const refused = await bh.release();
+        expect(refused.status, JSON.stringify(refused.body)).toBe(409);
+        expect(refused.body.conflicts).toEqual([
+            expect.objectContaining({ kind: "chat", characterId: chaId, id: "s3" }),
+        ]);
     } finally {
         await ah.dispose();
         await bh.dispose();
     }
-    text(expected, "s3", "m2", later);
+    text(expected, "s3", "m2", earlier);
     await expectState(a, [a, b], chaId, expected);
     await expectQuiet(a);
-    await expectQuiet(b);
-    annotate("losing text", earlier);
+    await b.guard(() => settle(b.page, CONVERGENCE_TIMEOUT));
+    const notices = await b.observations();
+    const reloadMessage = await b.guard(() =>
+        b.page.evaluate(async () => (await import("/src/lang/index.ts")).language.resourceReloaded),
+    );
+    expect(notices.reloads.filter((entry) => entry.value).map((entry) => entry.value)).toEqual([reloadMessage]);
+    expect(notices.discards).toEqual([`chats/${chaId}/s3`]);
+    expect(notices.alerts.filter((entry) => entry.value.type === "error")).toEqual([]);
+    expect(b.errors).toEqual([]);
+    await expect
+        .poll(() => b.drafts(), { timeout: CONVERGENCE_TIMEOUT })
+        .toEqual([
+            expect.objectContaining({
+                type: "draft",
+                scope: "chat",
+                target: `${chaId}\u0000s3`,
+                layers: {
+                    resend: expect.objectContaining({
+                        value: expect.objectContaining({
+                            inDoubt: false,
+                            ops: [
+                                {
+                                    op: "setText",
+                                    id: "m2",
+                                    text: later,
+                                    expectBaseLength: baseText.length,
+                                    expectBaseHash: textHash(baseText),
+                                    expectCandidateId: null,
+                                    expectCandidatesRevision: 0,
+                                },
+                            ],
+                        }),
+                    }),
+                },
+            }),
+        ]);
+    const drafts = await b.drafts();
+    await expect
+        .poll(
+            () =>
+                b.guard(() =>
+                    b.page.evaluate(async () => {
+                        const { recoveryDrafts } = await import("/src/ts/storage/recoveryDrafts.svelte.ts");
+                        return recoveryDrafts.entries.map((draft) => draft.id);
+                    }),
+                ),
+            { timeout: CONVERGENCE_TIMEOUT },
+        )
+        .toEqual([drafts[0].id]);
 });
 
 test("concurrent chat creation deletion and reordering preserve every surviving chat", async () => {
