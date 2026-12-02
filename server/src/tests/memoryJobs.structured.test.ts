@@ -722,6 +722,9 @@ describe("structured memory job hand-offs", () => {
                 },
                 { apart: false, rangeStart: 0, behavior: "sends one anchor with joined memory placement" },
             ])("$behavior", async ({ apart, rangeStart }) => {
+                // The last check reads the prompt from request history, which stores content only when on.
+                await patchSettings({ requestHistoryContent: true });
+                onTestFinished(() => patchSettings({ requestHistoryContent: false }));
                 const chaId = await seedDatedEvents(apart, rangeStart);
                 const { terminal } = await job("send", chaId);
                 expect(terminal?.type, JSON.stringify(terminal)).toBe("done");

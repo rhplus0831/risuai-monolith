@@ -207,7 +207,7 @@ export function seedLibrary(w: Writer): void {
         deeplOptions: { key: KEYS.deepl, upgradedAPI: true },
         googleSearchCredentials: { apiKey: "", cx: "cx-1" },
     });
-    w.put(SECTION_KIND.providers, "main", { requestHistoryContent: false });
+    w.put(SECTION_KIND.providers, "main", { requestHistoryContent: true });
     w.put(SECTION_KIND.ui, "main", { chatScreenWidth: 0, customBackground: "assets/background.png" });
     w.put(COLLECTION_KIND.authRefreshes, "main", [
         {

@@ -462,7 +462,7 @@ describe("the server context", () => {
         expect(readState(dirA)).toMatchObject({
             version: 1,
             app: { version: null },
-            settings: { requestHistoryContent: true, requestHistoryLimit: 1000 },
+            settings: { requestHistoryContent: false, requestHistoryLimit: 1000 },
             history: { rows: 0, bytes: 0 },
             workers: { workers: 0, busy: 0, queued: 0 },
             jobs: { live: 0 },
@@ -630,7 +630,7 @@ describe("the server context", () => {
         expect(final.writtenAt).not.toBe(first.writtenAt);
         // The settings come from the resource store and the counts from the history: both open at the write.
         expect(final).toMatchObject({
-            settings: { requestHistoryContent: true, requestHistoryLimit: 1000 },
+            settings: { requestHistoryContent: false, requestHistoryLimit: 1000 },
             history: { rows: 0, bytes: 0 },
             jobs: { live: 0 },
         });

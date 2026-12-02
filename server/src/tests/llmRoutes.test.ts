@@ -156,6 +156,8 @@ async function seed(options: TestServerOptions = {}) {
     };
     await write("modelProfiles", modelProfiles.data);
     await write("credentials", [{ id: PROXY_CREDENTIAL_ID, name: "Proxy", type: "custom" }]);
+    // Request history stores content only when this is on; the history checks read the redacted prompt.
+    await write("providers", { ...(await read("providers")).data, requestHistoryContent: true });
     // The credentials go through `/api/llm-secrets/*`: the record is write-only.
     await writeSecret({ kind: "flat", field: "openAIKey" }, SECRET.openai);
     await writeSecret({ kind: "flat", field: "supaMemoryKey" }, SECRET.memory);

@@ -197,6 +197,7 @@ const SECTION_OF: Record<string, string> = {
     useStreaming: "providers",
     inlayErrorResponse: "providers",
     autoContinueChat: "providers",
+    requestHistoryContent: "providers",
 };
 export async function patchSettings(fields: Record<string, unknown>) {
     const bySection = new Map<string, Record<string, unknown>>();

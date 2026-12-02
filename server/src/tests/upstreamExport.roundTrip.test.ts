@@ -97,7 +97,7 @@ describe("buildUpstreamDatabase: round trip through the import converter", () =>
         const hypa = record<{ items: Root[]; selectedId: string }>(imported, COLLECTION_KIND.hypaV3Presets);
         expect(hypa.items.find((item) => item.id === hypa.selectedId)?.name).toBe("H2");
         const providers = record<Root>(imported, SECTION_KIND.providers);
-        expect(providers.requestHistoryContent).toBe(true);
+        expect(providers.requestHistoryContent).toBe(false);
         expect(record<Root[]>(imported, COLLECTION_KIND.loreBook)[0].data).toEqual([
             { key: "k", content: "entry" },
             { key: "bad", content: "" },

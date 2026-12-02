@@ -27,8 +27,9 @@ import { createResourceTestClient, createSigner, TEST_INDEX_HTML, type ResourceT
 // `Retry-After` on every route once the store is closed (also closed while a request is already in
 // flight, after its admission) or never opened, and the admission middleware: a 503 during shutdown
 // and `Cache-Control: no-store` on every answer (200, 204, 400, 404, 500, 503, the limiter's 429, the
-// body limit's 413). The settings: `requestHistoryContent` read when a request begins (off makes the
-// new row a summary while an older row keeps its content; a record written without it reads as on),
+// body limit's 413). The settings: `requestHistoryContent` read when a request begins (a new install
+// starts off; off makes the new row a summary while an older row keeps its content; a record written
+// without it reads as off),
 // `requestHistoryLimit` read at every prune (a cap of 10 prunes at the next write, a value under 10
 // reads as 10, a record written without it reads as 1,000). The observer's throwing content getter is
 // in `requestCapture.test.ts`, the store's own rules in `requestHistory.test.ts`.
@@ -526,13 +527,17 @@ describe("the admission middleware", () => {
 });
 
 describe("the settings", () => {
-    it("requestHistoryContent is read when a request begins: off makes the new row a summary while an older row keeps its content; a record written without it reads as on", async () => {
+    it("requestHistoryContent is read when a request begins: a new install starts off, on stores content, off makes the new row a summary while an older row keeps its content, and a record written without it reads as off", async () => {
         const s = await server();
         const history = s.context.requestHistory;
         expect((await readProviders(s)).data).toMatchObject({
-            requestHistoryContent: true,
+            requestHistoryContent: false,
             requestHistoryLimit: REQUEST_HISTORY_DEFAULT_LIMIT,
         });
+        const fresh = await admittedRequest(s);
+        expect(history.get(fresh)).toMatchObject({ content: false, prompt: null, exchanges: null });
+
+        expect(await setProviders(s, { requestHistoryContent: true })).toMatchObject({ requestHistoryContent: true });
         history.begin(row("old", { prompt: "p" }));
         const on = await admittedRequest(s);
         expect(history.get(on)).toMatchObject({ content: true, status: "error", source: "tab" });
@@ -547,12 +552,13 @@ describe("the settings", () => {
         });
         expect((await (await get(s, on)).json()) as RequestHistoryRecord).toMatchObject({ content: true });
 
-        // The field left out of a write: the normalizer's default, on.
+        // The field left out of a write: the normalizer's default, off.
+        expect(await setProviders(s, { requestHistoryContent: true })).toMatchObject({ requestHistoryContent: true });
         expect(await setProviders(s, { requestHistoryContent: undefined })).toMatchObject({
-            requestHistoryContent: true,
+            requestHistoryContent: false,
         });
         const again = await admittedRequest(s);
-        expect(history.get(again)).toMatchObject({ content: true });
+        expect(history.get(again)).toMatchObject({ content: false });
         expect(history.get(off)).toMatchObject({ content: false });
         expect(warn).not.toHaveBeenCalled();
     });

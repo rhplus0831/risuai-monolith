@@ -130,9 +130,10 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
 ## State
 
 - Request history lives at `data/request-history.sqlite` under the configured save directory, separate from resources.
-  It survives restore, import, and maintenance. A missing `providers.requestHistoryContent` field reads as on.
-  `server/src/app.ts` wires `RISU_REQUEST_HISTORY_MAX_BYTES` and the provider settings. See `createRequestHistory` for
-  the store's row and byte limits.
+  It survives restore, import, and maintenance. A missing `providers.requestHistoryContent` field reads as off, so a new
+  install records summaries only; installs whose stored record already holds `true` keep capturing. `server/src/app.ts`
+  wires `RISU_REQUEST_HISTORY_MAX_BYTES` and the provider settings. See `createRequestHistory` for the store's row and
+  byte limits.
 - `createRequestHistory` owns the independent `jobs` table and the schema compatibility rules for `jobs` and
   `interceptions`. Entries with `running` status at reopen become `interrupted` with no timing.
 - `pruneTo` runs at open, after every write, and from `pruneNow`. It trims job rows to the row limit and, counted on

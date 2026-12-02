@@ -705,7 +705,7 @@
   "hamburgerButtonBottom": false,
   "dynamicModelRegistry": true,
   "saveSignatures": false,
-  "requestHistoryContent": true,
+  "requestHistoryContent": false,
   "requestHistoryLimit": 1000,
   "requestInterceptions": [],
   "minResponseLengthModel": 0,

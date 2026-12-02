@@ -55,7 +55,7 @@ const spec: SectionSpec<"providers"> = {
     dynamicModelRegistry: ["boolean", true],
     saveSignatures: ["boolean", false],
     presetChain: ["string"],
-    requestHistoryContent: ["boolean", true],
+    requestHistoryContent: ["boolean", false],
     requestHistoryLimit: ["number", REQUEST_HISTORY_DEFAULT_LIMIT],
     requestInterceptions: ["array", []],
     minResponseLengthModel: ["number", 0],

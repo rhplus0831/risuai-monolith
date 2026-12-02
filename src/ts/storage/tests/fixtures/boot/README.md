@@ -69,6 +69,8 @@ The chat message editor's auto popup (2026-10-27) added the `ui` default `disabl
 `false` by hand.
 The OOC session's forced toggles (2026-11-14) added the prompt preset default `oocToggles` `{}` to the root by hand
 (a forwarded prompt field, like the context size override; the `.risup` fixtures predate it, so an import adds it).
+Request content capture off for new installs (2026-12-02) changed the `providers` default `requestHistoryContent` to
+`false` by hand.
 
 The original capture driver was removed after its flat `Database` API became obsolete. Fresh captures
 would replace random ids and change `.risup` bytes even when the decoded presets are equal; preserve the

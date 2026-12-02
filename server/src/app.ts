@@ -370,7 +370,7 @@ export function createServerContext(options: {
             settings: () => {
                 const providers = readProviders();
                 return {
-                    requestHistoryContent: providers?.requestHistoryContent !== false,
+                    requestHistoryContent: providers?.requestHistoryContent === true,
                     requestHistoryLimit: clampRequestHistoryLimit(providers?.requestHistoryLimit),
                 };
             },
@@ -635,9 +635,9 @@ export function createServerContext(options: {
         localGeneration: (text, model, config, signal) => transformers.runTextGeneration(text, model, config, signal),
         parentCallback: (jobId, clientId, callbackId, onSettled) =>
             generationJobs.parentCallback(jobId, clientId, callbackId, onSettled),
-        // Every admitted request writes its history row, with its content unless the setting is off.
+        // Every admitted request writes its history row; its content only while the setting is on.
         observer: createHistoryObserver(requestHistory, {
-            content: () => readProviders()?.requestHistoryContent !== false,
+            content: () => readProviders()?.requestHistoryContent === true,
             diagnostics,
         }),
     });
