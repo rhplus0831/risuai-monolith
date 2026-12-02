@@ -15,6 +15,7 @@ import {
     MEMORY_USAGE_STAGES,
     MEMORY_SECTION_BUDGETS,
     MEMORY_THREAD_STATES,
+    STRUCTURED_MEMORY_LIMITS,
     isMemoryChapter,
     isWriterRun,
     memoryChapterMark,
@@ -325,8 +326,10 @@ function prepareTable(db: DatabaseSync, description: MemoryTable) {
         },
         count: db.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE chatSeq = ?`),
         selectRecord: db.prepare(`SELECT data FROM ${table} WHERE chatSeq = ? AND id = ?`),
-        selectSeqs: db.prepare(`SELECT seq FROM ${table} WHERE chatSeq = ? ORDER BY seq`),
-        selectRow: db.prepare(`SELECT id, data FROM ${table} WHERE seq = ?`),
+        selectRows: db.prepare(`SELECT id, data FROM ${table} WHERE chatSeq = ? ORDER BY seq`),
+        selectPromptRows: db.prepare(
+            `SELECT id, data FROM ${table} WHERE chatSeq = ?${description.statusColumn === "type" ? " AND type != 'trashed'" : description.statusColumn === "state" ? " AND state NOT IN ('done', 'cancelled')" : ""} ORDER BY seq`,
+        ),
         remove: db.prepare(`DELETE FROM ${table} WHERE chatSeq = ? AND id = ?`),
         removeAll: db.prepare(`DELETE FROM ${table} WHERE chatSeq = ?`),
         insert: db.prepare(insertRecordSql(description)),
@@ -594,14 +597,41 @@ export function keptPromptRunIds(rows: readonly Pick<MemoryRun, "id" | "result" 
  * `descriptions`, and the caller owns the counter the revision moves in.
  */
 function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind, MemoryTable>, maxRunReceipts = 500) {
-    // The run rows that may still hold a prompt, outside the ids `json_each` lists: a key spelled as
-    // JSON writes it. A prompt quoting the key inside a string is escaped (`\"input\"`) and does not
-    // match; a key spelled with unicode escapes in a crafted record slips by and only leaves bytes.
-    const selectRunsHoldingPrompts = db.prepare(
-        `SELECT id, data FROM ${descriptions.runs.table} WHERE chatSeq = ? ` +
-            "AND id NOT IN (SELECT value FROM json_each(?)) " +
-            `AND (${RUN_PROMPT_FIELDS.map((field) => `instr(data, '"${field}"') > 0`).join(" OR ")}) ORDER BY seq`,
+    const runTable = descriptions.runs.table;
+    // Derived indexes only: snapshot/native restore table layouts remain unchanged. Unknown kinds
+    // have the same writer semantics as listedRunKind; malformed JSON never evaluates json_extract.
+    const writer = `COALESCE(CASE WHEN json_valid(data) THEN json_extract(data, '$.kind') END, '')
+        NOT IN (${MEMORY_RUN_KINDS.filter((kind) => kind !== "record")
+            .map((kind) => `'${kind}'`)
+            .join(",")})`;
+    const prompts = `CASE WHEN json_valid(data) THEN (${RUN_PROMPT_FIELDS.map((field) => `json_type(data, '$.${field}') IS NOT NULL`).join(" OR ")}) ELSE 0 END`;
+    const protectedRun =
+        "CASE WHEN json_valid(data) THEN (json_extract(data, '$.retryable') = 1 OR json_extract(data, '$.active') = 1) ELSE 0 END";
+    db.exec(`
+        CREATE INDEX IF NOT EXISTS ${runTable}_settled ON ${runTable}(chatSeq, seq) WHERE result != 'pending';
+        CREATE INDEX IF NOT EXISTS ${runTable}_protected ON ${runTable}(chatSeq, seq) WHERE ${protectedRun};
+        CREATE INDEX IF NOT EXISTS ${runTable}_prompts ON ${runTable}(chatSeq, seq) WHERE ${prompts};
+        CREATE INDEX IF NOT EXISTS ${runTable}_writer_status ON ${runTable}(chatSeq, seq)
+            WHERE ${writer} AND result IN ('recorded', 'failed');
+        CREATE INDEX IF NOT EXISTS ${runTable}_writer_retry ON ${runTable}(chatSeq, seq)
+            WHERE ${writer} AND result IN ('failed', 'skipped');
+        CREATE INDEX IF NOT EXISTS ${runTable}_writer_unrecorded ON ${runTable}(chatSeq, seq)
+            WHERE ${writer} AND result != 'recorded';
+    `);
+    const protectedRuns = db.prepare(`SELECT id FROM ${runTable} WHERE chatSeq = ? AND ${protectedRun}`);
+    const oldReceipts = db.prepare(`SELECT id FROM ${runTable} WHERE chatSeq = ? AND result != 'pending'
+        AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY seq DESC LIMIT -1 OFFSET ?`);
+    const beyondReceiptLimit = db.prepare(
+        `SELECT 1 FROM ${runTable} WHERE chatSeq = ? AND result != 'pending' ORDER BY seq DESC LIMIT 1 OFFSET ?`,
     );
+    const latestRetry = db.prepare(`SELECT id FROM ${runTable} WHERE chatSeq = ?
+        AND ${writer} AND result IN ('failed', 'skipped') ORDER BY seq DESC LIMIT 1`);
+    const retryRun = db.prepare(`SELECT data FROM ${runTable} WHERE chatSeq = ?
+        AND ${writer} AND result != 'recorded' ORDER BY seq DESC LIMIT 1`);
+    const writerStatus = db.prepare(`SELECT id, result, octet_length(data) AS bytes FROM ${runTable}
+        WHERE chatSeq = ? AND ${writer} AND result IN ('recorded', 'failed') ORDER BY seq DESC LIMIT ?`);
+    const selectRunsHoldingPrompts = db.prepare(`SELECT id, data FROM ${runTable}
+        WHERE chatSeq = ? AND ${prompts} AND NOT (${writer} AND (result = 'pending' OR id IS ?)) ORDER BY seq`);
     // The row keeps its `seq` and its columns: the result does not change, only the stored text.
     const updateRunData = db.prepare(`UPDATE ${descriptions.runs.table} SET data = ? WHERE chatSeq = ? AND id = ?`);
     const selectCitingEvents = db.prepare(
@@ -722,12 +752,11 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
     /** Keep recent settled receipts and roll older usage into bounded persistent aggregates. */
     function pruneRunReceipts(seq: number): void {
         if (descriptions !== MEMORY_TABLES) return;
-        const rows = tables.runs.selectContents.all(seq) as Pick<MemoryRun, "id" | "result" | "kind">[];
-        if (rows.length <= maxRunReceipts) return;
+        if (!beyondReceiptLimit.get(seq, maxRunReceipts)) return;
         // A damaged cursor cannot safely authorize eviction; ordinary small writes read no chat metadata.
         if (db.prepare("SELECT 1 FROM chats WHERE seq = ? AND NOT json_valid(meta)").get(seq)) return;
-        const protectedIds = keptPromptRunIds(rows);
-        for (const row of rows) if (row.result === "pending") protectedIds.add(row.id);
+        const retry = latestRetry.get(seq) as { id: string } | undefined;
+        const protectedIds = new Set<string>(retry ? [retry.id] : []);
         // Cursor, active and retry references in chat metadata remain usable even beyond the cap.
         for (const row of db
             .prepare(
@@ -736,13 +765,7 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
             )
             .all(seq))
             protectedIds.add(String(row.value));
-        for (const row of db
-            .prepare(
-                `SELECT id FROM memory_runs WHERE chatSeq = ? AND
-            (json_extract(data, '$.retryable') = 1 OR json_extract(data, '$.active') = 1)`,
-            )
-            .all(seq))
-            protectedIds.add(String(row.id));
+        for (const row of protectedRuns.all(seq)) protectedIds.add(String(row.id));
         for (const row of db
             .prepare(
                 `SELECT json_extract(data, '$.pendingPatch.runId') AS id FROM memory_events
@@ -750,8 +773,9 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
             )
             .all(seq))
             protectedIds.add(String(row.id));
-        const settled = rows.filter((row) => !protectedIds.has(row.id));
-        const evicted = settled.slice(0, Math.max(0, settled.length - maxRunReceipts)).map((row) => row.id);
+        const evicted = (
+            oldReceipts.all(seq, JSON.stringify([...protectedIds]), maxRunReceipts) as { id: string }[]
+        ).map((row) => row.id);
         if (!evicted.length) return;
         const encoded = JSON.stringify(evicted);
         openMemoryRollups(db);
@@ -773,16 +797,11 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
     }
     /**
      * Strips `input` and `patchInput` from every run of chat `seq` that `keptPromptRunIds` does not keep,
-     * over the whole stored history. The keep set comes from the listing, including each run's kind;
-     * only the rows the prefilter names are parsed, and a row is written back only when a field went,
-     * serialized as a write serializes a record. After the first prune, only the kept rows match, so a
-     * later prune reads at most those.
+     * using the partial prompt index and one descending retry lookup. Pending writer prompts and
+     * the newest eligible retry remain; pruned rows leave the index in the same transaction.
      */
     function pruneRunPrompts(seq: number): void {
-        const rows = tables.runs.selectContents.all(seq) as (Pick<MemoryRun, "id" | "result"> & { kind: unknown })[];
-        const kept = JSON.stringify([
-            ...keptPromptRunIds(rows.map((row) => ({ ...row, kind: listedRunKind(row.kind) }))),
-        ]);
+        const kept = (latestRetry.get(seq) as { id: string } | undefined)?.id ?? null;
         for (const { id, data } of selectRunsHoldingPrompts.all(seq, kept) as { id: string; data: string }[]) {
             const record = JSON.parse(data) as Record<string, unknown>;
             if (!RUN_PROMPT_FIELDS.some((field) => field in record)) {
@@ -798,6 +817,27 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
 
     return {
         tables,
+        writerStatus(seq: number) {
+            return (
+                writerStatus.all(seq, STRUCTURED_MEMORY_LIMITS.consecutiveFailures) as MemoryContents["runs"]
+            ).reverse();
+        },
+        retryRun(seq: number): MemoryRun | null {
+            const row = retryRun.get(seq) as { data: string } | undefined;
+            return row ? (JSON.parse(row.data) as MemoryRun) : null;
+        },
+        bodies(seq: number, kinds: readonly MemoryRecordKind[], promptOnly = false) {
+            return Object.fromEntries(
+                MEMORY_RECORD_KINDS.map((kind) => [
+                    kind,
+                    kinds.includes(kind)
+                        ? [...(promptOnly ? tables[kind].selectPromptRows : tables[kind].selectRows).iterate(seq)].map(
+                              (row) => JSON.parse(String(row.data)),
+                          )
+                        : [],
+                ]),
+            ) as { [K in MemoryRecordKind]: MemoryRecordOf[K][] };
+        },
 
         pruneRunPrompts,
         pruneRunReceipts,
@@ -920,7 +960,75 @@ function createChapterTables(db: DatabaseSync, selectChat: StatementSync, revisi
         "SELECT COALESCE(SUM(octet_length(data)), 0) AS bytes FROM memory_chapters WHERE chatSeq = ?",
     );
     const chapterRows = db.prepare("SELECT data FROM memory_chapters WHERE chatSeq = ? ORDER BY seq");
-    const otherChapters = db.prepare("SELECT data FROM memory_chapters WHERE chatSeq = ? AND id IS NOT ?");
+    // Connection-local derived claims cover malformed legacy chapters too. TEMP triggers keep
+    // them transactionally correct through replacements, cascades, restores and rollbacks, without
+    // adding anything to the validated snapshot schema.
+    // Use the same JSON.parse semantics as the legacy reader (including duplicate JSON keys).
+    // Encode each id once more so SQLite cannot change a malformed legacy id's UTF-16 spelling.
+    db.function("memory_chapter_claim_ids", { deterministic: true }, (text) => {
+        const chapter = parsed(String(text));
+        const ids =
+            isPlainObject(chapter) && Array.isArray(chapter.events)
+                ? chapter.events.flatMap((entry) =>
+                      isPlainObject(entry) && typeof entry.id === "string" ? [JSON.stringify(entry.id)] : [],
+                  )
+                : [];
+        return JSON.stringify(ids);
+    });
+    const claims = (prefix: string) => `SELECT ${prefix}.chatSeq, ${prefix}.seq, member.value
+        FROM json_each(memory_chapter_claim_ids(${prefix}.data)) member`;
+    db.exec(`CREATE TEMP TABLE memory_chapter_claims (chatSeq INTEGER, chapterSeq INTEGER, eventId TEXT,
+        PRIMARY KEY(chapterSeq, eventId));
+        CREATE INDEX temp.memory_chapter_claims_event ON memory_chapter_claims(chatSeq, eventId, chapterSeq);
+        CREATE TEMP TABLE memory_chapter_versions (chatSeq INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
+        CREATE TEMP TABLE memory_chapter_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+        INSERT OR IGNORE INTO memory_chapter_claims SELECT c.chatSeq, c.seq, member.value
+            FROM memory_chapters c, json_each(memory_chapter_claim_ids(c.data)) member;
+        CREATE TEMP TRIGGER memory_chapter_claims_insert AFTER INSERT ON main.memory_chapters BEGIN
+            INSERT OR IGNORE INTO memory_chapter_claims ${claims("new")};
+            INSERT INTO memory_chapter_versions VALUES(new.chatSeq, 1)
+                ON CONFLICT(chatSeq) DO UPDATE SET revision = revision + 1;
+        END;
+        CREATE TEMP TRIGGER memory_chapter_claims_update AFTER UPDATE ON main.memory_chapters BEGIN
+            DELETE FROM memory_chapter_claims WHERE chapterSeq = old.seq;
+            INSERT OR IGNORE INTO memory_chapter_claims ${claims("new")};
+            INSERT INTO memory_chapter_versions VALUES(new.chatSeq, 1)
+                ON CONFLICT(chatSeq) DO UPDATE SET revision = revision + 1;
+        END;
+        CREATE TEMP TRIGGER memory_chapter_claims_delete AFTER DELETE ON main.memory_chapters BEGIN
+            DELETE FROM memory_chapter_claims WHERE chapterSeq = old.seq;
+            INSERT INTO memory_chapter_versions VALUES(old.chatSeq, 1)
+                ON CONFLICT(chatSeq) DO UPDATE SET revision = revision + 1;
+        END;
+        CREATE TEMP TRIGGER memory_chapter_version_delete AFTER DELETE ON main.chats BEGIN
+            DELETE FROM memory_chapter_versions WHERE chatSeq = old.seq;
+        END;`);
+    const dataVersion = db.prepare("PRAGMA data_version");
+    const getSeenVersion = db.prepare("SELECT value FROM memory_chapter_meta WHERE key = 'data_version'");
+    const setSeenVersion = db.prepare(
+        "INSERT INTO memory_chapter_meta (key, value) VALUES ('data_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    );
+    setSeenVersion.run(Number(dataVersion.get()?.data_version));
+    function refreshClaims(): number {
+        const current = Number(dataVersion.get()?.data_version);
+        const seen = Number(getSeenVersion.get()?.value ?? -1);
+        if (current !== seen) {
+            // Other connections do not execute our TEMP triggers. Rebuild only after an external
+            // commit; keeping seen data_version in TEMP ensures rollbacks undo both together.
+            db.exec(`DELETE FROM memory_chapter_claims;
+                INSERT OR IGNORE INTO memory_chapter_claims SELECT c.chatSeq, c.seq, member.value
+                    FROM memory_chapters c, json_each(memory_chapter_claim_ids(c.data)) member;
+                DELETE FROM memory_chapter_versions WHERE chatSeq NOT IN (SELECT seq FROM chats);`);
+            setSeenVersion.run(current);
+        }
+        return current;
+    }
+    const version = db.prepare("SELECT revision FROM memory_chapter_versions WHERE chatSeq = ?");
+    const ownedClaims = db.prepare(`SELECT claims.eventId FROM memory_chapter_claims claims
+        JOIN memory_chapters chapter ON chapter.seq = claims.chapterSeq WHERE claims.chatSeq = ? AND chapter.id IS NOT ?`);
+    const collision = db.prepare(`SELECT 1 FROM json_each(?) requested
+        JOIN memory_chapter_claims claims ON claims.chatSeq = ? AND claims.eventId = requested.value
+        JOIN memory_chapters chapter ON chapter.seq = claims.chapterSeq WHERE chapter.id IS NOT ? LIMIT 1`);
     const hasChapter = db.prepare("SELECT 1 FROM memory_chapters WHERE chatSeq = ? AND id = ?");
     const addChapter = db.prepare("INSERT INTO memory_chapters (chatSeq, id, data) VALUES (?, ?, ?)");
     const deleteChapter = db.prepare("DELETE FROM memory_chapters WHERE chatSeq = ? AND id = ?");
@@ -944,15 +1052,10 @@ function createChapterTables(db: DatabaseSync, selectChat: StatementSync, revisi
         return chat.seq;
     }
 
-    // Even a chapter the display cannot read still owns the event ids in its stored array.
+    // Claims are indexed even when a legacy chapter's other fields cannot be displayed.
     function* ownedEventIds(seq: number, exceptChapterId: string | null) {
-        for (const row of otherChapters.iterate(seq, exceptChapterId)) {
-            const other = parsed(row.data as string);
-            if (!isPlainObject(other) || !Array.isArray(other.events)) continue;
-            for (const entry of other.events) {
-                if (isPlainObject(entry) && typeof entry.id === "string") yield entry.id;
-            }
-        }
+        refreshClaims();
+        for (const row of ownedClaims.iterate(seq, exceptChapterId)) yield JSON.parse(String(row.eventId)) as string;
     }
 
     function serializeChapter(chapter: MemoryChapter) {
@@ -965,6 +1068,7 @@ function createChapterTables(db: DatabaseSync, selectChat: StatementSync, revisi
     }
 
     function save(seq: number, chapter: MemoryChapter, oldId: string | null) {
+        refreshClaims();
         const { stored, text } = serializeChapter(chapter);
         if (hasChapter.get(seq, stored.id)) throw new ResourceValidationError("Chapter id already exists");
 
@@ -980,11 +1084,8 @@ function createChapterTables(db: DatabaseSync, selectChat: StatementSync, revisi
                 throw new ResourceValidationError("Chapter event has changed");
             }
         }
-        const ids = new Set(stored.events.map(({ id }) => id));
-        for (const id of ownedEventIds(seq, oldId)) {
-            if (ids.has(id)) {
-                throw new ResourceValidationError("Chapter event already belongs to another chapter");
-            }
+        if (collision.get(JSON.stringify(stored.events.map(({ id }) => JSON.stringify(id))), seq, oldId)) {
+            throw new ResourceValidationError("Chapter event already belongs to another chapter");
         }
         if (oldId !== null) deleteChapter.run(seq, oldId);
         addChapter.run(seq, stored.id, text);
@@ -992,6 +1093,9 @@ function createChapterTables(db: DatabaseSync, selectChat: StatementSync, revisi
     }
 
     return {
+        revision(seq: number): string {
+            return `${refreshClaims()}:${version.get(seq)?.revision ?? 0}`;
+        },
         list(
             characterId: string,
             chatId: string,
@@ -1178,10 +1282,6 @@ export function createMemoryTables(
     // `memorySectionOverBudget` counts UTF-16 units, so only a body with astral characters near its budget
     // can read differently here; the badge this feeds is advisory. The live pages', events', and runs'
     // stored bytes bound what one health request scans.
-    const selectRunResults = db.prepare(
-        `SELECT result, CASE WHEN json_valid(data) THEN json_extract(data, '$.kind') END AS kind
-         FROM ${MEMORY_TABLES.runs.table} WHERE chatSeq = ? ORDER BY seq`,
-    );
     const countStaleEvents = db.prepare(
         `SELECT COUNT(*) AS count FROM ${MEMORY_TABLES.events.table} WHERE chatSeq = ? AND status = 'stale'`,
     );
@@ -1377,12 +1477,26 @@ export function createMemoryTables(
          * With `citing`, only events citing any of those message ids are listed, each once; other lists
          * are unchanged, and an empty `citing` lists no events.
          * It says whether the chat declined adoption, and nothing else of its HypaV3 summaries.
+         * Internal callers can opt into ordered bulk bodies, restrict listed kinds, or select only
+         * the bounded writer-status tail/latest retry. Default reads retain their wire shape.
          */
         readContents(
             characterId: string,
             chatId: string,
-            options?: { citing?: readonly string[] },
-        ): MemoryContents | null {
+            options?: {
+                citing?: readonly string[];
+                bodies?: readonly MemoryRecordKind[];
+                promptOnly?: boolean;
+                writerStatus?: boolean;
+                retryRun?: boolean;
+                kinds?: readonly MemoryRecordKind[];
+            },
+        ):
+            | (MemoryContents & {
+                  bodies?: { [K in MemoryRecordKind]: MemoryRecordOf[K][] };
+                  retryRun?: MemoryRun | null;
+              })
+            | null {
             const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
             if (!chat) {
                 return null;
@@ -1390,16 +1504,26 @@ export function createMemoryTables(
             const { revision, adoptionDeclined, heldCandidates } = stateOf(chat.seq);
             return {
                 revision: tokens.token(chat.seq, revision),
-                ...live.listing(chat.seq, options?.citing),
+                ...live.listing(
+                    chat.seq,
+                    options?.citing,
+                    options?.kinds ?? (options?.writerStatus ? ["pages", "events", "threads"] : MEMORY_RECORD_KINDS),
+                ),
+                ...(options?.writerStatus ? { runs: live.writerStatus(chat.seq) } : {}),
+                ...(options?.bodies ? { bodies: live.bodies(chat.seq, options.bodies, options.promptOnly) } : {}),
+                ...(options?.retryRun ? { retryRun: live.retryRun(chat.seq) } : {}),
                 ...heldListing(heldCandidates),
                 ...(adoptionDeclined === 1 ? { adoptionDeclined: true as const } : {}),
             };
         },
 
         /** The chat's memory revision token alone, or null for a missing chat; no records are listed. */
-        readRevision(characterId: string, chatId: string): string | null {
+        readRevision(characterId: string, chatId: string, options?: { chapters: true }): string | null {
             const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
-            return chat ? tokens.token(chat.seq, revisionOf(chat.seq)) : null;
+            return chat
+                ? tokens.token(chat.seq, revisionOf(chat.seq)) +
+                      (options?.chapters ? `:${chapters.revision(chat.seq)}` : "")
+                : null;
         },
 
         /**
@@ -1474,23 +1598,17 @@ export function createMemoryTables(
 
         /**
          * One kind's rows of the chat with this `seq`, in `seq` order and one at a time, each `id` and
-         * `data` as stored. The order comes from a statement of its own: `ORDER BY seq` over `data`
-         * would have SQLite sort every row's text before it answers the first.
+         * `data` as stored, directly through the (chatSeq, seq) index without per-record queries.
          */
         *rows(chatSeq: number, kind: MemoryRecordKind): Generator<{ id: string; data: string }, void, undefined> {
-            const { selectSeqs, selectRow } = tables[kind];
-            for (const { seq } of selectSeqs.iterate(chatSeq) as Iterable<{ seq: number }>) {
-                yield selectRow.get(seq) as { id: string; data: string };
-            }
+            yield* tables[kind].selectRows.iterate(chatSeq) as Iterable<{ id: string; data: string }>;
         },
 
         /** The events of the chat with this `seq` in `seq` order, parsed: none costs one statement. */
         readEvents(chatSeq: number): MemoryEvent[] {
-            const { selectSeqs, selectRow } = tables.events;
-            return (selectSeqs.all(chatSeq) as { seq: number }[]).map(({ seq }) => {
-                const { data } = selectRow.get(seq) as { data: string };
-                return JSON.parse(data) as MemoryEvent;
-            });
+            return (tables.events.selectRows.all(chatSeq) as { data: string }[]).map(
+                ({ data }) => JSON.parse(data) as MemoryEvent,
+            );
         },
 
         /** Whether the chat with this `seq` has an event row, in any status: one count, no body read. */
@@ -1543,8 +1661,7 @@ export function createMemoryTables(
                 scanned += bytes;
                 const count = (statement: StatementSync) => (statement.get(chat.seq) as { count: number }).count;
                 const sections = countSectionFlags.get(chat.seq) as { unsupported: number; overBudget: number };
-                const rows = selectRunResults.all(chat.seq) as (Pick<MemoryRun, "result"> & { kind: unknown })[];
-                const runs = rows.map((row) => ({ ...row, kind: listedRunKind(row.kind) })).filter(isWriterRun);
+                const runs = live.writerStatus(chat.seq);
                 const pendingPatches = count(countPendingPatches);
                 facts.push({
                     paused: writerPaused(runs),
@@ -1759,13 +1876,14 @@ export function createMemoryTables(
             readContents(
                 characterId: string,
                 chatId: string,
-                options?: { citing?: readonly string[] },
-            ): MemoryContents | null {
+                options?: { citing?: readonly string[]; retryRun?: boolean; kinds?: readonly MemoryRecordKind[] },
+            ): (MemoryContents & { retryRun?: MemoryRun | null }) | null {
                 const found = runOf(characterId, chatId);
                 return (
                     found && {
                         revision: tokens.token(found.seq, found.run.revision),
-                        ...staged.listing(found.seq, options?.citing),
+                        ...staged.listing(found.seq, options?.citing, options?.kinds),
+                        ...(options?.retryRun ? { retryRun: staged.retryRun(found.seq) } : {}),
                         ...heldListing((selectStagedHeld.get(found.seq) as { heldCandidates: string }).heldCandidates),
                         adoptionDeclined: true,
                     }

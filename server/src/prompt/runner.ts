@@ -74,7 +74,7 @@ import {
     cloneDetachedScope,
     flushChatMetadata,
     type JobScope,
-    loadJobScope,
+    scopeWithPreset,
     memorySettingsFingerprint,
     resolveScopeMemoryModel,
     structuredMemoryStagesUsePlugin,
@@ -98,6 +98,7 @@ import {
     type RunSetup,
     showEmotion,
     untilAborted,
+    loadRunScope,
 } from "../jobs/runSetup.ts";
 import { messages } from "../llm/messages.ts";
 import { resolveJobRequestModel } from "../llm/request.ts";
@@ -451,7 +452,7 @@ async function runSend(
     const { store, kinds } = deps;
     const { characterId, chatId } = job.context;
     const random = deps.random ?? Math.random;
-    let scope = loadJobScope(store, kinds, job.context);
+    let scope = loadRunScope(job, deps);
     admitProviderModels(scope, job.hooks.providers);
     job.emit({ type: "accepted", jobId: job.id, revision: scope.chatRevision, text: "" });
     reportStage(job, "preparing");
@@ -475,7 +476,7 @@ async function runSend(
         } else {
             // The pick is this job's own prompt preset: the chat's binding is checked but its prompt
             // preset is not compared.
-            const picked = loadJobScope(store, kinds, { ...job.context, presetId: found.id }, { binding: "chain" });
+            const picked = scopeWithPreset(scope, found);
             admitProviderModels(picked, job.hooks.providers);
             chain = { scope: picked, presetId: found.id };
         }

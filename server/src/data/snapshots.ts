@@ -196,7 +196,14 @@ export function createSnapshotManager(options: {
         return run;
     }
 
-    function list(): BackupSnapshotInfo[] {
+    let inventory: { stamp: string; items: BackupSnapshotInfo[] } | undefined;
+    function list(options?: { cached?: boolean }): BackupSnapshotInfo[] {
+        // Snapshots are immutable. Directory membership plus explicit publication/restore invalidation
+        // avoids per-file stat calls in every sweep batch, while noticing external additions/removals.
+        const stat = lstatSync(dir, { bigint: true });
+        const stamp = `${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${store.epoch()}`;
+        if (options?.cached && inventory?.stamp === stamp)
+            return inventory.items.map((item) => ({ ...item, ...metadataFor(item.id) }));
         const items: BackupSnapshotInfo[] = [];
         for (const name of readdirSync(dir)) {
             const match = snapshotNameRegex.exec(name);
@@ -216,7 +223,8 @@ export function createSnapshotManager(options: {
                 metadataDirty = true;
             }
         }
-        return items.sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+        inventory = { stamp, items: items.sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)) };
+        return inventory.items.map((item) => ({ ...item }));
     }
 
     function metadataFor(id: string): SnapshotMetadata {
@@ -251,6 +259,7 @@ export function createSnapshotManager(options: {
     async function unlinkSnapshot(id: string): Promise<void> {
         try {
             await fs.unlink(path.join(dir, `${id}.sqlite`));
+            inventory = undefined;
         } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         }
@@ -363,6 +372,7 @@ export function createSnapshotManager(options: {
             }
             await syncFile(temporary);
             await fs.rename(temporary, path.join(dir, name));
+            inventory = undefined;
             await syncDir(dir);
         } catch (error) {
             await fs.rm(temporary, { force: true }).catch(() => {});

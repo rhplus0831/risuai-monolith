@@ -109,11 +109,22 @@ export function readChatBindingState(
     store: ResourceStore,
     kinds: ResourceKindRegistry,
     ref: { characterId: string; chatId: string },
-): { chat: ChatBindingFields | null; lookup: ChatBindingLookup } {
-    const lookup = readChatBindingLookup(store, kinds);
+): {
+    chat: ChatBindingFields | null;
+    lookup: ChatBindingLookup;
+    records: ReturnType<ResourceStore["readRefs"]>["items"];
+} {
+    const records = store.readRefs(
+        [RESOURCE_KIND.presets, RESOURCE_KIND.modelPresets, RESOURCE_KIND.personas].map((name) => ({
+            kind: kinds.get(name)!,
+            id: SINGLETON_RESOURCE_ID,
+        })),
+    ).items;
+    const lookup = bindingLookup(...(records.map((record) => record.data) as [unknown, unknown, unknown]));
     return {
         chat: store.chatSummary(ref.characterId, ref.chatId),
         lookup,
+        records,
     };
 }
 

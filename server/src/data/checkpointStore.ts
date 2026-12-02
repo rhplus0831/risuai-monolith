@@ -140,6 +140,19 @@ type SummaryRow = Omit<CheckpointSummary, "revision" | "preview"> & {
 };
 type CheckpointRow = SummaryRow & { pages: string; fields: string };
 
+/** Read-only capture prepared before acquiring the write transaction. */
+export type StagedCheckpoint = {
+    source: string;
+    memorySource: string;
+    texts: Map<string, string>;
+    userTurns: number;
+    messageCount: number;
+    preview: CheckpointPreview;
+    pages: string[];
+    fields: Record<string, string>;
+    memory: CheckpointMemoryManifest;
+};
+
 /** What a checkpoint holds of the chat's structured memory (`readMemory`). */
 export type CheckpointMemory = { captured: false } | { captured: true; texts: MemoryRowTexts };
 
@@ -259,17 +272,6 @@ export function createCheckpointTables(
         };
     }
 
-    function putPage(text: string): string {
-        const hash = createHash("sha256").update(text, "utf8").digest("hex");
-        insertPage.run(hash, text);
-        return hash;
-    }
-
-    /** Cuts rows into content pages by the shared rule (`cutRowPages`) and returns their hashes in order. */
-    function putRowPages(rows: Iterable<{ id: string; data: string }>, rowText: (data: string) => string): string[] {
-        return cutRowPages(rows, rowText, putPage);
-    }
-
     function readPage(hash: string): unknown {
         const row = selectPage.get(hash) as { text: string } | undefined;
         if (!row) {
@@ -303,6 +305,89 @@ export function createCheckpointTables(
         return Number(deleteFreedPages.run(JSON.stringify(collected.map((row) => row.hash))).changes);
     }
 
+    const memoryState =
+        db.prepare(`SELECT COALESCE((SELECT revision FROM memory_state WHERE chatSeq = ?), 0) AS revision,
+        COALESCE((SELECT MAX(seq) FROM memory_runs WHERE chatSeq = ?), 0) AS run`);
+    function memorySource(seq: number): string {
+        return JSON.stringify(memoryState.get(seq, seq));
+    }
+    // A bounded content memo avoids hashing identical pages across successive captures. It is only
+    // a hash memo: every commit still inserts its staged pages, including after pruning or restore.
+    const pageHashes = new Map<string, string>();
+    let cachedBytes = 0;
+    function stage(chat: ChatRow, knownUserTurns?: number): StagedCheckpoint {
+        const source = tokens.token(chat.seq, chat.revision);
+        const sourceMemory = memorySource(chat.seq);
+        const texts = new Map<string, string>();
+        const putPage = (text: string) => {
+            let hash = pageHashes.get(text);
+            if (!hash) {
+                hash = createHash("sha256").update(text, "utf8").digest("hex");
+                const bytes = text.length * 2;
+                if (bytes <= 8 * 1024 * 1024) {
+                    while (cachedBytes + bytes > 8 * 1024 * 1024 && pageHashes.size) {
+                        const oldest = pageHashes.keys().next().value!;
+                        pageHashes.delete(oldest);
+                        cachedBytes -= oldest.length * 2;
+                    }
+                    pageHashes.set(text, hash);
+                    cachedBytes += bytes;
+                }
+            }
+            texts.set(hash, text);
+            return hash;
+        };
+        const putRowPages = (rows: Iterable<{ id: string; data: string }>, rowText: (data: string) => string) =>
+            cutRowPages(rows, rowText, putPage);
+        const meta = JSON.parse(chat.meta) as Record<string, unknown>;
+        const lastRows = selectLastMessages.all(chat.seq) as { data: string }[];
+        const preview: CheckpointPreview = {
+            messages: lastRows.reverse().map((row) => {
+                const message = JSON.parse(row.data) as Message;
+                return {
+                    role: message.role,
+                    text:
+                        typeof message.data === "string"
+                            ? truncateCheckpointText(message.data, CHECKPOINT_PREVIEW_TEXT_LENGTH)
+                            : "",
+                };
+            }),
+            summaries:
+                isPlainObject(meta.hypaV3Data) && Array.isArray(meta.hypaV3Data.summaries)
+                    ? meta.hypaV3Data.summaries.length
+                    : 0,
+            loreEntries: Array.isArray(meta.localLore) ? meta.localLore.length : 0,
+            variables: isPlainObject(meta.scriptstate) ? Object.keys(meta.scriptstate).length : 0,
+        };
+        const { count: messageCount } = countMessages.get(chat.seq) as { count: number };
+        const userTurns = knownUserTurns ?? (countUserTurns.get(chat.seq) as { count: number }).count;
+        const pages = putRowPages(
+            selectMessages.iterate(chat.seq) as Iterable<{ id: string; data: string }>,
+            (data) => data,
+        );
+        const memory = Object.fromEntries(
+            MEMORY_RECORD_KINDS.map((kind) => [
+                kind,
+                putRowPages(memoryRows(chat.seq, kind), (data) => JSON.stringify(data)),
+            ]),
+        ) as CheckpointMemoryManifest;
+        const fields = Object.fromEntries(
+            Object.entries(CHECKPOINT_CHAT_FIELDS).flatMap(([key, behavior]) => {
+                const value = meta[key];
+                if (behavior === "capture" && value !== undefined) {
+                    return [[key, putPage(JSON.stringify(value))]];
+                }
+                if (behavior === "split" && isPlainObject(value)) {
+                    const entries = Object.entries(value).filter(([key]) => !isToggleKey(key));
+                    return [[key, putPage(JSON.stringify(Object.fromEntries(entries)))]];
+                }
+                return [];
+            }),
+        );
+        fields[CHECKPOINT_MEMORY_FIELD] = putPage(JSON.stringify(memory));
+        return { source, memorySource: sourceMemory, texts, userTurns, messageCount, preview, pages, fields, memory };
+    }
+
     return {
         /** The restore barrier's numeric revision, or null for a chat without one. */
         readFloor(characterId: string, chatId: string): number | null {
@@ -325,7 +410,13 @@ export function createCheckpointTables(
          * A memory chunk encodes its rows' texts as JSON strings, so
          * its size counts the escaping too.
          */
-        save(characterId: string, chatId: string, name: string, kind: CheckpointKind): CheckpointSummary | null {
+        save(
+            characterId: string,
+            chatId: string,
+            name: string,
+            kind: CheckpointKind,
+            staged?: StagedCheckpoint,
+        ): CheckpointSummary | null {
             const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
             if (!chat) {
                 return null;
@@ -337,52 +428,15 @@ export function createCheckpointTables(
                     `A chat can keep at most ${MAX_MANUAL_CHECKPOINTS} manual checkpoints`,
                 );
             }
-            const meta = JSON.parse(chat.meta) as Record<string, unknown>;
-            const lastRows = selectLastMessages.all(chat.seq) as { data: string }[];
-            const preview: CheckpointPreview = {
-                messages: lastRows.reverse().map((row) => {
-                    const message = JSON.parse(row.data) as Message;
-                    return {
-                        role: message.role,
-                        text:
-                            typeof message.data === "string"
-                                ? truncateCheckpointText(message.data, CHECKPOINT_PREVIEW_TEXT_LENGTH)
-                                : "",
-                    };
-                }),
-                summaries:
-                    isPlainObject(meta.hypaV3Data) && Array.isArray(meta.hypaV3Data.summaries)
-                        ? meta.hypaV3Data.summaries.length
-                        : 0,
-                loreEntries: Array.isArray(meta.localLore) ? meta.localLore.length : 0,
-                variables: isPlainObject(meta.scriptstate) ? Object.keys(meta.scriptstate).length : 0,
-            };
-            const { count: messageCount } = countMessages.get(chat.seq) as { count: number };
-            const { count: userTurns } = countUserTurns.get(chat.seq) as { count: number };
-            const pages = putRowPages(
-                selectMessages.iterate(chat.seq) as Iterable<{ id: string; data: string }>,
-                (data) => data,
-            );
-            const memory = Object.fromEntries(
-                MEMORY_RECORD_KINDS.map((kind) => [
-                    kind,
-                    putRowPages(memoryRows(chat.seq, kind), (data) => JSON.stringify(data)),
-                ]),
-            ) as CheckpointMemoryManifest;
-            const fields = Object.fromEntries(
-                Object.entries(CHECKPOINT_CHAT_FIELDS).flatMap(([key, behavior]) => {
-                    const value = meta[key];
-                    if (behavior === "capture" && value !== undefined) {
-                        return [[key, putPage(JSON.stringify(value))]];
-                    }
-                    if (behavior === "split" && isPlainObject(value)) {
-                        const entries = Object.entries(value).filter(([key]) => !isToggleKey(key));
-                        return [[key, putPage(JSON.stringify(Object.fromEntries(entries)))]];
-                    }
-                    return [];
-                }),
-            );
-            fields[CHECKPOINT_MEMORY_FIELD] = putPage(JSON.stringify(memory));
+            const capture = staged ?? stage(chat);
+            if (
+                capture.source !== tokens.token(chat.seq, chat.revision) ||
+                capture.memorySource !== memorySource(chat.seq)
+            ) {
+                throw new ResourceConflictError(tokens.token(chat.seq, chat.revision));
+            }
+            const { userTurns, messageCount, preview, pages, fields, memory } = capture;
+            for (const [hash, text] of capture.texts) insertPage.run(hash, text);
             const id = randomUUID();
             const createdAt = Date.now();
             const result = insertCheckpoint.run(
@@ -538,9 +592,14 @@ export function createCheckpointTables(
         },
 
         /** No policy row, or no chat, means null (automatic checkpoints are off). */
-        readPolicy(characterId: string, chatId: string): CheckpointPolicyState | null {
+        readPolicy(
+            characterId: string,
+            chatId: string,
+            options?: { stageUserTurns: number },
+        ): (CheckpointPolicyState & { staged?: StagedCheckpoint }) | null {
             const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
-            return chat ? ((selectPolicy.get(chat.seq) as CheckpointPolicyState | undefined) ?? null) : null;
+            const policy = chat && (selectPolicy.get(chat.seq) as CheckpointPolicyState | undefined);
+            return policy ? { ...policy, ...(options ? { staged: stage(chat!, options.stageUserTurns) } : {}) } : null;
         },
 
         /**

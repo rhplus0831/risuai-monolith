@@ -1,11 +1,10 @@
-import fs from "node:fs/promises";
 import type { UpstreamAssetReference } from "../../../../shared/upstreamBackup.ts";
 import type { UpstreamExportReport, UpstreamExportRequest } from "../../../../shared/upstreamExportReport.ts";
-import { ArchiveRejectedError, MAX_ARCHIVE_RECORD_BYTES } from "../archive.ts";
+import { MAX_ARCHIVE_RECORD_BYTES } from "../archive.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../kinds.ts";
 import { readSnapshotFile } from "../resourceStore.ts";
 import { buildUpstreamDatabase } from "./exportDatabase.ts";
-import { encodeUpstreamDatabase } from "./risuSave.ts";
+import { writeUpstreamDatabase } from "./risuSave.ts";
 
 /**
  * The upstream export's database preparation, free of worker APIs so it also runs in process.
@@ -33,17 +32,13 @@ export type UpstreamExportStageResult = {
 
 /** Stages the database; the caller owns removal of the copy and the staging folder. */
 export async function stageUpstreamExport(input: UpstreamExportStageInput): Promise<UpstreamExportStageResult> {
-    const snapshot = readSnapshotFile(input.copyFile, createKindRegistry(DEFAULT_RESOURCE_KINDS), {
-        checkpoints: false,
-    });
-    const { db, assetKeys, report } = buildUpstreamDatabase(snapshot.rows, snapshot, {
-        ...input.request,
-        now: input.now,
-    });
-    const bytes = encodeUpstreamDatabase(db);
-    if (bytes.length > MAX_ARCHIVE_RECORD_BYTES) {
-        throw new ArchiveRejectedError("The database is too large for a RisuAI backup");
-    }
-    await fs.writeFile(input.databaseFile, bytes);
-    return { report, assetKeys, size: bytes.length };
+    // End the snapshot's lifetime before encoding: the projection is the only retained tree.
+    const { db, assetKeys, report } = (() => {
+        const snapshot = readSnapshotFile(input.copyFile, createKindRegistry(DEFAULT_RESOURCE_KINDS), {
+            checkpoints: false,
+        });
+        return buildUpstreamDatabase(snapshot.rows, snapshot, { ...input.request, now: input.now });
+    })();
+    const size = await writeUpstreamDatabase(db, input.databaseFile, MAX_ARCHIVE_RECORD_BYTES);
+    return { report, assetKeys, size };
 }

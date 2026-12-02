@@ -1,5 +1,10 @@
 import { kMaxLength } from "node:buffer";
-import { gunzipSync } from "node:zlib";
+import { createGzip, gunzipSync } from "node:zlib";
+import { createWriteStream } from "node:fs";
+import fs from "node:fs/promises";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { ArchiveRejectedError } from "../archive.ts";
 import { compressSync } from "fflate";
 import { Packr, Unpackr } from "msgpackr";
 
@@ -383,4 +388,96 @@ export function encodeUpstreamDatabase(db: unknown): Uint8Array {
     result[HEADER_PREFIX.length] = GZIP_VERSION;
     result.set(compressed, HEADER_BYTES);
     return result;
+}
+
+/** Incremental MessagePack for the JSON database tree. Containers never allocate packed copies. */
+function* databaseChunks(value: unknown): Generator<Uint8Array> {
+    function header(length: number, fixed: number, code16: number, code32: number, fixLimit = 16) {
+        if (length < fixLimit) return Buffer.from([fixed | length]);
+        const out = Buffer.allocUnsafe(length <= 0xffff ? 3 : 5);
+        out[0] = length <= 0xffff ? code16 : code32;
+        if (out.length === 3) out.writeUInt16BE(length, 1);
+        else out.writeUInt32BE(length, 1);
+        return out;
+    }
+    if (typeof value === "string") {
+        // msgpackr's short-string encoder treats lone surrogates differently from Node's UTF-8
+        // encoder. Preserve that legacy behavior with a bounded scalar pack, even for malformed text.
+        if (value.length < 64) {
+            yield packr.pack(value);
+            return;
+        }
+        const bytes = Buffer.byteLength(value);
+        // str16/str32 are valid for short strings too and avoid a whole-string UTF-8 allocation.
+        yield header(bytes, 0xa0, 0xda, 0xdb, 32);
+        for (let offset = 0; offset < value.length;) {
+            let end = Math.min(value.length, offset + 16384);
+            const last = value.charCodeAt(end - 1);
+            if (end < value.length && last >= 0xd800 && last <= 0xdbff) end--;
+            yield Buffer.from(value.slice(offset, end));
+            offset = end;
+        }
+    } else if (Array.isArray(value)) {
+        yield header(value.length, 0x90, 0xdc, 0xdd);
+        for (const item of value) yield* databaseChunks(item);
+    } else {
+        if (value !== null && typeof value === "object") {
+            const proto = Object.getPrototypeOf(value);
+            if (proto === Object.prototype || proto === null) {
+                const keys = Object.keys(value);
+                yield header(keys.length, 0x80, 0xde, 0xdf);
+                for (const key of keys) {
+                    yield* databaseChunks(key);
+                    yield* databaseChunks((value as Record<string, unknown>)[key]);
+                }
+                return;
+            }
+        }
+        // Scalar encoding retains msgpackr's undefined, float and extension semantics.
+        yield packr.pack(value);
+    }
+}
+
+/** Version 8 header followed by one gzip member, with backpressure and a compressed-byte cap. */
+export async function writeUpstreamDatabase(db: unknown, file: string, maxBytes: number): Promise<number> {
+    let size = HEADER_BYTES;
+    const reject = () => new ArchiveRejectedError("The database is too large for a RisuAI backup");
+    if (size > maxBytes) throw reject();
+    try {
+        await fs.writeFile(file, Buffer.concat([HEADER_PREFIX, Buffer.from([GZIP_VERSION])]));
+        // Coalesce tiny map/array headers and scalars into bounded blocks before entering zlib.
+        function* blocks() {
+            let block = Buffer.allocUnsafe(64 * 1024);
+            let used = 0;
+            for (const chunk of databaseChunks(db)) {
+                for (let offset = 0; offset < chunk.byteLength;) {
+                    const count = Math.min(chunk.byteLength - offset, block.length - used);
+                    block.set(chunk.subarray(offset, offset + count), used);
+                    used += count;
+                    offset += count;
+                    if (used === block.length) {
+                        yield block;
+                        block = Buffer.allocUnsafe(64 * 1024);
+                        used = 0;
+                    }
+                }
+            }
+            if (used) yield block.subarray(0, used);
+        }
+        await pipeline(
+            Readable.from(blocks()),
+            createGzip(),
+            new Transform({
+                transform(chunk: Buffer, _encoding, callback) {
+                    size += chunk.length;
+                    callback(size > maxBytes ? reject() : null, chunk);
+                },
+            }),
+            createWriteStream(file, { flags: "a" }),
+        );
+        return size;
+    } catch (error) {
+        await fs.rm(file, { force: true }).catch(() => {});
+        throw error;
+    }
 }

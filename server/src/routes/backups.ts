@@ -259,6 +259,7 @@ export function registerBackupRoutes(
                 { signal: restoreSignal, onProgress: () => {} },
             );
             await verifyStagedFile(stagedFile, stagedReport, restoreSignal);
+            const omittedRebuilds = omittedStagedRebuilds(stagedFile);
             restoreSignal.throwIfAborted();
             return await snapshots.withMaintenance(async ({ snapshot }) => {
                 // Again once the lock is held, and neither the snapshot nor the install below runs
@@ -272,6 +273,7 @@ export function registerBackupRoutes(
                     snapshot,
                     stagedFile,
                     stagedReport,
+                    omittedRebuilds,
                     assets: [],
                     signal: restoreSignal,
                 });
@@ -558,6 +560,7 @@ export function registerBackupRoutes(
                 ),
             );
             await verifyStagedFile(stagedFile, stagedReport);
+            const omittedRebuilds = omittedStagedRebuilds(stagedFile);
             const importHandle = handle;
             const importStaging = staging;
             const stagedChargedAssets = new Set<number>();
@@ -575,6 +578,7 @@ export function registerBackupRoutes(
                     snapshot,
                     stagedFile,
                     stagedReport,
+                    omittedRebuilds,
                     assets: plan.assets.map((asset, index) => ({
                         target: asset.target,
                         stage: async () => {
@@ -646,6 +650,7 @@ export async function restoreValidated(arg: {
     snapshot: () => Promise<unknown>;
     stagedFile: string;
     stagedReport: StagedFileReport;
+    omittedRebuilds: number;
     assets: readonly RestoreAsset[];
     /** Aborted at shutdown: nothing is replaced past it. */
     signal?: AbortSignal;
@@ -706,7 +711,7 @@ export async function restoreValidated(arg: {
         }
         arg.signal?.throwIfAborted();
         store.assertEpoch(expectedEpoch);
-        const omitted = omittedStagedRebuilds(arg.stagedFile);
+        const omitted = arg.omittedRebuilds;
         const epoch = store.replaceAll(arg.stagedFile, arg.stagedReport);
         committed = true;
         return {

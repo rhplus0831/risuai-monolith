@@ -1,3 +1,5 @@
+import { RESOURCE_KIND } from "../../../shared/resources.ts";
+import type { AdmissionSnapshot } from "./jobScope.ts";
 import type { RerollAttemptWrite } from "../data/chatStore.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type http from "node:http";
@@ -240,6 +242,8 @@ type TerminalInput = Distribute<GenerationTerminalEvent>;
 
 /** What the injected runner gets for one job. */
 export type RunningJob = {
+    /** One-shot admission read, checked again by loadJobScope before reuse. */
+    takeAdmissionSnapshot?(): AdmissionSnapshot | undefined;
     readonly id: string;
     readonly kind: GenerationKind;
     readonly context: Readonly<GenerationContext>;
@@ -473,6 +477,7 @@ function replayStatus(
 }
 
 type Job = {
+    admission?: AdmissionSnapshot;
     id: string;
     /** Immutable creator: receipts, owned, and device notices keep this identity. */
     clientId: string;
@@ -2004,6 +2009,7 @@ export function createGenerationJobs(options: {
         } finally {
             // An attach after the end gets the chat whole: neither baseline is needed any more.
             job.sentChat = null;
+            job.admission = undefined;
             job.workingChat = null;
             job.resolveFinished();
         }
@@ -2216,6 +2222,11 @@ export function createGenerationJobs(options: {
 
     function runningJob(job: Job): RunningJob {
         return {
+            takeAdmissionSnapshot() {
+                const snapshot = job.admission;
+                job.admission = undefined;
+                return snapshot;
+            },
             id: job.id,
             kind: job.kind,
             context: job.context,
@@ -2430,12 +2441,6 @@ export function createGenerationJobs(options: {
         ).catch((error) => logEvent("generation.runnerSettle", { job: job.id }, error, diagnostics));
     }
 
-    /** The chat as stored now, as a patch base (null when it cannot be read). */
-    function admittedChat(characterId: string, chatId: string): ChatBaseline | null {
-        const chat = store.readRefs([], { chats: [{ characterId, id: chatId }] }).chats[0];
-        return chat && chat.revision !== null ? chatBaseline(chat.revision, chat.data as Chat) : null;
-    }
-
     /**
      * Epoch first, then synchronize identity maps/receipts and look up requestId before shutdown,
      * maintenance/gate, hooks, chat existence, chatTrashed, groupArchived, occupied slot, rebuild lock,
@@ -2484,7 +2489,8 @@ export function createGenerationJobs(options: {
         if (chat.trashedAt !== null) {
             return { ok: false, status: 409, body: { error: "chatTrashed" } };
         }
-        const owner = store.readCharacter(characterId);
+        const ownerRecord = store.readRefs([{ kind: kinds.get(RESOURCE_KIND.characters)!, id: characterId }]).items[0];
+        const owner = ownerRecord.data as ReturnType<ResourceStore["readCharacter"]>;
         if (owner?.type === "group") {
             return { ok: false, status: 409, body: { error: "groupArchived" } };
         }
@@ -2517,8 +2523,13 @@ export function createGenerationJobs(options: {
         const startedAt = clock();
         // The chat at the revision the owner named (checked above): the first patch's base, and
         // the state the job's own writes advance from.
-        const admitted = admittedChat(characterId, chatId);
+        const admittedSource = store.readChatSource(characterId, chatId);
+        const admitted =
+            admittedSource.revision !== null && admittedSource.data
+                ? chatBaseline(admittedSource.revision, admittedSource.data as Chat)
+                : null;
         const job: Job = {
+            admission: { epoch: store.epoch(), chat: admittedSource, records: [ownerRecord, ...binding.records] },
             id: randomUUID(),
             clientId: body.clientId,
             ownerClientId: body.clientId,

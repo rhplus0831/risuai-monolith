@@ -186,23 +186,33 @@ export function readMemoryRecords(
     chaId: string,
     chatId: string,
 ): MemoryRecords {
-    const contents = store.memory.readContents(chaId, chatId);
+    const contents = store.memory.readContents(chaId, chatId, {
+        kinds: [],
+        bodies: ["pages", "events", "threads"],
+        promptOnly: true,
+        writerStatus: true,
+    });
     const runs = contents?.runs ?? [];
-    const events = contents?.events ?? [];
-    const threads = (contents?.threads ?? []).filter(({ state }) => !memoryThreadEnded(state));
-    const pages = (contents?.pages ?? []).flatMap(
-        ({ id }) => store.memory.readRecord(chaId, chatId, "pages", id)?.data ?? [],
-    );
+    const pages = (contents?.bodies?.pages ?? []).filter((page) => page.trashedAt === undefined);
+    const events = contents?.bodies?.events ?? [];
+    const threads = contents?.bodies?.threads ?? [];
+    // The omitted listings also guarded adoption. Ended threads are absent from prompt bodies,
+    // but still prevent adoption when no other memory remains.
+    const adoptionHeld =
+        contents &&
+        pages.length === 0 &&
+        events.length === 0 &&
+        threads.length === 0 &&
+        chatAdoptionHold(store, chaId, chatId, contents) > 0 &&
+        store.memory.countKind(chaId, chatId, "threads") === 0;
     return {
-        events: events
-            .flatMap(({ id }) => store.memory.readRecord(chaId, chatId, "events", id)?.data ?? [])
-            .filter(memoryEventHasReadableFields),
-        threads: threads.flatMap(({ id }) => store.memory.readRecord(chaId, chatId, "threads", id)?.data ?? []),
+        events: events.filter(memoryEventHasReadableFields),
+        threads: threads.filter(({ state }) => !memoryThreadEnded(state)),
         pages,
         stage: pages.find(({ type }) => type === "scene")?.participants ?? [],
         runs,
         paused: writerPaused(runs),
-        ...(contents && chatAdoptionHold(store, chaId, chatId, contents) > 0 ? { adoptionHeld: true as const } : {}),
+        ...(adoptionHeld ? { adoptionHeld: true as const } : {}),
     };
 }
 

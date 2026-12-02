@@ -17,7 +17,7 @@ import type { ChatGroupResult, ChatOp, ChatRecord } from "../../../shared/chats.
 import { LLMFormat, type LLMModel } from "../../../shared/llm.ts";
 import type { HypaV3Preset } from "../../../shared/memory.ts";
 import { RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
-import { COLLECTION_KIND, SECTION_KIND } from "../../../shared/sections.ts";
+import { COLLECTION_KIND, SECTION_KIND, forwardPresetRoots } from "../../../shared/sections.ts";
 import {
     normalizeStructuredMemorySettings,
     STRUCTURED_MEMORY_ALGORITHM,
@@ -37,7 +37,7 @@ import type { ResourceKind, ResourceKindRegistry } from "../data/kinds.ts";
 import { isValidResourceId, type ResourceStore, type StoredResource } from "../data/resourceStore.ts";
 import { resolveJobRequestModel } from "../llm/request.ts";
 import {
-    loadRequestDb,
+    buildRequestDb,
     type LoadedRequestDb,
     mainModelOf,
     mainModelTakesImages,
@@ -166,7 +166,14 @@ export function chatCharacters(chat: Chat, owner: character | groupChat, context
     return ids;
 }
 
-/** A character read as stored (`remember` of `readCharacters`): a missing one too, with a null revision. */
+/** Admission's detached rows, all tagged with their source revisions and epoch. */
+export type AdmissionSnapshot = {
+    epoch: string;
+    chat: ReturnType<ResourceStore["readChatSource"]>;
+    records: CharacterRead[];
+};
+
+/** A character read as stored, including a missing one with a null revision. */
 export type CharacterRead = ReturnType<ResourceStore["readRefs"]>["items"][number];
 
 /**
@@ -181,8 +188,9 @@ export function readCharacters(
     chat: unknown,
     extra: ((chat: Chat, owner: character | groupChat) => Iterable<string>) | undefined,
     remember: (record: CharacterRead) => void,
+    cachedOwner?: CharacterRead,
 ): StoredResource<unknown>[] {
-    const ownerRead = store.readRefs([{ kind: charactersKind, id: context.characterId }]).items[0];
+    const ownerRead = cachedOwner ?? store.readRefs([{ kind: charactersKind, id: context.characterId }]).items[0];
     remember(ownerRead);
     if (!chat || ownerRead.data === null || ownerRead.revision === null) {
         return [];
@@ -231,10 +239,24 @@ export function loadJobScope(
         metadataOnly?: boolean;
         /** A `chatMeta` read from this synchronous operation, reused only with `metadataOnly`. */
         chatMetadata?: ChatRecord;
+        admission?: AdmissionSnapshot;
     } = {},
 ): JobScope {
     const charactersKind = kindOf(kinds, RESOURCE_KIND.characters);
-    const read = store.readKinds(jobScopeKinds(kinds).filter((kind) => kind !== charactersKind));
+    const admission = options.admission?.epoch === store.epoch() ? options.admission : undefined;
+    const cached = new Map(
+        admission?.records
+            .filter((record) => store.revisionOf(kindOf(kinds, record.kind), record.id) === record.revision)
+            .map((record) => [record.kind, record]),
+    );
+    const read = store.readKinds(
+        jobScopeKinds(kinds).filter((kind) => kind !== charactersKind && !cached.has(kind.name)),
+    );
+    for (const [kind, record] of cached) {
+        if (kind !== RESOURCE_KIND.characters)
+            read.kinds[kind] =
+                record.revision === null ? [] : [{ id: record.id, revision: record.revision, data: record.data }];
+    }
     const chatRecord = options.metadataOnly
         ? {
               ...(options.chatMetadata ??
@@ -244,7 +266,12 @@ export function loadJobScope(
                   }),
               sourceGeneration: store.chatSourceGeneration(context.characterId, context.chatId),
           }
-        : store.readChatSource(context.characterId, context.chatId);
+        : admission?.chat.characterId === context.characterId &&
+            admission.chat.id === context.chatId &&
+            admission.chat.revision === store.chatRevision(context.characterId, context.chatId) &&
+            admission.chat.sourceGeneration === store.chatSourceGeneration(context.characterId, context.chatId)
+          ? admission.chat
+          : store.readChatSource(context.characterId, context.chatId);
     const characterRevisions = new Map<string, string | null>();
     read.kinds[RESOURCE_KIND.characters] = readCharacters(
         store,
@@ -253,6 +280,7 @@ export function loadJobScope(
         chatRecord.data,
         options.characters,
         (record) => characterRevisions.set(record.id, record.revision),
+        cached.get(RESOURCE_KIND.characters),
     );
     const single = (name: string): any => read.kinds[name]?.find((record) => record.id === SINGLETON_RESOURCE_ID)?.data;
 
@@ -324,9 +352,18 @@ export function loadJobScope(
     setChats(owner, [chatRecord.data as Chat]);
 
     const speaker = characters.find((entry) => entry.chaId === context.speakerChaId);
-    const request = loadRequestDb(
-        store,
-        kinds,
+    const request = buildRequestDb(
+        [
+            single(RESOURCE_KIND.providers),
+            single(RESOURCE_KIND.llmSecrets),
+            single(RESOURCE_KIND.ui),
+            single(RESOURCE_KIND.customModels),
+            single(RESOURCE_KIND.credentials),
+            single(RESOURCE_KIND.presets),
+            single(RESOURCE_KIND.modelPresets),
+            single(RESOURCE_KIND.modelProfiles),
+            single(RESOURCE_KIND.personas),
+        ],
         {
             presetId: preset.id,
             modelPresetId: modelPreset.id,
@@ -363,12 +400,33 @@ export function loadJobScope(
     };
 }
 
+/** Apply a chain's captured preset without another transcript or resource read. */
+export function scopeWithPreset(scope: JobScope, preset: botPreset): JobScope {
+    const db = { ...scope.db };
+    forwardSelectedPreset(
+        db as unknown as Record<string, unknown>,
+        db.botPresets,
+        preset,
+        scope.modelPreset,
+        scope.modelProfiles,
+    );
+    const requestDb = { ...scope.request.db };
+    forwardPresetRoots(
+        requestDb as unknown as Record<string, unknown>,
+        preset as unknown as Record<string, unknown>,
+        scope.modelPreset,
+        scope.modelProfiles,
+    );
+    return { ...scope, db, promptPreset: preset, request: { ...scope.request, db: requestDb } };
+}
+
 /**
  * Admits the job's plugin provider models: the descriptors the tab registered when it
  * created the job, each under its own id `pluginmodel:::<name>` and as a plugin model whatever
  * format it claims. Model resolution of the job's requests, counts, and assembly reads them from the
  * request projection.
  */
+
 export function admitProviderModels(scope: JobScope, providers: readonly { name: string; model: LLMModel }[]): void {
     const pluginModels = providers
         .filter((entry) => entry.model.id === `pluginmodel:::${entry.name}`)

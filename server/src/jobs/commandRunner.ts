@@ -17,9 +17,10 @@ import {
     markFailure,
     type RunningJob,
 } from "./generationJobs.ts";
-import { admitProviderModels, flushChatMetadata, loadJobScope } from "./jobScope.ts";
+import { admitProviderModels, flushChatMetadata } from "./jobScope.ts";
 import { meteredDeps } from "./jobTiming.ts";
 import {
+    loadRunScope,
     createJobRunState,
     createRunSetup,
     type GenerationRunnerDeps,
@@ -91,7 +92,7 @@ function prepareRun(
     deps: GenerationRunnerDeps,
 ): { setup: RunSetup; state: JobRunState; character: character } {
     const { characterId } = job.context;
-    const scope = loadJobScope(deps.store, deps.kinds, job.context);
+    const scope = loadRunScope(job, deps);
     admitProviderModels(scope, job.hooks.providers);
     job.emit({ type: "accepted", jobId: job.id, revision: scope.chatRevision, text: "" });
 

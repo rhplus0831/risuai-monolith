@@ -74,7 +74,7 @@ import { BUSY_TIMEOUT_MS } from "./resourceStore.ts";
  * for byte as it is: an existing file is checked on a read-only connection before the read-write open.
  * The store is then unavailable: every method answers `unavailable`, nothing is captured, and one warning
  * is logged. Past the open, no SQLite failure throws into a caller: a method answers `failed` with the
- * error's text, and its write rolls back whole.
+ * error's text, and its current write batch rolls back whole.
  *
  * The counted bytes are the sum of `historyPages.bytes`, each its page's UTF-8 length: the transactions
  * that add or remove pages keep the sum in `historyMeta`, and the open recounts it. Capture rows are not
@@ -94,10 +94,10 @@ import { BUSY_TIMEOUT_MS } from "./resourceStore.ts";
  * Retention (`cleanup`) first reads which chats exist; a failed read deletes nothing. Protected captures
  * are never deleted by it: every pinned capture (at most `MAX_PINNED_CHAT_HISTORY_CAPTURES`), and the
  * newest capture of every lineage whose chat exists, trashed or not, so a chat left untouched longer
- * than the retention still has its last state when it is next edited. In one write transaction, the age
+ * than the retention still has its last state when it is next edited. In bounded write batches, the age
  * rule deletes an unprotected capture older than the retention days; the newest capture of a lineage
  * whose chat is gone ages from the lineage's `orphanedAt` instead, and stays while that is unset. The
- * size rule then deletes the oldest unprotected capture, one at a time, while the counted bytes exceed
+ * size rule computes each batch's exact eviction prefix from shared-page references while the bytes exceed
  * the cap; when only protected captures are left over it, nothing more goes and the over-cap flag,
  * kept in `historyMeta` for `status`, is set. Last, lineages with no capture left and an `orphanedAt`
  * are removed. Only a lineage whose newest capture went has its key cleared, so a lineage that lost
@@ -242,7 +242,8 @@ export type ChatHistoryExamineResult =
 export type ChatHistoryChatKeysResult = { outcome: "ok"; chats: ChatHistoryChatKey[] } | Refusal;
 
 /** `orphaned`: lineages newly marked; `restored`: lineages whose chat exists again. */
-export type ChatHistoryOrphansResult = { outcome: "ok"; orphaned: number; restored: number } | Refusal;
+export type ChatHistoryOrphansResult =
+    { outcome: "ok"; orphaned: number; restored: number; liveChats?: ReadonlySet<string> } | Refusal;
 
 /** `next` is the cursor of the following page, or null after the last one. */
 export type ChatHistoryLineagesResult =
@@ -398,7 +399,7 @@ export type ChatHistoryStore = {
     /** The capture count and replacement generation from one snapshot. */
     replacementState(): ({ outcome: "ok" } & ChatHistoryReplacementState) | Refusal;
     /**
-     * Applies retention in one write transaction, after reading which chats exist (a failed read
+     * Applies retention in bounded write transactions, after reading which chats exist (a failed read
      * deletes nothing). Protected captures, never deleted here: every pinned capture, and the newest
      * capture of each lineage whose chat exists, trashed or not. The age rule deletes an unprotected
      * capture created more than `days` days ago; the newest capture of a lineage whose chat is gone ages
@@ -407,7 +408,7 @@ export type ChatHistoryStore = {
      * (0: no cap). Last, lineages with no capture left and an `orphanedAt` are removed. The over-cap
      * answer is kept for `status`.
      */
-    cleanup(options: { days: number; maxMb: number }): ChatHistoryCleanupResult;
+    cleanup(options: { days: number; maxMb: number; liveChats?: ReadonlySet<string> }): ChatHistoryCleanupResult;
     checkpointWal?(): void;
     storageMetrics?(): StorageMetrics | null;
     /**
@@ -824,6 +825,13 @@ function prepareHistory(db: DatabaseSync) {
         refHashes: db.prepare(
             "SELECT DISTINCT hash FROM historyPageRefs WHERE captureSeq IN (SELECT value FROM json_each(?))",
         ),
+        batchFreedBytes:
+            db.prepare(`WITH selected AS (SELECT CAST(key AS INTEGER) AS ordinal, value AS seq FROM json_each(?)),
+            candidates AS (SELECT DISTINCT r.hash FROM selected c JOIN historyPageRefs r ON r.captureSeq = c.seq)
+            SELECT MAX(c.ordinal) AS ordinal, p.bytes FROM candidates h
+            JOIN historyPages p ON p.hash = h.hash JOIN historyPageRefs r ON r.hash = h.hash
+            LEFT JOIN selected c ON c.seq = r.captureSeq GROUP BY h.hash
+            HAVING COUNT(*) = COUNT(c.seq)`),
         deleteCaptures: db.prepare("DELETE FROM historyCaptures WHERE seq IN (SELECT value FROM json_each(?))"),
         deleteLineages: db.prepare("DELETE FROM historyChats WHERE seq IN (SELECT value FROM json_each(?))"),
         freedPages: db.prepare(
@@ -856,9 +864,12 @@ function prepareHistory(db: DatabaseSync) {
         unpinnedBefore: db.prepare("SELECT seq FROM historyCaptures WHERE createdAt < ? AND pinned = 0"),
         // Keyset pages in `(createdAt, seq)` order, so deleting rows between pages skips none.
         oldestUnpinned: db.prepare(
-            "SELECT seq, lineageSeq, createdAt, (reason = 'beforeLoss') AS priority FROM historyCaptures " +
-                "WHERE pinned = 0 AND ((reason = 'beforeLoss'), createdAt, seq) > (?, ?, ?) " +
-                "ORDER BY (reason = 'beforeLoss'), createdAt, seq LIMIT ?",
+            "SELECT c.seq, c.lineageSeq, c.createdAt, (c.reason = 'beforeLoss') AS priority, " +
+                "l.characterId, l.chatId, " +
+                "(SELECT MAX(n.seq) FROM historyCaptures n WHERE n.lineageSeq = c.lineageSeq) AS newestSeq " +
+                "FROM historyCaptures c JOIN historyChats l ON l.seq = c.lineageSeq " +
+                "WHERE c.pinned = 0 AND ((c.reason = 'beforeLoss'), c.createdAt, c.seq) > (?, ?, ?) " +
+                "ORDER BY (c.reason = 'beforeLoss'), c.createdAt, c.seq LIMIT ?",
         ),
         emptyOrphans: db.prepare(
             "SELECT l.seq FROM historyChats l WHERE l.orphanedAt IS NOT NULL AND " +
@@ -1696,7 +1707,7 @@ export function createChatHistoryStore(options: {
                             restored += 1;
                         }
                     }
-                    return { outcome: "ok", orphaned, restored };
+                    return { outcome: "ok", orphaned, restored, liveChats: present };
                 });
             });
         },
@@ -1916,24 +1927,40 @@ export function createChatHistoryStore(options: {
                     throw new Error("Invalid chat history size cap");
                 }
                 // Which chats exist, first: a failed read deletes nothing.
-                const present = readSource(
-                    (src) =>
-                        new Set(
-                            (src.chatIds.all() as { characterId: string; id: string }[]).map((row) =>
-                                JSON.stringify([row.characterId, row.id]),
+                const present =
+                    cleanupOptions.liveChats ??
+                    readSource(
+                        (src) =>
+                            new Set(
+                                (src.chatIds.all() as { characterId: string; id: string }[]).map((row) =>
+                                    JSON.stringify([row.characterId, row.id]),
+                                ),
                             ),
-                        ),
-                );
+                    );
                 const threshold = now() - days * DAY_MS;
                 const cap = maxMb > 0 ? maxMb * MEBIBYTE : null;
-                const result = write(() => {
+                const result = (() => {
                     let pagesRemoved = 0;
                     let bytesFreed = 0;
                     const removeCaptures = (seqs: readonly number[]) => {
-                        const removed = remove(s, seqs, [], []);
-                        pagesRemoved += removed.pagesRemoved;
-                        bytesFreed += removed.bytesFreed;
-                        return removed.captures;
+                        let count = 0;
+                        for (let offset = 0; offset < seqs.length; offset += TRIM_BATCH) {
+                            const batch = seqs.slice(offset, offset + TRIM_BATCH);
+                            const selected = new Set(batch);
+                            const touched = [...newestOf]
+                                .filter(([, newest]) => selected.has(newest))
+                                .map(([lineage]) => lineage);
+                            const removed = write(() => {
+                                const removed = remove(s, batch, [], touched);
+                                if (removed.captures) rotateGeneration(s);
+                                return removed;
+                            });
+                            if (removed.captures) writes += 1;
+                            pagesRemoved += removed.pagesRemoved;
+                            bytesFreed += removed.bytesFreed;
+                            count += removed.captures;
+                        }
+                        return count;
                     };
 
                     // Captures only leave a lineage, so the newest capture named here stays the newest
@@ -1967,61 +1994,100 @@ export function createChatHistoryStore(options: {
                         .filter((seq) => !newestSeqs.has(seq));
                     agedSeqs.push(...agedNewest);
                     const aged = agedSeqs.length > 0 ? removeCaptures(agedSeqs) : 0;
-                    const deletedNewest = new Set<number>(agedNewest);
 
-                    // The size rule: a deleted capture may free no page, so the count is read again after each.
+                    // Compute the exact shortest eviction prefix from shared-page refcounts once
+                    // per batch. Removing extra captures after reaching the cap would lose history.
                     let trimmed = 0;
+                    let remaining = countedBytes(s);
                     let overCap = false;
-                    if (cap !== null && countedBytes(s) > cap) {
+                    if (cap !== null && remaining > cap) {
                         let after: [number, number, number] = [-1, Number.MIN_SAFE_INTEGER, 0];
-                        trim: for (;;) {
-                            const batch = s.oldestUnpinned.all(...after, TRIM_BATCH) as {
-                                seq: number;
-                                lineageSeq: number;
-                                priority: number;
-                                createdAt: number;
-                            }[];
-                            if (batch.length === 0) {
-                                overCap = true;
-                                break;
+                        while (remaining > cap) {
+                            // Pin/capture writes from other connections cannot move selection or
+                            // shared-page refcounts between this bounded read and its deletion.
+                            const removed = write(() => {
+                                remaining = countedBytes(s);
+                                if (remaining <= cap) return null;
+                                const batch = s.oldestUnpinned.all(...after, TRIM_BATCH) as {
+                                    seq: number;
+                                    lineageSeq: number;
+                                    priority: number;
+                                    createdAt: number;
+                                    characterId: string;
+                                    chatId: string;
+                                    newestSeq: number;
+                                }[];
+                                if (!batch.length) {
+                                    overCap = true;
+                                    return null;
+                                }
+                                const last = batch[batch.length - 1];
+                                after = [last.priority, last.createdAt, last.seq];
+                                const eligible = batch.filter(
+                                    (row) =>
+                                        !protectedSeqs.has(row.seq) &&
+                                        !(
+                                            row.seq === row.newestSeq &&
+                                            present.has(JSON.stringify([row.characterId, row.chatId]))
+                                        ),
+                                );
+                                if (!eligible.length) return null;
+                                const freedAt = new Map<number, number>();
+                                for (const row of s.batchFreedBytes.all(
+                                    JSON.stringify(eligible.map((row) => row.seq)),
+                                ) as {
+                                    ordinal: number;
+                                    bytes: number;
+                                }[]) {
+                                    freedAt.set(row.ordinal, (freedAt.get(row.ordinal) ?? 0) + row.bytes);
+                                }
+                                let take = 0;
+                                let freed = 0;
+                                do {
+                                    freed += freedAt.get(take) ?? 0;
+                                    take++;
+                                } while (take < eligible.length && remaining - freed > cap);
+                                const selected = eligible.slice(0, take);
+                                const touched = selected
+                                    .filter((row) => row.seq === row.newestSeq)
+                                    .map((row) => row.lineageSeq);
+                                const removed = remove(
+                                    s,
+                                    selected.map((row) => row.seq),
+                                    [],
+                                    touched,
+                                );
+                                remaining = countedBytes(s);
+                                if (removed.captures) rotateGeneration(s);
+                                return removed;
+                            });
+                            if (removed) {
+                                if (removed.captures) writes += 1;
+                                trimmed += removed.captures;
+                                pagesRemoved += removed.pagesRemoved;
+                                bytesFreed += removed.bytesFreed;
                             }
-                            for (const row of batch) {
-                                after = [row.priority, row.createdAt, row.seq];
-                                if (protectedSeqs.has(row.seq)) {
-                                    continue;
-                                }
-                                trimmed += removeCaptures([row.seq]);
-                                if (newestSeqs.has(row.seq)) {
-                                    deletedNewest.add(row.seq);
-                                }
-                                if (countedBytes(s) <= cap) {
-                                    break trim;
-                                }
-                            }
+                            if (overCap) break;
                         }
                     }
 
                     // Lineages left without a capture whose chat a pass found gone, whatever emptied them.
                     const emptied = (s.emptyOrphans.all() as { seq: number }[]).map((row) => row.seq);
-                    const removedLineages = new Set(emptied);
-                    // Only a lineage whose newest capture went has a key naming content no capture holds.
-                    const touched = [...newestOf]
-                        .filter(([lineage, newest]) => deletedNewest.has(newest) && !removedLineages.has(lineage))
-                        .map(([lineage]) => lineage);
                     let lineagesRemoved = 0;
-                    if (emptied.length > 0 || touched.length > 0) {
-                        const removed = remove(s, [], emptied, touched);
-                        lineagesRemoved = removed.lineages;
+                    for (let offset = 0; offset < emptied.length; offset += TRIM_BATCH) {
+                        const removed = write(() => {
+                            const removed = remove(s, [], emptied.slice(offset, offset + TRIM_BATCH), []);
+                            if (removed.lineages) rotateGeneration(s);
+                            return removed;
+                        });
+                        if (removed.lineages) writes += 1;
+                        lineagesRemoved += removed.lineages;
                         pagesRemoved += removed.pagesRemoved;
                         bytesFreed += removed.bytesFreed;
                     }
-                    s.setMeta.run(OVER_CAP_KEY, overCap ? "1" : "0");
-                    if (aged + trimmed + lineagesRemoved > 0) rotateGeneration(s);
+                    write(() => s.setMeta.run(OVER_CAP_KEY, overCap ? "1" : "0"));
                     return { aged, trimmed, lineagesRemoved, pagesRemoved, bytesFreed, overCap };
-                });
-                if (result.aged + result.trimmed + result.lineagesRemoved + result.pagesRemoved > 0) {
-                    writes += 1;
-                }
+                })();
                 return { outcome: "ok", ...result };
             });
         },

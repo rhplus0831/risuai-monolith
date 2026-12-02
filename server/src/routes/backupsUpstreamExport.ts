@@ -402,6 +402,10 @@ export function registerUpstreamExportRoutes(
     // Prepares running now count toward `MAX_UPSTREAM_EXPORTS_STAGED`, so a burst is refused before it
     // copies the store, not after.
     let preparing = 0;
+    let preparingBytes = 0;
+    // SQLite text expands into snapshot and projected JS trees. Charge conservatively against
+    // the worker heap budget, while allowing one oversized export to try when otherwise idle.
+    const preparationBudget = heapMb * 1024 * 1024;
 
     app.post(UPSTREAM_EXPORT_PREPARE_PATH, limiter, async (c) => {
         const denied = await auth.checkAuth(c);
@@ -422,9 +426,18 @@ export function registerUpstreamExportRoutes(
         if (staging.closed || staging.size + preparing >= MAX_UPSTREAM_EXPORTS_STAGED) {
             return refuseStaging(c);
         }
+        const charge = Math.max(16 * 1024 * 1024, 6 * (await liveDatabaseBytes(savePath)));
+        // Recheck after the asynchronous size read so simultaneous admissions cannot oversubscribe.
+        if (
+            staging.closed ||
+            staging.size + preparing >= MAX_UPSTREAM_EXPORTS_STAGED ||
+            (preparing > 0 && preparingBytes + charge > preparationBudget)
+        )
+            return refuseStaging(c);
         const signal = c.req.raw.signal;
         let outcome: { token: string; report: UpstreamExportReport } | "aborted" | "refused";
         preparing += 1;
+        preparingBytes += charge;
         try {
             // The hand-over to `staging` and a refusal's removal are inside the tracked operation, so
             // shutdown (`snapshots.stop`) waits for them.
@@ -448,6 +461,7 @@ export function registerUpstreamExportRoutes(
             return backupErrorResponse(c, error);
         } finally {
             preparing -= 1;
+            preparingBytes -= charge;
         }
         if (outcome === "aborted") {
             return c.json({ error: "Request aborted" }, 400);

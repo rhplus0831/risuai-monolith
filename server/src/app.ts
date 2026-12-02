@@ -992,7 +992,8 @@ export function createServerContext(options: {
 
     // The backup (version-2 and upstream), module, CharX, and chat history imports stream their bodies to
     // disk under their own cap, which must not count against this 100 MiB.
-    const limitBody = limitedBody(options.routeLimits?.bodyBytes ?? MAX_BODY_BYTES);
+    const maxBodyBytes = options.routeLimits?.bodyBytes ?? MAX_BODY_BYTES;
+    const limitBody = limitedBody(maxBodyBytes);
     // The script transform's, the translation's, the push subscription's, the diagnostic report's, the
     // request history share's, the Realm import's routes (prepare, commit, cancel), the boot read's, the
     // resource read's, the login, crypto, and set-password routes', the message search's, the memory
@@ -1249,6 +1250,7 @@ export function createServerContext(options: {
         limiter: storageRouteLimiter.middleware,
         maintenance: snapshots.gate,
         maxBatchRecords: options.routeLimits?.assetBatchRecords,
+        maxWriteBytes: maxBodyBytes,
     });
     registerResourceRoutes(app, {
         store: resources,

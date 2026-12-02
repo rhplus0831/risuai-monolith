@@ -40,7 +40,7 @@ import { writerHostDeps, writerLanguage, writerSettings } from "./writer.ts";
  * Earlier chapters stay committed if a host failure ends the call. Stale chapters wait for explicit removal or remake.
  */
 
-type ChapterStore = Pick<ResourceStore, "memory" | "readChatSource">;
+type ChapterStore = Pick<ResourceStore, "memory" | "readChatSource" | "chatRevision">;
 type ChapterCall = Pick<MemoryTaskBase, "chatRef" | "epoch" | "tokenPolicy"> & {
     store: ChapterStore;
     scope: JobScope;
@@ -72,13 +72,8 @@ function listChapters(store: ChapterStore, { chaId, chatId }: MemoryChatRef): Me
 
 /** Read event bodies in storage order, the tie breaker when several share a source. */
 export function readEvents(store: ChapterStore, { chaId, chatId }: MemoryChatRef, members?: ReadonlySet<string>) {
-    const listed = store.memory.readKinds(chaId, chatId, ["events"]);
-    const events: MemoryEvent[] = [];
-    for (const { id } of listed?.events ?? []) {
-        if (members && !members.has(id)) continue;
-        const event = store.memory.readRecord(chaId, chatId, "events", id)?.data;
-        if (event) events.push(event);
-    }
+    const listed = store.memory.readContents(chaId, chatId, { kinds: [], bodies: ["events"] });
+    const events = (listed?.bodies?.events ?? []).filter((event) => !members || members.has(event.id));
     return events;
 }
 
@@ -93,17 +88,28 @@ export function placedEvents(events: readonly MemoryEvent[], messages: readonly 
 }
 
 /** Currently eligible units, oldest first, or null for a missing chat. Covered events bound the loose runs. */
-export function chapterUnits(store: ChapterStore, chatRef: MemoryChatRef): ChapterEvent[][] | null {
+function chapterPlan(store: ChapterStore, chatRef: MemoryChatRef) {
     const chat = store.readChatSource(chatRef.chaId, chatRef.chatId).data;
     if (!chat) return null;
-    const claimed = store.memory.chapters.claimedEventIds(chatRef.chaId, chatRef.chatId);
-    const events = placedEvents(readEvents(store, chatRef), chat.message);
-    const { eventsPerGroup } = store.memory.readWriterSettings(chat.memoryPresetId);
-    return memoryChapterUnits(
-        events.map((event) => ({ ...event, chaptered: claimed.has(event.id) })),
-        eventsPerGroup,
-        LIMITS.chapterRecentEvents,
-    );
+    return {
+        claimed: store.memory.chapters.claimedEventIds(chatRef.chaId, chatRef.chatId),
+        events: placedEvents(readEvents(store, chatRef), chat.message),
+        memoryPresetId: chat.memoryPresetId,
+        eventsPerGroup: store.memory.readWriterSettings(chat.memoryPresetId).eventsPerGroup,
+    };
+}
+function plannedUnits(plan: ReturnType<typeof chapterPlan>): ChapterEvent[][] {
+    return plan
+        ? memoryChapterUnits(
+              plan.events.map((event) => ({ ...event, chaptered: plan.claimed.has(event.id) })),
+              plan.eventsPerGroup,
+              LIMITS.chapterRecentEvents,
+          )
+        : [];
+}
+export function chapterUnits(store: ChapterStore, chatRef: MemoryChatRef): ChapterEvent[][] | null {
+    const plan = chapterPlan(store, chatRef);
+    return plan && plannedUnits(plan);
 }
 
 /** A usable title and synopsis from the model's answer, within their stored UTF-16 limits. */
@@ -210,15 +216,34 @@ export async function makeChapters(arg: ChapterCall & { limit: number }) {
     let made = 0;
     let failed = 0;
     const unitKey = (unit: ChapterEvent[]) => JSON.stringify(unit.map(({ id }) => id));
+    let plannedRevision: string | undefined;
+    let inputs: ReturnType<typeof chapterPlan> = null;
+    let planned: ChapterEvent[][] = [];
+    const plan = () => {
+        const revision = `${store.chatRevision(chaId, chatId)}|${store.memory.readRevision(chaId, chatId, { chapters: true })}`;
+        if (
+            revision !== plannedRevision ||
+            (inputs && store.memory.readWriterSettings(inputs.memoryPresetId).eventsPerGroup !== inputs.eventsPerGroup)
+        ) {
+            inputs = chapterPlan(store, chatRef);
+            planned = plannedUnits(inputs);
+            plannedRevision = revision;
+        }
+        return planned;
+    };
     for (;;) {
-        const units = chapterUnits(store, chatRef) ?? [];
+        const units = plan();
         const unit = attempted.size < limit && units.find((events) => !attempted.has(unitKey(events)));
         if (!unit) return { made, failed, left: units.length, ...usageWarning(usageLog.failures) };
         attempted.add(unitKey(unit));
         try {
             const saved = await attemptChapter({ ...arg, usageLog }, unit, (answer) => {
-                if (!chapterUnits(store, chatRef)?.some((events) => sameMembers(events, unit))) return false;
+                if (!plan().some((events) => sameMembers(events, unit))) return false;
                 store.memory.chapters.add(chaId, chatId, epoch, newChapter(answer, unit));
+                for (const event of unit) inputs?.claimed.add(event.id);
+                // Dates and group balancing can change adjacent units when a chapter claims events.
+                planned = plannedUnits(inputs);
+                plannedRevision = `${store.chatRevision(chaId, chatId)}|${store.memory.readRevision(chaId, chatId, { chapters: true })}`;
                 return true;
             });
             if (saved) made++;

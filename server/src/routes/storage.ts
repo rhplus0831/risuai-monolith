@@ -1,4 +1,4 @@
-import { cleanupStaging } from "../http/spool.ts";
+import { cleanupStaging, spool } from "../http/spool.ts";
 import { createHash, type Hash, randomUUID } from "node:crypto";
 import { type BigIntStats, type Dirent, mkdirSync, rmSync } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
@@ -559,11 +559,14 @@ export function registerStorageRoutes(
         thumbnails: ThumbnailService;
         /** Most records of one batch write (default `MAX_ASSET_BATCH_RECORDS`; tests lower it). */
         maxBatchRecords?: number;
+        /** Single-file upload cap, matching the app's streaming limiter (default 100 MiB). */
+        maxWriteBytes?: number;
         /** Limits for awaited content verification (defaults: four hashes and 256 MiB per request). */
         missingVerification?: Omit<AssetVerificationOptions, "signal">;
     },
 ) {
     const { savePath, auth, limiter, maintenance, thumbnails, maxBatchRecords } = arg;
+    const maxWriteBytes = arg.maxWriteBytes ?? 100 * 1024 * 1024;
 
     /** Admits a mutation, or answers 503 while maintenance holds the files. */
     function enterMaintenanceGate(c: Context<AppEnv>): { leave: () => void } | { closed: Response } {
@@ -864,21 +867,51 @@ export function registerStorageRoutes(
         if (key === null || fullPath === null) {
             return c.json({ error: "Invaild Path" }, 400);
         }
-        // Raw request bytes, whatever the content type; zero-length writes are allowed.
-        const fileContent = new Uint8Array(await c.req.arrayBuffer());
-        const hashHex =
-            contentNameHash(key) === null ? undefined : createHash("sha256").update(fileContent).digest("hex");
-        const admitted = enterMaintenanceGate(c);
-        if ("closed" in admitted) {
-            return admitted.closed;
-        }
+        // Stage outside admission and key locks; slow uploads must not hold maintenance open.
+        const stagedPath = path.join(tmpPath, `${randomUUID()}.tmp`);
+        const expected = contentNameHash(key);
+        const hash = expected === null ? null : createHash("sha256");
         try {
-            // Flush the staged file before renaming, then sync its directory before acknowledging
-            // the write. Directory-sync refusals (EINVAL/EPERM) are tolerated on unsupported mounts.
-            await writeStorageFile(savePath, key, fileContent, hashHex);
-            await thumbnails.removeKey(key);
+            await fs.mkdir(tmpPath, { recursive: true });
+            const body =
+                c.req.raw.body ?? new ReadableStream<Uint8Array>({ start: (controller) => controller.close() });
+            if (
+                !(await spool(
+                    body,
+                    stagedPath,
+                    maxWriteBytes,
+                    c.req.raw.signal,
+                    undefined,
+                    hash
+                        ? (chunk) => {
+                              hash.update(chunk);
+                          }
+                        : undefined,
+                    true,
+                ))
+            ) {
+                return c.json({ error: "Request body too large" }, 413);
+            }
+            const digest = hash?.digest("hex");
+            const stat = expected === null ? null : await fs.stat(stagedPath, { bigint: true });
+            const admitted = enterMaintenanceGate(c);
+            if ("closed" in admitted) return admitted.closed;
+            try {
+                await claimAssetKey(savePath, key, {
+                    signal: c.req.raw.signal,
+                    publish: async (destination) => {
+                        await mkdirDurable(path.dirname(destination));
+                        await fs.rename(stagedPath, destination);
+                        if (stat) assetVerification.recordVerification(destination, stat, digest === expected);
+                        await syncDir(path.dirname(destination));
+                    },
+                });
+                await thumbnails.removeKey(key);
+            } finally {
+                admitted.leave();
+            }
         } finally {
-            admitted.leave();
+            await cleanupStaging(stagedPath);
         }
         return c.json({ success: true });
     });

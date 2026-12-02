@@ -578,6 +578,33 @@ export function createRequestHistory(options: {
     }
 
     function prepare(open: DatabaseSync) {
+        // At most 32 request and 8 job shapes, each bound to this connection's lifetime.
+        function filteredList(table: "requests" | "jobs", columns: string) {
+            const cache = new Map<string, ReturnType<DatabaseSync["prepare"]>>();
+            return {
+                all(values: Record<string, string | number | null>) {
+                    const fields: Record<string, string> = {
+                        chaId: "cha_id",
+                        chatId: "chat_id",
+                        jobId: "job_id",
+                        status: "status",
+                    };
+                    const active = Object.entries(values).filter(([key, value]) => key !== "limit" && value !== null);
+                    const key = active.map(([key]) => key).join(",");
+                    let query = cache.get(key);
+                    if (!query) {
+                        const predicates = active.map(([key]) =>
+                            key === "cursor" ? "seq < :cursor" : `${fields[key]} = :${key}`,
+                        );
+                        query = open.prepare(
+                            `SELECT ${columns} FROM ${table}${predicates.length ? ` WHERE ${predicates.join(" AND ")}` : ""} ORDER BY seq DESC LIMIT :limit`,
+                        );
+                        cache.set(key, query);
+                    }
+                    return query.all(Object.fromEntries([...active, ["limit", values.limit]]));
+                },
+            };
+        }
         return {
             insert: open.prepare(
                 "INSERT INTO requests (id, job_id, source, mode, cha_id, chat_id, message_id, model_id, profile_id, profile_name, provider, " +
@@ -609,12 +636,7 @@ export function createRequestHistory(options: {
                     "provider_code = :providerCode, error = :error, request_bytes = :requestBytes, response_bytes = :responseBytes, " +
                     "truncation = :truncation, bytes = :bytes WHERE seq = :seq",
             ),
-            list: open.prepare(
-                `SELECT ${SUMMARY_COLUMNS} FROM requests WHERE (:cursor IS NULL OR seq < :cursor) ` +
-                    "AND (:chaId IS NULL OR cha_id = :chaId) AND (:chatId IS NULL OR chat_id = :chatId) " +
-                    "AND (:jobId IS NULL OR job_id = :jobId) AND (:status IS NULL OR status = :status) " +
-                    "ORDER BY seq DESC LIMIT :limit",
-            ),
+            list: filteredList("requests", SUMMARY_COLUMNS),
             get: open.prepare(`SELECT ${SUMMARY_COLUMNS}, error, prompt FROM requests WHERE id = ?`),
             exchanges: open.prepare(
                 "SELECT url, header, body, response, success, status, date, response_type FROM exchanges WHERE request_seq = ? ORDER BY idx",
@@ -628,11 +650,7 @@ export function createRequestHistory(options: {
                 "UPDATE jobs SET status = :status, ended_at = :endedAt, error_stage = :errorStage, reason = :reason, " +
                     "timing = :timing WHERE id = :id AND status = 'running'",
             ),
-            listJobs: open.prepare(
-                `SELECT ${JOB_COLUMNS} FROM jobs WHERE (:cursor IS NULL OR seq < :cursor) ` +
-                    "AND (:chaId IS NULL OR cha_id = :chaId) AND (:chatId IS NULL OR chat_id = :chatId) " +
-                    "ORDER BY seq DESC LIMIT :limit",
-            ),
+            listJobs: filteredList("jobs", JOB_COLUMNS),
             getJob: open.prepare(`SELECT ${JOB_COLUMNS} FROM jobs WHERE id = ?`),
             // Everything from the row `limit` places below the newest one down.
             pruneJobs: open.prepare(
@@ -710,6 +728,9 @@ export function createRequestHistory(options: {
             }
             open.exec("CREATE INDEX IF NOT EXISTS requests_job ON requests (job_id, seq)");
             open.exec("CREATE INDEX IF NOT EXISTS requests_chat ON requests (cha_id, chat_id, seq)");
+            open.exec("CREATE INDEX IF NOT EXISTS requests_character ON requests (cha_id, seq)");
+            open.exec("CREATE INDEX IF NOT EXISTS requests_chat_id ON requests (chat_id, seq)");
+            open.exec("CREATE INDEX IF NOT EXISTS requests_status ON requests (status, seq)");
             open.exec(
                 "CREATE TABLE IF NOT EXISTS exchanges (" +
                     "request_seq INTEGER NOT NULL REFERENCES requests (seq) ON DELETE CASCADE, idx INTEGER NOT NULL, " +
@@ -726,6 +747,8 @@ export function createRequestHistory(options: {
                     "error_stage TEXT, reason TEXT, timing TEXT)",
             );
             open.exec("CREATE INDEX IF NOT EXISTS jobs_chat ON jobs (cha_id, chat_id, seq)");
+            open.exec("CREATE INDEX IF NOT EXISTS jobs_character ON jobs (cha_id, seq)");
+            open.exec("CREATE INDEX IF NOT EXISTS jobs_chat_id ON jobs (chat_id, seq)");
             open.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('version', ?)").run(SCHEMA_VERSION);
             // The server stopped while these ran.
             open.exec("UPDATE requests SET status = 'interrupted' WHERE status = 'pending'");

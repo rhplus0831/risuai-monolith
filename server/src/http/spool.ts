@@ -31,6 +31,8 @@ export async function spool(
     limit: number,
     signal?: AbortSignal,
     checkSpace?: (bytes: number) => Promise<void>,
+    onChunk?: (chunk: Uint8Array) => void,
+    durable = false,
 ): Promise<boolean> {
     let writeAllowance = Infinity;
     if (checkSpace) {
@@ -54,12 +56,14 @@ export async function spool(
             const { value, done } = await reader.read();
             signal?.throwIfAborted();
             if (done) {
+                if (durable) await out.sync();
                 return true;
             }
             if (total + value.byteLength > limit) {
                 await reader.cancel().catch(() => {});
                 return false;
             }
+            onChunk?.(value);
             let written = 0;
             while (written < value.byteLength) {
                 if (checkSpace && writeAllowance === 0) {

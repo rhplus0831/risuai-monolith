@@ -22,12 +22,17 @@ import {
     admitProviderModels,
     flushChatMetadata,
     type JobScope,
-    loadJobScope,
     refreshChat,
     refreshChatAfterWrite,
     scopeChat,
 } from "../../../jobs/jobScope.ts";
-import { createJobRunState, createRunSetup, type GenerationRunnerDeps, type RunSetup } from "../../../jobs/runSetup.ts";
+import {
+    loadRunScope,
+    createJobRunState,
+    createRunSetup,
+    type GenerationRunnerDeps,
+    type RunSetup,
+} from "../../../jobs/runSetup.ts";
 import {
     acquireJobWriter,
     createJobMemoryHost,
@@ -103,7 +108,7 @@ export const RECORD_REFUSALS: Readonly<Record<RecordRefusal, { status: number; m
 /** Loads the job's scope, sends `accepted`, and refuses what no writer can serve. */
 export function admitRecord(job: RunningJob, deps: GenerationRunnerDeps, messageId: string | undefined): JobScope {
     try {
-        const scope = loadJobScope(deps.store, deps.kinds, job.context);
+        const scope = loadRunScope(job, deps);
         admitProviderModels(scope, job.hooks.providers);
         job.emit({ type: "accepted", jobId: job.id, revision: scope.chatRevision, text: "" });
         const { db } = scope;

@@ -522,8 +522,7 @@ function replayedInput(
     inputBreakdown?: MemoryInputBreakdown;
 } | null {
     const { chaId, chatId } = arg.input.chatRef;
-    const newest = contents.runs.findLast((run) => isWriterRun(run) && run.result !== "recorded");
-    const run = newest && store.memory.readRecord(chaId, chatId, "runs", newest.id)?.data;
+    const run = store.memory.readContents(chaId, chatId, { retryRun: true, kinds: [] })?.retryRun;
     if (
         !run?.input ||
         run.settingsFingerprint !== arg.input.settingsFingerprint ||
@@ -655,7 +654,7 @@ export function commitWindow(
     ) {
         return { outcome: "refused", reason: "windowChanged" };
     }
-    const contents = store.memory.readContents(chaId, chatId);
+    const contents = store.memory.readContents(chaId, chatId, { kinds: ["pages", "events", "threads"] });
     if (contents && adoptionHold(contents, () => stored.hypaV3Data) > 0) {
         return { outcome: "refused", reason: "windowChanged" };
     }

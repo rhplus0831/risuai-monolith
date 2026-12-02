@@ -134,42 +134,61 @@ export function createCheckpointService({
          * together. Busy and trashed chats are skipped.
          */
         autoSave(characterId: string, chatId: string): void {
-            if (busy(characterId, chatId) || store.chatTrashState(characterId, chatId)?.trashedAt != null) {
-                return;
-            }
-            const policy = store.checkpoints.readPolicy(characterId, chatId);
-            if (!policy) {
-                return;
-            }
-            const userTurns = store.countUserTurns(characterId, chatId);
-            if (userTurns === null) {
-                return;
-            }
-            const { autoEvery, autoKeep } = policy;
-            if (policy.lastAutoTurns !== null && userTurns < policy.lastAutoTurns) {
-                store.checkpoints.writePolicy(characterId, chatId, { autoEvery, autoKeep, lastAutoTurns: userTurns });
-                return;
-            }
-            if (policy.lastAutoTurns === null || userTurns - policy.lastAutoTurns >= autoEvery) {
-                store.applyChanges(
-                    {},
-                    {
-                        inTransaction: {
-                            before(tx) {
-                                const saved = tx.save(characterId, chatId, "Auto", "auto");
-                                if (!saved) {
-                                    return;
-                                }
-                                tx.writePolicy(characterId, chatId, {
-                                    autoEvery,
-                                    autoKeep,
-                                    lastAutoTurns: saved.userTurns,
-                                });
-                                tx.prune(characterId, chatId, "auto", autoKeep);
+            for (let attempt = 0; attempt < 3; attempt++) {
+                try {
+                    if (busy(characterId, chatId) || store.chatTrashState(characterId, chatId)?.trashedAt != null) {
+                        return;
+                    }
+                    const policy = store.checkpoints.readPolicy(characterId, chatId);
+                    if (!policy) {
+                        return;
+                    }
+                    const userTurns = store.countUserTurns(characterId, chatId);
+                    if (userTurns === null) {
+                        return;
+                    }
+                    const { autoEvery, autoKeep } = policy;
+                    if (policy.lastAutoTurns !== null && userTurns < policy.lastAutoTurns) {
+                        store.checkpoints.writePolicy(characterId, chatId, {
+                            autoEvery,
+                            autoKeep,
+                            lastAutoTurns: userTurns,
+                        });
+                        return;
+                    }
+                    if (policy.lastAutoTurns === null || userTurns - policy.lastAutoTurns >= autoEvery) {
+                        // The facade forwards readPolicy options, keeping staging read-only without changing
+                        // the resource-store transaction API. No await separates this capture and revalidation.
+                        const staged = store.checkpoints.readPolicy(characterId, chatId, {
+                            stageUserTurns: userTurns,
+                        })?.staged;
+                        if (!staged) return;
+                        store.applyChanges(
+                            {},
+                            {
+                                inTransaction: {
+                                    before(tx) {
+                                        const saved = tx.save(characterId, chatId, "Auto", "auto", staged);
+                                        if (!saved) {
+                                            return;
+                                        }
+                                        tx.writePolicy(characterId, chatId, {
+                                            autoEvery,
+                                            autoKeep,
+                                            lastAutoTurns: saved.userTurns,
+                                        });
+                                        tx.prune(characterId, chatId, "auto", autoKeep);
+                                    },
+                                },
                             },
-                        },
-                    },
-                );
+                        );
+                    }
+                    return;
+                } catch (error) {
+                    // A moved source invalidates the staged pages; retry the due check and capture
+                    // together so an already-computed turn count never crosses revisions.
+                    if (!(error instanceof ResourceConflictError)) throw error;
+                }
             }
         },
 

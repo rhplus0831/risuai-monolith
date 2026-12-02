@@ -281,6 +281,7 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
                 return;
             }
             const cleanup = history.cleanup({
+                ...(orphans.outcome === "ok" && orphans.liveChats ? { liveChats: orphans.liveChats } : {}),
                 days: normalizeChatHistoryDays(retention.chatHistoryDays),
                 maxMb: normalizeChatHistoryMaxMb(retention.chatHistoryMaxMb),
             });
@@ -402,9 +403,10 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
                 if (closed || suspended || gate.active || active || store.epoch() !== epoch) return;
                 try {
                     const ui = readUi();
-                    history.markOrphans();
+                    const orphans = history.markOrphans();
                     if (ui)
                         history.cleanup({
+                            ...(orphans.outcome === "ok" && orphans.liveChats ? { liveChats: orphans.liveChats } : {}),
                             days: normalizeChatHistoryDays(ui.chatHistoryDays),
                             maxMb: normalizeChatHistoryMaxMb(ui.chatHistoryMaxMb),
                         });

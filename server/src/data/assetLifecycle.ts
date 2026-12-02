@@ -1250,7 +1250,13 @@ export function createAssetLifecycle(
      * decoded recognizer as the asynchronous mark, in one synchronous turn. A refused history read throws,
      * so the batch skips as for any other failed read.
      */
-    function remark(keys: string[], ids: string[], full: boolean): { tails: string[]; ids: Set<string> } {
+    function remark(
+        keys: string[],
+        ids: string[],
+        full: boolean,
+        liveChanged = true,
+        historyChanged = true,
+    ): { tails: string[]; ids: Set<string> } {
         const tails = new Set<string>();
         const named = new Set<string>();
         const sink: AssetReferenceSink = { tail: (tail) => tails.add(tail), inlay: (id) => named.add(id) };
@@ -1261,12 +1267,11 @@ export function createAssetLifecycle(
             return ["/api/asset/" + hex, "/sw/img/" + hex];
         });
         const visit = (text: string, json: boolean) => {
-            // SQL selects the same small generic superset for full and narrowed rechecks. A
-            // batch filter only saves parsing selected rows; JSON unicode/slash escapes must
-            // pass it too, since their decoded spelling can hide every literal batch needle.
+            // Candidate SQL and this parsing filter both retain JSON escape supersets. History
+            // dependency manifests name inlays directly, so they always pass the parsing filter.
             if (
                 !full &&
-                !(json && (text.includes("\\u") || text.includes("\\/"))) &&
+                !(json && (text.includes("\\u") || text.includes("\\/") || text.includes('"dependencies"'))) &&
                 !needles.some((needle) => text.includes(needle))
             ) {
                 const lowerText = lowerNeedles.length ? text.toLowerCase() : "";
@@ -1275,15 +1280,21 @@ export function createAssetLifecycle(
             if (!json) return recognize(text, sink);
             walkStoredJson(text, sink);
         };
-        store.readAssetReferenceText({ needles: NEEDLES, lowerNeedles: [] }, visit);
-        if (history) {
+        if (full || liveChanged)
+            store.readAssetReferenceText(
+                { needles: full ? NEEDLES : needles, lowerNeedles: full ? [] : lowerNeedles },
+                visit,
+            );
+        if (history && (full || historyChanged)) {
             for (const [kind, table] of HISTORY_SOURCES) {
                 for (let after = 0; ;) {
                     const chunk = history.readReferenceChunk({
                         source: kind,
                         after,
                         limit: chunkSize,
-                        needles: JSON_NEEDLES,
+                        needles: full
+                            ? JSON_NEEDLES
+                            : [...needles, ...lowerNeedles, "\\u", "\\/", '"dependencies"', "/api/asset/", "/sw/img/"],
                     });
                     if (chunk.outcome !== "ok") throw new Error(historyRefusal(history, table, chunk));
                     if (chunk.last === null) break;
@@ -1378,7 +1389,7 @@ export function createAssetLifecycle(
                 if (store.epoch() !== runIdentity.epoch) stopReason = "store replaced";
                 if (stopReason) return skip(keys, ids, stopReason);
                 try {
-                    const listed = snapshots.list();
+                    const listed = snapshots.list({ cached: true });
                     for (const snapshot of listed) {
                         if (!selectSnapshotIndex.get(snapshot.id)) {
                             const file = snapshots.resolve(snapshot.id);
@@ -1454,10 +1465,16 @@ export function createAssetLifecycle(
                                 store.writeCount() !== baseline ||
                                 (history !== undefined && history.writeCount() !== historyBaseline)
                             ) {
-                                const full = liveSelectedRows <= (options.fullRemarkMaxRows ?? Infinity);
+                                const full = liveSelectedRows <= (options.fullRemarkMaxRows ?? 0);
                                 const remarkStart = monoNow();
                                 try {
-                                    live = remark(keys, ids, full);
+                                    live = remark(
+                                        keys,
+                                        ids,
+                                        full,
+                                        store.writeCount() !== baseline,
+                                        history !== undefined && history.writeCount() !== historyBaseline,
+                                    );
                                     if (full) {
                                         fullRoots = live;
                                         baseline = store.writeCount();

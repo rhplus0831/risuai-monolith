@@ -245,7 +245,11 @@ it.each([true, false])("uses settings saved at the final yield with new captures
         await running;
     }
     expect(await running).toMatchObject({ outcome: "ran", result: { captured: 0, error: null } });
-    expect(cleanup).toHaveBeenCalledExactlyOnceWith({ days: 3, maxMb: 0 });
+    expect(cleanup).toHaveBeenCalledExactlyOnceWith({
+        days: 3,
+        maxMb: 0,
+        liveChats: new Set([JSON.stringify(["c", "a"]), JSON.stringify(["c", "b"])]),
+    });
     expect(captures(history, "a")).toEqual(before.slice(0, 2));
 });
 

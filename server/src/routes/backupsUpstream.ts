@@ -21,7 +21,12 @@ import {
     type UpstreamImportSelection,
 } from "../../../shared/upstreamBackup.ts";
 import { ArchiveRejectedError } from "../data/archive.ts";
-import { ResourceEpochError, type ResourceStore, ResourceValidationError } from "../data/resourceStore.ts";
+import {
+    omittedStagedRebuilds,
+    ResourceEpochError,
+    type ResourceStore,
+    ResourceValidationError,
+} from "../data/resourceStore.ts";
 import { MaintenanceError, type SnapshotManager } from "../data/snapshots.ts";
 import { planUpstreamArchive, type UpstreamArchivePlan } from "../data/upstream/archive.ts";
 import {
@@ -483,6 +488,7 @@ export function registerUpstreamImportRoutes(
                 (await liveDatabaseBytes(savePath)) + (await fs.stat(taken.databaseFile)).size,
                 { statfs: arg.statfs },
             );
+            const omittedRebuilds = omittedStagedRebuilds(taken.databaseFile);
             // Writes stayed open during that pass. From here to the lock's queue, nothing awaits.
             staging.signal.throwIfAborted();
             const changed = staleCommit(c, taken, expectedEpoch, acceptWrites);
@@ -500,6 +506,7 @@ export function registerUpstreamImportRoutes(
                     snapshot,
                     stagedFile: taken.databaseFile,
                     stagedReport: taken.databaseReport,
+                    omittedRebuilds,
                     assets: taken.assets.map((asset) => ({ target: asset.target, stage: async () => asset.staged })),
                     signal: staging.signal,
                 });

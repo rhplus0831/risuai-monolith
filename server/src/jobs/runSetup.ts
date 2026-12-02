@@ -30,6 +30,7 @@ import { GenerationRunnerError, markFailure, type RunningJob } from "./generatio
 import type { MessageGuard } from "./generationLock.ts";
 import {
     cloneDetachedScope,
+    loadJobScope,
     flushChatMetadata,
     type JobScope,
     refreshCharacter,
@@ -542,4 +543,9 @@ export function createRunSetup(
         runOnCopy,
         check,
     };
+}
+
+/** Admission snapshots are consumed once and revalidated synchronously by the scope loader. */
+export function loadRunScope(job: RunningJob, deps: Pick<GenerationRunnerDeps, "store" | "kinds">): JobScope {
+    return loadJobScope(deps.store, deps.kinds, job.context, { admission: job.takeAdmissionSnapshot?.() });
 }
