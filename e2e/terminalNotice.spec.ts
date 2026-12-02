@@ -19,7 +19,7 @@ import { chatBindingFixture } from "../util/playwright/modelProfiles.mjs";
 // Seeded chats bind to the existing model preset, prompt preset, and persona so the composer is editable;
 // no provider is needed: the notice takes the Enter, so nothing is sent.
 
-const NOTICE = "The server data was restored from a backup. The app will reload.";
+const NOTICE = "Data was restored from a backup. Reloading now.";
 
 interface Session {
     page: Page;

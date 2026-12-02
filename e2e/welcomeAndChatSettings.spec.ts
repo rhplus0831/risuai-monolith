@@ -391,18 +391,31 @@ test("the playground pages and the Iris modal mount without an error; the Iris m
         const { settings } = await import("/src/ts/storage/settingsViews.svelte.ts");
         settings.ui.didFirstSetup = true;
     });
+    // Vite can reload while optimizing a lazy tool. Resume the navigation after the app boots.
     const setPlayground = (page: number) =>
-        s.page.evaluate(async (page) => {
-            const stores = await import("/src/ts/stores.svelte.ts");
-            stores.PlaygroundStore.set(page);
-        }, page);
+        expect(async () => {
+            const applied = await s.page.evaluate(async (page) => {
+                const { loadedStore, PlaygroundStore } = await import("/src/ts/stores.svelte.ts");
+                let loaded = false;
+                loadedStore.subscribe((value) => (loaded = value))();
+                if (!loaded) return false;
+                PlaygroundStore.set(page);
+                return true;
+            }, page);
+            expect(applied).toBe(true);
+        }).toPass({ timeout: 15_000 });
 
     // The menu, then every page it opens (the chat page creates the playground character).
     await setPlayground(1);
     await expect(s.page.getByText("Playground", { exact: false }).first()).toBeVisible();
     for (const page of [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 101]) {
         await setPlayground(page);
-        await s.page.waitForTimeout(400);
+        if (page === 12) {
+            // On a cold Vite cache, loading the MCP tool can optimize dependencies and reload the tab.
+            await expect(s.page.getByRole("heading", { name: "MCP", exact: true })).toBeVisible({ timeout: 15_000 });
+        } else {
+            await s.page.waitForTimeout(400);
+        }
         expect(s.errors, `playground page ${page}`).toEqual([]);
     }
     // The embedding page's custom model binds the secrets section's nested fields.
@@ -412,8 +425,10 @@ test("the playground pages and the Iris modal mount without an error; the Iris m
     await expect(url).toBeVisible();
     await setPlayground(1);
     await s.page.locator("button").filter({ hasText: /chat/i }).first().click();
-    await s.page.waitForTimeout(1500);
+    await expect(s.page).toHaveURL(/\/playground\/chat\/[^/]+$/);
+    await expect(s.page.locator("textarea.text-input-area")).toBeVisible();
     expect(s.errors, "playground chat").toEqual([]);
+
     await setPlayground(0);
 
     // The Iris modal: the intro line, and the unsupported-model notice following the sub slot (Iris

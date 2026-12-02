@@ -123,7 +123,8 @@ async function seed(s: Session, providerUrl: string, originals: Map<string, unkn
     const preset = normalizeModelPreset({ name: modelName, mainSlot: slot, subSlot: slot });
     const memoryPreset = createHypaV3Preset(modelName, {
         summarizationRequestsPerMinute: 600,
-        structured: { laneSplit: "manual", laneTargets: { pages: 0, events: 0 } },
+        // The Log must show analysis and applied page changes on the same recording.
+        structured: { laneSplit: "manual", laneTargets: { pages: 0, events: 0 }, patchBatchEvents: 1 },
     });
     const settings = [
         ["ui", ui, { ...ui.data, didFirstSetup: true, language: "en", useLegacyGUI: true }],

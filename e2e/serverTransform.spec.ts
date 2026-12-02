@@ -402,11 +402,14 @@ test("a non-last locked row without a stream chunk keeps its body, shows a spinn
     await expect(body).toContainText("HELLO u2 [lua2]");
 
     // A remount has no previously rendered body to keep.
+    const originalRow = await lockedRow.elementHandle();
     await page.evaluate(async () => {
-        const { ReloadChatPointer } = await import("/src/ts/stores.svelte.ts");
-        ReloadChatPointer.update((v: Record<string, number>) => ({ ...v, "m:m-u2": (v["m:m-u2"] ?? 0) + 1 }));
+        const { ReloadChatPointer, reloadChatKey } = await import("/src/ts/stores.svelte.ts");
+        const key = reloadChatKey("m-u2", 2);
+        ReloadChatPointer.update((v) => ({ ...v, [key]: (v[key] ?? 0) + 1 }));
     });
-    await expect(lockedRow.getByText("User", { exact: true })).toBeVisible();
+    await expect.poll(() => originalRow.evaluate((element) => element.isConnected)).toBe(false);
+    await originalRow.dispose();
     await expect(spinner).toBeVisible();
     await page.waitForTimeout(1000);
     await expect(body).not.toContainText(/Hello u2/i);

@@ -201,7 +201,7 @@ test("the character flows run through the records without an error, save, and su
     expect((await characterById(page, created.alpha))!.viewScreen).toBe("emotion");
     expect(errors).toEqual([]);
 
-    // Trash and restore (the character's own field), then a permanent delete of the second character.
+    // Trash and restore one character, then trash and permanently delete the other.
     await confirmAll(
         page,
         page.evaluate(async (chaId) => {
@@ -214,10 +214,18 @@ test("the character flows run through the records without an error, save, and su
     expect(await selectedId(page)).toBeNull();
     await page.evaluate(async (chaId) => {
         const { restoreChar } = await import("/src/ts/characters.ts");
-        restoreChar(chaId);
+        await restoreChar(chaId);
     }, created.alpha);
     await settle(page);
     expect((await characterById(page, created.alpha))!.trashTime).toBeUndefined();
+    await confirmAll(
+        page,
+        page.evaluate(async (chaId) => {
+            const { removeChar } = await import("/src/ts/characters.ts");
+            await removeChar(chaId, "Beta");
+        }, created.beta),
+    );
+    expect((await characterById(page, created.beta))!.trashTime).toEqual(expect.any(Number));
     await page.evaluate(async (chaId) => {
         const { removeChar } = await import("/src/ts/characters.ts");
         await removeChar(chaId, "Beta", "permanentForce");
