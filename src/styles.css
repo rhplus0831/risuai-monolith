@@ -711,3 +711,8 @@ annotation {
     content-visibility: auto;
     contain-intrinsic-block-size: auto 240px;
 }
+
+.screenshot-selecting .risu-chat[data-screenshot-selected="true"] {
+    opacity: 1;
+    box-shadow: inset 0 0 0 2px var(--risu-theme-primary-500);
+}

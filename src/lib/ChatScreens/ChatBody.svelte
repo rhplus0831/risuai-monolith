@@ -18,6 +18,7 @@
 </script>
 
 <script lang="ts">
+    import { StreamingRenderCache } from "src/ts/parser/streamingRender";
     import { cssImportTrust } from "src/ts/parser/cssImportTrust.svelte";
     import { onDestroy, tick } from "svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
@@ -208,6 +209,23 @@
         wasRawStreaming = rawStreaming;
     });
 
+    const streamCache = new StreamingRenderCache();
+    const streamContext = $derived({
+        character,
+        moduleAssets,
+        imageAssets,
+        renderRevision,
+        policy: cssImportTrust.cssImportPolicyVersion,
+        hideImages: settings.ui.hideAllImages,
+        quotes: settings.ui.customQuotes,
+        quoteData: JSON.stringify(settings.ui.customQuotesData),
+        unformatQuotes: settings.ui.unformatQuotes,
+        blockquoteStyling: settings.ui.blockquoteStyling,
+    });
+    let streamBody:
+        | { source: string; context: typeof streamContext; body: { html: string; styles: readonly ChatStyle[] } }
+        | undefined;
+
     const markParsing = async (
         data: string,
         charArg: string | simpleCharacterArgument,
@@ -280,6 +298,36 @@
         let mode = "notrim" as const;
         const parse = async (text: string, parseMode: "notrim" | "pretranslate" = mode) => {
             signal?.throwIfAborted();
+            // Locked streaming bypasses display scripts canonically. Unlocked scripted renders
+            // cannot be split, since their rules may rewrite earlier blocks.
+            if (streaming && parseMode === "notrim" && !shownStored && !pairing && (!transform || transform.locked)) {
+                const context = streamContext;
+                const html = await streamCache.render(
+                    text,
+                    context,
+                    async (part) => {
+                        const marked = await ParseMarkdown(
+                            part,
+                            charArg,
+                            "notrim",
+                            chatID,
+                            getCbsCondition(),
+                            transform,
+                            signal,
+                            { rejectFailedAssetReads: true },
+                        );
+                        signal?.throwIfAborted();
+                        return shownBody(marked).html;
+                    },
+                    signal,
+                );
+                if (html !== null) {
+                    if (!destroyed && run === parseRun)
+                        streamBody = { source: html, context, body: { html, styles: NO_STYLES } };
+                    return html;
+                }
+            } else streamCache.reset();
+            streamBody = undefined;
             const result = await ParseMarkdown(text, charArg, parseMode, chatID, getCbsCondition(), transform, signal, {
                 rejectFailedAssetReads: true,
             });
@@ -615,6 +663,7 @@
         | undefined;
 
     function prepareShownBody(source: string, pending = false) {
+        if (streaming && streamBody?.source === source && streamBody.context === streamContext) return streamBody.body;
         const hideImages = settings.ui.hideAllImages;
         const policyVersion = cssImportTrust.cssImportPolicyVersion;
         if (

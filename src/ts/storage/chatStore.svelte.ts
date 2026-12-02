@@ -1,3 +1,4 @@
+import { getInitialChatLoadPages } from "../../../shared/chatLoadPages.ts";
 import type { TextEditExpectation } from "../../../shared/chats.ts";
 import isEqual from "lodash/isEqual";
 // First: module effects elsewhere (`stores.svelte`) read `selectedChat()` while this module may still be loading.
@@ -42,6 +43,8 @@ import {
     type ChatRowDeltaBody,
     type ChatRowsManifest,
     type ChatRowsReadResult,
+    type ChatWindowRequest,
+    type ChatWindowReadResult,
     compareRevision,
     parseRevisionToken,
 } from "../../../shared/resources.ts";
@@ -129,6 +132,39 @@ import {
  */
 
 export type ChatRef = { chaId: string; chatId: string };
+
+type WindowState = {
+    startIndex: number;
+    totalMessages: number;
+    hasOlder: boolean;
+    hasNewer: boolean;
+    omittedMeta: ("memos" | "oocLog")[];
+    memoCount: number;
+    oocCount: number;
+};
+const windowStates = new WeakMap<object, WindowState>();
+const windowVersions = new SvelteMap<string, number>();
+/** The held slice's position; absent means a complete transcript and metadata. */
+export function chatWindow(ref: ChatRef | null): Readonly<WindowState> | undefined {
+    if (!ref) return undefined;
+    windowVersions.get(keyOf(ref.chaId, ref.chatId));
+    const chat = heldChat(ref);
+    return chat ? windowStates.get(chat) : undefined;
+}
+function noteWindow(ref: ChatRef, state?: WindowState) {
+    const chat = heldChat(ref);
+    if (!chat) return;
+    if (state && (state.hasOlder || state.hasNewer || state.omittedMeta.length)) windowStates.set(chat, state);
+    else windowStates.delete(chat);
+    const key = keyOf(ref.chaId, ref.chatId);
+    windowVersions.set(key, (windowVersions.get(key) ?? 0) + 1);
+}
+export function chatMetaCount(ref: ChatRef, field: "memos" | "oocLog"): number {
+    const state = chatWindow(ref);
+    return state?.omittedMeta.includes(field)
+        ? state[field === "memos" ? "memoCount" : "oocCount"]
+        : Object.keys(heldChat(ref)?.[field] ?? {}).length;
+}
 
 type AnyCharacter = character | groupChat;
 
@@ -1346,7 +1382,12 @@ function isLoaded(ref: ChatRef): boolean {
 export function chatsLoaded(chaId: string, activeOnly = false): boolean {
     const holding = holdingAt(chaId);
     return (
-        !holding || (activeOnly ? activeIds(chaId) : holding.ids).every((id) => holding.chats[slot(id)] !== undefined)
+        !holding ||
+        (activeOnly ? activeIds(chaId) : holding.ids).every((id) => {
+            const chat = holding.chats[slot(id)];
+            const state = chat && windowStates.get(chat);
+            return chat !== undefined && (!state || (!state.hasOlder && !state.hasNewer && !state.omittedMeta.length));
+        })
     );
 }
 
@@ -1515,10 +1556,15 @@ export function findChat(ref: ChatRef): DeepReadonly<Chat> | undefined {
     return heldChat(ref);
 }
 
+const sourceRows = new WeakMap<object, { revision: string; rows: SvelteMap<string, Message> }>();
 /** The held row by id, read-only and tracked when read reactively. */
 export function heldMessageById(ref: ChatRef, id: string): DeepReadonly<Message> | undefined {
     const chat = heldChat(ref);
-    return chat?.message[positionOf(keyOf(ref.chaId, ref.chatId), chat, id)];
+    const held = chat?.message[positionOf(keyOf(ref.chaId, ref.chatId), chat, id)];
+    if (held || !chat) return held;
+    windowVersions.get(keyOf(ref.chaId, ref.chatId));
+    const cached = sourceRows.get(chat);
+    return cached?.revision === chatReadRevision(ref) ? cached.rows.get(id) : undefined;
 }
 
 /** The message's current position in the held chat, or -1 when either is absent. */
@@ -1828,6 +1874,9 @@ function withoutProjection(chat: Chat): Chat {
  * `server/src/data/chatStore.ts` also strips sealed fields from writes a stale tab or recovered resend carries.
  */
 function sendChat(chat: Chat): Chat {
+    const window = windowStates.get(chat);
+    if (window && (window.hasOlder || window.hasNewer || window.omittedMeta.length))
+        throw new Error("Load the complete chat before replacing it");
     return withoutProjection(projectChat(chat));
 }
 
@@ -2773,11 +2822,19 @@ export function hydrateChat(
     // The server holds the generation target active for the job.
     const trashedAt = server.trashedAt === undefined && job && !job.otherChat ? null : server.trashedAt;
     installChatTrashState({ chaId: server.characterId, chatId: server.id }, server.revision, trashedAt);
-    const outcome = applyChatHydration(server);
+    const prefix = `${keyOf(server.characterId, server.id)}\u0000`;
+    const streamedIds = new Set(job?.streaming.map((entry) => entry.messageId));
+    for (const key of serverGenerations.keys()) if (key.startsWith(prefix)) streamedIds.add(key.slice(prefix.length));
+    const storedText = new Map(
+        server.data.message
+            .filter((message) => streamedIds.has(message.chatId!))
+            .map((message) => [message.chatId!, message.data]),
+    );
+    const outcome = applyChatHydration(server, job);
     if (outcome === "old") {
         return false;
     }
-    settleJobHydration(server, outcome, job);
+    settleJobHydration(server, outcome, job, storedText);
     return outcome === "applied";
 }
 
@@ -3024,16 +3081,26 @@ function settleJobHydration(
     }
 }
 
-/**
- * "applied" (a loaded chat replaced, or an unloaded member's summary and revision taken); "busy"
- * (current, but local work keeps the mirror's copy: marked stale); "old" (older, another epoch, or unknown).
- */
-function applyChatHydration(server: {
-    characterId: string;
-    id: string;
-    revision: string;
-    data: Chat;
-}): "applied" | "busy" | "old" {
+/** Transfers a decoded response while retaining equal rows from the existing mirror. */
+function ownChatRead(data: Chat, current?: Chat): Chat {
+    if (!current) return data;
+    const previous = new Map(current.message.map((message) => [message.chatId, message]));
+    for (let index = 0; index < data.message.length; index++) {
+        const held = previous.get(data.message[index].chatId);
+        if (held && isEqual(held, data.message[index])) data.message[index] = held;
+    }
+    return data;
+}
+
+function applyChatHydration(
+    server: {
+        characterId: string;
+        id: string;
+        revision: string;
+        data: Chat;
+    },
+    job?: ChatHydrationJob,
+): "applied" | "busy" | "old" {
     const key = keyOf(server.characterId, server.id);
     const ref = { chaId: server.characterId, chatId: server.id };
     const character = findCharacter(server.characterId);
@@ -3058,7 +3125,28 @@ function applyChatHydration(server: {
         return "busy";
     }
     if (isLoaded(ref)) {
-        const copy = clone<Chat>(server.data);
+        const current = heldChat(ref);
+        const active = new Map(job?.streaming.map((entry) => [entry.messageId, entry]));
+        for (let index = 0; index < server.data.message.length; index++) {
+            const raw = server.data.message[index];
+            const id = raw.chatId;
+            const buffer = id ? serverGenerations.get(messageKeyOf(ref, id)) : undefined;
+            const mark = id ? active.get(id) : undefined;
+            if (
+                !buffer ||
+                !mark ||
+                mark.seq < 0 ||
+                buffer.seq <= mark.seq ||
+                buffer.jobId !== job?.jobId ||
+                buffer.generationId !== mark.generationId ||
+                retiredGenerations.has(buffer.generationId)
+            )
+                continue;
+            const held = current?.message[positionOf(key, current, id!)];
+            if (held && held.data === buffer.text && isEqual(held, { ...raw, data: buffer.text }))
+                server.data.message[index] = held;
+        }
+        const copy = ownChatRead(server.data, current);
         const heldData = heldChat(ref)?.hypaV3Data;
         if (keepsProjection("hypaV3Data", heldData, copy.hypaV3Data)) {
             copy.hypaV3Data = heldData;
@@ -3138,7 +3226,7 @@ function applyChatPatch(
                 fields === null || (patch.meta !== undefined && patch.metaFields !== undefined)
                     ? null
                     : resolveJobChatPatch(chat, patch, ownedRows, storedText, job);
-            patched = resolved ? patchedTail(chat.message, resolved, ownedRows) : null;
+            patched = resolved ? patchedTail(chat.message, localWindowPatch(chat, resolved), ownedRows) : null;
         }
     } catch (error) {
         // Anything unexpected in a server copy: read whole instead of failing the event.
@@ -3167,9 +3255,23 @@ function resolveJobChatPatch(
     const streaming = new Map(job?.streaming.map((entry) => [entry.messageId, entry]));
     for (const entry of patch.messages ?? []) {
         if (!("streamed" in entry)) {
-            messages.push(entry);
             const message = entry.message as Message;
-            if (message.chatId) storedText.set(message.chatId, message.data);
+            const id = message.chatId;
+            if (id) storedText.set(id, message.data);
+            const buffer = id ? serverGenerations.get(messageKeyOf(ref, id)) : undefined;
+            const active = id ? streaming.get(id) : undefined;
+            const effective =
+                buffer &&
+                active &&
+                buffer.jobId === job?.jobId &&
+                buffer.generationId === active.generationId &&
+                active.seq >= 0 &&
+                buffer.seq > active.seq &&
+                !retiredGenerations.has(buffer.generationId)
+                    ? { ...message, data: buffer.text }
+                    : message;
+            ownedRows.add(effective);
+            messages.push({ after: entry.after, message: effective });
             continue;
         }
         const { id, streamed } = entry;
@@ -3247,7 +3349,7 @@ function stagedMetaFields(chat: Chat, fields: unknown): { remove: string[]; set:
         if (!fresh(field)) {
             return null;
         }
-        staged.set.push([field, clone(set[field])]);
+        staged.set.push([field, set[field]]); // Ownership transfers from the decoded feed/read.
     }
     const held = chat as unknown as Record<string, unknown>;
     for (const field of new Set([...Object.keys(mergeUnset), ...Object.keys(merge)])) {
@@ -3266,7 +3368,7 @@ function stagedMetaFields(chat: Chat, fields: unknown): { remove: string[]; set:
         // The removals first, then the entries, as the server merged them.
         const dropped = new Set<string>(removals);
         const kept = Object.entries(current).filter(([id]) => !dropped.has(id));
-        staged.set.push([field, Object.fromEntries([...kept, ...Object.entries(clone(entries))])]);
+        staged.set.push([field, Object.fromEntries([...kept, ...Object.entries(entries)])]);
     }
     return staged;
 }
@@ -3382,9 +3484,10 @@ function installChatPatch(
     ) {
         dropMessagePositions(keyOf(patch.characterId, patch.id));
     }
-    for (const { position, message } of rowsBeforeTail) chat.message[position] = message;
+    for (const { position, message } of rowsBeforeTail)
+        if (!isEqual(chat.message[position], message)) chat.message[position] = message;
     for (let index = 0; index < tail.length; index++) {
-        if (chat.message[start + index] !== tail[index]) {
+        if (chat.message[start + index] !== tail[index] && !isEqual(chat.message[start + index], tail[index])) {
             chat.message[start + index] = tail[index];
         }
     }
@@ -3406,7 +3509,7 @@ function installChatPatch(
         }
         for (const [field, value] of Object.entries(patch.meta)) {
             if (field !== "message" && !keepsProjection(field, fields[field], value)) {
-                fields[field] = clone(value);
+                if (!isEqual(fields[field], value)) fields[field] = value;
             }
         }
     } else if (fields) {
@@ -3421,6 +3524,17 @@ function installChatPatch(
                 target[field] = value;
             }
         }
+    }
+    const ref = { chaId: patch.characterId, chatId: patch.id };
+    const state = windowStates.get(chat);
+    if (state) {
+        const hydrated = new Set([...(fields?.set.map(([field]) => field) ?? []), ...(fields?.remove ?? [])]);
+        noteWindow(ref, {
+            ...state,
+            totalMessages: patch.count,
+            hasNewer: state.startIndex + chat.message.length < patch.count,
+            omittedMeta: patch.meta ? [] : state.omittedMeta.filter((field) => !hydrated.has(field)),
+        });
     }
     const key = keyOf(patch.characterId, patch.id);
     const heldRevision = chatRevisions.get(key);
@@ -3479,7 +3593,7 @@ function applyRemoteChatPatch(
     let rowDiffs: ReturnType<typeof stagedRowDiffs> = null;
     const rowsBeforeTail: { position: number; message: Message }[] = [];
     try {
-        patched = patchedTail(chat.message, patch);
+        patched = patchedTail(chat.message, localWindowPatch(chat, patch));
         fields = metaFields === undefined ? undefined : stagedMetaFields(chat, metaFields);
         rowDiffs = "rowDiffs" in body ? stagedRowDiffs(key, chat, patch, body.rowDiffs) : [];
         if (patched && rowDiffs) {
@@ -3523,6 +3637,12 @@ function applyRemoteChatPatch(
  * rows. Every other message keeps its object. The part before `start` is the held copy at the patch's
  * base, which the patch says is unchanged.
  */
+/** A tail slice's count is local; revision and publication counts remain global. */
+function localWindowPatch(chat: Chat, patch: ChatPatch): ChatPatch {
+    const state = windowStates.get(chat);
+    return state && !state.hasNewer ? { ...patch, count: patch.count - state.startIndex } : patch;
+}
+
 function patchedTail(
     current: readonly Message[],
     patch: ChatPatch,
@@ -3597,7 +3717,7 @@ function patchedMessages(
             return null;
         }
         placed.add(id);
-        const message = ownedRows?.has(row!) ? row! : clone<Message>(row!);
+        const message = row!; // Feed/job rows are single-use decoded values; unchanged held rows are retained below.
         if (keptIds.has(id)) {
             replaced.set(id, { after: entry.after, row: message });
         } else {
@@ -3971,7 +4091,7 @@ function loadSelectedChat() {
             selectedLoad.error = error;
         }
     };
-    ensureChatLoaded(ref).then(
+    ensureChatWindowLoaded(ref).then(
         (chat) => {
             const now = untrack(() => currentChatRef());
             if (!chat && now?.chaId === ref.chaId && now.chatId === ref.chatId) {
@@ -4786,6 +4906,9 @@ export function setChatMeta(
     source: "write" | "recovery" = "write",
     expectFolderId?: string,
 ): unknown {
+    for (const field of chatWindow(ref)?.omittedMeta ?? []) {
+        if (Object.hasOwn(set, field) || unset.includes(field)) throw new Error(`Load ${field} before writing it`);
+    }
     const loaded = findCharacter(ref.chaId) ? heldChat(ref) : undefined;
     let summary: ChatEntryMeta | undefined;
     if (!loaded) {
@@ -4910,6 +5033,8 @@ export function mergeChatMeta(
     source: "write" | "recovery" = "write",
     memoPins?: Record<string, boolean>,
 ) {
+    if (chatWindow(ref)?.omittedMeta.includes(key as "memos" | "oocLog"))
+        throw new Error(`Load ${key} before writing it`);
     if (!CHAT_META_MERGE_KEYS.includes(key)) {
         throw new Error(`mergeChatMeta cannot merge ${key}`);
     }
@@ -4975,7 +5100,14 @@ export function mergeChatMeta(
  * Refused while a generation runs in the chat (the server treats it as a manual write of every
  * message, which would close the generation's fence).
  */
+function assertCompleteChat(ref: ChatRef) {
+    const state = chatWindow(ref);
+    if (state && (state.hasOlder || state.hasNewer || state.omittedMeta.length))
+        throw new Error("Load the complete chat before reading or replacing its whole state");
+}
+
 export function replaceChat(ref: ChatRef, input: DeepReadonly<Chat>) {
+    assertCompleteChat(ref);
     const character = requireCharacter(ref.chaId);
     if (!heldChat(ref)) {
         throw new Error(`No chat ${ref.chatId}`);
@@ -5014,6 +5146,7 @@ export type ChatBaseline = { ref: ChatRef; chat: Chat; version: number; owner?: 
 
 /** Captures a chat before editing; an already assembled read copy avoids projecting the held chat again. */
 export function captureChatBaseline(ref: ChatRef, copy?: DeepReadonly<Chat>): ChatBaseline {
+    if (copy === undefined) assertCompleteChat(ref);
     return {
         ref,
         chat: copy === undefined ? projectChat(requireChat(ref)) : clone<Chat>(copy),
@@ -5072,7 +5205,7 @@ export function applyChatResult(
     const { ref } = baseline;
     if (policy?.strict && result.id !== ref.chatId) return refuse("id");
     const current = heldChat(ref);
-    if (!current) {
+    if (!current || chatWindow(ref)) {
         return refuse("target");
     }
     if (baseline.owner !== undefined && baseline.owner !== lifetimeOf(ref.chaId)) {
@@ -5556,6 +5689,7 @@ export function assembleChats(
 
 /** Selects each character's remembered chat after boot (and gives chatless characters a chat). */
 export function initializeChats() {
+    windowVersions.clear();
     loadSelectionPreference();
     for (const character of characterData()) {
         if (!character) {
@@ -7487,7 +7621,8 @@ function applyRemoteChat(server: RemoteChat) {
             insertSummary(server.characterId, memberIds(server.characterId).length, server.id, metaOf(server.data));
         } else if (isLoaded(ref)) {
             dropMessagePositions(key);
-            holdingOf(server.characterId).chats[slot(server.id)] = server.data;
+            holdingOf(server.characterId).chats[slot(server.id)] = ownChatRead(server.data, heldChat(ref));
+            noteWindow(ref);
         } else {
             holdingOf(server.characterId).summaries[slot(server.id)] = metaOf(server.data);
         }
@@ -8668,7 +8803,7 @@ function loadUnloaded(ref: ChatRef, lifetime: string): Promise<DeepReadonly<Chat
     }
     const promise = (async () => {
         try {
-            await readUnloaded(ref.chaId, [ref.chatId], lifetime);
+            await readUnloaded(ref.chaId, [ref.chatId], lifetime, true);
         } finally {
             if (loading.get(key)?.promise === promise) {
                 loading.delete(key);
@@ -8686,23 +8821,40 @@ function loadUnloaded(ref: ChatRef, lifetime: string): Promise<DeepReadonly<Chat
  * fails (rejects). A chat the server reports gone is removed under the issued-revision fence, and the
  * character's summary list is read so a replacement is found. Stops when the owner's lifetime changed.
  */
-async function readUnloaded(chaId: string, ids: readonly string[], lifetime: string) {
+async function readUnloaded(chaId: string, ids: readonly string[], lifetime: string, windowed = false) {
     let wanted = [...ids];
     for (let attempt = 0; attempt < MAX_LOAD_READS && wanted.length > 0; attempt++) {
         const issued = new Map(wanted.map((id) => [id, chatReadRevision({ chaId, chatId: id })]));
         const records = new Map<string, RemoteChat>();
+        const windows = new Map<string, Extract<ChatWindowReadResult, { totalMessages: number }>>();
         for (let start = 0; start < wanted.length; start += LOAD_CHUNK) {
             const readStamp = issueChatReadStamp();
             const read = await deadlineChatRead((signal) =>
                 readRefs([], {
-                    chats: wanted.slice(start, start + LOAD_CHUNK).map((id) => ({ characterId: chaId, id })),
+                    ...(windowed
+                        ? {
+                              chatWindows: wanted.slice(start, start + LOAD_CHUNK).map((id) => ({
+                                  characterId: chaId,
+                                  id,
+                                  limit: Math.min(2000, getInitialChatLoadPages(settings.ui)),
+                                  omitHeavyMeta: true,
+                              })),
+                          }
+                        : { chats: wanted.slice(start, start + LOAD_CHUNK).map((id) => ({ characterId: chaId, id })) }),
                     signal,
                 }),
             );
             if (lifetimeOf(chaId) !== lifetime) {
                 return;
             }
-            for (const chat of read.chats ?? []) {
+            // Older servers can still answer the legacy contract.
+            if (windowed && read.chatWindows === undefined && !read.chats?.length) {
+                await readUnloaded(chaId, wanted.slice(start, start + LOAD_CHUNK), lifetime, false);
+                continue;
+            }
+            for (const chat of [...(read.chats ?? []), ...(read.chatWindows ?? [])]) {
+                if ("totalMessages" in chat)
+                    windows.set(chat.id, chat as Extract<ChatWindowReadResult, { totalMessages: number }>);
                 if (chat.characterId === chaId) {
                     records.set(chat.id, { ...chat, readStamp } as RemoteChat);
                 }
@@ -8715,6 +8867,14 @@ async function readUnloaded(chaId: string, ids: readonly string[], lifetime: str
         let gone = false;
         for (const id of wanted) {
             const outcome = installRead(chaId, id, records.get(id), issued.get(id) ?? null);
+            if (outcome === "installed" && windows.has(id)) {
+                const { startIndex, totalMessages, hasOlder, hasNewer, omittedMeta, memoCount, oocCount } =
+                    windows.get(id)!;
+                noteWindow(
+                    { chaId, chatId: id },
+                    { startIndex, totalMessages, hasOlder, hasNewer, omittedMeta, memoCount, oocCount },
+                );
+            }
             if (outcome === "retry") {
                 retry.push(id);
             } else if (outcome === "gone") {
@@ -8777,7 +8937,7 @@ function installRead(
     ) {
         return "retry";
     }
-    const chat = clone<Chat>(server.data);
+    const chat = server.data; // Single-use decoded response: ownership transfers to the store.
     const holding = holdingOf(chaId);
     const busy = isBusy(key);
     if (busy) {
@@ -8821,7 +8981,7 @@ function installRead(
  * without a read: the list's membership comes from its own reads. Pin the chat (`pinChat`) to keep
  * it loaded across a later await.
  */
-export async function ensureChatLoaded(ref: ChatRef): Promise<DeepReadonly<Chat> | undefined> {
+export async function ensureChatWindowLoaded(ref: ChatRef): Promise<DeepReadonly<Chat> | undefined> {
     if (!isMember(ref)) {
         return undefined;
     }
@@ -8831,6 +8991,239 @@ export async function ensureChatLoaded(ref: ChatRef): Promise<DeepReadonly<Chat>
         return chat;
     }
     return await loadUnloaded(ref, lifetimeOf(ref.chaId));
+}
+
+/** Legacy consumers need all history. Viewing uses ensureChatWindowLoaded instead. */
+export async function ensureChatLoaded(ref: ChatRef): Promise<DeepReadonly<Chat> | undefined> {
+    return ensureFullChatLoaded(ref);
+}
+
+/** Full hydration is explicit for exports, plugins, branches and whole-chat writers. */
+const fullLoads = new Map<string, { owner: string; promise: Promise<DeepReadonly<Chat> | undefined> }>();
+export function ensureFullChatLoaded(ref: ChatRef): Promise<DeepReadonly<Chat> | undefined> {
+    const key = keyOf(ref.chaId, ref.chatId);
+    const owner = lifetimeOf(ref.chaId);
+    const running = fullLoads.get(key);
+    if (running?.owner === owner) return running.promise;
+    const promise = readFullChat(ref).finally(() => {
+        if (fullLoads.get(key)?.promise === promise) fullLoads.delete(key);
+    });
+    fullLoads.set(key, { owner, promise });
+    return promise;
+}
+async function readFullChat(ref: ChatRef): Promise<DeepReadonly<Chat> | undefined> {
+    const owner = lifetimeOf(ref.chaId);
+    const release = pinChat(ref);
+    try {
+        if (!isMember(ref)) return undefined;
+        const running = loading.get(keyOf(ref.chaId, ref.chatId));
+        if (running?.lifetime === lifetimeOf(ref.chaId)) await running.promise;
+        if (!isLoaded(ref)) await readUnloaded(ref.chaId, [ref.chatId], lifetimeOf(ref.chaId));
+        if (owner !== lifetimeOf(ref.chaId)) return undefined;
+        const state = chatWindow(ref);
+        if (state?.hasOlder || state?.hasNewer) {
+            await loadChat(ref);
+            const remaining = chatWindow(ref);
+            if (remaining?.hasOlder || remaining?.hasNewer)
+                throw new Error("The complete chat is waiting for local writes to settle");
+        }
+        await ensureChatMetaLoaded(ref, ["memos", "oocLog"]);
+        if (owner !== lifetimeOf(ref.chaId)) return undefined;
+        touch(keyOf(ref.chaId, ref.chatId));
+        return heldChat(ref);
+    } finally {
+        release();
+    }
+}
+
+/** Named metadata hydration is revision-, lifetime-, and local-write-fenced. */
+export async function ensureChatMetaLoaded(ref: ChatRef, fields: readonly ("memos" | "oocLog")[]): Promise<void> {
+    const release = pinChat(ref);
+    const owner = lifetimeOf(ref.chaId);
+    try {
+        for (let round = 0; round < MAX_LOAD_READS; round++) {
+            const state = chatWindow(ref);
+            const missing = fields.filter((field) => state?.omittedMeta.includes(field));
+            if (!missing.length) return;
+            const revision = chatReadRevision(ref);
+            const chat = heldChat(ref);
+            const seq = workSeq(keyOf(ref.chaId, ref.chatId));
+            if (!revision || !chat) return;
+            const read = await deadlineChatRead((signal) =>
+                readRefs([], {
+                    chatRows: [{ characterId: ref.chaId, id: ref.chatId, revision, messageIds: [], meta: missing }],
+                    signal,
+                }),
+            );
+            if (owner !== lifetimeOf(ref.chaId) || chat !== heldChat(ref)) return;
+            const answer = read.chatRows?.[0];
+            if (
+                !answer ||
+                "moved" in answer ||
+                chatReadRevision(ref) !== revision ||
+                workSeq(keyOf(ref.chaId, ref.chatId)) !== seq
+            ) {
+                if (canRefreshChat(ref)) await loadChat(ref);
+                continue;
+            }
+            for (const field of missing) {
+                const value = answer.metaFields?.set[field];
+                if (value === undefined) delete chat[field];
+                else Object.assign(chat, { [field]: value });
+            }
+            const latest = chatWindow(ref);
+            if (latest)
+                noteWindow(ref, {
+                    ...latest,
+                    omittedMeta: latest.omittedMeta.filter((field) => !missing.includes(field)),
+                });
+            return;
+        }
+        throw new Error("Chat metadata changed while loading; try again");
+    } finally {
+        release();
+    }
+}
+
+/** Hydrates source previews without changing the transcript window. */
+export async function loadChatMessageRows(ref: ChatRef, ids: readonly string[]): Promise<void> {
+    const release = pinChat(ref);
+    const owner = lifetimeOf(ref.chaId);
+    const chat = heldChat(ref);
+    const revision = chatReadRevision(ref);
+    try {
+        if (!chat || !revision) return;
+        const missing = [...new Set(ids)].filter((id) => !heldMessageById(ref, id));
+        for (let start = 0; start < missing.length; start += 50) {
+            const read = await deadlineChatRead((signal) =>
+                readRefs([], {
+                    chatRows: [
+                        {
+                            characterId: ref.chaId,
+                            id: ref.chatId,
+                            revision,
+                            messageIds: missing.slice(start, start + 50),
+                            meta: [],
+                        },
+                    ],
+                    signal,
+                }),
+            );
+            if (owner !== lifetimeOf(ref.chaId) || heldChat(ref) !== chat || chatReadRevision(ref) !== revision) return;
+            const answer = read.chatRows?.[0];
+            if (!answer || "moved" in answer) return;
+            let cache = sourceRows.get(chat);
+            if (cache?.revision !== revision) {
+                cache = { revision, rows: new SvelteMap() };
+                sourceRows.set(chat, cache);
+            }
+            for (const { message } of answer.rows)
+                cache.rows.set(String(message.chatId), message as unknown as Message);
+            noteWindow(ref, windowStates.get(chat));
+        }
+    } finally {
+        release();
+    }
+}
+
+const windowReadTokens = new Map<string, object>();
+
+/** Read a neighboring page or a detached target window without loading intervening history. */
+export async function loadChatWindow(
+    ref: ChatRef,
+    options: Pick<ChatWindowRequest, "startIndex" | "beforeIndex" | "messageId" | "limit"> = {},
+    merge = false,
+    isCurrent: () => boolean = () => true,
+): Promise<boolean> {
+    const release = pinChat(ref);
+    const owner = lifetimeOf(ref.chaId);
+    const key = keyOf(ref.chaId, ref.chatId);
+    const issued = chatReadRevision(ref);
+    const seq = workSeq(key);
+    const held = heldChat(ref);
+    const token = {};
+    windowReadTokens.set(key, token);
+    try {
+        const read = await deadlineChatRead((signal) =>
+            readRefs([], {
+                chatWindows: [{ characterId: ref.chaId, id: ref.chatId, limit: 80, ...options, omitHeavyMeta: true }],
+                signal,
+            }),
+        );
+        if (
+            !isCurrent() ||
+            windowReadTokens.get(key) !== token ||
+            heldChat(ref) !== held ||
+            owner !== lifetimeOf(ref.chaId) ||
+            chatReadRevision(ref) !== issued ||
+            workSeq(key) !== seq ||
+            isBusy(key)
+        )
+            return false;
+        const answer = read.chatWindows?.[0];
+        const chat = heldChat(ref);
+        if (
+            !chat ||
+            !answer ||
+            !("totalMessages" in answer) ||
+            !answer.data ||
+            answer.revision === null ||
+            belowAckedRevision(key, answer.revision) ||
+            (issued && (compareRevision(answer.revision, issued) ?? -1) < 0)
+        )
+            return false;
+        // A newer snapshot may only replace an idle mirror; equal-revision neighbors can join.
+        if (answer.revision !== issued && !canRefreshChat(ref)) return false;
+        const state = chatWindow(ref);
+        const previousStart = state?.startIndex ?? 0;
+        let startIndex = answer.startIndex;
+        let messages = answer.data.message;
+        if (
+            merge &&
+            answer.revision === issued &&
+            startIndex <= previousStart + chat.message.length &&
+            startIndex + messages.length >= previousStart
+        ) {
+            const start = Math.min(startIndex, previousStart);
+            const end = Math.max(startIndex + messages.length, previousStart + chat.message.length);
+            const joined: Message[] = new Array(end - start);
+            for (let i = 0; i < messages.length; i++) joined[startIndex + i - start] = messages[i];
+            for (let i = 0; i < chat.message.length; i++) joined[previousStart + i - start] = chat.message[i];
+            messages = joined;
+            startIndex = start;
+        } else {
+            const previous = new Map(chat.message.map((row) => [row.chatId, row]));
+            messages = messages.map((row) => {
+                const held = previous.get(row.chatId);
+                return held && isEqual(held, row) ? held : row;
+            });
+        }
+        // Keep the chat identity so open panels and jump ownership survive page changes.
+        chat.message = messages;
+        if (answer.revision !== issued) {
+            for (const field of Object.keys(chat))
+                if (field !== "message" && !answer.omittedMeta.includes(field as "memos" | "oocLog"))
+                    delete (chat as unknown as Record<string, unknown>)[field];
+            const { message: _message, ...meta } = answer.data;
+            Object.assign(chat, meta);
+        }
+        holdChatRevision(key, answer.revision);
+        dropMessagePositions(key);
+        noteWindow(ref, {
+            startIndex,
+            totalMessages: answer.totalMessages,
+            hasOlder: startIndex > 0,
+            hasNewer: startIndex + messages.length < answer.totalMessages,
+            omittedMeta: answer.revision === issued ? [...(state?.omittedMeta ?? [])] : answer.omittedMeta,
+            memoCount: answer.memoCount,
+            oocCount: answer.oocCount,
+        });
+        changed(key);
+        return true;
+    } finally {
+        if (windowReadTokens.get(key) === token) windowReadTokens.delete(key);
+        release();
+    }
 }
 
 /**
@@ -8852,6 +9245,8 @@ export async function loadChats(chaId: string, activeOnly = false): Promise<read
                 (id) => !isLoaded({ chaId, chatId: id }),
             );
             if (missing.length === 0) {
+                for (const id of activeOnly ? activeIds(chaId) : memberIds(chaId))
+                    await ensureFullChatLoaded({ chaId, chatId: id });
                 return chatsOf(chaId, activeOnly);
             }
             await readUnloaded(chaId, missing, lifetime);

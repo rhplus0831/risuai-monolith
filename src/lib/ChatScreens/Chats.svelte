@@ -5,7 +5,7 @@
     import { getAllContexts, mount, onDestroy, tick, unmount, untrack } from "svelte";
     import Chat from "./Chat.svelte";
     import { getCharImage } from "src/ts/characters";
-    import { createSimpleCharacter, ReloadChatPointer, reloadChatKey } from "src/ts/stores.svelte";
+    import { createSimpleCharacter, chatRowReload, reloadChatKey } from "src/ts/stores.svelte";
     import {
         type ChatRef,
         currentChatRef,
@@ -57,6 +57,7 @@
         currentUsername,
         userIcon,
         loadPages,
+        windowEnd = null,
         userIconPortrait,
         onTrim,
         suspendTrim = false,
@@ -73,6 +74,7 @@
         currentUsername: string;
         userIcon: string;
         loadPages: number;
+        windowEnd?: number | null;
         userIconPortrait?: boolean;
         onTrim?: (keep: number) => number | undefined;
         suspendTrim?: boolean;
@@ -244,6 +246,7 @@
      * in the same scroll are not locked.
      */
     const lockedRows = new Set<Row>();
+    const nearRows = new Set<Row>();
     let lockPassDone = false;
 
     function lockRowsAboveView(scroller: HTMLElement) {
@@ -253,7 +256,7 @@
         const viewTop = scroller.getBoundingClientRect().top;
         // Every read before the first write. The heights are the resize observer's, not a layout read.
         const locks: [Row, number][] = [];
-        for (const row of rows.values()) {
+        for (const row of nearRows) {
             const height = rowHeights.get(row.element);
             if (!height || !row.instance || row.held || row.kept || lockedRows.has(row) || isEditing(row)) continue;
             if (row.element.getBoundingClientRect().top < viewTop) locks.push([row, height]);
@@ -693,6 +696,8 @@
                         const row = rowElements.get(element);
                         // A held row has no layout yet; it is observed again when shown.
                         if (!row || row.held) continue;
+                        if (entry.isIntersecting) nearRows.add(row);
+                        else nearRows.delete(row);
                         if (!lockedRows.has(row) && !element.classList.contains("far")) {
                             const style = getComputedStyle(element);
                             const blockSize =
@@ -751,7 +756,6 @@
             typeof ResizeObserver === "undefined"
                 ? undefined
                 : new ResizeObserver(() => {
-                      for (const row of rows.values()) row.element.classList.remove("far");
                       observe();
                   });
         if (root) resize?.observe(root);
@@ -975,6 +979,7 @@
             dispose: () => {},
         };
         rowElements.set(element, row);
+        nearRows.add(row);
         rowSizes?.observe(element, { box: "border-box" });
         if (held) holdRow(row);
         row.dispose = $effect.root(() => {
@@ -1006,7 +1011,7 @@
                     rest: JSON.stringify([
                         portrait,
                         message.disabled ?? false,
-                        $ReloadChatPointer[reloadChatKey(message.chatId, idx)] ?? 0,
+                        chatRowReload(reloadChatKey(message.chatId, idx)),
                         message.role,
                     ]),
                 };
@@ -1112,6 +1117,7 @@
         lockedRows.delete(row);
         keptRows.delete(row);
         rowSizes?.unobserve(row.element);
+        nearRows.delete(row);
         observer?.unobserve(row.element);
         rowElements.delete(row.element);
         row.element.remove();
@@ -1153,10 +1159,11 @@
         window: number,
         folded: number,
         deferRemoval: boolean,
+        end: number | null = null,
     ): boolean {
         const chatKey = ref ? `${ref.chaId}\u0000${ref.chatId}` : "";
-        let loadStart = structure.length - 1;
-        let loadEnd = structure.length - window;
+        let loadStart = end === null ? structure.length - 1 : Math.min(end, structure.length - 1);
+        let loadEnd = loadStart + 1 - window;
         if (folded !== -1) {
             loadStart = folded;
             loadEnd = Math.max(0, folded - window);
@@ -1301,7 +1308,7 @@
      * Settles once every mounted row has rendered its current markdown (a jump's or a screenshot's wait). It
      * first mounts deferred rows, ends the reveal, and shows held rows at once, so every row is laid out.
      */
-    export async function whenRendered() {
+    export async function whenRendered(targetIndex?: number) {
         do {
             armDeferredRows();
             finishReveal();
@@ -1309,7 +1316,11 @@
             await tick();
             // A pending opening diff can create a batch during this flush.
         } while (mountBatch);
-        await Promise.all([...rows.values()].map((row) => row.instance?.whenRendered?.()));
+        await Promise.all(
+            [...rows.values()]
+                .filter((row) => targetIndex === undefined || row.input.idx === targetIndex)
+                .map((row) => row.instance?.whenRendered?.()),
+        );
     }
 
     /**
@@ -1352,11 +1363,15 @@
     $effect(() => {
         if (!chatBody) return;
         // Track array identity, length, order, message identity and ids, but never message.data.
-        const structure = messages.map((message) => {
-            void message.chatId;
-            void message.role;
-            return message;
-        });
+        const structure = messages;
+        const end = windowEnd;
+        const foldedIndex = chatFoldedStateMessageIndex.index;
+        const last = foldedIndex !== -1 ? foldedIndex : Math.min(end ?? messages.length - 1, messages.length - 1);
+        // Only the active window subscribes to row identity. Stream text is owned by each row.
+        for (let i = Math.max(0, last - loadPages); i <= last; i++) {
+            void messages[i]?.chatId;
+            void messages[i]?.role;
+        }
         const ctx = context;
         const currentChatId = selectedChatId(ctx.character.chaId);
         const ref = currentChatId === null ? null : { chaId: ctx.character.chaId, chatId: currentChatId };
@@ -1366,7 +1381,6 @@
         const streamingIndex = activeStreamingIndex;
         const window = loadPages;
         const folded = chatFoldedStateMessageIndex.index;
-        void $ReloadChatPointer;
         const generating = tailGenerating;
         const streamed = tailStreamed;
         const room = getCurrentChatRoomId();
@@ -1425,8 +1439,9 @@
                 keep ?? window,
                 folded,
                 keep !== undefined,
+                end,
             );
-            if (opened && !capturing && !suspendTrim && folded === -1) {
+            if (opened && end === null && !capturing && !suspendTrim && folded === -1) {
                 // Entering a chat shows its newest message from the start, not its end.
                 setAnchor(latestAnchor());
             } else if (next === "release") {

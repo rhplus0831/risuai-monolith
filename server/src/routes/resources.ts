@@ -125,10 +125,10 @@ export function registerResourceRoutes(
         kind.prepareWrite ? kind.prepareWrite(data, store.get(kind, id)?.data ?? null) : data;
 
     /** Decorates whole chats without yielding after the store read, indexing one snapshot per response. */
-    function addStreaming(read: Pick<ResourceReadRefsResult, "chats" | "chatCollections">) {
-        if (!streaming || (!read.chats && !read.chatCollections)) return;
+    function addStreaming(read: Pick<ResourceReadRefsResult, "chats" | "chatCollections" | "chatWindows">) {
+        if (!streaming || (!read.chats && !read.chatCollections && !read.chatWindows)) return;
         const byChat = new Map(streaming().map((chat) => [`${chat.characterId}\u0000${chat.id}`, chat.streaming]));
-        for (const chat of read.chats ?? []) {
+        for (const chat of [...(read.chats ?? []), ...(read.chatWindows ?? [])]) {
             if (chat.revision !== null) {
                 chat.streaming = byChat.get(`${chat.characterId}\u0000${chat.id}`) ?? [];
             }
@@ -223,6 +223,7 @@ export function registerResourceRoutes(
         const {
             refs = [],
             chats = [],
+            chatWindows = [],
             chatRows = [],
             chatSummaries = [],
             chatCollections = [],
@@ -236,6 +237,7 @@ export function registerResourceRoutes(
             );
         }
         if (!Array.isArray(chatSummaries)) return c.json({ error: "chatSummaries must be an array" }, 400);
+        if (!Array.isArray(chatWindows)) return c.json({ error: "chatWindows must be an array" }, 400);
         if (!Array.isArray(chatRows)) {
             return c.json({ error: "chatRows must be an array" }, 400);
         }
@@ -248,6 +250,7 @@ export function registerResourceRoutes(
         const total =
             refs.length +
             chats.length +
+            chatWindows.length +
             chatRows.length +
             chatCollections.length +
             chatSummaryCollections.length +
@@ -277,6 +280,29 @@ export function registerResourceRoutes(
                 return c.json({ error: `chatSummaries[${index}] must name a valid characterId and id` }, 400);
             }
             summaryRefs.set(`${ref.characterId}\0${ref.id}`, { characterId: ref.characterId, id: ref.id });
+        }
+        const windowRefs = new Map<string, NonNullable<ResourceReadEntries["chatWindows"]>[number]>();
+        for (const [index, ref] of chatWindows.entries()) {
+            if (
+                !isPlainObject(ref) ||
+                !isValidResourceId(ref.characterId) ||
+                !isValidResourceId(ref.id) ||
+                (ref.limit !== undefined &&
+                    (!Number.isSafeInteger(ref.limit) || Number(ref.limit) < 1 || Number(ref.limit) > 2000)) ||
+                (ref.beforeIndex !== undefined &&
+                    (!Number.isSafeInteger(ref.beforeIndex) || Number(ref.beforeIndex) < 0)) ||
+                (ref.startIndex !== undefined &&
+                    (!Number.isSafeInteger(ref.startIndex) || Number(ref.startIndex) < 0)) ||
+                (ref.messageId !== undefined && !isValidResourceId(ref.messageId)) ||
+                (ref.omitHeavyMeta !== undefined && typeof ref.omitHeavyMeta !== "boolean")
+            ) {
+                return c.json({ error: `chatWindows[${index}] must name a valid chat and window` }, 400);
+            }
+            const entry = ref as NonNullable<ResourceReadEntries["chatWindows"]>[number];
+            const key = `${entry.characterId}\0${entry.id}`;
+            if (windowRefs.has(key) && JSON.stringify(windowRefs.get(key)) !== JSON.stringify(entry))
+                return c.json({ error: "Conflicting chat windows" }, 400);
+            windowRefs.set(key, entry);
         }
         const rowRefs = new Map<string, ResourceReadEntries["chatRows"][number]>();
         for (const [index, ref] of chatRows.entries()) {
@@ -322,6 +348,7 @@ export function registerResourceRoutes(
         const options = {
             chats: [...chatRefs.values()],
             chatRows: [...rowRefs.values()],
+            ...(chatWindows.length ? { chatWindows: [...windowRefs.values()] } : {}),
             ...(Object.hasOwn(parsed.body as object, "chatSummaries")
                 ? { chatSummaries: [...summaryRefs.values()] }
                 : {}),
@@ -331,7 +358,7 @@ export function registerResourceRoutes(
         };
         try {
             const read =
-                canContinue === true
+                canContinue === true || chatWindows.length > 0
                     ? store.readRefsWithinBudget(named, options, readResponseBytes)
                     : store.readRefs(named, options);
             for (const item of read.items) {

@@ -2,8 +2,8 @@
  * The chat screen's jump to a message by id or its greeting: the decisions of `DefaultChatScreen.svelte`'s
  * `scrollToMessageId`, with the component's state and DOM injected so they can be tested without
  * mounting the screen. Every await is followed by an ownership check and a fresh lookup of the
- * message by its id: the index is never kept across an await. A greeting loads the full history
- * through its fixed row at -1, under the same cancellation and ownership checks.
+ * message by its id: the index is never kept across an await. Window-aware hosts fetch and mount
+ * only the target neighborhood, including the greeting at -1. Legacy hosts keep their growing window.
  */
 
 /** A stored message id or the chat's initial greeting. */
@@ -49,10 +49,13 @@ export interface MessageJumpDeps {
     clearFold(): void;
     loadPages(): number;
     setLoadPages(value: number): void;
+    /** Detached windows opt into bounded mounting; legacy hosts keep their expanding behavior. */
+    setWindowEnd?(value: number | null): void;
+    prepareTarget?(target: MessageJumpTarget): Promise<void>;
     /** Svelte's `tick`. */
     tick(): Promise<void>;
     /** `Chats.whenRendered()`: the rows' deferred mount and reveal. */
-    whenRendered(): Promise<void>;
+    whenRendered(index?: number): Promise<void>;
     /** The connected row rendering `index` under this screen's transcript, or null. */
     findRow(index: number): HTMLElement | null;
     /** Scrolls a row to the top of the transcript, at once. */
@@ -64,8 +67,8 @@ export interface MessageJumpDeps {
 }
 
 /**
- * Brings a message or greeting of the selected chat into view and rings it. A greeting loads the
- * history through index -1; the same ownership checks protect every wait. `gone` when the chat no
+ * Brings a message or greeting of the selected chat into view and rings it. Window-aware hosts
+ * prepare the target and mount its bounded neighborhood; ownership checks protect every wait. `gone` when the chat no
  * longer holds it; `stopped` when the jump lost the screen or the row never showed.
  */
 export async function runMessageJump(messageId: MessageJumpTarget, deps: MessageJumpDeps): Promise<MessageJumpOutcome> {
@@ -94,6 +97,7 @@ export async function runMessageJump(messageId: MessageJumpTarget, deps: Message
         return row && (greeting ? row.dataset.chatIndex === "-1" : row.dataset.chatId === messageId) ? row : null;
     };
 
+    if (deps.prepareTarget && !(await settle(deps.prepareTarget(messageId)))) return "stopped";
     for (let round = 0; round < MESSAGE_JUMP_ROUNDS; round++) {
         if (!deps.isCurrent()) {
             return "stopped";
@@ -106,19 +110,28 @@ export async function runMessageJump(messageId: MessageJumpTarget, deps: Message
             return "gone";
         }
         const length = deps.messages()!.length;
-        const window = greeting
+        const boundedSize = Math.max(2 * MESSAGE_JUMP_MARGIN + 1, Math.min(200, deps.loadPages()));
+        const window = deps.setWindowEnd
             ? {
                   clearFold: deps.foldedIndex() !== -1,
-                  loadPages: Math.max(deps.loadPages(), length + MESSAGE_JUMP_MARGIN),
+                  loadPages: boundedSize,
               }
-            : messageJumpWindow({ length, index, loadPages: deps.loadPages(), folded: deps.foldedIndex() });
+            : greeting
+              ? {
+                    clearFold: deps.foldedIndex() !== -1,
+                    loadPages: Math.max(deps.loadPages(), length + MESSAGE_JUMP_MARGIN),
+                }
+              : messageJumpWindow({ length, index, loadPages: deps.loadPages(), folded: deps.foldedIndex() });
+        deps.setWindowEnd?.(
+            length === 0 ? null : Math.min(length - 1, Math.max(0, index) + Math.floor(boundedSize / 2)),
+        );
         if (window.clearFold) {
             deps.clearFold();
         }
         if (window.loadPages !== deps.loadPages()) {
             deps.setLoadPages(window.loadPages);
         }
-        if (!(await settle(deps.tick())) || !(await settle(deps.whenRendered()))) {
+        if (!(await settle(deps.tick())) || !(await settle(deps.whenRendered(index)))) {
             return "stopped";
         }
 

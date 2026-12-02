@@ -422,6 +422,7 @@ type ChatRead = ChatRecord | { characterId: string; id: string; revision: null; 
 
 /** What `readRefs` names besides records. */
 type ReadRefsOptions = {
+    chatWindows?: ResourceReadEntries["chatWindows"];
     chatSummaries?: ResourceReadEntries["chatSummaries"];
     chats?: readonly { characterId: string; id: string }[];
     chatRows?: ResourceReadEntries["chatRows"];
@@ -1898,6 +1899,9 @@ export function createResourceStore(options: {
                               chatTables.readChatSummary(characterId, id) ?? { characterId, id, revision: null },
                       ),
                   };
+        const windowReads = options.chatWindows?.length
+            ? { chatWindows: options.chatWindows.map((request) => chatTables.planWindow(request).read()) }
+            : {};
         const rowReads: { chatRows?: ReturnType<typeof chatTables.readRows>[] } = options.chatRows?.length
             ? { chatRows: options.chatRows.map((request) => chatTables.readRows(request)) }
             : {};
@@ -1911,13 +1915,22 @@ export function createResourceStore(options: {
             return { characterId, order: collection?.order ?? null, chats: collection?.chats ?? [] };
         });
         if (!options.chatSummaryCollections || options.chatSummaryCollections.length === 0) {
-            return { epoch, items, chats, ...rowReads, ...namedSummaries, chatCollections };
+            return { epoch, items, chats, ...rowReads, ...windowReads, ...namedSummaries, chatCollections };
         }
         const chatSummaryCollections = options.chatSummaryCollections.map((characterId) => {
             const collection = chatTables.readCollectionSummaries(characterId);
             return { characterId, order: collection?.order ?? null, chats: collection?.chats ?? [] };
         });
-        return { epoch, items, chats, ...rowReads, ...namedSummaries, chatCollections, chatSummaryCollections };
+        return {
+            epoch,
+            items,
+            chats,
+            ...rowReads,
+            ...windowReads,
+            ...namedSummaries,
+            chatCollections,
+            chatSummaryCollections,
+        };
     }
 
     /**
@@ -3008,6 +3021,7 @@ export function createResourceStore(options: {
             }
             const {
                 chats = [],
+                chatWindows = [],
                 chatRows = [],
                 chatCollections = [],
                 chatSummaryCollections = [],
@@ -3015,6 +3029,8 @@ export function createResourceStore(options: {
             } = options;
             const overlaying = overlaysMemoryProjection(options);
             const legacyStructured = overlaying && legacyStructuredMemorySelected();
+            let charged = 0;
+            const windowPlans = new Map<object, ReturnType<typeof chatTables.planWindow>>();
             const groups: ReadGroup[] = [];
             const characterGroups = new Map<string, ReadGroup>();
             /** The group of the entry that costs `charge`: its character's when it has one, else a new one. */
@@ -3047,6 +3063,13 @@ export function createResourceStore(options: {
             const namedSummaryGroups = chatSummaries.map(({ characterId, id }) =>
                 groupOf(null, () => Buffer.byteLength(JSON.stringify(chatTables.readChatSummary(characterId, id)))),
             );
+            const windowGroups = chatWindows.map((request) =>
+                groupOf(null, () => {
+                    const plan = chatTables.planWindow(request, Math.max(0, budget - charged));
+                    windowPlans.set(request, plan);
+                    return plan.bytes;
+                }),
+            );
             const rowGroups = chatRows.map((request) => groupOf(null, () => chatTables.rowsBytes(request)));
             const collectionGroups = chatCollections.map((characterId) =>
                 groupOf(
@@ -3060,7 +3083,6 @@ export function createResourceStore(options: {
                 groupOf(characterId, () => chatTables.collectionSummaryBytes(characterId)),
             );
 
-            let charged = 0;
             for (const group of groups) {
                 const charge = group.charges.reduce((bytes, chargeOf) => bytes + chargeOf(), 0);
                 if (group !== groups[0] && charged + charge > budget) {
@@ -3076,6 +3098,7 @@ export function createResourceStore(options: {
             ];
             const [servedRefs, leftRefs] = fates(refs, refGroups);
             const [servedChats, leftChats] = fates(chats, chatGroups);
+            const [servedWindows, leftWindows] = fates(chatWindows, windowGroups);
             const [servedRows, leftRows] = fates(chatRows, rowGroups);
             const [servedNamedSummaries, leftNamedSummaries] = fates(chatSummaries, namedSummaryGroups);
             const [servedCollections, leftCollections] = fates(chatCollections, collectionGroups);
@@ -3092,6 +3115,8 @@ export function createResourceStore(options: {
                 overlaying,
                 legacyStructured,
             );
+            if (options.chatWindows !== undefined)
+                read.chatWindows = servedWindows.map((request) => windowPlans.get(request)!.read());
             if (groups.every((group) => group.served)) {
                 return read;
             }
@@ -3100,6 +3125,7 @@ export function createResourceStore(options: {
                 unanswered: {
                     refs: leftRefs.map(({ kind, id }) => ({ kind: kind.name, id })),
                     chats: leftChats,
+                    ...(options.chatWindows !== undefined ? { chatWindows: leftWindows } : {}),
                     ...(options.chatSummaries !== undefined ? { chatSummaries: leftNamedSummaries } : {}),
                     chatRows: leftRows,
                     chatCollections: leftCollections,

@@ -1,4 +1,4 @@
-import { writable } from "svelte/store";
+import { fromStore, writable } from "svelte/store";
 import { vi } from "vitest";
 import { createAlertQueue } from "../alertQueue";
 import * as settingsMenu from "../settingsMenu";
@@ -39,6 +39,7 @@ export function createStoresMock(overrides: StoresMockOverrides = {}): StoresMod
         SettingsMenuIndex: writable(-1),
         ReloadGUIPointer: writable(0),
         ReloadChatPointer: writable<Record<string, number>>({}),
+        chatRowReload: vi.fn(() => 0),
         reloadChatKey: vi.fn<StoresModule["reloadChatKey"]>((id, idx) => (id !== undefined ? `m:${id}` : `i:${idx}`)),
         ScrollToMessageStore: { value: -1 },
         ShowLatestMessageStore: { value: false },
@@ -73,9 +74,11 @@ export function createStoresMock(overrides: StoresMockOverrides = {}): StoresMod
         irisStore: { open: false },
         hotReloading: [],
     } satisfies StoresModule;
+    const reloads = fromStore(overrides.ReloadChatPointer ?? defaults.ReloadChatPointer);
     return {
         ...defaults,
         ...overrides,
+        chatRowReload: overrides.chatRowReload ?? ((key: string) => reloads.current[key] ?? 0),
         popUpEditorStore: { ...defaults.popUpEditorStore, ...overrides.popUpEditorStore },
     };
 }

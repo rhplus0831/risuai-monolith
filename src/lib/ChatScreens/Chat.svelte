@@ -17,6 +17,10 @@
 </script>
 
 <script lang="ts">
+    import { StreamingPrePass } from "src/ts/parser/streamingRender";
+    const streamingPrePass = new StreamingPrePass();
+    import { readScreenshotSelection } from "./screenshotSelection";
+    const screenshotSelection = readScreenshotSelection();
     import type { TextEditExpectation } from "../../../shared/chats.ts";
     import { textHash } from "../../../shared/textHash.ts";
     import { chatEntry } from "src/ts/storage/chatStore.svelte";
@@ -78,6 +82,7 @@
     import { sayTTS } from "src/ts/process/tts";
     import {
         ReloadChatPointer,
+        chatRowReload,
         CurrentTriggerIdStore,
         popupStore,
         reloadChatKey,
@@ -1266,15 +1271,21 @@
 
     /** The display CBS pre-pass of the row (`displaya`). */
     function displayPrePass(text: string): string {
-        return risuChatParserForDisplay(text, {
-            // Display-only name updates do not restart the pre-pass; the next text/render
-            // change still uses the current name.
-            chara: untrack(() => name),
-            chatID: idx,
-            rmVar: true,
-            visualize: true,
-            cbsConditions: getCbsCondition(),
-        });
+        return streamingPrePass.render(
+            text,
+            (part) =>
+                risuChatParserForDisplay(part, {
+                    // Display-only name updates do not restart the pre-pass; the next text/render
+                    // change still uses the current name.
+                    chara: untrack(() => name),
+                    chatID: idx,
+                    rmVar: true,
+                    visualize: true,
+                    cbsConditions: getCbsCondition(),
+                }),
+            streaming,
+            JSON.stringify([messageId, idx, untrack(() => name)]),
+        );
     }
 
     /** The bilingual pairs' source side takes the same pre-pass as the translation. */
@@ -1745,7 +1756,7 @@
             {language.noMessage}
         </div>
     {:else}
-        {@const chatReloadPointer = $ReloadGUIPointer + ($ReloadChatPointer[reloadChatKey(messageId, idx)] ?? 0)}
+        {@const chatReloadPointer = $ReloadGUIPointer + chatRowReload(reloadChatKey(messageId, idx))}
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <span
@@ -2657,6 +2668,7 @@
     class:chat-row-pending={pendingReveal}
     data-chat-index={idx}
     data-chat-id={currentChat?.message?.[idx]?.chatId ?? ""}
+    data-screenshot-selected={screenshotSelection?.has(messageId ? `id:${messageId}` : `#${idx}`) || undefined}
     style={memoryBoundary ? `border-top:${settings.ui.memoryLimitThickness}px solid rgba(98, 114, 164, 0.7);` : ""}
     onclickcapture={handleButtonTriggerWithin}
     onsubmitcapture={handleFormTriggerWithin}

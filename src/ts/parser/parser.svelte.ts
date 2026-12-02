@@ -283,6 +283,20 @@ function renderMarkdown(md: MarkdownIt, data: string) {
  * language is escaped plain code, `risuerror` an error box, and a block that fails to highlight stays a placeholder.
  * Checks the render signal before each fence and after each language import; cancellation propagates to the caller.
  */
+const fenceHighlights = new Map<string, string>();
+let fenceHighlightBytes = 0;
+function cacheFence(key: string, html: string) {
+    const bytes = 2 * (key.length + html.length);
+    if (bytes > 4 * 1024 * 1024) return;
+    while (fenceHighlights.size >= 256 || fenceHighlightBytes + bytes > 4 * 1024 * 1024) {
+        const first = fenceHighlights.keys().next().value!;
+        fenceHighlightBytes -= 2 * (first.length + fenceHighlights.get(first)!.length);
+        fenceHighlights.delete(first);
+    }
+    fenceHighlights.set(key, html);
+    fenceHighlightBytes += bytes;
+}
+
 async function renderHighlightableMarkdown(data: string, signal?: AbortSignal) {
     const math = loadMath(data);
     if (math) await math;
@@ -293,7 +307,14 @@ async function renderHighlightableMarkdown(data: string, signal?: AbortSignal) {
         return rendered;
     }
 
-    for (const placeholder of highlightPlaceholders) {
+    const replacements = new Map<string, string>();
+    for (const placeholder of new Set(highlightPlaceholders)) {
+        const key = language.error + "\0" + placeholder;
+        const cached = fenceHighlights.get(key);
+        if (cached !== undefined) {
+            replacements.set(placeholder, cached);
+            continue;
+        }
         signal?.throwIfAborted();
         try {
             const hljs = await loadHighlight();
@@ -471,9 +492,9 @@ async function renderHighlightableMarkdown(data: string, signal?: AbortSignal) {
                 hljs.registerLanguage(lang, languageModule.default);
             }
             if (lang === "none") {
-                rendered = rendered.replace(placeholder, `<pre><code>${md.utils.escapeHtml(code)}</code></pre>`);
+                replacements.set(placeholder, `<pre><code>${md.utils.escapeHtml(code)}</code></pre>`);
             } else if (lang === "error") {
-                rendered = rendered.replace(
+                replacements.set(
                     placeholder,
                     `<div class="risu-error"><h1>${language.error}</h1>${md.utils.escapeHtml(code)}</div>`,
                 );
@@ -482,17 +503,22 @@ async function renderHighlightableMarkdown(data: string, signal?: AbortSignal) {
                     language: lang,
                     ignoreIllegals: true,
                 }).value;
-                rendered = rendered.replace(
+                replacements.set(
                     placeholder,
                     `<pre class="hljs" x-hl-lang="${fileExt}"><code>${highlighted}</code></pre>`,
                 );
             }
+            const html = replacements.get(placeholder);
+            if (html !== undefined) cacheFence(key, html);
         } catch (error) {
             if (signal?.aborted) throw error;
         }
     }
-
-    return rendered;
+    signal?.throwIfAborted();
+    return rendered.replace(
+        /<pre-hljs-placeholder lang="(.+?)">(.+?)<\/pre-hljs-placeholder>/gms,
+        (placeholder) => replacements.get(placeholder) ?? placeholder,
+    );
 }
 
 /** The asset macros `parseAdditionalAssets` expands, `{{type::name}}`; a global regex, so `exec` keeps state. */
@@ -1479,11 +1505,31 @@ function scopeCss(text: string): string {
  * Returns the CSS on its own so the caller can put it into a real <style> element instead of a markup string.
  * On a CBS or CSS error the style is dropped and `fallback` holds the text that takes its place.
  */
+const literalStyleSources = new Map<string, string>();
+let literalStyleBytes = 0;
 function decodeStyleContent(text: string, encoded: boolean): { css?: string; fallback?: string } {
     try {
+        const key = `${encoded ? "hex:" : "css:"}${text}`;
+        const cached = literalStyleSources.get(key);
+        if (cached !== undefined) return { css: scopeCss(cached) };
         if (encoded) text = Buffer.from(text, "hex").toString("utf-8");
-        text = risuChatParser(text);
-        return { css: scopeCss(text) };
+        if (text.includes("{{") || text.includes("{#") || /<(?:user|char|bot)>/i.test(text))
+            return { css: scopeCss(risuChatParser(text)) };
+        const result = scopeCss(text);
+        const bytes = 2 * (key.length + text.length);
+        if (bytes <= SCOPED_CSS_MAX_BYTES) {
+            while (
+                literalStyleSources.size >= SCOPED_CSS_MAX_ENTRIES ||
+                literalStyleBytes + bytes > SCOPED_CSS_MAX_BYTES
+            ) {
+                const first = literalStyleSources.keys().next().value!;
+                literalStyleBytes -= 2 * (first.length + literalStyleSources.get(first)!.length);
+                literalStyleSources.delete(first);
+            }
+            literalStyleSources.set(key, text);
+            literalStyleBytes += bytes;
+        }
+        return { css: result };
     } catch (error) {
         if (settings.ui.returnCSSError) {
             return { fallback: `CSS ERROR: ${error}` };

@@ -15,6 +15,12 @@ import { GENERATION_KINDS, GENERATION_STAGES } from "../../../shared/jobs.ts";
  */
 const OUTPUT_SAMPLE_WINDOW_MS = 5000;
 
+// A separate projection keeps token telemetry from invalidating sidebar membership.
+const badgeJobs = new SvelteMap<string, string>();
+export function generationBadgeChatKeys(): Iterable<string> {
+    return badgeJobs.values();
+}
+
 const entries = new SvelteMap<string, GenerationProgressEntry>();
 export type GenerationOutputSample = NonNullable<GenerationProgressEntry["output"]>;
 const samples = new SvelteMap<string, readonly GenerationOutputSample[]>();
@@ -71,6 +77,9 @@ function parseEntry(value: unknown): GenerationProgressEntry | null {
 function upsert(entry: GenerationProgressEntry, receivedAt: number) {
     serverOffset = entry.at - receivedAt;
     entries.set(entry.jobId, entry);
+    const badgeKey = `${entry.characterId}\u0000${entry.chatId}`;
+    if (entry.kind === "preview" || entry.kind === "previewPrompt") badgeJobs.delete(entry.jobId);
+    else if (badgeJobs.get(entry.jobId) !== badgeKey) badgeJobs.set(entry.jobId, badgeKey);
     const output = entry.output;
     if (!output) return;
     let history = samples.get(entry.jobId) ?? [];
@@ -98,6 +107,7 @@ export function replaceGenerations(snapshot: unknown) {
     for (const jobId of entries.keys()) {
         if (!next.has(jobId)) {
             entries.delete(jobId);
+            badgeJobs.delete(jobId);
             samples.delete(jobId);
         }
     }
@@ -117,6 +127,7 @@ export function noteGenerationFrame(value: unknown) {
         typeof frame.chatId === "string"
     ) {
         entries.delete(frame.jobId);
+        badgeJobs.delete(frame.jobId);
         samples.delete(frame.jobId);
     }
 }
@@ -124,6 +135,7 @@ export function noteGenerationFrame(value: unknown) {
 /** Clears running jobs, output samples, and the server clock offset. */
 export function resetGenerationProgress() {
     entries.clear();
+    badgeJobs.clear();
     samples.clear();
     serverOffset = 0;
 }

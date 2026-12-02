@@ -1,3 +1,4 @@
+import { createSubscriber } from "svelte/reactivity";
 import { type AnyClientCharacter, selectedCharacter } from "./storage/characterStore.svelte";
 import { selectedChat, type ChatRef } from "./storage/chatStore.svelte";
 import { settings, activePreset } from "./storage/settingsViews.svelte";
@@ -128,6 +129,37 @@ export {
 export const ReloadGUIPointer = writable(0);
 /** Re-render counters of chat rows, by `reloadChatKey` (the message id, so an index shift keeps them). */
 export const ReloadChatPointer = writable({} as Record<string, number>);
+type RowReload = { value: number; track: () => void; notify?: () => void };
+const rowReloads = new Map<string, RowReload>();
+let reloadValues: Record<string, number> = {};
+// Preserve the writable API. Missing keys have independent subscribers too: adding one
+// counter must not invalidate every row whose counter is still absent.
+ReloadChatPointer.subscribe((values) => {
+    reloadValues = values;
+    for (const [key, entry] of rowReloads) {
+        const value = values[key] ?? 0;
+        if (entry.value !== value) {
+            entry.value = value;
+            entry.notify?.();
+        }
+    }
+});
+export function chatRowReload(key: string): number {
+    let entry = rowReloads.get(key);
+    if (!entry) {
+        entry = { value: reloadValues[key] ?? 0, track: () => {} };
+        const owned = entry;
+        owned.track = createSubscriber((notify) => {
+            owned.notify = notify;
+            return () => {
+                if (rowReloads.get(key) === owned) rowReloads.delete(key);
+            };
+        });
+        rowReloads.set(key, owned);
+    }
+    entry.track();
+    return entry.value;
+}
 /**
  * A row's key in `ReloadChatPointer`: its message id, or its index for a row without one (the
  * greeting). Prefixed, so the two never meet and no id reads an `Object.prototype` member.

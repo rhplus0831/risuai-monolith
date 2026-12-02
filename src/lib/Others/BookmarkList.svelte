@@ -1,13 +1,15 @@
 <script lang="ts">
+    import { untrack } from "svelte";
+    import { requestMessageJump } from "src/ts/messageSearch.svelte";
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
     import { get } from "svelte/store";
     import { XIcon, TrashIcon, PencilIcon, BookOpenCheckIcon, BookLockIcon, ArrowRightIcon } from "@lucide/svelte";
     import Chat from "../ChatScreens/Chat.svelte";
     import { getCharImage } from "src/ts/characters";
     import { findCharacterbyId, getUserName, getUserIcon } from "src/ts/util";
-    import { createSimpleCharacter, bookmarkListOpen, ScrollToMessageStore } from "src/ts/stores.svelte";
+    import { createSimpleCharacter, bookmarkListOpen } from "src/ts/stores.svelte";
     import { language } from "src/lang";
-    import { alertInput, doingAlert, terminalNotice } from "src/ts/alert";
+    import { alertInput, alertError, doingAlert, terminalNotice } from "src/ts/alert";
     import { topBindingLayer } from "src/ts/gui/dialogLayers";
     import { setChatOpen } from "src/ts/storage/selection.svelte";
     import type { DeepReadonly, Message } from "src/ts/storage/database.svelte";
@@ -15,7 +17,13 @@
     import {
         currentChatRef,
         chatRef,
+        chatInstallVersion,
         ensureChatLoaded,
+        ensureChatWindowLoaded,
+        heldMessageById,
+        messagePositionOf,
+        loadChatMessageRows,
+        pinChat,
         findChat,
         isStreamingMessage,
         selectedChat,
@@ -29,29 +37,25 @@
     const simpleChar = $derived(createSimpleCharacter(chara));
     const avatarThumb: 512 | undefined = $derived(settings.ui.theme === "cardboard" ? undefined : 512);
 
-    const messageMap = $derived.by(() => {
-        const map = new Map<string, { message: DeepReadonly<Message>; originalIndex: number }>();
-        if (!chara || !currentChat || !currentChat.bookmarks?.length) return map;
-
-        currentChat.message.forEach((message, originalIndex) => {
-            const id = message.chatId;
-            if (id !== undefined) map.set(id, { message, originalIndex });
-        });
-
-        return map;
+    $effect(() => {
+        const ref = currentChatRef();
+        const ids = currentChat?.bookmarks;
+        if (!ref || !ids?.length) return;
+        chatInstallVersion(ref);
+        const release = pinChat(ref);
+        untrack(() => void loadChatMessageRows(ref, ids).catch(alertError));
+        return release;
     });
 
     const bookmarkedMessages = $derived.by(() => {
         if (!chara || !currentChat || !currentChat.bookmarks?.length) return [];
 
         const ref = chatRef(chara, currentChat);
-        const map = messageMap;
 
         return currentChat.bookmarks.flatMap((id) => {
-            const entry = map.get(id);
-            if (!entry) return [];
-
-            const { message, originalIndex } = entry;
+            const message = heldMessageById(ref, id);
+            if (!message) return [];
+            const originalIndex = messagePositionOf(ref, id);
             const saying = message.saying ?? "";
             const speaker = chara.type === "group" && saying ? findCharacterbyId(saying) : null;
             return [{ message, originalIndex, chatRef: ref, chatId: id, saying, speaker }];
@@ -69,7 +73,10 @@
         close();
     }
 
-    function toggleExpand(chatId: string) {
+    async function toggleExpand(chatId: string) {
+        const ref = currentChatRef();
+        if (ref) await ensureChatLoaded(ref);
+        if (currentChatRef()?.chatId !== ref?.chatId) return;
         if (expandAll) {
             expandAll = false;
             const allIds = bookmarkedMessages.map((m) => m.chatId);
@@ -87,7 +94,10 @@
         }
     }
 
-    function toggleExpandAll() {
+    async function toggleExpandAll() {
+        const ref = currentChatRef();
+        if (ref) await ensureChatLoaded(ref);
+        if (currentChatRef()?.chatId !== ref?.chatId) return;
         expandAll = !expandAll;
         if (expandAll) {
             expandedBookmarks.clear();
@@ -100,7 +110,7 @@
         const chat = ref ? findChat(ref) : undefined;
         const newName = await alertInput(language.bookmarkAskNameOrCancel, [], chat?.bookmarkNames?.[chatId] || "");
         // Loaded again: the dialog may have outlasted the chat's stay in memory (another chat selected).
-        const current = ref ? await ensureChatLoaded(ref) : undefined;
+        const current = ref ? await ensureChatWindowLoaded(ref) : undefined;
         if (ref && current && newName && newName.trim() !== "") {
             setChatMeta(ref, { bookmarkNames: { ...(current.bookmarkNames ?? {}), [chatId]: newName } });
         }
@@ -120,10 +130,11 @@
         }
     }
 
-    function goToChat(index: number) {
+    function goToChat(id: string) {
         // The list can be opened from the closed chat (the chat list's toolbar): the jump opens it.
         setChatOpen(true);
-        ScrollToMessageStore.value = index;
+        const ref = currentChatRef();
+        if (ref) requestMessageJump(ref, id);
         close();
     }
 </script>
@@ -188,7 +199,7 @@
                                     title={language.goToChat}
                                     onclick={(e) => {
                                         e.stopPropagation();
-                                        goToChat(msg.originalIndex);
+                                        goToChat(msg.chatId);
                                     }}
                                 >
                                     <ArrowRightIcon size={20} />

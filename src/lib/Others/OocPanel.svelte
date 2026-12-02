@@ -1,9 +1,10 @@
 <script lang="ts">
     import { SettingsIcon, XIcon } from "@lucide/svelte";
+    import { untrack } from "svelte";
     import { SvelteMap } from "svelte/reactivity";
     import { get } from "svelte/store";
     import { language } from "src/lang";
-    import { alertConfirm, doingAlert, terminalNotice } from "src/ts/alert";
+    import { alertConfirm, alertError, doingAlert, terminalNotice } from "src/ts/alert";
     import { topBindingLayer } from "src/ts/gui/dialogLayers";
     import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
     import { messageSearchPanel } from "src/ts/messageSearch.svelte";
@@ -33,7 +34,15 @@
     import { chatStatusKey, generatingChatKeys } from "src/ts/process/chatStatus.svelte";
     import { isLocalSend, localSends } from "src/ts/process/localSends";
     import { characterList } from "src/ts/storage/characterStore.svelte";
-    import { currentChatRef, findChat, pinChat, setChatMeta, type ChatRef } from "src/ts/storage/chatStore.svelte";
+    import {
+        currentChatRef,
+        chatWindow,
+        findChat,
+        pinChat,
+        ensureChatMetaLoaded,
+        setChatMeta,
+        type ChatRef,
+    } from "src/ts/storage/chatStore.svelte";
     import { chatToggleDefinitions } from "src/ts/toggles/chatToggles.svelte";
     import { bookmarkListOpen, createSimpleCharacter } from "src/ts/stores.svelte";
     import { isPlainObject } from "../../../shared/valueKinds.ts";
@@ -53,6 +62,11 @@
     let settingsPopover: HTMLDivElement | undefined = $state();
 
     const ref = $derived(currentChatRef());
+    $effect(() => {
+        if (!oocPanel.open || !ref || !chatWindow(ref)?.omittedMeta.includes("oocLog")) return;
+        const target = ref;
+        untrack(() => void ensureChatMetaLoaded(target, ["oocLog"]).catch(alertError));
+    });
     const rowScope = $derived(oocPanel.open && ref ? chatStatusKey(ref) : null);
     const chat = $derived(ref ? findChat(ref) : undefined);
     const character = $derived(characterList().find((entry) => entry.chaId === ref?.chaId));

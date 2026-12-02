@@ -44,7 +44,7 @@ import { bookmarkListOpen, gridOpenStore, hypaV3ModalOpen, memoPanelOpen, settin
 import { messageSearchPanel } from "src/ts/messageSearch.svelte";
 import { popUpEditorStore } from "src/ts/popupEditorSession.svelte";
 import { readChatGeneration } from "src/ts/network/generationJobs";
-import { runningGenerations } from "src/ts/process/generationProgress.svelte";
+import { generationBadgeChatKeys } from "src/ts/process/generationProgress.svelte";
 import { isPageVisible, pageRecoveryVersion } from "src/ts/pageVisibility.svelte";
 
 /**
@@ -107,11 +107,7 @@ export function generatingChatKeys(): ReadonlySet<string> {
  */
 export function generatingBadgeKeys(): ReadonlySet<string> {
     const keys = new Set(generatingChatKeys());
-    for (const entry of runningGenerations()) {
-        if (entry.kind !== "preview" && entry.kind !== "previewPrompt") {
-            keys.add(chatStatusKey({ chaId: entry.characterId, chatId: entry.chatId }));
-        }
-    }
+    for (const key of generationBadgeChatKeys()) keys.add(key);
     return keys;
 }
 

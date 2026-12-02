@@ -25,7 +25,9 @@
 </script>
 
 <script lang="ts">
+    import { readScreenshotSelection } from "../screenshotSelection";
     let { holding = $bindable(false), ...props }: ChatsProps = $props();
+    const screenshotSelection = readScreenshotSelection();
 
     const readProps = () => ({ ...props, holding });
     control.readProps = readProps;
@@ -55,7 +57,13 @@
 <button class="button-icon-reroll" onclick={props.onReroll}>Reroll</button>
 {#if rows}
     {#each shown as { message, index } (message.chatId ?? index)}
-        <div class="risu-chat" data-chat-index={index} data-chat-id={message.chatId ?? ""}>
+        <div
+            class="risu-chat"
+            data-chat-index={index}
+            data-chat-id={message.chatId ?? ""}
+            data-screenshot-selected={screenshotSelection?.has(message.chatId ? `id:${message.chatId}` : `#${index}`) ||
+                undefined}
+        >
             <button class="row-control" onclick={() => rows.clicked(index)}>{message.data}</button>
             <form
                 class="row-form"

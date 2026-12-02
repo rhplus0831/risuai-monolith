@@ -138,6 +138,7 @@ import {
     chatProjectionState,
     currentChatRef,
     ensureChatLoaded,
+    chatWindow,
     chatEntry,
     findChat,
     heldChatRevision,
@@ -1640,10 +1641,10 @@ async function withHeldChatPage<T>(
         checkOwner();
         const selected = page();
         const refs = selected.map(({ id }) => ({ chaId, chatId: id }));
-        if (!load && refs.some((ref) => !findChat(ref) || isChatBehind(ref))) return undefined;
+        if (!load && refs.some((ref) => !findChat(ref) || chatWindow(ref) || isChatBehind(ref))) return undefined;
         const releases = refs.map(pinChat);
         try {
-            const missing = refs.filter((ref) => !findChat(ref));
+            const missing = refs.filter((ref) => !findChat(ref) || chatWindow(ref));
             for (let start = 0; start < missing.length; start += PAGE_LOAD_CONCURRENCY) {
                 // Settle the group before releasing any pins, including when one load rejects.
                 const results = await Promise.allSettled(
@@ -1851,6 +1852,15 @@ async function withDetachedDatabaseChats<T>(
         );
     };
     try {
+        // A viewed transcript may hold a slice; plugin snapshots still require complete histories.
+        for (const chaId of ids)
+            for (const { id } of members(chaId)) {
+                const ref = { chaId, chatId: id };
+                if (chatWindow(ref)) {
+                    await ensureChatLoaded(ref);
+                    checkOwners();
+                }
+            }
         if (selectMembers) {
             const held = await withHeldChatPage(
                 ids[0],
@@ -2099,14 +2109,15 @@ function rememberChatRead(owner: object, ref: ChatRef, copy: Chat): string {
     // Detached server bodies have no installed version provenance. In particular, loading them
     // later must never make a stale order look current.
     const held = findChat(ref);
-    const chat = held
-        ? captureChatBaseline(ref, copy)
-        : {
-              ref,
-              chat: copy,
-              version: -1,
-              owner: chatOwnerToken(ref.chaId),
-          };
+    const chat =
+        held && !chatWindow(ref)
+            ? captureChatBaseline(ref, copy)
+            : {
+                  ref,
+                  chat: copy,
+                  version: -1,
+                  owner: chatOwnerToken(ref.chaId),
+              };
     const token = rememberPluginRead({
         instance: owner,
         kind: "chat",

@@ -32,7 +32,15 @@
         restoreEditorDraft,
         sameDraft,
     } from "src/ts/gui/editorDrafts.svelte";
-    import { currentChatRef, chatOwnerToken } from "src/ts/storage/chatStore.svelte";
+    import {
+        currentChatRef,
+        chatOwnerToken,
+        chatWindow,
+        chatInstallVersion,
+        ensureChatMetaLoaded,
+        loadChatMessageRows,
+        pinChat,
+    } from "src/ts/storage/chatStore.svelte";
     import { setChatOpen } from "src/ts/storage/selection.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { holdUnloadWarning } from "src/ts/storage/resourceSync.svelte";
@@ -43,7 +51,28 @@
     const ref = currentChatRef();
     const currentCharacter = $derived(selectedCharacter());
     const memos = $derived(ref ? listChatMemos(ref) : []);
-    const canAdd = $derived(ref !== null && canAddChatMemo(ref));
+    const metaReady = $derived(!chatWindow(ref)?.omittedMeta.includes("memos"));
+    let hydratingMetadata = false;
+    $effect(() => {
+        if (metaReady || !ref || hydratingMetadata) return;
+        hydratingMetadata = true;
+        untrack(
+            () =>
+                void ensureChatMetaLoaded(ref, ["memos"])
+                    .catch(alertError)
+                    .finally(() => {
+                        hydratingMetadata = false;
+                    }),
+        );
+    });
+    $effect(() => {
+        if (metaReady && ref) {
+            chatInstallVersion(ref);
+            const ids = memos.flatMap(({ memo }) => [...(memo.messageIds ?? [])]);
+            untrack(() => void loadChatMessageRows(ref, ids).catch(alertError));
+        }
+    });
+    const canAdd = $derived(metaReady && ref !== null && canAddChatMemo(ref));
     let dialogEl: HTMLDivElement | undefined = $state();
     let destroyed = false;
 
@@ -108,6 +137,7 @@
     });
 
     $effect(() => {
+        if (!metaReady) return;
         const request = memoPanelSource.pending;
         memoPanelSource.pending = null;
         if (!request || !isCurrent() || request.ref.chaId !== ref?.chaId || request.ref.chatId !== ref?.chatId) {
@@ -122,12 +152,14 @@
     });
 
     onMount(() => {
+        const release = ref ? pinChat(ref) : () => {};
         const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         const dialog = dialogEl;
         if (!dialog?.contains(document.activeElement)) {
             dialog?.focus();
         }
         return () => {
+            release();
             const active = document.activeElement;
             if (
                 previousFocus &&
@@ -165,7 +197,7 @@
     }
 
     function startEdit(item?: ChatMemoItem, source?: { messageId: string; text: string }) {
-        if (!isCurrent() || draft || (!item && !canAdd)) return;
+        if (!metaReady || !isCurrent() || draft || (!item && !canAdd)) return;
         const text = item?.memo.text ?? "";
         const messageIds = [...(item?.memo.messageIds ?? [])];
         draft = {
@@ -358,7 +390,7 @@
             </div>
         </div>
 
-        {#if memos.length === 0 && !draft}
+        {#if metaReady && memos.length === 0 && !draft}
             <p class="text-xs text-textcolor2">{language.chatMemos.empty}</p>
         {:else}
             <div class="flex min-w-0 flex-col gap-3">

@@ -9,34 +9,30 @@ type ChatBranch = {
     chatId: string;
 };
 
-function search(left: string[], branch: ChatBranch, chatId: string) {
-    if (left.length === 0) {
-        return;
+function search(path: Iterable<string>, branch: ChatBranch, chatId: string) {
+    for (const key of path) {
+        let child = branch.children.get(key);
+        if (!child) {
+            child = { children: new Map(), maxChildren: 1, chatId };
+            branch.children.set(key, child);
+        }
+        branch = child;
     }
-
-    const current = left[0];
-    if (!branch.children.has(current)) {
-        branch.children.set(current, {
-            children: new Map(),
-            maxChildren: 0,
-            chatId: chatId,
-        });
-    }
-
-    search(left.slice(1), branch.children.get(current)!, chatId);
 }
 
-function getMaxChildren(branch: ChatBranch) {
-    let max = 0;
-    if (branch.children.size === 0) {
-        return 1;
+function getMaxChildren(root: ChatBranch) {
+    const pending = [root];
+    const order: ChatBranch[] = [];
+    while (pending.length) {
+        const node = pending.pop()!;
+        order.push(node);
+        for (const child of node.children.values()) pending.push(child);
     }
-
-    for (const child of branch.children.values()) {
-        max += getMaxChildren(child);
+    for (let i = order.length - 1; i >= 0; i--) {
+        const node = order[i];
+        node.maxChildren = node.children.size ? 0 : 1;
+        for (const child of node.children.values()) node.maxChildren += child.maxChildren;
     }
-    branch.maxChildren = max;
-    return max;
 }
 
 type RenderedBranch = {
@@ -49,21 +45,38 @@ type RenderedBranch = {
     chatId: string;
 };
 
-function renderBranch(branch: ChatBranch, x: number, y: number, connectX = -1, connectY = -1): RenderedBranch[] {
+function renderBranch(branch: ChatBranch, x: number, y: number): RenderedBranch[] {
     const rendered: RenderedBranch[] = [];
-    for (const [key, child] of branch.children) {
+    const stack = [
+        { children: branch.children.entries(), x, y, connectX: -1, connectY: -1, multiChild: branch.children.size > 1 },
+    ];
+    while (stack.length) {
+        const frame = stack.at(-1)!;
+        const next = frame.children.next();
+        if (next.done) {
+            stack.pop();
+            continue;
+        }
+        const [content, child] = next.value;
+        const childX = frame.x;
         rendered.push({
-            x,
-            y,
-            content: key,
-            connectX,
-            connectY,
-            multiChild: branch.children.size > 1,
+            x: childX,
+            y: frame.y,
+            content,
+            connectX: frame.connectX,
+            connectY: frame.connectY,
+            multiChild: frame.multiChild,
             chatId: child.chatId,
         });
-        const childRendered = renderBranch(child, x, y + 1, x, y);
-        rendered.push(...childRendered);
-        x += child.maxChildren;
+        frame.x += child.maxChildren;
+        stack.push({
+            children: child.children.entries(),
+            x: childX,
+            y: frame.y + 1,
+            connectX: childX,
+            connectY: frame.y,
+            multiChild: child.children.size > 1,
+        });
     }
     return rendered;
 }

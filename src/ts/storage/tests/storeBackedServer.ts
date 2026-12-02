@@ -97,6 +97,7 @@ export type ServerStore = {
         options?: {
             chats?: readonly { characterId: string; id: string }[];
             chatRows?: ResourceReadEntries["chatRows"];
+            chatWindows?: ResourceReadEntries["chatWindows"];
             chatCollections?: readonly string[];
             chatSummaryCollections?: readonly string[];
             memoryProjection?: boolean;
@@ -106,6 +107,7 @@ export type ServerStore = {
         items: { kind: string; id: string; revision: string | null; data: unknown }[];
         chats: (ChatRecord | { characterId: string; id: string; revision: null; data: null })[];
         chatRows?: ResourceReadRefsResult["chatRows"];
+        chatWindows?: ResourceReadRefsResult["chatWindows"];
         chatCollections: { characterId: string; order: ChatOrderRecord | null; chats: ChatRecord[] }[];
         chatSummaryCollections?: { characterId: string; order: ChatOrderRecord | null; chats: ChatSummary[] }[];
     };
@@ -692,18 +694,23 @@ export class StoreBackedServer {
                     ).values(),
                 ],
                 chatRows: body.chatRows,
+                ...(Array.isArray(body.chatWindows) && body.chatWindows.length
+                    ? { chatWindows: body.chatWindows }
+                    : {}),
                 chatCollections: [...new Set<string>(body.chatCollections ?? [])],
                 chatSummaryCollections: [...new Set<string>(body.chatSummaryCollections ?? [])],
                 memoryProjection: true,
             };
             const read =
-                body.continue === true && this.readResponseBytes !== undefined
+                (body.continue === true || (Array.isArray(body.chatWindows) && body.chatWindows.length > 0)) &&
+                this.readResponseBytes !== undefined
                     ? this.store.readRefsWithinBudget(refs, options, this.readResponseBytes)
                     : this.store.readRefs(refs, options);
             return Response.json({
                 ...read,
                 items: read.items.map((item) => ({ ...item, data: this.project(this.kind(item.kind), item.data) })),
                 chats: read.chats.map((chat) => this.withStreaming(chat)),
+                ...(read.chatWindows ? { chatWindows: read.chatWindows.map((chat) => this.withStreaming(chat)) } : {}),
                 chatCollections: read.chatCollections.map((collection) => ({
                     ...collection,
                     chats: collection.chats.map((chat) => this.withStreaming(chat)),

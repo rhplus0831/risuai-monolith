@@ -62,6 +62,9 @@
         type ChatRef,
         currentChatRef,
         ensureChatLoaded,
+        ensureFullChatLoaded,
+        chatWindow,
+        loadChatWindow,
         findChat,
         pinChat,
         retrySelectedChatLoad,
@@ -154,7 +157,8 @@
     import {
         screenshotKeyIndex,
         screenshotRowKey,
-        screenshotRowSelector,
+        screenshotMessageIndex,
+        provideScreenshotSelection,
         screenshotSelectionWindow,
         toggleScreenshotRow,
     } from "./screenshotSelection";
@@ -263,8 +267,10 @@
     const FONT_SIGNING_HOLD_MS = 60_000;
     let capturingSelection: { keys: ReadonlySet<string>; chat: string | null } | null = $state.raw(null);
     onDestroy(() => screenshotController?.abort());
+    const selectedRows = provideScreenshotSelection();
+    const screenshotIndices = $derived.by(() => screenshotMessageIndex(messages));
     const screenshotSelectedCount = $derived(
-        [...screenshotSelected].filter((key) => screenshotKeyIndex(key, messages) !== null).length,
+        [...screenshotSelected].filter((key) => screenshotKeyIndex(key, messages, screenshotIndices) !== null).length,
     );
     // The chat rows' shared stylesheets: one per distinct CSS, after the rows.
     const chatStyles = new ChatStyleRegistry();
@@ -331,6 +337,12 @@
         chatKey;
         return untrack(() => getInitialChatLoadPages(settings.ui));
     });
+    let windowEnd = $state<number | null>(null);
+    let paging = false;
+    $effect(() => {
+        chatKey;
+        windowEnd = null;
+    });
     $effect(() => {
         chatKey;
         chatShown;
@@ -357,16 +369,12 @@
             loadPages = screenshotSelectionWindow({ keys: capturing.keys, messages, loadPages, folded });
         });
     });
-    // The selected rows' mark: a rule by key, so a row that remounts or is trimmed and mounted again keeps it.
     $effect(() => {
-        if (!screenshotSelecting || screenshotSelected.size === 0) return;
-        const selectors = [...screenshotSelected].map(
-            (key) => `.screenshot-selecting .risu-chat${screenshotRowSelector(key)}`,
-        );
-        const style = document.createElement("style");
-        style.textContent = `${selectors.join(",\n")} { opacity: 1; box-shadow: inset 0 0 0 2px var(--risu-theme-primary-500); }`;
-        document.head.append(style);
-        return () => style.remove();
+        const wanted = screenshotSelecting ? screenshotSelected : new Set<string>();
+        untrack(() => {
+            for (const key of selectedRows) if (!wanted.has(key)) selectedRows.delete(key);
+            for (const key of wanted) selectedRows.add(key);
+        });
     });
     $effect(() => {
         chatKey;
@@ -411,7 +419,14 @@
         });
     });
 
-    function scrollToBottom() {
+    async function scrollToBottom() {
+        const ref = currentChatRef();
+        const owner = chatKey;
+        if (ref && chatWindow(ref)?.hasNewer) await loadChatWindow(ref);
+        if (owner !== chatKey) return;
+        windowEnd = null;
+        loadPages = getInitialChatLoadPages(settings.ui);
+        await tick();
         chatsInstance?.scrollToLatestMessage();
     }
     // A notification's chat, open already or not: its newest message from the start, wherever the
@@ -419,7 +434,9 @@
     $effect(() => {
         if (ShowLatestMessageStore.value) {
             ShowLatestMessageStore.value = false;
-            void tick().then(() => chatsInstance?.scrollToLatestMessage());
+            if (untrack(() => windowEnd !== null || chatWindow(currentChatRef())?.hasNewer)) {
+                untrack(() => void scrollToBottom().catch(alertError));
+            } else void tick().then(() => chatsInstance?.scrollToLatestMessage());
         }
     });
     /**
@@ -503,9 +520,64 @@
         });
     });
 
+    let observedTail: string | undefined;
+    $effect(() => {
+        const tail = messages.at(-1)?.chatId;
+        const state = chatWindow(currentChatRef());
+        if (!state?.hasNewer && observedTail && tail !== observedTail) windowEnd = null;
+        observedTail = tail;
+    });
+
+    async function pageHistory(direction: "older" | "newer") {
+        const ref = currentChatRef();
+        if (!ref || paging || takingScreenshot) return;
+        const owner = chatKey;
+        const count = getAdditionalChatLoadPages(settings.ui);
+        const state = chatWindow(ref);
+        const end = windowEnd ?? messages.length - 1;
+        if (direction === "older" && end + 1 > loadPages) {
+            loadPages += count;
+            return;
+        }
+        if (direction === "newer" && end < messages.length - 1) {
+            windowEnd = Math.min(messages.length - 1, end + count);
+            if (windowEnd === messages.length - 1 && !state?.hasNewer) windowEnd = null;
+            return;
+        }
+        if (!state || !(direction === "older" ? state.hasOlder : state.hasNewer)) return;
+        paging = true;
+        const before = messages.length;
+        try {
+            const startIndex =
+                direction === "older" ? Math.max(0, state.startIndex - count) : state.startIndex + messages.length;
+            const loaded = await loadChatWindow(
+                ref,
+                { ...(direction === "older" ? { beforeIndex: state.startIndex } : { startIndex }), limit: count },
+                true,
+            );
+            if (!loaded || owner !== chatKey) return;
+            if (direction === "older") {
+                if (windowEnd !== null) windowEnd += messages.length - before;
+                loadPages += count;
+            } else {
+                windowEnd = Math.min(messages.length - 1, end + count);
+                if (!chatWindow(ref)?.hasNewer && windowEnd === messages.length - 1) windowEnd = null;
+            }
+        } catch (error) {
+            alertError(error);
+        } finally {
+            paging = false;
+        }
+    }
+
     /** Waits until the scroller's images loaded or failed, at most 4 s or until `stopped`. */
     function settleImages(scroller: HTMLElement, stopped: Promise<void>): Promise<void> {
-        const images = Array.from(scroller.querySelectorAll("img")).filter((img) => !img.complete);
+        const viewport = scroller.getBoundingClientRect();
+        const images = Array.from(scroller.querySelectorAll("img")).filter((img) => {
+            if (img.complete) return false;
+            const bounds = img.getBoundingClientRect();
+            return bounds.bottom >= viewport.top && bounds.top <= viewport.bottom;
+        });
         if (images.length === 0) return Promise.resolve();
         return new Promise((resolve) => {
             let left = images.length;
@@ -585,12 +657,41 @@
                 clearFold: () => {
                     chatFoldedState.data = null;
                 },
+                prepareTarget: async (target) => {
+                    const state = untrack(() => chatWindow(ref));
+                    const current = untrack(() => selectedChat());
+                    if (
+                        state &&
+                        (typeof target !== "string"
+                            ? state.hasOlder
+                            : !current?.message.some((row) => row.chatId === target))
+                    ) {
+                        await loadChatWindow(
+                            ref,
+                            typeof target === "string"
+                                ? { messageId: target, limit: getInitialChatLoadPages(settings.ui) }
+                                : { startIndex: 0, limit: getInitialChatLoadPages(settings.ui) },
+                            false,
+                            isCurrent,
+                        );
+                    }
+                },
+                setWindowEnd: (value) => {
+                    const length = untrack(() => selectedChat()?.message.length ?? 0);
+                    windowEnd =
+                        value === null ||
+                        length === 0 ||
+                        (value >= length - 1 && !untrack(() => chatWindow(ref)?.hasNewer))
+                            ? null
+                            : value;
+                },
                 loadPages: () => untrack(() => loadPages),
                 setLoadPages: (value) => {
                     loadPages = value;
                 },
                 tick,
-                whenRendered: () => chats.whenRendered(),
+                whenRendered: (index) =>
+                    index === -1 ? (greetingInstance?.whenRendered() ?? Promise.resolve()) : chats.whenRendered(index),
                 findRow: (index) => {
                     const row = scroller.querySelector<HTMLElement>(`[data-chat-index="${index}"]`);
                     return row?.isConnected ? row : null;
@@ -1023,6 +1124,16 @@
             alertError(language.chatGenerating);
             return;
         }
+        if (chatWindow(ref)) {
+            try {
+                await ensureFullChatLoaded(ref);
+            } catch (error) {
+                alertError(error);
+                return;
+            }
+            const current = currentChatRef();
+            if (current?.chaId !== ref.chaId || current.chatId !== ref.chatId) return;
+        }
         let carrier = rerollCarrier(currentChat);
         const next = neighborCandidateId(carrier, 1);
         if (next) {
@@ -1203,6 +1314,16 @@
         if (isScreenBusy(ref)) {
             alertError(language.chatGenerating);
             return;
+        }
+        if (chatWindow(ref)) {
+            try {
+                await ensureFullChatLoaded(ref);
+            } catch (error) {
+                alertError(error);
+                return;
+            }
+            const current = currentChatRef();
+            if (current?.chaId !== ref.chaId || current.chatId !== ref.chatId) return;
         }
         const carrier = rerollCarrier(currentChat);
         const previous = neighborCandidateId(carrier, -1);
@@ -1504,7 +1625,10 @@
         screenshotSelected = toggleScreenshotRow(screenshotSelected, key, {
             range: event.shiftKey || screenshotRangeMode,
             anchor: screenshotAnchor,
-            ordered: [...chatScroller.querySelectorAll<HTMLElement>(".risu-chat")].map(screenshotRowKey),
+            ordered:
+                event.shiftKey || screenshotRangeMode
+                    ? [...chatScroller.querySelectorAll<HTMLElement>(".risu-chat")].map(screenshotRowKey)
+                    : undefined,
         });
         // A range only adds rows, so the next range may start from this click too.
         screenshotAnchor = key;
@@ -1559,6 +1683,10 @@
         takingScreenshot = true;
         try {
             showProgress("Taking screenShot...");
+            const captureRef = currentChatRef();
+            if (captureRef) await ensureFullChatLoaded(captureRef);
+            controller.signal.throwIfAborted();
+            windowEnd = null;
             capturingSelection = selection ? { keys: selection, chat: capturedChat } : null;
             loadPages = selection
                 ? screenshotSelectionWindow({
@@ -1637,14 +1765,14 @@
         openMenu = false;
     }}
 >
-    {#if showNewMessageButton && chatShown}
+    {#if chatShown && (showNewMessageButton || windowEnd !== null || chatWindow(currentChatRef())?.hasNewer)}
         {#if settings.ui.newMessageButtonStyle === "bottom-center" || !settings.ui.newMessageButtonStyle}
             <button
                 class="absolute bottom-16 left-1/2 -translate-x-1/2 bg-blue-500 text-white px-4 py-2 rounded-full shadow-lg z-50 flex items-center gap-2 hover:bg-blue-600 transition-colors"
                 onclick={scrollToBottom}
             >
                 <ArrowDown size={16} />
-                <span>{language.newMessage}</span>
+                <span>{showNewMessageButton ? language.newMessage : language.latestMessages}</span>
             </button>
         {/if}
 
@@ -1654,7 +1782,7 @@
                 onclick={scrollToBottom}
             >
                 <ArrowDown size={16} />
-                <span>{language.newMessage}</span>
+                <span>{showNewMessageButton ? language.newMessage : language.latestMessages}</span>
             </button>
         {/if}
 
@@ -1664,7 +1792,7 @@
                 onclick={scrollToBottom}
             >
                 <ArrowDown size={16} />
-                <span>{language.newMessage}</span>
+                <span>{showNewMessageButton ? language.newMessage : language.latestMessages}</span>
             </button>
         {/if}
 
@@ -1684,7 +1812,9 @@
                 onclick={scrollToBottom}
             >
                 <ArrowDown size={14} />
-                <span class="text-xs writing-mode-vertical">{language.newMessage}</span>
+                <span class="text-xs writing-mode-vertical"
+                    >{showNewMessageButton ? language.newMessage : language.latestMessages}</span
+                >
             </button>
         {/if}
 
@@ -1694,7 +1824,7 @@
                 onclick={scrollToBottom}
             >
                 <ArrowDown size={14} />
-                <span>{language.newMessage}</span>
+                <span>{showNewMessageButton ? language.newMessage : language.latestMessages}</span>
             </button>
         {/if}
     {/if}
@@ -1771,10 +1901,11 @@
             onscroll={(e) => {
                 //@ts-expect-error scrollHeight/clientHeight/scrollTop don't exist on EventTarget, but target is HTMLElement here
                 const scrolled = e.target.scrollHeight - e.target.clientHeight + e.target.scrollTop;
-                if (scrolled < 100 && !rowsHeld && (currentChat?.message.length ?? 0) > loadPages) {
-                    loadPages += getAdditionalChatLoadPages(settings.ui);
-                }
+                if (scrolled < 100 && !rowsHeld && !paging && !isScrollingToMessage) void pageHistory("older");
                 const chatTarget = e.target as HTMLElement;
+                if (windowEnd !== null && chatTarget.scrollTop > -100 && !paging && !isScrollingToMessage)
+                    void pageHistory("newer");
+                if (!showNewMessageButton) return;
                 const chatsContainer =
                     settings.ui.fixedChatTextarea && chatTarget.children[1]
                         ? chatTarget.children[1]
@@ -2427,10 +2558,12 @@
                 bind:holding={rowsHeld}
                 {messages}
                 {loadPages}
+                {windowEnd}
                 suspendTrim={takingScreenshot || isScrollingToMessage}
                 capture={takingScreenshot}
                 onTrim={(keep) => {
-                    if (takingScreenshot || isScrollingToMessage || !Number.isFinite(loadPages)) return;
+                    if (windowEnd !== null || takingScreenshot || isScrollingToMessage || !Number.isFinite(loadPages))
+                        return;
                     loadPages = keep;
                     return keep;
                 }}
@@ -2444,7 +2577,7 @@
                 bind:hasNewUnreadMessage={showNewMessageButton}
             />
 
-            {#if currentChat.message.length <= loadPages}
+            {#if !chatWindow(displayedChat)?.hasOlder && (windowEnd ?? currentChat.message.length - 1) < loadPages}
                 {#if currentCharacter.type !== "group"}
                     {#key chatKey}
                         {@const greetingChatRef = untrack(currentChatRef)}

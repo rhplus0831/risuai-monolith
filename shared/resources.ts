@@ -239,6 +239,29 @@ export type ResourceReadKindsResult = {
     chatOrders?: ChatOrderRecord[];
 };
 
+/** Interactive transcript reads. Indices are in stored message order, independent of SQL positions. */
+export type ChatWindowRequest = {
+    characterId: string;
+    id: string;
+    limit?: number;
+    startIndex?: number;
+    /** Exclusive end for paging immediately before an already loaded window. */
+    beforeIndex?: number;
+    messageId?: string;
+    omitHeavyMeta?: boolean;
+};
+export type ChatWindowReadResult =
+    | (ChatReadRecord & {
+          totalMessages: number;
+          startIndex: number;
+          hasOlder: boolean;
+          hasNewer: boolean;
+          omittedMeta: ("memos" | "oocLog")[];
+          memoCount: number;
+          oocCount: number;
+      })
+    | { characterId: string; id: string; revision: null; data: null };
+
 /**
  * Results of reading named resources, chats, rows, or collections. Missing resource and whole-chat
  * refs have null revision and data; a row read whose requested revision is unavailable returns `moved`.
@@ -253,6 +276,7 @@ export type ResourceReadRefsResult = {
     chats?: (ChatReadRecord | { characterId: string; id: string; revision: null; data: null })[];
     /** Named rows at exactly the requested revision; a moved or missing chat is an answer, not a deferral. */
     chatRows?: ChatRowsReadResult[];
+    chatWindows?: ChatWindowReadResult[];
     /** The named characters' orders (null: no order) and all their chats. */
     chatCollections?: { characterId: string; order: ChatOrderRecord | null; chats: ChatReadRecord[] }[];
     /** The named characters' orders (null: no order) and their chats' summaries. */
@@ -281,6 +305,7 @@ export const MAX_READ_RESPONSE_BYTES = 16 * 1024 * 1024;
 
 /** The entries a read names. `kind` is the resource kind name. */
 export type ResourceReadEntries = {
+    chatWindows?: readonly ChatWindowRequest[];
     chatSummaries?: readonly { characterId: string; id: string }[];
     refs: readonly { kind: string; id: string }[];
     chats: readonly { characterId: string; id: string }[];

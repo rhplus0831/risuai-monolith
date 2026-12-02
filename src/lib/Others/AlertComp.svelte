@@ -57,6 +57,7 @@
     import { tokenize } from "src/ts/tokenizer";
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
     import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
+    import { activeChatList, chatInstallVersion } from "src/ts/storage/chatStore.svelte";
     import { getChatBranches } from "src/ts/gui/branches";
     import { type Chat } from "src/ts/storage/database.svelte";
     import { translateStackTrace } from "../../ts/sourcemap";
@@ -270,7 +271,13 @@
             branchCharacter = null;
         };
     });
-    const branches = $derived(branchCharacter === null ? [] : getChatBranches(branchCharacter));
+    // Stored installs change this token; streaming text never does.
+    const branches = $derived.by(() => {
+        if (branchCharacter === null) return [];
+        for (const entry of activeChatList(branchCharacter))
+            chatInstallVersion({ chaId: branchCharacter, chatId: entry.id });
+        return untrack(() => getChatBranches(branchCharacter));
+    });
 
     /** The text of a branch node: the message at its depth in the chat it was first seen in. */
     function branchText(chatId: string, y: number): string {

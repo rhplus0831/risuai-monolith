@@ -311,3 +311,78 @@ it("opens the full history and scrolls to the greeting row without treating it a
         container.remove();
     }
 });
+
+describe("windowed message jumps", () => {
+    it("mounts only a bounded neighborhood around an old target and awaits only the target row", async () => {
+        const messages = ids(1000);
+        const { state, deps, container } = screen(messages, { loadPages: 30 });
+        let windowEnd: number | null = null;
+        const whenRenderedIndices: (number | undefined)[] = [];
+        const prepared: unknown[] = [];
+        deps.prepareTarget = async (target) => {
+            prepared.push(target);
+        };
+        deps.setWindowEnd = (value) => {
+            windowEnd = value;
+        };
+        deps.whenRendered = async (index) => {
+            whenRenderedIndices.push(index);
+        };
+        deps.findRow = (index) => {
+            const end = windowEnd ?? state.messages.length - 1;
+            const start = Math.max(0, end + 1 - state.loadPages);
+            if (index < start || index > end) return null;
+            let row = container.querySelector<HTMLElement>(`[data-chat-index="${index}"]`);
+            if (!row) {
+                row = document.createElement("div");
+                row.dataset.chatIndex = String(index);
+                row.dataset.chatId = state.messages[index]?.chatId ?? "";
+                container.append(row);
+            }
+            return row;
+        };
+        try {
+            await expect(runMessageJump("m5", deps)).resolves.toBe("done");
+            expect(prepared).toEqual(["m5"]);
+            expect(state.loadPages).toBe(30);
+            expect(windowEnd).toBe(20);
+            expect(whenRenderedIndices).toEqual([5]);
+            expect(state.rung).toEqual(["5:m5"]);
+        } finally {
+            container.remove();
+        }
+    });
+
+    it("bounds windowEnd to length - 1 near the live tail and null on an empty greeting", async () => {
+        const { deps, container } = screen(ids(100), { loadPages: 30 });
+        const windowEnds: (number | null)[] = [];
+        deps.setWindowEnd = (value) => {
+            windowEnds.push(value);
+        };
+        try {
+            await expect(runMessageJump("m98", deps)).resolves.toBe("done");
+            expect(windowEnds.at(-1)).toBe(99);
+        } finally {
+            container.remove();
+        }
+
+        const empty = screen([], { loadPages: 30 });
+        const emptyEnds: (number | null)[] = [];
+        empty.deps.setWindowEnd = (value) => {
+            emptyEnds.push(value);
+        };
+        empty.deps.findRow = (index) => {
+            if (index !== -1) return null;
+            const greeting = document.createElement("div");
+            greeting.dataset.chatIndex = "-1";
+            empty.container.append(greeting);
+            return greeting;
+        };
+        try {
+            await expect(runMessageJump({ greeting: true }, empty.deps)).resolves.toBe("done");
+            expect(emptyEnds.at(-1)).toBeNull();
+        } finally {
+            empty.container.remove();
+        }
+    });
+});

@@ -4656,6 +4656,7 @@ export const languageEnglish = {
     alwaysScrollToNewMessage: "Always scroll to new message (ignore scroll position)",
     scrollToReplyStartAfterStreaming: "Scroll to the start of a reply when its streaming ends",
     newMessage: "New Message",
+    latestMessages: "Latest messages",
     newMessageButtonStyle: "New Message Button Style",
     newMessageButtonBottomCenter: "Bottom Center (Default)",
     newMessageButtonBottomRight: "Bottom Right",

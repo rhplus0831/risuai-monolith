@@ -125,6 +125,17 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 
 ### Selection
 
+- Interactive selection uses `ensureChatWindowLoaded`: `chatWindows` on the resource read route returns a byte-bounded
+  tail, total count, absolute start, and older/newer flags. SQL sizes rows before loading their bodies; one oversized
+  row remains readable. `loadChatWindow` pages adjacent slices or replaces the slice around a message id. The full
+  `chats`, collections, summaries and revision-guarded `chatRows` contracts remain available.
+- `chatWindow` describes the held slice; `ensureFullChatLoaded` (also the legacy `ensureChatLoaded`) and `loadChats`
+  preserve complete-history contracts for plugins, exports and whole-chat writers. Decoded read payloads transfer
+  ownership to the store; unchanged rows retain their identity.
+- Initial windows omit `memos` and `oocLog`. Counts come from `chatMetaCount`; panels hydrate named fields through
+  `ensureChatMetaLoaded` before editing. Omitted fields cannot be submitted as empty replacements. Memo and bookmark
+  previews use `loadChatMessageRows`, without expanding the transcript. Reads retain pins and check revisions, owner
+  lifetimes and local work before installation.
 - `selectChat` and `loadSelectionPreference` own selection persistence; `selectedChatLoad` drives loading/error/retry
   ([UI](ui-theming.md)).
 - `selectedChatId` falls back to the first active chat and `selectChat` refuses a trashed target. A trash update that

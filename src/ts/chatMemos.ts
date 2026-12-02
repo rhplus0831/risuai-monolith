@@ -2,7 +2,14 @@ import { v4 as uuid } from "uuid";
 import { chatMemosError, MAX_CHAT_MEMOS } from "../../shared/chatMemos.ts";
 import type { Chat, ChatMemo, Message } from "../../shared/database.ts";
 import type { DeepReadonly } from "../../shared/readonly.ts";
-import { findChat, heldMessageById, mergeChatMeta, type ChatRef } from "./storage/chatStore.svelte";
+import {
+    chatWindow,
+    chatMetaCount,
+    findChat,
+    heldMessageById,
+    mergeChatMeta,
+    type ChatRef,
+} from "./storage/chatStore.svelte";
 
 export type ChatMemoItem = { id: string; memo: DeepReadonly<ChatMemo> };
 
@@ -31,7 +38,12 @@ export function listChatMemos(ref: ChatRef): ChatMemoItem[] {
 /** Reads whether the loaded chat has room for another memo. */
 export function canAddChatMemo(ref: ChatRef): boolean {
     const chat = findChat(ref);
-    return chat !== undefined && hasMemoSpace(chat.memos);
+    return (
+        chat !== undefined &&
+        (chatWindow(ref)?.omittedMeta.includes("memos")
+            ? chatMetaCount(ref, "memos") < MAX_CHAT_MEMOS
+            : hasMemoSpace(chat.memos))
+    );
 }
 
 function hasMemoSpace(memos: MemoMap): boolean {
@@ -78,7 +90,7 @@ export function addChatMemo(
 ): ChatMemoWriteResult {
     const chat = findChat(ref);
     if (!chat) return { ok: false, reason: "missing" };
-    if (!hasMemoSpace(chat.memos)) return { ok: false, reason: "limit" };
+    if (!canAddChatMemo(ref)) return { ok: false, reason: "limit" };
     const memo = editedMemo(text, messageIds, now);
     if (!memo) return { ok: false, reason: "empty" };
     return writeMemo(ref, createId(), memo);
@@ -95,7 +107,7 @@ export function saveChatMemo(
     const chat = findChat(ref);
     if (!chat) return { ok: false, reason: "missing" };
     const stored = memoById(chat.memos, id);
-    if (!stored && !hasMemoSpace(chat.memos)) return { ok: false, reason: "limit" };
+    if (!stored && !canAddChatMemo(ref)) return { ok: false, reason: "limit" };
     const memo = editedMemo(text, messageIds, now, stored);
     if (!memo) return { ok: false, reason: "empty" };
     return writeMemo(ref, id, memo);

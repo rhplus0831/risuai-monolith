@@ -83,3 +83,18 @@ it("needs the whole history for the greeting and counts from the fold while fold
     expect(screenshotSelectionWindow({ keys: ["id:m0"], messages, loadPages: 1, folded: 3 })).toBe(3);
     expect(screenshotSelectionWindow({ keys: ["id:m4"], messages, loadPages: 1, folded: 3 })).toBe(1);
 });
+
+it("resolves many selected keys in one pass without scanning messages per key", () => {
+    const large = Array.from({ length: 400 }, (_, i) => ({ chatId: `msg-${i}` }));
+    let reads = 0;
+    const tracked = new Proxy(large, {
+        get(target, prop, receiver) {
+            if (typeof prop === "string" && /^\d+$/.test(prop)) reads += 1;
+            return Reflect.get(target, prop, receiver);
+        },
+    });
+    const keys = Array.from({ length: 200 }, (_, i) => `id:msg-${i * 2}`);
+    expect(screenshotSelectionWindow({ keys, messages: tracked, loadPages: 10, folded: -1 })).toBe(400);
+    // One linear index build (400 element reads), not K * N (~40,000 reads).
+    expect(reads).toBe(400);
+});

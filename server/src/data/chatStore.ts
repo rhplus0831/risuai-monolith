@@ -32,6 +32,9 @@ import {
     type ChatRowDeltaBody,
     type ChatRowDiff,
     type ChatRowsReadResult,
+    type ChatWindowRequest,
+    type ChatWindowReadResult,
+    MAX_READ_RESPONSE_BYTES,
     type ResourceReadEntries,
     MAX_FEED_PATCH_BYTES,
     SMALL_FEED_PATCH_BYTES,
@@ -1433,7 +1436,8 @@ type StoredSummary = { revision: number | null; text: string | null };
  */
 type ChatMetaWrite =
     | { kind: "create"; characterId: string; id: string; meta: string }
-    | { kind: "update"; seq: number; revision: number; meta: string };
+    | { kind: "update"; seq: number; revision: number; meta: string }
+    | { kind: "fields"; seq: number; revision: number; set: Record<string, unknown>; remove: string[] };
 type MessageRow = {
     position: number;
     data: string;
@@ -1955,6 +1959,123 @@ export function createChatTables(
             "JOIN chats c ON c.seq = s.chatSeq WHERE c.characterId = ?",
     );
 
+    // Only selected fields cross the SQLite boundary. JSON paths are bound, never interpolated.
+    const selectMetaField = db.prepare(
+        "SELECT json_type(meta, ?) AS type, json_quote(json_extract(meta, ?)) AS value FROM chats WHERE seq = ?",
+    );
+    function readMetaFields(seq: number, names: Iterable<string>): Record<string, unknown> {
+        const fields: Record<string, unknown> = Object.create(null);
+        for (const name of names) {
+            const path = `$.${JSON.stringify(name)}`;
+            const field = selectMetaField.get(path, path, seq) as { type: string | null; value: string };
+            if (field.type !== null)
+                fields[name] = field.type === "true" ? true : field.type === "false" ? false : JSON.parse(field.value);
+        }
+        return fields;
+    }
+
+    /** Plan using indexed byte sizes; message bodies are read only after budget admission. */
+    function planWindow(
+        request: ChatWindowRequest,
+        budget = MAX_READ_RESPONSE_BYTES,
+    ): { bytes: number; read(): ChatWindowReadResult } {
+        const { characterId, id } = request;
+        const row = selectChatRevision.get(characterId, id) as
+            Pick<ChatRow, "seq" | "revision" | "trashedAt"> | undefined;
+        if (!row) return { bytes: 0, read: () => ({ characterId, id, revision: null, data: null }) };
+        const totalMessages = messageCount(row.seq);
+        const limit = Math.max(1, Math.min(2000, request.limit ?? 80));
+        let target: number | undefined;
+        if (request.messageId !== undefined) {
+            const position = db
+                .prepare("SELECT position FROM messages WHERE chatSeq = ? AND id = ?")
+                .get(row.seq, request.messageId) as { position: number } | undefined;
+            if (position)
+                target = (
+                    db
+                        .prepare("SELECT COUNT(*) AS count FROM messages WHERE chatSeq = ? AND position < ?")
+                        .get(row.seq, position.position) as { count: number }
+                ).count;
+        }
+        const start = Math.max(
+            0,
+            Math.min(
+                totalMessages,
+                request.startIndex ??
+                    (target === undefined
+                        ? Math.min(totalMessages, request.beforeIndex ?? totalMessages) - limit
+                        : target - Math.floor(limit / 2)),
+            ),
+        );
+        const sizes = db
+            .prepare(
+                "SELECT position, octet_length(data) AS bytes FROM messages WHERE chatSeq = ? ORDER BY position LIMIT ? OFFSET ?",
+            )
+            .all(row.seq, Math.min(limit, Math.max(0, (request.beforeIndex ?? totalMessages) - start)), start) as {
+            position: number;
+            bytes: number;
+        }[];
+        const metaExpression = request.omitHeavyMeta ? "json_remove(meta, '$.memos', '$.oocLog')" : "meta";
+        const metaBytes = (
+            db.prepare(`SELECT octet_length(${metaExpression}) AS bytes FROM chats WHERE seq = ?`).get(row.seq) as {
+                bytes: number;
+            }
+        ).bytes;
+        let bytes = metaBytes;
+        const center = Math.max(
+            0,
+            Math.min(
+                sizes.length - 1,
+                target === undefined ? (request.startIndex === undefined ? sizes.length - 1 : 0) : target - start,
+            ),
+        );
+        let lo = center,
+            hi = center;
+        if (sizes.length) bytes += sizes[center].bytes; // One oversize row must remain readable.
+        while (lo > 0 || hi + 1 < sizes.length) {
+            const next = lo > 0 && (hi + 1 >= sizes.length || center - lo <= hi - center) ? lo - 1 : hi + 1;
+            if (bytes + sizes[next].bytes > budget) break;
+            bytes += sizes[next].bytes;
+            lo = Math.min(lo, next);
+            hi = Math.max(hi, next);
+        }
+        return {
+            bytes,
+            read: () => {
+                const meta = db
+                    .prepare(
+                        `SELECT ${metaExpression} AS meta, trashedAt,
+                            CASE WHEN json_type(chats.meta, '$.memos') = 'object'
+                                THEN (SELECT COUNT(*) FROM json_each(chats.meta, '$.memos')) ELSE 0 END AS memoCount,
+                            CASE WHEN json_type(chats.meta, '$.oocLog') = 'object'
+                                THEN (SELECT COUNT(*) FROM json_each(chats.meta, '$.oocLog')) ELSE 0 END AS oocCount
+                         FROM chats WHERE seq = ?`,
+                    )
+                    .get(row.seq) as { meta: string; trashedAt: number | null; memoCount: number; oocCount: number };
+                const messages = sizes.length
+                    ? (
+                          db
+                              .prepare(
+                                  "SELECT data FROM messages WHERE chatSeq = ? AND position >= ? AND position <= ? ORDER BY position",
+                              )
+                              .all(row.seq, sizes[lo].position, sizes[hi].position) as { data: string }[]
+                      ).map(({ data }) => readMessage(data))
+                    : [];
+                const startIndex = sizes.length ? start + lo : start;
+                return {
+                    ...chatRecord(characterId, { ...row, id, meta: meta.meta, trashedAt: meta.trashedAt }, messages),
+                    totalMessages,
+                    startIndex,
+                    hasOlder: startIndex > 0,
+                    hasNewer: startIndex + messages.length < totalMessages,
+                    omittedMeta: request.omitHeavyMeta ? ["memos", "oocLog"] : [],
+                    memoCount: meta.memoCount,
+                    oocCount: meta.oocCount,
+                };
+            },
+        };
+    }
+
     function chatRecord(characterId: string, row: ChatRow & { id: string }, messages: unknown[]): ChatRecord {
         const data = JSON.parse(row.meta) as Chat;
         data.message = messages as Chat["message"];
@@ -2022,7 +2143,25 @@ export function createChatTables(
             seq = Number(insertChat.run(write.characterId, write.id, CHAT_SCHEMA_VERSION, write.meta).lastInsertRowid);
             setMessageCount(seq, 0);
         } else {
-            setChatMeta.run(write.meta, CHAT_SCHEMA_VERSION, write.seq);
+            if (write.kind === "fields") {
+                let expression = "meta";
+                const parameters: string[] = [];
+                if (write.remove.length) {
+                    expression = `json_remove(${expression}, ${write.remove.map(() => "?").join(",")})`;
+                    parameters.push(...write.remove.map((key) => `$.${JSON.stringify(key)}`));
+                }
+                const entries = Object.entries(write.set);
+                if (entries.length) {
+                    expression = `json_set(${expression}, ${entries.map(() => "?, json(?)").join(",")})`;
+                    for (const [key, value] of entries)
+                        parameters.push(`$.${JSON.stringify(key)}`, JSON.stringify(value));
+                }
+                db.prepare(`UPDATE chats SET meta = ${expression}, schemaVersion = ? WHERE seq = ?`).run(
+                    ...parameters,
+                    CHAT_SCHEMA_VERSION,
+                    write.seq,
+                );
+            } else setChatMeta.run(write.meta, CHAT_SCHEMA_VERSION, write.seq);
             ({ seq, revision } = write);
         }
         upsertSummary.run(seq, revision, summary);
@@ -2217,7 +2356,7 @@ export function createChatTables(
     function chatFeedChange(
         baseRevision: string,
         count: number,
-        meta: { stored: string; fields: () => ChatMetaFields | null } | undefined,
+        meta: { stored?: string; fields: () => ChatMetaFields | null } | undefined,
         removed: ReadonlySet<string>,
         touched: ReadonlySet<string>,
         rows: Iterable<{ id: string; after: string | null; data: string }> | null,
@@ -2227,7 +2366,13 @@ export function createChatTables(
         const removedIds = [...removed].filter((id) => !insertedHere.has(id));
         const head = Buffer.byteLength(JSON.stringify({ baseRevision, count }));
         const capped = (size: number) => Math.min(size, MAX_FEED_PATCH_BYTES + 1);
-        let patchBytes = capped(head + (meta === undefined ? 0 : Buffer.byteLength(meta.stored) + ',"meta":'.length));
+        let patchBytes = capped(
+            head +
+                (meta === undefined
+                    ? 0
+                    : (meta.stored === undefined ? MAX_FEED_PATCH_BYTES + 1 : Buffer.byteLength(meta.stored)) +
+                      ',"meta":'.length),
+        );
         let deltaBytes = head;
         let rowDeltaBytes = head + ',"rowDiffs":[]'.length;
         let fields: ChatMetaFields | null | undefined;
@@ -2340,7 +2485,7 @@ export function createChatTables(
         if (!useRowDelta && !usePatch && deltaBytes > MAX_FEED_PATCH_BYTES) return manifest();
         const body: ChatPatchBody & ChatDeltaBody = { baseRevision, count };
         if (usePatch && meta !== undefined) {
-            body.meta = JSON.parse(meta.stored) as Record<string, unknown>;
+            body.meta = JSON.parse(meta.stored!) as Record<string, unknown>;
         } else if (!usePatch && fields) {
             body.metaFields = fields;
         }
@@ -2521,7 +2666,43 @@ export function createChatTables(
                 ...(reason ? { reason } : {}),
             });
         };
-        let row = selectChat.get(characterId, chatId) as ChatRow | undefined;
+        // Most groups write messages only. Metadata is fetched lazily for the structural fallback.
+        let row = selectChatRevision.get(characterId, chatId) as ChatRow | undefined;
+        if (row) {
+            const seq = row.seq;
+            Object.defineProperty(row, "meta", {
+                configurable: true,
+                get: () => (selectChatMeta.get(seq) as { meta: string }).meta,
+            });
+        }
+        let targetedMeta =
+            group.ops.every((op) => !["create", "replace", "patchLore", "selectCandidate"].includes(op.op)) &&
+            attemptWrite?.action !== "rollback" &&
+            group.ops.every(
+                (op) =>
+                    op.op !== "meta" ||
+                    [
+                        ...Object.keys(op.set),
+                        ...op.unset,
+                        ...Object.keys(op.merge),
+                        ...Object.keys(op.mergeUnset),
+                    ].every((key) => /^[a-zA-Z][a-zA-Z0-9_]*$/.test(key)),
+            );
+        const metaKeys = new Set<string>();
+        for (const op of group.ops)
+            if (op.op === "meta") {
+                for (const key of [
+                    ...Object.keys(op.set),
+                    ...op.unset,
+                    ...Object.keys(op.merge),
+                    ...Object.keys(op.mergeUnset),
+                ])
+                    metaKeys.add(key);
+                if (op.memoPins) metaKeys.add("memos");
+            }
+        if (metaKeys.size > 100) targetedMeta = false;
+        const targetedBefore = targetedMeta && row && metaKeys.size ? readMetaFields(row.seq, metaKeys) : undefined;
+        let targetedAfter = targetedBefore;
         if (row && group.groupId !== null) {
             // Before every other check: a group this chat already applied (its answer was lost) is
             // answered as it was then, even if a job locked a message or a removed anchor would
@@ -2609,7 +2790,7 @@ export function createChatTables(
                 ? tokens.token(row.seq, row.revision)
                 : null;
         // The stored metadata before the group, for the field form of its change (by-id groups).
-        const metaBefore = patchBase ? row!.meta : undefined;
+        const metaBefore = patchBase && !targetedMeta ? row!.meta : undefined;
         /** The first stored read of each mutable row, retained only for a possible feed body. */
         const rowsBefore = new Map<string, string>();
         /** The projection right before the group's first `meta` op (by-id groups). */
@@ -2778,10 +2959,23 @@ export function createChatTables(
                     break;
                 }
                 case "meta": {
-                    if (patchBase && summaryBefore === undefined) {
-                        summaryBefore = freshSummaryText(row!.seq, row!.revision, { meta: row!.meta });
+                    if ((patchBase || targetedMeta) && summaryBefore === undefined) {
+                        summaryBefore = freshSummaryText(
+                            row!.seq,
+                            row!.revision,
+                            (selectSummary.get(row!.seq) as StoredSummary | undefined) ?? { meta: row!.meta },
+                        );
                     }
-                    const current = JSON.parse(row!.meta) as Record<string, unknown>;
+                    const needed = new Set(metaKeys);
+                    if (op.expectFolderId !== undefined) needed.add("folderId");
+                    if (op.ifOocUnanswered !== undefined) needed.add("oocLog");
+                    if (Object.hasOwn(op.set, "hypaV3Data")) {
+                        needed.add("hypaV3Data");
+                        needed.add("memoryMode");
+                    }
+                    const current = targetedMeta
+                        ? readMetaFields(chatSeq, needed)
+                        : (JSON.parse(row!.meta) as Record<string, unknown>);
                     if (op.expectFolderId !== undefined && current.folderId !== op.expectFolderId) break;
                     if (op.memoPins && isPlainObject(current.memos)) {
                         for (const [id, pinned] of Object.entries(op.memoPins)) {
@@ -2886,9 +3080,36 @@ export function createChatTables(
                         Object.hasOwn(op.merge, "memos") ||
                         Object.hasOwn(op.mergeUnset, "memos");
                     const { text: meta, stored: copy } = serialize(normalizeChatMeta(current, chatId, { checkMemos }));
-                    summaryAfter = summaryText(copy as Record<string, unknown>);
-                    writeChatMeta({ kind: "update", seq: chatSeq, revision: row!.revision, meta }, summaryAfter);
-                    row = { ...row!, meta };
+                    if (targetedMeta) {
+                        // Normalization validates the selected fields, but defaults for untouched keys
+                        // must never overwrite cold metadata that was deliberately not read.
+                        const validated = copy as Record<string, unknown>;
+                        const projection = JSON.parse(summaryAfter ?? summaryBefore ?? "{}") as Record<string, unknown>;
+                        for (const key of metaKeys) {
+                            if (Object.hasOwn(validated, key)) projection[key] = validated[key];
+                            else delete projection[key];
+                        }
+                        targetedAfter = Object.fromEntries(
+                            [...metaKeys]
+                                .filter((key) => Object.hasOwn(validated, key))
+                                .map((key) => [key, validated[key]]),
+                        );
+                        summaryAfter = summaryText(projection);
+                        writeChatMeta(
+                            {
+                                kind: "fields",
+                                seq: chatSeq,
+                                revision: row!.revision,
+                                set: targetedAfter,
+                                remove: [...metaKeys].filter((key) => !Object.hasOwn(targetedAfter!, key)),
+                            },
+                            summaryAfter,
+                        );
+                    } else {
+                        summaryAfter = summaryText(copy as Record<string, unknown>);
+                        writeChatMeta({ kind: "update", seq: chatSeq, revision: row!.revision, meta }, summaryAfter);
+                        row = { ...row!, meta };
+                    }
                     metaChanged = true;
                     applied += 1;
                     break;
@@ -3382,7 +3603,16 @@ export function createChatTables(
             feed = {};
             if (!reappended) {
                 const meta = metaChanged
-                    ? { stored: row!.meta, fields: () => chatMetaFields(storedMeta().before, storedMeta().after) }
+                    ? targetedMeta
+                        ? {
+                              stored:
+                                  (selectChatBytes.get(characterId, chatId) as { bytes: number }).bytes <=
+                                  SMALL_FEED_PATCH_BYTES
+                                      ? row!.meta
+                                      : undefined,
+                              fields: () => chatMetaFields(targetedBefore ?? {}, targetedAfter ?? {}),
+                          }
+                        : { stored: row!.meta, fields: () => chatMetaFields(storedMeta().before, storedMeta().after) }
                     : undefined;
                 if (changes) {
                     // The feed's change from the same rows, so nothing is read twice.
@@ -3435,7 +3665,12 @@ export function createChatTables(
                     revision: revision!,
                     ...summaryWithTime(
                         // Checked against the group's revision: a row left stale must not publish old text at it.
-                        summaryAfter ?? freshSummaryText(row!.seq, next, { meta: row!.meta }),
+                        summaryAfter ??
+                            freshSummaryText(
+                                row!.seq,
+                                next,
+                                (selectSummary.get(row!.seq) as StoredSummary | undefined) ?? { meta: row!.meta },
+                            ),
                         timeBefore ? time : lastMessageAt(row!.seq),
                         row!.trashedAt,
                     ),
@@ -3529,6 +3764,8 @@ export function createChatTables(
          * fields as stored. A different revision (including incarnation) or deletion answers moved;
          * no projection is overlaid, so the client's patch installer can keep its sealed projection.
          */
+        planWindow,
+
         readRows(request: ResourceReadEntries["chatRows"][number]): ChatRowsReadResult {
             const { characterId, id, revision, messageIds, meta } = request;
             const current = selectChatRevision.get(characterId, id) as Pick<ChatRow, "seq" | "revision"> | undefined;
@@ -3542,7 +3779,7 @@ export function createChatTables(
                 message: JSON.parse(data) as Record<string, unknown>,
             }));
             if (meta.length === 0) return { characterId, id, revision, rows };
-            const stored = JSON.parse((selectChat.get(characterId, id) as ChatRow).meta) as Record<string, unknown>;
+            const stored = readMetaFields(current.seq, meta);
             const metaFields: ChatMetaFields = {
                 set: Object.fromEntries(
                     meta.filter((name) => Object.hasOwn(stored, name)).map((name) => [name, stored[name]]),
@@ -3560,7 +3797,17 @@ export function createChatTables(
                 { seq: number; revision: number; bytes: number } | undefined;
             if (!row || tokens.token(row.seq, row.revision) !== revision) return 0;
             const messages = sumNamedMessageBytes.get(row.seq, JSON.stringify(messageIds)) as { bytes: number };
-            return messages.bytes + (meta.length > 0 ? row.bytes : 0);
+            const fieldBytes = db.prepare(
+                "SELECT COALESCE(octet_length(json_quote(json_extract(meta, ?))), 0) AS bytes FROM chats WHERE seq = ?",
+            );
+            return (
+                messages.bytes +
+                [...new Set(meta)].reduce(
+                    (bytes, name) =>
+                        bytes + (fieldBytes.get(`$.${JSON.stringify(name)}`, row.seq) as { bytes: number }).bytes,
+                    0,
+                )
+            );
         },
 
         /**

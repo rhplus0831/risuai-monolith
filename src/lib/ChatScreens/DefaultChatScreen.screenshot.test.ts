@@ -243,14 +243,15 @@ it("opens selection mode from the menu without capturing, and toggles rows witho
     expect(io.rowClicks).toEqual([]);
     expect(bar()?.textContent).toContain(language.screenshotSelectedCount(1));
     expect(barButton(language.screenshotCaptureSelected)?.disabled).toBe(false);
-    const mark = [...document.head.querySelectorAll("style")].find((style) =>
+    expect(row(1)?.closest<HTMLElement>(".risu-chat")?.dataset.screenshotSelected).toBe("true");
+    const injectedStyles = [...document.head.querySelectorAll("style")].filter((style) =>
         style.textContent?.includes('[data-chat-id="k-1"]'),
     );
-    expect(mark).toBeDefined();
+    expect(injectedStyles).toEqual([]);
 
     click(row(1));
     expect(bar()?.textContent).toContain(language.screenshotSelectedCount(0));
-    expect(mark?.isConnected).toBe(false);
+    expect(row(1)?.closest<HTMLElement>(".risu-chat")?.dataset.screenshotSelected).toBeUndefined();
 
     click(barButton(language.cancel));
     expect(bar()).toBeNull();
